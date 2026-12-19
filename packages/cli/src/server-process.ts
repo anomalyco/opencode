@@ -11,6 +11,7 @@ import { Effect, Option, Redacted, Schema } from "effect"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
+import { HiddenConsole } from "#hidden-console"
 import { Env } from "./env"
 import { PortOwner } from "./services/port-owner"
 import { ServiceConfig } from "./services/service-config"
@@ -76,6 +77,17 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
       if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
+      // Attach a windowless console before loading the server so unhidden children (plugins, Bun.$)
+      // inherit it instead of flashing a console window on Windows.
+      if (options.mode === "service" && process.platform === "win32")
+        yield* Effect.try(() => HiddenConsole.attach()).pipe(
+          Effect.flatMap((status) =>
+            status === undefined
+              ? Effect.void
+              : Effect.logWarning("failed to attach hidden console to Windows service", { status }),
+          ),
+          Effect.catch((cause) => Effect.logWarning("failed to attach hidden console to Windows service", { cause })),
+        )
       // Older Desktop builds launch the service without its saved environment. This covers variables read at runtime;
       // startup-only ones such as NODE_EXTRA_CA_CERTS must already be in the spawn environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
