@@ -430,7 +430,9 @@ fn composer_body_hash(
             route_kind,
             route_server,
             checkout_server,
-            route_id,
+            (active_dock.is_some()
+                || crate::plugin_host::has_slot(s, opencode_plugin_spec::SlotName::ComposerToolbar))
+                .then_some(route_id),
             is_session_route,
             busy,
             has_queued,
