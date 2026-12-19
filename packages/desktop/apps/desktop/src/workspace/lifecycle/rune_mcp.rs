@@ -89,10 +89,10 @@ const SYNC_DEFER_DELAY_SECS: f64 = 0.016;
 const SYNC_DEFER_MAX_WAIT_SECS: f64 = 0.064;
 const SYNC_DEFER_EPS_SECS: f64 = 1e-4;
 
-/// Explicit state machine deferring non-call, post-initial `run_sync_window` off interactive
-/// input (`tx.input_waiting()`) and busy frames (`is_persist_frame_busy()`) in `16 ms` steps up
-/// to a `64 ms` hard cap from the first deferral, flushing immediately on MCP call arrival, on a
-/// quiet frame, or once the hard cap expires.
+/// Explicit state machine deferring non-call, post-initial `run_sync_window` off active input,
+/// drag, and busy frames (`is_current_frame_actively_busy()`) in `16 ms` steps up to a `64 ms`
+/// hard cap from the first deferral, flushing immediately on MCP call arrival, on a quiet frame,
+/// or once the hard cap expires.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum SyncDefer {
     #[default]
@@ -625,10 +625,12 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
         if prev != Some(inputs) {
             let routing_changed =
                 prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
+            // Runs outside `PollModeGuard`, so busy-frame (`CURRENT_FRAME_CHANGED` /
+            // `PollMode::{Drag, SameFrame}`) deferral is evaluated inside `poll`.
             let still_deferred = prev.is_some()
                 && matches!(defer_state, SyncDefer::Deferred { .. })
                 && crate::tick::can_throttle(s)
-                && (input_waiting || crate::tick::is_persist_frame_busy());
+                && input_waiting;
             if !still_deferred && (full_mode || routing_changed) {
                 return false;
             }
@@ -641,12 +643,13 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
 /// switching, `sync_window` defers while `PENDING_SIDE_EFFECTS` is armed; recovery relies on
 /// `tabs.navigation` (`INGEST_HYDRATE`) disarming `PENDING_SIDE_EFFECTS` on settle/cancel and the
 /// still-stale `RUNE_MCP_STAMP` route version re-triggering `sync_window` in `REACT_PANELS`.
-/// On interactive input (`tx.input_waiting()`) or busy (`is_persist_frame_busy()`) frames when
-/// throttling is enabled, post-initial non-call `run_sync_window` defers in `16 ms` steps up to a
-/// `64 ms` hard cap (`SyncDefer`), and during `PollMode::{Quiet, Drag, SameFrame}` without a route
-/// or tab-strip change, `sync_window` defers to the next `PollMode::Full` tick. Initial syncs
-/// (`prev.is_none()`), unthrottled/headless ticks, and routed MCP calls (`0 ms` latency) always
-/// run immediately, flushing any deferred window sync before executing a call.
+/// On active input/drag or busy (`is_current_frame_actively_busy()`) frames when throttling is
+/// enabled, post-initial non-call `run_sync_window` defers in `16 ms` steps up to a `64 ms` hard
+/// cap (`SyncDefer`) and flushes on the first quiet due wake (including `PollMode::Quiet` wakes
+/// with zero state changes); during `PollMode::{Quiet, Drag, SameFrame}` without a route or
+/// tab-strip change or due defer, `sync_window` waits for the next `PollMode::Full` tick. Initial
+/// syncs (`prev.is_none()`), unthrottled/headless ticks, and routed MCP calls (`0 ms` latency)
+/// always run immediately, flushing any deferred window sync before executing a call.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = *s.clock;
     let held = s
@@ -677,9 +680,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             let defer_sync = wants_sync
                 && first.is_none()
                 && prev.is_some()
-                && (tx.input_waiting() || crate::tick::is_persist_frame_busy())
                 && crate::tick::can_throttle(s)
-                && !defer_capped;
+                && !defer_capped
+                && (tx.input_waiting()
+                    || tx.is_app_dragging()
+                    || tx.pressing()
+                    || crate::tick::is_resize_dragging(s)
+                    || crate::tick::is_current_frame_actively_busy());
             if defer_sync {
                 if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
                     apply_sync_defer(slot, SyncDeferEvent::Defer { now }, tx);

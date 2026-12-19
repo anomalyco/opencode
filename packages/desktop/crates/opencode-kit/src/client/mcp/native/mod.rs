@@ -116,9 +116,10 @@ impl Drop for ReactorGuard {
 
 /// Shared serial queue for dispatching initial MCP dials off the UI thread.
 /// Borrows a warm worker from Rune's shared task pool only while draining (zero dedicated idle OS
-/// threads at rest and no per-30 s thread respawn on the UI thread), while each handshake still
-/// runs on its own `opencode-mcp-dial` task so slow remote dials never head-of-line block local
-/// sidecar dials.
+/// threads at rest, avoiding the per-30 s dedicated-thread respawn on the UI thread whenever a
+/// pool worker is idle; the pool may still spawn a worker if all workers are busy or after its
+/// 60 s full-app idle hibernation), while each handshake still runs on its own `opencode-mcp-dial`
+/// task so slow remote dials never head-of-line block local sidecar dials.
 fn dial_dispatcher() -> &'static Queue<ConnContext> {
     static DIAL_DISPATCHER: OnceLock<Queue<ConnContext>> = OnceLock::new();
     DIAL_DISPATCHER.get_or_init(|| {
