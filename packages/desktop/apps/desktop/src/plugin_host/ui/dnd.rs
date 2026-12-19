@@ -30,8 +30,10 @@ const GHOST_OFFSET_Y: f32 = 10.0;
 /// only live, ancestor-clipped, non-inert, modal-allowed drop zones in paint order.
 struct DropZoneTag(Arc<str>);
 
-/// Registers a `ui.dropZone` in Rune's `drop_hits` list without claiming ordinary pointer hits,
-/// OS file drops, or typed in-app `DragPayload` drags.
+/// Registers a `ui.dropZone` in Rune's `drop_hits` list without accepting OS file drops or typed
+/// in-app `DragPayload` drags (ordinary pointer hits are unaffected and ancestor drop targets
+/// remain reachable; note `top_drop_or_hit` still lets it occlude an overlapping sibling drop
+/// target painted behind it).
 fn reject_app_payload(_: &App, _: &DragPayload) -> bool {
     false
 }
@@ -254,9 +256,10 @@ fn apply_release(app: &mut App, cancelled: bool, hit: Option<OverZone>, on_end: 
     finish_step(app, effects, visual_changed, None, on_end, tx);
 }
 
-/// Queries Rune's topmost hit and drop-target stack at `pointer` in FIFO order right after this
-/// handler (before the frame's commit) so sibling overlays, modals, `inert`, and ancestor clips
-/// are respected on both moves and drops.
+/// Queries Rune's topmost interactive/drop-target hit and drop-target stack at `pointer` in FIFO
+/// order right after this handler (before the frame's commit), matching `drop_hit_chain` so
+/// interactive/drop-target sibling overlays, modals, `inert`, and ancestor clips are respected
+/// (passive non-interactive layers remain pointer-pass-through per `Pick::interactive`).
 fn pick_drop_zone(
     tx: &mut Tx,
     pointer: [f32; 2],
