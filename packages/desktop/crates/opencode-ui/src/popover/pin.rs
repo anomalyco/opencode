@@ -51,11 +51,12 @@ fn pinned_insets(prefer: Side, trigger: [f32; 4], window: [f32; 2], insets: [f32
 pub fn place_pinned(k: &Knobs, surface: El, anchor: &str, prefer: Side, align: Align, gap: f32) -> El {
     let [top, right, bottom, left] = crate::style::safe_area();
     let insets = [top, right, bottom.max(crate::style::keyboard_inset()), left];
-    let spot = rune::memo::layout_size("zoom").and_then(|window| {
+    let zoom = rune::memo::layout_size("zoom");
+    let spot = zoom.and_then(|window| {
         rune::memo::window_layout_with(anchor, move |trigger| pinned_insets(prefer, trigger, window, insets, gap))
     });
     let Some((side, room)) = spot else {
-        let surface = match rune::memo::layout_size("zoom") {
+        let surface = match zoom {
             Some([_, h]) if insets[0] > 0.0 || insets[2] > 0.0 => {
                 surface.max_h((h - insets[0] - insets[2] - 2.0 * MARGIN).max(0.0))
             }
