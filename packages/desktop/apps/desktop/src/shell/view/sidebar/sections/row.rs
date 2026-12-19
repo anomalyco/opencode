@@ -361,6 +361,11 @@ fn build_pill(
     };
     let end_clear = END_CLEAR + tail_extra;
     let show_draft = m.has_draft && !is_editing && drag_count.is_none();
+    // With no status the draft takes the end slot, as Recent's rows do (#72857), handing it to
+    // the ✕ under the pointer; beside a status, or with the ✕ always shown, it sits before the slot.
+    let draft_in_slot = show_draft && !has_status && !hover_none && !preview_only;
+    let has_mark = has_status || draft_in_slot;
+    let show_draft = show_draft && !draft_in_slot;
     let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
     let ink = if m.active { p.text } else if m.picked { p.muted } else { p.faint };
     let make_label = || text(m.face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
@@ -392,7 +397,7 @@ fn build_pill(
                 (false, true) => 8.0 + 16.0 + end_clear - 8.0,
                 (false, false) => 0.0,
             };
-            let rest_clear = if in_flow == 0.0 && (m.active || has_status || hover_none) {
+            let rest_clear = if in_flow == 0.0 && (m.active || has_mark || hover_none) {
                 end_clear
             } else {
                 0.0
@@ -416,7 +421,7 @@ fn build_pill(
         None if show_draft || m.heard.is_some() => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
         }
-        None if m.active || has_status || drag_count.is_some() || hover_none => {
+        None if m.active || has_mark || drag_count.is_some() || hover_none => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().mr(end_clear)
                 .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-end_clear))
         }
@@ -476,6 +481,7 @@ fn build_pill(
                     ),
                 )),
                 (_, status) => {
+                    let status = status.or_else(|| draft_in_slot.then(|| super::super::pins::draft_mark(p)));
                     let close = if hover_none {
                         close
                     } else {
