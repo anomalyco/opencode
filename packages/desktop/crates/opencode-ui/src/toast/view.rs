@@ -99,6 +99,11 @@ fn place_toast_card(
         // Behind the front one, as tall as it (`--front-toast-height`).
         card = card.h(height).clip_soft(0.0);
     }
+    if !content || !visible {
+        // Keep collapsed back-of-stack and overflow cards visually stacked while excluding their
+        // hidden content and controls from focus, hit-testing, and the accessibility tree.
+        card = card.inert().a11y_hidden();
+    }
     let (pulse_scale, scale_motion) = pulse.unwrap_or((1.0, MOVE));
     card.offset(0.0, -lift)
         .transition(presence_transition())
@@ -506,7 +511,7 @@ fn frame_base(p: &Pal, title: &str, body: El, progress: Option<f32>) -> El {
         .transition(Transition::none())
         .motion(Spring::NONE)
         .child(body)
-        .children(progress.map(|fraction| progress_bar(p, fraction)))
+        .children(progress.map(|fraction| progress_bar(p, title, fraction)))
 }
 
 /// The card's surface around `body`; each layout sets its own padding.
@@ -518,25 +523,34 @@ fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El 
 /// corners, on the kit's track. Filled in `icon-base`, the progress ring's ink
 /// (`ui.progressCircle`): the kit's active border barely shows on the dark toast.
 #[inline(never)]
-fn progress_bar(p: &Pal, fraction: f32) -> El {
+fn progress_bar(p: &Pal, title: &str, fraction: f32) -> El {
     let k = crate::palette::kit(p);
+    let clamped = if fraction.is_nan() || fraction <= 0.0 {
+        0.0
+    } else {
+        fraction.min(1.0)
+    };
+    let percent = (f64::from(clamped) * 100.0).round();
     let fill = el()
         .key("toast-progress-fill")
         .h_full()
-        .w_frac(fraction.clamp(0.0, 1.0))
+        .w_frac(clamped)
         .fill(p.icon)
         .a11y_hidden();
     let track = row()
         .key("toast-progress")
+        .role("progressbar")
+        .label(title.to_owned())
+        .range_value(percent, 0.0, 100.0)
+        .a11y_value(opencode_i18n::percent(f64::from(clamped)))
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
         .h(3.0)
         .fill(k.c.surface_base)
-        .a11y_hidden()
         .child(fill);
     el().key("toast-progress-clip")
+        .role("none")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .clip_rounded(8.0)
-        .a11y_hidden()
         .child(track)
 }
 

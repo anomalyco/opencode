@@ -57,6 +57,10 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let scrim = col().key("picker-model-scrim").absolute(0.0, 0.0).w_full().h_full().px(16.0).py(48.0).center()
         .fill(p.scrim)
         .transition(Transition::none())
+        // Omit the scrim's implicit modal `dialog` role (avoiding a nested dialog around
+        // `picker-model`) while keeping `.modal_tx` here for outside-click dismissal and flyout
+        // hover tracking.
+        .role("none")
         .focusable(false)
         .on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
@@ -86,9 +90,17 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
     let pk = s.pickers();
     let active_desc = flyout::active_option_key(s)
         .or_else(|| s.picker_active().map(|k| format!("option-{k}")));
-    let field = pop::search_field(p, "picker-search", &pk.search, opencode_i18n::t!("dialog.model.search.placeholder"))
+    let mut field = pop::search_field(p, "picker-search", &pk.search, opencode_i18n::t!("dialog.model.search.placeholder"))
         .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
-        .active_descendant(active_desc.unwrap_or_default())
+        .role("combobox")
+        .has_popup(rune::HasPopup::Listbox)
+        .auto_complete(rune::AutoComplete::List)
+        .expanded(true)
+        .controls("picker-options");
+    if let Some(id) = active_desc {
+        field = field.active_descendant(id);
+    }
+    let field = field
         .on_edit(|s: &mut S| &mut s.pickers_mut().search)
         .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
         .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx));
@@ -96,6 +108,7 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
     col()
         .key("picker-model")
         .role("dialog")
+        .a11y_modal()
         .label_static(opencode_i18n::t!("dialog.model.select.title"))
         .w_full()
         .shrink()
@@ -157,7 +170,7 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + 2.0 * LIST.inset + 1.0)).max(240.0);
     let total_h = exact_list_height(&items, ws_header.is_some());
     let window = pop::ViewportWindow::read("picker-scroll", "picker-options", max_vp_h).clamped(total_h, max_vp_h);
-    let mut list = pop::List::new("picker-options", LIST).stuck_headers(p).windowed(window);
+    let mut list = pop::List::new("picker-options", LIST).role("listbox").stuck_headers(p).windowed(window);
     let mut group = "";
     for item in &items {
         let mut is_first_in_group = false;
