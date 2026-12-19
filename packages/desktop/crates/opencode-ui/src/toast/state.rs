@@ -310,18 +310,18 @@ pub fn retitle<S: ToastHost>(s: &mut S, id: u64, title: &str, secs: f64) -> bool
 }
 
 #[inline(never)]
-fn prepare_update_in(
+fn prepare_update_in<'a>(
     s: &dyn inner::ToastOps,
     title: &str,
     description: Option<&str>,
-    old: Option<(&str, Option<&str>)>,
-    page: ToastPage,
+    page: &dyn Fn() -> ToastPage,
+    old: &dyn Fn() -> Option<(&'a str, Option<&'a str>)>,
     secs: Option<f64>,
 ) -> (ToastTimer, Option<String>) {
     let now = s.clock();
     // The stack holds every toast's time while spread out or hidden; a new time waits with them.
-    let held = s.stack_state().expanded() || page == ToastPage::Hidden;
-    let same_words = old == Some((title, description));
+    let held = s.stack_state().expanded() || page() == ToastPage::Hidden;
+    let same_words = old() == Some((title, description));
     prepare_update_meta(title, description, same_words, secs, held, now)
 }
 
@@ -349,17 +349,16 @@ pub fn update_id<S: ToastHost>(
         return false;
     };
     let key = entry_key(s, &entry, secs);
-    let stack = &s.toast().stack;
-    let old = match &stack.entries()[at].options {
-        Shown::Status(old) => Some((old.title.as_str(), old.description.as_deref())),
-        Shown::Uploads => None,
-    };
+    let s_ref: &S = s;
     let (timer, status) = prepare_update_in(
-        s,
+        s_ref,
         &entry.title,
         entry.description.as_deref(),
-        old,
-        stack.page(),
+        &|| s_ref.toast().stack.page(),
+        &|| match &s_ref.toast().stack.entries()[at].options {
+            Shown::Status(old) => Some((old.title.as_str(), old.description.as_deref())),
+            Shown::Uploads => None,
+        },
         secs,
     );
     let e = &mut s.toast_mut().stack.entries_mut()[at];
