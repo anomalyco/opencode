@@ -19,7 +19,7 @@ use opencode_feature_cold_pack::host::{
 use opencode_feature_cold_pack::inspect::ColdPackInspector;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::Slot;
-use opencode_kit::model::{JobKind, SessionInfo, Transcript};
+use opencode_kit::model::{JobKind, Message, SessionInfo, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 use rune::{Tracked, Tx, Waker};
@@ -284,6 +284,12 @@ impl ColdPackHost for App {
         edit: &mut dyn FnMut(&mut Transcript) -> Option<usize>,
     ) {
         self.transcript_edits.edit(&mut self.transcripts, id, |t| (edit(t), ()));
+    }
+
+    fn drop_messages_off_ui(&self, messages: Vec<Message>) {
+        if !messages.is_empty() {
+            opencode_ui::drop_off_ui(messages);
+        }
     }
 
     fn async_waker(&self) -> Option<Waker> {

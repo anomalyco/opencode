@@ -14,11 +14,12 @@
 //!   packable complete-turn prefix retains `>= 64 KiB`, always preserving the full newest turn,
 //!   unfinished todos, and saved scroll anchors) so switching back to a parked server remains
 //!   `0.00 ms`.
-//! - Compression runs off the UI thread via [`PackJobState`]: `prepare_pack_prefix` snapshots one
-//!   complete-turn prefix on the UI thread (`< 25 µs`), a `rune::task::spawn` worker compresses it
-//!   and wakes the window, and `finish_cold_pack_job` re-checks full `ColdPackInspector`
-//!   eligibility plus exact encoded-byte hash verification inside `apply_compressed_chunk` before
-//!   draining `..count` (discarding stale chunks harmlessly if anything mutated in flight).
+//! - Encoding and compression run off the UI thread on native via [`PackJobState`]:
+//!   `stage_pack_prefix` plans and clones one complete-turn prefix (zero decompression on the UI
+//!   thread), a `rune::task::spawn_background` worker encodes and compresses it (falling back to
+//!   `prepare_pack_prefix` on `wasm32` or inline), and `finish_cold_pack_job` re-checks full
+//!   `ColdPackInspector` eligibility plus zero-decompression storage-hash verification before
+//!   draining `..count` and offloading the drained messages via `ColdPackHost::drop_messages_off_ui`.
 //! - **The active tab** packs **only when completely idle** (`!tx.input_waiting()`, `!running`, no
 //!   running descendant, `!starts`, `!t.busy()`, `!has_unsettled_work`, `!line_reveal` draining,
 //!   cooled `>= 15 s` and past `UNPACK_GRACE`), bottom-pinned (`ends.at_end && !ends.due`),
@@ -42,7 +43,7 @@ use std::time::Duration;
 use opencode_kit::model::{ColdChunk, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
-use rune::{Tx, WakeKey};
+use rune::{Tx, WakeKey, Waker};
 
 use super::driver::{
     CompletedPackJob, DriverEffect, DriverEvent, PackJobEffect, PackJobEvent, PackJobStart,
@@ -449,39 +450,13 @@ pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
     };
     if let Some(cand) = chosen {
         let cushion = if cand.is_active || cand.is_live { ACTIVE_VEC_CUSHION } else { 0 };
-        let prepared = host
-            .refs()
-            .transcripts
-            .get(&cand.id)
-            .and_then(|t| t.prepare_pack_prefix(cand.keep_tail));
-        if let Some(prepared) = prepared {
-            if let Some(waker) = host.async_waker() {
-                let count = prepared.count();
-                let first_id = prepared.first_id().to_owned();
-                let last_id = prepared.last_id().to_owned();
-                let own_ver = host.transcript_own_version(&cand.id);
-                let (out, rx) = std::sync::mpsc::channel();
-                let spawned = rune::task::spawn_background("cold-pack", move || {
-                    let chunk = prepared.compress();
-                    if out.send(chunk).is_ok() {
-                        waker();
-                    }
-                });
-                if spawned.is_ok() {
+        if let Some(waker) = host.async_waker() {
+            match spawn_pack_job(host, active_server, cand, cushion, waker) {
+                SpawnPack::Started(start) => {
                     let effect = {
                         let refs = host.refs();
                         let mut driver = refs.driver.borrow_mut();
-                        driver.job.step(PackJobEvent::Start(PackJobStart {
-                            server: active_server,
-                            session: cand.id,
-                            count,
-                            first_id,
-                            last_id,
-                            own_ver,
-                            cushion,
-                            is_active: cand.is_active,
-                            rx,
-                        }));
+                        driver.job.step(PackJobEvent::Start(start));
                         step_driver(
                             &mut driver.state,
                             DriverEvent::Completed { next_due: None, fp, parked_fp: pfp },
@@ -491,16 +466,24 @@ pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
                     apply_driver_effect(tx, wake_key, effect);
                     return false;
                 }
-                next_due = min_instant(next_due, Some(now + CHUNK_PACE));
-            } else {
-                let count = prepared.count();
-                let first_id = prepared.first_id().to_owned();
-                let last_id = prepared.last_id().to_owned();
-                let chunk = prepared.compress();
-                if apply_chunk(host, &cand.id, chunk, &first_id, &last_id, count, cushion) {
-                    active_packed = cand.is_active;
+                SpawnPack::Rejected => {
                     next_due = min_instant(next_due, Some(now + CHUNK_PACE));
                 }
+                SpawnPack::Empty => {}
+            }
+        } else if let Some(prepared) = host
+            .refs()
+            .transcripts
+            .get(&cand.id)
+            .and_then(|t| t.prepare_pack_prefix(cand.keep_tail))
+        {
+            let count = prepared.count();
+            let first_id = prepared.first_id().to_owned();
+            let last_id = prepared.last_id().to_owned();
+            let chunk = prepared.compress();
+            if apply_chunk(host, &cand.id, chunk, &first_id, &last_id, count, cushion) {
+                active_packed = cand.is_active;
+                next_due = min_instant(next_due, Some(now + CHUNK_PACE));
             }
         }
     }
@@ -565,6 +548,71 @@ fn finish_cold_pack_phase(
     active_packed
 }
 
+enum SpawnPack {
+    Empty,
+    Rejected,
+    Started(PackJobStart),
+}
+
+fn spawn_pack_job(
+    host: &dyn ColdPackHost,
+    server: ServerKey,
+    cand: Candidate,
+    cushion: usize,
+    waker: Waker,
+) -> SpawnPack {
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some(item) =
+        host.refs().transcripts.get(&cand.id).and_then(|t| t.stage_pack_prefix(cand.keep_tail))
+    else {
+        return SpawnPack::Empty;
+    };
+    #[cfg(target_arch = "wasm32")]
+    let Some(item) =
+        host.refs().transcripts.get(&cand.id).and_then(|t| t.prepare_pack_prefix(cand.keep_tail))
+    else {
+        return SpawnPack::Empty;
+    };
+    let count = item.count();
+    let first_id = item.first_id().to_owned();
+    let last_id = item.last_id().to_owned();
+    let own_ver = host.transcript_own_version(&cand.id);
+    let (out, rx) = std::sync::mpsc::channel();
+    let spawned = rune::task::spawn_background("cold-pack", move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        match item.encode_and_compress() {
+            Some(chunk) => {
+                if out.send(chunk).is_ok() {
+                    waker();
+                }
+            }
+            None => {
+                drop(out);
+                waker();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if out.send(item.compress()).is_ok() {
+            waker();
+        }
+    });
+    if spawned.is_ok() {
+        SpawnPack::Started(PackJobStart {
+            server,
+            session: cand.id,
+            count,
+            first_id,
+            last_id,
+            own_ver,
+            cushion,
+            is_active: cand.is_active,
+            rx,
+        })
+    } else {
+        SpawnPack::Rejected
+    }
+}
+
 fn apply_chunk(
     host: &mut dyn ColdPackHost,
     id: &str,
@@ -575,14 +623,18 @@ fn apply_chunk(
     cushion: usize,
 ) -> bool {
     let mut slot = Some(chunk);
-    let mut packed = false;
+    let mut drained = None;
     host.edit_transcript(id, &mut |t| {
-        packed = slot
-            .take()
-            .is_some_and(|c| t.apply_compressed_chunk(c, first_id, last_id, count, cushion));
-        packed.then_some(0)
+        drained = slot.take().and_then(|c| {
+            t.apply_compressed_chunk_returning(c, first_id, last_id, count, cushion)
+        });
+        drained.is_some().then_some(0)
     });
-    packed
+    let Some(messages) = drained else { return false };
+    if !messages.is_empty() {
+        host.drop_messages_off_ui(messages);
+    }
+    true
 }
 
 fn pick_cold_candidate(
