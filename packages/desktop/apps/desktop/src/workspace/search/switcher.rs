@@ -748,7 +748,7 @@ impl Feature<App> for SwitcherFeature {
                 .with_key(|s, ev, tx| s.switcher_key(ev, tx))
                 .with_dismiss(|s, tx| {
                     tx.instant();
-                    close(s, true);
+                    close_with_tx(s, true, tx);
                 }),
         );
         builder.register_overlay(
@@ -768,7 +768,7 @@ impl Feature<App> for SwitcherFeature {
                 .after_key(OVERLAY_ID)
                 .with_dismiss(|s, tx| {
                     tx.instant();
-                    project::close(s, true);
+                    project::close_with_tx(s, true, tx);
                 }),
         );
         builder.add_setup("switcher.waker", |s, w| {

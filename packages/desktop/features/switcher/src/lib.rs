@@ -39,7 +39,7 @@ use opencode_ui::palette::Pal;
 use rune::machine::Seq;
 use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, Waker};
 
-pub use actions::{close, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
+pub use actions::{close, close_with_tx, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
 pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
 pub use entries::{
     ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
@@ -286,13 +286,15 @@ pub(crate) struct Reply<T> {
     pub items: Result<Vec<T>, ()>,
 }
 
-/// Command/file/session palette modal lifecycle (`open` + `restore_composer` + `pointer`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Command/file/session palette modal lifecycle (`open` + `restore_composer` + `restore_focus` + `pointer`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum SwitcherPhase {
     #[default]
     Closed,
     Open {
         restore_composer: bool,
+        /// Non-composer control focused before the palette opened, restored via `Tx::return_focus`.
+        restore_focus: Option<String>,
         /// The pointer's last point on a row: only a pointer that moved takes a row
         /// (`onMouseMove`'s movement check).
         pointer: Option<[f32; 2]>,
@@ -304,6 +306,7 @@ pub enum SwitcherPhase {
     /// `packages/ui/src/context/dialog.tsx:126-133,246-247,258-287`).
     Dispatching {
         restore_composer: bool,
+        restore_focus: Option<String>,
     },
 }
 
@@ -400,8 +403,8 @@ impl Switcher {
     }
 
     pub fn restore_composer(&self) -> bool {
-        match self.phase {
-            SwitcherPhase::Open { restore_composer, .. } | SwitcherPhase::Dispatching { restore_composer } => restore_composer,
+        match &self.phase {
+            SwitcherPhase::Open { restore_composer, .. } | SwitcherPhase::Dispatching { restore_composer, .. } => *restore_composer,
             SwitcherPhase::Closed => false,
         }
     }

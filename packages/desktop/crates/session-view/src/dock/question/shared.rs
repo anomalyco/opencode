@@ -294,6 +294,7 @@ fn custom_input_face(p: &Pal, edit: &TextEdit, spellcheck: bool, font: TextStyle
         .key("q-input")
         .spellcheck(spellcheck)
         .label(label)
+        .landmark_entry()
         .dir(rune::Direction::Auto)
         .dir_by_paragraph()
         .wrap_anywhere()

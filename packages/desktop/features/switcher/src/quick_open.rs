@@ -11,7 +11,7 @@ use opencode_ui::keymap::Bind;
 use rune::{KeyEvent, Tx};
 
 use crate::entries::{Action, Entry};
-use crate::{SwitcherHost, SwitcherMode, close, open_with_tx, servers};
+use crate::{SwitcherHost, SwitcherMode, close_with_tx, open_with_tx, servers};
 
 /// `RECENT_PROJECT_LIMIT`: the projects an empty query lists.
 pub const RECENT_PROJECTS: usize = 5;
@@ -31,7 +31,7 @@ pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     }
     if host.switcher().mode == SwitcherMode::QuickOpen {
         tx.instant();
-        close(host, true);
+        close_with_tx(host, true, tx);
     } else {
         open_quick_open(host, tx);
     }

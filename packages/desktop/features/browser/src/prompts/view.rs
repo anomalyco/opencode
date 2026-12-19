@@ -15,7 +15,7 @@ use rune::{El, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 
-use super::keys::handle_modal_key;
+use super::keys::{dismiss_modal, handle_modal_key};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI_MED, UI_SMALL};
 use super::super::host::{BrowserSurfaceHost, browser_panel_key};
@@ -348,6 +348,8 @@ fn modal_frame<H: BrowserSurfaceHost + 'static>(
         .radius(12.0)
         .fill(p.layer1)
         .elevate(p.overlay)
+        .modal(false, move |s: &mut H| dismiss_modal(s, tab_id))
+        .modal_scope("browser-page-stack")
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
             handle_modal_key(s, tab_id, ev, tx, true)
         })
