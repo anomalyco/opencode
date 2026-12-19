@@ -477,23 +477,13 @@ async fn try_live_find(
     query: &str,
     limit: usize,
 ) -> Option<Vec<String>> {
-    let url = format!(
-        "/api/fs/find?location%5Bdirectory%5D={}&query={}&type=file&limit={limit}",
-        opencode_search::query::percent_encode(directory),
-        opencode_search::query::percent_encode(query)
-    );
-    let v = server.get(&url).await.ok()?;
-    let arr = v["data"].as_array().or_else(|| v.as_array())?;
-    let mut seen = std::collections::HashSet::with_capacity(arr.len());
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        if item["type"].as_str() == Some("directory") {
-            continue;
-        }
-        let Some(raw) = item["path"].as_str().or_else(|| item.as_str()) else {
-            continue;
-        };
-        let norm = opencode_search::file_rank::normalize_path(raw);
+    let raw = opencode_kit::servers::fs::find_paths_opt(server, directory, query, true, Some(limit))
+        .await
+        .ok()??;
+    let mut seen = std::collections::HashSet::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
+    for path in raw {
+        let norm = opencode_search::file_rank::normalize_path(&path);
         if !norm.is_empty() && !seen.contains(&norm) {
             seen.insert(norm.clone());
             out.push(norm);

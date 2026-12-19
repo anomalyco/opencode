@@ -127,8 +127,7 @@ impl SuggestionsHost for App {
         ) {
             return;
         }
-        let m = self.kernel.slots.get_mut(&crate::mentions::MENTIONS);
-        crate::mentions::search::step(&mut m.seq, &mut m.search, crate::mentions::search::Event::Closed);
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).close_search();
     }
 
     fn on_command_trigger(&mut self) {

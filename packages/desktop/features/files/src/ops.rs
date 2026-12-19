@@ -780,18 +780,11 @@ pub fn request_sidebar_file_search(host: &mut dyn FilesHost) {
 
 /// Asks the server for `session_id`'s files that match `query`, once per query.
 pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
-    let (sid, q) = (session_id.to_owned(), query.trim().to_owned());
-    if q.is_empty() { return; }
-    let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
-    let server_base = watch::normalize_server_base(&srv.base).to_owned();
-    if server_base.is_empty() { return; }
-    let pane = host.files_mut();
-    let seq = {
-        let ws = pane.sessions.entry(sid.clone()).or_default();
-        if !ws.ask_search(&q) { return; }
-        pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
-        ws.search_seq = pane.find_seq;
-        pane.find_seq
-    };
-    crate::data::submit_file_search(pane, sid, server_base, srv, directory, seq, q);
+    crate::data::request_file_search(host, session_id, query, false);
+}
+
+/// Route-driven active-session file search used by the workspace tree view: defers while route
+/// side effects are armed and cancels stale route-driven fetches for other sessions.
+pub fn request_tree_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
+    crate::data::request_file_search(host, session_id, query, true);
 }

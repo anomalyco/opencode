@@ -192,6 +192,7 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
     {
         let pane = host.files_mut();
         pane.forget_video_auth_session(sid);
+        pane.clear_deferred_search(sid);
         if let Some(prev) = pane.find_fetches.remove(sid) {
             prev.cancel();
             shrink_if_empty(&mut pane.find_fetches);
@@ -491,28 +492,26 @@ pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
     let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
     let Some(file) = data["file"].as_str() else {
         let ev_dir = data["eventLocation"]["directory"].as_str();
-        if may_add && let Some(dir) = ev_dir.filter(|d| !d.is_empty()) {
-            clear_negative_dir(host, live_base.as_deref(), dir);
+        if let Some(dir) = ev_dir.filter(|d| !d.is_empty()) {
+            if may_add { clear_negative_dir(host, live_base.as_deref(), dir); }
+            else if let Some(base) = live_base.as_deref() { opencode_kit::servers::fs::invalidate_find_dir(base, dir); }
         }
         notify_workspace_tree(host, "", ev_dir);
         return;
     };
-    if may_add && !file.is_empty() {
+    if !file.is_empty() {
         if let Some(base) = live_base.as_deref() {
             let ev_dir = data["eventLocation"]["directory"].as_str().unwrap_or("");
-            let is_git = !ev_dir.is_empty()
-                && super::data::relative_path(file, ev_dir).is_some_and(|r| r == ".git" || r.starts_with(".git/"));
-            if !is_git {
-                opencode_kit::servers::fs::invalidate_file(base, ev_dir, file);
-            }
+            let is_git = !ev_dir.is_empty() && super::data::relative_path(file, ev_dir).is_some_and(|r| r == ".git" || r.starts_with(".git/"));
+            if !is_git { if may_add { opencode_kit::servers::fs::invalidate_file(base, ev_dir, file); } else { opencode_kit::servers::fs::invalidate_find_file(base, ev_dir, file); } }
         }
-        let shown = host.active_session_id().map(str::to_owned);
-        let shown_changed = {
+        if may_add {
+            let shown = host.active_session_id().map(str::to_owned);
             let pane = host.files_untracked();
-            pane.replies.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref())
-                | pane.media.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref())
-        };
-        notify_reply_links_cleared(host, shown_changed);
+            let shown_changed = pane.replies.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref())
+                | pane.media.clear_negative_for_file(live_base.as_deref(), file, shown.as_deref());
+            notify_reply_links_cleared(host, shown_changed);
+        }
     }
     let mut reads = Vec::new();
     let mut refresh_sessions = Vec::new();
