@@ -318,6 +318,15 @@ describe("WebFetchTool helpers", () => {
     expect(WebFetchTool.convertHTMLToMarkdown(`<a href="/a">x<a href="/b">y</a>z</a>`)).toBe(`[x](/a)[y](/b)z`)
   })
 
+  test("keeps anchors without href as transparent containers", () => {
+    expect(
+      WebFetchTool.convertHTMLToMarkdown(
+        `<p><a id="section"></a>See <a>Overview</a> and <code>A<a>B</a>C</code>.</p>`,
+      ),
+    ).toBe("See Overview and `ABC`.")
+    expect(WebFetchTool.convertHTMLToMarkdown(`<a href="">empty</a>`)).toBe(`[empty]()`)
+  })
+
   test("keeps emphasis whitespace through neutral wrappers", () => {
     expect(WebFetchTool.convertHTMLToMarkdown(`<p>a<strong><span> bold</span></strong>c</p>`)).toBe(`a **bold** c`)
   })
