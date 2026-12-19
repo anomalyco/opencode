@@ -68,6 +68,15 @@ function Read-OptionValue([string]$Name, [bool]$HasInline, [string]$Inline, [ref
   return [string]$RawArgs[$Index.Value]
 }
 
+function Assert-NoSwitchValue([string]$Name, [bool]$HasColon, [int]$Index, [object[]]$RawArgs) {
+  # `pwsh -File` strips `:` from `-Switch:false` / `-Switch:$false` and appends a boxed [bool] token;
+  # interactive `&` keeps the trailing `:` on the switch token itself.
+  $hasBoolNext = ($Index + 1 -lt $RawArgs.Count) -and ($RawArgs[$Index + 1] -is [bool])
+  if ($HasColon -or $hasBoolNext) {
+    Fail "$Name is a switch and does not accept a ':' value (omit it to disable)."
+  }
+}
+
 $RunePath = $env:RUNE
 $Out = ''
 $AllWorkspace = $false
@@ -91,10 +100,12 @@ for ($i = 0; $i -lt $Args.Count; $i++) {
   }
 
   $optName = $tok
+  $hasColon = $false
   $hasInline = $false
   $inlineVal = ''
   $colon = $tok.IndexOf(':')
   if ($colon -gt 0) {
+    $hasColon = $true
     $optName = $tok.Substring(0, $colon)
     $after = $tok.Substring($colon + 1)
     # In interactive `& script.ps1 -Opt:val`, PowerShell splits `-Opt:` and `val` into two tokens.
@@ -104,16 +115,16 @@ for ($i = 0; $i -lt $Args.Count; $i++) {
   switch ($optName) {
     '-RunePath'      { $RunePath = Read-OptionValue '-RunePath' $hasInline $inlineVal ([ref]$i) $Args }
     '-Out'           { $Out = Read-OptionValue '-Out' $hasInline $inlineVal ([ref]$i) $Args }
-    '-AllWorkspace'  { $AllWorkspace = $true }
-    '-AllowMismatch' { $AllowMismatch = $true }
-    '-Sccache'       { $Sccache = $true }
-    '-SnapshotLock'  { $SnapshotLock = $true }
-    '-Check'         { $Check = $true }
-    '-Restore'       { $Restore = $true }
-    '-Force'         { $Force = $true }
-    '-Help'          { Write-Usage; exit 0 }
-    '-h'             { Write-Usage; exit 0 }
-    '--help'         { Write-Usage; exit 0 }
+    '-AllWorkspace'  { Assert-NoSwitchValue '-AllWorkspace' $hasColon $i $Args; $AllWorkspace = $true }
+    '-AllowMismatch' { Assert-NoSwitchValue '-AllowMismatch' $hasColon $i $Args; $AllowMismatch = $true }
+    '-Sccache'       { Assert-NoSwitchValue '-Sccache' $hasColon $i $Args; $Sccache = $true }
+    '-SnapshotLock'  { Assert-NoSwitchValue '-SnapshotLock' $hasColon $i $Args; $SnapshotLock = $true }
+    '-Check'         { Assert-NoSwitchValue '-Check' $hasColon $i $Args; $Check = $true }
+    '-Restore'       { Assert-NoSwitchValue '-Restore' $hasColon $i $Args; $Restore = $true }
+    '-Force'         { Assert-NoSwitchValue '-Force' $hasColon $i $Args; $Force = $true }
+    '-Help'          { Assert-NoSwitchValue '-Help' $hasColon $i $Args; Write-Usage; exit 0 }
+    '-h'             { Assert-NoSwitchValue '-h' $hasColon $i $Args; Write-Usage; exit 0 }
+    '--help'         { Assert-NoSwitchValue '--help' $hasColon $i $Args; Write-Usage; exit 0 }
     default          { Fail "unknown option '$tok' (pass '--' before Cargo flags starting with '-')." }
   }
 }
@@ -128,10 +139,8 @@ $backupPath = Join-Path $targetDir 'Cargo.lock.pre-rune-patch'
 
 $outFull = if ([string]::IsNullOrWhiteSpace($Out)) {
   Join-Path $targetDir 'local-rune-patch.toml'
-} elseif ([System.IO.Path]::IsPathRooted($Out)) {
-  [System.IO.Path]::GetFullPath($Out)
 } else {
-  [System.IO.Path]::GetFullPath((Join-Path $callerCwd $Out))
+  [System.IO.Path]::GetFullPath($Out, $callerCwd)
 }
 
 function Test-BytesEqual([string]$PathA, [string]$PathB) {
@@ -333,7 +342,7 @@ function Resolve-WorkspaceDirs([string]$BaseDir, [string[]]$Patterns, [string[]]
     $norm = ($pat.Replace('\', '/')).TrimEnd('/')
     if (-not $norm) { continue }
     $candidates = if ($norm -match '[*?\[]') {
-      @(Get-ChildItem -Path (Join-Path $BaseDir $norm) -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+      @(Get-ChildItem -Path (Join-Path ([System.Management.Automation.WildcardPattern]::Escape($BaseDir)) $norm) -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     } else {
       $full = Join-Path $BaseDir $norm
       if (Test-Path -LiteralPath $full -PathType Container) { @($full) } else { @() }
@@ -569,11 +578,14 @@ if ($Sccache) {
       @{ From = $root; To = '/w' }
     )
   }
-  Push-Location $root
+  Push-Location -LiteralPath $root
   try {
     $sc = Resolve-CargoSccache -Caller 'patch-local-rune' -Remaps $remaps
   } finally {
     Pop-Location
+  }
+  if ($sc.Applied -and (-not $sc.HasAllowIncremental)) {
+    Write-Warning 'patch-local-rune: SCCACHE_ALLOW_INCREMENTAL is not set; Cargo builds [patch] path dependencies incrementally under dev/dev-fast, which sccache skips by default. Set SCCACHE_ALLOW_INCREMENTAL=cache (sccache >= 0.21) or pass --config profile.dev.incremental=false (perf/release-quick/release already set incremental = false).'
   }
 }
 
@@ -650,14 +662,14 @@ foreach ($a in $CargoArgs) {
   }
 }
 
-$createdBackup = New-CargoLockSnapshot
-if (-not $createdBackup) {
-  Write-Warning "patch-local-rune: keeping existing Cargo.lock backup at $backupPath; Cargo.lock will not be auto-restored on exit (run with -Restore when finished)."
-}
-
+$createdBackup = $false
 $sccacheState = $null
-Push-Location $root
+Push-Location -LiteralPath $root
 try {
+  $createdBackup = New-CargoLockSnapshot
+  if (-not $createdBackup) {
+    Write-Warning "patch-local-rune: keeping existing Cargo.lock backup at $backupPath; Cargo.lock will not be auto-restored on exit (run with -Restore when finished)."
+  }
   if ($null -ne $sc) {
     $sccacheState = Enter-CargoSccacheEnv -Config $sc
   }

@@ -14,9 +14,10 @@ function Read-CargoUserConfig {
     HasBuildRustflags = $false
     HasBasedirs       = $false
     Basedirs          = ''
-    HasVerbatim       = $false
-    Verbatim          = ''
-    Unparseable       = $false
+    HasVerbatim         = $false
+    Verbatim            = ''
+    HasAllowIncremental = $false
+    Unparseable         = $false
   }
   $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
   $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } elseif ($homeDir) { Join-Path $homeDir '.cargo' } else { $null }
@@ -43,6 +44,9 @@ const readEnv = (k) => {
 };
 const bd = readEnv("SCCACHE_BASEDIRS");
 const vb = readEnv("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS");
+const aiRaw = env["SCCACHE_ALLOW_INCREMENTAL"];
+const hasAi = (typeof aiRaw === "string" && aiRaw.trim().length > 0) ||
+  !!(aiRaw && typeof aiRaw === "object" && typeof aiRaw.value === "string" && aiRaw.value.trim().length > 0);
 const hasBuildRf = !!(cfg && typeof cfg.build === "object" && cfg.build !== null && Object.prototype.hasOwnProperty.call(cfg.build, "rustflags"));
 console.log(JSON.stringify({
   HasBuildRustflags: hasBuildRf,
@@ -50,6 +54,7 @@ console.log(JSON.stringify({
   Basedirs: bd.val,
   HasVerbatim: vb.has,
   Verbatim: vb.val,
+  HasAllowIncremental: hasAi,
   Unparseable: !(bd.ok && vb.ok),
 }));
 '@
@@ -72,6 +77,10 @@ def read_env(k):
     return (True, "", False)
 bd = read_env("SCCACHE_BASEDIRS")
 vb = read_env("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS")
+ai_raw = env.get("SCCACHE_ALLOW_INCREMENTAL")
+has_ai = (isinstance(ai_raw, str) and bool(ai_raw.strip())) or (
+    isinstance(ai_raw, dict) and isinstance(ai_raw.get("value"), str) and bool(ai_raw["value"].strip())
+)
 build = cfg.get("build")
 has_brf = isinstance(build, dict) and "rustflags" in build
 print(json.dumps({
@@ -80,6 +89,7 @@ print(json.dumps({
     "Basedirs": bd[1],
     "HasVerbatim": vb[0],
     "Verbatim": vb[1],
+    "HasAllowIncremental": has_ai,
     "Unparseable": not (bd[2] and vb[2]),
 }))
 '@
@@ -96,9 +106,10 @@ print(json.dumps({
     $res.HasBuildRustflags = [bool]$obj.HasBuildRustflags
     $res.HasBasedirs       = [bool]$obj.HasBasedirs
     $res.Basedirs          = [string]$obj.Basedirs
-    $res.HasVerbatim       = [bool]$obj.HasVerbatim
-    $res.Verbatim          = [string]$obj.Verbatim
-    $res.Unparseable       = [bool]$obj.Unparseable
+    $res.HasVerbatim         = [bool]$obj.HasVerbatim
+    $res.Verbatim            = [string]$obj.Verbatim
+    $res.HasAllowIncremental = [bool]$obj.HasAllowIncremental
+    $res.Unparseable         = [bool]$obj.Unparseable
   } catch {
     $res.Unparseable = $true
   }
@@ -111,11 +122,12 @@ function Resolve-CargoSccache {
     [Parameter(Mandatory)][hashtable[]]$Remaps
   )
   $res = @{
-    Applied    = $false
-    Basedirs   = ''
-    Verbatim   = ''
-    HostTriple = ''
-    Rustflags  = [string[]]@()
+    Applied             = $false
+    Basedirs            = ''
+    Verbatim            = ''
+    HasAllowIncremental = $false
+    HostTriple          = ''
+    Rustflags           = [string[]]@()
   }
 
   $hadBasedirs = Test-Path Env:SCCACHE_BASEDIRS
@@ -171,6 +183,7 @@ function Resolve-CargoSccache {
   $res.Applied = $true
   $res.Basedirs = $basedirsList -join $sep
   $res.Verbatim = $verbatimList -join ','
+  $res.HasAllowIncremental = ((Test-Path Env:SCCACHE_ALLOW_INCREMENTAL) -and (-not [string]::IsNullOrWhiteSpace([string]$env:SCCACHE_ALLOW_INCREMENTAL))) -or $cfg.HasAllowIncremental
 
   $hasGlobalFlags = (Test-Path Env:RUSTFLAGS) -or
                     (Test-Path Env:CARGO_ENCODED_RUSTFLAGS) -or
@@ -185,7 +198,8 @@ function Resolve-CargoSccache {
     Write-Warning "${Caller}: rustc not found on PATH; skipping --remap-path-prefix injection."
     return $res
   }
-  $hostLine = & rustc -vV 2>$null | Select-String '^host: ' | Select-Object -First 1
+  $hostMatches = @(& rustc -vV 2>$null | Select-String '^host: ')
+  $hostLine = if ($hostMatches.Count -gt 0) { $hostMatches[0] } else { $null }
   $hostTriple = if ($LASTEXITCODE -eq 0 -and $hostLine) { ($hostLine.Line -replace '^host: ', '').Trim() } else { '' }
   if ([string]::IsNullOrWhiteSpace($hostTriple)) {
     Write-Warning "${Caller}: unable to determine rustc host triple; skipping --remap-path-prefix injection."
