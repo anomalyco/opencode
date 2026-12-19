@@ -482,6 +482,18 @@ impl ColdStr {
         }
     }
 
+    /// Returns `(discriminant, raw_len, bytes)` of the in-memory representation for zero-allocation,
+    /// zero-decompression hashing; any storage-state transition changes the discriminant.
+    #[inline]
+    pub(crate) fn raw_hash_parts(&self) -> (u8, usize, &[u8]) {
+        match self {
+            Self::Empty => (0, 0, &[]),
+            Self::Plain(s) => (1, s.len(), s.as_bytes()),
+            Self::Incompressible(s) => (2, s.len(), s.as_bytes()),
+            Self::Compressed { raw_len, data } => (3, *raw_len as usize, &data[..]),
+        }
+    }
+
     #[inline]
     pub(crate) fn as_cow(&self) -> Cow<'_, str> {
         match self {
