@@ -150,7 +150,7 @@ fn step_later_turn(state: &mut LaterTurn, event: LaterTurnEvent) -> LaterTurnEff
         (TurnCommit::Visible, _) | (_, StepOutcome::Visible) => TurnCommit::Visible,
         _ => TurnCommit::Quiet,
     };
-    if matches!(outcome, StepOutcome::Empty) || !has_more {
+    if !has_more {
         *state = LaterTurn::Done {
             commit,
             end: TurnEnd::Drained,
@@ -159,7 +159,10 @@ fn step_later_turn(state: &mut LaterTurn, event: LaterTurnEvent) -> LaterTurnEff
             commit,
             end: TurnEnd::Drained,
         }
-    } else if over_budget || input_waiting {
+    } else if matches!(outcome, StepOutcome::Empty | StepOutcome::Visible)
+        || over_budget
+        || input_waiting
+    {
         *state = LaterTurn::Done {
             commit,
             end: TurnEnd::Yielded,
@@ -334,32 +337,46 @@ pub(super) fn enqueue_slice_items(host: &mut dyn PluginBootHost, batch: Vec<Boot
     }
 }
 
-/// Opportunistically kicks off off-thread precompiles for the next queued dormant wake targets so
-/// compilation overlaps with the yielded frame between boot slices.
+/// Opportunistically kicks off speculative off-thread precompiles (capped at `MAX_IN_FLIGHT`)
+/// for the next queued `BootSliceQueue` and `boot.later()` targets between boot slices.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn warm_next_slice_targets(host: &mut dyn PluginBootHost) {
     if host.query(HostQuery::Headless) {
         return;
     }
-    let next_ids: Vec<String> = host
-        .boot_slice_untracked()
-        .map(|q| {
-            q.items
-                .iter()
-                .filter_map(|item| match item {
-                    BootSliceItem::AppHalf(id)
-                    | BootSliceItem::WakeUse(id)
-                    | BootSliceItem::AdoptAndWake(id) => Some(id.clone()),
-                    BootSliceItem::AdoptLater(_)
-                    | BootSliceItem::WakeSettings
-                    | BootSliceItem::NotifyOpenPicker
-                    | BootSliceItem::FolderEntry { .. }
-                    | BootSliceItem::FinishFolders => None,
-                })
-                .take(4)
-                .collect()
-        })
-        .unwrap_or_default();
+    const WARM_LOOKAHEAD: usize = 4;
+    let mut next_ids: Vec<String> = Vec::with_capacity(WARM_LOOKAHEAD);
+    if let Some(q) = host.boot_slice_untracked() {
+        for item in &q.items {
+            if next_ids.len() >= WARM_LOOKAHEAD {
+                break;
+            }
+            let id = match item {
+                BootSliceItem::AppHalf(id)
+                | BootSliceItem::WakeUse(id)
+                | BootSliceItem::AdoptAndWake(id)
+                | BootSliceItem::AdoptLater(id) => id,
+                BootSliceItem::WakeSettings
+                | BootSliceItem::NotifyOpenPicker
+                | BootSliceItem::FolderEntry { .. }
+                | BootSliceItem::FinishFolders => continue,
+            };
+            if !next_ids.iter().any(|seen| seen == id) {
+                next_ids.push(id.clone());
+            }
+        }
+    }
+    if next_ids.len() < WARM_LOOKAHEAD {
+        for f in host.boot(ReadMode::Untracked).later() {
+            if next_ids.len() >= WARM_LOOKAHEAD {
+                break;
+            }
+            let id = &f.manifest.id;
+            if !next_ids.iter().any(|seen| seen == id) {
+                next_ids.push(id.clone());
+            }
+        }
+    }
     for id in &next_ids {
         host.run(BootAction::PrecompileDormant(id));
     }
@@ -471,8 +488,8 @@ fn step_one_slice_item(
 
 /// Runs deferred native plugin boot steps: first drains queued wake/app-half/folder items (at most
 /// one active plugin per turn, skipping already-satisfied no-ops inside [`LATER_TURN_BUDGET`]),
-/// then drains `boot.later()` within [`LATER_TURN_BUDGET`] (yielding immediately when user input
-/// is waiting) and re-queuing [`start_one_later`] if work remains.
+/// then drains `boot.later()` (yielding after one visible plugin, when [`LATER_TURN_BUDGET`]
+/// elapses, or when user input is waiting) and re-queuing [`start_one_later`] if work remains.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_later_slice(host: &mut dyn PluginBootHost, tx: &mut Tx) -> TurnCommit {
     if host
@@ -545,7 +562,10 @@ pub(super) fn run_later_slice(host: &mut dyn PluginBootHost, tx: &mut Tx) -> Tur
             LaterTurnEffect::Continue => {}
             LaterTurnEffect::Finish { commit, end } => {
                 match end {
-                    TurnEnd::Yielded => schedule_later_slice(host),
+                    TurnEnd::Yielded => {
+                        warm_next_slice_targets(host);
+                        schedule_later_slice(host);
+                    }
                     TurnEnd::Drained => host.run(BootAction::OnLaterDrained),
                 }
                 return commit;

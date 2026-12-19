@@ -59,14 +59,12 @@ pub(super) fn start(host: &mut dyn PluginLifecycleHost, i: usize) {
             host.load_store_native_async(id);
             return;
         }
-        // `tx: None` signals the initial `Life::Loading` wake so live windows without ready
-        // bytecode route through `precompile::start_for_loading` + `on_native_loading_ready`.
         host.run(A::EnsureEngineAndStartLoaded { index: i, tx: None });
     }
 }
 
-/// Resumes native plugin startup once `stores::load` or a `!needs_store` off-thread precompile
-/// (or its bounded wait timeout) has settled for plugin `id`.
+/// Resumes native plugin startup once `stores::load` (and any overlapped off-thread precompile or
+/// its bounded wait timeout) has settled for plugin `id`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
     let Some(i) = host.find_plugin_by(FindPlugin::Id(id)) else {
@@ -161,8 +159,9 @@ fn start_app_half_host(host: &mut dyn PluginLifecycleVmHost, id: &str) -> bool {
 
 /// Both first-frame boot and the last macOS window can start a plugin before its window half.
 fn start_deferred_app_half_host(host: &dyn PluginLifecycleVmHost, found: &Found, entry: &str) {
-    let (catalogs, sources, compiled) =
-        host.resolve_app_half(&found.manifest.id, &found.origin, None, entry);
+    let catalogs = found.origin.own_catalogs();
+    let folder = plugin_folder(&found.origin, &found.manifest.id);
+    let sources = host.origin_scripts(&found.manifest.id, &found.origin, &folder, entry);
     let options = Arc::new(found.options.clone().unwrap_or_else(|| Value::Object(Map::new())));
     host.ensure_app_half(AppHalfEnsure {
         tier: found.tier,
@@ -170,7 +169,7 @@ fn start_deferred_app_half_host(host: &dyn PluginLifecycleVmHost, found: &Found,
         catalogs,
         origin: &found.origin,
         sources,
-        compiled,
+        compiled: None,
         options,
         provenance: found.provenance.clone(),
     });
@@ -181,8 +180,6 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
     let id = host.plugin_id(i).to_owned();
     if host.query(Q::IsDisabled(&id)) || sync::has_pending_teardown(&id) {
         host.run(A::SetLifeDisabled(i));
-        #[cfg(not(target_arch = "wasm32"))]
-        host.run_ro(R::ClearPrecompile(&id));
         host.run(A::MarkLifecycleDirty);
         #[cfg(not(target_arch = "wasm32"))]
         host.run(A::NotifyBrowserPluginChanged(&id));
@@ -190,8 +187,6 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
     }
     if !host.plugin_summary(i).is_some_and(|s| s.trust_allows) {
         host.run(A::SetLifeAwaitingTrust(i));
-        #[cfg(not(target_arch = "wasm32"))]
-        host.run_ro(R::ClearPrecompile(&id));
         host.run(A::MarkLifecycleDirty);
         return;
     }

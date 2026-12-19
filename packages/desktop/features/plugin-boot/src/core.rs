@@ -240,6 +240,7 @@ fn enqueue_start_later_slices(host: &mut dyn PluginBootHost) {
         enqueue_slice_items(host, batch);
         warm_next_slice_targets(host);
     } else if !host.boot(ReadMode::Untracked).later().is_empty() {
+        warm_next_slice_targets(host);
         schedule_later_slice(host);
     }
 }
@@ -400,8 +401,8 @@ fn fail_remaining_slots(ready: &[(std::sync::Mutex<CompileSlot>, std::sync::Cond
     }
 }
 
-/// Precompiles and adopts a multi-plugin batch synchronously for headless non-realtime boot in
-/// deterministic `found` order while pipelining background compilation across CPU cores:
+/// Precompiles and adopts a multi-plugin batch in deterministic `found` order while pipelining
+/// background compilation across CPU cores with main-thread VM startup:
 /// - Background workers (`std::thread::scope`) compile jobs `1..` concurrently (capped at 3 outer
 ///   workers: empirically optimal on multi-core hosts to balance cross-plugin parallelism against
 ///   per-plugin `Sources::compile()` fan-out).
@@ -563,7 +564,7 @@ fn adopt_pipelined(host: &mut dyn PluginBootHost, found: Vec<Found>) {
 /// an installed one can't, and shows refused beside it.
 pub(super) fn adopt(host: &mut dyn PluginBootHost, found: Vec<Found>) {
     #[cfg(not(target_arch = "wasm32"))]
-    if found.len() >= 2 && is_headless_sync(host) {
+    if found.len() >= 2 {
         return adopt_pipelined(host, found);
     }
     for found in found {
