@@ -55,6 +55,69 @@ fn named_key(name: &str) -> Option<NamedKey> {
     })
 }
 
+/// A modifier pressed or released on its own, named by its DOM `code`.
+struct ModifierKey {
+    /// Windows virtual-key code the page sees as `keyCode` (`VK_SHIFT`, `VK_CONTROL`, `VK_MENU`,
+    /// `VK_LWIN` / `VK_RWIN`).
+    vk: i32,
+    /// The side's own virtual-key code (`VK_LSHIFT`, ...), for its Windows scan code.
+    sided_vk: i32,
+    /// macOS `kVK_*` code (`kVK_Shift` 56, `kVK_RightShift` 60, ...).
+    mac_code: i32,
+    /// Linux XKB keycode (evdev + 8).
+    xkb_code: i32,
+    left: bool,
+}
+
+const fn modifier(vk: i32, sided_vk: i32, mac_code: i32, xkb_code: i32, left: bool) -> ModifierKey {
+    ModifierKey { vk, sided_vk, mac_code, xkb_code, left }
+}
+
+fn modifier_key(name: &str) -> Option<ModifierKey> {
+    Some(match name {
+        "ShiftLeft" => modifier(0x10, 0xA0, 56, 50, true),
+        "ShiftRight" => modifier(0x10, 0xA1, 60, 62, false),
+        "ControlLeft" => modifier(0x11, 0xA2, 59, 37, true),
+        "ControlRight" => modifier(0x11, 0xA3, 62, 105, false),
+        "AltLeft" => modifier(0x12, 0xA4, 58, 64, true),
+        "AltRight" => modifier(0x12, 0xA5, 61, 108, false),
+        "MetaLeft" => modifier(0x5B, 0x5B, 55, 133, true),
+        "MetaRight" => modifier(0x5C, 0x5C, 54, 134, false),
+        _ => return None,
+    })
+}
+
+/// Sends a lone modifier's press or release. `modifiers` holds the modifiers after the change
+/// (Shift's press has Shift down, its release doesn't), as AppKit's `flagsChanged` does. With
+/// `character == 0` CEF's macOS `SendKeyEvent` builds an `NSEventTypeFlagsChanged`, and Chromium
+/// tells the press from the release by whether that key's flag is still down.
+fn send_modifier(host: &BrowserHost, down: bool, spec: &ModifierKey, modifiers: u32) {
+    let native = if cfg!(target_os = "linux") {
+        spec.xkb_code
+    } else {
+        native_key_code(spec.sided_vk, spec.mac_code)
+    };
+    let side = if spec.left {
+        sys::cef_event_flags_t::EVENTFLAG_IS_LEFT
+    } else {
+        sys::cef_event_flags_t::EVENTFLAG_IS_RIGHT
+    };
+    let ev = KeyEvent {
+        type_: KeyEventType::from(if down {
+            sys::cef_key_event_type_t::KEYEVENT_RAWKEYDOWN
+        } else {
+            sys::cef_key_event_type_t::KEYEVENT_KEYUP
+        }),
+        modifiers: modifiers | crate::handlers::event_flag(side),
+        windows_key_code: spec.vk,
+        native_key_code: native,
+        character: 0,
+        unmodified_character: 0,
+        ..Default::default()
+    };
+    with_synthetic_current_event(|| host.send_key_event(Some(&ev)));
+}
+
 pub fn send_key(
     host: &BrowserHost,
     down: bool,
@@ -62,6 +125,12 @@ pub fn send_key(
     named: Option<&str>,
     modifiers: u32,
 ) {
+    if text.is_none()
+        && let Some(spec) = named.and_then(modifier_key)
+    {
+        send_modifier(host, down, &spec, modifiers);
+        return;
+    }
     if let Some(s) = text {
         for ch in s.chars() {
             let vk = ascii_vk(ch);

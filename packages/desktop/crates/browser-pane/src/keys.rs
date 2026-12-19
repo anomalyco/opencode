@@ -2,7 +2,7 @@
 
 use std::sync::{LazyLock, RwLock};
 
-use rune::{Key, KeyEvent, Keybind, Tx};
+use rune::{Key, KeyEvent, Keybind, Modifier, Tx};
 
 /// The app's tab keys: Alt+↑/↓ (with Shift, unread ones) and Ctrl+Tab.
 static TAB_KEYS: LazyLock<Keybind> =
@@ -129,4 +129,22 @@ pub(crate) fn named_key_str(key: &Key) -> Option<&'static str> {
         Key::PageDown => Some("PageDown"),
         _ => None,
     }
+}
+
+/// The engine's name (the DOM `code`) for a modifier pressed or released on its own
+/// (`Key::Modifier`), so a page sees Shift, Control, Alt and Meta `keydown` / `keyup` the way a
+/// browser delivers them. Modifiers the page has no key for (Fn, Hyper, AltGraph) stay with the app.
+pub(crate) fn modifier_key_str(key: &Key) -> Option<&'static str> {
+    let Key::Modifier { modifier, .. } = key else { return None };
+    Some(match modifier {
+        Modifier::ShiftLeft => "ShiftLeft",
+        Modifier::ShiftRight => "ShiftRight",
+        Modifier::ControlLeft => "ControlLeft",
+        Modifier::ControlRight => "ControlRight",
+        Modifier::AltLeft => "AltLeft",
+        Modifier::AltRight => "AltRight",
+        Modifier::SuperLeft => "MetaLeft",
+        Modifier::SuperRight => "MetaRight",
+        _ => return None,
+    })
 }
