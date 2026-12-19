@@ -316,6 +316,7 @@ impl RestoreHost for App {
     fn set_saved_routed_child(&mut self, session: Option<String>) { crate::launch::saved::page_tab::said(self, session); }
     fn tab_key_by_uid(&self, uid: &str) -> Option<TabKey> { self.tab(uid).map(crate::tabs::Tab::key) }
     fn tab_key_by_id(&self, id: &str) -> Option<TabKey> { self.tabs.iter().find(|t| t.id == id).map(crate::tabs::Tab::key) }
+    fn tab_server_by_id(&self, id: &str) -> Option<ServerKey> { self.tabs.iter().find(|t| t.id == id).map(|t| t.server.clone()) }
     fn session_tab_ids(&self) -> Vec<String> { self.tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.clone()).collect() }
     fn restore_closed_tabs(&mut self, closed: &[ClosedTab]) { *self.gestures.closed = crate::tabs::Closed::from_doc(closed); }
 
@@ -544,24 +545,19 @@ impl persist::RestoreSideHost for App {
     fn as_restore_host(&self) -> &dyn RestoreHost { self }
     fn as_restore_host_mut(&mut self) -> &mut dyn RestoreHost { self }
 
-    fn persist_hot_side(&mut self, is_hot: &dyn Fn(&str) -> bool, sync: bool) -> bool {
+    fn persist_hot_side(&mut self, hot_ids: &[&str], sync: bool) -> bool {
         if self.window.id.is_empty() { return false; }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
-        let stamp = side.stamp_hash_where(is_hot);
+        let stamp = side.stamp_hash_keys(hot_ids);
         let track = &self.kernel.slots.untracked(&SIDE_PERSIST).hot;
         if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) { return false; }
         let ns = opencode_storage::window_namespace(&self.window.id);
         // Browser builds have no OS worker threads and `pagehide` cannot drain JSPI fibers, so
         // keep dirty writes synchronous on `wasm32` while unchanged ticks still short-circuit above.
         if sync || cfg!(target_arch = "wasm32") {
-            let value = side.to_json_where(is_hot);
-            track.write_sync(&ns, "side", &value);
-        } else {
-            let snap = side.snapshot_where(is_hot);
-            if !track.dispatch_async(self, ns.clone(), "side", snap) {
-                let value = side.to_json_where(is_hot);
-                track.write_sync(&ns, "side", &value);
-            }
+            track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
+        } else if !track.dispatch_async(self, ns.clone(), "side", side.snapshot_sorted_keys(hot_ids)) {
+            track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
         }
         track.stamp.set(Some(stamp));
         true
