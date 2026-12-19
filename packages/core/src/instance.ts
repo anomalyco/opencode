@@ -183,6 +183,11 @@ const vanillaReplacements: LayerNode.Replacements = [
 
 // One instance is one compiled, fresh copy of the graph standing on a directory.
 export function layer(ref: Location.Ref, options: Options = {}): Layer.Layer<Services, Error> {
+  // No directory can contain a NUL byte, but the host filesystem throws on one instead of reporting it missing.
+  if (ref.directory.includes("\u0000"))
+    return Layer.unwrap(
+      Effect.fail(new FileSystem.DirectoryNotFoundError({ directory: ref.directory, cause: "NUL byte in path" })),
+    )
   const startedAt = performance.now()
   // Ordered: vanilla defaults, then caller replacements (which win over the
   // defaults), then instance bindings (which win over everything).

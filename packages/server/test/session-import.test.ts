@@ -175,6 +175,22 @@ it.live("rejects an invalid imported message without creating the session", () =
     expect(yield* request(`/api/session/${id}`, undefined, 404)).toMatchObject({ _tag: "SessionNotFoundError" })
   }).pipe(Effect.scoped),
 )
+it.live("rejects an import at a location that cannot be stored without creating the session", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+    for (const directory of ["relative/dir", `${template.data.location.directory}\u0000`]) {
+      const id = Session.ID.create()
+      const error = yield* request(
+        "/api/experimental/session/import",
+        { info: { ...template.data, id }, messages: [], location: { directory } },
+        400,
+      )
+      expect(error).toMatchObject({ _tag: "InvalidRequestError", field: "location" })
+      expect(yield* request(`/api/session/${id}`, undefined, 404)).toMatchObject({ _tag: "SessionNotFoundError" })
+    }
+  }).pipe(Effect.scoped),
+)
 ;["missing", "self"].forEach((parent) => {
   it.live(`rejects a ${parent} parent without creating the imported session`, () =>
     Effect.gen(function* () {
