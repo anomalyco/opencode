@@ -393,6 +393,7 @@ fn view_app(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
 /// The app's spec: `init` makes its state (`App::new`, or `App::empty`).
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     init_features();
+    #[cfg(not(target_arch = "wasm32"))] rune::ImageCache::seed_default_svg_fonts_if_unset(fonts(), appearance::UI_FONTS[0].family);
     rune::text::set_face_weights(appearance::FACE_WEIGHTS);
     // Desktop's base.css sets `text-wrap-style: pretty` on every element.
     rune::text::set_pretty_wrap(true);

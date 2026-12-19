@@ -137,7 +137,7 @@ procwatch.workspace = true
 # (`office` `blit.wgsl`, `egg` `egg.wgsl`/`pins.wgsl`, and desktop plugin `Shaders`);
 # `metal-backend`/`metal-wgsl-compiler` (macOS), `dbus` (Linux), and `x11` (Linux/BSD) live in
 # their target-OS sections below.
-rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "gif", "icc", "ico", "jpeg", "keys-overlay", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "tt-hinting", "webp", "wgsl-compiler"] }
+rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "gif", "icc", "ico", "jpeg", "keys-overlay", "native-file-dialog", "png", "svg", "svg-raster", "svg-text", "tooling", "tt-hinting", "webp", "wgsl-compiler"] }
 rune-codecs.workspace = true
 rune-deflate.workspace = true
 rune-jpeg.workspace = true
