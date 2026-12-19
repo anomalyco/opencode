@@ -381,7 +381,11 @@ pub(crate) fn moved(s: &mut App, session: &str, directory: &str) -> bool {
     if !same_location(&check.location, sync::Kind::Session, session, server, directory) || check.state == sync::State::Synced {
         return false;
     }
+    let recovered = check.missing().then(|| check.location.clone());
     let _ = sync::step(check, &mut st.issued, sync::Event::Moved);
+    if let Some(loc) = recovered && !off_page_server(s) && folder(s).is_some_and(|(k, id, srv, d)| same_location(&loc, k, id, srv, d)) {
+        recover_location(s, &loc);
+    }
     true
 }
 

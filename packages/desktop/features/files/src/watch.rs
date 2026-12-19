@@ -281,7 +281,7 @@ pub fn on_event(host: &mut dyn FilesHost, ty: &str, data: &serde_json::Value, ev
     }
     let ev_dir = data["eventLocation"]["directory"].as_str();
     if matches!(ty, "location.shutdown" | "session.moved") {
-        crate::path_index::on_location_event(host, ty, data, ev_dir);
+        crate::path_index::on_location_event(host, ty, data, event_sid, ev_dir);
         return;
     }
     let tool_mutates = ty == "session.tool.success" && tool_may_mutate_files(data);

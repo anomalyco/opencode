@@ -334,19 +334,38 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
     false
 }
 
-/// Clears stale negative `/api/fs/list` cache entries on `location.shutdown` and `session.moved`,
-/// and marks matching trees stale (or resets off-screen failed loads) on shutdown without issuing
-/// eager requests that would immediately re-boot an evicted idle location.
+/// Clears stale negative `/api/fs/list` cache entries on `location.shutdown` and `session.moved`.
+/// On `session.moved`, triggers a single bounded recovery load/refresh when the moved session is
+/// the currently visible Files tree in `Failed` or stale same-directory state; on shutdown, marks
+/// matching trees stale (or resets off-screen failed loads) without issuing eager requests that
+/// would immediately re-boot an evicted idle location.
 pub(crate) fn on_location_event(
     host: &mut dyn FilesHost,
     ty: &str,
     data: &serde_json::Value,
+    event_sid: &str,
     ev_dir: Option<&str>,
 ) {
     let Some(base) = host.live_server().map(|s| s.base.clone()) else { return };
     if ty == "session.moved" {
-        if let Some(dir) = data["location"]["directory"].as_str().filter(|d| !d.is_empty()) {
-            opencode_kit::servers::fs::invalidate_dir(&base, dir, "");
+        let Some(dir) = data["location"]["directory"].as_str().filter(|d| !d.is_empty()) else { return };
+        opencode_kit::servers::fs::invalidate_dir(&base, dir, "");
+        let moved_sid = (!event_sid.is_empty())
+            .then_some(event_sid)
+            .or_else(|| data["sessionID"].as_str().filter(|s| !s.is_empty()));
+        if let Some(sid) = moved_sid
+            && host.checked_out_active_session_id() == Some(sid)
+            && host.files_tree_shown_session().as_deref() == Some(sid)
+            && host
+                .session_directory(sid)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|s| opencode_kit::path::same_directory(s, dir))
+            && host.files_untracked().sessions.get(sid).is_some_and(|ws| {
+                ws.tree_load.is_failed()
+                    || (ws.tree_load.is_ready() && matches!(ws.tree_refresh, TreeRefresh::Stale))
+            })
+        {
+            crate::ops::refresh_workspace_tree(host, sid, true);
         }
         return;
     }
