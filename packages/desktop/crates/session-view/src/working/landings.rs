@@ -1,5 +1,6 @@
 //! A new turn can seal a footer before its reply has landed. The footer
 //! takes its own live binding with it. The next turn gets fresh ink.
+use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 
@@ -11,7 +12,7 @@ use super::ops::WorkingOps;
 #[derive(Default)]
 pub(super) struct Landings {
     current: Option<Turn>,
-    sealed: Vec<Sealed>,
+    sealed: VecDeque<Sealed>,
 }
 
 pub(super) struct Turn {
@@ -238,12 +239,13 @@ impl Working {
                 let item = Sealed { turn, key, fades, phase };
                 // Only the recent tail can still be visible. Bound pending
                 // effects even when replaying a burst of queued prompts.
-                if pending.sealed.len() == 16 {
-                    let evicted = pending.sealed.remove(0);
+                if pending.sealed.len() == 16
+                    && let Some(evicted) = pending.sealed.pop_front()
+                {
                     bump_map(transitions, &evicted.turn.session);
                 }
                 bump_map(transitions, &item.turn.session);
-                pending.sealed.push(item);
+                pending.sealed.push_back(item);
                 return true;
             }
         }

@@ -9,6 +9,7 @@
 //!   waits `90 ms` when `Copy` was visible on the same run.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use rune::{Anim, AnimExt as _, Curve, Easing, Live, Tween, WakeKey};
 
@@ -47,7 +48,7 @@ pub(crate) struct Delivery {
 pub struct Fades {
     pub(crate) activity: RefCell<Activity>,
     /// A second launch can start before the first caption finishes.
-    deliveries: RefCell<Vec<Delivery>>,
+    deliveries: RefCell<VecDeque<Delivery>>,
     /// Working's words + heading wrapper (`timeline::tail::status_row`).
     pub working: Fade,
     /// The stopped turn's label, Interrupted before Copy (`timeline::tail::turn_tail`).
@@ -97,8 +98,10 @@ impl Fades {
         deliveries.retain(|d| d.until > now);
         if deliveries.iter().any(|d| d.prompt.as_ref() == prompt.as_str()) { return; }
         // Bound even a burst delivered together while replaying the event stream.
-        if deliveries.len() == 16 { deliveries.remove(0); }
-        deliveries.push(Delivery {
+        if deliveries.len() == 16 {
+            deliveries.pop_front();
+        }
+        deliveries.push_back(Delivery {
             prompt: prompt.into(),
             // The read precedes first paint. Retain the tracks through the launch
             // so a commit near 120 ms cannot strip the last frame of live scale.

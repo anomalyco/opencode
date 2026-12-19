@@ -2,7 +2,7 @@
 //! serialization for `opencode-feature-restore`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -310,7 +310,7 @@ pub struct Restore {
     pub(crate) blobs: draft_doc::Blobs,
     /// Bounded FIFO redirect map `(server, draft_from, session_to)` so late uploads and async
     /// inline file reads started on a promoted draft land on its session instead of being dropped.
-    pub(crate) promoted_drafts: Vec<(ServerKey, String, String)>,
+    pub(crate) promoted_drafts: VecDeque<(ServerKey, String, String)>,
     /// Each draft's own editor while another shows: its undo history comes back with it.
     pub(crate) edits: HashMap<String, rune::TextEdit>,
     /// What each draft's stored undo history was last written as (`undo`).
@@ -421,9 +421,10 @@ impl Restore {
         }
         self.promoted_drafts.retain(|(srv, src, _)| !(srv == server && (src == from || src == to)));
         while self.promoted_drafts.len() >= 32 {
-            self.promoted_drafts.remove(0);
+            self.promoted_drafts.pop_front();
         }
-        self.promoted_drafts.push((server.clone(), from.to_owned(), to.to_owned()));
+        self.promoted_drafts
+            .push_back((server.clone(), from.to_owned(), to.to_owned()));
     }
 
     #[inline]
