@@ -191,7 +191,10 @@ export const register = Effect.fn("BrowserTools.register")(function* (
     const response = yield* target.request(uploads)
     const output = yield* Effect.fromResult(decodeResult<Browser.Operation["output"]>(operation, response))
     const plan = BrowserFiles.exportPaths(response.files, BrowserFiles.exportRoot(tool.sessionID))
-    if (plan.paths.length) yield* BrowserFiles.authorize(ctx, tool, "edit", plan.paths)
+    // Captures are written to this server's own cache, never to a workspace file, so they take no file permission.
+    // Checking that write as `edit` refused read-only captures such as browser.screenshot in plan mode (#70363).
+    if (plan.paths.length && ctx.location.workspaceID)
+      return yield* new Tool.Error({ message: "Browser file transfers require a server-local workspace." })
     const saved = yield* BrowserFiles.save(response.files, plan)
     return yield* modelResult(output, response.files, saved)
   })
