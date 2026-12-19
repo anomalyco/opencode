@@ -111,10 +111,15 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         }
         // Along the foot, its controls sit in the row's top 36, 8 clear of the window's edge.
         if chrome.bottom {
-            let row = built.key("titlebar-foot").height(chrome.row_h - 8.0).top_padding(0.0).build(&crate::palette::kit(p));
+            let row = built
+                .key("titlebar-foot")
+                .height(chrome.row_h - 8.0)
+                .top_padding(0.0)
+                .build(&crate::palette::kit(p))
+                .window_drag_thresholded();
             return Some(col().key("titlebar").w_full().h(chrome.row_h).child(row));
         }
-        return Some(built.build(&crate::palette::kit(p)));
+        return Some(built.build(&crate::palette::kit(p)).window_drag_thresholded());
     }
     if !top {
         // Stationary titlebar toggle swaps immediately (`packages/app/src/shell/titlebar/titlebar.tsx:810`).
@@ -140,7 +145,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             };
             built = built.trailing(items);
         }
-        return Some(built.build(&crate::palette::kit(p)));
+        return Some(built.build(&crate::palette::kit(p)).window_drag_thresholded());
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     let settings_open = s.settings_open();
@@ -159,6 +164,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             .gap(2.0)
             .mr(-2.0)
             .center_y()
+            .no_window_drag()
             .child(home_button(p, home_open))
             .child(search_button(p))
             .child(automations_button(p, auto_open))
@@ -177,7 +183,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let strip = super::tab_strip::tab_strip_filtered(s, p, STRIP, TabOrientation::Horizontal, viewport, Some(new_button(p)), &visible_indices, sections);
     let bar = bar.leading(nav);
     let mut bar = match pinned_bar {
-        Some(pins) => bar.leading(pins),
+        Some(pins) => bar.leading(pins.no_window_drag()),
         None => bar,
     };
     if let Some(items) = crate::plugin_host::titlebar_items(s, p) {
@@ -187,7 +193,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         };
         bar = bar.trailing(items);
     }
-    Some(bar.tabs(strip).build(&crate::palette::kit(p)))
+    Some(bar.tabs(strip).build(&crate::palette::kit(p)).window_drag_thresholded())
 }
 
 /// Points before the row's first control: `ps-3.5` on Windows, `ps-[sidebar-inset - 2]` beside

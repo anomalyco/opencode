@@ -395,7 +395,7 @@ pub(super) fn prepare_open_side_body<'a>(
             exact_col_h.to_bits(),
             scale.to_bits(),
         ),
-        (host.panel_tabs_stamp(), pose_chrome, reg_stamp),
+        (host.panel_tabs_stamp(), pose_chrome, reg_stamp, host.panel_header_window_drag()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (

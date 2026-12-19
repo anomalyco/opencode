@@ -122,6 +122,11 @@ pub trait AutomationsHost: AppEnv + AppFeedback + AppOverlays {
     // --- Presentation helpers ---
 
     fn collapsed_sidebar_slot(&self) -> El;
+    /// Whether Automations' top header row acts as a window drag surface (only when the host
+    /// renders no main top titlebar row, such as macOS/Linux vertical tabs).
+    fn header_window_drag(&self) -> bool {
+        false
+    }
     fn tilde(&self, server: &ServerKey, directory: &str) -> String;
     fn copied(&self, key: &str) -> bool;
     fn mark_copied(&mut self, key: String, tx: &mut Tx);

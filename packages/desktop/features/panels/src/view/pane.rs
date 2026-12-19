@@ -333,7 +333,10 @@ fn compute_bar_hash(
             side.width_holds[pane as usize]
                 .active(session_id, pane_w, entries.len() + live_new.len())
                 .to_bits(),
-            host.panel_end_slots_version(),
+            (
+                host.panel_end_slots_version(),
+                pane == SessionPane::Side && host.panel_header_window_drag(),
+            ),
         ),
     )
         .hash(&mut h);
