@@ -1,7 +1,9 @@
 export * as SessionRevert from "./revert.js"
 
-import { and, asc, eq, gt } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm"
 import { Effect } from "effect"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { Instance } from "../instance/service.js"
@@ -12,7 +14,7 @@ import { MessageNotFoundError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
-import { SessionMessageTable } from "./sql.js"
+import { SessionMessageTable, SessionTable } from "./sql.js"
 
 interface BoundaryInput {
   readonly sessionID: SessionSchema.ID
@@ -87,13 +89,108 @@ export const clear = Effect.fn("SessionRevert.clear")(function* (session: Sessio
   }).pipe(instances.provide(session))
 })
 
-export const commit = Effect.fn("SessionRevert.commit")(function* (bus: Bus.Interface, session: SessionSchema.Info) {
+export const commit = Effect.fn("SessionRevert.commit")(function* (
+  bus: Bus.Interface,
+  db: Database.Interface["db"],
+  session: SessionSchema.Info,
+) {
   if (!session.revert) return
   yield* bus.publish(SessionEvent.RevertEvent.Committed, {
     sessionID: session.id,
     to: session.revert.messageID,
   })
+  // Committing removes rows at or after the boundary, including model/agent switches made while staged.
+  // Re-record active selections when the surviving transcript ends on a different model or agent.
+  const current = yield* db
+    .select({ model: SessionTable.model, agent: SessionTable.agent })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, session.id))
+    .get()
+    .pipe(Effect.orDie)
+  if (!current) return
+  const model = decodeStoredModel(current.model)
+  if (model) {
+    const surviving = yield* latestModel(db, session.id)
+    if (surviving && !sameModel(surviving, model)) {
+      yield* bus.publish(SessionEvent.ModelSelected, {
+        sessionID: session.id,
+        model,
+        previous: surviving,
+      })
+    }
+  }
+  if (current.agent) {
+    const surviving = yield* latestAgent(db, session.id)
+    if (surviving && surviving !== current.agent) {
+      yield* bus.publish(SessionEvent.AgentSelected, {
+        sessionID: session.id,
+        agent: current.agent,
+        previous: surviving,
+      })
+    }
+  }
 })
+
+function decodeStoredModel(model: typeof SessionTable.$inferSelect.model) {
+  if (!model) return undefined
+  return Model.Ref.make({
+    id: Model.ID.make(model.id),
+    providerID: Provider.ID.make(model.providerID),
+    ...(model.variant === undefined ? {} : { variant: Model.VariantID.make(model.variant) }),
+  })
+}
+
+function sameModel(a: Model.Ref, b: Model.Ref) {
+  return a.providerID === b.providerID && a.id === b.id && (a.variant ?? "default") === (b.variant ?? "default")
+}
+
+function latestModel(db: Database.Interface["db"], sessionID: SessionSchema.ID) {
+  return db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        inArray(SessionMessageTable.type, ["model-switched", "assistant"]),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => {
+        if (!row) return undefined
+        const message = SessionHistory.decodeMessageRowSync(row)
+        if (message.type === "model-switched" || message.type === "assistant") return message.model
+        return undefined
+      }),
+    )
+}
+
+function latestAgent(db: Database.Interface["db"], sessionID: SessionSchema.ID) {
+  return db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        inArray(SessionMessageTable.type, ["agent-switched", "assistant"]),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => {
+        if (!row) return undefined
+        const message = SessionHistory.decodeMessageRowSync(row)
+        if (message.type === "agent-switched" || message.type === "assistant") return message.agent
+        return undefined
+      }),
+    )
+}
 
 const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["db"], input: BoundaryInput) {
   const boundary = yield* db

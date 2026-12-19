@@ -21,6 +21,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionStore } from "@opencode/core/session/store"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -40,6 +41,7 @@ const it = testEffect(
       Job.node,
       SessionProjector.node,
       SessionInbox.node,
+      SessionStore.node,
       Session.node,
       LocationServiceMap.node,
     ]),
@@ -309,5 +311,155 @@ describe("Session.revert files", () => {
           repl.forget(created.id)
         }
       }).pipe(Effect.scoped),
+  )
+})
+
+describe("Session.revert switches", () => {
+  const modelA = Model.Ref.make({
+    id: Model.ID.make("model-a"),
+    providerID: Provider.ID.make("test-provider"),
+  })
+  const modelB = Model.Ref.make({
+    id: Model.ID.make("model-b"),
+    providerID: Provider.ID.make("test-provider"),
+  })
+  const modelALow = Model.Ref.make({
+    id: Model.ID.make("model-a"),
+    providerID: Provider.ID.make("test-provider"),
+    variant: Model.VariantID.make("low"),
+  })
+
+  it.live("records a flip-back model switch when a staged revert commits via prompt", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const session = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const created = yield* session.create({
+        location: { directory: AbsolutePath.make(tmp.path) },
+        model: modelA,
+      })
+
+      const first = yield* session.prompt({ sessionID: created.id, text: "first", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+      yield* session.switchModel({ sessionID: created.id, model: modelB })
+      const second = yield* session.prompt({ sessionID: created.id, text: "second", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+
+      yield* session.revert.stage({ sessionID: created.id, messageID: second.id, files: false })
+      yield* session.switchModel({ sessionID: created.id, model: modelA })
+      const third = yield* session.prompt({ sessionID: created.id, text: "third", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+
+      const messages = yield* store.messages({ sessionID: created.id, order: "asc", limit: 100 })
+      expect(messages.map((message) => message.type)).toEqual(["user", "model-switched", "model-switched", "user"])
+      const switches = messages.filter((message) => message.type === "model-switched")
+      expect(switches.map((message) => ({ model: message.model, previous: message.previous }))).toEqual([
+        { model: modelB, previous: { ...modelA, variant: Model.VariantID.make("default") } },
+        { model: modelA, previous: modelB },
+      ])
+      expect(messages.filter((message) => message.type === "user").map((message) => message.id)).toEqual([
+        first.id,
+        third.id,
+      ])
+      const current = yield* session.get(created.id)
+      expect(current.revert).toBeUndefined()
+      expect(current.model).toEqual({ ...modelA, variant: Model.VariantID.make("default") })
+    }),
+  )
+
+  it.live("records a flip-back variant switch when reverting and returning to the default variant", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const session = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const created = yield* session.create({ location: { directory: AbsolutePath.make(tmp.path) } })
+
+      yield* session.switchModel({ sessionID: created.id, model: modelA })
+      yield* session.prompt({ sessionID: created.id, text: "first", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+      yield* session.switchModel({ sessionID: created.id, model: modelALow })
+      const second = yield* session.prompt({ sessionID: created.id, text: "second", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+
+      yield* session.revert.stage({ sessionID: created.id, messageID: second.id, files: false })
+      yield* session.switchModel({ sessionID: created.id, model: modelA })
+      yield* session.revert.commit(created.id)
+
+      const messages = yield* store.messages({ sessionID: created.id, order: "asc", limit: 100 })
+      const switches = messages.filter((message) => message.type === "model-switched")
+      expect(switches.map((message) => ({ model: message.model, previous: message.previous }))).toEqual([
+        { model: modelA, previous: undefined },
+        { model: modelALow, previous: { ...modelA, variant: Model.VariantID.make("default") } },
+        { model: modelA, previous: modelALow },
+      ])
+    }),
+  )
+
+  it.live("records an agent flip-back when a staged revert commits after switching agents", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const session = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const build = Agent.ID.make("build")
+      const plan = Agent.ID.make("plan")
+      const created = yield* session.create({
+        location: { directory: AbsolutePath.make(tmp.path) },
+        agent: build,
+      })
+
+      yield* session.prompt({ sessionID: created.id, text: "first", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+      yield* session.switchAgent({ sessionID: created.id, agent: plan })
+      const second = yield* session.prompt({ sessionID: created.id, text: "second", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+
+      yield* session.revert.stage({ sessionID: created.id, messageID: second.id, files: false })
+      yield* session.switchAgent({ sessionID: created.id, agent: build })
+      yield* session.revert.commit(created.id)
+
+      const messages = yield* store.messages({ sessionID: created.id, order: "asc", limit: 100 })
+      const switches = messages.filter((message) => message.type === "agent-switched")
+      expect(switches.map((message) => ({ agent: message.agent, previous: message.previous }))).toEqual([
+        { agent: plan, previous: build },
+        { agent: build, previous: plan },
+      ])
+    }),
+  )
+
+  it.live("does not emit redundant or leading switch rows when surviving history already matches or is empty", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const session = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const created = yield* session.create({
+        location: { directory: AbsolutePath.make(tmp.path) },
+        model: modelA,
+      })
+
+      const first = yield* session.prompt({ sessionID: created.id, text: "first", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+      yield* session.switchModel({ sessionID: created.id, model: modelB })
+      const second = yield* session.prompt({ sessionID: created.id, text: "second", resume: false })
+      yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+
+      // Commit without flipping back: surviving history already ends on modelB.
+      yield* session.revert.stage({ sessionID: created.id, messageID: second.id, files: false })
+      yield* session.revert.commit(created.id)
+      const afterSecond = yield* store.messages({ sessionID: created.id, order: "asc", limit: 100 })
+      expect(afterSecond.map((message) => message.type)).toEqual(["user", "model-switched"])
+
+      // Commit back to the very first message: surviving history is empty, so no leading divider is emitted.
+      yield* session.revert.stage({ sessionID: created.id, messageID: first.id, files: false })
+      yield* session.revert.commit(created.id)
+      expect(yield* store.messages({ sessionID: created.id, order: "asc", limit: 100 })).toEqual([])
+    }),
   )
 })
