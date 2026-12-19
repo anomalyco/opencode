@@ -5,12 +5,36 @@
 //! on Windows, Linux, and web), a theme-neutral wash when unfocused, and high-contrast
 //! `bg_accent` + `text-text-contrast` in the system high-contrast theme.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
-use rune::Color;
+use rune::{Color, SystemAccent};
 
 use crate::palette::Pal;
+
+thread_local! {
+    static WINDOW_ACCENT: Cell<Option<SystemAccent>> = const { Cell::new(None) };
+}
+
+/// Restores the previous thread-local window [`SystemAccent`] override on drop.
+#[must_use]
+pub struct SystemAccentGuard(Option<SystemAccent>, PhantomData<*const ()>);
+
+impl Drop for SystemAccentGuard {
+    #[inline]
+    fn drop(&mut self) {
+        WINDOW_ACCENT.set(self.0);
+    }
+}
+
+/// Scopes this window's runtime [`SystemAccent`] (from `Cx::system_accent`) so [`crate::palette::pal`]
+/// reads the runtime-supplied accent instead of triggering a synchronous OS accent query in
+/// headless runtimes. Restores the previous override when dropped.
+#[inline]
+pub fn enter_system_accent(accent: SystemAccent) -> SystemAccentGuard {
+    SystemAccentGuard(WINDOW_ACCENT.replace(Some(accent)), PhantomData)
+}
 
 /// Cache key component for the active text selection highlight: the raw RGBA bits of the live OS
 /// highlight/accent color so changing system accent settings invalidates cached palettes
@@ -24,13 +48,14 @@ pub(crate) struct ActiveSelection(Color);
 
 /// Raw platform selection highlight before theme blending.
 fn raw_selection(dark: bool) -> Color {
+    let accent = WINDOW_ACCENT.get().unwrap_or_else(rune::system_accent);
     #[cfg(target_os = "macos")]
     {
-        rune::system_accent().selection(dark)
+        accent.selection(dark)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let c = rune::system_accent().accent(dark);
+        let c = accent.accent(dark);
         Color { a: c.a * 0.3, ..c }
     }
 }

@@ -317,6 +317,7 @@ pub(super) fn poll_aux(s: &mut App, now: f64, _tx: &mut Tx) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
     let _render_tier = opencode_ui::style::enter_render_tier(cx.render_tier());
+    let _system_accent = opencode_ui::enter_system_accent(cx.core.system_accent);
     match cx.system_contrast() {
         Some(c) => crate::themes::set_active(crate::themes::contrast(&c)),
         None => crate::themes::set_active(&s.settings.theme),
