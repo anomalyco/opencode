@@ -23,6 +23,7 @@ import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
 import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { toolIdentity } from "./lib/tool"
 import { PluginTestLayer } from "./plugin/fixture"
 import { languageModel } from "../../ai/test/lib/model"
 
@@ -560,6 +561,77 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
         tools: makeTools(["execute", "subagent"]),
       })
       expect(hookRemoved.request.system[0]?.text).toBe(hookRemovedBase)
+    }).pipe(
+      Effect.provideService(SessionModelTransport.Service, transport),
+      Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
+    ),
+  )
+
+  it.effect("omits tools and toolChoice when model.capabilities.tools is false", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seenTools: Array<ReadonlyArray<string>> = []
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          seenTools.push(Object.keys(event.tools))
+        }),
+      )
+      yield* hooks.register("session", "generate", (event) =>
+        Effect.sync(() => {
+          seenTools.push(Object.keys(event.tools))
+        }),
+      )
+
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const noToolsModel = {
+        ...model,
+        capabilities: { ...model.capabilities, tools: false },
+      }
+      const tools = makeTools(["execute", "read", "shell", "edit"])
+      const transcript = SessionModelRequest.baseTranscript({
+        agent: Agent.Info.default(Agent.ID.make("build")),
+        model: noToolsModel,
+        tools,
+        initial: [],
+        messages: [],
+      })
+      expect(transcript.system[0]?.text).toBe(SessionSystemPrompt.make([]))
+
+      const preparedPrimary = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: noToolsModel,
+        system: transcript.system,
+        messages: [],
+        tools,
+        toolChoice: { type: "auto" },
+      })
+      expect(preparedPrimary.request.tools).toEqual([])
+      expect(preparedPrimary.request.toolChoice).toBeUndefined()
+      expect(preparedPrimary.request.system[0]?.text).not.toContain(SessionSystemPrompt.CODEMODE_PARALLEL_LINE)
+
+      const preparedGenerate = yield* requests.generate({
+        session,
+        agent: Agent.ID.make("build"),
+        model: noToolsModel,
+        system: [],
+        messages: [],
+        tools,
+        toolChoice: { type: "tool", name: "execute" },
+      })
+      expect(preparedGenerate.request.tools).toEqual([])
+      expect(preparedGenerate.request.toolChoice).toBeUndefined()
+      expect(seenTools).toEqual([[], []])
+
+      const toolFailure = yield* preparedPrimary
+        .executeTool({
+          sessionID: session.id,
+          agent: Agent.ID.make("build"),
+          messageID: toolIdentity.messageID,
+          call: { type: "tool-call", id: "call_1", name: "read", input: {} },
+        })
+        .pipe(Effect.flip)
+      expect(toolFailure.message).toContain("Tools are not available")
     }).pipe(
       Effect.provideService(SessionModelTransport.Service, transport),
       Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),

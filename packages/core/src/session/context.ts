@@ -225,6 +225,7 @@ const layer = Layer.effect(
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
+      const toolsEnabled = policyModel?.capabilities.tools !== false
       const full = fullCodeMode && Tool.codeModeAvailable(policy)
       const mode = {
         full,
@@ -233,21 +234,27 @@ const layer = Layer.effect(
       }
       const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
       const delegate =
+        toolsEnabled &&
         !Permission.Policy.isActionDenied(policy, "subagent") &&
         (yield* SubagentDepth.reached(session, store, config)) === undefined
       if (!delegate) available.hidden.add("subagent")
-      const tools = yield* registry.snapshot(policy, {
-        mode,
-        services,
-        // `opencode://` reaches this server's own API, which a confined workspace environment must not.
-        api: Context.make(
-          CodeModeApi.Service,
-          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
-        ).pipe(Context.add(Location.Service, location)),
-        agents: agentRunner,
-        // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
-        tools: available,
-      })
+      const tools: Tool.Snapshot = toolsEnabled
+        ? yield* registry.snapshot(policy, {
+            mode,
+            services,
+            // `opencode://` reaches this server's own API, which a confined workspace environment must not.
+            api: Context.make(
+              CodeModeApi.Service,
+              environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+            ).pipe(Context.add(Location.Service, location)),
+            agents: agentRunner,
+            // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
+            tools: available,
+          })
+        : {
+            definitions: [],
+            execute: () => new Tool.Error({ message: "Tools are not available for this model" }),
+          }
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -255,7 +262,11 @@ const layer = Layer.effect(
           cwd: cwdInstructions.load(cwd, session.id),
           secrets: envSecretInstructions.load(),
           discovery: discovery.load(),
-          skills: skillInstructions.load(policy),
+          skills: skillInstructions.load(
+            toolsEnabled
+              ? policy
+              : Permission.Policy.override(policy, [{ action: "skill", resource: "*", effect: "deny" }]),
+          ),
           references: referenceInstructions.load(),
           mcp: mcpInstructions.load(tools),
           machines: machineInstructions.load(),

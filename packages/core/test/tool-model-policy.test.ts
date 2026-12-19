@@ -301,6 +301,25 @@ describe("SessionContext.select model tool policy", () => {
       }),
   )
 
+  codeModeIt.effect("omits tools, Code Mode, and MCP instructions when capabilities.tools is false", () =>
+    Effect.gen(function* () {
+      const models = yield* Model.Service
+      const { select } = yield* setupContext
+      yield* models.transform((editor) => {
+        editor.update(Provider.ID.make("openai"), Model.ID.make("text-only"), (model) => {
+          model.package = Provider.aisdk("@ai-sdk/openai")
+          model.capabilities = { tools: false, input: ["text"], output: ["text"] }
+        })
+      })
+      const selected = yield* select("openai", "text-only")
+      expect(names(selected)).toEqual([])
+      expect(selected.tools.codeModeCatalog).toBeUndefined()
+      const instructions = (yield* readInitial(selected.instructions)).text
+      expect(instructions).not.toContain("Alpha docs")
+      expect(instructions).not.toContain('tools["alpha"]')
+    }),
+  )
+
   defaultIt.effect("keeps the explore agent's tools direct without execute when full_codemode is off", () =>
     Effect.gen(function* () {
       expect(names(yield* selectExplore).join(",")).toBe("glob,grep,read,shell,webfetch,websearch")
