@@ -273,15 +273,7 @@ fn region_body<H: PanelsHost + 'static>(
         ));
     }
     let handle = (panes.len() > 1).then(|| split_handle::<H>(col_h, prep.split_h, prep.anchor_h));
-    assemble_region_body(
-        host,
-        p,
-        body,
-        prep.split_h,
-        prep.live_split,
-        pane_els,
-        handle,
-    )
+    assemble_region_body(host, p, body, &prep, pane_els, handle)
 }
 
 pub(crate) fn visible_side_panes(
