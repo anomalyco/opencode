@@ -6,6 +6,7 @@ import { Funnel } from "../lib/funnel"
 import { downloadOf, surfaceOf, targetOf } from "../lib/funnel-config"
 import { startContents } from "../component/site/contents-spy"
 import { copyHeadingLinks, copyWithFeedback } from "../component/site/copy-feedback"
+import { fragmentId } from "../component/site/fragment"
 import { holdOpenMenu } from "../component/site/menu-hold"
 import { navMenusOnIntent } from "../component/site/nav-intent"
 import { isSearchShortcut } from "../component/site/search-key"
@@ -269,7 +270,7 @@ function nameSection(title: string, animate: boolean) {
 // An address naming an endpoint or schema of the API reference opens its card, before Contents reads
 // the page.
 function reveal() {
-  const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)))
+  const target = location.hash && document.getElementById(fragmentId(location.hash))
   const card = target && target.closest("details")
   if (card) card.open = true
 }
@@ -281,7 +282,7 @@ reveal()
 let named = false
 startContents((id) => {
   const link = $$<HTMLAnchorElement>("[data-docs-contents] a").find(
-    (item) => decodeURIComponent(item.hash.slice(1)) === id,
+    (item) => fragmentId(item.hash) === id,
   )
   if (link) nameSection(link.textContent ?? "", named)
   named = true
