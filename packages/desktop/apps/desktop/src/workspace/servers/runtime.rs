@@ -2,7 +2,7 @@
 //! (`packages/app/src/runtime/server/machine.ts`, `runtime.tsx:62-138`): the app's own server
 //! (`"sidecar"`), the servers added by address (`servers.json`) and plugins' ready servers, each
 //! listed with a controller ([`opencode_kit::servers::controllers`]) and its one shared copy of
-//! the session data and event stream ([`ServerPeer`]), shared while listed and torn down when
+//! the session data and event stream ([`SharedServerPeer`]), shared while listed and torn down when
 //! its last member window leaves.
 //!
 //! A window holds a half of its own for each server ([`Half`]: its reads' and writes' channels,
@@ -31,24 +31,24 @@ use rustc_hash::FxHashMap;
 
 mod refit;
 
-pub use self::refit::{bind, leave_all, moved};
+pub(super) use self::refit::{bind_host, leave_all_host, moved_host};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use super::adapter::{all_cache_refs, live_server_for_key, same_cache_refs};
-pub(crate) use super::adapter::with_server_no_snap;
+pub(crate) use super::adapter::{
+    runtime_drop_peer as drop_peer, runtime_keep_peer as keep_peer, runtime_peer as peer,
+    with_parked_browser_rpc_data, with_parked_session_data, with_server_no_snap,
+};
 pub use super::adapter::{
-    runtime_active as active, runtime_desired as desired, runtime_enter as enter,
-    runtime_leave as leave, runtime_poll as poll, runtime_poll_background as poll_background,
+    runtime_active as active, runtime_bind as bind, runtime_desired as desired,
+    runtime_enter as enter, runtime_leave as leave, runtime_leave_all as leave_all,
+    runtime_moved as moved, runtime_poll as poll, runtime_poll_background as poll_background,
     runtime_switch as switch, with_server,
 };
 use super::half::{Listing, Meta};
 pub use super::half::{Boot, Checkout, Half, InboxRx};
-use super::host::{Readiness, RouteKind, ServerRuntimeHost};
+use super::host::{Readiness, RouteKind, ServerRuntimeHost, SharedServerPeer};
 use super::snap;
 pub(crate) use super::snap::{LinkStatusKind, active_link_status_kind, active_server_semantic_stamp, servers_semantic_digest, snaps_digest};
-use crate::windows::peer::ServerPeer;
-
-/// PR 1/2 bridge to untouched `runtime/refit.rs` (`refit::refit` is private to this module).
-pub(super) fn refit_app(s: &mut crate::App) -> bool { refit::refit(s) }
 
 /// A listed server, as windows connect to it.
 #[derive(Clone)]
@@ -71,7 +71,7 @@ struct Runtime {
     listed: Vec<Listed>,
     /// Each listed server's copy and stream while at least one window remains a member. Keyed by
     /// app-owned server keys, so Fx.
-    peers: FxHashMap<ServerKey, Rc<ServerPeer>>,
+    peers: FxHashMap<ServerKey, Rc<dyn SharedServerPeer>>,
     /// Whether live server management has started (local sidecar or remote-only mode).
     live: bool,
     /// The app's own server, as launch found it.
@@ -202,8 +202,13 @@ pub(crate) fn has_unconsumed_sidecar_publication() -> bool {
     #[cfg(target_arch = "wasm32")]
     { false }
 }
+#[inline]
+fn same_peer_ptr(a: &Rc<dyn SharedServerPeer>, b: &Rc<dyn SharedServerPeer>) -> bool {
+    std::ptr::addr_eq(Rc::as_ptr(a).cast::<()>(), Rc::as_ptr(b).cast::<()>())
+}
+
 impl Runtime {
-    fn peer_ref(&self, key: &ServerKey) -> Option<&Rc<ServerPeer>> {
+    fn peer_ref(&self, key: &ServerKey) -> Option<&Rc<dyn SharedServerPeer>> {
         if let Some(p) = self.peers.get(key) { return Some(p); }
         #[cfg(target_arch = "wasm32")]
         {
@@ -216,19 +221,18 @@ impl Runtime {
         None
     }
 }
-pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> { RUNTIME.with_borrow(|r| r.peer_ref(key).cloned()) }
+pub(super) fn peer_host(key: &ServerKey) -> Option<Rc<dyn SharedServerPeer>> { RUNTIME.with_borrow(|r| r.peer_ref(key).cloned()) }
 
 /// Visits user message ids held by every parked server half's `Pages` cache and local transcripts.
 pub(crate) fn visit_parked_user_message_ids(host: &dyn ServerRuntimeHost, visit: &mut impl FnMut(&str)) {
     let checkout = host.checkout();
     let _ = &*checkout.state;
     for (_, _, h) in &checkout.slot.parked {
-        Tracked::untracked(&h.pages).visit_user_message_ids(visit);
-        Tracked::untracked(&h.store).visit_local_user_message_ids(visit);
+        h.data.visit_user_message_ids(visit);
     }
 }
 
-/// Whether `a` and `b` resolve to the same shared `ServerPeer` (alias-aware on `wasm32`).
+/// Whether `a` and `b` resolve to the same shared peer (alias-aware on `wasm32`).
 pub(crate) fn same_peer_key(a: &ServerKey, b: &ServerKey) -> bool {
     if a == b { return true; }
     #[cfg(not(target_arch = "wasm32"))]
@@ -236,7 +240,7 @@ pub(crate) fn same_peer_key(a: &ServerKey, b: &ServerKey) -> bool {
     #[cfg(target_arch = "wasm32")]
     RUNTIME.with_borrow(|r| {
         r.canonical_peer_key(a) == r.canonical_peer_key(b)
-            || matches!((r.peer_ref(a), r.peer_ref(b)), (Some(pa), Some(pb)) if Rc::ptr_eq(pa, pb))
+            || matches!((r.peer_ref(a), r.peer_ref(b)), (Some(pa), Some(pb)) if same_peer_ptr(pa, pb))
             || matches!((r.listed.iter().find(|l| l.key == *a), r.listed.iter().find(|l| l.key == *b)),
                 (Some(la), Some(lb)) if super::registry::same_server_endpoint(&la.server, &lb.server))
     })
@@ -249,7 +253,7 @@ pub(crate) fn visit_other_peer_user_message_ids(active: &ServerKey, visit: &mut 
         let active_peer = r.peer_ref(active);
         for (k, peer) in &r.peers {
             #[cfg(target_arch = "wasm32")]
-            if k == r.canonical_peer_key(active) || active_peer.is_some_and(|ap| Rc::ptr_eq(ap, peer)) { continue; }
+            if k == r.canonical_peer_key(active) || active_peer.is_some_and(|ap| same_peer_ptr(ap, peer)) { continue; }
             #[cfg(not(target_arch = "wasm32"))]
             if k == active { continue; }
             peer.visit_user_message_ids(visit);
@@ -258,21 +262,21 @@ pub(crate) fn visit_other_peer_user_message_ids(active: &ServerKey, visit: &mut 
 }
 
 /// A window started `key`'s copy and stream: shared while `key` is listed and has members.
-pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
+pub(super) fn keep_peer_host(key: &ServerKey, peer: Rc<dyn SharedServerPeer>) {
     RUNTIME.with_borrow_mut(|r| {
         if !r.listed.iter().any(|l| l.key == *key) { return; }
         #[cfg(target_arch = "wasm32")]
         let store_key = r.canonical_peer_key(key).clone();
         #[cfg(not(target_arch = "wasm32"))]
         let store_key = key.clone();
-        r.peers.insert(store_key, peer.clone());
+        r.peers.insert(store_key, peer);
     });
 }
 
 /// Drops `peer` when its last member window leaves, matching by pointer identity so a stale peer
 /// never evicts a replacement peer and `wasm32` alias keys always match.
-pub(crate) fn drop_peer(peer: &Rc<ServerPeer>) {
-    RUNTIME.with_borrow_mut(|r| r.peers.retain(|_, p| !Rc::ptr_eq(p, peer)));
+pub(super) fn drop_peer_host(peer: &Rc<dyn SharedServerPeer>) {
+    RUNTIME.with_borrow_mut(|r| r.peers.retain(|_, p| !same_peer_ptr(p, peer)));
 }
 
 /// What panels and lists call server `key` (`servers.label`, `registry.tsx:325-331`): its name;
@@ -403,10 +407,6 @@ pub(super) fn active_host(host: &dyn ServerRuntimeHost) -> &ServerKey {
     &checkout.slot.active
 }
 
-fn parked_half<'a>(host: &'a dyn ServerRuntimeHost, key: &ServerKey) -> Option<&'a Half> {
-    host.checkout().slot.parked.iter().find(|(k, ..)| k == key).map(|(_, _, h)| h)
-}
-
 /// Resolves the canonical [`ServerKey`] owning session `sid`: open tab, active route, active
 /// store, then parked stores and cached `known` snapshots for listed or tabbed servers only.
 #[cfg(not(target_arch = "wasm32"))]
@@ -415,7 +415,7 @@ pub fn server_for_session(host: &dyn ServerRuntimeHost, sid: &str) -> Option<Ser
     let checkout = host.checkout();
     let _ = &*checkout.state;
     let alive = |k: &ServerKey| with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || host.has_tab_on_server(k);
-    if let Some((k, ..)) = checkout.slot.parked.iter().find(|(k, _, h)| Tracked::untracked(&h.store).has_session(sid) && alive(k)) {
+    if let Some((k, ..)) = checkout.slot.parked.iter().find(|(k, _, h)| h.data.has_session(sid) && alive(k)) {
         return Some(k.clone());
     }
     checkout.state.snaps.iter().find_map(|(k, m)| (m.get(sid).is_some_and(|sn| sn.known) && alive(k)).then(|| k.clone()))
@@ -432,34 +432,9 @@ pub(crate) fn unique_session_server_key(host: &dyn ServerRuntimeHost, sid: &str)
     let alive = |k: &ServerKey| with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || host.has_tab_on_server_untracked(k);
     let checkout = host.checkout();
     if host.has_session_untracked(sid) && !seen(&checkout.slot.active) { return None; }
-    if checkout.slot.parked.iter().any(|(k, _, h)| Tracked::untracked(&h.store).has_session_untracked(sid) && alive(k) && !seen(k)) { return None; }
+    if checkout.slot.parked.iter().any(|(k, _, h)| h.data.has_session_untracked(sid) && alive(k) && !seen(k)) { return None; }
     if Tracked::untracked(&checkout.state).snaps.iter().any(|(k, m)| m.get(sid).is_some_and(|sn| sn.known) && alive(k) && !seen(k)) { return None; }
     found
-}
-
-/// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
-pub(crate) fn with_parked_session_data<R>(
-    host: &dyn ServerRuntimeHost,
-    key: &ServerKey,
-    f: impl FnOnce(&[opencode_kit::model::SessionInfo], &std::collections::HashSet<String>) -> R,
-) -> Option<R> {
-    parked_half(host, key).and_then(|half| Tracked::untracked(&half.store).with_server_data(f))
-}
-
-/// Reads a parked server's browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
-/// `requests`) without swapping checkouts or subscribing.
-pub(crate) fn with_parked_browser_rpc_data<R>(
-    host: &dyn ServerRuntimeHost,
-    key: &ServerKey,
-    f: impl FnOnce(
-        bool,
-        &std::collections::HashSet<String>,
-        &std::collections::HashMap<String, opencode_kit::model::Inbox>,
-        &[opencode_kit::model::Pending],
-        &std::collections::HashSet<(String, String)>,
-    ) -> R,
-) -> Option<R> {
-    parked_half(host, key).and_then(|half| Tracked::untracked(&half.store).with_browser_rpc_data(f))
 }
 
 /// True when any server half other than `except` still targets `base`.
@@ -600,7 +575,7 @@ fn new_half(host: &mut dyn ServerRuntimeHost, key: &ServerKey, adopt: bool) -> (
         None if key.is_sidecar() => (Meta::default(), own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str()), false),
         None => (Meta::default(), Server::new(&format!("http://{}.invalid", key.as_str().replace([':', '/'], "-"))).with_remote_files().with_scope(key.as_str()), false),
     });
-    let adopted = peer(key).filter(|_| adopt);
+    let adopted = peer_host(key).filter(|_| adopt);
     (meta, host.build_new_half(key, server, allow_send, is_listed, adopted))
 }
 
@@ -630,7 +605,7 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
         host.poll_sidecar_notice(tx);
     }
     sync(host);
-    if host.checkout().state_untracked().synced != version() && host.refit_checkout() { host.checkout_mut().state.synced = version(); }
+    if host.checkout().state_untracked().synced != version() && refit::refit(host) { host.checkout_mut().state.synced = version(); }
     let active_waiting = { let h: &dyn ServerRuntimeHost = &*host; is_server_waiting(h, &h.checkout().slot.active) };
     if active_waiting { host.start_waiting_server(tx); }
     false

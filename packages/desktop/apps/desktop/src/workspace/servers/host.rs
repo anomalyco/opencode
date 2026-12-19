@@ -1,12 +1,13 @@
 //! Non-generic, object-safe host boundary and process-wide hooks for `workspace/servers`.
 //!
-//! `mod.rs`, `health.rs`, `half.rs`, `runtime.rs`, `snap.rs`, and `registry.rs` run against
+//! `mod.rs`, `health.rs`, `half.rs`, `runtime.rs`, `runtime/refit.rs`, `snap.rs`, and `registry.rs` run against
 //! `&dyn ServerRuntimeHost` / `&mut dyn ServerRuntimeHost` (plus lazy [`ServerEnv`] callbacks)
 //! without depending on desktop `App`, `Route`, `kernel.slots`, `sidecar`, `dialog`, or
 //! cross-feature callers.
 
 #![forbid(unsafe_code)]
 
+use std::any::Any;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,7 +32,12 @@ use super::Server;
 use super::half::{Checkout, Half};
 use super::health::HealthWake;
 use super::runtime::TurnStamp;
-use crate::windows::peer::ServerPeer;
+
+/// Object-safe handle to a server's shared cross-window session data and event stream
+/// (implemented by `windows::peer::ServerPeer` in the desktop adapter).
+pub(crate) trait SharedServerPeer: Any {
+    fn visit_user_message_ids(&self, visit: &mut dyn FnMut(&str));
+}
 
 /// Tracked cell `(id, version)` identity.
 pub(crate) type CellVer = (u64, u64);
@@ -188,7 +194,7 @@ pub(crate) trait ServerRuntimeHost {
         server: ClientServer,
         allow_send: bool,
         is_listed: bool,
-        adopted: Option<Rc<ServerPeer>>,
+        adopted: Option<Rc<dyn SharedServerPeer>>,
     ) -> Half;
 
     // ── Source, window state, registry & undo ─────────────────────────────────
@@ -266,7 +272,14 @@ pub(crate) trait ServerRuntimeHost {
     fn finish_server_switch(&mut self);
     #[cfg(not(target_arch = "wasm32"))]
     fn retry_sidecar_plugins_if_failed(&mut self, key: &ServerKey);
-    fn refit_checkout(&mut self) -> bool;
+    fn leave_server_peer(&mut self, key: &ServerKey);
+    fn forget_parked_server(&mut self, key: &ServerKey, old_base: &str);
+    fn launch_is_probing(&self, key: &str) -> bool;
+    fn peer_reading(&self) -> Box<dyn Any>;
+    fn peer_leave_and_touch_server(&mut self);
+    fn peer_keep_reading(&mut self, reading: Box<dyn Any>);
+    fn clear_launch_shown_read(&mut self);
+    fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str);
     fn launch_has_waiting_untracked(&self) -> bool;
     fn launch_is_waiting_untracked(&self, key: &str) -> bool;
     fn start_waiting_server(&mut self, tx: &mut Tx);
@@ -300,3 +313,4 @@ pub(crate) trait ServerRuntimeHost {
 }
 
 const _: Option<&dyn ServerRuntimeHost> = None;
+const _: Option<&dyn SharedServerPeer> = None;
