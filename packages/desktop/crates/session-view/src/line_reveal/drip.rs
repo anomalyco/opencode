@@ -167,6 +167,12 @@ impl Drip {
         generation.is_some() && generation == self.generation
     }
 
+    /// Whether `epoch` matches this drip's append-only lineage and has not shrunk past `last_len`.
+    pub(super) fn same_epoch(&self, epoch: NonZeroU64, len: usize) -> bool {
+        matches!(self.origin, Origin::Append { epoch: current, .. } if current == epoch)
+            && self.last_len <= len
+    }
+
     /// Only a proven extension keeps the original readable prefix and cursor.
     pub(super) fn extend(&mut self, epoch: NonZeroU64, base: usize, len: usize, generation: Option<NonZeroU64>) -> bool {
         if let Origin::Append { epoch: current, .. } = self.origin

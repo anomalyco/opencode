@@ -363,6 +363,16 @@ pub(super) fn step_map(
             fx.push(Effect::WakeAt(until));
             fx
         }
+        Event::SettleOpen => {
+            if let Some(entry) = map.get_mut(key)
+                && let Disclosure::Opening { until } = *entry
+            {
+                *entry = Disclosure::Open;
+                scope.note_key(owner, key, false);
+                timers.on_replace(Some(until), None);
+            }
+            Effects::none()
+        }
         Event::OpenTail { session, until, skip, end } => {
             let sid: Arc<str> = Arc::from(session);
             scope.note_key(owner.or(Some(session)), key, false);
