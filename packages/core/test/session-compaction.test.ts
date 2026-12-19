@@ -124,6 +124,7 @@ const layer = AppNodeBuilder.build(
 // Tests channels keep flags off; the subagent tests turn theirs on.
 const it = testEffect(layer)
 const flagged = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "compaction_jobs"))))
+const limitsFlagged = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "compaction_limits"))))
 
 it.effect("compaction describes tool media without embedding base64", () =>
   Effect.gen(function* () {
@@ -358,6 +359,17 @@ test("compaction prompt requires the checkpoint headings in order", () => {
     "## Relevant Files",
     "## Important Context",
   ])
+})
+
+test("compaction limits guidance is experimental for new and updated checkpoints", () => {
+  for (const update of [false, true]) {
+    const baseline = SessionCompaction.buildPrompt(update)
+    const experiment = SessionCompaction.buildPrompt(update, false, false, true)
+    expect(baseline).not.toContain("## Limits")
+    expect(experiment).toContain("## Limits\n- [thresholds, budgets, quotas, and timeouts")
+    expect(experiment).toContain("current (was previous)")
+    expect(experiment).toContain("error -> fix")
+  }
 })
 
 test("compaction update prompt rewrites legacy checkpoints only when asked", () => {
@@ -610,6 +622,18 @@ const compactManually = (
     })
     return yield* compaction.compact({ reason: "manual", context: loaded(session, messages), inputID })
   })
+
+limitsFlagged.effect("enabled compaction limits reach the model request", () =>
+  Effect.gen(function* () {
+    requests = []
+    const session = yield* insertSession(Session.ID.make("ses_compaction_limits"))
+    const messages = [textUser("Keep the current timeout."), textUser("Continue.")]
+    expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
+    expect(requests.at(-1)?.messages.at(-1)?.content).toEqual([
+      { type: "text", text: SessionCompaction.buildPrompt(false, false, false, true) },
+    ])
+  }),
+)
 
 /** Stores messages as the session's history so far, ahead of anything published next. */
 const storeMessages = (sessionID: Session.ID, messages: readonly SessionMessage.Info[]) =>

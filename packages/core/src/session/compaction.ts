@@ -244,11 +244,18 @@ const SUMMARY_RULES = `Rules:
 - Do not mention the summary process or that context was compacted.`
 
 /** `jobs`: the `compaction_jobs` flag, under which the checkpoint lists the session's subagents and background jobs itself. */
-export const buildPrompt = (update: boolean, legacy = false, jobs = false) => {
+export const buildPrompt = (update: boolean, legacy = false, jobs = false, limits = false) => {
   const shared = [
     `Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like ${jobs ? "this session's ID" : "the session ID"}. The next agent receives current versions of all of these separately.`,
-    SUMMARY_TEMPLATE,
-    SUMMARY_RULES,
+    limits
+      ? SUMMARY_TEMPLATE.replace(
+          "## Important Context",
+          "## Limits\n- [thresholds, budgets, quotas, and timeouts relevant to continuing the work; or \"(none)\"]\n\n## Important Context",
+        )
+      : SUMMARY_TEMPLATE,
+    limits
+      ? `${SUMMARY_RULES}\n- When relevant values changed, record the current value first as current (was previous).\n- Record relevant resolved errors as error -> fix.`
+      : SUMMARY_RULES,
     "Do not continue the task or call tools.",
     "Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.",
   ]
@@ -642,8 +649,9 @@ export const layer = Layer.effect(
         previous !== undefined,
         previous?.summary.includes(LEGACY_HEADING) ?? false,
         yield* flags.enabled("compaction_jobs"),
+        yield* flags.enabled("compaction_limits"),
       )
-      const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
+      const headings = prompt.split("\n").filter((line) => line.startsWith("##"))
       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
       const prepared = yield* prepare(context, messages, budget)
       // Size the unchanged request with the number that decided to compact: the last response's count plus an
