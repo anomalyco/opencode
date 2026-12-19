@@ -22,18 +22,7 @@ const FLAG_MAY_HAVE_MERMAID: u8 = 1 << 2;
 const FLAG_MAY_HAVE_MATH: u8 = 1 << 3;
 const FLAG_MAY_HAVE_SESSION_ID: u8 = 1 << 4;
 
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-#[inline]
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h = FNV_OFFSET;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
-}
+use super::content_hash_bytes;
 
 #[inline]
 fn has_fence_marker(s: &str) -> bool {
@@ -137,7 +126,7 @@ impl ReasoningText {
         } else {
             reasoning_heading(text).map(String::into_boxed_str)
         };
-        let hash = fnv1a64(text.as_bytes());
+        let hash = content_hash_bytes(text.as_bytes());
         let body = ColdStr::compress_str(text);
         Self(ReasoningStorage::Settled(Box::new(SettledReasoning {
             body,
@@ -293,12 +282,12 @@ impl ReasoningText {
         }
     }
 
-    /// Stable FNV-1a 64-bit hash of the uncompressed UTF-8 bytes (`O(1)` when settled, zero decompression).
+    /// Per-process-seeded XXH3-64 hash of the uncompressed UTF-8 bytes (`O(1)` when settled, zero decompression).
     #[inline]
     pub fn content_hash(&self) -> u64 {
         match &self.0 {
-            ReasoningStorage::Empty => FNV_OFFSET,
-            ReasoningStorage::Live(s) => fnv1a64(s.as_bytes()),
+            ReasoningStorage::Empty => content_hash_bytes(&[]),
+            ReasoningStorage::Live(s) => content_hash_bytes(s.as_bytes()),
             ReasoningStorage::Settled(sr) => sr.hash,
         }
     }

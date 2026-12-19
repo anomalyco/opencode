@@ -35,13 +35,24 @@ pub(crate) fn scan_output_facts(
     let want_sources = tool_name.is_empty() || tool_name == "websearch";
     let want_wait = tool_name.is_empty() || tool_name == "wait";
     let sources_hash = if want_sources { websearch_sources_hash(raw) } else { 0 };
-    let cleaned = strip_ansi_cow(raw);
-    let trimmed = cleaned.trim();
+    // Neither ESC (0x1b) nor C1 CSI (U+009B) is Unicode whitespace, so trimming before scanning
+    // preserves all ANSI introducers and lets the common ANSI/CR-free path scan `raw` once.
+    let (cleaned, fused_lines) = if count_lines {
+        let raw_trimmed = raw.trim();
+        if let Some(breaks) = scan_no_ansi_lf_if_no_cr(raw_trimmed.as_bytes()) {
+            (Cow::Borrowed(raw_trimmed), Some(breaks.saturating_add(1).min(u32::MAX as usize) as u32))
+        } else {
+            (strip_ansi_cow(raw), None)
+        }
+    } else {
+        (strip_ansi_cow(raw), None)
+    };
+    let trimmed = if fused_lines.is_some() { &*cleaned } else { cleaned.trim() };
     let has_clean_output = !trimmed.is_empty() && trimmed != "undefined";
     let is_bg_placeholder = has_clean_output
         && job_id.is_some_and(|jid| !jid.is_empty() && is_bg_placeholder_str(jid, trimmed));
     let clean_output_lines = if has_clean_output && count_lines {
-        count_clean_lines(trimmed)
+        fused_lines.unwrap_or_else(|| count_clean_lines(trimmed))
     } else {
         0
     };
@@ -98,6 +109,32 @@ fn is_bg_placeholder_str(job_id: &str, trimmed: &str) -> bool {
         .strip_prefix("Script ")
         .and_then(|r| r.strip_prefix(job_id))
         .is_some_and(|r| r.starts_with(" is still running;"))
+}
+
+/// Single-pass branchless `b'\n'` count over 240-byte chunks (`240 <= u8::MAX`), returning `None`
+/// on any `0x1b`, `0x9b` (`(b & 0x7f) == 0x1b`, conservatively treating non-CSI `0x9b` UTF-8
+/// continuation bytes via fallback), or `b'\r'` so the caller uses full ANSI/CRLF handling.
+fn scan_no_ansi_lf_if_no_cr(bytes: &[u8]) -> Option<usize> {
+    let mut total = 0usize;
+    let (chunks, rem) = bytes.as_chunks::<240>();
+    for chunk in chunks {
+        let mut lf = 0u8;
+        let mut special = 0u8;
+        for &b in chunk {
+            lf += u8::from(b == b'\n');
+            special |= u8::from((b & 0x7f) == 0x1b || b == b'\r');
+        }
+        if special != 0 { return None; }
+        total += usize::from(lf);
+    }
+    let mut lf = 0u8;
+    let mut special = 0u8;
+    for &b in rem {
+        lf += u8::from(b == b'\n');
+        special |= u8::from((b & 0x7f) == 0x1b || b == b'\r');
+    }
+    if special != 0 { return None; }
+    Some(total + usize::from(lf))
 }
 
 /// Counts `b'\n'` bytes in one branchless pass over 240-byte chunks (`240 <= u8::MAX`, so the
