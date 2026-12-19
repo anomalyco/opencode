@@ -362,11 +362,28 @@ export function ConfigProvider(props: {
   const host = props.service
   const apply = (info: Info) => setConfig(reconcile(resolve(info, props.options ?? { terminalSuspend: true })))
   let pending: Promise<unknown> = Promise.resolve()
+  // Saves run in order, but only the newest queued save applies its result: applying a superseded one would show
+  // an intermediate state (e.g. a theme preview the user moved past) until the queue drains.
+  let latest = 0
+  // The newest successful result that was skipped. If the newest save then fails, this is what the file holds.
+  let skipped: Info | undefined
+  const settle = (id: number, info: Info) => {
+    if (id !== latest) {
+      skipped = info
+      return
+    }
+    skipped = undefined
+    apply(info)
+  }
   const update: Interface["update"] = async (update) => {
     if (!host) throw new Error("Config updates are not available")
+    const id = ++latest
     const save = pending.then(async () => {
-      const info = await host.update(update)
-      apply(info)
+      const info = await host.update(update).catch((error) => {
+        if (id === latest && skipped) settle(id, skipped)
+        throw error
+      })
+      settle(id, info)
       return info
     })
     pending = save.catch(() => {})
@@ -374,9 +391,11 @@ export function ConfigProvider(props: {
   }
   const watchers = host?.path
     ? watchFile(host.path, () => {
+        const id = latest
         pending = pending
           .then(() => host.get())
-          .then(apply)
+          // A save queued after this reload applies a newer state that already includes the file's contents.
+          .then((info) => settle(id, info))
           .catch(() => {})
       })
     : []
