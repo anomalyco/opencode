@@ -10,7 +10,12 @@ use opencode_servers::plugin_server::{PluginStage, PluginStatus};
 use opencode_servers::registry::{server_hint, server_label};
 use opencode_plugin_spec::ServerState;
 
-use crate::App;
+pub use super::adapter::{
+    registry_can_hide as can_hide, registry_is_hidden as is_hidden,
+    registry_label_of as label_of, registry_list as list, registry_tag_of as tag_of,
+    registry_visible as visible,
+};
+use super::host::ServerRuntimeHost;
 
 /// A listed server and the name its source gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,36 +62,36 @@ pub(super) fn same_server_endpoint(a: &opencode_kit::client::Server, b: &opencod
 /// The registry in Desktop's order (`resolveServerList`): the app's own server first, then the
 /// servers added by address, then the plugins'. A run without a server (a fixture, a story) lists
 /// only its own.
-pub fn list(s: &App) -> Vec<Entry> {
-    let own = crate::servers::runtime::own_server();
-    if !s.live() && own.is_none() {
-        let own_http = HttpBase::new(s.server_base());
+pub(super) fn list_host(host: &dyn ServerRuntimeHost) -> Vec<Entry> {
+    let own = super::runtime::own_server();
+    if !host.is_live() && own.is_none() {
+        let own_http = HttpBase::new(host.server_base());
         return vec![Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() }];
     }
     let mut out = Vec::new();
     let has_sidecar = if cfg!(target_arch = "wasm32") {
-        crate::servers::has_explicit_server()
+        super::has_explicit_server()
     } else {
-        !crate::servers::local_server_disabled()
+        !super::local_server_disabled()
     };
     if has_sidecar {
-        let own_base = own.as_ref().map(|o| o.base.clone()).unwrap_or_else(|| s.server_base().to_owned());
+        let own_base = own.as_ref().map(|o| o.base.clone()).unwrap_or_else(|| host.server_base().to_owned());
         let mut own_http = HttpBase::new(&own_base);
         if let Some(auth) = own.as_ref().and_then(|o| o.auth_header()) {
             own_http = own_http.with_password(auth);
         }
         out.push(Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() });
     }
-    for x in crate::servers::list() {
+    for x in super::list() {
         let name = x.label();
         out.push(Entry { conn: x.into_conn(), name });
     }
-    for c in crate::plugin_host::contributed_servers(s).into_iter().filter(|c| !c.by_address() && c.rec.listed) {
-        let status = match c.rec.state {
-            ServerState::Ready if !c.rec.url.is_empty() => {
-                let mut http = HttpBase::new(&c.rec.url);
-                if !c.rec.password.is_empty() {
-                    http = http.with_password(&c.rec.password);
+    for (key, rec) in host.contributed_plugin_servers() {
+        let status = match rec.state {
+            ServerState::Ready if !rec.url.is_empty() => {
+                let mut http = HttpBase::new(&rec.url);
+                if !rec.password.is_empty() {
+                    http = http.with_password(&rec.password);
                 }
                 PluginStatus::Ready { http }
             }
@@ -96,19 +101,19 @@ pub fn list(s: &App) -> Vec<Entry> {
             ServerState::Failed | ServerState::Ready => PluginStatus::Stage(PluginStage::Failed),
             ServerState::Stopped => PluginStatus::Stage(PluginStage::Stopped),
         };
-        let label = (!c.rec.label.is_empty()).then(|| c.rec.label.clone());
-        let plugin = c.key.split(':').next().unwrap_or_default().to_owned();
-        let conn = ServerConn::Plugin { key: ServerKey::new(&c.key), plugin, status, managed: c.rec.managed, display_name: Some(c.rec.name.clone()), label };
-        out.push(Entry { conn, name: c.rec.name.clone() });
+        let label = (!rec.label.is_empty()).then_some(rec.label);
+        let plugin = key.split(':').next().unwrap_or_default().to_owned();
+        let conn = ServerConn::Plugin { key: ServerKey::new(&key), plugin, status, managed: rec.managed, display_name: Some(rec.name.clone()), label };
+        out.push(Entry { conn, name: rec.name });
     }
     out
 }
 
 /// The servers Home, tabs, inbox, and sidebars show: those not hidden, falling back to the
 /// app's own when every server is hidden (`resolveVisibleServers`).
-pub fn visible(s: &App) -> Vec<Entry> {
-    let mut all = list(s);
-    let hidden = crate::projects::home::hidden();
+pub(super) fn visible_host(host: &dyn ServerRuntimeHost) -> Vec<Entry> {
+    let mut all = list_host(host);
+    let hidden = (super::adapter::server_env().hidden_servers)();
     // Every server hidden (or none listed): keep the first, without cloning the rest.
     if all.iter().all(|e| hidden.contains(&e.key())) {
         all.truncate(1);
@@ -119,19 +124,19 @@ pub fn visible(s: &App) -> Vec<Entry> {
 }
 
 /// Whether server `key` is currently hidden (`servers.isHidden`, `opencode#67520`).
-pub fn is_hidden(s: &App, key: &ServerKey) -> bool {
-    let hidden = crate::projects::home::hidden();
-    hidden.contains(key) && !visible(s).iter().any(|e| e.key() == *key)
+pub(super) fn is_hidden_host(host: &dyn ServerRuntimeHost, key: &ServerKey) -> bool {
+    let hidden = (super::adapter::server_env().hidden_servers)();
+    hidden.contains(key) && !visible_host(host).iter().any(|e| e.key() == *key)
 }
 
 /// Whether server `key` can be hidden: any non-hidden server when at least one other visible
 /// server remains (`canHideServer`, `packages/app/src/servers/registry/controller.ts:26-34`,
 /// `opencode#67520`).
-pub fn can_hide(s: &App, key: &ServerKey) -> bool {
-    if is_hidden(s, key) {
+pub(super) fn can_hide_host(host: &dyn ServerRuntimeHost, key: &ServerKey) -> bool {
+    if is_hidden_host(host, key) {
         return false;
     }
-    visible(s).iter().any(|e| e.key() != *key)
+    visible_host(host).iter().any(|e| e.key() != *key)
 }
 
 /// What lists call `conn` (`servers.label`): its own name; the app's own local server by the
@@ -139,7 +144,7 @@ pub fn can_hide(s: &App, key: &ServerKey) -> bool {
 /// its address.
 pub fn label(conn: &ServerConn) -> String {
     let local = conn.is_local_builtin();
-    let hostname = local.then(|| crate::servers::health::hostname(&conn.key())).flatten();
+    let hostname = local.then(|| super::health::hostname(&conn.key())).flatten();
     server_label(conn, local, hostname.as_deref(), opencode_i18n::t!("server.thisComputer"))
 }
 
@@ -149,18 +154,18 @@ pub fn hint(conn: &ServerConn) -> Option<String> {
 }
 
 /// `label` for the server keyed `key`.
-pub fn label_of(s: &App, key: &ServerKey) -> String {
-    list(s).into_iter().find(|e| e.key() == *key).map_or_else(|| crate::servers::runtime::label(key), |e| label(&e.conn))
+pub(super) fn label_of_host(host: &dyn ServerRuntimeHost, key: &ServerKey) -> String {
+    list_host(host).into_iter().find(|e| e.key() == *key).map_or_else(|| super::runtime::label(key), |e| label(&e.conn))
 }
 
 /// `servers.tag(conn)` (`registry.tsx:346-348`, `tab-nav.tsx:202-207`, `opencode#67520`): the
 /// server's label when two or more visible servers are listed and `key` isn't the local built-in
 /// server.
-pub fn tag_of(s: &App, key: &ServerKey) -> Option<String> {
-    if visible(s).len() < 2 {
+pub(super) fn tag_of_host(host: &dyn ServerRuntimeHost, key: &ServerKey) -> Option<String> {
+    if visible_host(host).len() < 2 {
         return None;
     }
-    list(s).into_iter().find(|e| e.key() == *key).filter(|e| !e.conn.is_local_builtin()).map(|e| label(&e.conn))
+    list_host(host).into_iter().find(|e| e.key() == *key).filter(|e| !e.conn.is_local_builtin()).map(|e| label(&e.conn))
 }
 
 /// The connection to `conn`'s server the probes and the folder picker use: the app's own as
@@ -168,11 +173,11 @@ pub fn tag_of(s: &App, key: &ServerKey) -> Option<String> {
 pub fn server_for(conn: &ServerConn) -> Option<opencode_kit::client::Server> {
     let key = conn.key();
     if conn.builtin() {
-        return crate::servers::runtime::own_server().map(|s| s.with_scope(key.as_str()));
+        return super::runtime::own_server().map(|s| s.with_scope(key.as_str()));
     }
     let http = conn.http()?;
     let expected = http.apply_auth(opencode_kit::client::Server::anonymous(&http.url));
-    let (reused, local) = crate::servers::runtime::with_runtime_listed(|listed, own| {
+    let (reused, local) = super::runtime::with_runtime_listed(|listed, own| {
         let local = conn.local(own.map(|o| o.base.as_str()));
         let found = listed.iter().find_map(|item| {
             let s = &item.server;

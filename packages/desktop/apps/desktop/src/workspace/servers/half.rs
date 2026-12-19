@@ -15,13 +15,17 @@ use std::sync::mpsc::Receiver;
 use opencode_kit::client::Incoming;
 use opencode_kit::model::{Model, Project};
 use opencode_kit::servers::ServerKey;
+use opencode_pickers::PickerCatalog;
+use opencode_runtime::TabStatus;
+use opencode_runtime::machines::request_reads::RequestReads;
 use rune::Tracked;
 use rune::machine::Attempt;
 use rustc_hash::FxHashMap;
 
+use super::host::ServerRuntimeHost;
 use super::snap::{self, Snap};
+use crate::Source;
 use crate::windows::peer;
-use crate::{App, Source, TabStatus};
 
 /// Which listing of its server a window's half connects to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,11 +67,6 @@ thread_local! {
 #[inline]
 fn bump_half_rpc_ver() {
     HALF_RPC_VER.with(|v| v.set(v.get().wrapping_add(1).max(1)));
-}
-
-#[inline]
-fn swap_tracked<T>(a: &mut Tracked<T>, b: &mut Tracked<T>) {
-    std::mem::swap(a, b);
 }
 
 /// 1-item peekable `Receiver<Incoming>` so parked server halves can test inbox readiness in O(1)
@@ -120,11 +119,11 @@ pub struct Half {
     pub(super) opening: Tracked<Option<crate::session_pages::Opening>>,
     pub(super) store: Tracked<Box<peer::Link>>,
     pub(super) jobs: crate::jobs::ServerJobs,
-    pub(super) request_reads: Tracked<crate::session_status::RequestReads>,
+    pub(super) request_reads: Tracked<RequestReads>,
     pub(super) used: Tracked<Vec<String>>,
     pub(super) closed: Tracked<Vec<String>>,
     /// The server's models, providers and agents (the pickers' catalog).
-    pub(super) pickers: Tracked<crate::pickers::PickerCatalog>,
+    pub(super) pickers: Tracked<PickerCatalog>,
     /// Its folders' git branches (the inbox's, the new-session page's).
     pub(super) branches: Tracked<crate::inbox_model::Branches>,
     /// Per-server worktree inventory, managed worktrees, last-used worktree, and branch picker.
@@ -135,25 +134,8 @@ impl Half {
     /// Trades places with the window's fields: no copies and zero `Tracked` version bumps across
     /// all ten whole-cell fields (`source`, `media`, `inbox`, `pages`, `opening`, `store`,
     /// `request_reads`, `used`, `pickers`, `branches`) plus untracked `jobs`.
-    pub(super) fn swap(&mut self, s: &mut App) {
-        swap_tracked(&mut self.source, &mut s.source);
-        swap_tracked(&mut self.media, &mut s.composer_ext.attach.store);
-        if Tracked::untracked(&s.composer_ext.attach.store).waker.is_none()
-            && let Some(wake) = Tracked::untracked(&s.waker).as_ref()
-        {
-            s.composer_ext.attach.store.set_waker(wake.clone());
-        }
-        swap_tracked(&mut self.inbox, &mut s.inbox);
-        swap_tracked(&mut self.pages, &mut s.pages);
-        swap_tracked(&mut self.opening, &mut s.opening);
-        swap_tracked(&mut self.store, &mut s.store);
-        s.jobs.swap_server(&mut self.jobs);
-        swap_tracked(&mut self.request_reads, &mut s.request_reads);
-        swap_tracked(&mut self.used, &mut s.project_state.used);
-        swap_tracked(&mut self.closed, &mut s.project_state.closed);
-        swap_tracked(&mut self.branches, &mut s.sidebar_inbox.branches);
-        swap_tracked(&mut self.pickers, &mut s.composer_ext.pickers.catalog);
-        s.kernel.slots.swap_tracked(&crate::new_worktree::NEW_WORKTREE, &mut self.new_worktree);
+    pub(super) fn swap(&mut self, host: &mut dyn ServerRuntimeHost) {
+        host.swap_half_fields(self);
         #[cfg(not(target_arch = "wasm32"))]
         bump_half_rpc_ver();
     }
@@ -175,70 +157,6 @@ impl Half {
         bump_half_rpc_ver();
     }
 
-    /// Unified non-swapping O(1) tri-state readiness probe for a parked server half in window `s`,
-    /// covering every `.per_server` system, `Link`'s own peer stream, snapshot staleness, and all
-    /// pending deadlines (returning `ReadyNow`, earliest `DueAt`, or `Idle` with zero duplicate checks).
-    pub(super) fn parked_readiness(
-        &self,
-        s: &App,
-        key: &ServerKey,
-        now: f64,
-        now_ms: i64,
-        now_inst: rune::time::Instant,
-    ) -> crate::tick::ParkedReadiness {
-        use crate::tick::ParkedReadiness;
-        let store = Tracked::untracked(&self.store);
-        if peer::has_pending_events(store)
-            || Tracked::untracked(&self.inbox).as_ref().is_some_and(InboxRx::has_pending)
-            || Tracked::untracked(&self.opening).is_some()
-            || crate::incoming::has_backlog(s, key)
-        {
-            return ParkedReadiness::ReadyNow;
-        }
-        let source = Tracked::untracked(&self.source);
-        let server_base = match source {
-            Source::Live { server, .. } => Some(server.base.as_str()),
-            _ => None,
-        };
-        let (server_data_r, waiting_for_link) = store.parked_server_data_readiness(server_base, now, now_ms, now_inst);
-        let mut out = self.jobs.parked_readiness(now, now_inst)
-            .merge(crate::launch::parked_readiness(s, key, now, now_inst))
-            .merge(crate::session_viewed::parked_readiness(key, now_ms, now_inst))
-            .merge(crate::queue::parked_readiness(s, key, now, now_inst))
-            .merge(server_data_r)
-            .merge(crate::inbox_model::parked_archived_readiness(s, key, source, now, now_inst));
-        if out.is_ready() { return out; }
-        out = out.merge(s.services.session_states.parked_readiness(key.as_str(), now, now_inst, |sid| store.has_session_untracked(sid)));
-        if out.is_ready() { return out; }
-        let routed = match Tracked::untracked(&s.route) {
-            crate::Route::Session { server, id } if server == key => Some(id.as_str()),
-            _ => None,
-        };
-        let link_down = crate::reconnect::link_of(s, key.as_str()) != opencode_kit::servers::link::Link::Online;
-        let stall_suppressed = waiting_for_link || link_down;
-        let cells = store.parked_vault_cells();
-        let parked_fp = cells.map(|c| crate::session_pages::cold_pack::ParkedFingerprint {
-            active_server_ver: s.checkout.version(),
-            running_ver: c.running.1,
-            sessions_ver: c.sessions_structural(s),
-            transcripts_len: c.transcripts_len,
-            unpack_seq: c.unpack_seq,
-            turn_or_tool_settled_seq: c.turn_or_tool_settled_seq,
-        });
-        out = out.merge(Tracked::untracked(&self.pages).parked_readiness(parked_fp, routed, stall_suppressed, now_inst));
-        if out.is_ready() { return out; }
-        if let Some(cells) = cells {
-            if snap::is_parked_stale(s, key, &cells) {
-                return ParkedReadiness::ReadyNow;
-            }
-            let source_cell = (Tracked::id(&self.source), Tracked::version(&self.source));
-            let rr_cell = (Tracked::id(&self.request_reads), Tracked::version(&self.request_reads));
-            out = out.merge(crate::session_status::parked_readiness(
-                s, key, source, Tracked::untracked(&self.request_reads), &cells, source_cell, rr_cell, now, now_inst,
-            ));
-        }
-        out
-    }
 }
 
 /// How far the window's start is: its servers' first reads wait for its first frame
@@ -453,21 +371,22 @@ impl Checkout {
 
     /// Order-independent untracked stamp of every parked server's navigation-visible inputs
     /// (`0` when no parked servers exist).
-    pub(crate) fn parked_nav_stamp(&self, s: &App) -> u64 {
+    pub(crate) fn parked_nav_stamp(&self, host: &dyn ServerRuntimeHost) -> u64 {
         if self.slot.parked.is_empty() { return 0; }
         use std::hash::{Hash, Hasher};
+        let sessions_structural = super::adapter::server_env().sessions_structural;
         let mut xor = 0u64;
         for (key, _, half) in &self.slot.parked {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let cells = Tracked::untracked(&half.store).parked_vault_cells().map(|c| {
-                (c.sessions_structural(s), c.projects, c.recent_page, c.running, c.requests, c.pending, c.inboxes)
+                (sessions_structural(c.sessions.0, c.sessions.1), c.projects, c.recent_page, c.running, c.requests, c.pending, c.inboxes)
             });
             (
                 key,
                 (Tracked::id(&half.source), Tracked::version(&half.source)),
                 (Tracked::id(&half.closed), Tracked::version(&half.closed)),
                 Tracked::untracked(&half.branches).version(),
-                s.working_jobs_version(key),
+                host.working_jobs_version(key),
                 (Tracked::id(&half.new_worktree), Tracked::version(&half.new_worktree)),
                 cells,
             )
@@ -558,7 +477,7 @@ impl Checkout {
     /// Visits every parked server's `(store, pages, pickers, branches)` without swapping or subscribing.
     pub(crate) fn for_each_parked(
         &self,
-        mut f: impl FnMut(&peer::Link, &crate::session_pages::State, &crate::pickers::PickerCatalog, &crate::inbox_model::Branches),
+        mut f: impl FnMut(&peer::Link, &crate::session_pages::State, &PickerCatalog, &crate::inbox_model::Branches),
     ) {
         for (_, _, half) in &self.slot.parked {
             f(
@@ -689,35 +608,6 @@ impl Checkout {
             .parked
             .iter()
             .any(|(_, _, half)| Tracked::untracked(&half.pages).has_in_flight_work())
-    }
-
-    /// Approximate heap bytes owned by `CheckoutState::snaps` without touching `Tracked` cells,
-    /// deduplicating shared `Project` handles via `seen_bytes`.
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn snaps_estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
-        let snaps = &self.state_untracked().snaps;
-        let mut total = snaps
-            .capacity()
-            .saturating_mul(size_of::<ServerKey>() + size_of::<FxHashMap<String, Snap>>() + 1);
-        for by_id in snaps.values() {
-            total = total.saturating_add(
-                by_id.capacity().saturating_mul(size_of::<String>() + size_of::<Snap>() + 1),
-            );
-            for (id, snap) in by_id {
-                total = total.saturating_add(id.capacity());
-                if let Some(root) = &snap.missing_root {
-                    total = total.saturating_add(root.len());
-                }
-                if let Some(proj) = &snap.project
-                    && seen_bytes.insert(std::sync::Arc::as_ptr(proj).addr())
-                {
-                    total = total
-                        .saturating_add(size_of::<Project>())
-                        .saturating_add(crate::inbox_model::project_heap_bytes(proj, seen_bytes));
-                }
-            }
-        }
-        total
     }
 
     /// Approximate heap bytes owned by parked server halves' `RequestReads` tables.
