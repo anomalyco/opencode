@@ -15,6 +15,7 @@ import {
   ClientMiddleware,
   composeMiddleware,
   CurrentMiddleware,
+  CurrentProxy,
   CurrentTimeout,
   CurrentTls,
   headerDetails,
@@ -30,6 +31,7 @@ export {
   ClientMiddleware,
   composeMiddleware,
   CurrentMiddleware,
+  CurrentProxy,
   CurrentTimeout,
   CurrentTls,
   responseBytes,
@@ -373,6 +375,13 @@ export const fetchHttpWith = (fetch: typeof globalThis.fetch): Layer.Layer<HttpC
  */
 export const withTls = (execute: Interface["execute"], tls: ClientTls | undefined): Interface["execute"] =>
   tls ? (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentTls, tls)) : execute
+
+/**
+ * Sends through `execute`, routing each request through `proxy`. Apply it only where a provider request is sent, so
+ * downloads made through the plain executor never use it. The executor's HTTP client reads `CurrentProxy`.
+ */
+export const withProxy = (execute: Interface["execute"], proxy: string | undefined): Interface["execute"] =>
+  proxy ? (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentProxy, proxy)) : execute
 
 /** Sends through `execute` with `timeout` applied to the request and its response body. */
 export const withTimeout = (

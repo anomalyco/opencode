@@ -87,6 +87,12 @@ export const Tls = Schema.Struct({
 }).annotate({ identifier: "Provider.Tls" })
 export type Tls = typeof Tls.Type
 
+export const Proxy = Schema.String.check(Schema.isPattern(/^https?:\/\/\S+$/u)).annotate({
+  identifier: "Provider.Proxy",
+  description: "An HTTP(S) proxy URL, such as `http://gateway:8080`",
+})
+export type Proxy = typeof Proxy.Type
+
 // The named fields are the settings OpenCode reads itself; every other key is a provider option for the provider package.
 export const Settings = Schema.StructWithRest(
   Schema.Struct({
@@ -98,6 +104,10 @@ export const Settings = Schema.StructWithRest(
     transport: Transport.pipe(optional),
     encoding: Encoding.pipe(optional),
     tls: Tls.pipe(optional),
+    proxy: Proxy.pipe(optional).annotate({
+      description:
+        "Sends this provider's requests through the HTTP(S) proxy at this URL instead of the environment's HTTP(S)_PROXY and NO_PROXY. Credentials in the URL are sent as Basic authentication.",
+    }),
   }),
   [Schema.Record(Schema.String, Schema.Any)],
 ).annotate({ identifier: "Provider.Settings" })

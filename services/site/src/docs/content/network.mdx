@@ -118,6 +118,30 @@ TLS handshake only sends it to servers that ask for one.
 - `cert` and `key` are PEM text. Use `{file:...}` to read them from files. A file that can't be read leaves `tls` unset.
 - `passphrase` is only needed for an encrypted key.
 - Works on the Bun and Node builds. A server on Cloudflare Workers can't present a client certificate through `fetch`.
+
+## Provider proxy
+
+Set `settings.proxy` on a provider whose gateway must be reached through a specific HTTP(S) proxy. That provider's model
+requests and its model-list discovery go through the proxy, and the URL replaces the environment's `HTTP(S)_PROXY` and
+`NO_PROXY` for them, while every other provider keeps the environment's settings.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "company": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://llm.company.example/v1",
+        "proxy": "http://proxy.company.example:8080",
+      },
+    },
+  },
+}
+```
+
+- The URL takes `http://` and `https://` schemes. Credentials in the URL are sent as Basic authentication, like the
+  environment variables are.
+- Works on the Bun and Node builds. A provider's WebSocket transport, such as Realtime, doesn't use it.
 - Requests with a client certificate don't follow redirects, so the certificate isn't presented to another host.
 
 Every model request of that provider presents the certificate: chat, compaction, image and decision models. A provider

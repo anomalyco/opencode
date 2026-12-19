@@ -119,6 +119,8 @@ export interface HttpOptions<Time = Duration.Input> {
   readonly encoding?: RequestEncoding
   /** Client certificate presented to HTTPS endpoints that request one (mutual TLS). */
   readonly tls?: ClientTls
+  /** An HTTP(S) proxy URL the request goes through, instead of the environment's proxy variables. */
+  readonly proxy?: string
 }
 
 /** The HTTP option types with their time limits as `Time`, for an API to narrow from one definition. */
@@ -271,6 +273,7 @@ export const mergeTransport = <Time extends Duration.Input = Duration.Input>(
       body: mergeJsonRecords(...http.map((item) => item?.body)),
       encoding: last(http.map((item) => item?.encoding)),
       tls: last(http.map((item) => item?.tls)),
+      proxy: last(http.map((item) => item?.proxy)),
     }),
   }
 }
