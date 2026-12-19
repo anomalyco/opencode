@@ -33,11 +33,15 @@ enum NativeFlag {
 
 fn lookup(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
     match (plugin_id, key, flag) {
-        // `plugins/browser/init.js` `scoped(...)`: `enabled: () => Browser.Focused() != null`.
+        // `plugins/browser/init.js`: `playing`/`muteAll`/`unmuteAll` inspect `Browser.Tabs(null)`
+        // and `scoped(...)` checks `Browser.Focused() != null`.
         // While `browser` is dormant, `has_native_browser_tabs` guarantees no browser tab exists.
         (
             "browser",
-            "browser.reloadPage"
+            "browser.playing"
+                | "browser.muteAll"
+                | "browser.unmuteAll"
+                | "browser.reloadPage"
                 | "browser.hardReload"
                 | "browser.find"
                 | "browser.find.next"
