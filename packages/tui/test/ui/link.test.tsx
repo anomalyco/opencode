@@ -1,10 +1,10 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { SyntaxStyle } from "@opentui/core"
-import { ManualClock } from "@opentui/core/testing"
+import { createTerminalCapabilities, ManualClock } from "@opentui/core/testing"
 import { testRender, useRenderer } from "@opentui/solid"
 import { onCleanup } from "solid-js"
-import { clickedLink } from "../../src/ui/link"
+import { clickedLink, terminalOpensOsc8Links } from "../../src/ui/link"
 
 const url = "https://example.com/catalog/moparts,2004,dodge,ram+1500,4.7l+v8,1432463,brake+pad"
 
@@ -57,4 +57,62 @@ test("plain clicks on any row of a wrapped Markdown link resolve the full URL", 
   } finally {
     app.renderer.destroy()
   }
+})
+
+test("terminalOpensOsc8Links detects JetBrains libghostty terminals only when direct OSC 8 hyperlinks are active", () => {
+  const jetbrainsEnv = { TERMINAL_EMULATOR: "JetBrains-JediTerm" }
+  const ghosttyCaps = createTerminalCapabilities({
+    hyperlinks: true,
+    multiplexer: "none",
+    terminal: { name: "ghostty", version: "1.4.0", from_xtversion: true },
+  })
+
+  expect(terminalOpensOsc8Links({ capabilities: ghosttyCaps }, jetbrainsEnv)).toBe(true)
+  expect(
+    terminalOpensOsc8Links(
+      {
+        capabilities: createTerminalCapabilities({
+          hyperlinks: true,
+          multiplexer: "none",
+          terminal: { name: "Ghostty", version: "1.4.0", from_xtversion: true },
+        }),
+      },
+      jetbrainsEnv,
+    ),
+  ).toBe(true)
+  // Standalone Ghostty does not set TERMINAL_EMULATOR.
+  expect(terminalOpensOsc8Links({ capabilities: ghosttyCaps }, { TERM_PROGRAM: "ghostty" })).toBe(false)
+  // Pre-libghostty JetBrains terminals do not report Ghostty.
+  expect(
+    terminalOpensOsc8Links(
+      { capabilities: createTerminalCapabilities({ hyperlinks: true, multiplexer: "none" }) },
+      jetbrainsEnv,
+    ),
+  ).toBe(false)
+  // Without OSC 8 hyperlink capability, the terminal cannot open OSC 8 links.
+  expect(
+    terminalOpensOsc8Links(
+      {
+        capabilities: createTerminalCapabilities({
+          hyperlinks: false,
+          multiplexer: "none",
+          terminal: { name: "ghostty", version: "1.4.0", from_xtversion: true },
+        }),
+      },
+      jetbrainsEnv,
+    ),
+  ).toBe(false)
+  // Multiplexers may not forward OSC 8 to the outer terminal.
+  expect(
+    terminalOpensOsc8Links(
+      {
+        capabilities: createTerminalCapabilities({
+          hyperlinks: true,
+          multiplexer: "tmux",
+          terminal: { name: "ghostty", version: "1.4.0", from_xtversion: true },
+        }),
+      },
+      jetbrainsEnv,
+    ),
+  ).toBe(false)
 })
