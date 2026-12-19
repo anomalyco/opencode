@@ -526,6 +526,7 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         // `diagram::frame`), and it still opens full size to be read whole.
         .diagram_min_scale(DIAGRAM_MIN_SCALE)
         .syntax_theme(p.syntax.syntax(rune_kit::syntax::SyntaxTheme::from_kit(k), p.diff_add, p.diff_del));
+    let md = crate::markdown_tokens::apply(md, p);
     if readable {
         md.strong_weight(600.0)
             .prose_width(width.min(560.0))
