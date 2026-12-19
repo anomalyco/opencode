@@ -87,7 +87,9 @@ impl PluginLiveChart {
 
 /// Read-only O(1) check mirroring [`try_defer_live_poll`]: returns `true` strictly when a live
 /// visible panel would defer at `clock` without arming/cancelling a wake, freezing, raising its
-/// ceiling, flushing a cache delta, or syncing a plugin live chart.
+/// ceiling, or flushing a cache delta. Any optional third-party `plugin_live` chart refreshes on
+/// `poll_clock`'s `PERF_POLL_CADENCE_SECS` (`250 ms`) deadline (and on non-fast-exit polls) rather
+/// than vetoing every intermediate high-refresh frame.
 #[inline]
 pub(super) fn can_fast_exit(slot: &super::WindowPerf, clock: f64) -> bool {
     use crate::shell::tick_cadence::PerfPollClock;
@@ -106,10 +108,7 @@ pub(super) fn can_fast_exit(slot: &super::WindowPerf, clock: f64) -> bool {
     if matches!(capture_lease, CaptureLease::Live) && frozen_now {
         return false;
     }
-    if !frozen_now
-        && (!matches!(slot.cache_baseline, super::CacheBaseline::Synced(_))
-            || slot.plugin_live.borrow().is_some())
-    {
+    if !frozen_now && !matches!(slot.cache_baseline, super::CacheBaseline::Synced(_)) {
         return false;
     }
     let timer_due = matches!(

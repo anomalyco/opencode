@@ -91,6 +91,20 @@ pub(crate) fn ensure_wrapped_inbox_wake(
 }
 
 #[inline]
+pub(crate) fn wakers_current(cache: PreambleCache, s: &App) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let browser_ver = Tracked::version(&s.workspace_panes.browser);
+    #[cfg(target_arch = "wasm32")]
+    let browser_ver = 0;
+    cache.wakers_current(Tracked::version(&s.launch), browser_ver)
+}
+
+#[inline]
+pub(crate) fn sync_preamble(cache: &mut PreambleCache, s: &mut App, now: f64, tx: &Tx) -> bool {
+    cache.sync_without_wakers(s, now, tx)
+}
+
+#[inline]
 pub(crate) fn run_preamble(
     cache: &mut PreambleCache,
     s: &mut App,
