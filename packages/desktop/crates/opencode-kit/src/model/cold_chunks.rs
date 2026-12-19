@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 mod codec;
+mod unpack;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,7 +34,7 @@ pub(super) use self::codec::{
     read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
     write_notice_core,
 };
-use self::codec::{decode_messages, encode_exact_prefix, encode_turns_prefix, hash_exact_prefix, plan_turns_prefix};
+use self::codec::{encode_exact_prefix, encode_turns_prefix, hash_exact_prefix, plan_turns_prefix};
 use super::preview::{R, W, compress_smaller};
 use super::{Message, Transcript};
 
@@ -158,13 +159,6 @@ impl ColdChunk {
     fn for_each_id(&self, mut f: impl FnMut(&str)) {
         let mut r = R::new(&self.0.ids_packed);
         while let Some(raw) = r.raw() { if let Ok(id) = std::str::from_utf8(raw) { f(id); } }
-    }
-
-    fn decode_with(&self, decompressor: &mut ChunkDecompressor) -> Option<Vec<Message>> {
-        match &self.0.payload {
-            ChunkPayload::Raw(bytes) => decode_messages(bytes),
-            ChunkPayload::Compressed(bytes) => decode_messages(&decompress(decompressor, bytes, self.0.raw_len as usize)?),
-        }
     }
 }
 
@@ -716,32 +710,6 @@ impl Transcript {
         }
         earliest.map_or(0, |idx| self.unpack_from(idx))
     }
-
-    /// Decodes `self.cold[from_idx..]` **before** mutating `self.cold` or `self.messages`, so a
-    /// decode failure never discards chunks or unregisters `LIVE_COLD_USERS`.
-    fn unpack_suffix(&mut self, from_idx: usize, event: PackEvent) -> usize {
-        let chunks = self.cold.chunks();
-        if from_idx >= chunks.len() { return 0; }
-        let target = &chunks[from_idx..];
-        let expected: usize = target.iter().map(ColdChunk::msg_count).sum();
-        let mut restored = Vec::with_capacity(expected.saturating_add(self.messages.len()));
-        let mut decompressor = ChunkDecompressor { #[cfg(not(target_arch = "wasm32"))] inner: None };
-        for c in target {
-            let Some(msgs) = c.decode_with(&mut decompressor) else { return 0; };
-            restored.extend(msgs);
-        }
-        let added = restored.len();
-        if added == 0 { return 0; }
-        let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
-        restored.append(&mut self.messages);
-        self.messages = restored;
-        self.advance_structural_rev();
-        self.index.get_mut().on_prepend(was_synced, added, &self.messages, self.structural_rev);
-        // Release chunks AFTER `self.messages` holds the restored `Message::User` entries.
-        let released = self.cold.step(event);
-        drop(released);
-        added
-    }
 }
 
 fn build_prepared_chunk(slice: &[Message], raw: Vec<u8>) -> Option<PreparedColdPack> {
@@ -777,19 +745,4 @@ fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
         Some((_, c)) => ChunkPayload::Compressed(c.into_boxed_slice()),
         None => ChunkPayload::Raw(raw.into_boxed_slice()),
     }
-}
-
-/// Reusable per-unpack decompressor state (lazily allocates one `ZSTD_DCtx` on native; empty on `wasm32`).
-struct ChunkDecompressor { #[cfg(not(target_arch = "wasm32"))] inner: Option<zstd::bulk::Decompressor<'static>> }
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decompress(decompressor: &mut ChunkDecompressor, bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    if decompressor.inner.is_none() { decompressor.inner = Some(zstd::bulk::Decompressor::new().ok()?); }
-    decompressor.inner.as_mut()?.decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn decompress(_decompressor: &mut ChunkDecompressor, bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    let out = rune_deflate::decompress_raw_limit(bytes, raw_len).ok()?;
-    (out.len() == raw_len).then_some(out)
 }

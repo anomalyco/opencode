@@ -75,13 +75,19 @@ pub(super) fn hash_exact_prefix(messages: &[Message]) -> (usize, u64) {
     out.finish_hash()
 }
 
-pub(super) fn decode_messages(bytes: &[u8]) -> Option<Vec<Message>> {
+/// Decodes one cold-chunk payload directly into `out`, returning `None` on version mismatch,
+/// truncated/invalid data, or trailing bytes (callers discard `out` on `None`).
+pub(super) fn decode_messages_into(bytes: &[u8], out: &mut Vec<Message>) -> Option<()> {
     let mut r = R::new(bytes);
     if r.u8()? != COLD_VERSION { return None; }
     let n = usize::from(u16::from_le_bytes([r.u8()?, r.u8()?]));
-    let mut out = Vec::with_capacity(n.min(4096));
+    out.reserve(n.min(4096));
     for _ in 0..n { out.push(read_message(&mut r)?); }
-    r.is_eof().then_some(out)
+    r.is_eof().then_some(())
+}
+
+fn opt_str_slice<'a>(r: &mut R<'a>) -> Option<Option<&'a str>> {
+    if r.b()? { r.str_slice().map(Some) } else { Some(None) }
 }
 
 fn write_message(w: &mut W, m: &Message) {
@@ -96,9 +102,11 @@ fn write_message(w: &mut W, m: &Message) {
 
 fn read_message(r: &mut R<'_>) -> Option<Message> {
     Some(match r.u8()? {
-        0 => Message::User { id: r.s()?, text: ProseText::settled(r.str_slice()?) },
-        1 => Message::Assistant(read_assistant_core(r, None, true)?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, true)?) },
+        // Keep unpacked in-memory turns uncompressed on the UI thread; idle `cold_pack`
+        // re-compresses older turns off-UI once they cool past `UNPACK_GRACE`.
+        0 => Message::User { id: r.s()?, text: ProseText::live(r.s()?) },
+        1 => Message::Assistant(read_assistant_core(r, None, false)?),
+        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, false)?) },
         3 => Message::Compaction(read_compaction(r, true)?),
         4 => Message::Notice(read_notice_core(r, true)?),
         _ => return None,
@@ -188,7 +196,7 @@ pub(in crate::model) fn read_assistant_core(
     } else { None };
     let (created, first_token, streamed, model, agent) = (
         r.i()?, OptTimestamp::from_option(r.oi()?), OptTimestamp::from_option(r.oi()?),
-        read_model(r)?, r.os()?.map(|s| intern_agent(&s)),
+        read_model(r)?, opt_str_slice(r)?.map(intern_agent),
     );
     let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
     let mut cold = AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: None };
@@ -259,10 +267,9 @@ fn read_part_core(
             let files = read_files(r)?;
             let (in_raw, meta_raw) = (r.str_slice()?, r.str_slice()?);
             let (content_out, meta_out, err, ran) = (
-                r.os()?.map(String::into_boxed_str), r.os()?.map(String::into_boxed_str),
-                r.os()?.map(String::into_boxed_str), r.oi()?,
+                opt_str_slice(r)?, opt_str_slice(r)?, opt_str_slice(r)?, r.oi()?,
             );
-            let payload = ToolPayload::from_preview_settled(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
+            let payload = ToolPayload::from_preview_borrowed(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
             let files = (!files.is_empty()).then(|| files.into_boxed_slice());
             Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
         }
