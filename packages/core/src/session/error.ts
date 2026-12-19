@@ -9,7 +9,11 @@ import { SessionError } from "@opencode/schema/session-error"
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Session.NotFoundError", {
   sessionID: SessionSchema.ID,
-}) {}
+}) {
+  override get message() {
+    return `Session not found: ${this.sessionID}`
+  }
+}
 
 export class FolderNotFoundError extends Schema.TaggedError<FolderNotFoundError>()("Session.FolderNotFoundError", {
   directory: Schema.String,
@@ -78,7 +82,11 @@ export class SyntheticConflictError extends Schema.TaggedError<SyntheticConflict
     sessionID: SessionSchema.ID,
     inputID: SessionMessage.ID,
   },
-) {}
+) {
+  override get message() {
+    return `Synthetic input ${this.inputID} conflicts for session ${this.sessionID}`
+  }
+}
 
 export class AttachmentError extends Schema.TaggedError<AttachmentError>()("Session.AttachmentError", {
   uri: Schema.String,
