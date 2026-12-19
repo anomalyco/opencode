@@ -1,8 +1,8 @@
 //! What the writer's commits apply, and how it reports on itself.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rune_core::machine::Attempt;
@@ -201,7 +201,12 @@ pub(super) fn clear_committed_dirty(cache: &Mutex<Cache>, batches: &[Batch]) {
 
 /// Hydrates lazy namespaces from SQLite while pinning lazy plugin namespaces against concurrent
 /// `trim_cold` until `done` runs (and keeping initial loads resident until `items()` consumes them).
-pub(super) fn load_state(conn: &Connection, cache: &Mutex<Cache>, names: Vec<String>, done: Option<crate::Loaded>) {
+pub(super) fn load_state(
+    cache: &Mutex<Cache>,
+    names: Vec<String>,
+    done: Option<crate::Loaded>,
+    mut read: impl FnMut(&str) -> rusqlite::Result<BTreeMap<String, Arc<str>>>,
+) {
     use crate::cache::PostLoadGuard;
     let mut pinned = Vec::new();
     let has_done = done.is_some();
@@ -219,7 +224,7 @@ pub(super) fn load_state(conn: &Connection, cache: &Mutex<Cache>, names: Vec<Str
             }
             continue;
         }
-        match sql::read_namespace(conn, &name) {
+        match read(&name) {
             Ok(rows) => {
                 let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let initial = guard.hydrate(&name, rows);
@@ -248,7 +253,12 @@ pub(super) fn load_state(conn: &Connection, cache: &Mutex<Cache>, names: Vec<Str
 }
 
 /// Hydrates `keys` from SQLite while pinning them against concurrent `trim_cold` until `done` runs.
-pub(super) fn load_docs(conn: &Connection, cache: &Mutex<Cache>, keys: Vec<String>, done: Option<crate::Loaded>) {
+pub(super) fn load_docs(
+    cache: &Mutex<Cache>,
+    keys: Vec<String>,
+    done: Option<crate::Loaded>,
+    mut read: impl FnMut(&str) -> rusqlite::Result<Option<String>>,
+) {
     let mut pinned = Vec::new();
     for key in keys {
         let is_stored = {
@@ -258,7 +268,7 @@ pub(super) fn load_docs(conn: &Connection, cache: &Mutex<Cache>, keys: Vec<Strin
         if !is_stored {
             continue;
         }
-        if let Ok(Some(text)) = sql::read_document(conn, &key) {
+        if let Ok(Some(text)) = read(&key) {
             let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // A write since the request already put the newer text in memory.
             if matches!(guard.docs.get(&key), Some(crate::cache::Doc::Stored)) {

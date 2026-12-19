@@ -6,8 +6,19 @@ pub(crate) mod query;
 pub use query::{Coverage, Hit, Scope, SearchSurface};
 
 #[derive(Default)]
-pub(crate) enum State { #[default] BeforeFrame, Ready(Work), Unavailable(String) }
+pub(crate) enum State {
+    #[default]
+    BeforeFrame,
+    /// `first_frame` saw a detached connection or a recoverable I/O error; retried on recovery.
+    NeedsInit,
+    /// Search is enabled, but the connection-local FTS5 tokenizer failed to register on the
+    /// current connection and must be re-registered on recovery or before the next query.
+    NeedsTokenizer(Work, String),
+    Ready(Work),
+    Unavailable(String),
+}
 
+#[derive(Clone, Copy)]
 pub(crate) enum Work { Pending, Cooling, Drained }
 
 impl State {
@@ -18,6 +29,10 @@ impl State {
             Self::Ready(work @ (Work::Drained | Work::Cooling)) => {
                 *work = Work::Cooling;
                 true
+            }
+            Self::NeedsTokenizer(work, _) => {
+                *work = Work::Pending;
+                false
             }
             _ => false,
         }

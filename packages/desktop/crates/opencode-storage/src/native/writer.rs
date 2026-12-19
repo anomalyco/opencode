@@ -426,8 +426,10 @@ impl Writer {
                 }
             },
             Cmd::LoadState { names, done } => {
-                drop(self.ensure_connected());
-                rows::load_state(&self.conn, &self.cache, names, done);
+                let cache = Arc::clone(&self.cache);
+                rows::load_state(&cache, names, done, |name| {
+                    self.with_io_recovery(|w| sql::read_namespace(&w.conn, name))
+                });
             }
             Cmd::GetState { name, key, done } => {
                 let res = match self.with_io_recovery(|w| sql::read_state_row(&w.conn, &name, &key)) {
@@ -444,8 +446,10 @@ impl Writer {
                 done(self.release_state_claim(name, key, expected));
             }
             Cmd::LoadDocs { keys, done } => {
-                drop(self.ensure_connected());
-                rows::load_docs(&self.conn, &self.cache, keys, done);
+                let cache = Arc::clone(&self.cache);
+                rows::load_docs(&cache, keys, done, |key| {
+                    self.with_io_recovery(|w| sql::read_document(&w.conn, key))
+                });
             }
             Cmd::LoadOutbox { done } => {
                 if let Ok(all) = self.with_io_recovery(|w| sql::read_outbox(&w.conn)) {
@@ -548,7 +552,7 @@ impl Writer {
             Ok(crate::StateClaim::Unavailable) => crate::StateClaim::Unavailable,
             Err(e) => {
                 if reopen::is_recoverable_io(&e) {
-                    drop(self.recover_io_error());
+                    let _ = self.recover_io_error();
                 }
                 crate::StateClaim::Unavailable
             }

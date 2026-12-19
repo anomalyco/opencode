@@ -17,32 +17,73 @@ use rusqlite::Connection;
 use super::durability::WalEvent;
 use super::rows::{self, is_disk_full};
 use super::{Stamp, Writer};
-use crate::native::{boot, boot_record, search};
+use crate::native::{boot, boot_record, dbfile, schema};
 
 /// Minimum interval between consecutive reopen attempts so a genuinely failing disk or a
 /// long-lived external reader never causes a tight close/reopen loop.
-const COOLDOWN: Duration = Duration::from_secs(5);
+pub(super) const COOLDOWN: Duration = Duration::from_secs(5);
 
-/// Explicit state machine governing connection-reopen recovery on `SQLITE_IOERR`.
+/// On-disk target recorded at boot (and kept in sync when the writer legitimately updates
+/// `PRAGMA user_version`, such as the schema-2 search migration or deferred import flags).
+#[derive(Clone, Debug)]
+struct Target {
+    path: PathBuf,
+    version: u32,
+    file: dbfile::FileId,
+}
+
+/// Explicit state machine governing connection-reopen recovery on recoverable `SQLITE_IOERR_*`.
 #[derive(Debug, Default)]
 pub(super) enum Reopen {
-    /// In-memory database (no path on disk): nothing to reopen.
+    /// In-memory database (or one whose boot identity could not be read): nothing to reopen.
     #[default]
     Memory,
-    /// Live connection to `path`; eligible to reopen immediately on the next `SQLITE_IOERR`.
-    Open { path: PathBuf },
-    /// Live connection to `path` after a recent reopen at `at`; waits until `COOLDOWN` elapses.
-    Cooling { path: PathBuf, at: Instant },
-    /// Previous broken connection was closed and reopening `path` failed at `at`; `Writer::conn`
+    /// Live connection to `Target`; eligible to reopen immediately on the next recoverable error.
+    Open(Target),
+    /// Live connection to `target` after a recent reopen at `at`; waits until `COOLDOWN` elapses.
+    Cooling { target: Target, at: Instant },
+    /// Previous broken connection was closed and reopening `target` failed at `at`; `Writer::conn`
     /// holds an empty in-memory placeholder and must be reopened once `COOLDOWN` elapses.
-    Detached { path: PathBuf, at: Instant },
+    Detached { target: Target, at: Instant },
 }
 
 impl Reopen {
     pub(super) fn of(conn: &Connection) -> Self {
-        match conn.path().filter(|p| !p.is_empty()) {
-            Some(path) => Self::Open { path: PathBuf::from(path) },
-            None => Self::Memory,
+        let Some(path) = conn.path().filter(|p| !p.is_empty()) else {
+            return Self::Memory;
+        };
+        let Ok(version) = schema::user_version(conn) else {
+            return Self::Memory;
+        };
+        if version >> schema::FLAG_BITS < schema::BASE_SCHEMA {
+            return Self::Memory;
+        }
+        let path = PathBuf::from(path);
+        let Some(file) = dbfile::file_id(&path) else {
+            return Self::Memory;
+        };
+        Self::Open(Target { path, version, file })
+    }
+
+    pub(super) fn can_recover(&self) -> bool {
+        !matches!(self, Self::Memory)
+    }
+
+    pub(super) fn set_version(&mut self, version: u32) {
+        if version >> schema::FLAG_BITS < schema::BASE_SCHEMA {
+            return;
+        }
+        match self {
+            Self::Memory => {}
+            Self::Open(target) | Self::Cooling { target, .. } | Self::Detached { target, .. } => {
+                target.version = version;
+            }
+        }
+    }
+
+    pub(super) fn refresh_version(&mut self, conn: &Connection) {
+        if let Ok(version) = schema::user_version(conn) {
+            self.set_version(version);
         }
     }
 }
@@ -57,47 +98,71 @@ enum Event {
 
 enum Effect {
     None,
-    Reopen(PathBuf),
+    Reopen(Target),
 }
 
 fn step(state: &mut Reopen, event: Event) -> Effect {
     match (&*state, event) {
-        (Reopen::Open { path }, Event::IoError { .. }) => Effect::Reopen(path.clone()),
-        (Reopen::Cooling { path, at }, Event::IoError { now })
+        (Reopen::Open(target), Event::IoError { .. }) => Effect::Reopen(target.clone()),
+        (Reopen::Cooling { target, at }, Event::IoError { now })
             if now.saturating_duration_since(*at) >= COOLDOWN =>
         {
-            Effect::Reopen(path.clone())
+            Effect::Reopen(target.clone())
         }
-        (Reopen::Detached { path, at }, Event::Ensure { now })
+        (Reopen::Detached { target, at }, Event::Ensure { now })
             if now.saturating_duration_since(*at) >= COOLDOWN =>
         {
-            Effect::Reopen(path.clone())
+            Effect::Reopen(target.clone())
         }
         (
-            Reopen::Open { path } | Reopen::Cooling { path, .. } | Reopen::Detached { path, .. },
+            Reopen::Open(target) | Reopen::Cooling { target, .. } | Reopen::Detached { target, .. },
             Event::Reopened { now },
         ) => {
-            let path = path.clone();
-            *state = Reopen::Cooling { path, at: now };
+            let target = target.clone();
+            *state = Reopen::Cooling { target, at: now };
             Effect::None
         }
         (
-            Reopen::Open { path } | Reopen::Cooling { path, .. } | Reopen::Detached { path, .. },
+            Reopen::Open(target) | Reopen::Cooling { target, .. } | Reopen::Detached { target, .. },
             Event::Failed { now },
         ) => {
-            let path = path.clone();
-            *state = Reopen::Detached { path, at: now };
+            let target = target.clone();
+            *state = Reopen::Detached { target, at: now };
             Effect::None
         }
         _ => Effect::None,
     }
 }
 
-/// Whether `e` is a SQLite I/O error (`SQLITE_IOERR` and its extended codes such as
-/// `SQLITE_IOERR_SHORT_READ`) that is not an out-of-space failure.
+/// Whether `e` is a known-safe stale-WAL, read, SHM, or lock `SQLITE_IOERR_*` extended error
+/// code (and not an out-of-space failure).
+///
+/// Both `connect` and `reopen_existing` set `SQLITE_OPEN_EXRESCODE`, so plain `SQLITE_IOERR`
+/// and write/sync/commit codes (`SQLITE_IOERR_WRITE`, `SQLITE_IOERR_FSYNC`,
+/// `SQLITE_IOERR_DIR_FSYNC`, `SQLITE_IOERR_TRUNCATE`, `SQLITE_IOERR_COMMIT_ATOMIC`,
+/// `SQLITE_IOERR_ROLLBACK_ATOMIC`, etc.) are excluded: a WAL commit frame can survive a failed
+/// `fsync`, so blindly reopening and replaying could become a no-op and falsely report durable
+/// success.
 pub(super) fn is_recoverable_io(e: &rusqlite::Error) -> bool {
-    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::SystemIoFailure)
-        && !is_disk_full(e)
+    use rusqlite::ffi;
+    let rusqlite::Error::SqliteFailure(f, _) = e else {
+        return false;
+    };
+    matches!(
+        f.extended_code,
+        ffi::SQLITE_IOERR_READ
+            | ffi::SQLITE_IOERR_SHORT_READ
+            | ffi::SQLITE_IOERR_SHMOPEN
+            | ffi::SQLITE_IOERR_SHMSIZE
+            | ffi::SQLITE_IOERR_SHMLOCK
+            | ffi::SQLITE_IOERR_SHMMAP
+            | ffi::SQLITE_IOERR_RDLOCK
+            | ffi::SQLITE_IOERR_UNLOCK
+            | ffi::SQLITE_IOERR_LOCK
+            | ffi::SQLITE_IOERR_CHECKRESERVEDLOCK
+            | ffi::SQLITE_IOERR_FSTAT
+            | ffi::SQLITE_IOERR_SEEK
+    ) && !is_disk_full(e)
 }
 
 fn detached_error() -> rusqlite::Error {
@@ -142,7 +207,7 @@ impl Writer {
     }
 
     fn try_reopen(&mut self, event: Event) -> bool {
-        let Effect::Reopen(path) = step(&mut self.reopen, event) else {
+        let Effect::Reopen(target) = step(&mut self.reopen, event) else {
             return false;
         };
         if !self.is_detached() {
@@ -160,30 +225,26 @@ impl Writer {
         self.wal_file.reset();
         self.pending_handoff = None;
         self.search_cache.clear_entries();
-        match boot::reopen_existing(&path) {
+        match boot::reopen_existing(&target.path, target.version, target.file) {
             Ok(conn) => {
                 let now = Instant::now();
                 self.conn = conn;
                 self.stamp = Stamp::Carried;
-                if matches!(self.search, search::State::Ready(_))
-                    && let Err(e) = search::register_tokenizer(&self.conn)
-                {
-                    self.search = search::State::Unavailable(e.to_string());
-                }
                 self.sqlite_bytes.store(rows::query_sqlite_memory_estimate(&self.conn), Ordering::Relaxed);
-                drop(step(&mut self.reopen, Event::Reopened { now }));
+                let _ = step(&mut self.reopen, Event::Reopened { now });
                 if self.wal.is_clean() {
-                    let mut wal_path = path.as_os_str().to_os_string();
+                    let mut wal_path = target.path.as_os_str().to_os_string();
                     wal_path.push("-wal");
                     if boot_record::wal_len(Path::new(&wal_path)) > 0 {
                         self.wal_event(WalEvent::OpenedDirty { boot_stale: true, now });
                     }
                 }
+                self.restore_search();
                 writeln!(std::io::stderr(), "opencode-storage: reopened database after disk I/O error").ok();
                 true
             }
             Err(e) => {
-                drop(step(&mut self.reopen, Event::Failed { now: Instant::now() }));
+                let _ = step(&mut self.reopen, Event::Failed { now: Instant::now() });
                 self.sqlite_bytes.store(0, Ordering::Relaxed);
                 writeln!(std::io::stderr(), "opencode-storage: failed to reopen database after disk I/O error: {e}").ok();
                 false

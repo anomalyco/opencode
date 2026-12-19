@@ -89,10 +89,22 @@ impl Writer {
                             self.search.promote();
                             self.timers.insert("search", None);
                         }
-                        let search_ready = matches!(self.search, search::State::Ready(_));
-                        if search_ready && self.ensure_connected().is_err() {
+                        let needs_conn = !matches!(self.search, search::State::Unavailable(_));
+                        if needs_conn && self.ensure_connected().is_err() {
                             query.unavailable("disk I/O error".into());
                         } else {
+                            let retry_tokenizer = match &self.search {
+                                search::State::NeedsTokenizer(work, _) => Some(*work),
+                                _ => None,
+                            };
+                            if let Some(work) = retry_tokenizer {
+                                self.search = match search::register_tokenizer(&self.conn) {
+                                    Ok(()) => search::State::Ready(work),
+                                    Err(e) => search::State::NeedsTokenizer(work, e.to_string()),
+                                };
+                            } else if matches!(self.search, search::State::NeedsInit) {
+                                self.init_search();
+                            }
                             match &self.search {
                                 search::State::Ready(_) => {
                                     use search::query::Completion;
@@ -102,7 +114,10 @@ impl Writer {
                                         Completion::AwaitIndex(q) => lock_queue(&queue).queries.wait(q),
                                     }
                                 }
-                                search::State::Unavailable(why) => query.unavailable(why.clone()),
+                                search::State::NeedsInit => query.unavailable("disk I/O error".into()),
+                                search::State::NeedsTokenizer(_, why) | search::State::Unavailable(why) => {
+                                    query.unavailable(why.clone());
+                                }
                                 search::State::BeforeFrame => unreachable!(),
                             }
                         }
@@ -130,7 +145,20 @@ impl Writer {
                                 self.conn.execute_batch("PRAGMA shrink_memory").ok();
                                 opencode_kit::model::release_tls_zstd_contexts();
                             }
-                            Err(e) if super::reopen::is_recoverable_io(&e) && self.recover_io_error() => continue,
+                            Err(e) if super::reopen::is_recoverable_io(&e) => {
+                                if self.recover_io_error() {
+                                    if matches!(self.search, search::State::Ready(_)) {
+                                        continue;
+                                    }
+                                } else if !self.is_detached() {
+                                    if self.reopen.can_recover() {
+                                        self.search = search::State::Ready(search::Work::Cooling);
+                                        self.timers.insert("search", Some((self.seq.next(), Instant::now() + super::reopen::COOLDOWN)));
+                                    } else {
+                                        self.search = search::State::Unavailable(e.to_string());
+                                    }
+                                }
+                            }
                             Err(e) => self.search = search::State::Unavailable(e.to_string()),
                         }
                         // A still-open query whose answer was partial gets a final answer (or
@@ -383,11 +411,67 @@ impl Writer {
         }
     }
 
+    pub(super) fn restore_search(&mut self) {
+        let pending = match &self.search {
+            search::State::Ready(work) | search::State::NeedsTokenizer(work, _) => Some(*work),
+            search::State::BeforeFrame | search::State::NeedsInit | search::State::Unavailable(_) => None,
+        };
+        if let Some(work) = pending {
+            self.search = match search::register_tokenizer(&self.conn) {
+                Ok(()) => search::State::Ready(work),
+                Err(e) => search::State::NeedsTokenizer(work, e.to_string()),
+            };
+        } else if matches!(self.search, search::State::NeedsInit) {
+            let _ = self.init_search_once();
+        }
+    }
+
+    fn init_search(&mut self) {
+        if self.init_search_once() {
+            let _ = self.recover_io_error();
+        }
+    }
+
+    /// Runs `search::initialize` once without triggering recursive reopen recovery.
+    /// Returns `true` when initialization hit a recoverable I/O error and deferred to `NeedsInit`.
+    fn init_search_once(&mut self) -> bool {
+        let now = (self.clock)();
+        let before = schema::user_version(&self.conn).ok();
+        let initialized = with_unsynced(&mut self.conn, |c| search::initialize(c, now, self.origin));
+        // `initialize` commits a schema-2 migration transaction iff `user_version` advances.
+        if matches!(initialized, Ok(true)) {
+            let after = schema::user_version(&self.conn).ok();
+            if let Some(version) = after {
+                self.reopen.set_version(version);
+            }
+            if after != before {
+                self.wal_unsynced(false);
+            }
+        }
+        match initialized {
+            Ok(true) => {
+                self.search = search::State::Ready(search::Work::Pending);
+                false
+            }
+            Ok(false) => {
+                self.search = search::State::Unavailable("schema 2 is off for this profile (RUNE_STORAGE_V2)".into());
+                false
+            }
+            Err(e) if super::reopen::is_recoverable_io(&e) && self.reopen.can_recover() => {
+                self.search = search::State::NeedsInit;
+                true
+            }
+            Err(e) => {
+                self.search = search::State::Unavailable(e.to_string());
+                false
+            }
+        }
+    }
+
     fn first_frame(&mut self, done: Option<Loaded>) {
-        drop(self.ensure_connected());
-        if self.is_detached() {
+        if self.ensure_connected().is_err() {
             if matches!(self.search, search::State::BeforeFrame) {
-                self.search = search::State::Unavailable("disk I/O error".into());
+                self.search = search::State::NeedsInit;
             }
             ran(done);
             return;
@@ -396,26 +480,21 @@ impl Writer {
             self.sync_reservation();
         }
         self.reserve_after_frame();
-        let now = (self.clock)();
-        if matches!(self.search, search::State::BeforeFrame) {
-            let before = schema::user_version(&self.conn).ok();
-            let initialized = with_unsynced(&mut self.conn, |c| search::initialize(c, now, self.origin));
-            // `initialize` commits a schema-2 migration transaction iff `user_version` advances.
-            if matches!(initialized, Ok(true)) && schema::user_version(&self.conn).ok() != before {
-                self.wal_unsynced(false);
-            }
-            self.search = match initialized {
-                Ok(true) => search::State::Ready(search::Work::Pending),
-                Ok(false) => search::State::Unavailable("schema 2 is off for this profile (RUNE_STORAGE_V2)".into()),
-                Err(e) => search::State::Unavailable(e.to_string()),
-            };
+        if matches!(self.search, search::State::BeforeFrame | search::State::NeedsInit) {
+            self.init_search();
+        }
+        if self.is_detached() {
+            ran(done);
+            return;
         }
         if !self.deferred.pending() {
             ran(done);
             self.conn.execute_batch("PRAGMA shrink_memory").ok();
             return;
         }
+        let now = (self.clock)();
         let seeded = import::after_first_frame(&mut self.conn, &mut self.deferred, now);
+        self.reopen.refresh_version(&self.conn);
         let boot = seeded.iter().any(|(name, key, _)| crate::in_boot_record(name, key));
         // The import commits on its own (and may rebuild the record): what the record carries
         // now is unknown, and rows it seeded that the record holds move the generation on at once.

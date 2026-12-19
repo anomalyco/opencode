@@ -14,7 +14,7 @@ use crate::native::boot_record::{self, BootPacket, BootSource};
 use crate::native::import;
 use crate::native::schema::{self, FLAG_BITS, FLAG_BOOT_PAGE2, FLAG_MASK, FLAG_SEED_SETTLED, ImportGroup, SCHEMA_VERSION};
 use crate::native::writer::OpenJournal;
-use crate::native::{EarlyCache, StorageConfig, journal, sql};
+use crate::native::{EarlyCache, StorageConfig, dbfile, journal, sql};
 use crate::WindowFrame;
 
 /// Disable memory-mapped SQLite I/O (`mmap_size = 0`, matching `history.sqlite`) so cold
@@ -311,10 +311,26 @@ fn connect(path: &Path) -> rusqlite::Result<(Connection, bool)> {
     }
 }
 
-/// Reopens an existing database without creating a new empty file, reapplies connection PRAGMAs
-/// (including `locking_mode = EXCLUSIVE` and `PERSIST_WAL`), and performs the initial header read
-/// so SQLite re-acquires the exclusive lock and validates the schema version before returning.
-pub(in crate::native) fn reopen_existing(path: &Path) -> rusqlite::Result<Connection> {
+fn replaced_file_error() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+        Some("database file was replaced".into()),
+    )
+}
+
+/// Reopens an existing database without creating a new empty file, verifies that its on-disk file
+/// identity (on Unix, matching `expected_file` and the kept `dbfile` descriptor) and exact
+/// `user_version` match, reapplies connection PRAGMAs (including `locking_mode = EXCLUSIVE` and
+/// `PERSIST_WAL`), and performs the initial header read so SQLite re-acquires the exclusive lock
+/// before returning.
+pub(in crate::native) fn reopen_existing(
+    path: &Path,
+    expected_version: u32,
+    expected_file: dbfile::FileId,
+) -> rusqlite::Result<Connection> {
+    if !dbfile::matches_path(path, expected_file) {
+        return Err(replaced_file_error());
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_EXRESCODE;
@@ -322,8 +338,11 @@ pub(in crate::native) fn reopen_existing(path: &Path) -> rusqlite::Result<Connec
     sql::persist_wal(&conn);
     configure(&conn, true)?;
     let version = schema::user_version(&conn)?;
-    if version == 0 || version >> FLAG_BITS > SCHEMA_VERSION {
+    if expected_version >> FLAG_BITS < schema::BASE_SCHEMA || version != expected_version {
         return Err(rusqlite::Error::InvalidQuery);
+    }
+    if !dbfile::matches_path(path, expected_file) {
+        return Err(replaced_file_error());
     }
     Ok(conn)
 }
