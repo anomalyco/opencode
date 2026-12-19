@@ -52,6 +52,16 @@ pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: 
             add.on_press(|s: &mut App, tx: &mut Tx| add_project(s, tx))
         });
     } else {
+        // All projects first, as in the narrow dropdown. Official's column has no such row, so a
+        // chosen project could only be cleared by clicking it again, which nothing hints at.
+        let mut all = nav_row(p, "hp-all", &ic::FOLDER, t!("home.projects.all")).w(row_w).on_press(|s: &mut App, tx: &mut Tx| {
+            s.clear_home_project(tx);
+            super::picked(s, tx);
+        });
+        if selected.is_none() {
+            all = all.fill(p.layer3);
+        }
+        rows = rows.child(all);
         for proj in used {
             let active = selected.is_some_and(|sel| opencode_servers::home::same_directory_key(&sel.directory) == opencode_servers::home::same_directory_key(&proj.directory));
             rows = rows.child(project_row_inner(s, p, server, proj, active, failed, row_w));
