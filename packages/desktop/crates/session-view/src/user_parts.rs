@@ -8,6 +8,7 @@ pub use opencode_kit::mention::{
     session_of_link, session_of_raw_link, session_raw_link, short_session_id,
 };
 use opencode_kit::model::{FileComment, PromptComment, Quote};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{Color, El, Icon, LinkPaint, PillStyle, Span, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
@@ -435,7 +436,7 @@ pub fn quotes_on_message<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     let mut c = col().key("quotes").w_full().gap(8.0);
     c = if bounded { c.max_w(318.0).mt(8.0) } else { c.max_w(320.0) };
     for (i, q) in shown.iter().enumerate() {
-        c = c.child(comment_card(p, q, false, false, true).key(format!("quote-{i}")));
+        c = c.child(with_u64_key("quote-", i as u64, |k| comment_card(p, q, false, false, true).key(k)));
     }
     if !open {
         let id = id.to_owned();

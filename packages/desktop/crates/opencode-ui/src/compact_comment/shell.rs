@@ -9,6 +9,7 @@ use rune_theme_opencode::icons as ic;
 use super::{FieldEvent, Mention};
 use crate::palette::{Elevate as _, Pal, kit};
 use crate::toast::neutral_lift;
+use crate::virtual_key::with_u64_key;
 use crate::widgets::submit_button;
 
 /// `line-comment-v2-mention-path`: 12/16.
@@ -160,8 +161,7 @@ fn mention_row_shell(p: &Pal, i: usize, path: &str, active: bool) -> El {
             .rfind(['/', '\\'])
             .map_or(("", path), |at| (&path[..=at], &path[at + 1..])),
     };
-    row()
-        .key(format!("mention-{i}"))
+    with_u64_key("mention-", i as u64, |k| row().key(k))
         .role("option")
         .label(path.to_owned())
         .w_full()

@@ -1,6 +1,7 @@
 //! Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence point.
 
 use opencode_kit::model::{self, Message, NoticeKind};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, Tx, col, icon, row, text};
 
 use crate::TimelineHost;
@@ -103,7 +104,7 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
     for (idx, part) in opencode_i18n::parts(opencode_i18n::t!("rune.session.forkedFrom")).enumerate() {
         match part {
             opencode_i18n::Part::Text(chunk) if !chunk.trim().is_empty() => {
-                words = words.child(text(chunk.trim().to_owned()).key(format!("part-{idx}")).font(UI).color(p.faint).shrink_by(0.0));
+                words = words.child(with_u64_key("part-", idx as u64, |k| text(chunk.trim().to_owned()).key(k)).font(UI).color(p.faint).shrink_by(0.0));
             }
             opencode_i18n::Part::Text(_) => {}
             opencode_i18n::Part::Arg(_) => {

@@ -9,6 +9,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::PopupHost;
 use opencode_ui::secret_bar::{self, BarState, ProjectOption, ValidatedSecret};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets;
 use rune::{El, TextStyle, Tx, col, icon, row, text};
 use rune_kit::ButtonVariant;
@@ -284,7 +285,7 @@ fn secret_row_frame(p: &Pal, rk: &str, item: &EnvSecretSummary, options: &[Proje
         .child(text(t!("settings.secrets.updatedAt", date = format_date(item.time_updated))).font(SECRET_META).color(p.muted));
     let copy = col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(title).child(desc);
     let controls = row().center_y().gap(6.0).child(rotate).child(delete);
-    row().key(format!("setting-secret-{rk}")).w_full().py(16.0).gap(16.0).center_y().justify_between().child(copy).child(controls)
+    with_prefixed_key("setting-secret-", rk, |k| row().key(k)).w_full().py(16.0).gap(16.0).center_y().justify_between().child(copy).child(controls)
 }
 
 #[inline(never)]

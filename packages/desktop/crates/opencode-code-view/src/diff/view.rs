@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{INSTANT, UI};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Drag, El, Icon, Key, Phase, SelectedText, TextStyle, Tx, col, el, icon, memo, rich, row, text};
 use rune_kit::diff::{
     DiffHighlightProvider, DiffLabel, DiffLook, DiffMode, DiffRowKind, DiffRowMeta, DiffSelectEvent,
@@ -133,8 +134,7 @@ impl<S: 'static> DiffViewer<S> {
         }
         let rail_pair = super::overview::build_rail(s, p, &root_key, sticky_cap, &get, &get_mut, self.notes.as_deref());
         let gm_w = get_mut.clone();
-        let host = row()
-            .key(format!("{root_key}-overview-host"))
+        let host = with_prefixed_key(&root_key, "-overview-host", |k| row().key(k))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
