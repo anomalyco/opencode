@@ -1,7 +1,7 @@
 //! Drives the CLI and prompt demo on a Windows pseudoconsole.
 #![cfg(windows)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -15,24 +15,29 @@ use opentui::testing::TestApp;
 use opentui::widget::{TerminalData, TerminalView};
 use serde_json::{Value, json};
 
-const ENTER_ALT: &str = "\x1b[?1049h";
-const LEAVE_ALT: &str = "\x1b[?1049l";
-
 #[test]
 fn the_tui_reaches_home_and_ctrl_c_restores_the_terminal() {
     let sandbox = Sandbox::new();
     let server = fake_service(&sandbox.path("work"));
-    let mut command = sandbox.command(env!("CARGO_BIN_EXE_opencode-native"));
-    command.args(["--server", &server]);
+    // ConPTY can repaint the main screen instead of forwarding DECSET/DECRST 1049. Observe the
+    // shell's actual screen before and after the TUI runs.
+    const MARKER: &str = "shell content before opencode";
+    std::fs::write(
+        sandbox.path("work/smoke.cmd"),
+        format!("@echo off\r\necho {MARKER}\r\n\"%OPENCODE_SMOKE_EXE%\" --server \"%OPENCODE_SMOKE_SERVER%\"\r\n"),
+    )
+    .unwrap();
+    let mut command = sandbox.command("cmd.exe");
+    command
+        .args(["/d", "/q", "/c", "smoke.cmd"])
+        .env("OPENCODE_SMOKE_EXE", env!("CARGO_BIN_EXE_opencode-native"))
+        .env("OPENCODE_SMOKE_SERVER", server);
     let run = Run::start(command, 100, 30);
     run.wait(Some("Ask anything"), 500, 30_000).unwrap();
+    assert!(!run.screen().contains(MARKER), "{}", run.screen());
     run.press("\x03");
-    run.wait(None, 300, 5_000).unwrap();
-    if run.exit.get().is_none() {
-        run.press("\x03");
-    }
     assert_eq!(run.code(), Some(0), "{}", run.screen());
-    run.after_leaving();
+    run.wait(Some(MARKER), 0, 5_000).unwrap();
 }
 
 struct Case {
@@ -279,12 +284,11 @@ impl Sandbox {
     }
 }
 
-/// The program on a pseudoconsole, its raw output, and the screen an emulator draws from it.
+/// The program on a pseudoconsole and the screen an emulator draws from its output.
 struct Run {
     app: TestApp,
     pty: Pty,
     terminal: TerminalView,
-    output: Rc<RefCell<Vec<u8>>>,
     exit: Rc<Cell<Option<ExitStatus>>>,
 }
 
@@ -292,13 +296,12 @@ impl Run {
     fn start(command: Command, cols: u16, rows: u16) -> Self {
         let app = TestApp::new(cols, rows);
         let terminal = TerminalView::with_options(&app, EmbeddedTerminalOptions { cols, rows, ..Default::default() });
-        let (output, exit) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(None)));
+        let exit = Rc::new(Cell::new(None));
         let pty = Pty::spawn(&app, command, cols, rows)
             .unwrap()
             .on_output({
-                let (output, terminal) = (Rc::clone(&output), terminal.clone());
+                let terminal = terminal.clone();
                 move |_cx, bytes| {
-                    output.borrow_mut().extend_from_slice(bytes);
                     terminal.write(bytes);
                 }
             })
@@ -314,7 +317,7 @@ impl Run {
                 }
             }
         });
-        Self { app, pty, terminal, output, exit }
+        Self { app, pty, terminal, exit }
     }
 
     fn lines(&self) -> Vec<String> {
@@ -352,14 +355,6 @@ impl Run {
         let exited = self.app.wait_until(Duration::from_secs(10), || self.exit.get().is_some());
         assert!(exited, "never exited:\n{}", self.screen());
         self.exit.get().and_then(|status| status.code())
-    }
-
-    /// Asserts the program entered the alternate screen and left it last.
-    fn after_leaving(&self) {
-        let text = String::from_utf8_lossy(&self.output.borrow()).into_owned();
-        let enter = text.find(ENTER_ALT).unwrap_or_else(|| panic!("never entered the alternate screen: {text:?}"));
-        let leave = text.rfind(LEAVE_ALT).unwrap_or_else(|| panic!("never left the alternate screen: {text:?}"));
-        assert!(enter < leave, "entered the alternate screen again after leaving: {text:?}");
     }
 }
 
