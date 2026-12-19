@@ -144,7 +144,7 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
     let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
     let (draft_el, slot) = collapsed_tail(p, hidden_draft, status, None);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
-        .children(group.then(|| group_avatar(s, p, section, group_project(s, section, tabs)))).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
+        .children(group.then(|| group_avatar(s, p, section, group_project(s, section, tabs)))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
         .child(row().key("tail").gap(3.0).center_y().children(draft_el).child(slot))
 }
 
@@ -210,8 +210,7 @@ fn header_shell(
     )
 }
 
-/// `options` puts the List options button before the end slot (the list's first header).
-pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool, options: bool) -> El {
+pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool) -> El {
     let st = sec::state(s);
     let collapsed = section.collapsed;
     let count = tabs.len();
@@ -232,7 +231,6 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     });
     let status = collapsed.then(|| mark(s, tabs)).flatten();
     let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
-    let options_open = options && s.popup.open_at(crate::shell::navigation::customize::ANCHOR);
     let project_key = project.map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
     });
@@ -243,13 +241,12 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     (
         (icons_ver, project_key),
         (section.id.as_str(), section.name.as_str(), collapsed, collapsed.then_some(count)),
-        (status, hidden_draft, hidden_sec, options, options_open),
+        (status, hidden_draft, hidden_sec, s.settings.new_navigation.show_count),
         (hd.direct, hd.member, hd.dissolving, shift_bits),
     )
         .hash(&mut h);
     let ver = h.finish();
     let target = hd.direct || hd.member;
-    let marked = status.is_some();
     with_prefixed_key("sec-head-", &section.id, |head_key| {
         rune::memo(head_key, ver, || {
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
@@ -259,17 +256,10 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let avatar = group.then(|| group_avatar(s, p, section, project));
             let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
             let head = if hidden_draft { head.description_static(t!("rune.sidebar.unsentDraft")) } else { head };
-            let (head, pad_end) = section_head::end(
-                s,
-                p,
-                head.pl(section_head::PAD_START).gap(section_head::GAP)
-                    .children(avatar).child(label).children(collapsed.then(|| section_head::count_badge(p, count))).child(el().grow(1.0)),
-                end,
-                marked,
-                options,
-                collapsed,
-            );
-            wire_header_actions(head.pr(pad_end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
+            let head = head.pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
+                .children(avatar).child(label).children(section_head::folded_count(s, p, collapsed, count)).child(el().grow(1.0))
+                .child(end);
+            wire_header_actions(head.fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
         })
     })
 }
@@ -290,7 +280,7 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
     let mut h = DefaultHasher::new();
     1u8.hash(&mut h);
     hash_env(p, &mut h);
-    (key, id, name, collapsed, collapsed.then_some(count), shown_status).hash(&mut h);
+    (key, id, name, collapsed, collapsed.then_some(count), shown_status, s.settings.new_navigation.show_count).hash(&mut h);
     let ver = h.finish();
     rune::memo(key, ver, || {
         let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
@@ -298,19 +288,11 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
         let slot = removable_end_slot(p, id, shown_status);
         let id: Rc<str> = Rc::from(id);
         let (toggle_id, rename_id, menu_id) = (Rc::clone(&id), Rc::clone(&id), id);
-        let (head, pad_end) = section_head::end(
-            s,
-            p,
-            head.hover(p.hover).pl(section_head::PAD_START).gap(section_head::GAP)
-                .child(section_head::label(name.to_owned(), p.muted, false))
-                .children(collapsed.then(|| section_head::count_badge(p, count)))
-                .child(el().grow(1.0)),
-            section_head::tail(None, slot),
-            shown_status.is_some(),
-            false,
-            collapsed,
-        );
-        head.pr(pad_end)
+        head.hover(p.hover).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
+            .child(section_head::label(name.to_owned(), p.muted, false))
+            .children(section_head::folded_count(s, p, collapsed, count))
+            .child(el().grow(1.0))
+            .child(section_head::tail(None, slot))
             .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
             .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
             .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))

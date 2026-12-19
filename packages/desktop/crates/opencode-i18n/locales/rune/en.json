@@ -409,6 +409,7 @@
   "rune.navigation.hide.verb.reply": "Hide until reply",
   "rune.navigation.manualGroupBy.none": "Don't group",
   "rune.navigation.mode.sidebar": "Sidebar",
+  "rune.navigation.row.count": "Session count",
   "rune.navigation.row.project": "Project",
   "rune.navigation.rowAction.hide": "Hide",
   "rune.navigation.row.server": "Server",

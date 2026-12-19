@@ -122,6 +122,8 @@ pub struct NavigationSettings {
     pub show_server: bool,
     /// Each row's first line shows how long ago the session last changed.
     pub show_time: bool,
+    /// A folded section's or group's header counts the sessions in it.
+    pub show_count: bool,
     pub row_actions: Vec<RowAction>,
     pub hide_action: HideAction,
     /// Always off: the menu doesn't offer subagents, so a saved value is ignored.
@@ -144,6 +146,7 @@ impl Default for NavigationSettings {
             show_project: false,
             show_server: false,
             show_time: false,
+            show_count: true,
             row_actions: Vec::new(),
             hide_action: HideAction::Ask,
             subagents: false,
@@ -213,6 +216,7 @@ impl NavigationSettings {
             "showProject": self.show_project,
             "showServer": self.show_server,
             "showTime": self.show_time,
+            "showCount": self.show_count,
             "rowActions": actions,
             "hideAction": self.hide_action.name(),
             "subagents": self.subagents,
@@ -245,6 +249,7 @@ impl NavigationSettings {
             show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
             show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             show_time: v["showTime"].as_bool().unwrap_or(d.show_time),
+            show_count: v["showCount"].as_bool().unwrap_or(d.show_count),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
             hide_action: HideAction::parse(v["hideAction"].as_str()),

@@ -77,6 +77,7 @@ fn sort_menu(s: &App) -> Menu {
 }
 
 /// Show on row: toggles that stay open. Server only while more than one server is connected.
+/// Session count is the badge on a folded section's header.
 fn row_menu(s: &App) -> Menu {
     let nav = &s.settings.new_navigation;
     let servers = crate::servers::registry::visible(s).len();
@@ -85,6 +86,7 @@ fn row_menu(s: &App) -> Menu {
         .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
         .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
         .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()))
+        .item(Item::new("navv:toggle:count", t!("rune.navigation.row.count")).checked(nav.show_count).keep_open())
 }
 
 /// Actions: the row's hover buttons, toggles that stay open. Hide picks what its button does:
@@ -181,6 +183,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         "toggle:time" => s.change_settings(|x| x.new_navigation.show_time = !x.new_navigation.show_time),
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
+        "toggle:count" => s.change_settings(|x| x.new_navigation.show_count = !x.new_navigation.show_count),
         _ => {}
     }
 }
@@ -195,15 +198,9 @@ fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
     if projects.is_empty() { menu } else { menu.separator().submenu("navv:open", t!("command.project.open"), projects) }
 }
 
-/// Sliders icon button opening the List options menu (`NavigationViewMenu`). On a section
-/// header the header doesn't light up too.
+/// Sliders icon button opening the List options menu (`NavigationViewMenu`), on the list's
+/// Sessions header (`section_head::list_header`).
 pub fn button(s: &App, p: &Pal) -> El {
-    revealed_button(s, p).hover_alone()
-}
-
-/// [`button`] for a header that shows it only while hovered (`group_opacity`): the header stays
-/// hovered under it, so the button doesn't vanish when the pointer reaches it.
-pub fn revealed_button(s: &App, p: &Pal) -> El {
     let open = s.popup.open_at(ANCHOR);
     el()
         .key(ANCHOR)
@@ -241,4 +238,5 @@ pub fn revealed_button(s: &App, p: &Pal) -> El {
         })
         // 15 pt: the sliders glyph then spans the same width as the rows' 14 pt activity ring.
         .child(icon(&ic::SLIDERS, 15.0).color(if open { p.icon } else { p.icon_muted }))
+        .hover_alone()
 }
