@@ -542,9 +542,15 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         } else {
             let mut args = Vec::new();
             for (key, value) in input {
-                let label = info.labels.iter().find(|(k, _)| *k == key)
-                    .map(|(_, label)| label.as_str()).unwrap_or(&key);
-                args.push(format!("{label}: {value}"));
+                // MCP schema titles are server-provided. Keep the actual key when the wording differs.
+                let label = info.labels.iter().find(|(k, _)| *k == key);
+                match label {
+                    Some((_, label)) if label.eq_ignore_ascii_case(&key.replace('_', " ")) => {
+                        args.push(format!("{label}: {value}"));
+                    }
+                    Some((_, label)) => args.push(format!("{key} ({label}): {value}")),
+                    None => args.push(format!("{key}: {value}")),
+                }
             }
             if !args.is_empty() {
                 lines.push((args.join("  ·  "), Detail::Summary));
@@ -614,7 +620,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         let button = row().key("perm-details").role("button")
             .label(t!("rune.permission.details", source = info.source.as_str()))
             .expanded(expanded).gap(4.0).center_y().max_w(176.0).shrink().min_w(0.0).radius(4.0)
-            .child(text(info.source.clone()).font(HINT).color(p.muted).truncate().shrink().min_w(0.0).dir(Direction::Ltr))
+            .child(text(info.source.clone()).font(HINT).color(p.muted).wrap_anywhere().shrink().min_w(0.0).dir(Direction::Ltr))
             .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
                 .icon_rotation(if expanded { std::f32::consts::PI } else { 0.0 }));
         if !live {
