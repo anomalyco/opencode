@@ -53,7 +53,9 @@ pub(crate) fn layer_id(
     p: &Pal,
     session: &str,
 ) -> Option<rune::present::RetainedLayerId> {
-    if timeline_owns_pose(app) != Some(session) {
+    if !opencode_ui::scroller::use_legacy_retained_layer()
+        || timeline_owns_pose(app) != Some(session)
+    {
         return None;
     }
     let window_id = app.kernel.slots.untracked(&crate::panels::SIDE).window_id();

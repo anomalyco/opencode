@@ -672,7 +672,7 @@ pub(crate) fn view<H: 'static>(
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(content);
-    let scroller = match pose_layer {
+    let scroller = match pose_layer.filter(|_| opencode_ui::scroller::use_legacy_retained_layer()) {
         Some(layer_id) => scroller.retained_layer(
             RetainedLayerSpec::new(layer_id)
                 .with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0)),
