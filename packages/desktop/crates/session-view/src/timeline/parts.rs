@@ -8,6 +8,7 @@ pub(crate) use markdown::markdown_view_find_in;
 pub(super) use markdown::markdown_view_top;
 
 use opencode_kit::model::{self, InboxItem, Message, Part, Transcript};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, TextHighlight, TextStyle, Tx, row, text};
 
 use crate::TimelineHost;
@@ -77,11 +78,17 @@ pub fn user_action_button(p: &Pal, key: String, label: &str) -> El {
 }
 
 /// A prompt's Copy in its hover footer, with the same copied tick as a reply's.
-fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str) -> El {
+fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, turn: Option<usize>) -> El {
     let copy_key = copy_key(id);
     let copied = body.to_owned();
     let glyph = crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted);
-    user_action_button(p, format!("copy-{id}"), opencode_i18n::t!("ui.message.copyMessage"))
+    let base = opencode_i18n::t!("ui.message.copyMessage");
+    let button = user_action_button(p, format!("copy-{id}"), base);
+    let button = match turn {
+        Some(n) => button.label(format!("{base} ({n})")),
+        None => button,
+    };
+    button
         .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.copy(copied.clone());
             crate::copied::mark_copied(s, copy_key.clone(), tx);
@@ -211,7 +218,12 @@ pub fn user_bubble<S: TimelineHost>(
     let scan = crate::user_markdown::scan_str(body);
     let (words, plain_shown, fold) = if scan.is_active() {
         let resolved_fold = resolve_fold_scan(s, session, fold, body, scan);
-        let wrap_w = crate::fold::text_width(resolved_fold.viewport, quotes_beside);
+        let md_vp = if scan.needs_block_width() {
+            crate::user_markdown::block_viewport(s, session)
+        } else {
+            resolved_fold.viewport
+        };
+        let wrap_w = crate::fold::text_width(md_vp, quotes_beside);
         let md = crate::user_markdown::view_scanned::<S>(s, p, session, id, body, pending, ink, wrap_w, scan);
         (md, None, resolved_fold)
     } else {
@@ -220,7 +232,7 @@ pub fn user_bubble<S: TimelineHost>(
         // `packages/session-ui/src/components/message-part.css:195-213`).
         let parts = crate::user_parts::bubble_badges(s, p, id, body, ink);
         let highlights = if !pending {
-            s.find_text_highlights(p, &format!("u-{id}"))
+            with_prefixed_key("u-", id, |key| s.find_text_highlights(p, key))
         } else {
             Vec::new()
         };
@@ -320,21 +332,24 @@ pub fn user_bubble<S: TimelineHost>(
     } else {
         s.user_status(p, id)
     };
+    let definite_width = scan.is_active() && scan.has_block();
     if pending {
-        return ui::wrap_bubble_row(face, status, None, over, moving_fold);
+        return ui::wrap_bubble_row(face, status, None, over, moving_fold, definite_width);
     }
     // A run's bubbles share one footer, under its last one, shown while any of them is hovered.
-    let (hover, compact) = s.with_transcript(session, |t| {
+    let assistive = s.assistive();
+    let (hover, compact, turn) = s.with_transcript(session, |t| {
         let (end, compact) = prompt_run(t, id).unwrap_or((id, false));
-        (prompt_hover(end), compact)
-    }).unwrap_or_else(|| (prompt_hover(id), false));
+        let turn = assistive.then(|| t.hot_index_of(id).map(|i| super::turn_of::message_turn(t, i))).flatten();
+        (prompt_hover(end), compact, turn)
+    }).unwrap_or_else(|| (prompt_hover(id), false, None));
     let face = face.hover_group_shared(hover.clone());
     let footer = (!below).then(|| {
-        let copy = has_body.then(|| copy_prompt_button(s, p, id, body));
+        let copy = has_body.then(|| copy_prompt_button(s, p, id, body, turn));
         let actions = s.user_actions(p, session, id);
         ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
-    ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold)
+    ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold, definite_width)
 }
 
 /// The hover group a run of prompts shares with the footer under its last bubble (`end`), which
@@ -508,10 +523,11 @@ pub fn latest_copy_message<S: TimelineHost>(s: &S, t: &Transcript) -> Option<usi
 
 pub(super) fn rest_trim() {
     ui::rest_trim();
+    super::rhythm::rest_trim();
 }
 
 pub(super) fn cache_bytes() -> usize {
-    ui::cache_bytes()
+    ui::cache_bytes().saturating_add(super::rhythm::cache_bytes())
 }
 
 /// Lightweight memo stamp for [`reply_meta`]: avoids formatting duration, tokens/sec, and
@@ -578,13 +594,12 @@ pub(super) fn footer_top(t: &Transcript, reply: Option<usize>, sources: bool) ->
     let Some((pi, text)) = last_reply_part(&t.messages[mi]) else {
         return gap;
     };
-    let epoch = t.text_append_proof(mi, pi).map(|p| p.epoch.get());
-    text.with_str(|body| {
-        let facts = super::row_height::reply_facts(body, epoch);
-        if facts.code {
-            gap.max(COPY_AT.1 + 16.0)
-        } else {
-            gap + facts.trim.round()
-        }
-    })
+    let (code, trim) = super::rhythm::reply_tail_prose(text, || {
+        t.text_append_proof(mi, pi).map(|p| p.epoch.get())
+    });
+    if code {
+        gap.max(COPY_AT.1 + 16.0)
+    } else {
+        gap + trim.round()
+    }
 }

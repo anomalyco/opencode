@@ -108,15 +108,16 @@ enum HeadingStyle {
     Script(Outcome),
 }
 
-/// A collapsed notice keeps just its first line. The row owns the full text and any output.
+/// A single notice names its group with its icon and first line. The row owns the full text and output.
 pub(crate) struct NoticeHeading {
     pub(crate) title: Box<str>,
     style: HeadingStyle,
+    glyph: NoticeGlyph,
 }
 
 impl NoticeHeading {
-    pub(crate) fn new(kind: &NoticeKind) -> Option<Self> {
-        let (title, style) = match kind {
+    pub(crate) fn new(n: &Notice) -> Option<Self> {
+        let (title, style) = match &n.kind {
             NoticeKind::Text(t) => (first_line(t)?, HeadingStyle::Plain),
             NoticeKind::Instructions { .. } => (instructions_updated().into(), HeadingStyle::Plain),
             NoticeKind::Restart => (restart().into(), HeadingStyle::Plain),
@@ -135,7 +136,7 @@ impl NoticeHeading {
             }
             _ => return None,
         };
-        Some(Self { title: title.into_boxed_str(), style })
+        Some(Self { title: title.into_boxed_str(), style, glyph: NoticeGlyph::of(n) })
     }
 
     pub(crate) fn text(&self) -> String {
@@ -145,13 +146,26 @@ impl NoticeHeading {
         }
     }
 
-    pub(crate) fn words(&self, p: &Pal) -> El {
+    pub(crate) fn words<S: TimelineHost>(&self, s: &S, p: &Pal) -> El {
+        let mark = if s.timeline_tiles() {
+            let opts = tile_opts(s);
+            let state = match self.style {
+                HeadingStyle::Plain => TileState::Done,
+                HeadingStyle::FailedJob => TileState::Failed,
+                HeadingStyle::Script(outcome) => tiles::present_script(p, outcome, opts.status).tile_state,
+            };
+            tiles::slot(p, opts, self.glyph.tile(), state)
+        } else {
+            let failed = matches!(self.style, HeadingStyle::FailedJob | HeadingStyle::Script(Outcome::Error));
+            event_row::notice_mark(p, self.glyph.icon(), failed, &self.title)
+        };
         let ink = match self.style {
             HeadingStyle::Script(outcome) => outcome_ink(p, outcome),
-            _ => p.text,
+            HeadingStyle::FailedJob => p.text,
+            HeadingStyle::Plain => p.muted,
         };
         let title = text(self.title.to_string()).key("title").font(UI).color(ink).truncate_fade().shrink().min_w(0.0);
-        let words = row().key("words").gap(4.0).center_y().shrink().min_w(0.0).child(title);
+        let words = row().key("words").gap(tiles::TILE_GAP).center_y().shrink().min_w(0.0).child(mark).child(title);
         if matches!(self.style, HeadingStyle::FailedJob) {
             let failed = opencode_i18n::t!("ui.toolErrorCard.failed");
             return words.child(text(failed).key("failed").font(UI).color(p.danger));
@@ -169,8 +183,12 @@ fn first_line(text: &str) -> Option<String> {
     visible.then_some(title)
 }
 
+fn tile_opts(s: &impl TimelineHost) -> TileOpts {
+    TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced())
+}
+
 pub(crate) fn tile<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
-    let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced());
+    let opts = tile_opts(s);
     if let NoticeKind::Job { id, script: Some(outcome), body, .. } = &n.kind {
         return script_notice::tile(s, p, opts, session, row_key, n, id, *outcome, body.as_deref());
     }

@@ -7,8 +7,10 @@
 //!
 //! Only a live window with a person at it posts (`NotificationsHost::persists`), through
 //! `rune_notify`: Notification Center on macOS, toasts on Windows (`identify` gives the app its
-//! name and icon there), and `org.freedesktop.Notifications` on Linux (`identify` registers the
-//! display name and the build's desktop entry). Where `rune_notify::available()` is `false`,
+//! name and icon there), `org.freedesktop.Notifications` on Linux (`identify` registers the
+//! display name and the build's desktop entry), and the browser `Notification` API on `wasm32`
+//! (with an optional Service Worker fallback hook for PWAs where `new Notification` throws).
+//! Where `rune_notify::available()` is `false`,
 //! platform calls are safe no-ops.
 
 #![forbid(unsafe_code)]
@@ -56,6 +58,8 @@ pub struct Note {
     pub title: &'static str,
     pub body: String,
     pub session: String,
+    /// Original asking child session when `session` collapsed to its parent/root tab.
+    pub route_session: Option<String>,
     /// What its buttons answer ([`actions`]): a permission's decisions or a question's answers.
     pub ask: Option<actions::Ask>,
     /// The window that posted it, which its buttons' answers go to.
@@ -137,13 +141,14 @@ impl Drop for Notifier {
         if let Some((id, _)) = self.waker.take() {
             let mut all = WAKERS.lock().unwrap_or_else(|e| e.into_inner());
             all.retain(|(entry_id, weak)| *entry_id != id && weak.strong_count() > 0);
+            drop(all);
+            if actions::has_queued_clicks() {
+                wake_all();
+            }
         }
     }
 }
 
-/// Clicks from any thread, for whichever window they're for ([`actions::take`]), paired with
-/// their retry [`WaitState`] so orphaned clicks keep their deadline across windows.
-pub(crate) static CLICKS: Mutex<Vec<actions::QueuedClick>> = Mutex::new(Vec::new());
 /// Live window wakers as weak references, pruned on [`Notifier::drop`] and during wakeups so
 /// closed windows never retain strong wakers or accumulate entries.
 static WAKERS: Mutex<Vec<(u64, WeakWaker)>> = Mutex::new(Vec::new());
@@ -152,7 +157,7 @@ static NEXT_WAKER_ID: AtomicU64 = AtomicU64::new(1);
 /// changed (Linux `rune_notify::on_permission_change` transitions or Windows identity adoption).
 static STATUS_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-fn wake_all() {
+pub(crate) fn wake_all() {
     let live: Vec<Waker> = {
         let mut all = WAKERS.lock().unwrap_or_else(|e| e.into_inner());
         let mut live = Vec::with_capacity(all.len());
@@ -274,7 +279,7 @@ impl Notifier {
 
     /// A click on a notification, from any thread: it waits for its window's poll.
     fn click(click: rune_notify::Click) {
-        CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(actions::QueuedClick::new(click));
+        actions::push_queued(actions::QueuedClick::new(click));
         wake_all();
     }
 
@@ -360,7 +365,10 @@ impl Notifier {
 /// clearing notifications, re-probing `Unavailable` on platforms where availability can transition
 /// asynchronously (e.g. Linux D-Bus worker startup / daemon restart or Windows identity adoption).
 pub(crate) fn ensure_sink(host: &mut dyn NotificationsHost) {
-    sync_sink(host, !cfg!(target_os = "macos"));
+    sync_sink(
+        host,
+        !cfg!(any(target_os = "macos", target_arch = "wasm32")),
+    );
 }
 
 /// Keeps the window's notification sink in sync with `rune_notify::available()` without dirtying
@@ -528,7 +536,7 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
     sync_sink(host, false);
     let mut opened = false;
     let mut waiting = false;
-    for mut queued in actions::take_queued(host) {
+    for mut queued in actions::take_and_wake(host) {
         let click = &queued.click;
         if click.get("kind") == Some("plugin") {
             let plugin_id = click.get("plugin_id").unwrap_or("").to_owned();
@@ -572,26 +580,28 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
                 continue;
             }
             actions::Outcome::Wait => {
-                CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(queued);
+                actions::push_queued(queued);
                 waiting = true;
                 continue;
             }
             actions::Outcome::Open => {}
         }
-        let click = &queued.click;
-        let (session, from) = (click.get("session").unwrap_or(""), click.get("server").unwrap_or(""));
+        let session = queued.click.get("session").unwrap_or("").to_owned();
         if session.is_empty() {
             continue;
         }
-        if click.id.starts_with("run-") {
-            host.notifier_mut().force_remove_delivered(&click.id);
+        let from = queued.click.get("server").unwrap_or("").to_owned();
+        let own_base = host.own_server_base();
+        let server = click_server(own_base.as_deref(), &from);
+        let Some(queued) = actions::reroute_open(host, &server, &session, queued) else { continue };
+        if queued.click.id.starts_with("run-") {
+            host.notifier_mut().force_remove_delivered(&queued.click.id);
         }
         if host.is_live() {
-            host.activate_window(click.activation_token());
+            host.activate_window(queued.click.activation_token());
         }
-        let own_base = host.own_server_base();
-        let server = click_server(own_base.as_deref(), from);
-        host.open_session_from_notification(&server, session, tx);
+        let open_id = queued.click.get("route_session").filter(|rs| !rs.is_empty() && *rs != session && host.shows_session_on(&server, rs)).unwrap_or(session.as_str());
+        host.open_session_from_notification(&server, open_id, tx);
         opened = true;
     }
     if waiting {
@@ -616,6 +626,18 @@ fn connect_system() {
     });
 }
 
+#[cfg(target_arch = "wasm32")]
+type WebFallback = (fn(&str, &str, &str, &[(&str, &str)]) -> bool, fn(&str));
+#[cfg(target_arch = "wasm32")]
+static WEB_FALLBACK: std::sync::OnceLock<WebFallback> = std::sync::OnceLock::new();
+
+/// Registers the `wasm32` Service Worker notification fallback used when `rune_notify::post`
+/// returns `false` (for example Android/iOS PWAs where `new Notification(...)` throws).
+#[cfg(target_arch = "wasm32")]
+pub fn set_web_fallback(post: fn(&str, &str, &str, &[(&str, &str)]) -> bool, remove: fn(&str)) {
+    let _ = WEB_FALLBACK.set((post, remove));
+}
+
 struct System;
 
 impl Sink for System {
@@ -624,21 +646,26 @@ impl Sink for System {
     }
 
     fn post(&mut self, note: &Note, server: &str) {
-        let n = rune_notify::Notification::new(&note.id, note.title)
-            .body(&note.body)
-            .info("session", &note.session)
-            .info("server", server)
-            .info("window", &note.window);
-        // Only an ask decorates the builder, so move it in place instead of cloning it eagerly.
-        let n = match note.ask.as_ref() {
-            Some(ask) => actions::buttons(n, ask),
-            None => n,
-        };
-        rune_notify::post(&n);
+        let n = actions::build_notification(note, server);
+        let posted = rune_notify::post(&n);
+        #[cfg(target_arch = "wasm32")]
+        if !posted && let Some((fallback, _)) = WEB_FALLBACK.get() {
+            let mut info = vec![("session", note.session.as_str()), ("server", server), ("window", note.window.as_str())];
+            if let Some(rs) = note.route_session.as_deref().filter(|s| !s.is_empty() && *s != note.session) {
+                info.push(("route_session", rs));
+            }
+            let _ = fallback(&note.id, note.title, &note.body, &info);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = posted;
     }
 
     fn remove(&mut self, id: &str) {
         rune_notify::remove(&[id]);
+        #[cfg(target_arch = "wasm32")]
+        if let Some((_, remove_fallback)) = WEB_FALLBACK.get() {
+            remove_fallback(id);
+        }
     }
 
     fn post_raw(&mut self, id: &str, title: &str, body: &str, info: &[(&str, &str)]) -> bool {
@@ -646,7 +673,14 @@ impl Sink for System {
         for &(k, v) in info {
             n = n.info(k, v);
         }
-        rune_notify::post(&n)
+        if rune_notify::post(&n) {
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((fallback, _)) = WEB_FALLBACK.get() {
+            return fallback(id, title, body, info);
+        }
+        false
     }
 }
 
@@ -663,6 +697,7 @@ pub fn clicked(click: &rune_notify::Click) {
 /// the app's name and icon. On Windows, the setup registered the toasts' name and icon and the
 /// app's URL scheme for the install (`win_install::register`), and [`settle_identity`] finds out
 /// after the first frame whether this is that install. macOS takes all of it from the bundle.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn identify(product: &win_install::Product, headless: bool) {
     if headless {
         return;
@@ -730,7 +765,7 @@ fn settle_once(product: win_install::Product) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
 pub fn settle_identity(product: &win_install::Product, headless: bool) {
     let _ = (product, headless);
 }
@@ -740,6 +775,7 @@ pub fn settle_identity(product: &win_install::Product, headless: bool) {
 /// activation (a few ms after the class is up) and starts as the app does, its first window
 /// answering the click. The app's own server ended with it, so its requests did too; a request
 /// the window no longer finds opens its session instead.
+#[cfg(target_os = "windows")]
 pub fn take_activation(args: &[String], product: &win_install::Product) {
     if !args.iter().any(|a| a == "--toast-activated" || a.eq_ignore_ascii_case("-Embedding")) {
         return;
@@ -747,4 +783,9 @@ pub fn take_activation(args: &[String], product: &win_install::Product) {
     if let Some(click) = rune_notify::wait_activation(&product.toast_activator(), std::time::Duration::from_secs(5)) {
         Notifier::click(click);
     }
+}
+
+#[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
+pub fn take_activation(args: &[String], product: &win_install::Product) {
+    let _ = (args, product);
 }

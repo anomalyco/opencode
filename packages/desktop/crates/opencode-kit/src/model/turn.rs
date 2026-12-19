@@ -74,7 +74,7 @@ fn input_index(messages: &[Message], end: usize, legacy: bool) -> Option<usize> 
     found
 }
 
-fn idle(m: &Message) -> bool { matches!(m, Message::Notice(Notice { kind: NoticeKind::Idle, .. })) }
+fn idle(m: &Message) -> bool { matches!(m, Message::Notice(Notice { kind: NoticeKind::Idle(_), .. })) }
 
 /// A `user` or `synthetic` message: a prompt, or what a run started from without one.
 fn input(m: &Message) -> bool {
@@ -333,7 +333,7 @@ impl TranscriptIndex {
                     self.turn_boundaries.push(i);
                     if let Some(sid) = user_shell_id(m) { self.record_shell(sid, i); }
                 }
-                Message::Notice(n) if n.kind == NoticeKind::Idle => self.idle_indices.push(i),
+                Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => self.idle_indices.push(i),
                 Message::Assistant(a) => {
                     if a.completed.is_none() {
                         self.incomplete_steps.push(i);
@@ -413,7 +413,7 @@ impl TranscriptIndex {
                 self.turn_boundaries.push(i);
                 if let Some(sid) = user_shell_id(m) { self.record_shell(sid, i); }
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => self.idle_indices.push(i),
+            Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => self.idle_indices.push(i),
             Message::Assistant(a) => {
                 if a.completed.is_none() {
                     self.incomplete_steps.push(i);
@@ -590,7 +590,7 @@ impl TranscriptIndex {
                     p_tb.push(i);
                     if let Some(sid) = user_shell_id(m) { self.record_shell(sid, i); }
                 }
-                Message::Notice(n) if n.kind == NoticeKind::Idle => p_idle.push(i),
+                Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => p_idle.push(i),
                 Message::Assistant(a) if a.completed.is_none() => p_inc.push(i),
                 _ => {}
             }

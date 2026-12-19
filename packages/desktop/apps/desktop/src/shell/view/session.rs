@@ -4,6 +4,7 @@ pub(crate) mod stamps;
 
 pub(crate) use host::CodeWrapState;
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune_kit::ScrollBar;
 
 use super::*;
@@ -23,39 +24,26 @@ pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, co
 pub(super) use stamps::session_chrome_stamp;
 use stamps::{fork_origin_stamp, running_shells_stamp, subagent_children_stamp, timeline_fx_stamp, transcript_refs_stamp};
 
-#[inline]
-pub(in crate::shell::view) fn stack_region_key<'a>(
-    buf: &'a mut [u8; 160],
-    overflow: &'a mut String,
-    prefix: &str,
-    id: &str,
-) -> &'a str {
-    let len = prefix.len() + id.len();
-    if let Some(dst) = buf.get_mut(..len) {
-        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        dst[prefix.len()..].copy_from_slice(id.as_bytes());
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return s;
-        }
-    }
-    overflow.clear();
-    overflow.reserve(len);
-    overflow.push_str(prefix);
-    overflow.push_str(id);
-    overflow.as_str()
-}
-
 // ---------------------------------------------------------------------------------------------
 // Session
 
 pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
     // A session its server can't give: what Desktop's route shows instead (`session_state`).
     if let Some(panel) = crate::session_state::panel(s, p, id) {
+        super::clear_rendered_dock(s);
         return col().key("session").grow(1.0).w_full().child(panel);
     }
     // A narrow window hides the header under its view switcher (`screen.tsx`'s `hideHeader`).
     if s.narrow() {
-        return crate::narrow::session::page(s, p, id, || session_body(s, p, id, "conversation", false));
+        let mut showed_conversation = false;
+        let page = crate::narrow::session::page(s, p, id, || {
+            showed_conversation = true;
+            session_body(s, p, id, "conversation", false)
+        });
+        if !showed_conversation {
+            super::clear_rendered_dock(s);
+        }
+        return page;
     }
     session_body(s, p, id, "session", true)
 }
@@ -113,20 +101,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         (rune::Tracked::id(cat), rune::Tracked::version(cat))
     };
     let mention_found_stamp = if children_stamp.is_some_and(|(_, refs)| refs != 0) {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let _paused = rune::tracked::Paused::new();
-        let srv = crate::servers::runtime::active(s);
-        let found = s.kernel.slots.untracked(&crate::mentions::MENTIONS).found_sessions(srv);
-        if found.is_empty() {
-            0
-        } else {
-            let mut h = DefaultHasher::new();
-            found.len().hash(&mut h);
-            for info in found {
-                (info.id.as_str(), &*info.title).hash(&mut h);
-            }
-            h.finish()
-        }
+        cached_mention_found_stamp(s)
     } else {
         0
     };
@@ -245,97 +220,92 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     };
     let has_pills = pill_count > 0;
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
-    let (mut content_key_buf, mut content_key_owned) = ([0u8; 160], String::new());
-    let content_key = stack_region_key(&mut content_key_buf, &mut content_key_owned, content_prefix, header_target);
     let timeline_area_inputs = (page_key, header_target, timeline_area_base, pill_count, pills_rev);
-    let timeline = rune::region_with(content_key, timeline_area_inputs, || {
-        let area = match displayed {
-            Some(shown) => {
-                    // A long transcript's projection fills in above its newest rows on the frame after its first.
-                    let fade_inputs = (
-                        palette_key,
-                        locale_id,
-                        chrome_now,
-                        content_w.to_bits(),
-                        with_header,
-                        hover_none,
-                        settled_software,
-                        session_surfaces_ver,
-                        session_tip_ver,
-                        (shown_stamp, shown_fx),
-                        (
-                            speech_listening,
-                            session_view::timeline::projection_wanted(),
-                            web_gen,
-                            device_scale,
-                            shown_extras,
-                            (has_pills, timeline_pose),
-                            (loading, opening_err),
-                            session_chrome_id,
-                            children_stamp,
-                            (catalog_stamp, mention_found_stamp),
-                        ),
-                    );
-                    let lane = session_view::jump::lane(has_pills);
-                    let top = if with_header { session_view::style::HEADER_H } else { 0.0 };
-                    let (mut fade_key_buf, mut fade_key_owned) = ([0u8; 160], String::new());
-                    let fade_key = stack_region_key(&mut fade_key_buf, &mut fade_key_owned, "timeline-fade-", shown);
-                    let scroll_fade = rune::region_with(fade_key, (shown, fade_inputs), || {
-                        let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
-                        let scroll = session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
-                            .on_focus_change(|s: &mut App, focused, _| {
-                                if focused { crate::panels::blur_side_focus(s); }
-                            });
-                        session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
-                    });
-                    // Previous and Next message read the prompt in view from where it lies (`message_nav`).
-                    // Scope scrollbar hover to the timeline area above `composer_dock`, matching
-                    // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
-                    // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
-                    let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
-                    let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
-                    session_view::jump::over_scroll_counted(s, p, shown, scroll_fade, pill_count, pill_list, top)
-                        .scroll_bar_hover(scroll_key)
-                        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                            let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
-                            if nav.view.get() != Some(r) {
-                                nav.view.set(Some(r));
-                            }
-                            if let Some((id, row, place_y)) = s.layout.narrow.reading.borrow_mut().take()
-                                && s.narrow() && s.active_session_id() == Some(id.as_str()) && !s.timeline_fx.ends.due(&id)
-                            {
-                                // Official preserves `scrollTop` across the wide-to-narrow crossing while
-                                // dropping the 48 pt wide header offset (`virtualizer.tsx:155,1206`: 64 -> 16).
-                                tx.scroll_key_to(row, place_y - session_view::style::HEADER_H);
-                                return;
-                            }
-                            tx.live_only();
-                        })
-                }
-                None => col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full(),
-            };
-        // Only held content belongs to the tab we left. In particular a completed size refusal
-        // contains real, selectable output and a working Copy preview action. Keep inner
-        // `.key("timeline-area")` intact for `opencode_ui::popover::layout_size("timeline-area")`
-        // while `rune::region_with` keys the thin flex wrapper with `content_key`.
-        let area = if opening_inert { area.inert() } else { area };
-        col()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0)
-            .w_full()
-            .child(area)
+    let timeline = with_prefixed_key(content_prefix, header_target, |content_key| {
+        rune::region_with(content_key, timeline_area_inputs, || {
+            let area = match displayed {
+                Some(shown) => {
+                        // A long transcript's projection fills in above its newest rows on the frame after its first.
+                        let fade_inputs = (
+                            palette_key,
+                            locale_id,
+                            chrome_now,
+                            content_w.to_bits(),
+                            with_header,
+                            hover_none,
+                            settled_software,
+                            session_surfaces_ver,
+                            session_tip_ver,
+                            (shown_stamp, shown_fx),
+                            (
+                                speech_listening,
+                                session_view::timeline::projection_wanted(),
+                                web_gen,
+                                device_scale,
+                                shown_extras,
+                                (has_pills, timeline_pose),
+                                (loading, opening_err),
+                                session_chrome_id,
+                                children_stamp,
+                                (catalog_stamp, mention_found_stamp),
+                            ),
+                        );
+                        let lane = session_view::jump::lane(has_pills);
+                        let top = if with_header { session_view::style::HEADER_H } else { 0.0 };
+                        let scroll_fade = with_prefixed_key("timeline-fade-", shown, |fade_key| {
+                            rune::region_with(fade_key, (shown, fade_inputs), || {
+                                let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
+                                let scroll = session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
+                                    .on_focus_change(|s: &mut App, focused, _| {
+                                        if focused { crate::panels::blur_side_focus(s); }
+                                    });
+                                session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
+                            })
+                        });
+                        // Previous and Next message read the prompt in view from where it lies (`message_nav`).
+                        // Scope scrollbar hover to the timeline area above `composer_dock`, matching
+                        // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
+                        // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
+                        let over = session_view::jump::over_scroll_counted(s, p, shown, scroll_fade, pill_count, pill_list, top);
+                        with_prefixed_key("scroll-", shown, |scroll_key| over.scroll_bar_hover(scroll_key))
+                            .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                                let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
+                                if nav.view.get() != Some(r) {
+                                    nav.view.set(Some(r));
+                                }
+                                if let Some((id, row, place_y)) = s.layout.narrow.reading.borrow_mut().take()
+                                    && s.narrow() && s.active_session_id() == Some(id.as_str()) && !s.timeline_fx.ends.due(&id)
+                                {
+                                    // Official preserves `scrollTop` across the wide-to-narrow crossing while
+                                    // dropping the 48 pt wide header offset (`virtualizer.tsx:155,1206`: 64 -> 16).
+                                    tx.scroll_key_to(row, place_y - session_view::style::HEADER_H);
+                                    return;
+                                }
+                                tx.live_only();
+                            })
+                    }
+                    None => col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full(),
+                };
+            // Only held content belongs to the tab we left. In particular a completed size refusal
+            // contains real, selectable output and a working Copy preview action. Keep inner
+            // `.key("timeline-area")` intact for `opencode_ui::popover::layout_size("timeline-area")`
+            // while `rune::region_with` keys the thin flex wrapper with `content_key`.
+            let area = if opening_inert { area.inert() } else { area };
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .w_full()
+                .child(area)
+        })
     });
     let body_prefix = if page_key == "conversation" { "conversation-body-" } else { "session-body-" };
-    let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
-    let body_key = stack_region_key(&mut body_key_buf, &mut body_key_owned, body_prefix, header_target);
-    let content = col()
-        .key(body_key)
+    let content = with_prefixed_key(body_prefix, header_target, |body_key| col().key(body_key))
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .w_full()
-        .child(timeline);
+        .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Timeline, timeline));
     // Keep the header first in Tab order and above the independently cached timeline.
     let header_overlay = with_header.then(|| {
         let t = rune::Tracked::untracked(&s.transcripts).get(header_target).filter(|_| !loading);
@@ -368,9 +338,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .fill(p.bg_base)
             .child(bar);
         if let Some(shown) = displayed {
-            let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
-            let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
-            wrap = wrap.scroll_bar_hover(scroll_key);
+            wrap = with_prefixed_key("scroll-", shown, |scroll_key| wrap.scroll_bar_hover(scroll_key));
         }
         if opening_inert {
             wrap = wrap.inert();
@@ -428,6 +396,85 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     } else {
         page
     }
+}
+
+/// Bounded UI-thread cache for the untracked digest of `MENTIONS.found_sessions(srv)`, keyed by
+/// `(cell_id, version, srv)`.
+///
+/// `MENTIONS` uses `Slot::new()` (so every mutable borrow goes through `Tracked::deref_mut` and
+/// bumps its version), and `Mentions::by_server`, `ServerMentions::found`, and
+/// `SessionInfo::{id, title}` contain no interior mutability. Keeps the existing `Paused` and
+/// untracked reads (`cell_id`, `version`, and `untracked` record no `Tracked` subscriptions).
+fn cached_mention_found_stamp(s: &App) -> u64 {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    struct Entry {
+        cell_id: u64,
+        ver: u64,
+        srv: opencode_kit::servers::ServerKey,
+        stamp: u64,
+    }
+
+    const CAP: usize = 4;
+    thread_local! {
+        static CACHE: RefCell<VecDeque<Entry>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    let _paused = rune::tracked::Paused::new();
+    let srv = crate::servers::runtime::active(s);
+    let cell_id = s.kernel.slots.cell_id(&crate::mentions::MENTIONS);
+    let ver = s.kernel.slots.version(&crate::mentions::MENTIONS);
+    if let Some(stamp) = CACHE.with_borrow_mut(|entries| {
+        let pos = entries
+            .iter()
+            .rposition(|e| e.cell_id == cell_id && e.ver == ver && e.srv == *srv)?;
+        let stamp = entries[pos].stamp;
+        let len = entries.len();
+        if pos + 1 < len
+            && let Some(item) = entries.remove(pos)
+        {
+            entries.push_back(item);
+        }
+        Some(stamp)
+    }) {
+        return stamp;
+    }
+    let found = s.kernel.slots.untracked(&crate::mentions::MENTIONS).found_sessions(srv);
+    let stamp = if found.is_empty() {
+        0
+    } else {
+        let mut h = DefaultHasher::new();
+        found.len().hash(&mut h);
+        for info in found {
+            (info.id.as_str(), &*info.title).hash(&mut h);
+        }
+        h.finish()
+    };
+    CACHE.with_borrow_mut(|entries| {
+        if let Some(pos) = entries.iter().rposition(|e| e.cell_id == cell_id && e.srv == *srv) {
+            entries[pos].ver = ver;
+            entries[pos].stamp = stamp;
+            let len = entries.len();
+            if pos + 1 < len
+                && let Some(item) = entries.remove(pos)
+            {
+                entries.push_back(item);
+            }
+        } else {
+            if entries.len() >= CAP {
+                entries.pop_front();
+            }
+            entries.push_back(Entry {
+                cell_id,
+                ver,
+                srv: srv.clone(),
+                stamp,
+            });
+        }
+    });
+    stamp
 }
 
 /// Full-width inline Find bar row shown under `narrow-location` in narrow windows so Find works
@@ -507,12 +554,12 @@ fn pills_region(
         return (0, Vec::new(), 0);
     }
     let built_count = Cell::new(None);
-    let (mut pills_key_buf, mut pills_key_owned) = ([0u8; 160], String::new());
-    let pills_region_key = stack_region_key(&mut pills_key_buf, &mut pills_key_owned, "session-pills-", id);
-    let region_el = rune::region_with(pills_region_key, &pills_inputs, || {
-        let built = pills(s, p, id);
-        built_count.set(Some(built.len()));
-        row().key(pills_region_key).shrink().min_w(0.0).center_y().children(built)
+    let region_el = with_prefixed_key("session-pills-", id, |pills_region_key| {
+        rune::region_with(pills_region_key, &pills_inputs, || {
+            let built = pills(s, p, id);
+            built_count.set(Some(built.len()));
+            row().key(pills_region_key).shrink().min_w(0.0).center_y().children(built)
+        })
     });
     let (count, rev) = match built_count.get() {
         Some(n) => {
@@ -571,7 +618,7 @@ const PILL_WAIT: f32 = 0.3;
 
 /// The storybook's stages (`stories.rs`): the open session's timeline and what sits under it,
 /// its header, and its composer with the subagent capsule over it.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn story_session(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
     session_body(s, p, id, "session", false)
@@ -584,12 +631,14 @@ pub(crate) fn story_session_with_header(s: &App, p: &Pal) -> El {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "stories"), allow(dead_code))]
 pub(crate) fn story_header(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
     header(s, p, s.session(id), s.transcripts.get(id), crate::panels::view::toggle_in_strip(s))
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg_attr(all(not(target_arch = "wasm32"), not(feature = "stories")), allow(dead_code))]
 pub(crate) fn story_composer(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return composer_dock(s, p) };
     let pills = if s.session(id).is_some_and(|i| i.parent.is_some()) { Vec::new() } else { pills(s, p, id) };

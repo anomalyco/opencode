@@ -6,6 +6,8 @@ use std::sync::Weak;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_ui::virtual_key::with_prefixed_key;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune::lazy::{LazyError, LazyState};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune::split::{SplitError, SplitSlot};
@@ -284,7 +286,7 @@ pub(crate) fn skeleton_bar(p: &Pal, w: f32, h: f32, alpha: f32) -> El {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn loading_pane(p: &Pal, key: &str, compact: bool) -> El {
     let mut body = col()
-        .key(key.to_owned())
+        .key(key)
         .w_full()
         .h_full()
         .grow(1.0)
@@ -326,26 +328,25 @@ pub(crate) fn failed_pane(
     };
     let k = &kit(p);
     let primary = if stale {
-        widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
+        let btn = widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if !reload_browser_page() {
                     on_retry(s, tx);
                 }
             })
-            .build(k)
-            .key(format!("{key_prefix}-reload"))
+            .build(k);
+        with_prefixed_key(key_prefix, "-reload", |key| btn.key(key))
     } else {
-        widgets::button(t!("common.retry"), ButtonVariant::Contrast)
+        let btn = widgets::button(t!("common.retry"), ButtonVariant::Contrast)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 on_retry(s, tx);
             })
-            .build(k)
-            .key(format!("{key_prefix}-retry"))
+            .build(k);
+        with_prefixed_key(key_prefix, "-retry", |key| btn.key(key))
     };
-    col()
-        .key(format!("{key_prefix}-failed"))
+    with_prefixed_key(key_prefix, "-failed", |key| col().key(key))
         .w_full()
         .h_full()
         .grow(1.0)

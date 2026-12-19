@@ -155,7 +155,7 @@ pub(super) fn project_chunk(
                 aborted = a.failure().is_some_and(|f| interrupted(&f.kind));
                 changed_set.extend(a.changed().iter().cloned());
             }
-            Message::Notice(n) if n.kind == NoticeKind::Idle => has_idle = true,
+            Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => has_idle = true,
             _ => {}
         }
     }

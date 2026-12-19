@@ -105,7 +105,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
         starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
         menus: (s.kernel.slots.cell_id(&crate::session_menu::MENUS), s.kernel.slots.version(&crate::session_menu::MENUS)),
         checkout: (Tracked::id(s.checkout.tracked()), Tracked::version(s.checkout.tracked())),
-        projects: (Tracked::id(&s.projects), Tracked::version(&s.projects)),
+        projects: crate::session_cost::projects_structural_version(s),
         new_worktree: (s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE), s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE)),
         sandboxes: opencode_kit::model::project_sandboxes_version(),
         source: (Tracked::id(&s.source), Tracked::version(&s.source)),
@@ -409,10 +409,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         if ids_ref.is_empty() && inbox_ids.is_empty() {
             return 0;
         }
-        let clock_visible = {
-            let _paused = rune::tracked::Paused::new();
-            crate::agent_rows::has_shown_running_subagent_row(s, shown)
-        };
+        let clock_visible = children::subagent_clock_visible(s, shown);
         let mut h = std::hash::DefaultHasher::new();
         false.hash(&mut h);
         for sid in ids_ref {
@@ -448,6 +445,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     let (media_id, media_content) = session_media_content_stamp(s, shown);
     let ends = rune::Tracked::untracked(&s.timeline_fx.ends);
     let due = ends.due(shown);
+    let clamped_sticky = ends.recall.is_clamped_sticky_untracked(shown);
 
     let stops = rune::Tracked::untracked(&s.stops);
     let (stopped, stop_pending) = (stops.has(shown), stops.pending(shown));
@@ -536,16 +534,13 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        let polled = ar.polled_ms().filter(|_| {
-            let _paused = rune::tracked::Paused::new();
-            crate::agent_rows::has_shown_running_subagent_row(s, shown)
-        });
-        (polled, ar.called.len())
+        let clock = children::subagent_clock_visible(s, shown).then(|| ar.polled_ms());
+        (clock, ar.called.len())
     });
 
     (
         (expanded, copied, working, line_hold, diagram_open),
-        (media_id, media_content, at_end, due),
+        (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
         (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
@@ -607,11 +602,37 @@ fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry
     }
 }
 
+/// Per-session fingerprint of inline/ref user-message attachments stored outside `Transcript`.
+/// Invalidates `session-content-*` when a server page fills in `> INLINE_MAX` bytes omitted from a
+/// preview while keeping unrelated tabs unchanged (`opencode#72415`).
+fn user_files_stamp(messages: &[opencode_kit::model::Message]) -> (bool, u64) {
+    use opencode_kit::model::{Message, has_user_files, user_files};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if !has_user_files() {
+        return (false, 0);
+    }
+    let mut any = false;
+    let mut h = DefaultHasher::new();
+    for m in messages {
+        let Message::User { id, .. } = m else { continue };
+        let files = user_files(id);
+        if files.is_empty() {
+            continue;
+        }
+        any = true;
+        (id.as_str(), files.len()).hash(&mut h);
+        for f in files.iter() {
+            (f.mime.as_str(), f.name.as_str(), f.bytes.as_ptr() as usize, f.bytes.len(), f.media.as_deref()).hash(&mut h);
+        }
+    }
+    (any, if any { h.finish() } else { 0 })
+}
+
 /// Incremental per-session transcript metadata cache (media channels + followable shell IDs).
 /// Uses `transcript_changed_from` so streaming ticks inspect only newly added/updated messages and
 /// live parts without rescanning or decompressing settled history.
 fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEntry) -> R) -> R {
-    use opencode_kit::model::{Message, Part, prompt_extras_generation, user_files};
+    use opencode_kit::model::{Message, Part, prompt_extras_generation};
     const CAP: usize = 32;
     let (t_cell_id, own_ver, extras_gen) = (rune::Tracked::id(&s.transcripts), s.own_transcript_version(shown), prompt_extras_generation());
     let transcript = rune::Tracked::untracked(&s.transcripts).get(shown);
@@ -638,11 +659,17 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         let from = (pos.is_some() && t.messages.len() >= e.msg_len)
             .then(|| s.transcript_changed_from(shown, e.own_ver)).flatten().unwrap_or(0).min(t.messages.len());
         if from == 0 {
-            e.media_flags = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
-        } else if e.extras_gen != extras_gen && e.media_flags & MEDIA_FILES == 0 {
-            for m in &t.messages[..from] {
-                if let Message::User { id, .. } = m && !user_files(id).is_empty() { e.media_flags |= MEDIA_FILES; break; }
-            }
+            e.media_flags = 0; e.files_stamp = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
+        }
+        let need_files = pos.is_none()
+            || from == 0
+            || e.extras_gen != extras_gen
+            || !same_len
+            || t.messages[from..].iter().any(|m| matches!(m, Message::User { .. }));
+        if need_files {
+            let (has_files, stamp) = user_files_stamp(&t.messages);
+            if has_files { e.media_flags |= MEDIA_FILES; }
+            e.files_stamp = stamp;
         }
         let prev_shells = (e.follow_shells.len(), e.follow_overflow);
         let last_mi = t.messages.len().checked_sub(1);
@@ -651,9 +678,8 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         for (off, m) in t.messages[from..].iter().enumerate() {
             let is_last = Some(from + off) == last_mi;
             match m {
-                Message::User { id, text } => {
-                    if e.media_flags & MEDIA_FILES == 0 && !user_files(id).is_empty() { e.media_flags |= MEDIA_FILES; }
-                    if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.with_str(|b| b.contains("www."))) {
+                Message::User { text, .. } => {
+                    if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.may_have_www()) {
                         e.media_flags |= MEDIA_MD;
                     }
                 }
@@ -663,11 +689,12 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
                         match part {
                             Part::Text { text } => {
                                 if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url()) { e.media_flags |= MEDIA_MD; }
-                                if e.media_flags & MEDIA_VIDEO == 0 && text.with_str(|b| b.contains('[') && opencode_kit::path::mentions_video(b)) {
+                                if e.media_flags & MEDIA_VIDEO == 0 && text.may_have_video_link() {
                                     e.media_flags |= MEDIA_VIDEO;
                                 }
-                                if e.media_flags & MEDIA_GALLERY == 0 && text.may_have_tick()
-                                    && text.with_str(|b| !session_view::media::parse::media_mentions(b).is_empty())
+                                if e.media_flags & MEDIA_GALLERY == 0
+                                    && text.may_have_inline_media()
+                                    && text.with_str(session_view::media::parse::has_media_mentions)
                                 {
                                     e.media_flags |= MEDIA_GALLERY;
                                 }
@@ -695,7 +722,7 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
 /// standalone video links, inline media galleries, and pending prompt Markdown.
 fn session_media_content_stamp(s: &App, shown: &str) -> (u64, u64) {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut flags = with_session_scan(s, shown, |e| e.media_flags);
+    let (mut flags, files_stamp) = with_session_scan(s, shown, |e| (e.media_flags, e.files_stamp));
     if let Some(ib) = rune::Tracked::untracked(&s.inboxes).get(shown) {
         for it in &ib.items {
             if !it.files.is_empty() { flags |= MEDIA_FILES; }
@@ -713,6 +740,7 @@ fn session_media_content_stamp(s: &App, shown: &str) -> (u64, u64) {
     };
     let mut h = DefaultHasher::new();
     eff.hash(&mut h);
+    if eff & MEDIA_FILES != 0 { files_stamp.hash(&mut h); }
     if rich {
         if active_self || store.viewing.is_none() { store.content_stamp().hash(&mut h); }
         else { (store.markdown.version(), store.media.version()).hash(&mut h); }

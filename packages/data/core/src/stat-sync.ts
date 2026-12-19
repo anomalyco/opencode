@@ -1,6 +1,8 @@
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm"
 import { DateTime, Effect } from "effect"
 import { Resource } from "./resource"
-import { DatabaseError } from "./database"
+import { DatabaseError, DrizzleClient, type Drizzle } from "./database"
+import { geoStat, modelStat, providerStat } from "./database/schema"
 import {
   fromCatalogSnapshot,
   loadCatalogIdentity,
@@ -23,8 +25,8 @@ import { ModelStatRepo, rowsFromAggregates as modelRowsFromAggregates } from "./
 import { statProvider } from "./domain/model-normalization"
 import { ProviderStatRepo, rowsFromAggregates as providerRowsFromAggregates } from "./domain/provider"
 import { RetentionStatRepo, rowsFromAggregates as retentionRowsFromAggregates } from "./domain/retention"
-import type { StatGrain } from "./domain/stat"
-import { isDeterministicR2SqlError, R2Sql, R2SqlQueryError } from "./r2-sql"
+import { chunks, UPSERT_CHUNK_SIZE, type StatGrain, type StatPeriodScope } from "./domain/stat"
+import { isDeterministicR2SqlError, R2Sql, R2SqlQueryError, type R2SqlData } from "./r2-sql"
 import { syncRange } from "./sync-range"
 
 // Plans cross a Workflow step boundary, so every value is plain JSON.
@@ -148,6 +150,7 @@ export const syncStatPeriod = Effect.fn("StatSync.period")(function* (
   period: DataSyncPeriod,
   snapshot: CatalogSnapshot,
 ) {
+  if (!snapshot.zen?.length) return yield* Effect.fail(new CatalogUnavailableError())
   const r2Sql = yield* R2Sql
   const modelStats = yield* ModelStatRepo
   const providerStats = yield* ProviderStatRepo
@@ -172,6 +175,14 @@ export const syncStatPeriod = Effect.fn("StatSync.period")(function* (
         ),
     { concurrency: "unbounded" },
   ).pipe(Effect.map((batches) => batches.flat()))
+  const scope = { grain: period.grain, periodKey: period.key, dataset: Resource.DataSyncConfig.dataset }
+  // Match SITE_USAGE_SCOPE in domain/home.ts. The lake cannot invalidate
+  // earlier Honeycomb rollups or keys outside a partial replay's interval.
+  const reconcile =
+    period.key >= (period.grain === "day" ? "2026-06-21" : "2026-W26") &&
+    Date.parse(period.end) - Date.parse(period.start) === (period.grain === "day" ? 1 : 7) * 86_400_000
+  if (reconcile && !completeStats(rows, scope))
+    return yield* Effect.fail(new R2SqlQueryError({ message: `Incomplete stats for ${period.key}` }))
   const modelRows = modelRowsFromAggregates(
     rows.filter((row) => row.dimension === "model").flatMap((row) => toModelAggregate(row, catalog)),
   )
@@ -190,7 +201,6 @@ export const syncStatPeriod = Effect.fn("StatSync.period")(function* (
   })
   // Scope by the period rather than the rows written, so a period whose only
   // rows were just hidden still drops them.
-  const scope = { grain: period.grain, periodKey: period.key, dataset: Resource.DataSyncConfig.dataset }
   yield* Effect.all(
     [
       modelStats.deleteRetiredDimensions(scope, hiddenStatModels()),
@@ -221,6 +231,25 @@ export const syncStatPeriod = Effect.fn("StatSync.period")(function* (
     { concurrency: "unbounded", discard: true },
   )
 
+  if (reconcile) {
+    const db = yield* DrizzleClient
+    yield* Effect.tryPromise({
+      try: async () => {
+        const stale = await Promise.all([
+          staleKeys(db, modelStat, scope, modelRows),
+          staleKeys(db, providerStat, scope, providerRows),
+          staleKeys(db, geoStat, scope, geoRows),
+        ])
+        if (!stale.some((item) => item.ids.length)) return
+        await db.transaction(async (tx) => {
+          for (const { table, ids } of stale)
+            for (const batch of chunks(ids, UPSERT_CHUNK_SIZE)) await tx.delete(table).where(inArray(table.id, batch))
+        })
+      },
+      catch: (cause) => DatabaseError.make({ cause }),
+    })
+  }
+
   const result = {
     grain: period.grain,
     periodKey: period.key,
@@ -231,6 +260,76 @@ export const syncStatPeriod = Effect.fn("StatSync.period")(function* (
   yield* Effect.logInfo(`stats period synced ${JSON.stringify(result)}`)
   return result
 })
+
+// Both grouping-set queries count the same requests. A missing dimension or
+// incomplete page must not turn a partial response into a destructive refresh.
+function completeStats(rows: R2SqlData[], scope: StatPeriodScope) {
+  const counts: Record<string, number> = { model: 0, provider: 0, model_all: 0, provider_all: 0, geo: 0, geo_model: 0 }
+  for (const row of rows) {
+    const key = row.dimension + (row.tier === "all" ? "_all" : "")
+    if (
+      row.grain !== scope.grain ||
+      row.period_key !== scope.periodKey ||
+      row.dataset !== scope.dataset ||
+      !row.provider ||
+      !(Number(row.requests) > 0) ||
+      !["Go", "Free", "Zen", "all"].includes(row.tier) ||
+      !Object.hasOwn(counts, key) ||
+      (row.dimension !== "provider" && !row.model) ||
+      (row.dimension.startsWith("geo") && !row.country)
+    )
+      return false
+    counts[key] += Number(row.requests)
+  }
+  return new Set(Object.values(counts)).size === 1
+}
+
+type StatKey = { tier?: string; provider?: string; model?: string; country?: string }
+
+function statKey(row: StatKey) {
+  return JSON.stringify([row.tier?.toLowerCase(), row.provider, row.model ?? "", row.country ?? ""])
+}
+
+async function staleKeys(
+  db: Drizzle,
+  table: typeof modelStat | typeof providerStat | typeof geoStat,
+  scope: StatPeriodScope,
+  rows: StatKey[],
+) {
+  // Only paid Zen and combined rollups depend on the listing. Match the
+  // stored unique key after normalization, including country-only totals.
+  const keep = new Set(rows.filter((row) => row.tier === "Zen" || row.tier === "all").map(statKey))
+  const limit = 5000
+  const ids: number[] = []
+  let cursor = 0
+  while (true) {
+    const page = await db
+      .select({
+        id: table.id,
+        tier: table.tier,
+        provider: table.provider,
+        model: "model" in table ? table.model : sql<string>`''`,
+        country: "country" in table ? table.country : sql<string>`''`,
+      })
+      .from(table)
+      .where(
+        and(
+          eq(table.grain, scope.grain),
+          eq(table.period_key, scope.periodKey),
+          eq(table.dataset, scope.dataset),
+          eq(table.client, "all"),
+          eq(table.source, "all"),
+          inArray(table.tier, ["Zen", "zen", "all"]),
+          gt(table.id, cursor),
+        ),
+      )
+      .orderBy(asc(table.id))
+      .limit(limit)
+    for (const row of page) if (!keep.has(statKey(row))) ids.push(row.id)
+    if (page.length < limit) return { table, ids }
+    cursor = page[page.length - 1].id
+  }
+}
 
 export const syncRetentionCohort = Effect.fn("StatSync.retentionCohort")(function* (
   period: DataSyncRetentionPeriod,

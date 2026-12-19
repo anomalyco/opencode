@@ -259,8 +259,7 @@ pub use app::{App, Source, TabStatus};
 pub(crate) use app::{FIXTURE, arg, attended, auto_focus_composer, flag, harness_writes, headless, realtime};
 
 #[cfg(feature = "frame-profile")]
-#[path = "shell/diag/tab_profile.rs"]
-mod tab_profile;
+pub(crate) use shell::diag::tab_profile;
 pub use shell::nav::route::Route;
 pub use shell::panels;
 pub use surfaces::automations;
@@ -301,6 +300,8 @@ pub(crate) fn init_features() {
         settings::init();
         #[cfg(feature = "office")]
         office::init();
+        #[cfg(not(target_arch = "wasm32"))]
+        servers::init_sidecar();
     });
 }
 
@@ -436,6 +437,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
         // and non-eligible Windows adapters).
         .resize_sync(rune::ResizeSync::On);
+    #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
     let app = if stories::playground_enabled() {
         app.playground(stories::playground())
     } else {
@@ -493,6 +495,9 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = app.on_active_trim(App::active_trim);
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
+        // Retain offscreen multi-tab `VirtualList` row memos on native desktop (4 MiB / 2,048 vs
+        // 512 KiB / 256 default), keeping `wasm32` on 256 KiB / 64 (anomalyco/rune#9494).
+        .virtual_row_cold_budget(4 << 20, 2048)
         .lazy_pua_fonts(lazy_pua_fonts())
         .on_open_files(diag_viewer::on_open_files);
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
@@ -746,6 +751,7 @@ pub fn run_native() {
             motion_log.frame(rt);
             shell::perf::on_frame_drawn(rt);
             diag_capture::on_frame_drawn(rt);
+            crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         .on_focus(|s, focused, tx| {

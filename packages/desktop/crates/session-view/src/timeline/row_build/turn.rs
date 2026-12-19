@@ -366,7 +366,7 @@ impl RowSpec {
                 group,
                 s.expanded(),
                 &inner::ThoughtRowHooks {
-                    reasoning_scan: &|mi, pi, msg, body, part_streaming| {
+                    reasoning_scan: &|mi, pi, msg, body, part_streaming, paced_allowed| {
                         stream_key::reasoning_scan_and_meta(
                             s,
                             t,
@@ -376,8 +376,11 @@ impl RowSpec {
                             &self.key,
                             body,
                             part_streaming,
+                            fade,
+                            paced_allowed,
                         )
                     },
+                    stream_room: &|| self.stream_room(proj),
                     hold_math: &|| hold_math_if(s, true),
                     copied: &|| crate::copied::stamp(s),
                     diagram_open_id: &|| s.diagrams().open_id(),
@@ -397,9 +400,13 @@ impl RowSpec {
                             Box::new([]),
                         );
                     },
-                    build: &|steps, stream_meta| {
-                        self.wrap(
+                    build: &|steps, stream_meta, row_streaming, adaptive, release_floor, room| {
+                        self.wrap_thought(
                             s,
+                            row_streaming,
+                            adaptive,
+                            release_floor,
+                            room,
                             turns::thought_row_with_stream(
                                 s,
                                 p,

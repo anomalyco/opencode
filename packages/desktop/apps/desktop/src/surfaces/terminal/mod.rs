@@ -342,7 +342,22 @@ impl TerminalSurfaceHost for App {
     }
 
     fn plugin_takes_chord(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        crate::plugin_host::commands::takes_chord(self, ev, tx)
+        if crate::plugin_host::commands::takes_chord(self, ev, tx) {
+            return true;
+        }
+        let m = ev.mods;
+        if !(m.cmd || m.ctrl || m.alt || m.logo || matches!(ev.key, rune::Key::Function(_))) {
+            return false;
+        }
+        if let Some((id, _)) =
+            crate::keymap::overrides::commands().into_iter().find(|(_, kb)| kb.matches_tx(ev, tx))
+        {
+            return self.kernel.commands.get(&id).is_some_and(|e| e.is_enabled(self));
+        }
+        self.kernel
+            .commands
+            .find_default_key(self, ev, tx, |id| crate::keymap::overrides::command(id).is_some())
+            .is_some()
     }
 
     fn focused_pane_shown_tab(&self) -> Option<String> {

@@ -28,7 +28,7 @@ pub(crate) struct SelectablePin {
 #[derive(Clone, Debug)]
 pub(crate) enum HideAction {
     /// Hide until the session has newer activity.
-    UntilReply { server: ServerKey, session_id: String, uid: String, activity: i64 },
+    UntilReply { server: ServerKey, session_id: String, activity: i64 },
 }
 
 /// One selectable sidebar row in rendered top-to-bottom order.
@@ -66,7 +66,8 @@ pub(crate) struct SelectedSessionTarget {
 pub(crate) struct SelectionSummary {
     pub count: usize,
     pub sessions: Vec<SelectedSessionTarget>,
-    pub archivable: Vec<SelectedSessionTarget>,
+    /// The sessions Hide takes out of the list: every one not archived.
+    pub hideable: Vec<SelectedSessionTarget>,
     pub unarchivable: Vec<SelectedSessionTarget>,
     pub regenerable: Vec<SelectedSessionTarget>,
     pub regenerating_all: bool,
@@ -151,8 +152,9 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
         }
         NavSurface::Sessions => {
             use crate::shell::navigation::model::{Row, SectionKind};
-            let (_, view) = crate::shell::navigation::cached_view(s);
-            let running_at_bottom = s.settings.new_navigation.running_at_bottom;
+            let (input, view) = crate::shell::navigation::cached_view(s);
+            let selected = input.selected.as_deref();
+            let running_at_bottom = s.settings.new_navigation.running_tray();
             let (mut order_sections, mut shelf_sections) = (Vec::with_capacity(view.sections.len()), Vec::new());
             for (i, sec) in view.sections.iter().enumerate() {
                 if sec.kind == SectionKind::Working && running_at_bottom { shelf_sections.push(i); } else { order_sections.push(i); }
@@ -165,7 +167,6 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
                     let hide = (!away).then(|| HideAction::UntilReply {
                         server: sr.session.server.clone(),
                         session_id: sr.session.id.to_string(),
-                        uid: sr.uid().to_owned(),
                         activity: sr.session.activity,
                     });
                     push(SelectableItem {
@@ -180,7 +181,7 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
                         }),
                         hide,
                         nav_uid: Some(sr.uid().to_owned()),
-                        ..SelectableItem::base(format!("nav:{}", sr.session.key), sr.selected)
+                        ..SelectableItem::base(format!("nav:{}", sr.session.key), selected == Some(sr.session.key.as_ref()))
                     });
                 }
             }
@@ -247,8 +248,8 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
         .filter(|t| t.items.iter().all(|i| i.archivable))
         .cloned()
         .collect();
-    let archivable: Vec<SelectedSessionTarget> = archive_targets.iter().filter(|t| !t.archived).cloned().collect();
     let unarchivable: Vec<SelectedSessionTarget> = archive_targets.iter().filter(|t| t.archived).cloned().collect();
+    let hideable: Vec<SelectedSessionTarget> = sessions.iter().filter(|t| !t.archived).cloned().collect();
 
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
     let regenerable: Vec<SelectedSessionTarget> = sessions
@@ -304,7 +305,7 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
     SelectionSummary {
         count: sessions.len() + standalone_tab_count,
         sessions,
-        archivable,
+        hideable,
         unarchivable,
         regenerable,
         regenerating_all,

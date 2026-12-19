@@ -175,6 +175,7 @@ impl RowSpec {
             && !open
             && !shutting
             && !needs_vp
+            && !scan.needs_block_width()
         {
             stamp_cache::store(
                 s,
@@ -283,16 +284,17 @@ impl RowSpec {
                     let sealing = s.working_state().sealed_footer_id(&t.session, &self.key)
                         .map(|id| (id, super::tail::extra_stamp(s, &t.session, &self.key)));
                     let draining = ids.1.is_some_and(|id| s.line_hold().is_draining(&t.session, id));
+                    let turn = ctx.assistive.then(|| reply.map(|i| super::turn_of::message_turn(t, i))).flatten();
                     let ver = (
                         cx.base,
                         ids,
-                        ([*interrupted, *sources, keep_copy, draining], sealing, extra.to_bits()),
+                        ([*interrupted, *sources, keep_copy, draining], sealing, extra.to_bits(), turn),
                         crate::copied::stamp(s),
                         (meta, chip),
                         (favicons, footer_ver, footer_info, turn_media_ver),
                     );
                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_FOOTER, ver);
-                    if let Some(w) = cache && sealing.is_none() && !draining {
+                    if let Some(w) = cache && !ctx.assistive && sealing.is_none() && !draining {
                         stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, stamp_cache::turn_dep_end(t, reply.unwrap_or(anchor)), false, false, None, Box::new([]));
                     }
                     return self.memo_row_hashed(p, shell, ver_hash, || {
@@ -394,6 +396,7 @@ impl RowSpec {
             }
             RowContent::Error { message, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => crate::turn_errors::error(s, p, a).pt(*pt),
+                Message::Notice(n) => crate::turn_errors::step_error(s, p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),
                 _ => unreachable!(),
             },
             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {

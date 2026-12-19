@@ -24,7 +24,7 @@ pub enum Mount {
     Live { connection: u32 },
     /// Waiting to automatically reattach a visible terminal after a retryable socket drop.
     Backoff { connection: u32, attempt: u8, due: Duration },
-    /// Automatic reattach in flight; holds `attempt` until it connects or fails.
+    /// Automatic reattach in flight; holds `attempt` until it connects, exits, or fails.
     Retrying { connection: u32, attempt: u8 },
     /// Reattached after a retry; must stay up until `due` before resetting the retry budget.
     Settling { connection: u32, attempt: u8, due: Duration },
@@ -46,6 +46,8 @@ pub enum MountEvent {
     Connected { now: Option<Duration> },
     /// A `Settling` attachment stayed connected through its stability window.
     Stable,
+    /// A `Retrying` or `Settling` attachment ended with `SessionStatus::Exited`.
+    Exited,
     /// Cold background server-backed PTY exceeded LRU and idle thresholds; release local session.
     IdleDetach,
 }
@@ -97,9 +99,11 @@ impl Mount {
                     None => (Mount::Live { connection }, Effects::none()),
                 }
             }
-            (Mount::Settling { connection, .. }, MountEvent::Stable) => {
-                (Mount::Live { connection }, Effects::none())
-            }
+            (Mount::Settling { connection, .. }, MountEvent::Stable)
+            | (
+                Mount::Retrying { connection, .. } | Mount::Settling { connection, .. },
+                MountEvent::Exited,
+            ) => (Mount::Live { connection }, Effects::none()),
             (
                 Mount::Live { .. } | Mount::Retrying { .. } | Mount::Settling { .. },
                 MountEvent::Failed { shown: false, .. },

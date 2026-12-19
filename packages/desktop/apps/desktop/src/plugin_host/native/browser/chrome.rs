@@ -118,6 +118,9 @@ fn open_or_reuse_agent_tab(
         if !scope.is_builtin_browser || scope.tool_sid.is_none() || s.browser_unsupported() {
             return done.complete(Data::Nil);
         }
+        if let Err(err) = scope.check_local_mcp_allowed(s) {
+            return done.reject(err);
+        }
         let Some(sid) = scope.target_session(s, spec.session_id.as_deref()) else {
             return done.complete(Data::Nil);
         };

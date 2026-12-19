@@ -4,13 +4,14 @@
 //! selected model reads (images, PDFs, both or neither), as `attach_path` sends them. It fades in
 //! and out over Desktop's 200 ms ease-out cubic, at once under Reduce Motion.
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use rune::{Anim, Color, Curve, Easing, El, Spring, SpringPair, TextStyle, Transition, Tx, col, el, icon, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
 
-pub use session_view::pickers::AttachmentInput;
+pub use opencode_kit::model::AttachmentInput;
 
 /// `backdrop-blur-[1.5px]`.
 const BLUR: f32 = 1.5;
@@ -238,14 +239,59 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
     layer.child(frost).child(content)
 }
 
+type ColorKey = [u32; 4];
+type StripesKey = (u32, u32, u32, ColorKey);
+
+thread_local! {
+    static STRIPES_CACHE: RefCell<Option<(StripesKey, rune::Shape)>> = const { RefCell::new(None) };
+    static STRIPES_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_stripes_cache() {
+    STRIPES_CACHE
+        .try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = None;
+            }
+        })
+        .ok();
+}
+
 /// `repeating-linear-gradient(135deg, …12px, ink 12px 24px)` across the session column,
 /// masked by Desktop's horizontal fade (12%–88%) and centred ellipse (59%×40%: full, 0.72 at
 /// 58%, gone at the rim). Each stripe is cut into short quads that take the mask at their centre.
+/// Cached per thread by `(w, h, cw, ink)` bits (since `content_w()` varies) and cleared on rest.
 fn stripes(w: f32, h: f32, ink: Color) -> rune::Shape {
+    STRIPES_REST_REGISTERED.with(|registered| {
+        if !registered.replace(true) {
+            rune::register_thread_rest_hook(clear_stripes_cache);
+        }
+    });
+    let cw = w.min(session_view::style::content_w() + 48.0);
+    let key: StripesKey = (
+        w.to_bits(),
+        h.to_bits(),
+        cw.to_bits(),
+        [ink.r.to_bits(), ink.g.to_bits(), ink.b.to_bits(), ink.a.to_bits()],
+    );
+    if let Some(shape) = STRIPES_CACHE.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|(cached_key, _)| *cached_key == key)
+            .map(|(_, shape)| shape.clone())
+    }) {
+        return shape;
+    }
+    let shape = build_stripes(w, h, cw, ink);
+    STRIPES_CACHE.with_borrow_mut(|slot| {
+        *slot = Some((key, shape.clone()));
+    });
+    shape
+}
+
+fn build_stripes(w: f32, h: f32, cw: f32, ink: Color) -> rune::Shape {
     const PERIOD: f32 = 24.0;
     const STEP: f32 = 12.0;
     let k = std::f32::consts::FRAC_1_SQRT_2;
-    let cw = w.min(session_view::style::content_w() + 48.0);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let at = |t: f32, u: f32| [cx + (t + u) * k, cy + (t - u) * k];
     let mask = |[x, y]: [f32; 2]| {

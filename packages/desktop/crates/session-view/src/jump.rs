@@ -6,6 +6,7 @@ pub mod styles;
 
 use std::collections::{HashMap, HashSet};
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Live, Tx, col, el, row, spacer, text};
 use rune_kit::ScrollBar;
 use rune_knobs::Group;
@@ -326,6 +327,19 @@ impl Ends {
         }
     }
 
+    /// Reopens `id` without taking `&mut self` (avoiding a write bump on `Tracked<Ends>`) when
+    /// `returning` is `Idle` and `id` already has no `follow` or `saved` entry to remove.
+    pub fn try_reopen_at_end(&self, id: &str) -> bool {
+        if self.returning.due().is_some() || self.follow.contains_key(id) || self.saved.contains_key(id) {
+            return false;
+        }
+        self.recall.clear_viewport(id);
+        self.sync_far(id, false);
+        self.held.borrow_mut().remove(id);
+        self.looks.borrow_mut().remove(id);
+        true
+    }
+
     /// Session `id`'s transcript has its coming place's row: put the place back in this commit,
     /// so the frame that first draws its rows draws them there, a virtual row out of the mounted
     /// window included (`Tx::scroll_key_to`).
@@ -507,6 +521,9 @@ pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
 /// The opaque skirt must reach the composer even with stacked controls.
 pub(crate) fn prompt_cover() -> f32 { styles::crowded_lift() + chip_height() + 8.0 }
 
+/// Height of the linear top fade below the stationary session header (`session-identity-header.tsx:61-64`).
+pub(crate) const TOP_FADE_HEIGHT: f32 = 16.0;
+
 /// Reserve `top` points above the scroll for the stationary session header,
 /// its 16 pt gradient (`session-identity-header.tsx:61-64`) and the scrollbar.
 pub fn timeline_scroll_with_top<S: TimelineHost>(
@@ -530,10 +547,11 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         );
     }
     scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
-    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header; suppressed only
-    // when this session has an active or default-open sticky disclosure header.
-    const FADE_HEIGHT: f32 = 16.0;
-    let fade_top = top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id);
+    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header. Only when a sticky
+    // disclosure header is physically clamped at the top edge does `timeline_with_top` swap to a
+    // sticky-exempt `ScrollFade::below_sticky()` inside `scroll-{id}`; otherwise this stationary
+    // sibling overlay stays `PoseOnly`-safe while offscreen disclosures remain expanded.
+    let fade_top = top > 0.0 && !s.ends().recall.marks(id).has_clamped_sticky();
     // A lifted image paints above the overlay. Let it inherit the ramp until it lands,
     // then return to the fixed overlay so scrolling can reuse the retained layer.
     let landing = fade_top && matches!(*s.media_store().header_fade, crate::images::viewer::HeaderFade::ImageLanding);
@@ -541,7 +559,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         el().key("timeline-top-fade")
             .transition(rune::Transition::none())
             .pin(Some(10.0), Some(top), Some(10.0), None)
-            .h(FADE_HEIGHT)
+            .h(TOP_FADE_HEIGHT)
             .linear_gradient(std::f32::consts::PI, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
             .inert()
             .a11y_hidden()
@@ -566,17 +584,15 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
     });
     // Matched images inherit the stage clip as they lift and land. Keep the scrollport
     // full-height so its header spacer, scroll anchors and scrollbar stay in place.
-    let stage = col()
-        .key(format!("timeline-stage-{id}"))
+    let stage = with_prefixed_key("timeline-stage-", id, |k| col().key(k))
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .mt(top)
-        .clip_fade_linear(0.0, if landing { FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
+        .clip_fade_linear(0.0, if landing { TOP_FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
         .child(scroll.mt(-top));
-    let fade = col()
-        .key(format!("timeline-fade-{id}"))
+    let fade = with_prefixed_key("timeline-fade-", id, |k| col().key(k))
         .grow(1.0)
         .shrink()
         .min_h(0.0)

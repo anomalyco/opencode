@@ -24,19 +24,18 @@ rune-kit.workspace = true
 # Precompiled-bytecode runtime only on wasm32 (drops all 15 oxc_* crates from app_bg.wasm);
 # native desktop re-enables `compiler` below for disk plugins, hot reload, and console eval.
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
+rune-sha.workspace = true
 rune-theme-opencode.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-sha2 = "0.10"
+qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.4"
 net-trust = { path = "../net-trust" }
 notify = "8"
-# The pairing QR code's encoder (Qr service), without its image or SVG renderers.
-qrcode = { version = "0.14", default-features = false }
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
+rune-toml.workspace = true
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -48,7 +47,8 @@ libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 # WASAPI audio input (`rune::AudioInputStream` / `rune::list_audio_input_devices`).
 rune = { workspace = true, features = ["windows-media"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading"] }
+# `Win32_Security` is required by `windows-sys` for `CreateJobObjectW` (`SECURITY_ATTRIBUTES`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

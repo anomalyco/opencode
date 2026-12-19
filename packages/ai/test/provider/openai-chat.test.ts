@@ -779,7 +779,10 @@ describe("OpenAI Chat route", () => {
         { role: "tool", tool_call_id: "call_image", content: "Image read successfully" },
         {
           role: "user",
-          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } }],
+          content: [
+            { type: "text", text: "pixel.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } },
+          ],
         },
       ])
       expect(JSON.stringify(prepared.body.messages)).not.toContain('"content":"AAECAw=="')
@@ -854,6 +857,121 @@ describe("OpenAI Chat route", () => {
           content: [
             { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
             { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+          ],
+        },
+      ])
+    }),
+  )
+
+  it.effect("labels named hoisted tool media while skipping unnamed, empty-named, and PDF attachments", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.assistant([
+              ToolCallPart.make({ id: "call_1", name: "read", input: { path: "first.png" } }),
+              ToolCallPart.make({ id: "call_2", name: "read", input: { path: "second.jpg" } }),
+              ToolCallPart.make({ id: "call_3", name: "read", input: { path: "clip.mp3" } }),
+              ToolCallPart.make({ id: "call_4", name: "read", input: { path: "clip.mp4" } }),
+              ToolCallPart.make({ id: "call_5", name: "read", input: { path: "report.pdf" } }),
+            ]),
+            Message.make({
+              role: "tool",
+              content: [
+                {
+                  type: "tool-result",
+                  id: "call_1",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: first.png [image/png]" },
+                      { type: "file", uri: "data:image/png;base64,AAEC", mime: "image/png", name: "first.png" },
+                      { type: "file", uri: "data:image/png;base64,AQID", mime: "image/png", name: "" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_2",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: second.jpg [image/jpeg]" },
+                      { type: "file", uri: "data:image/jpeg;base64,/9j/", mime: "image/jpeg", name: "second.jpg" },
+                      { type: "file", uri: "data:image/webp;base64,UklG", mime: "image/webp" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_3",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [{ type: "file", uri: "data:audio/mpeg;base64,SUQz", mime: "audio/mpeg", name: "clip.mp3" }],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_4",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "https://example.com/clip.mp4",
+                        mime: "video/mp4",
+                        name: "clip.mp4",
+                      },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_5",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "data:application/pdf;base64,JVBERi0=",
+                        mime: "application/pdf",
+                        name: "report.pdf",
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.slice(1)).toEqual([
+        { role: "tool", tool_call_id: "call_1", content: "Image read successfully: first.png [image/png]" },
+        { role: "tool", tool_call_id: "call_2", content: "Image read successfully: second.jpg [image/jpeg]" },
+        { role: "tool", tool_call_id: "call_3", content: "" },
+        { role: "tool", tool_call_id: "call_4", content: "" },
+        { role: "tool", tool_call_id: "call_5", content: "" },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "first.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+            { type: "text", text: "second.jpg" },
+            { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+            { type: "image_url", image_url: { url: "data:image/webp;base64,UklG" } },
+            { type: "text", text: "clip.mp3" },
+            { type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } },
+            { type: "text", text: "clip.mp4" },
+            { type: "video_url", video_url: { url: "https://example.com/clip.mp4" } },
+            { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0=" } },
           ],
         },
       ])

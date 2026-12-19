@@ -6,31 +6,23 @@
 
 use opencode_plugin_runtime::capabilities::{self, CapabilitySet};
 use opencode_plugin_spec::Capability;
-use opencode_ui::palette::kit;
+use opencode_ui::palette::{Pal, kit};
+use opencode_ui::scroller;
+use opencode_ui::style::{UI, UI_SMALL};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit, button};
 use rune::{El, TextStyle, Tx, col, el, row, spacer, text};
 use rune_kit::ButtonVariant;
 use rune_psychoscript::LogLevel;
 
-use super::boot::save_record;
-use super::lifecycle::{drive, sync};
+use super::sources_host::{self, PluginSourcesHost};
 use crate::App;
-use crate::palette::Pal;
-use crate::plugin_host::{Life, LifeEvent, Origin, Tier, Trust, TrustEffect, TrustEvent, console};
-use crate::view::{UI, UI_SMALL};
+use crate::plugin_host::{Tier, Trust, TrustEffect, TrustEvent};
 
 const BADGE_TEXT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0);
 const SECTION_TITLE: TextStyle = TextStyle::new(12.0, 530.0).lh(16.0);
 const CAP_TOKEN: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0).mono();
 const PATH_STYLE: TextStyle = UI_SMALL.mono();
-
-/// The plugin whose prompt shows now: the first waiting one the user hasn't put off.
-fn shown(app: &App) -> Option<usize> {
-    app.plugins
-        .list
-        .iter()
-        .position(|p| matches!(p.life, Life::AwaitingTrust) && matches!(p.trust, Trust::Unknown { .. }))
-}
 
 fn capability_label(cap: Capability) -> &'static str {
     match cap {
@@ -50,35 +42,40 @@ fn capability_label(cap: Capability) -> &'static str {
             opencode_i18n::t!("rune.plugins.trust.capabilities.clipboardRead")
         }
         Capability::Power => opencode_i18n::t!("rune.plugins.trust.capabilities.power"),
+        Capability::ServerRpc => opencode_i18n::t!("rune.plugins.trust.capabilities.serverRpc"),
+        Capability::Shaders => opencode_i18n::t!("rune.plugins.trust.capabilities.shaders"),
     }
 }
 
-pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
-    let Some(i) = shown(s) else { return Vec::new() };
-    let plugin = &s.plugins.list[i];
-    let (id, name) = (plugin.manifest.id.clone(), plugin.manifest.name.clone());
-    let is_override = plugin.tier == Tier::Override;
-    let declared = CapabilitySet::declared(&plugin.manifest);
-    let provenance = plugin.half.provenance.borrow().clone();
+pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
+    host: &H,
+    p: &Pal,
+    cx: &rune::Cx<H>,
+) -> Vec<El> {
+    let Some(prompt) = host.pending_trust_prompt() else { return Vec::new() };
+    let (id, name) = (prompt.manifest.id.clone(), prompt.manifest.name.clone());
+    let is_override = prompt.tier == Tier::Override;
+    let declared = CapabilitySet::declared(prompt.manifest);
+    let provenance = prompt.provenance;
 
     let title = opencode_i18n::t!("rune.plugins.trust.title", name = &name);
     let description = if is_override {
         opencode_i18n::t!(
             "rune.plugins.trust.description",
             name = &name,
-            version = &plugin.manifest.version
+            version = &prompt.manifest.version
         )
     } else if declared.is_empty() {
         opencode_i18n::t!(
             "rune.plugins.trust.descriptionReadOnly",
             name = &name,
-            version = &plugin.manifest.version
+            version = &prompt.manifest.version
         )
     } else {
         opencode_i18n::t!(
             "rune.plugins.trust.descriptionScoped",
             name = &name,
-            version = &plugin.manifest.version
+            version = &prompt.manifest.version
         )
     };
 
@@ -104,13 +101,13 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .center()
                 .radius(999.0)
                 .fill(p.layer2)
-                .border(0.5, p.border)
-                .child(text(plugin.tier.label()).font(BADGE_TEXT).color(p.muted)),
+                .border(0.5, if is_override { p.warning } else { p.border })
+                .child(text(prompt.tier.label()).font(BADGE_TEXT).color(if is_override { p.warning } else { p.muted })),
         );
 
     let source_meta = match provenance {
-        Some(ref prov) if !prov.is_empty() => format!("{} · {prov}", plugin.tier.label()),
-        _ => format!("{} · v{}", plugin.tier.label(), plugin.manifest.version),
+        Some(ref prov) if !prov.is_empty() => format!("{} · {prov}", prompt.tier.label()),
+        _ => format!("{} · v{}", prompt.tier.label(), prompt.manifest.version),
     };
     let source_box = col()
         .key("plugin-trust-source")
@@ -136,7 +133,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .child(text(source_meta).font(UI_SMALL).color(p.muted)),
         )
         .child(
-            text(plugin.origin.describe())
+            text(prompt.origin.describe())
                 .font(PATH_STYLE)
                 .color(p.faint)
                 .wrap()
@@ -177,13 +174,23 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .gap(8.0)
                 .child(el().size(6.0, 6.0).mt(5.0).radius(999.0).fill(p.warning))
                 .child(
-                    text(opencode_i18n::t!("rune.plugins.trust.overrideFullAccess"))
-                        .font(UI_SMALL)
-                        .color(p.muted)
-                        .wrap()
+                    col()
+                        .gap(4.0)
                         .grow(1.0)
                         .shrink()
-                        .min_w(0.0),
+                        .min_w(0.0)
+                        .child(
+                            text(opencode_i18n::t!("rune.plugins.trust.overrideFullAccess"))
+                                .font(UI_SMALL)
+                                .color(p.text)
+                                .wrap(),
+                        )
+                        .child(
+                            text(opencode_i18n::t!("rune.plugins.trust.overrideNotice"))
+                                .font(UI_SMALL)
+                                .color(p.muted)
+                                .wrap(),
+                        ),
                 ),
         );
     } else if declared.is_empty() {
@@ -207,8 +214,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         for cap in declared.iter() {
             let dot_color = if capabilities::is_high_impact(cap) { p.warning } else { p.accent };
             caps_box = caps_box.child(
-                row()
-                    .key(format!("plugin-trust-cap-{}", cap.as_str()))
+                with_prefixed_key("plugin-trust-cap-", cap.as_str(), |k| row().key(k))
                     .w_full()
                     .gap(8.0)
                     .child(el().size(6.0, 6.0).mt(5.0).radius(999.0).fill(dot_color))
@@ -240,14 +246,14 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .w_full()
         .gap(8.0)
         .child(text(description).font(UI).color(p.muted).wrap());
-    if let Some(d) = plugin.manifest.description.as_ref().filter(|d| !d.is_empty()) {
+    if let Some(d) = prompt.manifest.description.as_ref().filter(|d| !d.is_empty()) {
         body_content = body_content.child(text(d.clone()).font(UI_SMALL).color(p.muted).wrap());
     }
     body_content = body_content.child(source_box).child(caps_box);
 
     // Keep the header and action buttons pinned while allowing the description, source path, and
     // capability list to scroll cleanly on short windows, high zoom, or 12-capability manifests.
-    let body = session_view::scroller::scroller("plugin-trust-body-scroll").build::<App>(
+    let body = scroller::scroller("plugin-trust-body-scroll").build::<H>(
         p,
         col().key("plugin-trust-body-vp").w_full().shrink().min_h(0.0),
         body_content,
@@ -260,7 +266,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .gap(12.0)
         .role("dialog")
         .label(title)
-        .modal_tx(false, move |s: &mut App, tx: &mut Tx| answer(s, &esc, TrustEvent::Later, tx))
+        .modal_tx(false, move |s: &mut H, tx: &mut Tx| answer(s, &esc, TrustEvent::Later, tx))
         .child(header)
         .child(body)
         .child(
@@ -271,7 +277,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .child(spacer())
                 .child(
                     button(opencode_i18n::t!("rune.plugins.trust.later"), ButtonVariant::Ghost)
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
+                        .on_press(move |s: &mut H, tx: &mut Tx| {
                             answer(s, &later, TrustEvent::Later, tx)
                         })
                         .build(&kit(p))
@@ -280,7 +286,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 )
                 .child(
                     button(opencode_i18n::t!("rune.plugins.trust.enable"), ButtonVariant::Contrast)
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
+                        .on_press(move |s: &mut H, tx: &mut Tx| {
                             answer(s, &ok, TrustEvent::Accept, tx)
                         })
                         .build(&kit(p))
@@ -293,93 +299,94 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         p,
         size,
         Fit::Content,
-        widgets::dialog_window(cx, s.effective_zoom()),
+        widgets::dialog_window(cx, host.effective_zoom()),
         card,
     )
 }
 
-fn answer(app: &mut App, id: &str, event: TrustEvent, tx: &mut Tx) {
+fn answer(host: &mut dyn PluginSourcesHost, id: &str, event: TrustEvent, tx: &mut Tx) {
     tx.animated();
-    if let Some(i) = app.plugins.find(id) {
-        step_trust(app, i, event);
+    if let Some(i) = host.find_plugin(id) {
+        step_trust_host(host, i, event);
     }
+}
+
+pub(super) fn step_trust_host(host: &mut dyn PluginSourcesHost, i: usize, event: TrustEvent) {
+    step_trust_inner(host, i, event, true);
+}
+
+pub(super) fn step_trust_local_host(host: &mut dyn PluginSourcesHost, i: usize, event: TrustEvent) {
+    step_trust_inner(host, i, event, false);
+}
+
+fn step_trust_inner(
+    host: &mut dyn PluginSourcesHost,
+    i: usize,
+    event: TrustEvent,
+    broadcast: bool,
+) {
+    let prev = host.take_trust(i);
+    let was_unknown = matches!(prev, Trust::Unknown { .. });
+    let (trust, effects) = prev.step(event);
+    let deferred = match &trust {
+        Trust::Deferred { hash } if was_unknown => Some(hash.clone()),
+        _ => None,
+    };
+    host.set_trust(i, trust);
+    let id = host.plugin_id(i).to_owned();
+    if broadcast && let Some(hash) = deferred {
+        host.broadcast_trust_deferred(i, &id, hash);
+    }
+    for effect in effects {
+        match effect {
+            TrustEffect::Save(hash) => {
+                let who = id.clone();
+                host.save_trust_grant(
+                    &id,
+                    hash,
+                    Box::new(move |host, tx, result| {
+                        if let Some(i) = host.find_plugin(&who) {
+                            step_trust_host(host, i, TrustEvent::Saved(result));
+                        }
+                        tx.instant();
+                    }),
+                );
+            }
+            // The caller writes the record (with the switch it changed).
+            TrustEffect::Forget => {
+                host.forget_trust(&id);
+            }
+            TrustEffect::Load => {
+                let start_now = if broadcast {
+                    host.broadcast_trust_granted(i, &id)
+                } else {
+                    true
+                };
+                if start_now {
+                    host.drive_load(i);
+                }
+            }
+            TrustEffect::Report(e) => {
+                (sources_host::env().console_push)(&id, LogLevel::Error, &e);
+            }
+        }
+    }
+}
+
+// ── Desktop facade (preserves concrete `&App` / `&mut App` signatures) ──
+
+pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
+    dialog_host(s, p, cx)
 }
 
 /// Steps plugin `i`'s trust with `event` and carries out what the step asks for, broadcasting
 /// trust acceptance or deferral to sibling live windows.
 pub(super) fn step_trust(app: &mut App, i: usize, event: TrustEvent) {
-    step_trust_inner(app, i, event, true);
+    step_trust_host(app, i, event);
 }
 
 /// Steps plugin `i`'s trust locally without broadcasting back to sibling windows (used when
 /// applying a cross-window sync event or when the caller broadcasts a combined transition).
 pub(super) fn step_trust_local(app: &mut App, i: usize, event: TrustEvent) {
-    step_trust_inner(app, i, event, false);
-}
-
-fn step_trust_inner(app: &mut App, i: usize, event: TrustEvent, broadcast: bool) {
-    let was_unknown = matches!(app.plugins.list[i].trust, Trust::Unknown { .. });
-    let trust = std::mem::replace(&mut app.plugins.list[i].trust, Trust::NotNeeded);
-    let (trust, effects) = trust.step(event);
-    let deferred = match &trust {
-        Trust::Deferred { hash } if was_unknown => Some((
-            hash.clone(),
-            app.plugins.list[i].tier,
-            app.plugins.list[i].origin.dir().map(std::path::Path::to_path_buf),
-        )),
-        _ => None,
-    };
-    app.plugins.list[i].trust = trust;
-    let id = app.plugins.list[i].manifest.id.clone();
-    if broadcast && let Some((hash, tier, dir)) = deferred {
-        sync::broadcast_trust_deferred(app, &id, Some(hash), tier, dir);
-    }
-    for effect in effects {
-        match effect {
-            TrustEffect::Save(hash) => {
-                app.plugins.disabled.remove(&id);
-                app.plugins.trusted.insert(id.clone(), hash);
-                let who = id.clone();
-                save_record(
-                    app,
-                    &id,
-                    Some(Box::new(move |app: &mut App, tx: &mut Tx, result| {
-                        if let Some(i) = app.plugins.find(&who) {
-                            step_trust(app, i, TrustEvent::Saved(result));
-                        }
-                        tx.instant();
-                    })),
-                );
-            }
-            // The caller writes the record (with the switch it changed).
-            TrustEffect::Forget => {
-                app.plugins.trusted.remove(&id);
-            }
-            TrustEffect::Load => {
-                let start_now = if broadcast {
-                    let files = match &app.plugins.list[i].origin {
-                        Origin::Dir { files, .. } => Some(files.clone()),
-                        Origin::Embedded { .. } => None,
-                    };
-                    match &app.plugins.list[i].trust {
-                        Trust::Granted { hash } => {
-                            let hash = hash.clone();
-                            sync::broadcast_trust_granted(app, &id, hash, true, files)
-                        }
-                        Trust::GrantedThisRun { hash } => {
-                            let hash = hash.clone();
-                            sync::broadcast_trust_granted(app, &id, hash, false, files)
-                        }
-                        _ => true,
-                    }
-                } else {
-                    true
-                };
-                if start_now {
-                    drive(app, i, LifeEvent::Load);
-                }
-            }
-            TrustEffect::Report(e) => console::push(&id, LogLevel::Error, &e),
-        }
-    }
+    step_trust_local_host(app, i, event);
 }

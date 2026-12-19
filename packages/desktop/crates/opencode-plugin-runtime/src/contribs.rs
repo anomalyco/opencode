@@ -62,6 +62,7 @@ pub struct Contribs {
     pub popovers: Vec<Contrib<spec::PopoverSpec>>,
     pub mcp_tools: Vec<Contrib<spec::McpToolSpec>>,
     pub windows: Vec<Contrib<spec::WindowSpec>>,
+    pub mention_providers: Vec<Contrib<spec::MentionProviderSpec>>,
 }
 
 /// Which half may add contribution `kind` (the contract's `halves`).
@@ -106,6 +107,7 @@ impl Contribs {
             K::Popover => push(ctx, &mut self.popovers, obj, key, warn),
             K::McpTool => push(ctx, &mut self.mcp_tools, obj, key, warn),
             K::Window => push(ctx, &mut self.windows, obj, key, warn),
+            K::MentionProvider => push(ctx, &mut self.mention_providers, obj, key, warn),
         }
     }
 
@@ -137,8 +139,44 @@ impl Contribs {
             K::Popover => drop_id(&mut self.popovers, id, |s| &s.id),
             K::McpTool => drop_id(&mut self.mcp_tools, id, |s| &s.name),
             K::Window => drop_id(&mut self.windows, id, |s| &s.id),
+            K::MentionProvider => drop_id(&mut self.mention_providers, id, |s| &s.id),
         }
     }
+}
+
+fn prepare_spec_json(
+    ctx: &HostCtx<'_>,
+    obj: Val,
+    type_name: &'static str,
+    knows: fn(&str) -> bool,
+    warn: &dyn Fn(&str),
+) -> serde_json::Value {
+    let data = Data::from_val(ctx, obj);
+    if let Data::Map(fields) = &data {
+        for name in fields.keys().filter(|k| !knows(k)) {
+            warn(&format!("{type_name}: unknown key {name:?}"));
+        }
+    }
+    data.to_json()
+}
+
+fn pin_callbacks(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    callbacks: &[&'static str],
+) -> BTreeMap<&'static str, JsFn> {
+    let mut fns = BTreeMap::new();
+    // A key that takes a value or a function (`enabled`) keeps only a function here; its value
+    // decoded into the spec.
+    for &name in callbacks {
+        let k = ctx.key(name);
+        if let Some(v) = ctx.obj_get(obj, k)
+            && let Some(f) = JsFn::pin(ctx, v)
+        {
+            fns.insert(name, f);
+        }
+    }
+    fns
 }
 
 /// Decodes `obj` as `S` (calling `warn` per unknown key), keeps its functions, and replaces any
@@ -150,26 +188,9 @@ fn push<S: DeserializeOwned + Record>(
     key: &'static str,
     warn: &dyn Fn(&str),
 ) -> JsResult<()> {
-    let data = Data::from_val(ctx, obj);
-    if let Data::Map(fields) = &data {
-        for name in fields.keys().filter(|k| !S::knows(k)) {
-            warn(&format!("{}: unknown key {name:?}", S::NAME));
-        }
-    }
-    let json = data.to_json();
-    let spec: S = S::deserialize(&json)
-        .map_err(|e| JsError::runtime(format!("{}: {e}", S::NAME)))?;
-    let mut fns = BTreeMap::new();
-    // A key that takes a value or a function (`enabled`) keeps only a function here; its value
-    // decoded into the spec.
-    for &name in S::CALLBACKS {
-        let k = ctx.key(name);
-        if let Some(v) = ctx.obj_get(obj, k)
-            && let Some(f) = JsFn::pin(ctx, v)
-        {
-            fns.insert(name, f);
-        }
-    }
+    let json = prepare_spec_json(ctx, obj, S::NAME, S::knows, warn);
+    let spec: S = S::deserialize(&json).map_err(|e| crate::js::decode_err(S::NAME, e))?;
+    let fns = pin_callbacks(ctx, obj, S::CALLBACKS);
     list.retain(|c| c.key != key);
     list.push(Contrib { spec, fns, key });
     Ok(())

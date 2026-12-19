@@ -111,10 +111,12 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     } else {
         0.0
     };
+    let sw = opencode_ui::style::settled_software();
+    let icon_fade: Anim = if sw { INSTANT } else { SIDE_SPRING.into() };
     let mut toggle = el()
         .key("side-toggle")
         .pin(None, Some(host.panel_chrome().top + 10.0), Some(20.0 + side_offset), None)
-        .motion(SIDE_SPRING)
+        .motion(if sw { Spring::NONE } else { SIDE_SPRING })
         .help(opencode_i18n::t!("command.review.toggle"))
         .help_keys(Bind::SideToggle.keycaps())
         .size(28.0, 28.0)
@@ -149,7 +151,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
                     .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 1.0 } else { 0.0 })
-                    .opacity_motion(SIDE_SPRING),
+                    .opacity_motion(icon_fade),
             )
             .child(
                 icon(&LAYOUT_RIGHT, 16.0)
@@ -157,7 +159,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
                     .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 0.0 } else { 1.0 })
-                    .opacity_motion(SIDE_SPRING),
+                    .opacity_motion(icon_fade),
             ),
     )
 }

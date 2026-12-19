@@ -56,9 +56,12 @@ impl CodePaths {
     }
 }
 
-/// How long an answer about a reply's path stands (`link-exists-machine.ts`): a yes 60 s, a no 5 s.
+/// How long a positive, confirmed-missing, missing-location, or transient-failed reply path
+/// answer stands. Negative entries clear early on file creation and stream reconnect (`watch.rs`).
 const FOUND_FOR: Duration = Duration::from_secs(60);
-const MISSING_FOR: Duration = Duration::from_secs(5);
+const MISSING_FOR: Duration = Duration::from_secs(120);
+const FAILED_FOR: Duration = Duration::from_secs(5);
+const MISSING_LOCATION_FOR: Duration = Duration::from_secs(300);
 
 /// What a finished reply's inline-code path resolved to on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,7 +84,6 @@ mod syntax;
 pub use media::{MediaProbe, reply_media_found};
 pub(crate) use replies::Replies;
 pub(crate) use resolve::{absolute_path_is_dir, execute_check_code_path, execute_resolve_code_link};
-use resolve::resolve_reply_path;
 use shadow::{outside_paths_in, shadowed_by_outside};
 pub use syntax::{path_line_suffix, reads_as_path};
 use syntax::{file_link, is_absolute_link, strip_parent_prefix};
@@ -229,9 +231,8 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let waker = host.waker();
-    let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), || {
-        let (server, dir, home) = (server.clone(), dir.clone(), home.clone());
-        move |code: &str| resolve_reply_path(&server, &dir, &home, code)
+    let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), |_| {
+        replies::Resolver::Reply { server: server.clone(), dir: dir.clone(), home: home.clone() }
     })?;
     let need_shadow_check = raw.iter().any(|(code, hit)| match hit {
         ReplyMatch::Substituted(_) | ReplyMatch::Picker => true,

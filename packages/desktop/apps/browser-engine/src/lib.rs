@@ -15,6 +15,8 @@ mod downloads;
 mod dmabuf_frames;
 mod engine;
 mod extensions;
+#[cfg(target_os = "linux")]
+mod glib_pump;
 pub mod helper;
 mod host_clipboard;
 mod output;
@@ -28,6 +30,8 @@ mod linux_gpu;
 mod linux_sandbox;
 #[cfg(target_os = "macos")]
 mod mac_app;
+#[cfg(target_os = "macos")]
+mod mac_popup;
 #[cfg(target_os = "macos")]
 mod mach_tx;
 mod agent;
@@ -79,8 +83,8 @@ use crate::wire::HostMsg;
 const RECONNECT_GRACE: Duration = Duration::from_secs(15);
 /// How long the engine stays up with no tab open, so a page opened again soon starts at once.
 const EMPTY_GRACE: Duration = Duration::from_secs(300);
-/// Maximum queued host events or macOS `CFRunLoop` iterations drained per main-loop turn so no
-/// single hot producer can starve CEF work or incoming IPC.
+/// Maximum queued host events or native run-loop iterations (macOS `CFRunLoop`, Linux GLib)
+/// drained per main-loop turn so no single hot producer can starve CEF work or incoming IPC.
 const MAX_DRAIN: usize = 64;
 /// Fallback safety cap during `PumpState::Burst` (~62.5 Hz floor; `Event::Pump`-announced work
 /// drives 60-120+ fps immediately). Chromium doesn't announce all of a new page's work
@@ -720,6 +724,8 @@ fn run_browser_inner(
         }
         #[cfg(target_os = "macos")]
         let run_loop_hit_cap = in_autorelease_pool(|| mac_app::drain_run_loop(MAX_DRAIN));
+        #[cfg(target_os = "linux")]
+        let run_loop_hit_cap = glib_pump::drain(MAX_DRAIN);
         in_autorelease_pool(|| manager.poll_frames());
 
         let connected = client_writer.lock().unwrap().is_some();
@@ -730,7 +736,7 @@ fn run_browser_inner(
             break;
         }
         let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let wake = {
             let mut cap_at = last_pump + cap;
             if run_loop_hit_cap {
@@ -743,7 +749,7 @@ fn run_browser_inner(
                 .min()
                 .unwrap_or(cap_at)
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let wake = {
             let fallback = now + cap;
             [Some(pump_at.unwrap_or(fallback)), quit_at, frame_wake]
@@ -758,9 +764,9 @@ fn run_browser_inner(
                 || frame_wake.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50))
                 || pump_at.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50)),
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let wait = wake.saturating_duration_since(Instant::now());
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let wait = wake.saturating_duration_since(now);
         let event = match rx.recv_timeout(wait) {
             Ok(event) => event,

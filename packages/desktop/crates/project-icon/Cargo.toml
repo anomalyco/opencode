@@ -12,8 +12,7 @@ serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rune = { workspace = true, features = ["bmp", "gif", "icc", "ico", "jpeg", "png", "svg", "webp"] }
-zune-core = { version = "0.5", default-features = false, features = ["std"] }
-zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
+rune-jpeg.workspace = true
 
 [lints]
 workspace = true

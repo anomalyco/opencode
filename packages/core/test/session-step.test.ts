@@ -731,7 +731,11 @@ it.live("cuts a failed tool's message to the tool output limits", () =>
           type: "tool",
           state: {
             status: "error",
-            error: { message: expect.stringContaining("\nline 2000\n[showing lines 1-2000 of 2400;") },
+            error: {
+              message: expect.stringMatching(
+                /\nline 1000\n\n\[lines 1001-1400 of 2400 cut \(.+\); full output saved to .+\]\n\nline 1401\n[\s\S]+\nline 2400$/,
+              ),
+            },
           },
         },
       ],

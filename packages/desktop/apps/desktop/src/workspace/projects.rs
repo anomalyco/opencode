@@ -47,6 +47,19 @@ impl ProjectsHost for App {
         fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
     );
 
+    fn set_project_active(&mut self, idx: usize, now: i64) {
+        if Tracked::untracked(&self.projects).get(idx).is_none_or(|p| p.active == now) {
+            return;
+        }
+        let id = Tracked::id(&self.projects);
+        let before = Tracked::version(&self.projects);
+        if let Some(p) = self.projects.get_mut(idx) {
+            p.active = now;
+        }
+        let after = Tracked::version(&self.projects);
+        crate::session_cost::record_project_active_only_bump(id, before, after);
+    }
+
     fn has_listed_worktrees(&self, project_id: &str) -> bool {
         self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE).is_listed(project_id)
     }
@@ -322,15 +335,15 @@ impl ProjectsHost for App {
     fn spawn_job(&mut self, job: ProjectsJob) {
         match job {
             ProjectsJob::ImportSession { attempt, payload, token } => {
-                self.job(move |srv| {
-                    let reply = execute_import(srv, attempt, payload, token);
+                self.job_async(move |srv| async move {
+                    let reply = execute_import(&srv, attempt, payload, token).await;
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as crate::jobs::Apply
                 });
             }
             ProjectsJob::Remote { server, request } => {
                 let deliver = self.deliverer();
-                crate::plugin_host::tasks::run_foreground(move || {
-                    let reply = execute_remote(&server, request);
+                crate::plugin_host::tasks::run_foreground_async(async move {
+                    let reply = execute_remote(&server, request).await;
                     deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
                 });
             }

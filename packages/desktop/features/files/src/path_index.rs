@@ -491,13 +491,24 @@ impl FilesPane {
         self.mutate_session_known_files(sid, false, |cur, _| cur.with_removed(path).map(pack_or_empty))
     }
 
-    /// Read-only check so `poll_files` skips `files_mut()` when no worker build is in flight.
+    /// Read-only check for whether any shared or unbound [`LivePaths`] build is in flight.
     pub(crate) fn any_paths_building(&self) -> bool {
         self.shared_dirs
             .values()
             .any(|w| w.upgrade().is_some_and(|d| d.borrow().paths.is_building()))
             || self.sessions.values().any(|ws| {
                 matches!(&ws.dir_binding, DirBinding::Unbound(paths) if paths.is_building())
+            })
+    }
+
+    /// Read-only check so `poll_files` skips `files_mut()` until a built [`LivePaths`] is ready
+    /// to land or an expired `shared_dirs` entry needs pruning.
+    pub(crate) fn any_paths_ready_or_dead(&self) -> bool {
+        self.shared_dirs
+            .values()
+            .any(|w| w.upgrade().is_none_or(|d| d.borrow().paths.has_ready()))
+            || self.sessions.values().any(|ws| {
+                matches!(&ws.dir_binding, DirBinding::Unbound(paths) if paths.has_ready())
             })
     }
 

@@ -37,7 +37,7 @@ mod native {
 
     use super::super::open::{Seed, open};
     use super::super::store::{self, Frame};
-    use super::super::{OPEN, Window};
+    use super::super::Window;
     use crate::App;
     use crate::tabs::Tab;
 
@@ -393,9 +393,7 @@ mod native {
     /// The front-most window, other than `skip`, under desktop point `point` (`at` set when the
     /// point is on its strip).
     fn target(point: (i32, i32), skip: &[&str]) -> Option<Target> {
-        let mut open: Vec<OpenWindow> = OPEN.with(|o| {
-            o.borrow().iter().filter(|w| w.life.saved() && !skip.contains(&w.id.as_str())).map(|w| (w.id.clone(), w.handle.clone(), w.app.clone(), w.strip, w.focused)).collect()
-        });
+        let mut open: Vec<OpenWindow> = super::super::saved_window_targets(skip);
         open.sort_by_key(|w| std::cmp::Reverse(w.4));
         open.into_iter().find_map(|(id, handle, app, strip, _)| {
             let p = handle.placement().filter(|p| !p.minimized)?;

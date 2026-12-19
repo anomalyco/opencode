@@ -1,9 +1,10 @@
 //! The connection in a browser. Requests are `credentials: 'same-origin'` `fetch`es (through `ureq_web`)
-//! on `rune_core::task` fibers (plus settled prefetch adoption). The event stream is a streamed
+//! driven asynchronously via `wasm-bindgen-futures` (plus settled prefetch adoption). The event stream is a streamed
 //! `fetch`, read asynchronously, so a quiet stream costs the page nothing. A page may call a
 //! server only when the server's CORS rules allow its origin (a local page on `http://localhost:*`
 //! or `http://127.0.0.1:*` always).
 
+mod auth;
 mod backoff;
 mod chunks;
 mod lifecycle;
@@ -22,6 +23,10 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+use self::auth::is_html_content_type;
+pub(in crate::client) use self::auth::{
+    AuthBody, AuthResponse, handle_auth_response, handle_fetch_auth_response,
+};
 use self::backoff::{
     ClearTimeout, WaitOutcome, parse_retry_after_header, sleep_ms, wait_retry,
     wait_until_resumed, with_idle,
@@ -64,6 +69,15 @@ impl Server {
         ureq_web::started_in(&urls, auth.as_slice())
     }
 
+    /// Drops any started GETs for `paths`, aborting unsettled prefetches so stale reads never
+    /// linger across retries while leaving other prefetches (such as `/message`) intact.
+    pub fn drop_started_gets(&self, paths: &[&str]) {
+        let auth = self.auth.as_deref().map(|a| ("Authorization", a));
+        for path in paths {
+            ureq_web::drop_started(&self.endpoint_url(path), auth.as_slice());
+        }
+    }
+
     /// Drops what [`Server::start_gets`] began that no `get` took up.
     pub fn forget_gets(&self) {
         ureq_web::forget_started();
@@ -84,44 +98,6 @@ fn notify_page_auth_confirmed(base: &str, auth: Option<&str>) {
     let _ = cb.call2(&window, &JsValue::from_str(base), &JsValue::from_str(auth));
 }
 
-/// Notifies the hosting web page (`window.opencodeAuthRejected(base, auth)`) on a confirmed
-/// runtime credential refusal so the page clears the matching rejected token and legacy cookies
-/// without waiting for manual sign-out (while ignoring stale responses for a different credential).
-fn notify_page_auth_rejected(base: &str, auth: Option<&str>) {
-    let Some(window) = web_sys::window() else { return };
-    let Some(cb) = js_sys::Reflect::get(&window, &JsValue::from_str("opencodeAuthRejected"))
-        .ok()
-        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-    else {
-        return;
-    };
-    let _ = cb.call2(&window, &JsValue::from_str(base), &JsValue::from_str(auth.unwrap_or("")));
-}
-
-/// Centralized runtime page-auth refusal handler shared across authenticated `wasm32` response
-/// paths (HTTP `exchange_with_limit`, uploads, SSE `/api/event`, `/api/info`, and client-MCP
-/// ticket requests).
-///
-/// - `401` (or `403` directly from `/api/info`) is a confirmed server credential refusal and
-///   notifies the page immediately.
-/// - `403` from any other endpoint may be an operation-specific `ForbiddenError` (for example an
-///   invalid MCP ticket request): confirm the exact same `(base, auth)` against `/api/info`
-///   (`ProbePolicy::Fresh`) before clearing stored credentials so endpoint-specific denials stay
-///   local. (`fetch_info_once` notifies only on confirmed HTTP `401`/`403`, not on captive-portal
-///   redirects.)
-pub(super) fn handle_auth_status(server: &Server, status: u16, from_info: bool) {
-    if status == 401 || (status == 403 && from_info) {
-        notify_page_auth_rejected(&server.base, server.auth.as_deref());
-        return;
-    }
-    if status != 403 {
-        return;
-    }
-    let server = server.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        let _ = probe_info_cached(&server, INFO_FETCH_TIMEOUT, ProbePolicy::Fresh, None).await;
-    });
-}
 
 /// The event stream, reopened with backoff after each drop, until `inbox` closes: a task on the
 /// page's event loop that waits on the network, never on the main thread.
@@ -311,18 +287,35 @@ async fn events_inner(
     let response: web_sys::Response = response.dyn_into().map_err(|_| page("not a response"))?;
     // OpenCode's `/api/event` never redirects; manual redirect mode surfaces cross-origin SSO /
     // captive-portal redirects cleanly as `WireKind::Redirected` (matching native `client::http`).
-    if response.type_() == web_sys::ResponseType::Opaqueredirect || (300..400).contains(&response.status()) {
+    if response.type_() == web_sys::ResponseType::Opaqueredirect
+        || response.redirected()
+        || (300..400).contains(&response.status())
+    {
         let status = if response.status() == 0 { 302 } else { response.status() };
         let location = response.headers().get("location").ok().flatten().filter(|l| !l.is_empty());
+        cancel_body(&response);
         note_intercepted(&server.base);
         return Err(down(WireKind::Redirected { status, location }));
     }
     if !response.ok() {
         let status = response.status();
-        if matches!(status, 401 | 403) {
-            handle_auth_status(server, status, false);
-        }
         let retry_after = parse_retry_after_header(&response);
+        if matches!(status, 401 | 403) {
+            let auth_timeout = handshake_remaining(handshake_started, connect_ms)
+                .unwrap_or(Duration::ZERO)
+                .min(Duration::from_secs(2));
+            if handle_fetch_auth_response(server, &response, false, auth_timeout, guard.abort())
+                .await
+            {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .ok()
+                    .flatten()
+                    .filter(|l| !l.is_empty());
+                return Err(down(WireKind::Redirected { status, location }));
+            }
+        }
         return Err(StreamFail {
             error: WireError::new("GET", "/api/event", WireKind::Status { status, tag: None, message: None }),
             retry_after,
@@ -626,26 +619,28 @@ async fn fetch_info_once(server: &Server, timeout: Duration) -> InfoAttempt {
         Err(Err(_)) => return InfoAttempt::TransportError,
     };
     let Ok(resp) = resp.dyn_into::<web_sys::Response>() else { return unreach() };
-    if resp.type_() == web_sys::ResponseType::Opaqueredirect || (300..400).contains(&resp.status()) {
+    if resp.type_() == web_sys::ResponseType::Opaqueredirect
+        || resp.redirected()
+        || (300..400).contains(&resp.status())
+    {
         cancel_body(&resp);
         note_intercepted(&server.base);
         return InfoAttempt::Settled(ProbeResult::Unauthorized, None);
     }
     if matches!(resp.status(), 401 | 403) {
-        let status = resp.status();
-        cancel_body(&resp);
-        clear_intercepted(&server.base);
-        handle_auth_status(server, status, true);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let _ = handle_fetch_auth_response(server, &resp, true, remaining, &abort).await;
         return InfoAttempt::Settled(ProbeResult::Unauthorized, None);
     }
-    // Require a JSON content-type so a captive-portal or SSO `200 OK` HTML login page surfaces as
-    // intercepted/unauthorized instead of silently looking unreachable.
-    let content_type = resp.headers().get("content-type").ok().flatten().unwrap_or_default();
-    let is_html = content_type
-        .split(';')
-        .next()
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html"));
-    if resp.ok() && is_html {
+    // Require a non-HTML response on `200 OK` so a captive-portal or SSO HTML login page surfaces
+    // as intercepted/unauthorized instead of silently looking unreachable.
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if resp.ok() && is_html_content_type(&content_type) {
         cancel_body(&resp);
         note_intercepted(&server.base);
         return InfoAttempt::Settled(ProbeResult::Unauthorized, None);

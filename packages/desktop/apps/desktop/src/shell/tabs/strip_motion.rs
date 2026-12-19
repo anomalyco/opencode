@@ -15,7 +15,7 @@ use rune::{AnimExt as _, Spring, Tx};
 use crate::App;
 use crate::archive_trail::TabWas;
 use crate::pickers::PickerHost as _;
-use crate::tabs::Tab;
+use crate::tabs::{ClosedTab, Tab};
 
 #[derive(Clone)]
 struct PendingClose {
@@ -60,13 +60,8 @@ fn queue_close(s: &mut App, uid: &str, archived_only: bool, tx: &mut Tx) {
     if closing_uid(s, uid) {
         return;
     }
-    let was_coming = {
-        let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
-        let before = pending.coming.len();
-        pending.coming.retain(|u| u != uid);
-        pending.coming.len() < before
-    };
-    if was_coming {
+    if s.kernel.slots.untracked(&STRIP_MOTION).coming.iter().any(|u| u == uid) {
+        s.kernel.slots.get_mut(&STRIP_MOTION).coming.retain(|u| u != uid);
         s.close_tab(uid, tx);
         return;
     }
@@ -286,11 +281,24 @@ impl App {
         }
     }
 
-    /// The tab to show when `uid` closes: the next shown one after it, else before it. Never one
-    /// waiting to close.
+    /// Insertion index in `self.tabs` when reopening `entry`: among its section's open tabs.
+    pub(crate) fn reopen_insert_index(&self, entry: &ClosedTab, append: bool) -> usize {
+        if append {
+            return self.tabs.len();
+        }
+        match &entry.group {
+            Some(g) => crate::tabs::sections::reopen_tab_index(self, &g.id, g.member_index, entry.index),
+            None => entry.index.min(self.tabs.len()),
+        }
+    }
+
+    /// The tab to show when `uid` closes: the next in its section, else the next shown one after
+    /// it, else before it. Never one waiting to close.
     pub(crate) fn next_tab_after_closing(&self, uid: &str) -> Option<String> {
         let i = self.tab_at(uid)?;
-        let shown = |t: &&Tab| self.tab_visible(t) && !closing(self, t);
-        self.tabs[i + 1..].iter().find(shown).or_else(|| self.tabs[..i].iter().rev().find(shown)).map(Tab::uid)
+        crate::tabs::sections::next_visible_after_closing(self, uid).or_else(|| {
+            let shown = |t: &&Tab| self.tab_visible(t) && !closing(self, t);
+            self.tabs[i + 1..].iter().find(shown).or_else(|| self.tabs[..i].iter().rev().find(shown)).map(Tab::uid)
+        })
     }
 }

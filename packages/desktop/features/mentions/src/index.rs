@@ -10,10 +10,12 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::lower_query;
 use opencode_search::file_rank::file_tab_path;
 
 use crate::fuzzysort::{self, Target, rank_session_title};
@@ -37,6 +39,28 @@ pub struct SessionsStamp {
 pub(crate) struct Cache {
     sessions: Option<Sessions>,
     items: Option<(ItemsKey, Rc<[Item]>)>,
+    prepared: Option<PreparedCatalog>,
+}
+
+type PreparedEntry = (Item, [Target; 1]);
+
+struct PreparedKey {
+    live: bool,
+    server: ServerKey,
+    directory: String,
+    catalog_counts: (usize, usize, usize),
+    /// Content digest over every reference, skill, and agent field read by `context_items`, so
+    /// same-length renames or replacements invalidate even when counts and slice pointers match.
+    catalog_hash: u64,
+    recent: Vec<String>,
+    attachments: Vec<(String, String, String)>,
+}
+
+struct PreparedCatalog {
+    key: PreparedKey,
+    /// Filterable items paired with owned fuzzysort targets in exact `context_items` order:
+    /// attachments, references, skills, agents, then recent files.
+    entries: Rc<[PreparedEntry]>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -115,17 +139,22 @@ fn group(item: &Item) -> u8 {
     }
 }
 
-/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
-pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
+/// Loaded root sessions and `extra` server matches satisfying `keep`, newest metadata winning.
+/// `keep` must depend only on `s.id` so every record for a given ID is filtered identically.
+fn dedup_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo], keep: impl Fn(&'a SessionInfo) -> bool) -> Vec<&'a SessionInfo> {
     let mut by_id: HashMap<&str, &SessionInfo> = HashMap::new();
     for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
-        if by_id.get(s.id.as_str()).is_none_or(|old| s.updated >= old.updated) {
+        if keep(s) && by_id.get(s.id.as_str()).is_none_or(|old| s.updated >= old.updated) {
             by_id.insert(&s.id, s);
         }
     }
-    let mut all: Vec<&SessionInfo> = by_id.into_values().collect();
-    // `compareSessionTime` (`shell/layout/helpers.ts`): newest `updated ?? created` first,
-    // then by id, a code unit at a time.
+    by_id.into_values().collect()
+}
+
+/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
+pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
+    let mut all = dedup_roots(sessions, extra, |_| true);
+    // Newest idle activity first, then by id, a code unit at a time.
     all.sort_unstable_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
     all
 }
@@ -136,10 +165,9 @@ pub fn mention_sessions(host: &dyn MentionsHost) -> Vec<&SessionInfo> {
     let current = host.active_session_id();
     let server = host.server_key();
     let found = host.mentions().found_sessions_matching(&server, |a, b| host.same_peer_key(a, b));
-    let mut all: Vec<&SessionInfo> = merged_roots(host.sessions(), found)
-        .into_iter()
-        .filter(|s| Some(s.id.as_str()) != current && session_id_ok(&s.id))
-        .collect();
+    // Skip `merged_roots`'s raw-recency pre-sort: `host.session_active_ms` can differ from
+    // `SessionInfo::active_ms`, and unique IDs make the UTF-16 tie-break a total order.
+    let mut all = dedup_roots(host.sessions(), found, |s| Some(s.id.as_str()) != current && session_id_ok(&s.id));
     all.sort_unstable_by(|a, b| {
         host.session_active_ms(b)
             .cmp(&host.session_active_ms(a))
@@ -186,7 +214,10 @@ fn items_key_eq(a: &ItemsKey, b: &ItemsKey, same_peer: impl Fn(&ServerKey, &Serv
         && sessions_key_eq(&a.sessions, &b.sessions, same_peer)
         && a.files == b.files
         && a.catalog == b.catalog
-        && a.context_stamp == b.context_stamp
+        // `context_stamp.2` is the composer version (bumped on caret/selection/focus changes) and
+        // only affects `attachments` via `attachment_mention_labels`, already compared below.
+        && a.context_stamp.0 == b.context_stamp.0
+        && a.context_stamp.1 == b.context_stamp.1
         && a.recent == b.recent
         && a.attachments == b.attachments
 }
@@ -327,6 +358,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
 
     let (reused_recent, reused_attachments) = {
         let cache = m.cache.borrow();
+        let cache_stamped = |k: &ItemsKey| stamped && k.context_stamp != (0, 0, 0);
         let files_match = |files: &FilesKey| {
             if let Some((fq, root, len)) = live_files {
                 files.matches_live(fq, root, len)
@@ -336,19 +368,25 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
                 false
             }
         };
-        if stamped
-            && let Some((k, items)) = &cache.items
+        if let Some((k, items)) = &cache.items
+            && cache_stamped(k)
             && k.query == query
-            && k.context_stamp == context_stamp
+            && k.context_stamp.0 == context_stamp.0
+            && k.context_stamp.1 == context_stamp.1
+            // With no attachments, `context_stamp.2` (composer caret/selection/focus) cannot change
+            // rows; non-empty attachments still re-check pill labels when `.2` advances.
+            && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)
             && k.catalog == catalog
             && files_match(&k.files)
             && same(&k.sessions.server, &server)
             && sessions_key_matches(&k.sessions, route, &directory, counts, sessions_stamp)
         {
-            return Rc::clone(items);
+            let cached = Rc::clone(items);
+            drop(cache);
+            return with_plugin_items(host, query, cached);
         }
-        let reused_recent = if stamped
-            && let Some((k, _)) = &cache.items
+        let reused_recent = if let Some((k, _)) = &cache.items
+            && cache_stamped(k)
             && k.context_stamp.0 == context_stamp.0
             && same(&k.sessions.server, &server)
             && k.sessions.route.as_deref() == route
@@ -357,8 +395,8 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
         } else {
             None
         };
-        let reused_attachments = if stamped
-            && let Some((k, _)) = &cache.items
+        let reused_attachments = if let Some((k, _)) = &cache.items
+            && cache_stamped(k)
             && k.context_stamp.1 == context_stamp.1
             && same(&k.sessions.server, &server)
             && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)
@@ -394,44 +432,60 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
         recent,
         attachments,
     };
-    let mut cache_ref = m.cache.borrow_mut();
-    let cache = &mut *cache_ref;
-    if cache.sessions.as_ref().is_none_or(|s| !sessions_key_eq(&s.key, &sessions_key, same)) {
-        cache.sessions = Some(build_sessions(host, sessions_key));
-        cache.items = None;
-    }
-    if let Some((k, items)) = &cache.items
-        && items_key_eq(k, &key, same)
-    {
-        return Rc::clone(items);
-    }
-    let rows = cache.sessions.as_ref().map_or(&[][..], |s| &s.rows[..]);
-    let sessions = search_sessions(rows, &key.query);
-    // Only session titles and attachment filenames hold spaces; fuzzy matches elsewhere would keep
-    // the popover over prose (`interaction.ts:319-324`, `opencode#68157`).
-    let items = if key.query.chars().any(char::is_whitespace) {
-        let mut space_attachments: Vec<Item> = key
-            .attachments
-            .iter()
-            .filter(|(_, label, _)| label.contains(' '))
-            .map(|(id, label, detail)| attachment_item(id, label, detail))
-            .collect();
-        if !space_attachments.is_empty() {
-            let needle = key.query.to_lowercase();
-            let targets: Vec<[Target; 1]> = space_attachments.iter().map(|i| [Target::new(&i.label)]).collect();
-            let objects: Vec<&[Target]> = targets.iter().map(|t| &t[..]).collect();
-            let found = fuzzysort::go(&needle, &objects);
-            let mut slots: Vec<Option<Item>> = space_attachments.into_iter().map(Some).collect();
-            space_attachments = found.into_iter().filter_map(|i| slots[i].take()).collect();
+    let builtin = {
+        let mut cache_ref = m.cache.borrow_mut();
+        let cache = &mut *cache_ref;
+        if cache.sessions.as_ref().is_none_or(|s| !sessions_key_eq(&s.key, &sessions_key, same)) {
+            cache.sessions = Some(build_sessions(host, sessions_key));
+            cache.items = None;
         }
-        space_attachments.extend(sessions);
-        space_attachments
-    } else {
-        context_items(host, &key, sessions)
+        if let Some((k, items)) = &mut cache.items
+            && items_key_eq(k, &key, same)
+        {
+            k.context_stamp.2 = key.context_stamp.2;
+            Rc::clone(items)
+        } else {
+            let rows = cache.sessions.as_ref().map_or(&[][..], |s| &s.rows[..]);
+            let sessions = search_sessions(rows, &key.query);
+            // Only session titles and attachment filenames hold spaces; fuzzy matches elsewhere would keep
+            // the popover over prose (`interaction.ts:319-324`, `opencode#68157`).
+            let items = if key.query.chars().any(char::is_whitespace) {
+                let mut space_attachments: Vec<Item> = key
+                    .attachments
+                    .iter()
+                    .filter(|(_, label, _)| label.contains(' '))
+                    .map(|(id, label, detail)| attachment_item(id, label, detail))
+                    .collect();
+                if !space_attachments.is_empty() {
+                    let needle = lower_query(&key.query);
+                    let targets: Vec<[Target; 1]> = space_attachments.iter().map(|i| [Target::new(&i.label)]).collect();
+                    let objects: Vec<&[Target]> = targets.iter().map(|t| &t[..]).collect();
+                    let found = fuzzysort::go(&needle, &objects);
+                    let mut slots: Vec<Option<Item>> = space_attachments.into_iter().map(Some).collect();
+                    space_attachments = found.into_iter().filter_map(|i| slots[i].take()).collect();
+                }
+                space_attachments.extend(sessions);
+                space_attachments
+            } else {
+                context_items(host, &key, sessions, &mut cache.prepared)
+            };
+            let builtin: Rc<[Item]> = Rc::from(items);
+            cache.items = Some((key, Rc::clone(&builtin)));
+            builtin
+        }
     };
-    let shared: Rc<[Item]> = Rc::from(items);
-    cache.items = Some((key, Rc::clone(&shared)));
-    shared
+    with_plugin_items(host, query, builtin)
+}
+
+fn with_plugin_items(host: &dyn MentionsHost, query: &str, builtin: Rc<[Item]>) -> Rc<[Item]> {
+    let extra = host.plugin_mention_items(query);
+    if extra.is_empty() {
+        return builtin;
+    }
+    let mut combined = Vec::with_capacity(builtin.len() + extra.len());
+    combined.extend(builtin.iter().cloned());
+    combined.extend(extra);
+    Rc::from(combined)
 }
 
 /// The popover's rows (`contextList`).
@@ -439,61 +493,100 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
     mention_items_shared(host).to_vec()
 }
 
+fn hash_catalog(refs: &[Reference], skills: &[crate::Skill], agents: &[(String, String)]) -> u64 {
+    let mut h = DefaultHasher::new();
+    (refs.len(), skills.len(), agents.len()).hash(&mut h);
+    for r in refs { (r.path.as_str(), r.name.as_str(), r.description.as_str()).hash(&mut h); }
+    for s in skills { (s.id.as_str(), s.description.as_str()).hash(&mut h); }
+    for (name, _) in agents { name.as_str().hash(&mut h); }
+    h.finish()
+}
+
+fn tagged_item(prefix: &str, id: &str, kind: Kind, name: &str, description: String) -> Item {
+    let label = ["@", name].concat();
+    Item { key: [prefix, id].concat(), kind, content: label.clone(), label, description, recent: false }
+}
+
+fn file_item(path: &str, recent: bool) -> Item {
+    Item { key: ["file:", path].concat(), kind: Kind::File, label: path.to_owned(), description: String::new(), content: ["@", path].concat(), recent }
+}
+
+fn prepared_entry(item: Item) -> PreparedEntry {
+    let target = Target::new(&item.label);
+    (item, [target])
+}
+
+fn prepared_entries(slot: &mut Option<PreparedCatalog>, host: &dyn MentionsHost, key: &ItemsKey, catalog: (&[Reference], &[crate::Skill], &[(String, String)])) -> Rc<[PreparedEntry]> {
+    let (refs, skills_list, agents_list) = catalog;
+    let live = host.is_live();
+    let server = &key.sessions.server;
+    let directory = key.sessions.directory.as_str();
+    let catalog_counts = (refs.len(), skills_list.len(), agents_list.len());
+    let catalog_hash = hash_catalog(refs, skills_list, agents_list);
+    if let Some(cached) = slot.as_ref()
+        && cached.key.live == live
+        && cached.key.catalog_counts == catalog_counts
+        && cached.key.catalog_hash == catalog_hash
+        && cached.key.directory == directory
+        && host.same_peer_key(&cached.key.server, server)
+        && cached.key.recent == key.recent
+        && cached.key.attachments == key.attachments
+    {
+        return Rc::clone(&cached.entries);
+    }
+    let total = key.attachments.len() + refs.len() + skills_list.len() + agents_list.len() + key.recent.len();
+    let mut entries = Vec::with_capacity(total);
+    for (id, label, detail) in &key.attachments {
+        entries.push(prepared_entry(attachment_item(id, label, detail)));
+    }
+    for r in refs {
+        entries.push(prepared_entry(tagged_item("reference:", &r.path, Kind::Reference, &r.name, collapse_whitespace(&r.description))));
+    }
+    for s in skills_list {
+        entries.push(prepared_entry(tagged_item("skill:", &s.id, Kind::Skill, &s.id, collapse_whitespace(&s.description))));
+    }
+    for (name, _) in agents_list {
+        entries.push(prepared_entry(tagged_item("agent:", name, Kind::Agent, name, String::new())));
+    }
+    for path in &key.recent {
+        entries.push(prepared_entry(file_item(path, true)));
+    }
+    let entries: Rc<[PreparedEntry]> = Rc::from(entries);
+    *slot = Some(PreparedCatalog {
+        key: PreparedKey {
+            live,
+            server: server.clone(),
+            directory: directory.to_owned(),
+            catalog_counts,
+            catalog_hash,
+            recent: key.recent.clone(),
+            attachments: key.attachments.clone(),
+        },
+        entries: Rc::clone(&entries),
+    });
+    entries
+}
+
 /// Everything but the sessions, filtered and grouped (`useFilteredList`'s `filterItems`).
-fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -> Vec<Item> {
+fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>, prepared_slot: &mut Option<PreparedCatalog>) -> Vec<Item> {
     let server = &key.sessions.server;
     let directory = &key.sessions.directory;
     let (refs, skills_list, agents_list) = catalog_for(host, server, directory);
     if let Some((reference, _)) = crate::nested_reference(&key.query, refs) {
         return reference_files(host, server, directory, reference, &key.query);
     }
-    let references = refs.iter().map(|r| Item {
-        key: format!("reference:{}", r.path),
-        kind: Kind::Reference,
-        label: format!("@{}", r.name),
-        description: collapse_whitespace(&r.description),
-        content: format!("@{}", r.name),
-        recent: false,
-    });
-    let skills = skills_list.iter().map(|s| Item {
-        key: format!("skill:{}", s.id),
-        kind: Kind::Skill,
-        label: format!("@{}", s.id),
-        description: collapse_whitespace(&s.description),
-        content: format!("@{}", s.id),
-        recent: false,
-    });
-    let agents = agents_list.iter().map(|(name, _)| Item {
-        key: format!("agent:{name}"),
-        kind: Kind::Agent,
-        label: format!("@{name}"),
-        description: String::new(),
-        content: format!("@{name}"),
-        recent: false,
-    });
-    let file = |path: &str, recent: bool| Item {
-        key: ["file:", path].concat(),
-        kind: Kind::File,
-        label: path.to_owned(),
-        description: String::new(),
-        content: ["@", path].concat(),
-        recent,
-    };
-    let recent = key.recent.iter().map(|p| file(p, true));
-    let attached = key.attachments.iter().map(|(id, label, detail)| attachment_item(id, label, detail));
-    let searched: Vec<Item> = searched_files(host, server, directory, &key.query).into_iter().filter(|p| !key.recent.contains(p)).map(|p| file(&p, false)).collect();
-    let all: Vec<Item> = attached.chain(references).chain(skills).chain(agents).chain(sessions).chain(recent).chain(searched).collect();
-    let needle = key.query.to_lowercase();
-    let mut items = if needle.is_empty() {
-        all
+    let prepared = prepared_entries(prepared_slot, host, key, (refs, skills_list, agents_list));
+    let searched = searched_files(host, server, directory, &key.query)
+        .into_iter()
+        .filter(|p| !key.recent.contains(p))
+        .map(|p| file_item(&p, false));
+    let needle = lower_query(&key.query);
+    let mut items: Vec<Item> = if needle.is_empty() {
+        prepared.iter().map(|(item, _)| item.clone()).chain(sessions).chain(searched).collect()
     } else {
-        let skip = |i: &Item| i.kind == Kind::Session || (i.kind == Kind::File && !i.recent);
-        let (skipped, filterable): (Vec<Item>, Vec<Item>) = all.into_iter().partition(skip);
-        let targets: Vec<[Target; 1]> = filterable.iter().map(|i| [Target::new(&i.label)]).collect();
-        let objects: Vec<&[Target]> = targets.iter().map(|t| &t[..]).collect();
+        let objects: Vec<&[Target]> = prepared.iter().map(|(_, t)| &t[..]).collect();
         let found = fuzzysort::go(&needle, &objects);
-        let mut filterable: Vec<Option<Item>> = filterable.into_iter().map(Some).collect();
-        found.into_iter().filter_map(|i| filterable[i].take()).chain(skipped).collect()
+        found.into_iter().map(|i| prepared[i].0.clone()).chain(sessions).chain(searched).collect()
     };
     // `groupItems` keeps each group's order; the groups sort stably by kind.
     items.sort_by_key(group);
@@ -585,6 +678,7 @@ impl Cache {
     pub(crate) fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
         self.sessions.as_ref().is_some_and(|s| same_peer(&s.key.server, server))
             || self.items.as_ref().is_some_and(|(k, _)| same_peer(&k.sessions.server, server))
+            || self.prepared.as_ref().is_some_and(|p| same_peer(&p.key.server, server))
     }
 
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -605,32 +699,38 @@ impl Cache {
                 .saturating_add(key.query.capacity())
                 .saturating_add(sessions_key_bytes(&key.sessions, seen_bytes))
                 .saturating_add(key.files.estimated_bytes())
-                .saturating_add(key.recent.capacity().saturating_mul(size_of::<String>()))
-                .saturating_add(
-                    key.attachments
-                        .capacity()
-                        .saturating_mul(size_of::<(String, String, String)>()),
-                )
+                .saturating_add(context_lists_bytes(key.recent.capacity(), &key.recent, key.attachments.capacity(), &key.attachments))
                 .saturating_add(items.len().saturating_mul(size_of::<Item>()));
-            for r in &key.recent {
-                total = total.saturating_add(r.capacity());
-            }
-            for (a, b, c) in &key.attachments {
-                total = total
-                    .saturating_add(a.capacity())
-                    .saturating_add(b.capacity())
-                    .saturating_add(c.capacity());
-            }
             for item in items.iter() {
+                total = total.saturating_add(item_heap_bytes(item));
+            }
+        }
+        if let Some(p) = &self.prepared {
+            let target_unit = size_of::<u16>() + size_of::<usize>();
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(&p.key.server, seen_bytes))
+                .saturating_add(p.key.directory.capacity())
+                .saturating_add(context_lists_bytes(p.key.recent.capacity(), &p.key.recent, p.key.attachments.capacity(), &p.key.attachments))
+                .saturating_add(p.entries.len().saturating_mul(size_of::<PreparedEntry>()));
+            for (item, _) in p.entries.iter() {
                 total = total
-                    .saturating_add(item.key.capacity())
-                    .saturating_add(item.label.capacity())
-                    .saturating_add(item.description.capacity())
-                    .saturating_add(item.content.capacity());
+                    .saturating_add(item_heap_bytes(item))
+                    .saturating_add(item.label.len().saturating_mul(target_unit));
             }
         }
         total
     }
+}
+
+fn context_lists_bytes(recent_cap: usize, recent: &[String], attachments_cap: usize, attachments: &[(String, String, String)]) -> usize {
+    let mut total = recent_cap.saturating_mul(size_of::<String>()).saturating_add(attachments_cap.saturating_mul(size_of::<(String, String, String)>()));
+    for r in recent { total = total.saturating_add(r.capacity()); }
+    for (a, b, c) in attachments { total = total.saturating_add(a.capacity()).saturating_add(b.capacity()).saturating_add(c.capacity()); }
+    total
+}
+
+fn item_heap_bytes(item: &Item) -> usize {
+    item.key.capacity().saturating_add(item.label.capacity()).saturating_add(item.description.capacity()).saturating_add(item.content.capacity())
 }
 
 fn sessions_key_bytes(key: &SessionsKey, seen_bytes: &mut HashSet<usize>) -> usize {

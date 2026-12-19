@@ -90,6 +90,10 @@ impl AgentRowsHost for App {
         !self.settings_open()
     }
 
+    fn shows_run_clock(&self) -> bool {
+        rune::Tracked::untracked(&self.settings).timeline_tiles()
+    }
+
     fn poll_stamp(&self) -> Option<[(u64, u64); 3]> {
         Some([
             (rune::Tracked::id(&self.running), rune::Tracked::version(&self.running)),

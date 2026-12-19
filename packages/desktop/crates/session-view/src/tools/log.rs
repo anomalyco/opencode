@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use rune::{Color, El, GrowthSpec, TextStyle, col, text};
@@ -56,7 +57,7 @@ impl LogCacheEntry {
 }
 
 thread_local! {
-    static LOG_CACHE: RefCell<Vec<LogCacheEntry>> = const { RefCell::new(Vec::new()) };
+    static LOG_CACHE: RefCell<VecDeque<LogCacheEntry>> = const { RefCell::new(VecDeque::new()) };
     static LOG_REST_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -80,7 +81,9 @@ pub(super) fn rest_trim(full_rest: bool) {
         } else {
             let mut total: usize = cache.iter().map(LogCacheEntry::retained_bytes).sum();
             while cache.len() > LOG_CACHE_MAINT_CAP || total > LOG_CACHE_MAINT_BYTES {
-                let evicted = cache.remove(0);
+                let Some(evicted) = cache.pop_front() else {
+                    break;
+                };
                 total = total.saturating_sub(evicted.retained_bytes());
             }
         }
@@ -133,14 +136,16 @@ fn scan_chunks_from(raw: &str, mut start: usize, ends: &mut Vec<u32>) {
     }
 }
 
-fn push_log_entry(cache: &mut Vec<LogCacheEntry>, entry: LogCacheEntry) {
+fn push_log_entry(cache: &mut VecDeque<LogCacheEntry>, entry: LogCacheEntry) {
     if entry.retained_bytes() > LOG_CACHE_MAX_BYTES {
         return;
     }
-    cache.push(entry);
+    cache.push_back(entry);
     let mut total: usize = cache.iter().map(LogCacheEntry::retained_bytes).sum();
     while cache.len() > LOG_CACHE_CAP || (total > LOG_CACHE_MAX_BYTES && cache.len() > 1) {
-        let evicted = cache.remove(0);
+        let Some(evicted) = cache.pop_front() else {
+            break;
+        };
         total = total.saturating_sub(evicted.retained_bytes());
     }
 }
@@ -164,9 +169,10 @@ fn resolve_chunks(raw: &str) -> Arc<LogChunks> {
                 && &*e.chunks.text == raw
         }) {
             let last = cache.len() - 1;
-            if idx != last {
-                let entry = cache.remove(idx);
-                cache.push(entry);
+            if idx != last
+                && let Some(entry) = cache.remove(idx)
+            {
+                cache.push_back(entry);
             }
             return Arc::clone(&cache[last].chunks);
         }
@@ -182,8 +188,7 @@ fn resolve_chunks(raw: &str) -> Arc<LogChunks> {
             })
             .max_by_key(|(_, e)| e.len)
             .map(|(i, _)| i);
-        let mut ends = if let Some(idx) = best_prefix {
-            let prev = cache.remove(idx);
+        let mut ends = if let Some(prev) = best_prefix.and_then(|idx| cache.remove(idx)) {
             let mut prev_ends = prev.chunks.ends.clone();
             // Pop any trailing chunk whose `start + 1024 >= prev.len` (so `cut < raw.len()`
             // parity stays bit-for-bit identical to a full scan from byte 0).

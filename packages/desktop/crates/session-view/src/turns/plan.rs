@@ -35,7 +35,7 @@ impl Heading {
         // commentary change which notice names the group. Calls and file changes do.
         let mut work = steps.iter().filter(|s| !matches!(s, Step::Thought { .. } | Step::Text { .. }));
         if let (Some(Step::Notice(n)), None) = (work.next(), work.next())
-            && let Some(heading) = NoticeHeading::new(&n.kind)
+            && let Some(heading) = NoticeHeading::new(n)
         {
             return Self::Notice(heading);
         }
@@ -79,10 +79,60 @@ pub(crate) struct GroupPlan {
     pub(crate) deps: Rc<Dependencies>,
 }
 
+mod ops {
+    use std::collections::{HashMap, HashSet};
+
+    use opencode_kit::model::ToolFileSummary;
+
+    use super::{Dependencies, ScriptOutputMeta, Step};
+    use crate::TimelineHost;
+
+    pub(super) trait PlanOps: 'static {
+        fn full_codemode(&self, session: &str) -> bool;
+        fn flatten_code_mode(&self) -> bool;
+        fn step_foot(
+            &self,
+            session: &str,
+            live: bool,
+            steps: &[Step<'_>],
+            after_ids: &HashSet<&str>,
+            output_after: &HashMap<String, ScriptOutputMeta<&str>>,
+        ) -> f32;
+        fn is_expandable(&self, session: &str, msg: &str, file: &ToolFileSummary) -> bool;
+        fn has_open_thought(&self, steps: &[Step<'_>]) -> bool;
+        fn dependencies(&self, session: &str, steps: &[Step<'_>]) -> Dependencies;
+    }
+
+    const _: Option<&dyn PlanOps> = None;
+
+    impl<S: TimelineHost> PlanOps for S {
+        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
+        fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
+        fn step_foot(
+            &self,
+            session: &str,
+            live: bool,
+            steps: &[Step<'_>],
+            after_ids: &HashSet<&str>,
+            output_after: &HashMap<String, ScriptOutputMeta<&str>>,
+        ) -> f32 {
+            super::step_foot(self, session, live, steps, after_ids, output_after)
+        }
+        fn is_expandable(&self, session: &str, msg: &str, file: &ToolFileSummary) -> bool {
+            crate::tools::script::is_expandable(self, session, msg, file)
+        }
+        fn has_open_thought(&self, steps: &[Step<'_>]) -> bool { super::has_open_thought(self, steps) }
+        fn dependencies(&self, session: &str, steps: &[Step<'_>]) -> Dependencies {
+            Dependencies::new(self, session, steps)
+        }
+    }
+}
+
 impl GroupPlan {
-    pub(crate) fn new<S: TimelineHost>(
-        s: &S, session: &str, steps: &[Step], at: Rc<GroupLocs>, live: bool, extra: &HashSet<&str>,
-        prefix: &[(usize, usize)],
+    #[inline(never)]
+    fn new_ops(
+        s: &dyn ops::PlanOps, session: &str, steps: &[Step<'_>], at: Rc<GroupLocs>, live: bool,
+        extra: &HashSet<&str>, prefix: &[(usize, usize)],
     ) -> Self {
         let scripts = s.full_codemode(session);
         let heading = Heading::new(steps, activity::activity_with(steps, scripts));
@@ -92,16 +142,24 @@ impl GroupPlan {
         let keys = runs.iter().map(|&(i, _)| item_key(steps, &at, i)).collect();
         let edges = runs.iter().map(|&(i, n)| {
             let slice = &steps[i..i + n];
-            (step_head(slice), step_foot(s, session, live, slice, &placement.after_changes, &placement.output_after))
+            (step_head(slice), s.step_foot(session, live, slice, &placement.after_changes, &placement.output_after))
         }).collect();
         let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { msg, file, .. }
-            if crate::tools::script::is_expandable(s, session, msg, file)));
+            if s.is_expandable(session, msg, file)));
         Self {
-            heading, at, runs, keys, edges, files, open_thought: has_open_thought(s, steps),
+            heading, at, runs, keys, edges, files, open_thought: s.has_open_thought(steps),
             after: placement.after_changes.into_iter().map(str::to_owned).collect(),
             output: placement.output_after.into_iter().map(|(k, m)| (k, m.into_owned())).collect(),
-            deps: Rc::new(Dependencies::new(s, session, steps)),
+            deps: Rc::new(s.dependencies(session, steps)),
         }
+    }
+
+    #[inline]
+    pub(crate) fn new<S: TimelineHost>(
+        s: &S, session: &str, steps: &[Step], at: Rc<GroupLocs>, live: bool, extra: &HashSet<&str>,
+        prefix: &[(usize, usize)],
+    ) -> Self {
+        Self::new_ops(s, session, steps, at, live, extra, prefix)
     }
 
     pub(crate) fn bytes(&self) -> usize {

@@ -9,9 +9,9 @@
 use std::collections::VecDeque;
 
 use opencode_feature_settings::{
-    AboutInfo, OVERLAY_ID, SettingsJob, apply_reply, back_to_app, close_settings, execute_request,
-    open_settings_at, open_settings_on_server_tx, page, pages, search, settings_key,
-    toggle_settings,
+    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
+    close_settings, execute_request, open_settings_at, open_settings_on_server_tx, page, pages,
+    search, settings_key, toggle_settings,
 };
 use opencode_i18n::t;
 use opencode_kernel::{AppOverlays, Slot};
@@ -188,7 +188,13 @@ fn render_overlay_impl(s: &App, p: &Pal, cx: &mut Cx<App>, which: SettingsOverla
 
 fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SettingsOverlay) {
     match which {
-        SettingsOverlay::AboutNotices => { tx.instant(); pages::about::close_notices(s); }
+        SettingsOverlay::AboutNotices => {
+            tx.instant();
+            pages::about::close_notices(s);
+            if let Some(focus) = s.kernel.overlays.take_dismissed_focus(ABOUT_NOTICES_OVERLAY_ID) {
+                tx.return_focus(focus, tx.focus_visible());
+            }
+        }
         SettingsOverlay::WorktreeDelete => {
             let attempt = match &s.kernel.slots.get(&SETTINGS_PAGES).worktrees.delete.phase {
                 pages::worktrees::Phase::ConfirmingOne { attempt, .. }
@@ -268,8 +274,8 @@ fn about_info_impl(s: &App) -> AboutInfo {
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {
     let run = |s: &mut App, request| {
-        s.job(move |srv| {
-            let reply = execute_request(srv, request);
+        s.job_async(move |srv| async move {
+            let reply = execute_request(&srv, request).await;
             Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
         });
     };
@@ -297,16 +303,32 @@ fn wake_app(s: &App) {
 }
 
 fn begin_open_deferred(s: &mut App, page: pages::Page, server: Option<ServerKey>, return_focus: Option<String>) {
-    if !s.settings_open() {
+    let opening = !s.settings_open();
+    let target_server = if opening {
         before_settings_open_app(s);
-        let target_server = server.unwrap_or_else(|| crate::servers::runtime::desired(s));
-        s.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = target_server;
+        Some(server.unwrap_or_else(|| crate::servers::runtime::desired(s)))
+    } else {
+        server
+    };
+    let (next_server, set_page) = {
+        let pages = s.kernel.slots.untracked(&SETTINGS_PAGES);
+        let next_server = target_server.filter(|next| pages.server.key != *next);
+        let set_page = pages.page != page;
+        (next_server, set_page)
+    };
+    if next_server.is_some() || set_page {
+        let pages = s.kernel.slots.get_mut(&SETTINGS_PAGES);
+        if let Some(target_server) = next_server {
+            pages.server.key = target_server;
+        }
+        if set_page {
+            pages.page = page;
+        }
+    }
+    if opening {
         s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(true);
         AppOverlays::on_overlay_opened(s, OVERLAY_ID, return_focus);
-    } else if let Some(target_server) = server {
-        s.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = target_server;
     }
-    s.kernel.slots.get_mut(&SETTINGS_PAGES).page = page;
 }
 
 fn enqueue_and_start(s: &mut App, action: PendingSettingsAction, mut tx: Option<&mut Tx>) {
@@ -471,9 +493,10 @@ pub(crate) fn reveal_setting(s: &mut App, entry: search::Entry, tx: &mut Tx) {
 fn cancel_pending_and_close_screen(s: &mut App) {
     on_screen_closed_direct(s);
     if s.window.is_settings() { return; }
-    let was_open = s.settings_open();
-    s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(false);
-    if was_open { AppOverlays::on_overlay_closed(s, OVERLAY_ID); }
+    if s.settings_open() {
+        s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(false);
+        AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+    }
 }
 
 pub(crate) fn close_app(s: &mut App) {
@@ -499,7 +522,7 @@ pub(crate) fn back_to_app_app(s: &mut App, tx: &mut Tx) {
 pub(crate) fn toggle_app(s: &mut App, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.toggle_settings)(s, tx); return; }
     tx.instant();
-    if s.settings_open() { close_app(s); return; }
+    if s.settings_open() { back_to_app_app(s, tx); return; }
     begin_open_deferred(s, pages::Page::General, None, tx.focused().map(str::to_owned));
     enqueue_and_start(s, PendingSettingsAction::OpenFromToggle, Some(tx));
 }
@@ -570,16 +593,18 @@ pub(crate) fn revealed_target_app(s: &App) -> Option<&str> {
 /// while the `settings` chunk downloads and a reload or retry prompt on failure.
 pub(crate) fn render_page_lazy(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
     let split = s.kernel.slots.get(&SETTINGS_SPLIT);
-    LazyView::new(&split.slot)
-        .region("settings-split-region", t!("command.category.settings"))
+    // Once loaded, `shell::view` renders its own `"settings"` region labelled "Settings";
+    // skip the outer region wrapper so screen readers do not announce "Settings, grouping" twice.
+    let mut lazy = LazyView::new(&split.slot)
         .placeholder(|| loading_skeleton(p, settings_sz))
         .failed(|err| failed_view(p, err))
-        .ready(|m| (m.render_page)(s, p, settings_sz))
-        .finish()
-        .h_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
+        .ready(|m| (m.render_page)(s, p, settings_sz));
+    if split.slot.value().is_none() {
+        lazy = lazy
+            .region("settings-split-region", t!("command.category.settings"))
+            .region_role("group");
+    }
+    lazy.finish().w_full().h_full().grow(1.0).shrink().min_h(0.0)
 }
 
 fn skeleton_bar(p: &Pal, w: f32, h: f32, alpha: f32) -> El {

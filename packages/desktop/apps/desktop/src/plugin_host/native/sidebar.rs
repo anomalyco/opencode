@@ -12,7 +12,10 @@
 
 use std::cell::Cell;
 
+use rustc_hash::FxHashMap;
+
 use opencode_i18n::t;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{Align, Cursor, Drag, El, KeyEvent, Phase, PointerPress, PopupAnchor, Tx, col, el, row};
 use rune_kit::headless::split_drag::{
     self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEffects, SplitDragEvent,
@@ -67,6 +70,43 @@ pub enum NarrowPane {
     #[default]
     Main,
     Sidebar,
+}
+
+/// Per-window isolated `PanelSidebar` states for third-party `ui.panelSidebar({ id })` nodes
+/// whose `id` is neither `"files"` nor `"review"` (zero `struct App` fields).
+#[derive(Default)]
+pub struct PluginPanelSidebars {
+    pub map: FxHashMap<String, PanelSidebar>,
+}
+
+/// Kernel slot storing isolated third-party `ui.panelSidebar` state keyed by `"{plugin}:{id}"`.
+pub static PLUGIN_PANEL_SIDEBARS: opencode_kernel::Slot<PluginPanelSidebars> =
+    opencode_kernel::Slot::new();
+
+pub fn reap_plugin(app: &mut App, plugin: &str) {
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_PANEL_SIDEBARS) else { return };
+    let prefix = format!("{plugin}:");
+    slot.map.retain(|k, _| !k.starts_with(&prefix));
+}
+
+pub fn estimated_bytes(app: &App) -> usize {
+    let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_PANEL_SIDEBARS) else { return 0 };
+    let mut total = slot.map.capacity().saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<PanelSidebar>() + 1);
+    for k in slot.map.keys() {
+        total = total.saturating_add(k.capacity());
+    }
+    total
+}
+
+fn with_sidebar_mut<R>(app: &mut App, custom_key: Option<&str>, f: impl FnOnce(&mut PanelSidebar, bool) -> R) -> R {
+    match custom_key {
+        Some(key) => {
+            let slot = app.kernel.slots.get_mut(&PLUGIN_PANEL_SIDEBARS);
+            let entry = slot.map.entry(key.to_owned()).or_default();
+            f(entry, false)
+        }
+        None => f(&mut app.workspace_panes.panel_sidebar, true),
+    }
 }
 
 /// Which panel's tree: whether it shows is kept apart for each.
@@ -284,13 +324,13 @@ fn toggle_for_width(s: &mut App, tree: Tree, pane_w: f32, tx: &mut Tx) {
 /// toggle (`SessionFilePanelV2SideMenu`, `packages/session-ui/src/v2/components/session-file-panel-v2.tsx:96-117`,
 /// `opencode#66372`): Left and Right, the physical edges, so right is the end edge left to right
 /// and the start edge right to left. A text field in the sidebar keeps its own menu.
-fn open_side_menu(s: &mut App, at: PointerPress, tx: &mut Tx) {
-    open_side_menu_at(s, at.into(), tx);
-}
-
-fn open_side_menu_at(s: &mut App, anchor: PopupAnchor, tx: &mut Tx) {
+fn open_side_menu_at(s: &mut App, anchor: PopupAnchor, custom_key: Option<String>, tx: &mut Tx) {
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let right = (s.workspace_panes.panel_sidebar.side == Side::End) != rtl;
+    let side = match custom_key.as_deref() {
+        Some(k) => s.kernel.slots.untracked(&PLUGIN_PANEL_SIDEBARS).map.get(k).map_or(Side::Start, |st| st.side),
+        None => s.workspace_panes.panel_sidebar.side,
+    };
+    let right = (side == Side::End) != rtl;
     let edges = Menu::new(t!("ui.sessionReviewV2.sidebarPosition"))
         .item(Item::new("left", t!("ui.sessionReviewV2.sidebarPosition.left")).radio(!right))
         .item(Item::new("right", t!("ui.sessionReviewV2.sidebarPosition.right")).radio(right));
@@ -305,7 +345,13 @@ fn open_side_menu_at(s: &mut App, anchor: PopupAnchor, tx: &mut Tx) {
             _ => return,
         };
         tx.instant();
-        s.workspace_panes.panel_sidebar.move_to(if right != rtl { Side::End } else { Side::Start });
+        let next = if right != rtl { Side::End } else { Side::Start };
+        with_sidebar_mut(s, custom_key.as_deref(), |st, persist| {
+            if st.side != next {
+                st.side = next;
+                if persist { st.save(); }
+            }
+        });
         crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
     });
 }
@@ -345,16 +391,27 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let default = finite_pos_f32(a, "width", DEFAULT_W);
         let mut children = std::mem::take(&mut a.children).into_iter();
         let (side, main) = (children.next().unwrap_or_else(el), children.next().unwrap_or_else(el));
-        let st = &app.workspace_panes.panel_sidebar;
+        let custom_key = (id != "files" && id != "review").then(|| {
+            let owner = crate::plugin_host::cx::rendering().unwrap_or_default();
+            format!("{owner}:{id}")
+        });
         let pane_w = current_panel_width(app);
         rune::Tracked::untracked(&app.plugins).last_sidebar_panel_w.set(pane_w);
         let single_pane = PanelSidebar::is_single_pane(pane_w);
-        // Files' Open file launcher keeps the tree open, its toggle disabled.
         let locked = a.flag("locked");
         let tree = Tree::of_panel(&id);
-        let opened = st.is_opened(tree, pane_w) || locked;
-        let w = st.width.filter(|w| w.is_finite()).unwrap_or(default).clamp(min, max);
-        let at = st.side;
+        let (opened_raw, raw_w, at) = match custom_key.as_deref() {
+            Some(k) => match app.kernel.slots.untracked(&PLUGIN_PANEL_SIDEBARS).map.get(k) {
+                Some(st) => (st.is_opened(Tree::Review, pane_w), st.width, st.side),
+                None => (!single_pane, None, Side::Start),
+            },
+            None => {
+                let st = &app.workspace_panes.panel_sidebar;
+                (st.is_opened(tree, pane_w), st.width, st.side)
+            }
+        };
+        let opened = opened_raw || locked;
+        let w = raw_w.filter(|w| w.is_finite()).unwrap_or(default).clamp(min, max);
         // Official `session-review-v2.css` sets `overflow: hidden` on body, sidebar, and preview
         // so content never bleeds across panes when the panel narrows.
         let mut body = row().key(format!("{id}-body")).w_full().grow(1.0).min_h(0.0).clip_soft(0.0);
@@ -375,9 +432,12 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 .h_full()
                 .fill(pal.bg_base)
                 .clip_soft(0.0)
-                .on_secondary_press(|s: &mut App, at: PointerPress, tx: &mut Tx| {
-                    if !tx.by_keys() {
-                        open_side_menu(s, at, tx);
+                .on_secondary_press({
+                    let ck = custom_key.clone();
+                    move |s: &mut App, at: PointerPress, tx: &mut Tx| {
+                        if !tx.by_keys() {
+                            open_side_menu_at(s, at.into(), ck.clone(), tx);
+                        }
                     }
                 });
             // Below `SINGLE_PANE_W`, the sidebar takes the full panel width in place of `main`
@@ -399,10 +459,20 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             // The resize handle lies over the edge, above the content beside it.
             if opened {
                 let resize_inputs = (w.to_bits(), min.to_bits(), max.to_bits(), at);
-                body = body.child(rune::memo(format!("{id}-sidebar-resize"), resize_inputs, || handle(w, min, max, at)));
+                body = body.child(with_stack_key_parts(
+                    &[id.as_str(), "-sidebar-resize"],
+                    |k| {
+                        rune::memo(k, resize_inputs, || {
+                            handle(w, min, max, at, custom_key.clone())
+                        })
+                    },
+                ));
             }
         }
-        let toggle_key = crate::plugin_host::icons::intern(&format!("{id}-tree-toggle"));
+        let toggle_key = with_stack_key_parts(
+            &[id.as_str(), "-tree-toggle"],
+            crate::plugin_host::icons::intern,
+        );
         col()
             .key(format!("{id}-panel"))
             .w_full()
@@ -412,15 +482,30 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             .fill(pal.bg_base)
             .child(body)
             .child(
-                chrome::sidebar_toggle(&pal, toggle_key, opened, locked, at == Side::End, move |s: &mut App, tx: &mut Tx| {
-                    toggle_for_width(s, tree, pane_w, tx);
+                chrome::sidebar_toggle(&pal, toggle_key, opened, locked, at == Side::End, {
+                    let ck = custom_key.clone();
+                    move |s: &mut App, tx: &mut Tx| {
+                        if let Some(k) = ck.as_deref() {
+                            tx.instant();
+                            with_sidebar_mut(s, Some(k), |st, _| {
+                                if PanelSidebar::is_single_pane(pane_w) {
+                                    st.narrow_pane = match st.narrow_pane {
+                                        NarrowPane::Main => NarrowPane::Sidebar,
+                                        NarrowPane::Sidebar => NarrowPane::Main,
+                                    };
+                                } else {
+                                    st.review_opened = !st.review_opened;
+                                }
+                            });
+                            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+                        } else {
+                            toggle_for_width(s, tree, pane_w, tx);
+                        }
+                    }
                 })
-                    // Keyboard `Shift+F10` / Menu key anchors directly to the toggle's start-bottom
-                    // corner (`opencode#66372`, `session-file-panel-v2.tsx:96-117`), while pointer
-                    // right-click opens at the pointer.
                     .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| {
                         let anchor = if tx.by_keys() { PopupAnchor::Key(toggle_key.to_owned()) } else { at.into() };
-                        open_side_menu_at(s, anchor, tx);
+                        open_side_menu_at(s, anchor, custom_key.clone(), tx);
                     }),
             )
     })
@@ -429,7 +514,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 
 /// Desktop's `ResizeHandle` over the sidebar's inner edge (`resize-handle.css`,
 /// `session-review-v2.css`, `opencode#67765`): 8 pt wide, centred on the edge, with no hover pill.
-fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
+fn handle(width: f32, min: f32, max: f32, at: Side, custom_key: Option<String>) -> El {
+    let ck_dbl = custom_key.clone();
     let pinned = match at {
         Side::Start => el().pin(Some(width - 4.0), Some(0.0), None, Some(0.0)),
         Side::End => el().pin(None, Some(0.0), Some(width - 4.0), Some(0.0)),
@@ -437,7 +523,17 @@ fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
     pinned
         .w(8.0)
         .cursor(Cursor::ResizeColumn)
-        .on_double_press(|s: &mut App, tx: &mut Tx| {
+        .on_double_press(move |s: &mut App, tx: &mut Tx| {
+            if let Some(k) = ck_dbl.as_deref() {
+                tx.instant();
+                with_sidebar_mut(s, Some(k), |st, _| {
+                    let _ = st.step_drag(SplitDragEvent::Reset { value: DEFAULT_W }, &SplitDragConfig::points());
+                    st.drag_was.set(None);
+                    st.width = None;
+                });
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+                return;
+            }
             let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
             if ps_u.width.is_none() {
                 let _ = ps_u.step_drag(SplitDragEvent::Reset { value: DEFAULT_W }, &SplitDragConfig::points());
@@ -448,9 +544,44 @@ fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
             s.workspace_panes.panel_sidebar.reset_width();
         })
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            // The pointer's travel towards the panel's middle widens it: left to right from the
-            // start edge, and the other way from the end edge or in a right-to-left layout.
             let cfg = PanelSidebar::drag_config(at);
+            if let Some(k) = custom_key.as_deref() {
+                let changed = with_sidebar_mut(s, Some(k), |st, _| match d.phase {
+                    Phase::Down => {
+                        let _ = st.step_drag(SplitDragEvent::press(0.0, width, min, max), &cfg);
+                        st.drag_was.set(st.drag.get().is_active().then_some(st.width).flatten());
+                        false
+                    }
+                    Phase::Move => {
+                        let eff = st.step_drag(SplitDragEvent::Moved { position: d.dx }, &cfg);
+                        if eff.bucket_or_bound_crossed && let Some(next) = eff.live() {
+                            st.width = Some(next);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Phase::Up => {
+                        let was = st.drag_was.take();
+                        let ev = if d.cancelled() { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+                        match st.step_drag(ev, &cfg).effect {
+                            Some(SplitDragEffect::Cancel { .. }) => { st.width = was; true }
+                            Some(SplitDragEffect::Commit { value, changed }) => {
+                                if changed { st.width = split_drag::clamp_value(value, min, max).or(st.width); }
+                                true
+                            }
+                            _ => false,
+                        }
+                    }
+                });
+                if changed {
+                    tx.instant();
+                    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+                } else {
+                    tx.live_only();
+                }
+                return;
+            }
             let ps_u = rune::Tracked::untracked(&s.workspace_panes.panel_sidebar);
             match d.phase {
                 Phase::Down => {

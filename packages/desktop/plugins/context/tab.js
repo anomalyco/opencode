@@ -73,7 +73,6 @@ function newState() {
         rawOpenSeq: 0,
         rawOpening: 0,
         rawModal: null,
-        export: { kind: "idle" },
         db: Object.create(null),
         cache: sprites.newCache(),
         lastLoaded: Object.create(null),
@@ -253,7 +252,6 @@ function panel(env, view, props) {
     const timeMode = env.state.timeMode;
     const rawOpen = !!env.state.rawModal;
     const rawOpening = !!env.state.rawOpening;
-    const exporting = env.state.export.kind === "exporting" && env.state.export.sessionId === sid;
 
     // Resolve shared SVG sprites ONCE per render (2–3 bridge calls instead of 30+ per tile).
     const showContent = snap.source !== "loading" && snap.source !== "error" && !(snap.reconcile.kind === "no_request" && snap.baseEstTok <= 0);
@@ -269,7 +267,7 @@ function panel(env, view, props) {
     const refreshErr = snap.source !== "error" ? analyze.refreshError(env.state.db, sid) : null;
 
     // Outer memo short-circuits the entire panel in 1 hit when an update only touched `rawDialog`.
-    const outerVer = `${snap.rev}:${refreshErr || ""}:${pal.key}:${localeId}:${isMobile ? 1 : 0}:${padX}:${innerW}:${sel || ""}:${hov || ""}:${timeMode}:${env.state.showAllRev}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}:${sheenImg || 0}:${hatchImg || 0}:${dotImg || 0}:${totalImg || 0}`;
+    const outerVer = `${snap.rev}:${refreshErr || ""}:${pal.key}:${localeId}:${isMobile ? 1 : 0}:${padX}:${innerW}:${sel || ""}:${hov || ""}:${timeMode}:${env.state.showAllRev}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${sheenImg || 0}:${hatchImg || 0}:${dotImg || 0}:${totalImg || 0}`;
     const contentNode = view.Memo("ctx-panel-content", outerVer, () => {
         const { smallSet, showCache, cacheLow } = derived;
         const focusKey = hov || sel;
@@ -281,7 +279,7 @@ function panel(env, view, props) {
         // 1. HEADER (hover-independent top row & stacked cache row) + NEEDLE RAIL
         const headTop = view.Memo(
             "ctx-head-top",
-            `${snap.rev}:${sid ? 1 : 0}:${pal.key}:${localeId}:${narrowTok ? 1 : 0}:${inlineCache ? 1 : 0}:${cacheActive ? 1 : 0}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}`,
+            `${snap.rev}:${sid ? 1 : 0}:${pal.key}:${localeId}:${narrowTok ? 1 : 0}:${inlineCache ? 1 : 0}:${cacheActive ? 1 : 0}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}`,
             () => {
                 const { activeTok, isEst } = derived;
                 const prefix = isEst ? "~" : "";
@@ -351,9 +349,9 @@ function panel(env, view, props) {
                                 hoverTransition: 0.18,
                                 label: env.I18n.T("tab.exportJson"),
                                 help: env.I18n.T("tab.exportJson"),
-                                onPress: exporting || sid === "" ? undefined : view.Handler(() => getExporter().startExport(env, sid, bump)),
+                                onPress: sid === "" ? undefined : view.Handler(() => getExporter().startExport(env, sid)),
                             },
-                            [ui.icon("download", { size: 13, color: "icon-weak", opacity: exporting || sid === "" ? 0.45 : 1 })]
+                            [ui.icon("download", { size: 13, color: "icon-weak", opacity: sid === "" ? 0.45 : 1 })]
                         ),
                     ]),
                 ]);

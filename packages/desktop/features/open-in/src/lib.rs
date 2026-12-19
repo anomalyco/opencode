@@ -417,34 +417,50 @@ impl OpenIn {
         (changed, err)
     }
 
+    fn request_detect(&self) {
+        if let Installed::Unknown { wanted } = &self.installed {
+            wanted.set(true);
+        }
+    }
+
+    fn extra_app_ids(&self) -> impl Iterator<Item = &'static str> {
+        let (known, pending) = match &self.installed {
+            Installed::Known(ids) => (ids.as_slice(), None),
+            // Before the check answers, the remembered choice stands: it was installed when chosen.
+            Installed::Unknown { .. } => (
+                &[][..],
+                self.chosen.as_deref().and_then(|c| APPS.iter().find(|a| a.id == c)).map(|a| a.id),
+            ),
+        };
+        known.iter().copied().chain(pending)
+    }
+
+    fn listed_pairs(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        std::iter::once((FINDER, file_manager_label()))
+            .chain(self.extra_app_ids().map(|id| (id, label_of(id))))
+    }
+
+    fn is_listed(&self, id: &str) -> bool {
+        id == FINDER || self.extra_app_ids().any(|known| known == id)
+    }
+
     /// The file manager first, then what's installed: asking starts the check the first time.
     pub fn options(&self) -> Vec<(&'static str, &'static str)> {
-        if let Installed::Unknown { wanted } = &self.installed { wanted.set(true); }
+        self.request_detect();
         self.listed()
     }
 
     /// `options` without starting the check, for what only shows the current choice.
     pub fn listed(&self) -> Vec<(&'static str, &'static str)> {
-        let ids: Vec<&str> = match &self.installed {
-            Installed::Known(ids) => ids.clone(),
-            // Before the check answers, the remembered choice stands: it was installed when chosen.
-            Installed::Unknown { .. } => self
-                .chosen
-                .as_deref()
-                .and_then(|c| APPS.iter().find(|a| a.id == c))
-                .map(|a| a.id)
-                .into_iter()
-                .collect(),
-        };
-        std::iter::once((FINDER, file_manager_label())).chain(ids.into_iter().map(|id| (id, label_of(id)))).collect()
+        self.listed_pairs().collect()
     }
 
     pub fn current(&self) -> &str {
-        self.chosen.as_deref().filter(|c| self.listed().iter().any(|(id, _)| id == c)).unwrap_or(FINDER)
+        self.chosen.as_deref().filter(|&c| self.is_listed(c)).unwrap_or(FINDER)
     }
     pub fn current_label(&self) -> &'static str { label_of(self.current()) }
     /// The file manager's localized label (the first listed option), for "Reveal in …".
-    pub fn finder_label(&self) -> &'static str { self.listed().first().map_or("", |o| o.1) }
+    pub fn finder_label(&self) -> &'static str { file_manager_label() }
     pub fn set_chosen(&mut self, id: Option<String>) { self.chosen = id; }
     pub fn busy(&self) -> bool { self.launch == LaunchState::Launching }
 
@@ -647,7 +663,12 @@ pub fn open_current(host: &mut dyn OpenInHost, rel: &str, remember: bool, reveal
 /// `Workspace:OpenIn`: opens `path` (absolute, or inside the open session's folder) in `app`,
 /// where the server shares this machine's files; a file shows selected in the file manager.
 pub fn open_at(host: &mut dyn OpenInHost, app: &str, path: &str) {
-    if !can_open(host) || !host.open_in().options().iter().any(|(id, _)| *id == app) || browser_policy::is_unc_or_device_path(path) {
+    if !can_open(host) {
+        return;
+    }
+    let open_in = host.open_in();
+    open_in.request_detect();
+    if !open_in.is_listed(app) || browser_policy::is_unc_or_device_path(path) {
         return;
     }
     let Some(path) = (if opencode_kit::path::is_absolute(path) { Some(path.to_owned()) } else { resolve_path(host, path) }) else {
@@ -674,10 +695,11 @@ pub fn apps(host: &dyn OpenInHost) -> Vec<(&'static str, &'static str)> {
 
 /// Menu choices (`app:<id>`) for the host's installed apps, marking the current app when `with_current`.
 pub fn menu_options(host: &dyn OpenInHost, with_current: bool) -> Vec<MenuOption> {
-    let cur = host.open_in().current().to_owned();
-    host.open_in()
-        .options()
-        .into_iter()
+    let open_in = host.open_in();
+    let cur = open_in.current();
+    open_in.request_detect();
+    open_in
+        .listed_pairs()
         .map(|(id, label)| MenuOption {
             id,
             item_id: format!("app:{id}"),

@@ -263,6 +263,7 @@ pub(super) fn screen_a11y_shell(target: El, tab: &TerminalTab) -> El {
     target
         .key(SCREEN_KEY)
         .focusable(true)
+        .landmark_entry()
         // The caret shows focus, never a ring (`packages/gui-plugins/src/terminal/terminal.tsx`: `outline-none`).
         .no_focus_ring()
         // A name that holds while a command runs: a shell retitles its window per command, and

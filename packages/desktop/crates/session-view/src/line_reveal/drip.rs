@@ -155,6 +155,7 @@ pub(super) struct Drip {
     origin: Origin,
     generation: Option<NonZeroU64>,
     pub(super) shown: usize,
+    pub(super) reasoning: bool,
 }
 
 impl Drip {
@@ -203,6 +204,7 @@ impl Drip {
             origin,
             generation,
             shown: start,
+            reasoning: false,
         }
     }
 

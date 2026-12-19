@@ -154,8 +154,13 @@ pub(super) fn prepare_side_frame(
 pub(super) fn side_region_outer_base() -> El {
     el().key("side-region")
         .role("complementary")
+        .label_static(opencode_i18n::t!("rune.settings.timeline.row.fileLinks.sidePanel"))
         .h_full()
-        .motion(SIDE_SPRING)
+        .motion(if opencode_ui::style::settled_software() {
+            rune::Spring::NONE
+        } else {
+            SIDE_SPRING
+        })
         // Desktop moves the side panel by layout (the chat's width springs, `session/screen.tsx`),
         // and Chromium paints a box layout moves on whole device pixels each frame, so the card's
         // ring and shadow keep their resting profile mid-flight instead of blending.
@@ -324,9 +329,11 @@ pub(super) fn prepare_open_side_body<'a>(
                     .filter(|(sid, _)| sid == &r.session_id)
                     .map(|(_, k)| k);
                 let pt = crate::menus::designated_pose_pane(host, r, body_w, bottom_w, geom_known);
-                let empty_tabs = SessionTabs::default();
-                let stored =
-                    side.sessions.get(&r.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+                let stored = if let Some(st) = side.sessions.get(&r.session_id) {
+                    &st.tab_state.tabs
+                } else {
+                    SessionTabs::empty()
+                };
                 let follows = panes.iter().any(|&pane| {
                     let pane_held = if pane == SessionPane::Split { hsp } else { hs };
                     let selected = pane_held
@@ -462,7 +469,13 @@ pub(super) fn finish_side_region(
             .corners([CARD_RADIUS; 4])
             .fill(p.bg_deep)
             .opacity(if prep.col_open { 0.0 } else { 1.0 })
-            .opacity_motion(if prep.col_open { OPEN_FADE } else { CLOSE_FADE })
+            .opacity_motion(if opencode_ui::style::settled_software() {
+                opencode_ui::style::INSTANT
+            } else if prep.col_open {
+                OPEN_FADE
+            } else {
+                CLOSE_FADE
+            })
             .a11y_hidden(),
     );
     if prep.col_open && prep.resizing_w {

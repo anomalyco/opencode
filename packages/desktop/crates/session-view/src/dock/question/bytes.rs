@@ -1,4 +1,4 @@
-//! Export-time heap byte estimator for [`Dock`].
+//! Export-time heap byte estimator and read-only membership helpers for [`Dock`].
 
 use rune::TextEdit;
 
@@ -22,6 +22,26 @@ fn hash_table_bytes<K, V>(cap: usize) -> usize {
 }
 
 impl Dock {
+    /// Whether [`Self::forget`] has any state for `form` to clear, letting callers skip a reactive
+    /// slot bump when `form` is absent (zero allocations).
+    pub fn has_request(&self, form: &str) -> bool {
+        let has_key = |k: &String| k.strip_prefix(form).is_some_and(|r| r.starts_with('/'));
+        self.state.for_form(form).is_some()
+            || matches!(
+                &self.permission,
+                permission::QueueState::Showing { request_id, .. } if request_id == form
+            )
+            || self.secret.drafts.contains_key(form)
+            || self.picks.keys().any(has_key)
+            || self.typed.keys().any(has_key)
+            || self.custom.iter().any(has_key)
+            || matches!(
+                &*self.arrival_guard.borrow(),
+                ArrivalGuard::Guarding { form: cur, .. } | ArrivalGuard::Ready { form: cur } if cur == form
+            )
+            || self.rendered.borrow().as_ref().is_some_and(|r| r.bound.id == form)
+    }
+
     /// Approximate heap bytes owned by the active question/permission/secret dock answers and
     /// synchronization guards.
     pub fn estimated_bytes(&self) -> usize {

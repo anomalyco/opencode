@@ -547,7 +547,10 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
         if let Some(message) = &error {
             field = field.description(message);
         }
-        let field = field.build(&kit(p)).key("mcp-sign-in-field");
+        let mut field = field.build(&kit(p)).key("mcp-sign-in-field");
+        if error.is_some() {
+            field = field.described_by("mcp-sign-in-error");
+        }
         let submit_btn = button(t!("common.continue"), ButtonVariant::Contrast)
             .disabled(locked)
             .on_press(|s: &mut H, tx: &mut Tx| submit(s, tx))

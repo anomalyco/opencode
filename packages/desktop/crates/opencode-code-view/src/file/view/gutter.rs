@@ -90,6 +90,7 @@ pub(super) fn gutter_base(
     let num = StackKey::decimal(n);
     let mut gutter = row()
         .key("gutter")
+        .a11y_hidden()
         .w(l.number_w(st.digits()))
         .min_h(LINE_H)
         .self_stretch()

@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use opencode_kit::model::{self, Attachment, Message, Part};
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
@@ -53,13 +54,16 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
             None => card,
         }
     };
+    let mut key_buf = [0u8; 32];
     // Attached write-only environment secrets show first (`message-content.tsx:539-548`).
     for (i, sec) in secrets.iter().enumerate() {
-        items = items.child(secret_card(p, &sec.name, sec.scope, false).key(format!("secret-{i}")));
+        let key = format_index_key(b"secret-", i, &mut key_buf);
+        items = items.child(secret_card(p, &sec.name, sec.scope, false).key(&*key));
     }
     // A file or folder named by path shows as its card, its path on hover; the server reads it.
     for (i, r) in refs.iter().enumerate() {
-        items = items.child(delivered_card(&r.name, &r.mime).key(format!("ref-{i}")).help(r.path.clone()));
+        let key = format_index_key(b"ref-", i, &mut key_buf);
+        items = items.child(delivered_card(&r.name, &r.mime).key(&*key).help(r.path.clone()));
     }
     for (i, f) in files.iter().enumerate() {
         items = items.child(if f.is_image() {
@@ -90,15 +94,16 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
 fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<[Attachment]>, i: usize) -> El {
     let f = &files[i];
     let store = s.media_store();
-    let key = format!("file-{i}");
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"file-", i, &mut key_buf);
     let (w, h) = THUMB;
     let ring = el().key("ring").absolute(0.0, 0.0).size(w, h).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert().a11y_hidden();
-    let tile = el().key(key.clone()).label(f.name.clone()).size(w, h).radius(6.0).fill(p.layer2);
+    let tile = el().key(&*key).label(f.name.clone()).size(w, h).radius(6.0).fill(p.layer2);
     let inner = match store.image_sized(f, 264.0) {
         Some(img) if !img.is_ready() => tile.child(ring),
         Some(img) if img.error().is_none() => {
             let thumb = tile.pixels_fit(img.pixels(), SurfaceFit::Fill).child(ring);
-            let held = el().key(format!("{key}-held")).size(w, h);
+            let held = with_prefixed_key(&key, "-held", |k| el().key(k)).size(w, h);
             opens(s, thumb, held, Strip::new(format!("user-attachments:{message}"), files.clone(), i), img, Some(message))
         }
         None if store.fetched(f) == Some(Fetched::Loading) => tile.child(ring),
@@ -115,7 +120,9 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
                 .child(ring)
         }
     };
-    let shell = el().key(format!("thumb-flight-{i}")).size(w, h).radius(6.0);
+    let mut flight_buf = [0u8; 32];
+    let flight_key = format_index_key(b"thumb-flight-", i, &mut flight_buf);
+    let shell = el().key(&*flight_key).size(w, h).radius(6.0);
     let shell = match s.working_state().fades.launched_epoch(message) {
         Some(epoch) => shell
             .matched(format!("composer-att-{epoch}-{}", crate::images::identity(f)))
@@ -129,8 +136,10 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
 /// file where it is, or saves it when it has no path here (`region.tsx` `openAttachment`).
 fn file_card<S: TimelineHost>(card: El, i: usize, f: &Attachment) -> El {
     let file = f.clone();
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"file-", i, &mut key_buf);
     card
-        .key(format!("file-{i}"))
+        .key(&*key)
         .role("button")
         .focusable(true)
         .help(f.name.clone())
@@ -199,13 +208,16 @@ pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message],
         }
         Cow::Owned(combined)
     };
-    let key = tools.first().map_or_else(|| "tool-images".to_owned(), |id| format!("tool-images-{id}"));
     let cfg = crate::media::Config::read(s.transcript_media(), s.knobs());
     let named = if cfg.enabled && cfg.dedupe == crate::media::Dedupe::Reply {
         crate::media::turn::turn_media(messages, "", &[])
     } else {
         Vec::new()
     };
-    crate::media::tools::gallery_for_tool(s, p, &key, &files, &named)
-        .map_or_else(col, |g| g.pt(super::rhythm::S - super::rhythm::LINE_INSET))
+    let render = |key: &str| crate::media::tools::gallery_for_tool(s, p, key, &files, &named);
+    let gallery = match tools.first() {
+        Some(id) => with_prefixed_key("tool-images-", id, render),
+        None => render("tool-images"),
+    };
+    gallery.map_or_else(col, |g| g.pt(super::rhythm::S - super::rhythm::LINE_INSET))
 }

@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use opencode_ai::providers::{openai_compatible, opencode};
 use opencode_ai::{
-    AiErrorReason, Client, Compatibility, FinishReason, HttpOptions, MaxTokensField, Message,
-    Request, RunOptions, StreamEvent, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue,
-    middleware_fn,
+    AiErrorReason, AssistantContentPart, Client, Compatibility, FinishReason, HttpOptions,
+    MaxTokensField, Message, Request, RunOptions, StreamEvent, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, middleware_fn,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};
@@ -433,5 +433,149 @@ fn system_updates_capability_emits_standalone_system_message() {
             { "role": "system", "content": "New instructions." },
             { "role": "assistant", "content": "After.", "reasoning_content": "" }
         ])
+    );
+}
+
+#[test]
+fn labels_named_hoisted_tool_media_and_skips_unnamed_empty_and_pdf_attachments() {
+    let client = Client::default();
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
+        .api_key("test")
+        .model("gpt-4.1-mini");
+
+    let req = Request::messages(
+        model,
+        vec![
+            Message::assistant_parts(vec![
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_1",
+                    "read",
+                    json!({ "path": "first.png" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_2",
+                    "read",
+                    json!({ "path": "second.jpg" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_3",
+                    "read",
+                    json!({ "path": "clip.mp3" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_4",
+                    "read",
+                    json!({ "path": "clip.mp4" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_5",
+                    "read",
+                    json!({ "path": "report.pdf" }),
+                )),
+            ]),
+            Message::tool_results(vec![
+                ToolResultPart::new(
+                    "call_1",
+                    "read",
+                    ToolResultValue::content([
+                        ToolResultContentPart::Text {
+                            text: "Image read successfully: first.png [image/png]".into(),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/png;base64,AAEC".into()),
+                            data: None,
+                            mime: "image/png".into(),
+                            filename: Some("first.png".into()),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/png;base64,AQID".into()),
+                            data: None,
+                            mime: "image/png".into(),
+                            filename: Some(String::new()),
+                        },
+                    ]),
+                ),
+                ToolResultPart::new(
+                    "call_2",
+                    "read",
+                    ToolResultValue::content([
+                        ToolResultContentPart::Text {
+                            text: "Image read successfully: second.jpg [image/jpeg]".into(),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/jpeg;base64,/9j/".into()),
+                            data: None,
+                            mime: "image/jpeg".into(),
+                            filename: Some("second.jpg".into()),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/webp;base64,UklG".into()),
+                            data: None,
+                            mime: "image/webp".into(),
+                            filename: None,
+                        },
+                    ]),
+                ),
+                ToolResultPart::new(
+                    "call_3",
+                    "read",
+                    ToolResultValue::content([ToolResultContentPart::File {
+                        uri: Some("data:audio/mpeg;base64,SUQz".into()),
+                        data: None,
+                        mime: "audio/mpeg".into(),
+                        filename: Some("clip.mp3".into()),
+                    }]),
+                ),
+                ToolResultPart::new(
+                    "call_4",
+                    "read",
+                    ToolResultValue::content([ToolResultContentPart::File {
+                        uri: Some("https://example.com/clip.mp4".into()),
+                        data: None,
+                        mime: "video/mp4".into(),
+                        filename: Some("clip.mp4".into()),
+                    }]),
+                ),
+                ToolResultPart::new(
+                    "call_5",
+                    "read",
+                    ToolResultValue::content([ToolResultContentPart::File {
+                        uri: Some("data:application/pdf;base64,JVBERi0=".into()),
+                        data: None,
+                        mime: "application/pdf".into(),
+                        filename: Some("report.pdf".into()),
+                    }]),
+                ),
+            ]),
+        ],
+    );
+
+    let compiled = client.compile_request(&req).unwrap();
+    let messages = compiled.body["messages"].as_array().unwrap();
+    assert_eq!(
+        &messages[1..],
+        &[
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "Image read successfully: first.png [image/png]" }),
+            json!({ "role": "tool", "tool_call_id": "call_2", "content": "Image read successfully: second.jpg [image/jpeg]" }),
+            json!({ "role": "tool", "tool_call_id": "call_3", "content": "" }),
+            json!({ "role": "tool", "tool_call_id": "call_4", "content": "" }),
+            json!({ "role": "tool", "tool_call_id": "call_5", "content": "" }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "first.png" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAEC" } },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AQID" } },
+                    { "type": "text", "text": "second.jpg" },
+                    { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,/9j/" } },
+                    { "type": "image_url", "image_url": { "url": "data:image/webp;base64,UklG" } },
+                    { "type": "text", "text": "clip.mp3" },
+                    { "type": "input_audio", "input_audio": { "data": "SUQz", "format": "mp3" } },
+                    { "type": "text", "text": "clip.mp4" },
+                    { "type": "video_url", "video_url": { "url": "https://example.com/clip.mp4" } },
+                    { "type": "file", "file": { "filename": "report.pdf", "file_data": "data:application/pdf;base64,JVBERi0=" } }
+                ]
+            }),
+        ]
     );
 }
