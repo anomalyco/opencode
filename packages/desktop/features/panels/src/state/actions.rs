@@ -361,17 +361,19 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         side.active_pane_focus = SessionPane::Side;
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
     }
+    // Drop composer focus before `focus_when_shown` lands (matching `toggle_bottom_region`), so
+    // `sync_main_focus` does not blur side focus on same-frame follow-up polls or queued keys when
+    // the active tab does not claim focus itself (for example Review or other non-terminal tabs).
+    host.set_composer_focused(false);
     // Opening moves focus into it (`panels.tsx` `toggle`): the prompt gives up the keyboard
-    // below, and without this nothing had it, so a reader heard nothing.
+    // above, and without this nothing had it, so a reader heard nothing.
     tx.focus_when_shown("side-panel", tx.focus_visible());
 
-    // Wake launchers and drop composer focus immediately on an empty side panel open.
+    // Wake launchers when opening an empty side panel.
     sync_empty_side(host, false);
     if let Some((provider, tab_id)) = pane_enter_target(host, &sid, SessionPane::Side) {
         let view = view_session(host, &sid);
         provider.enter(host, &view, &tab_id);
-    } else {
-        host.set_composer_focused(false);
     }
     animate_if_panes_moved(host, was, tx);
     host.on_side_visibility_changed(tx);
