@@ -18,6 +18,9 @@ use crate::{PickerHost, Pickers};
 const PRESET_BANNER_EST_H: f32 = 34.0;
 /// A space between two words of [`SMALL`] text laid out as separate elements.
 const NOTE_WORD_GAP: f32 = 3.0;
+/// How far under the search field the list's top fades, and how soft it blurs at the edge.
+const TOP_FADE: f32 = 20.0;
+const TOP_FADE_BLUR: f32 = 3.0;
 
 fn heading_height(index: usize) -> f32 {
     if index == 0 { 31.0 } else { 34.0 }
@@ -293,11 +296,18 @@ fn list_section_inner(
     }
 
     // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+    // Rows scrolled up under the search field fade and soften into it rather than being cut
+    // off at its edge; the bottom keeps its hard edge against the tune bar or the menu's foot.
     let viewport = col()
         .w_full()
         .max_h(max_h)
         .shrink()
         .min_h(0.0)
+        .scroll_fade(
+            rune::ScrollFade::strength(TOP_FADE)
+                .blur(TOP_FADE_BLUR)
+                .with_end(rune::ScrollFade::strength(0.0)),
+        )
         .on_scroll_offset(|_| {})
         .scroll_drag_auto_scroll(
             rune::DragAutoScroll::new(EDGE, 360.0)
