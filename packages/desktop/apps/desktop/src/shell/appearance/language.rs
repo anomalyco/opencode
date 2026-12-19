@@ -99,27 +99,26 @@ fn text_language() {
     }
 }
 
-/// Returns `candidate`'s BCP-47 region subtag when `candidate` is a Chinese tag whose explicit or
-/// implied script matches `script` (`"Hant"` or `"Hans"`), ignoring ASCII case and accepting `-`
-/// or `_` separators.
-fn matching_zh_region<'a>(candidate: &'a str, script: &str, implied: &[&str]) -> Option<&'a str> {
+/// Returns `candidate`'s BCP-47 region subtag when `candidate` is a Chinese tag matching
+/// `script` (`"Hant"` or `"Hans"`) with a region in `regions`, ignoring ASCII case and accepting
+/// `-` or `_` separators. Both explicit-script and region-only tags are restricted to `regions`
+/// because Rune's Han fallback resolves region before script (so `zh-Hans-HK` must not pick
+/// Traditional fonts on a Simplified UI, nor `zh-Hant-SG` pick Simplified fonts on Traditional).
+fn matching_zh_region<'a>(candidate: &'a str, script: &str, regions: &[&str]) -> Option<&'a str> {
     let mut parts = candidate.split(['-', '_']);
     if !parts.next()?.eq_ignore_ascii_case("zh") {
         return None;
     }
     let second = parts.next()?;
-    if second.eq_ignore_ascii_case(script) {
-        return parts.next().filter(|part| is_region_subtag(part));
-    }
-    implied
+    let region = if second.eq_ignore_ascii_case(script) {
+        parts.next()?
+    } else {
+        second
+    };
+    regions
         .iter()
-        .any(|region| second.eq_ignore_ascii_case(region))
-        .then_some(second)
-}
-
-fn is_region_subtag(subtag: &str) -> bool {
-    (subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
-        || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit()))
+        .any(|allowed| region.eq_ignore_ascii_case(allowed))
+        .then_some(region)
 }
 
 /// Rune's own words in the chosen language, as Desktop translates them: the text menu's Cut,
