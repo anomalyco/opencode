@@ -52,15 +52,16 @@
   ancestor (`A`, `B`) already settled while a deeper descendant (`C`) still runs without a loaded job under the root,
   `C` is not counted until an ancestor is synced (note `subagent_join=true` is now the default in local/dev per
   `#71501`). A click opens the popup on its tab. Its spinner and
-  the popup's turn through `SPINNER_FRAMES_LOW`, the usual ten steps one dot row lower, so the glyph sits on the line
-  of the text beside it (`crates/ui/src/motion/spinner.rs`).
+  the popup's use `Living 3×3 + Quiet Ink` on terminals with Kitty placeholder support (X06-quiet-transcript) and fall
+  back to `SPINNER_FRAMES_LOW`, the usual ten steps one dot row lower, so the glyph sits on the line of the text
+  beside it (`crates/ui/src/motion/spinner.rs`).
 - **Asks.** The permission and form docks show the requests of the viewed session and of every session below it, at
   any depth, with `1 of N` and where a request came from (`Explore · Parent › Title`). A request from below adds a
   last choice, `View`, which opens the asker's session and leaves the request waiting (`routes/session/permission.rs`,
   `form.rs`).
 - **The transcript.** A finished subagent's notice reads `✓ Explore: title` (`✕` when it failed, `■` when it stopped)
   (`messages/skill.rs`). The last reply's footer (`Build · model · 1.0s`) waits while the session's subagents still
-  work and will report back (`messages/footer.rs`). At Low verbosity, consecutive delegations fold into one
+  work and will report back (`messages/footer.rs`). At Medium verbosity (classic Low, X06-quiet-transcript), consecutive delegations fold into one
   `→ Launched 3 agents` or `→ Script: 50 agents, 40 llm` line (`grouping.rs`).
 
 The P-APP recordings of the composer and a subagent allow this deviation's cells: `E.13b/*`, `P.1/composer-top` and

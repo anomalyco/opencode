@@ -6,7 +6,6 @@ pub mod resize;
 pub mod ring;
 pub mod slide;
 
-use std::cell::OnceCell;
 use std::sync::OnceLock;
 
 use opencode_local::cli_config::{Sidebar, TabsLayout};
@@ -56,8 +55,8 @@ pub struct Frame {
     rail_command: RefCell<Option<Disposer>>,
     /// The context ring's images in the terminal.
     pub(crate) ring: ring::Images,
-    /// Uploaded Living 3×3 sprites for Quiet's live status line, lazily allocated on first use.
-    activity: OnceCell<Rc<opencode_tui_ui::motion::ActivitySprites>>,
+    /// Shared Living 3×3 sprite atlas and lockstep ticker.
+    pub(crate) activity: Rc<opencode_tui_ui::motion::ActivitySprites>,
 }
 
 impl Frame {
@@ -122,7 +121,7 @@ impl Frame {
             markers: Cell::new(false),
             rail_command: RefCell::default(),
             ring: ring::Images::default(),
-            activity: OnceCell::new(),
+            activity: Rc::new(opencode_tui_ui::motion::ActivitySprites::new(app)),
         }
     }
 
@@ -132,16 +131,6 @@ impl Frame {
 
     pub fn main(&self) -> View {
         self.main.clone()
-    }
-
-    /// Returns the shared Living 3×3 sprite atlas, allocating it on first use.
-    pub(crate) fn activity(&self, app: &App) -> Rc<opencode_tui_ui::motion::ActivitySprites> {
-        self.activity.get_or_init(|| Rc::new(opencode_tui_ui::motion::ActivitySprites::new(app))).clone()
-    }
-
-    /// Returns the shared Living 3×3 sprite atlas if Quiet's live line has initialized it.
-    pub(crate) fn activity_if_init(&self) -> Option<&Rc<opencode_tui_ui::motion::ActivitySprites>> {
-        self.activity.get()
     }
 
     /// The vertical rail's width while it shows (`verticalTabsWidth` in `SessionFrame`), else 0.

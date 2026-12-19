@@ -294,7 +294,7 @@ pub struct Inner {
     busy: Cell<bool>,
     /// The scanner, only while the session runs, as `<Show when={busy}>` mounts it; dropping it stops its timer.
     spinner: RefCell<Option<Spinner>>,
-    /// Host slot for Quiet's scrolled-away Living 3×3 footer pill (lazy; hidden when inactive or experiment is off).
+    /// Host slot for Quiet's scrolled-away Living 3×3 footer pill (lazy; hidden when inactive or not Quiet).
     pill_slot: View,
     quiet_pill: OnceCell<Rc<crate::routes::session::quiet::Pill>>,
     pub(crate) mode: Cell<Mode>,

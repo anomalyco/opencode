@@ -58,8 +58,6 @@ pub type Model = Option<Snapshot>;
 #[derive(Default)]
 pub struct Last {
     session: String,
-    /// Quiet's own prompt, which counts the scripts and shells as Quiet's live line does too.
-    pub quiet: bool,
     location: Option<abi::LocationRef>,
     boundary: Option<String>,
     child: bool,
@@ -116,14 +114,12 @@ impl Last {
             })
         {
             let family = read.family(&self.session);
-            // The agents count as Quiet's live line and the session popup count them: every one working below, not a
-            // background shell a finished one left. Only the built-in footer is answered.
+            // Count background work as Quiet's live line and the session popup do: every agent working below, running
+            // scripts, and running shells (not exited ones). Only the built-in footer is answered.
             let busy = read.setting(&format!("{BUSY}{}", self.session));
             let count =
                 |at: usize| busy.as_ref().and_then(|busy| busy.get(at)?.as_u64()).map_or(0, |count| count as usize);
-            self.running = count(0);
-            (self.scripts, self.shells) =
-                if self.quiet { (count(1), count(2)) } else { (family.scripts, family.shells) };
+            (self.running, self.scripts, self.shells) = (count(0), count(1), count(2));
             self.family = family.members.into_iter().map(|member| member.id).collect();
             self.cost = family.cost;
         }

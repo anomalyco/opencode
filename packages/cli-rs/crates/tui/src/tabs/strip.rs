@@ -182,12 +182,9 @@ pub(super) fn tab_spinner_cell(
     surface: Color,
     claimed: &Cell<bool>,
 ) -> Option<(&'static str, Color)> {
-    if !tui.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT) {
-        return None;
-    }
     let (target, dimmed) = crate::frame::ring::activity_placeholders(tui);
     target?;
-    let sprites = tui.frame.activity(&tui.app);
+    let sprites = &tui.frame.activity;
     if !claimed.replace(true) {
         sprites.acquire();
     }
@@ -220,8 +217,7 @@ pub(super) fn hold_kitty_tick(
     }
     let drawn = Rc::downgrade(drawn);
     let slot_weak = Rc::downgrade(slot);
-    let sprites = tui.frame.activity(&tui.app);
-    *slot.borrow_mut() = Some(sprites.subscribe(move |cx| {
+    *slot.borrow_mut() = Some(tui.frame.activity.subscribe(move |cx| {
         let keep =
             opencode_tui_ui::motion::running() && drawn.upgrade().is_some_and(|d| d.get() >= cx.app().frame_number());
         if !keep && let Some(slot) = slot_weak.upgrade() {
@@ -236,7 +232,7 @@ pub(super) fn release_tab_spinner(tui: &Tui, claimed: &Cell<bool>) {
     if !claimed.replace(false) {
         return;
     }
-    let Some(sprites) = tui.frame.activity_if_init() else { return };
+    let sprites = &tui.frame.activity;
     if sprites.release() {
         crate::frame::ring::forget_placeholders(tui);
     } else if sprites.has_pending_deletes() {

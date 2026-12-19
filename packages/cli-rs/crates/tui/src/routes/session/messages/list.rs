@@ -36,7 +36,7 @@ use super::{assistant, background, compaction, errors, footer, reasoning, revert
 use crate::prelude::*;
 use crate::routes::session::{grouping, quiet};
 
-/// Shows the work the verbosity hides or folds, in this view, or folds it again ([`grouping::QUIET_TRANSCRIPT`]).
+/// Shows the work the verbosity hides or folds, in this view, or folds it again.
 const ACTIVITY: &str = "session.details";
 pub const TAIL_ROWS: usize = 40;
 pub const BACKFILL_CHUNK: usize = 60;
@@ -1152,9 +1152,6 @@ impl Transcript {
     fn toggle_activity(&self, tui: &Tui) {
         let inner = &self.0;
         let groups = &inner.groups;
-        if !groups.details() {
-            return;
-        }
         // Read before navigation ends: a row navigation put on top stays there.
         let following = {
             let model = inner.model.borrow();
@@ -1727,15 +1724,13 @@ impl Inner {
         let settings = tui.settings.subscribe(bind!(weak, |inner, tui| {
             let view = RowSettings::read(&tui.config(), tui.rich_media());
             let before = std::mem::replace(&mut inner.model.borrow_mut().settings, view);
-            let details = inner.groups.details();
             let groups = inner.groups.read(&tui.settings.info());
-            // `session.details` and its key come and go with the experiment.
-            if before.hide_thinking != view.hide_thinking || details != inner.groups.details() {
+            if before.hide_thinking != view.hide_thinking {
                 let layer = inner.hooks.borrow_mut().layer.take();
                 dispose(tui, layer);
                 inner.register(tui);
             }
-            // What Quiet's live line kept went stale while another verbosity or the experiment's absence showed.
+            // What Quiet's live line kept went stale while another verbosity showed.
             if groups {
                 inner.around.set(None);
             }
@@ -1983,25 +1978,20 @@ impl Inner {
         )
         .title(if hidden { "Expand thinking" } else { "Collapse thinking" })
         .group("Session");
-        // Only with the experiment on: without it, nothing is registered under `<leader>d`.
-        let layer = if self.groups.details() {
-            let activity = TuiCommand::new(
-                ACTIVITY,
-                bind!(self.this, |inner, _, _| {
-                    let Some(tui) = inner.tui.upgrade() else { return };
-                    tui.dialogs.clear();
-                    Transcript(inner).toggle_activity(&tui);
-                }),
-            )
-            .title("Toggle details")
-            .description("Show the work this verbosity hides or folds, open, or fold it again")
-            .group("Session")
-            .bind(Bind::Off)
-            .palette();
-            KeymapLayer::new(vec![toggle, activity]).keys(vec![("<leader>d".to_owned(), ACTIVITY.to_owned())])
-        } else {
-            KeymapLayer::new(vec![toggle])
-        };
+        let activity = TuiCommand::new(
+            ACTIVITY,
+            bind!(self.this, |inner, _, _| {
+                let Some(tui) = inner.tui.upgrade() else { return };
+                tui.dialogs.clear();
+                Transcript(inner).toggle_activity(&tui);
+            }),
+        )
+        .title("Toggle details")
+        .description("Show the work this verbosity hides or folds, open, or fold it again")
+        .group("Session")
+        .bind(Bind::Off)
+        .palette();
+        let layer = KeymapLayer::new(vec![toggle, activity]).keys(vec![("<leader>d".to_owned(), ACTIVITY.to_owned())]);
         match tui.keymap.layer(layer) {
             Ok(disposer) => self.hooks.borrow_mut().layer = Some(disposer),
             Err(error) => log::error!("transcript keymap layer: {error}"),

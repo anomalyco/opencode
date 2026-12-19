@@ -497,17 +497,10 @@ impl Tui {
 }
 
 impl Tui {
-    /// Installs or clears the per-`App` Kitty 3×3 spinner hook according to `experimental["quiet-transcript"]`.
-    pub(crate) fn sync_spinner_hook(&self) {
-        if !self.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT) {
-            opencode_tui_ui::motion::set_spinner_hook(&self.app, None);
-            if self.frame.activity_if_init().is_none_or(|sprites| !sprites.is_active()) {
-                crate::frame::ring::forget_placeholders(self);
-            }
-            return;
-        }
+    /// Installs the per-`App` Kitty 3×3 spinner hook so default Braille spinners share `Frame::activity`.
+    fn install_spinner_hook(&self) {
         crate::frame::ring::watch_placeholders(self);
-        let sprites = self.frame.activity(&self.app);
+        let sprites = self.frame.activity.clone();
         let weak = self.weak();
         let resolve = Rc::new(move || {
             let Some(tui) = weak.upgrade() else {
@@ -544,9 +537,7 @@ impl Drop for Tui {
     fn drop(&mut self) {
         opencode_tui_ui::motion::set_spinner_hook(&self.app, None);
         crate::features::startup::end_loading(self);
-        if let Some(activity) = self.frame.activity_if_init() {
-            let _ = activity.clear();
-        }
+        let _ = self.frame.activity.clear();
         self.dialogs.release();
     }
 }
@@ -749,7 +740,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
     crate::media::install(&tui);
-    tui.sync_spinner_hook();
+    tui.install_spinner_hook();
     crate::features::startup::run(&tui, continue_);
     tui
 }
@@ -805,11 +796,8 @@ pub fn run_on(app: App, launch: Launch, started: impl FnOnce(&Rc<Tui>) -> opentu
     let result = app.run();
     // Delete any Living 3×3 Kitty images still tracked; after host termination the session is closed, so flush
     // remaining `d=I` commands straight to stdout once the local terminal returns.
-    if let Some(activity) = tui.frame.activity_if_init()
-        && !activity.clear()
-        && !tui.app.is_headless()
-    {
-        crate::features::epilogue::write_raw(&activity.take_deletions());
+    if !tui.frame.activity.clear() && !tui.app.is_headless() {
+        crate::features::epilogue::write_raw(&tui.frame.activity.take_deletions());
     }
     // Print as soon as the terminal returns: a second Ctrl+C can interrupt teardown.
     if let Some(text) = crate::features::epilogue::text(&tui).filter(|_| result.is_ok()) {

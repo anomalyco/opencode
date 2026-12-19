@@ -45,8 +45,8 @@ pub(super) struct Inner {
     arrangement: Cell<Arrangement>,
 }
 
-/// The settings that lay the rows out: grouping, verbosity, thinking and the Quiet transcript experiment.
-type Arrangement = (Option<Grouping>, Option<Verbosity>, Option<Visibility>, bool);
+/// The settings that lay the rows out: grouping, verbosity and thinking.
+type Arrangement = (Option<Grouping>, Option<Verbosity>, Option<Visibility>);
 
 fn arrangement(info: &Info) -> Arrangement {
     let session = info.session.as_ref();
@@ -54,7 +54,6 @@ fn arrangement(info: &Info) -> Arrangement {
         session.and_then(|session| session.grouping),
         session.and_then(|session| session.verbosity),
         session.and_then(|session| session.thinking),
-        info.experiment(super::grouping::QUIET_TRANSCRIPT),
     )
 }
 
@@ -170,8 +169,7 @@ impl Inner {
             let info = tui.settings.info();
             inner.configure(&info);
             inner.register(tui);
-            // Message navigation's slack was laid out for the rows another grouping, verbosity, thinking or experiment
-            // showed.
+            // Message navigation's slack was laid out for the rows another grouping, verbosity or thinking showed.
             let rows = arrangement(&info);
             if inner.arrangement.replace(rows) != rows {
                 inner.clear_navigation();

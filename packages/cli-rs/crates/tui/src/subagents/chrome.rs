@@ -10,7 +10,7 @@
 use std::cell::OnceCell;
 
 use opencode_plugin::{abi, slot};
-use opencode_tui_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
+use opencode_tui_ui::motion::Spinner;
 
 use super::{Family, Glyph, cut, width};
 use crate::prelude::*;
@@ -447,7 +447,7 @@ impl Inner {
                 Err(error) => log::error!("subagent keymap layer: {error}"),
             }
         }
-        // The scanner and Quiet pill follow animations, verbosity, and experiment settings as the prompt's do.
+        // The spinner and Quiet pill follow animations and verbosity settings as the prompt's do.
         let settings = tui.settings.subscribe(bind!(self, |inner, tui| {
             inner.spinner.take();
             inner.status.clear();
@@ -656,21 +656,7 @@ impl Inner {
         } else if working {
             self.status.visible(true);
             if self.spinner.borrow().is_none() {
-                let color = if animations {
-                    scanner_colors(&scanner(theme.text.base))
-                } else {
-                    SpinnerColor::from(theme.text.muted)
-                };
-                let spinner = if tui.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT) {
-                    Spinner::new(&tui.app).animations(animations).color(theme.text.base)
-                } else {
-                    Spinner::new(&tui.app)
-                        .frames(&scanner_frames(&scanner(theme.border.base)))
-                        .interval(Duration::from_millis(40))
-                        .still("[⋯]")
-                        .animations(animations)
-                        .color(color)
-                };
+                let spinner = Spinner::new(&tui.app).animations(animations).color(theme.text.base);
                 self.status.clear();
                 self.status.add(&spinner);
                 *self.spinner.borrow_mut() = Some(spinner);
@@ -737,7 +723,7 @@ impl Inner {
         let status = if working && quiet {
             0
         } else if working {
-            5
+            1
         } else {
             width(model.glyph.symbol()) + 14
         };
@@ -782,14 +768,4 @@ fn identity_spans(theme: &Theme, identity: &super::Identity, agent: Option<&str>
         spans.extend([Span::styled(" · ", muted), Span::styled(agent.to_owned(), muted)]);
     }
     spans
-}
-
-fn scanner(color: Color) -> ScannerOptions {
-    ScannerOptions {
-        style: ScannerStyle::Blocks,
-        width: 5,
-        inactive_factor: 0.6,
-        min_alpha: 0.3,
-        ..ScannerOptions::new(color)
-    }
 }

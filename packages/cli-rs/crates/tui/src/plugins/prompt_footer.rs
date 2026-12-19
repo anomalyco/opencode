@@ -260,14 +260,12 @@ impl Footer {
             self.child = session.map(|session| session.info.parent_id.is_some());
         }
         let child = self.child.unwrap_or(false);
-        // In Quiet, both root prompts and child strips host the pill natively and count the work as the live line does.
-        // The transcript wakes the footer alone as the reader scrolls Quiet's line away and back while work runs.
+        // In Quiet (Low verbosity), root prompts and child strips host the pill natively so it can fade and hand off
+        // with Quiet's live line; Medium and High have no live line and keep the inline pill below.
         let quiet = self.quiet;
         if let Some(session) = &input.session_id {
             let last = self.last.get_or_insert_with(|| Last::new(session));
-            // Quiet coming or going counts the work again.
-            let recount = std::mem::replace(&mut last.quiet, quiet) != quiet;
-            self.printed = last.update(read, changed, fresh || recount);
+            self.printed = last.update(read, changed, fresh);
         }
         let last = self.last.as_ref();
         let hidden = if quiet && let Some(session) = input.session_id.as_deref() {
@@ -399,8 +397,8 @@ fn view(model: &Model, session: &str) -> Node {
     let shrink = !busy || !(details && usage);
     if busy {
         let mut status = Vec::new();
-        // In Quiet, the host (`prompt::editor` or `subagents::chrome`) renders the pill with Living 3×3 right before this slot, so skip the
-        // Braille node here while keeping its `live_width` reservation above.
+        // In Quiet (Low verbosity), the host (`prompt::editor` or `subagents::chrome`) renders the scrolled-away pill
+        // natively right before this slot, so skip the inline node here while keeping its `live_width` reservation.
         let inline_pill = pill.as_ref().filter(|_| !model.quiet);
         if let Some((label, tab)) = inline_pill {
             let label = text(vec![Span::new(label.clone())]).fg("text.muted").hover_fg("text.base");

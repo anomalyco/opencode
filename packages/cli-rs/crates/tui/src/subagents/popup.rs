@@ -202,7 +202,7 @@ pub struct Popup {
     timer: Cell<Option<TimerId>>,
     /// Disarms `ctrl+d` after [`ARM`].
     disarm: Cell<Option<TimerId>>,
-    /// Shared Kitty 3×3 atlas claim and ticker subscription while Quiet mode renders running popup rows.
+    /// Shared Kitty 3×3 atlas claim and ticker subscription while rendering running popup rows.
     sprites_claimed: Cell<bool>,
     kitty_tick: RefCell<Option<ActivityTick>>,
 }
@@ -842,14 +842,13 @@ impl Popup {
         } else {
             0
         };
-        let quiet = tui.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT);
         let has_working = state.rows.iter().skip(state.offset).take(cap).any(|row| row.glyph == Some(Glyph::Working));
         let popup_state = if tab == Tab::Subagents { ActivityState::Thinking } else { ActivityState::Running };
-        let target = if quiet && has_working { crate::frame::ring::activity_placeholders(&tui).0 } else { None };
+        let target = if has_working { crate::frame::ring::activity_placeholders(&tui).0 } else { None };
         let kitty: Option<(Rc<ActivitySprites>, f64, Color, Color, opencode_tui_ui::motion::KittyTarget)> =
             if let Some(target) = target {
                 self.acquire_sprites(&tui);
-                let sprites = tui.frame.activity(&tui.app);
+                let sprites = tui.frame.activity.clone();
                 let bg = crate::routes::session::quiet::page_background(&tui, theme);
                 let (neutral, _, _) = ActivityColors::new(theme, bg).palette();
                 let ready = sprites.pump_colored(popup_state, neutral, bg, Some(target), animations);
@@ -971,7 +970,7 @@ impl Popup {
                 tui.app.cancel_timer(timer);
             }
             if self.kitty_tick.borrow().is_none() {
-                let sprites = tui.frame.activity(&tui.app);
+                let sprites = &tui.frame.activity;
                 let weak = self.this.clone();
                 *self.kitty_tick.borrow_mut() = Some(sprites.subscribe(move |_| {
                     let Some(popup) = weak.upgrade() else { return false };
@@ -1012,7 +1011,7 @@ impl Popup {
 
     fn acquire_sprites(&self, tui: &Tui) {
         if !self.sprites_claimed.replace(true) {
-            tui.frame.activity(&tui.app).acquire();
+            tui.frame.activity.acquire();
             crate::frame::ring::watch_placeholders(tui);
         }
     }
@@ -1021,7 +1020,7 @@ impl Popup {
         if !self.sprites_claimed.replace(false) {
             return;
         }
-        let Some(sprites) = tui.frame.activity_if_init() else { return };
+        let sprites = &tui.frame.activity;
         if sprites.release() {
             crate::frame::ring::forget_placeholders(tui);
         } else if sprites.has_pending_deletes() {

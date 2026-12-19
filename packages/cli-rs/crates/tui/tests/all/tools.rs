@@ -94,7 +94,7 @@ fn open_with(width: u16, height: u16, messages: Vec<Value>, permissions: Vec<Val
     let seen = fake.log();
     let info = Info {
         animations: Some(false),
-        session: Some(Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..session }),
+        session: Some(Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..session }),
         ..Info::default()
     };
     let deps =

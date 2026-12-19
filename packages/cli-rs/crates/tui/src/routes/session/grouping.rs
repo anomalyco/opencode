@@ -131,28 +131,21 @@ fn first_ref(nodes: &[Node]) -> Option<(MessageKey, Option<Part>)> {
 
 pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 
-/// The experiment, an `experimental` key in `cli.json`, that makes Low Quiet ([`super::quiet`]), shows Medium and High
-/// as Low and Medium fold, and lets `session.details` open what each folds.
-pub const QUIET_TRANSCRIPT: &str = "quiet-transcript";
-
-/// Whether `info` makes the transcript Quiet: Low verbosity with [`QUIET_TRANSCRIPT`] on.
+/// Whether `info` makes the transcript Quiet (Low verbosity).
 pub fn quiet(info: &Info) -> bool {
-    let verbosity = info.session.as_ref().and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
-    info.experiment(QUIET_TRANSCRIPT) && verbosity == Verbosity::Low
+    info.session.as_ref().and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY) == Verbosity::Low
 }
 
 pub struct Settings {
     pub grouping: Cell<bool>,
     /// The verbosity the reader chose.
     pub verbosity: Cell<Verbosity>,
-    /// [`QUIET_TRANSCRIPT`] is on.
-    pub experiment: Cell<bool>,
     /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
     /// The message that holds Find's current match. A compaction stays open while it does.
     pub found: RefCell<Option<String>>,
     /// `session.details` shows the work Quiet hides, or opens the groups the other verbosities fold, in this view only,
-    /// until the reader folds it again or the verbosity or the experiment changes.
+    /// until the reader folds it again or the verbosity changes.
     pub revealed: Cell<bool>,
 }
 
@@ -161,7 +154,6 @@ impl Settings {
         let settings = Rc::new(Self {
             grouping: Cell::new(true),
             verbosity: Cell::new(DEFAULT_VERBOSITY),
-            experiment: Cell::new(false),
             expanded: RefCell::default(),
             found: RefCell::default(),
             revealed: Cell::new(false),
@@ -174,47 +166,30 @@ impl Settings {
         let session = info.session.as_ref();
         let grouping = session.and_then(|session| session.grouping) != Some(Grouping::None);
         let verbosity = session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
-        let experiment = info.experiment(QUIET_TRANSCRIPT);
         let grouping = self.grouping.replace(grouping) != grouping;
         let verbosity = self.verbosity.replace(verbosity) != verbosity;
-        let experiment = self.experiment.replace(experiment) != experiment;
-        if verbosity || experiment {
+        if verbosity {
             self.revealed.set(false);
         }
-        grouping || verbosity || experiment
+        grouping || verbosity
     }
 
-    /// Quiet: Low with [`QUIET_TRANSCRIPT`] on shows the prose and hides the work between it ([`super::quiet`]), or
-    /// with it revealed shows it open.
+    /// Quiet: Low shows the prose and hides the work between it ([`super::quiet`]), or with it revealed shows it open.
     pub fn quiet(&self) -> bool {
-        self.experiment.get() && self.verbosity.get() == Verbosity::Low
+        self.verbosity.get() == Verbosity::Low
     }
 
-    /// `session.details` shows or folds the work at every verbosity while [`QUIET_TRANSCRIPT`] is on.
-    pub fn details(&self) -> bool {
-        self.experiment.get()
-    }
-
-    /// The verbosity whose groups fold the rows: with [`QUIET_TRANSCRIPT`] on, Medium folds as Low and High as Medium.
+    /// The classic verbosity whose groups fold the rows: Medium folds as Low and High as Medium.
     pub fn folds(&self) -> Verbosity {
-        match (self.experiment.get(), self.verbosity.get()) {
-            (true, Verbosity::Medium) => Verbosity::Low,
-            (true, Verbosity::High) => Verbosity::Medium,
-            (_, verbosity) => verbosity,
+        match self.verbosity.get() {
+            Verbosity::Low | Verbosity::Medium => Verbosity::Low,
+            Verbosity::High => Verbosity::Medium,
         }
     }
 
+    /// A group starts open only when `session.details` reveals the work (thoughts stay folded unless thinking shows).
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {
-        self.expanded.borrow().get(id).copied().unwrap_or_else(|| self.opens(kind))
-    }
-
-    /// A group of `kind` is open until the reader closes it: High's reads and instructions, and all of the revealed
-    /// work but its thoughts, which fold unless thinking shows.
-    fn opens(&self, kind: Kind) -> bool {
-        if self.revealed.get() {
-            return kind != Kind::Reasoning;
-        }
-        self.folds() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions)
+        self.expanded.borrow().get(id).copied().unwrap_or(self.revealed.get() && kind != Kind::Reasoning)
     }
 
     /// Shows or folds the work the verbosity hides or folds. Each time it opens or folds afresh: the folds the reader
@@ -1528,23 +1503,26 @@ mod tests {
     }
 
     #[test]
-    fn the_experiment_shifts_each_level_one_step_and_details_opens_its_folds() {
-        let info = |quiet: bool, verbosity: &str| {
-            let text = json!({ "experimental": { QUIET_TRANSCRIPT: quiet }, "session": { "verbosity": verbosity } });
+    fn verbosity_shifts_each_level_one_step_and_details_opens_its_folds() {
+        let info = |verbosity: &str| {
+            let text = json!({ "session": { "verbosity": verbosity } });
             opencode_local::cli_config::decode_text(&text.to_string()).unwrap()
         };
-        for (verbosity, off, on) in [
-            ("low", Verbosity::Low, Verbosity::Low),
-            ("medium", Verbosity::Medium, Verbosity::Low),
-            ("high", Verbosity::High, Verbosity::Medium),
-        ] {
-            let settings = Settings::new(&info(false, verbosity));
-            assert_eq!((settings.folds(), settings.quiet(), settings.details()), (off, false, false), "{verbosity}");
-            assert!(settings.read(&info(true, verbosity)));
-            assert_eq!((settings.folds(), settings.quiet(), settings.details()), (on, verbosity == "low", true));
+        for (verbosity, folds) in [("low", Verbosity::Low), ("medium", Verbosity::Low), ("high", Verbosity::Medium)] {
+            let settings = Settings::new(&info(verbosity));
+            assert_eq!((settings.folds(), settings.quiet()), (folds, verbosity == "low"), "{verbosity}");
         }
-        // At High the reads open as Medium's do not, and compactions open as the reader's High opens them.
-        let settings = Settings::new(&info(true, "high"));
+        // The graduated `quiet-transcript` key in cli.json is preserved and ignored.
+        for flag in [false, true] {
+            let decoded = opencode_local::cli_config::decode_text(
+                &json!({ "experimental": { "quiet-transcript": flag } }).to_string(),
+            )
+            .unwrap();
+            assert_eq!(decoded.to_value()["experimental"]["quiet-transcript"], json!(flag));
+            assert!(quiet(&decoded) && Settings::new(&decoded).quiet());
+        }
+        // At High the reads stay folded as classic Medium's do, and compactions still open by default.
+        let settings = Settings::new(&info("high"));
         assert!(!settings.expanded("read", Kind::Exploration) && settings.compaction_expanded("msg_c"));
         // Details opens all but the thoughts, and drops the reader's own folds but those of thoughts and compactions.
         let thought = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}0".to_owned();
@@ -1562,9 +1540,9 @@ mod tests {
         assert!(!settings.expanded("other", Kind::Activity));
         // Another verbosity folds them again.
         settings.reveal();
-        assert!(settings.read(&info(true, "medium")) && !settings.revealed.get());
+        assert!(settings.read(&info("medium")) && !settings.revealed.get());
         // In Quiet the revealed groups' folds go, but a thought's in them and the other levels' folds stay.
-        let settings = Settings::new(&info(true, "low"));
+        let settings = Settings::new(&info("low"));
         let nested = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}1".to_owned();
         let activity = "msg_2\u{1f}tool:call_1\u{1f}activity\u{1f}0".to_owned();
         let entries = [(nested.clone(), true), (activity.clone(), false), (read.clone(), false)];

@@ -1,5 +1,4 @@
-//! The `quiet-transcript` experiment: Quiet's live line on the app clock, `session.details`, and the levels it moves
-//! one step.
+//! Quiet transcript: Quiet's live line on the app clock, `session.details`, and the shifted verbosity levels.
 
 use crate::support;
 
@@ -11,7 +10,6 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_store::SessionStatus;
 use opencode_tui::Deps;
 use opencode_tui::dialogs::settings;
-use opentui::keymap::RunResult;
 use serde_json::{Value, json};
 
 const SESSION: &str = "ses_a";
@@ -78,19 +76,17 @@ fn routes(messages: Value) -> Vec<MemoryRoute> {
     routes
 }
 
-/// Mounts the running session at `verbosity`, with the experiment `quiet`, on a clock that moves only as the test
-/// advances it.
-fn mount(quiet: bool, verbosity: &str) -> support::Harness {
-    mount_with(quiet, verbosity, reply(), "Checking the parser.")
+/// Mounts the running session at `verbosity` on a clock that moves only as the test advances it.
+fn mount(verbosity: &str) -> support::Harness {
+    mount_with(verbosity, reply(), "Checking the parser.")
 }
 
 /// [`mount`] of `messages`, once `ready` shows.
-fn mount_with(quiet: bool, verbosity: &str, messages: Value, ready: &str) -> support::Harness {
+fn mount_with(verbosity: &str, messages: Value, ready: &str) -> support::Harness {
     let config = json!({
         "animations": false,
         "tabs": { "enabled": false },
         "session": { "sidebar": "hide", "verbosity": verbosity },
-        "experimental": { "quiet-transcript": quiet },
     });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
@@ -127,20 +123,9 @@ fn status(h: &support::Harness, status: SessionStatus) {
     h.app.advance(Duration::from_millis(1));
 }
 
-/// The screen at the experiment's `on` and `verbosity`, once every read the app started has ended and drawn.
-fn screen(on: bool, verbosity: &str) -> String {
-    let h = mount(on, verbosity);
-    let tasks = h.app.runtime().metrics();
-    h.wait("the app to rest", || {
-        h.app.render();
-        tasks.num_alive_tasks() == 0 && !h.app.needs_frame()
-    });
-    h.app.text()
-}
-
 #[test]
 fn quiet_shows_its_line_at_once_settles_its_end_and_gives_way_to_a_request() {
-    let h = mount(true, "low");
+    let h = mount("low");
     let screen = h.wait_for("Running command");
     assert!(!screen.contains("npm test") && !screen.contains("a.rs"), "the work hides:\n{screen}");
 
@@ -165,24 +150,22 @@ fn quiet_shows_its_line_at_once_settles_its_end_and_gives_way_to_a_request() {
 }
 
 #[test]
-fn details_shows_and_folds_the_work_and_is_bound_only_with_the_experiment() {
-    let h = mount(true, "low");
+fn details_shows_and_folds_the_work() {
+    let h = mount("low");
     h.wait_for("Running command");
     h.leader("d");
     h.wait_for("npm test");
     h.leader("d");
     h.wait_gone("npm test");
-
-    let off = mount(false, "low");
-    assert_eq!(off.tui.keymap.dispatch("session.details", None), RunResult::NotFound);
-    assert!(!off.app.text().contains("Running command"), "{}", off.app.text());
 }
 
-/// With the experiment on, Medium folds as Low does without it, and High as Medium.
+/// Medium folds the run as classic Low (one activity header), and High as classic Medium (grouped reads, inline shell).
 #[test]
 fn medium_and_high_fold_as_the_level_below_them() {
-    assert_eq!(screen(true, "medium"), screen(false, "low"));
-    assert_eq!(screen(true, "high"), screen(false, "medium"));
+    let medium = mount("medium").wait_for("⋯ 1 read");
+    assert!(!medium.contains("a.rs") && !medium.contains("npm test") && !medium.contains("Explored:"), "{medium}");
+    let high = mount("high").wait_for_all(&["Explored: 1 read", "npm test"]);
+    assert!(!high.contains("a.rs"), "{high}");
 }
 
 /// While the reader has Quiet's live line in view, it counts the background work and the footer's pill does not; once
@@ -190,7 +173,7 @@ fn medium_and_high_fold_as_the_level_below_them() {
 /// runs where the session ran before it moved.
 #[test]
 fn the_live_line_and_the_pill_never_count_the_work_together() {
-    let h = mount(true, "low");
+    let h = mount("low");
     shell_started(&h);
     // A change to the live line shows once it held 400 ms.
     h.app.advance(Duration::from_millis(1));
@@ -212,7 +195,7 @@ fn the_live_line_and_the_pill_never_count_the_work_together() {
 /// Work that began while another verbosity showed is on Quiet's live line as soon as Quiet comes back.
 #[test]
 fn quiet_reads_the_work_again_as_it_comes_back() {
-    let h = mount(true, "low");
+    let h = mount("low");
     h.wait_for("Running command");
     verbosity(&h, "medium");
     shell_started(&h);
@@ -228,7 +211,7 @@ fn row(h: &support::Harness, text: &str) -> Option<u16> {
 /// `<leader>d` keeps the prompt that message navigation put at the view's top there, though navigation ends.
 #[test]
 fn details_keeps_the_prompt_navigation_put_on_top() {
-    let h = mount_with(true, "low", turns(2, |turn| if turn == 2 { 30 } else { 0 }), "Answer 2.");
+    let h = mount_with("low", turns(2, |turn| if turn == 2 { 30 } else { 0 }), "Answer 2.");
     h.dispatch("session.messages_last_user");
     h.wait("the last prompt on top", || row(&h, "Question 2").is_some_and(|row| row <= 3));
     h.leader("d");
@@ -239,7 +222,7 @@ fn details_keeps_the_prompt_navigation_put_on_top() {
 /// Folding Quiet's work with only a group in view keeps the prompt above it on its line, and the rows around it.
 #[test]
 fn folding_the_work_with_only_a_group_in_view_keeps_the_rows_around_it() {
-    let h = mount_with(true, "low", turns(30, |turn| if turn <= 5 { 30 } else { 1 }), "Answer 30.");
+    let h = mount_with("low", turns(30, |turn| if turn <= 5 { 30 } else { 1 }), "Answer 30.");
     h.dispatch("session.first");
     h.wait("the first prompt on top", || row(&h, "Question 1").is_some_and(|row| row <= 3));
     let on_top = |h: &support::Harness| row(h, "Question 3").is_some_and(|row| row <= 1);
@@ -266,7 +249,7 @@ fn folding_the_work_with_only_a_group_in_view_keeps_the_rows_around_it() {
 /// both, counts the work wherever the reader is.
 #[test]
 fn the_pill_or_the_line_counts_the_work_as_the_views_height_changes() {
-    let h = mount(true, "low");
+    let h = mount("low");
     shell_started(&h);
     h.app.advance(Duration::from_millis(1));
     h.app.advance(Duration::from_millis(400));
@@ -291,7 +274,7 @@ fn the_pill_or_the_line_counts_the_work_as_the_views_height_changes() {
 fn details_shows_the_footers_in_full_beside_the_work() {
     let mut messages = turns(2, |_| 1);
     messages[0]["error"] = json!({ "type": "aborted", "message": "Step interrupted" });
-    let h = mount_with(true, "low", messages, "Answer 2.");
+    let h = mount_with("low", messages, "Answer 2.");
     status(&h, SessionStatus::Idle);
     h.app.advance(Duration::from_millis(500));
     let screen = h.app.text();
@@ -306,12 +289,11 @@ fn details_shows_the_footers_in_full_beside_the_work() {
     assert!(screen.contains("Interrupted") && !screen.contains("Build ·"), "{screen}");
 }
 
-fn mount_animated(quiet: bool, messages: Value, ready: &str) -> support::Harness {
+fn mount_animated(messages: Value, ready: &str) -> support::Harness {
     let config = json!({
         "animations": true,
         "tabs": { "enabled": false },
         "session": { "sidebar": "hide", "verbosity": "low" },
-        "experimental": { "quiet-transcript": quiet },
     });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
@@ -347,12 +329,11 @@ fn glyph_fg(h: &support::Harness, needle: &str) -> opentui::style::Color {
     frame.cell(x as u32, y as u32).unwrap().fg
 }
 
-/// Without Kitty graphics, Quiet's live line renders neutral Braille for working states and amber `↻` for retry,
-/// and stays gated behind `experimental["quiet-transcript"]`.
+/// Without Kitty graphics, Quiet's live line renders neutral Braille for working states and amber `↻` for retry.
 #[test]
-fn quiet_live_line_renders_neutral_amber_and_stays_gated() {
+fn quiet_live_line_renders_neutral_and_amber() {
     for (retry, expected, amber) in [(false, "⠋ Running command", false), (true, "↻ Waiting to retry", true)] {
-        let h = mount_with(true, "low", single_tool("shell", retry), "Working on it.");
+        let h = mount_with("low", single_tool("shell", retry), "Working on it.");
         h.wait_for(expected);
         let fg = glyph_fg(&h, expected);
         if amber {
@@ -361,16 +342,12 @@ fn quiet_live_line_renders_neutral_amber_and_stays_gated() {
             assert!(fg.r == fg.g && fg.g == fg.b, "working glyph should be neutral: {fg:?}");
         }
     }
-
-    let off = mount_with(false, "low", single_tool("shell", false), "Working on it.");
-    let off_screen = off.app.text();
-    assert!(off_screen.contains("⋯ Running command") && !off_screen.contains("⠋ Running command"), "{off_screen}");
 }
 
 /// Theme switches re-color Quiet's live line in place and navigating away unmounts it cleanly.
 #[test]
 fn quiet_live_line_recolors_and_clears_on_unmount() {
-    let h = mount_with(true, "low", single_tool("shell", false), "Working on it.");
+    let h = mount_with("low", single_tool("shell", false), "Working on it.");
     h.wait_for("⠋ Running command");
     let dark_fg = glyph_fg(&h, "⠋ Running command");
     assert!(h.tui.theme.borrow_mut().set_mode(Some(opencode_tui_ui::theme::ThemeMode::Light), false));
@@ -389,7 +366,7 @@ fn quiet_live_line_recolors_and_clears_on_unmount() {
 /// a permission request hides it immediately even mid-fade-out.
 #[test]
 fn quiet_live_line_fades_out_on_finish_and_hides_immediately_on_permission() {
-    let h = mount_animated(true, single_tool("shell", false), "Working on it.");
+    let h = mount_animated(single_tool("shell", false), "Working on it.");
     h.wait_for("Running command");
     status(&h, SessionStatus::Idle);
     // Still settling at 300 ms, mid-fade-out at 500 ms (400 ms settle + ~100 ms of 240 ms fade).
@@ -424,7 +401,7 @@ fn quiet_live_line_fades_out_on_finish_and_hides_immediately_on_permission() {
 /// permission request hides the pill immediately.
 #[test]
 fn scrolled_up_solo_working_pill_hides_on_permission() {
-    let h = mount(true, "low");
+    let h = mount("low");
     h.wait_for("Running command");
     for _ in 0..3 {
         h.dispatch("session.line.up");
@@ -461,7 +438,6 @@ fn child_strip_omits_duplicate_left_spinner_in_quiet() {
         "animations": false,
         "tabs": { "enabled": false },
         "session": { "sidebar": "hide", "verbosity": "low" },
-        "experimental": { "quiet-transcript": true },
     });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),

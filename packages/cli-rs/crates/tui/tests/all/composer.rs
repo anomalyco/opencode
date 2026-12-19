@@ -183,7 +183,7 @@ fn mount_routes(endpoint: Option<Endpoint>, routes: Vec<MemoryRoute>) -> Harness
         None => Arc::new(memory.clone()),
     };
     let deps = Deps {
-        config: support::config(support::decode(r#"{"animations":false}"#)),
+        config: support::config(support::decode(r#"{"animations":false,"session":{"verbosity":"medium"}}"#)),
         roots: support::roots(paths, CHANNEL),
         events: true,
         ..support::deps(transport)
@@ -464,7 +464,11 @@ impl support::Mounted for Harness {
 /// its tab and the terminal its connection, and each cell equals them mounted in the new theme.
 #[test]
 fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
-    support::assert_restyles_in_place(mount, |_| {}, |screen| screen.contains("1 queued"));
+    support::assert_restyles_in_place(
+        mount,
+        |_| {},
+        |screen| screen.contains("1 queued") && screen.contains("1 agent"),
+    );
     support::assert_restyles_in_place(
         mount,
         |harness| {
@@ -481,7 +485,7 @@ fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
             assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"] == "pty_1"));
             support::wait_for(&harness.app, TERMINAL_TEXT);
         },
-        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal"),
+        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal") && screen.contains("1 agent"),
     );
 }
 

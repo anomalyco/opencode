@@ -124,7 +124,7 @@ fn compactions_show_their_status_summary_and_queue() {
         "id": "msg_9", "type": "compaction", "sessionID": ID, "time": { "created": 6000 },
         "payload": {}, "delivery": "queue",
     })];
-    let h = open(40, session(json!({})), messages, inbox, Info::default());
+    let h = open(40, session(json!({})), messages, inbox, folding("medium"));
     // With no config, the completed summary is folded.
     let screen = h.wait_for_all(&[
         "─ + Compaction · 1.3K in · 300 out ─",
@@ -294,7 +294,7 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
             "metadata": { "source": "shell", "state": "completed" },
         }),
     ];
-    let h = open(50, session(json!({})), messages, Vec::new(), Info::default());
+    let h = open(50, session(json!({})), messages, Vec::new(), folding("medium"));
     let screen = h.wait_for("Explore: Review");
     // A long completion summary is cut to the row.
     let finished = screen.lines().find(|line| line.contains("Shell finished")).unwrap_or_default();
@@ -776,7 +776,7 @@ fn a_wrapped_url_in_a_prompt_opens_in_full_from_any_row_without_the_message_dial
     assert_eq!(capture.0.opened.borrow().len(), 1);
 }
 
-/// Without the quiet-transcript experiment, an open group's rows follow its calls in order as one comes, changes in
+/// An open group's rows follow its calls in order as one comes, changes in
 /// place, waits on a permission request after the group, and comes back to its place (`GroupView::children`).
 #[test]
 fn an_open_groups_rows_follow_its_calls_in_place() {
@@ -789,6 +789,8 @@ fn an_open_groups_rows_follow_its_calls_in_place() {
     let reads = json!([read("call_a", "/project/alpha.rs"), read("call_b", "/project/beta.rs")]);
     let messages = vec![user("msg_1", 1000, "Look"), assistant("msg_2", 2000, reads)];
     let h = open(30, session(json!({})), messages, Vec::new(), folding("high"));
+    h.wait_for("Exploring: 2 reads");
+    h.leader("d");
     in_order(&h.wait_for("beta.rs"), &["alpha.rs", "beta.rs"]);
     let call = |seq: u64, kind: &str, data: Value| {
         h.apply(

@@ -1,4 +1,4 @@
-//! Quiet, Low verbosity's transcript with the `quiet-transcript` experiment on: all the prose, and one live line while
+//! Quiet, Low verbosity's transcript: all the prose, and one live line while
 //! the newest reply works.
 //!
 //! A reply is everything shown for one request, up to the next real input, with the continuations its agents and
@@ -321,7 +321,7 @@ impl Tail {
         let app = cx.app;
         row.visible(false);
         let colors = ActivityColors::new(cx.theme, page_background(cx.tui, cx.theme));
-        let sprites = cx.tui.frame.activity(app);
+        let sprites = cx.tui.frame.activity.clone();
         let resolve_tui = cx.tui.weak();
         let resolve = Box::new(move || {
             resolve_tui.upgrade().map_or((None, false), |tui| crate::frame::ring::activity_placeholders(&tui))
@@ -742,7 +742,7 @@ impl Pill {
     pub(crate) fn new_on(tui: &Tui, theme: &opencode_tui_ui::theme::Theme, background: Color, slot: &View) -> Rc<Self> {
         let app = &tui.app;
         let colors = ActivityColors::new(theme, background);
-        let sprites = tui.frame.activity(app);
+        let sprites = tui.frame.activity.clone();
         let resolve_tui = tui.weak();
         let resolve = Box::new(move || {
             resolve_tui.upgrade().map_or((None, false), |tui| crate::frame::ring::activity_placeholders(&tui))

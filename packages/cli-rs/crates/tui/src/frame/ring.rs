@@ -96,7 +96,7 @@ pub(crate) fn forget_placeholders(tui: &Tui) {
 }
 
 fn current_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
-    let fallback = tui.frame.ring.cell.get().or_else(|| tui.frame.activity_if_init().and_then(|s| s.cell()));
+    let fallback = tui.frame.ring.cell.get().or_else(|| tui.frame.activity.cell());
     // OpenTUI 0.9.14 (opentui#2268) leaves single-cell U+10EEEE placeholders outside OSC 66 explicit width.
     let target = match way_cached(tui, fallback, true) {
         Way::Placeholders(cell, tmux) => Some(KittyTarget { cell, tmux }),
@@ -173,9 +173,7 @@ pub(crate) fn image_id(process: u32, count: u32) -> u32 {
 /// terminal keeps them. Deletes them and has the footer ask again.
 pub(crate) fn lost(tui: &Tui) {
     forget(tui, matches!(way(tui), Way::Placeholders(_, true)));
-    if let Some(activity) = tui.frame.activity_if_init() {
-        activity.lost();
-    }
+    tui.frame.activity.lost();
     tell(tui);
 }
 
