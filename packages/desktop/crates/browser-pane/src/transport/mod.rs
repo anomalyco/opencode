@@ -3,7 +3,6 @@
 
 mod answers;
 mod cpu_slots;
-#[cfg(not(target_os = "linux"))]
 mod line;
 mod mux;
 #[allow(unsafe_code)]
@@ -12,6 +11,9 @@ mod paint;
 mod proc;
 
 pub(crate) use cpu_slots::SharedCpuSlots;
+#[cfg(target_os = "linux")]
+pub(crate) use line::{FALLBACK_SHRINK_CAP, LARGE_LINE_BYTES, RX_READ_BUF_BYTES, RxBufGauge, RxBufShrink};
+pub(crate) use line::rx_buf_bytes;
 pub(crate) use mux::{AttachExisting, MuxBinding, MuxBindingSlot, try_attach_existing};
 pub(crate) use os_proc::SidecarId;
 pub(crate) use paint::{PaintEvent, paint_event};
@@ -38,7 +40,7 @@ use crate::protocol::{EngineMsg, HostMsg, PointerBtn};
 
 use answers::{Answers, expects_answer};
 #[cfg(not(target_os = "linux"))]
-use line::{BoundedLine, RxBufShrink, read_bounded_wire_line};
+use line::{BoundedLine, RX_READ_BUF_BYTES, RxBufGauge, RxBufShrink, read_bounded_wire_line};
 use paint::{WirePaint, WirePaintBytes, parse_cpu_frame_bytes, push_shared};
 
 #[cfg(unix)]
@@ -682,24 +684,26 @@ pub(crate) fn wire_stream(
         #[cfg(target_os = "linux")]
         let mut reader = crate::fd_lines::FdLines::new(reader_stream);
         #[cfg(not(target_os = "linux"))]
-        let mut reader = BufReader::new(reader_stream);
+        let mut reader = BufReader::with_capacity(RX_READ_BUF_BYTES, reader_stream);
         #[cfg(target_os = "linux")]
         let mut frames = crate::dmabuf::Frames::None;
         #[cfg(not(target_os = "linux"))]
-        let (mut raw_buf, mut rx_shrink) = (Vec::<u8>::new(), RxBufShrink::default());
+        let (mut raw_buf, mut rx_shrink, mut rx_gauge) = (Vec::<u8>::new(), RxBufShrink::default(), RxBufGauge::default());
         loop {
             #[cfg(target_os = "linux")]
-            let (line_bytes, line_at) = {
-                let Ok((bytes, at)) = reader.read_line_bytes() else { break };
-                if bytes.is_empty() || !session.is_live() { break; }
-                (bytes, at)
+            let (line_bytes, line_at) = match reader.read_line_bytes() {
+                Ok((bytes, _)) if bytes.is_empty() || !session.is_live() => break,
+                Ok(pair) => pair,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) && session.is_live() => continue,
+                Err(_) => break,
             };
             #[cfg(not(target_os = "linux"))]
             let line_bytes: &[u8] = {
                 rx_shrink.prepare(&mut raw_buf, reader.get_ref());
+                rx_gauge.record(raw_buf.capacity());
                 match read_bounded_wire_line(&mut reader, &mut raw_buf) {
                     BoundedLine::Line if !session.is_live() => break,
-                    BoundedLine::Line => {}
+                    BoundedLine::Line => rx_gauge.record(raw_buf.capacity()),
                     BoundedLine::Oversized | BoundedLine::Timeout if !session.is_live() => break,
                     BoundedLine::Oversized | BoundedLine::Timeout => continue,
                     BoundedLine::Eof => break,

@@ -656,8 +656,91 @@ mod native {
             self.workspace_panes.browser.host.navigate_with_policy(id, &resolved, false);
         }
 
+        /// Reloads browser tab `id`, waking hibernated tabs and reopening isolated preview tabs
+        /// whose one-shot hidden-entry grant was consumed, whose last load failed or was denied,
+        /// or whose backing engine tab is absent. Refuses agent- or plugin-driven reloads on
+        /// hidden-entry previews instead of re-minting a fresh one-shot preview grant.
+        pub(crate) fn reload_browser_tab(&mut self, id: u64, ignore_cache: bool, agent_driven: bool) {
+            let mut hidden_blocked = false;
+            let preview_reopen = self.workspace_panes.browser.host.tab(id).and_then(|t| {
+                let spec = t.preview_spec.as_ref()?;
+                let hidden_entry = preview_spec_is_hidden(spec);
+                if hidden_entry && (agent_driven || t.prompts.agent_driven) {
+                    hidden_blocked = true;
+                    return None;
+                }
+                if t.residency().is_hibernated() || t.url.is_empty() || t.url == "about:blank" {
+                    return None;
+                }
+                let needs_reopen = hidden_entry
+                    || !t.has_engine_tab()
+                    || t.load_error.is_some()
+                    || t.refusal.as_deref() == Some("browser.preview.restricted");
+                needs_reopen.then(|| (t.url.clone(), spec.clone()))
+            });
+            if hidden_blocked {
+                self.workspace_panes.browser.host.set_mock_refusal(id, "browser.preview.restricted");
+                return;
+            }
+            super::rpc::wake_tab_suspended(self, id);
+            self.workspace_panes.browser.host.clear_refusal(id);
+            self.workspace_panes.browser.proxy_wake_tried.remove(&id);
+            if self.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
+                self.wake_browser_tab(id, self.active_browser_tab_id() == Some(id));
+                return;
+            }
+            if let Some((display_url, spec)) = preview_reopen {
+                let owner = self.browser_tab_owner(id).map(|(k, sid)| (k.clone(), sid.to_owned()));
+                let owner_srv = owner.as_ref().map(|(k, _)| k);
+                let sid = owner.as_ref().map(|(_, s)| s.as_str());
+                self.reopen_resolved_preview_tab_for(id, owner_srv, sid, &display_url, spec);
+                return;
+            }
+            self.ensure_preview_binding(id);
+            if ignore_cache {
+                self.workspace_panes.browser.host.reload_ignore_cache(id);
+            } else {
+                self.workspace_panes.browser.host.reload(id);
+            }
+        }
+
+        /// Reloads the routed session's currently visible, non-blank browser tab, if any.
+        pub(crate) fn reload_visible_browser_tab(&mut self) -> bool {
+            if self.settings_open()
+                || self.window.is_settings()
+                || self.window.hidden
+                || self.workspace_panes.browser.visibility.window.is_hidden()
+            {
+                return false;
+            }
+            let Some(id) = super::prompts::active_open_browser_tab_id(self) else {
+                return false;
+            };
+            let has_page = self
+                .workspace_panes
+                .browser
+                .host
+                .tab(id)
+                .is_some_and(|t| !t.url.is_empty() && t.url != "about:blank");
+            if !has_page {
+                return false;
+            }
+            self.reload_browser_tab(id, false, false);
+            true
+        }
+
         pub fn start_browser_install(&mut self) {
             self.workspace_panes.browser.host.start_install();
+        }
+    }
+
+    fn preview_spec_is_hidden(spec: &browser_pane::PreviewSpec) -> bool {
+        use browser_pane::PreviewSpec;
+        use browser_pane::policy::preview::{is_hidden_or_secret_path, root_is_windows};
+        match spec {
+            PreviewSpec::Local { document, .. } => is_hidden_or_secret_path(document, cfg!(windows)),
+            PreviewSpec::Remote { root, document, .. } => is_hidden_or_secret_path(document, root_is_windows(root)),
+            PreviewSpec::Artifact { .. } => false,
         }
     }
 }

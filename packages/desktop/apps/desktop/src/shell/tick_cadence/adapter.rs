@@ -6,6 +6,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod browser;
 mod cert;
+mod fast_exit;
+
+pub(crate) use fast_exit::{FastExitState, try_certify_fast_exit, try_fast_exit};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

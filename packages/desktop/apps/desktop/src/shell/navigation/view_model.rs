@@ -276,11 +276,20 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
     }
 
-    let pinned_roots: Vec<usize> = input
-        .pins
-        .iter()
-        .filter_map(|k| by_key.get(k.as_str()).copied().filter(|&idx| zones[idx] == Some(Zone::Pinned)))
-        .collect();
+    let mut pinned_roots: Vec<usize> = Vec::new();
+    let mut hidden_pins = Vec::new();
+    for k in &input.pins {
+        if let Some(&idx) = by_key.get(k.as_str()) {
+            match zones[idx] {
+                Some(Zone::Pinned) => pinned_roots.push(idx),
+                Some(Zone::Hidden) => {
+                    let s = &input.sessions[idx];
+                    hidden_pins.push((s.server.clone(), s.id.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
     let pinned_entries = flatten.flatten_roots(pinned_roots);
     let hidden_entries = build_entries(hidden_list, &cmp_recent);
 
@@ -507,7 +516,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         let shelf = if shelf_idx.is_some() { build_lines(&sections, true) } else { (Rc::clone(&inline.0), inline.1) };
         (inline, shelf)
     };
-    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx }
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, hidden_pins: Rc::from(hidden_pins) }
 }
 
 /// Carries each session row's `epoch` over from `prev` and bumps it on the rows that jumped
@@ -625,6 +634,7 @@ pub(super) fn try_patch_selection(
         lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
         lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
         shelf_idx: prev_list.shelf_idx,
+        hidden_pins: Rc::clone(&prev_list.hidden_pins),
     })
 }
 
@@ -710,6 +720,7 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
         lines_inline,
         lines_shelf,
         shelf_idx: prev_list.shelf_idx,
+        hidden_pins: Rc::clone(&prev_list.hidden_pins),
     })
 }
 

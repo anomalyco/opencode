@@ -557,11 +557,9 @@ impl App {
             }
         }
         let _guard = Guard(POLL_SURFACES.replace(PollSurfaces::Empty));
-        let changed = opencode_feature_panels::keys::poll_panels_deferred(
-            self,
-            tx,
-            defer_route_settle,
-        );
+        let changed = crate::plugin_host::with_surface_version_cache(|| {
+            opencode_feature_panels::keys::poll_panels_deferred(self, tx, defer_route_settle)
+        });
         let next = if !changed && !defer_route_settle && side_quiet(self) {
             match self.panel_session_id() {
                 None => None,

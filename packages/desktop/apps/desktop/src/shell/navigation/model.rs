@@ -531,6 +531,8 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
+    /// Pinned sessions placed in `Zone::Hidden` (including subagents hidden via a hidden ancestor).
+    pub hidden_pins: Rc<[(ServerKey, SharedStr)]>,
 }
 
 impl ListView {

@@ -206,6 +206,11 @@ fn split_needs_poll(s: &App) -> bool {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(ConnectSplit::needs_poll)
 }
 
+#[inline]
+pub(crate) fn is_idle(s: &App) -> bool {
+    !any_direct_open_untracked(s) && !split_needs_poll(s)
+}
+
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn wake_app(s: &App) {
     if let Some(waker) = rune::Tracked::untracked(&s.waker).as_ref() { waker(); }
@@ -657,6 +662,16 @@ pub(crate) fn key_mcp(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     false
+}
+
+/// Whether `which` is currently open or showing a lazy-loading fallback placeholder.
+pub(crate) fn is_overlay_open(s: &App, which: SplitOverlay) -> bool {
+    let split = s.kernel.slots.get(&CONNECT_SPLIT);
+    if split.slot.value().is_some() {
+        has_direct_open(s, which)
+    } else {
+        split.pending_modal.which() == Some(which) || has_direct_open(s, which)
+    }
 }
 
 /// Renders a Connect or MCP overlay through [`LazyView`], showing a themed `oc-2` modal skeleton

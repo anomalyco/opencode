@@ -403,6 +403,10 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::Reload => {
             s.resync_shared();
             s.resync_view();
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.reload_visible_browser_tab() {
+                tx.instant();
+            }
         }
         Act::DevTools => {
             crate::knobs::toggle(s, tx);

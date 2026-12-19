@@ -87,6 +87,14 @@ pub(crate) fn has_backlog(s: &App, key: &ServerKey) -> bool {
         .is_some_and(|slot| slot.phases.borrow().contains_key(key))
 }
 
+/// True when `STREAM_BACKLOG` holds any queued drain phase or a catch-up machine needing poll.
+#[inline]
+pub(crate) fn has_backlog_or_catch_up(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&STREAM_BACKLOG).is_some_and(|slot| {
+        !slot.phases.borrow().is_empty() || slot.catch_up.borrow().needs_poll()
+    })
+}
+
 /// Approximate heap bytes retained by queued `DrainPhase::DrainingHeard` backlogs across active
 /// and parked servers, deduplicating `Rc<Heard>` against `seen`.
 #[cfg(feature = "perf-monitor")]

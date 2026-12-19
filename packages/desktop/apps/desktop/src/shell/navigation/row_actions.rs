@@ -189,10 +189,10 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             continue;
         }
         count += 1;
-        let (srv, id, activity, pinned, unhide) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned, target.unhide);
+        let (srv, id, activity, pinned, unread, unhide) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned, target.unread, target.unhide);
         let (glyph, label) = match act {
             RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
-            RowAction::MarkRead => (&ic::CHECK, if target.unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
+            RowAction::MarkRead => (&ic::CHECK, if unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
             RowAction::HideUntilReply if unhide => (&EYE, t!("sidebar.recent.unhide")),
             RowAction::HideUntilReply => (&EYE_OFF, t!("rune.navigation.rowAction.hide")),
         };
@@ -219,8 +219,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                     }
                     RowAction::MarkRead => {
                         let target = Target::on(&srv, &id, Spot::Row);
-                        let cmd = if crate::session_menu::unread::manual(s, &srv, &id) { "read" } else { "unread" };
-                        crate::session_menu::run(s, &target, cmd, tx);
+                        crate::session_menu::run(s, &target, if unread { "read" } else { "unread" }, tx);
                     }
                     RowAction::HideUntilReply if unhide => super::hide::unhide(s, &srv, &id),
                     RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {

@@ -251,6 +251,14 @@ pub(crate) fn cancel_pending_new_session_for_current(s: &mut App) {
     cancel_for_server(s, &server);
 }
 
+/// True while a pending new-session request is waiting on a server directory.
+#[inline]
+pub(crate) fn has_pending_new_session(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&SERVER_DIRECTORIES).is_some_and(|d| {
+        matches!(d.new_session_retry, NewSessionRetry::AwaitingDirectory { .. })
+    })
+}
+
 /// Completes a queued `App::new_session` once a `DefaultDirectory` reply arrives, or clears it if
 /// the window left Home/Settings, switched servers, or lost its request channel. Runs on the
 /// active window checkout from `App::resolve_landing` so parked `.per_server` replies never open a

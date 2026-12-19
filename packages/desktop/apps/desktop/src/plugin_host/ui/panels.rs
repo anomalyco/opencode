@@ -14,7 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use super::panel_cache::{AnswerKeyRef, ListedKeyRef, deps_may_reenter};
-pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, DepDeduper, Listed, ListedKey, answer_key_session, hash_cached_deps};
+pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, DepDeduper, Listed, ListedKey, answer_key_session, has_side_width_dep, hash_cached_deps};
 use super::surfaces::{render_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;
@@ -324,16 +324,6 @@ fn browser_drag_exempt(app: &App, plugin: &str, tab_id: &str) -> bool {
 }
 #[cfg(target_arch = "wasm32")]
 fn browser_drag_exempt(_: &App, _: &str, _: &str) -> bool { false }
-
-/// Whether any mounted plugin surface or cached panel/titlebar/pill query reads `Dep::SideWidth`.
-pub(crate) fn has_side_width_dep(app: &App) -> bool {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    plugins.running().any(|(_, p)| p.half.reads.borrow().values().any(|d| d.contains(&cx::Dep::SideWidth)))
-        || plugins.panel_answers.borrow().values().any(|(_, _, d)| d.contains(&cx::Dep::SideWidth))
-        || plugins.panel_listed.borrow().values().any(|l| l.reads.contains(&cx::Dep::SideWidth))
-        || plugins.pill_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth))
-        || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth))
-}
 
 /// Only the displayed tab consumes dimensions. Use the same resolved fallback as
 /// pane_box, without re-entering plugin list callbacks from a pointer move.

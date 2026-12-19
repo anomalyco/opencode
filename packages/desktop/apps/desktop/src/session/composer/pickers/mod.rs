@@ -560,6 +560,15 @@ impl App {
         }
     }
 
+    /// True while any prompt sent from this window is still awaiting pick-echo settlement.
+    #[inline]
+    pub(crate) fn has_sent_picks(&self) -> bool {
+        self.kernel
+            .slots
+            .try_untracked(&SENT_PICKS)
+            .is_some_and(|p| !p.0.is_empty())
+    }
+
     /// The server has a prompt this window sent with a pick: the session runs with that edit, so
     /// it goes and the session follows changes made elsewhere. The outbox is every window's, so
     /// the release lands in the window holding the pick whichever one heard back first; a failed
