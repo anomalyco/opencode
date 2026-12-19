@@ -317,8 +317,10 @@ opt-level = 0
 # What ships, and what timing measures (build it with apps/desktop/scripts/release.ps1, which adds the
 # profile-guided optimisation profile): the whole program optimised as one (fat LTO, one codegen unit).
 # Default to `opt-level = "s"` instead of blanket `-O3` (matching upstream `anomalyco/rune`) to shrink
-# cold-code bloat, `SharedWS`, and first-run antivirus scan time while keeping the hot frame/render
-# crates below at `-O3`. `strip = "symbols"` is intentionally omitted: `apps/desktop/scripts/build-app.sh`
+# cold-code bloat, `SharedWS`, page faults, SHA-256 hashing, and `WinVerifyTrust` on the shipped
+# Windows DLL layout (and synchronous first-run Defender scanning on unseen one-file `.exe` builds,
+# `30-36 ms/MiB` per `apps/installer/scripts/package.ps1:132`), while keeping the 9 leaf crates below
+# at `-O3`. `strip = "symbols"` is intentionally omitted: `apps/desktop/scripts/build-app.sh`
 # extracts `opencode-desktop.dSYM.zip` via `dsymutil` before stripping and exits non-zero if `strip`
 # cannot shrink the binary (and `OPENCODE_RUNE_KEEP_SYMBOLS=1` / PGO training and `package-linux.sh`
 # already manage stripping at package time). No debug info: with it the one LTO module outgrew 28 GB.
@@ -337,8 +339,11 @@ incremental = false
 opt-level = 0
 debug = false
 
-# Keep compute-dense, frame-hot inner-loop leaf crates at -O3 while the rest of the workspace builds at
-# -Os (inherited by `release-quick`, `release-thin`, and `perf`).
+# Keep 9 small, compute-dense inner-loop leaf crates at -O3 (matching upstream `anomalyco/rune`'s 6
+# leaf crates plus `opencode-search`, `project-icon`, and `memchr`) while the rest of the workspace
+# builds at -Os (inherited by `release-quick`, `release-thin`, and `perf`). Larger crates (`rune-text`,
+# `rune-text-raster`, `rune-image`, `rune-render-core`, `rune-runtime-paint`) stay at -Os because
+# per-package overrides take precedence over `scripts/web.ps1`'s `--config profile.release.opt-level="z"`.
 [profile.release.package.rune-cpu-boot]
 opt-level = 3
 [profile.release.package.rune-motion]
@@ -350,16 +355,6 @@ opt-level = 3
 [profile.release.package.rune-shape]
 opt-level = 3
 [profile.release.package.rune-svg]
-opt-level = 3
-[profile.release.package.rune-text]
-opt-level = 3
-[profile.release.package.rune-text-raster]
-opt-level = 3
-[profile.release.package.rune-image]
-opt-level = 3
-[profile.release.package.rune-render-core]
-opt-level = 3
-[profile.release.package.rune-runtime-paint]
 opt-level = 3
 [profile.release.package.opencode-search]
 opt-level = 3
@@ -394,7 +389,6 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.rune-media-av]
 opt-level = "z"
-
 
 # A release build in minutes, for iterating on something you then time with `release`: 16 codegen units,
 # no cross-crate LTO. Not incremental: an optimised build's incremental state outlived a Rune bump and
@@ -456,7 +450,10 @@ debug = "line-tables-only"
 [profile.perf.package.rune-el]
 debug = "line-tables-only"
 
-# Skip size/speed codegen on cold non-hot crates in `perf` (-O0 avoids rustc 1.99.1's AArch64 -O1 bug).
+# Skip size/speed codegen on the 12 cold non-hot crates in `perf` (matching the `-Oz` list in
+# `release`; -O0 avoids rustc 1.99.1's AArch64 -O1 bug).
+[profile.perf.package.rune-highlights]
+opt-level = 0
 [profile.perf.package.rune-devtools]
 opt-level = 0
 [profile.perf.package.rune-shell]
@@ -466,6 +463,8 @@ opt-level = 0
 [profile.perf.package.rune-update]
 opt-level = 0
 [profile.perf.package.rune-wgsl]
+opt-level = 0
+[profile.perf.package.rune-media-av]
 opt-level = 0
 [profile.perf.package.wasmi]
 opt-level = 0
