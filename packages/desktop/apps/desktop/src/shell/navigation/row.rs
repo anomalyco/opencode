@@ -20,8 +20,10 @@ use crate::view::{INSTANT, UI_MED};
 mod design;
 mod items;
 mod nesting;
+mod pinned;
 
 pub(crate) use design::{Design, LINE_GAP, Shown, TWO_LINE_H};
+pub(crate) use pinned::PinDetails;
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 

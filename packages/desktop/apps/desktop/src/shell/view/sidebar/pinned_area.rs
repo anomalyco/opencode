@@ -12,6 +12,7 @@ use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::session_menu::{Spot, Target, preferences};
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use crate::shell::navigation::pin_drag::{self, PinDrag};
+use crate::shell::navigation::row::PinDetails;
 use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
 use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
@@ -331,6 +332,10 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let (drag_offset, drag_lifted) = if editing_field.is_none() { ctx.drag.state_for(&r.server, &r.session_id) } else { (0.0, false) };
     let panel_controls =
         d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
+    let details = PinDetails::of(s, &r.server, &r.session_id, d.project.map(|pr| pr.name.as_str()));
+    // The project's tile leads the row unless its name is shown, as on every other row; a
+    // shortcut hint still takes the tile's place.
+    let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
     let build_row = |editing: Option<El>| {
         let not_editing = editing.is_none();
         let show_draft = has_draft && not_editing;
@@ -360,11 +365,9 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             .focus_selected(d.active)
             .controls(if panel_controls { "panel-body" } else { "" })
             .w_full()
-            .h(28.0)
             .pl(8.0)
             .pr(4.0)
             .gap(8.0)
-            .center_y()
             .radius(6.0)
             .focus_inset(p)
             .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
@@ -387,22 +390,16 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
                 }
                 open_pin_menu(s, &pin_ctx, true, press, tx);
             })
-            .child(el().size(16.0, 16.0).center().child(avatar))
-            .child(title_el);
+            .children(leads.then(|| el().size(16.0, 16.0).center().child(avatar)));
         if d.muted || show_draft {
             item = item.description(super::pins::row_description(d.status, d.muted, show_draft));
         }
-        if show_draft {
-            item = item.child(el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        let draft = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        let item = details.lay_out(p, item, title_el, draft, mark, highlighted);
+        match drag_uid {
+            Some(uid) => pin_drag::attach_area(item, uid, drag_offset, drag_lifted),
+            None => item,
         }
-        if let Some(m) = mark {
-            // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
-            item = item.child(el().key("status").size(20.0, 20.0).center().child(m));
-        }
-        if let Some(uid) = drag_uid {
-            item = pin_drag::attach_area(item, uid, drag_offset, drag_lifted);
-        }
-        item
     };
     if let Some(field) = editing_field {
         return with_stack_key_parts(&["pin-", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
@@ -429,6 +426,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             ctx.show_hints,
         ),
         (d.title.as_str(), project_key, drag_offset.to_bits(), drag_lifted),
+        (&details, leads),
     )
         .hash(&mut h);
     with_stack_key_parts(&["pin-", r.server.as_str(), "\0", r.session_id.as_str()], |k| {

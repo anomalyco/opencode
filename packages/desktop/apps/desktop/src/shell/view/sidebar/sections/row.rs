@@ -263,7 +263,7 @@ fn tab_meta<'a>(
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
     let design = if draft { Design::Plain } else { Design::of(shown, grouped, false) };
     let wants_act = !draft && !preview_only && !actions.is_empty();
-    let (activity, archived) = if design.shows_time() || wants_act { session_facts(s, t) } else { (0, false) };
+    let (activity, archived) = if design.shows_time() || wants_act { session_facts(s, &t.server, &t.id) } else { (0, false) };
     let line2 = Line2 {
         design,
         project: if design.shows_project() { project_label(face.project, face.dir) } else { "" },
@@ -287,15 +287,15 @@ fn tab_meta<'a>(
 
 /// A session tab's last activity (as Recent dates its row) and whether it's archived, read on its
 /// own server without subscribing.
-fn session_facts(s: &App, t: &crate::tabs::Tab) -> (i64, bool) {
-    if t.server == *s.checkout.active_untracked() {
+pub(crate) fn session_facts(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> (i64, bool) {
+    if *server == *s.checkout.active_untracked() {
         let page = rune::Tracked::untracked(&s.recent_page);
-        return s.session_untracked(&t.id).map_or((0, false), |i| (page.time(i), i.is_archived()));
+        return s.session_untracked(id).map_or((0, false), |i| (page.time(i), i.is_archived()));
     }
     s.checkout
-        .with_parked_nav(&t.server, |link, _, _, _, _| {
+        .with_parked_nav(server, |link, _, _, _, _| {
             link.with_nav_data(|_, sessions, page, _, _, _, _, _| {
-                sessions.iter().find(|i| i.id.as_str() == t.id).map(|i| (page.time(i), i.is_archived()))
+                sessions.iter().find(|i| i.id.as_str() == id).map(|i| (page.time(i), i.is_archived()))
             })
         })
         .flatten()

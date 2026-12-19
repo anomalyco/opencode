@@ -238,6 +238,15 @@ rune_register::register!(SCENE_LIST: Scene = [
         sidebar_rows(s, false, false, false);
         pin_two(s);
     }),
+    // Pinned rows carry Show on row's details as every other row does.
+    ("sidebar-recent-pinned-time-project", |s| {
+        sidebar_rows(s, true, true, false);
+        pin_two(s);
+    }),
+    ("sidebar-manual-pinned-time-project", |s| {
+        manual_rows(s, true, true, false);
+        pin_two(s);
+    }),
     ("sidebar-manual", |s| {
         busy_scene(s);
         side_tabs(s);
