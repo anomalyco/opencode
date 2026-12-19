@@ -588,13 +588,15 @@ pub(super) fn drain_worker_msgs(app: &mut dyn BrowserRpcHost, started: Instant, 
                     }
                 }
             }
-            WorkerMsg::PluginsListed { server_key, session_id, generation, attempt, any } => {
+            WorkerMsg::PluginsListed { server_key, session_id, generation, attempt, any, browser_active } => {
                 let key = (server_key, session_id);
                 let st = app.rpc_mut();
                 if let Some(att) = st.sessions.get_mut(&key)
                     && att.generation == generation
                 {
-                    let effs = att.attach.step(AttachEvent::PluginsListed { attempt, any }, started);
+                    let effs = att
+                        .attach
+                        .step(AttachEvent::PluginsListed { attempt, any, browser_active }, started);
                     if !effs.is_empty() {
                         pending_effects.push((key, effs));
                     }
