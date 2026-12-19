@@ -61,7 +61,7 @@ export const registry = {
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
   session_credential:
-    "Pin a session to one of a provider's saved accounts, so two chats can run on two different API keys for the same provider at the same time. A session keeps one pin per integration, and an unpinned provider keeps using the active account.",
+    "Pin a session to one of a provider's saved accounts, so two chats can run on two different API keys, or two Claude Code logins, for the same provider at the same time. A session keeps one pin per integration, and an unpinned provider keeps using the active account.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

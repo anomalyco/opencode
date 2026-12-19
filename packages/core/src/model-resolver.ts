@@ -540,6 +540,13 @@ const nativeCredentialSettings = (model: RuntimeInfo, specifier: string, credent
   // The Azure plugin's request hooks replace this with an Entra ID token from the Azure CLI; it only gets the
   // request past the package's own credential check.
   if (model.providerID === Provider.ID.azure) return tokenSettings(specifier, "azure-cli")
+  // Claude Code keeps one account per folder, so a Session pinned to one of Claude Agent's accounts runs in that
+  // account's folder instead of the provider's list, and never rotates off it. An account left on the default folder
+  // names no folder, and leaves the provider's own list alone.
+  if (model.providerID === Provider.ID.claudeAgent) {
+    const configDir = credential.metadata?.configDir
+    if (typeof configDir === "string" && configDir.trim() !== "") return { configDir }
+  }
   return {}
 }
 

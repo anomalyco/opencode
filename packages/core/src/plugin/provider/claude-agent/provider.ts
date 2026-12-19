@@ -2,7 +2,9 @@ export * as ClaudeProvider from "./provider.js"
 
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { Integration } from "@opencode/schema/integration"
 import { Effect, Option, Schema, Stream } from "effect"
+import { Credential } from "../../../credential.js"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
 import type { ClaudeIO } from "./claude/io.js"
@@ -118,10 +120,26 @@ export const connection = Effect.fn("ClaudeProvider.connection")(function* (ctx:
   return ClaudeQueryOptions.connectionEnv({ settings: info.settings, headers: info.headers, body: info.body })
 })
 
-export const configDirs = Effect.fn("ClaudeProvider.configDirs")(function* (ctx: Context) {
+/**
+ * Every Claude Code folder opencode runs in: the ones configured on the provider, which a rate limit rotates
+ * through, and one per saved account, which a chat pinned to that account runs in alone. `ClaudeStatus` keeps a
+ * report from any of them, because all of them are this provider's own accounts.
+ */
+export const configDirs = Effect.fn("ClaudeProvider.configDirs")(function* (
+  ctx: Context,
+  credentials: Credential.Interface,
+) {
   const provider = yield* ctx.provider.get({ providerID: ID }).pipe(Effect.option)
-  if (Option.isNone(provider)) return []
-  return ClaudeQueryOptions.configDirs(provider.value.data.settings?.configDir)
+  const configured = Option.isNone(provider)
+    ? []
+    : ClaudeQueryOptions.configDirs(provider.value.data.settings?.configDir)
+  const saved = yield* credentials.list(Integration.ID.make(ID))
+  const accounts = ClaudeQueryOptions.configDirs(
+    saved.map((credential) =>
+      credential.value.type === "external" ? credential.value.metadata?.configDir : undefined,
+    ),
+  )
+  return Array.from(new Set([...configured, ...accounts]))
 })
 
 // Claude Code lists Fable under whatever name the chat was started with, and each account caches its own list, while a

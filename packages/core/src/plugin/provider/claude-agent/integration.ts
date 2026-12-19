@@ -2,6 +2,7 @@ export * as ClaudeIntegration from "./integration.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream, SubscriptionRef } from "effect"
+import { Flag } from "../../../flag.js"
 import type { IntegrationConnection } from "../../../integration/connection.js"
 import { ProviderRefresh } from "../refresh.js"
 import { ClaudeProbe } from "./claude/probe.js"
@@ -14,13 +15,34 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
   ctx: Context,
   status: ClaudeStatus.Interface,
 ) {
+  // Claude Code keeps one account per folder, so the folder is what makes a second connection a second account rather
+  // than another name for the first. Only a pinned Session reads it, so the question follows that flag.
+  const accounts = yield* Flag.enabled("session_credential")
   yield* ctx.integration.transform((editor) => {
     editor.update(ClaudeProvider.ID, (integration) => {
       integration.name = "Claude Agent"
     })
     editor.method.update({
       integrationID: ClaudeProvider.ID,
-      method: { id: METHOD_ID, type: "external", label: "Claude Agent" },
+      method: {
+        id: METHOD_ID,
+        type: "external",
+        label: "Claude Agent",
+        ...(accounts
+          ? {
+              form: [
+                {
+                  key: "configDir",
+                  type: "string",
+                  title: "Claude Code folder",
+                  description:
+                    "The folder holding this account's Claude Code login. Leave it empty for the default one. Sign another account in with `CLAUDE_CONFIG_DIR=<folder> claude auth login`, then connect again naming that folder.",
+                  placeholder: "~/.claude-work",
+                },
+              ],
+            }
+          : {}),
+      },
     })
   })
 
