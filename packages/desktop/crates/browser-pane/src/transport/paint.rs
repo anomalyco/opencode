@@ -124,7 +124,12 @@ fn decode_frame(width: u32, height: u32, encoded: &[u8]) -> Option<Vec<u8>> {
     if len == 0 || base64::encoded_len(len, true)? != encoded.len() {
         return None;
     }
-    base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|b| b.len() == len)
+    let mut out = vec![0u8; len];
+    base64::engine::general_purpose::STANDARD
+        .decode_slice(encoded, &mut out)
+        .ok()
+        .filter(|&n| n == len)
+        .map(|_| out)
 }
 
 #[cfg(windows)]
