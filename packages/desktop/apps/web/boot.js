@@ -365,6 +365,135 @@ function setStatus(next) {
   statusEl.textContent = next.key ? (localeState.kind === 'loading' ? '' : say(next.key)) : (next.text ?? '');
 }
 
+// ── iOS keyboard viewport realignment ────────────────────────────────────────────────────────
+// iOS keeps the layout viewport at full height for its keyboard and pans the visual
+// viewport up to reveal the focused field. Flicking the keyboard down dismisses it
+// while the field keeps focus, and WebKit often leaves that pan in place
+// (bugs.webkit.org/254861): everything docked at the bottom of the exact-fit page
+// (the skeleton composer, and the Rune canvas the app presents) then sits a
+// keyboard-height above the bottom edge, with its touch bar unreachable, and
+// nothing scrolls it back — the document is overflow-hidden with
+// overscroll-behavior:none. So when the keyboard has just closed and the two
+// viewports disagree, ask for the scroll position back: iOS treats the scrollTo
+// as a scroll and snaps the visual viewport to the layout viewport. This is the
+// Rune Web port of the former SolidJS app's `KeyboardInsets`
+// (`packages/app/src/runtime/platform/keyboard.ts`), whose safe-area zeroing the
+// Rust shell already reproduces via `keyboard_resizes_viewport`; the pan realign
+// and the shell cap below were the pieces that never carried over.
+// Browsers that honor interactive-widget=resizes-content (Chrome on Android,
+// Safari 27.3+) shrink the layout viewport instead, and a JS-owned exact-fit
+// shell (here `#shell-skeleton`, `position:fixed; inset:0` — the analog of the
+// old standalone `height:100vh` `#root`, deliberately not swapped to dvh: WebKit
+// excludes the safe-area insets from dvh in installed apps) would extend behind
+// the keyboard, so while the keyboard is open the skeleton is capped at the
+// visible area there. The Rune canvas needs no cap: Rune/winit sizes it on
+// window resize, and on resizes-visual browsers (this page's meta)
+// height + offsetTop already reaches the shell bottom, so the cap never engages.
+const KEYBOARD_MIN_PX = 100;
+const KEYBOARD_SETTLE_MS = 350;
+let keyboardViewportState = { kind: 'closed', baseline: document.documentElement.clientHeight };
+let keyboardRealignFrame = 0;
+const keyboardTimers = new Set();
+function keyboardEditing() {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLElement &&
+    (active.isContentEditable || active.matches('input:not([readonly]), textarea:not([readonly])'))
+  );
+}
+function keyboardDisplaced(viewport) {
+  return window.scrollY > 1 || viewport.offsetTop > 1 || viewport.pageTop - window.scrollY > 1;
+}
+function realignKeyboardViewport() {
+  keyboardRealignFrame = 0;
+  const viewport = window.visualViewport;
+  if (!viewport || viewport.scale > 1.01) return;
+  // Only act once the visual viewport is back near the full height: the resize
+  // can fire mid-animation, and while the keyboard is opening the height is
+  // still travelling. The settled check is also what makes the flick-dismiss
+  // case (focus retained, keyboard gone) reachable.
+  if (keyboardViewportState.baseline - viewport.height * viewport.scale > KEYBOARD_MIN_PX) return;
+  if (!keyboardDisplaced(viewport)) return;
+  if (window.scrollY > 1 || document.documentElement.scrollTop > 1) window.scrollTo(0, 0);
+  else window.scrollTo(window.scrollX || 0, window.scrollY || 0);
+}
+function scheduleKeyboardRealign() {
+  if (!keyboardRealignFrame) keyboardRealignFrame = requestAnimationFrame(realignKeyboardViewport);
+}
+function settleKeyboardViewport() {
+  // The resize can fire before the reported height catches up, so the first
+  // correction waits a frame and the second outlasts the dismiss animation.
+  scheduleKeyboardRealign();
+  const timer = setTimeout(() => {
+    keyboardTimers.delete(timer);
+    realignKeyboardViewport();
+  }, KEYBOARD_SETTLE_MS);
+  keyboardTimers.add(timer);
+}
+function stepKeyboardViewport(state, event) {
+  // `visible` is the scaled visual-viewport height; the open/closed call is
+  // made against the no-keyboard baseline because a resizes-content browser
+  // shrinks clientHeight itself while the keyboard is up. iOS retains the
+  // home-indicator inset above its keyboard (hence the 100px floor), and pinch
+  // zoom (scale > 1.01) never counts as a keyboard.
+  const visible = event.height * event.scale;
+  const isOpen = event.editing && state.baseline - visible > KEYBOARD_MIN_PX;
+  const baseline = !isOpen && event.scale <= 1.01 ? event.clientHeight : state.baseline;
+  const effects = [];
+  if (event.type === 'scroll') {
+    if (!isOpen) effects.push('realign');
+    return { state: { kind: isOpen ? 'open' : state.kind, baseline }, effects };
+  }
+  if (isOpen) effects.push('zero-inset', { type: 'cap-shell', visibleBottom: event.offsetTop + visible });
+  if (!isOpen) effects.push('restore-inset', 'release-shell');
+  if (state.kind === 'open' && !isOpen) effects.push('settle');
+  return { state: { kind: isOpen ? 'open' : 'closed', baseline }, effects };
+}
+function dispatchKeyboardViewport(event) {
+  const { state, effects } = stepKeyboardViewport(keyboardViewportState, event);
+  keyboardViewportState = state;
+  for (const effect of effects) {
+    if (effect === 'zero-inset') document.documentElement.style.setProperty('--safe-area-inset-bottom', '0px');
+    else if (effect === 'restore-inset') document.documentElement.style.removeProperty('--safe-area-inset-bottom');
+    else if (effect === 'realign') scheduleKeyboardRealign();
+    else if (effect === 'settle') settleKeyboardViewport();
+    else if (effect.type === 'cap-shell') {
+      if (!skeletonEl) continue;
+      if (skeletonEl.style.height || skeletonEl.getBoundingClientRect().height > effect.visibleBottom + KEYBOARD_MIN_PX) {
+        skeletonEl.style.height = `${Math.round(effect.visibleBottom)}px`;
+      }
+    } else if (effect === 'release-shell' && skeletonEl?.style.height) skeletonEl.style.height = '';
+  }
+}
+function watchKeyboardViewport() {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const reading = type => {
+    // iOS retains the home-indicator inset above its keyboard. Ignore pinch
+    // zoom and small viewport changes from browser chrome, not just focus.
+    const root = document.documentElement;
+    dispatchKeyboardViewport({
+      type,
+      editing: keyboardEditing(),
+      height: viewport.height,
+      scale: viewport.scale,
+      offsetTop: viewport.offsetTop,
+      clientHeight: root.clientHeight,
+    });
+  };
+  const sync = () => reading('sync');
+  const scroll = () => reading('scroll');
+  sync();
+  viewport.addEventListener('resize', sync);
+  viewport.addEventListener('scroll', scroll);
+  window.addEventListener('resize', sync);
+  document.addEventListener('focusin', sync);
+  document.addEventListener('focusout', sync);
+  // Page-lifetime listeners: boot.js never unmounts, so there is no cleanup
+  // counterpart (the old component unmounted with its route tree).
+}
+if (!needsSlash) watchKeyboardViewport();
+
 // ── Explicit locale catalog state machine (`idle | loading | fallback | loaded`) ─────────────
 function detectLocale() {
   const tags = PAGE.locales ?? [];
