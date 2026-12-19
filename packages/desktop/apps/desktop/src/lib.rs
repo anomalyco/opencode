@@ -417,6 +417,12 @@ pub(crate) const UNFOCUSED_FPS: f32 = 30.0;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
 
+/// Native desktop cold-memo budget for offscreen multi-tab `VirtualList` row memos (4 MiB / 2,048
+/// vs Rune's 512 KiB / 256 default); `wasm32` stays on 256 KiB / 64 (`anomalyco/rune#9494`).
+/// Shared by `rune_app`, `tab_profile`, and `drive` so headless harnesses match real windows.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const NATIVE_VIRTUAL_ROW_COLD_BUDGET: (u64, usize) = (4 << 20, 2048);
+
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native
 /// Metal backend (`RUNE_GPU_BACKEND=wgpu` draws with wgpu again, no rebuild).
 pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
@@ -495,9 +501,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = app.on_active_trim(App::active_trim);
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
-        // Retain offscreen multi-tab `VirtualList` row memos on native desktop (4 MiB / 2,048 vs
-        // 512 KiB / 256 default), keeping `wasm32` on 256 KiB / 64 (anomalyco/rune#9494).
-        .virtual_row_cold_budget(4 << 20, 2048)
+        .virtual_row_cold_budget(NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, NATIVE_VIRTUAL_ROW_COLD_BUDGET.1)
         .lazy_pua_fonts(lazy_pua_fonts())
         .on_open_files(diag_viewer::on_open_files);
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
