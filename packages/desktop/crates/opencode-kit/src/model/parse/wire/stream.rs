@@ -1,20 +1,26 @@
 //! Bounded-memory streaming fixture JSON parser.
 //!
 //! Splits the top-level `"messages"` map's per-session message arrays into single complete JSON
-//! elements without loading the whole file into RAM. Elements fitting inside the active `2 MiB`
-//! `BufReader` slice (~99%+ of messages) are scanned via SIMD `memchr(b'"')` and parsed directly
-//! in place with zero copy through [`crate::json::parse_utf8_with`] and
-//! `serde_json::Deserializer::from_str`. Only elements straddling a buffer boundary spill into a
-//! reusable `scratch` `Vec<u8>`. This keeps `&'de RawValue` zero-copy and avoids
-//! `serde_json::de::IoRead`'s byte-at-a-time overhead while letting [`crate::model::ColdStr`]
-//! compress each message as it streams in.
+//! elements without loading the whole file into RAM. Top-level non-message fields fitting inside
+//! the active `2 MiB` `BufReader` slice are parsed directly in place through
+//! [`crate::json::parse_utf8_with`] and `serde_json::Deserializer::from_str`, spilling into a
+//! reusable `scratch` `Vec<u8>` only when straddling a buffer boundary. Message-array elements are
+//! scanned via SIMD `memchr(b'"')` and copied into a reusable batch buffer that flushes into
+//! [`super::parallel::BatchPool`] after appending a complete element once the batch reaches
+//! `8 MiB` or `128` elements (so a single oversized element may transiently exceed `8 MiB`;
+//! retained capacity is trimmed back to `8 MiB` whenever it grows past `16 MiB`). On `wasm32`,
+//! each element flushes immediately so no extra batch is queued. Completed buffered envelopes are
+//! always flushed before returning a later delimiter, EOF, or I/O error so earlier decode errors
+//! and user-message side effects keep sequential precedence.
 
 use std::io::{BufRead, BufReader, Read};
 
-use serde::de::{self, Deserializer as _};
+use serde::de;
 use serde_json::{Map, Value};
 
-use super::envelope::{EnvVisitor, OptEnvelope};
+use super::parallel::{
+    BatchPool, PARALLEL_BATCH_BYTES, PARALLEL_BATCH_ITEMS,
+};
 use super::{DataField, FixtureMessages, finalize_messages};
 use crate::model::{Message, SharedStr};
 
@@ -72,6 +78,9 @@ fn read_messages_map<R: BufRead>(
     src: &mut R,
     scratch: &mut Vec<u8>,
 ) -> Result<FixtureMessages, serde_json::Error> {
+    let mut pool = BatchPool::new();
+    let mut batch_buf = Vec::new();
+    let mut ranges = Vec::new();
     match peek_non_ws(src)? {
         Some(b'{') => src.consume(1),
         Some(_) => {
@@ -103,7 +112,7 @@ fn read_messages_map<R: BufRead>(
                 first = false;
                 let id = read_json_string(src, scratch)?;
                 expect_byte(src, b':', "expected ':' after session id")?;
-                let msgs = read_session_messages(src, scratch)?;
+                let msgs = read_session_messages(src, scratch, &mut pool, &mut batch_buf, &mut ranges)?;
                 out.push((id, msgs));
             }
             None => return Err(de::Error::custom("EOF while parsing fixture messages map")),
@@ -114,6 +123,9 @@ fn read_messages_map<R: BufRead>(
 fn read_session_messages<R: BufRead>(
     src: &mut R,
     scratch: &mut Vec<u8>,
+    pool: &mut BatchPool,
+    batch_buf: &mut Vec<u8>,
+    ranges: &mut Vec<(usize, usize)>,
 ) -> Result<Vec<Message>, serde_json::Error> {
     if peek_non_ws(src)? != Some(b'[') {
         let DataField(msgs, _) =
@@ -124,30 +136,103 @@ fn read_session_messages<R: BufRead>(
     let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
     let mut first = true;
     loop {
-        match peek_non_ws(src)? {
+        let next = match peek_non_ws(src) {
+            Ok(b) => b,
+            Err(err) => {
+                flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                return Err(err);
+            }
+        };
+        match next {
             Some(b']') => {
                 src.consume(1);
+                flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
                 return Ok(finalize_messages(items));
             }
             Some(_) => {
-                if !first {
-                    expect_byte(src, b',', "expected ',' or ']' in messages array")?;
+                if !first
+                    && let Err(err) = expect_byte(src, b',', "expected ',' or ']' in messages array")
+                {
+                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                    return Err(err);
                 }
                 first = false;
-                let OptEnvelope(env) = read_parsed_value(src, scratch, None, |clean| {
-                    let mut de = serde_json::Deserializer::from_str(clean);
-                    let env = de.deserialize_any(EnvVisitor)?;
-                    de.end()?;
-                    Ok(env)
-                })?;
-                if let Some(env) = env
-                    && let Some(m) = env.message
+                let start = batch_buf.len();
+                if let Err(err) = append_raw_value(src, batch_buf, None) {
+                    batch_buf.truncate(start);
+                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                    return Err(err);
+                }
+                ranges.push((start, batch_buf.len()));
+                if cfg!(target_arch = "wasm32")
+                    || batch_buf.len() >= PARALLEL_BATCH_BYTES
+                    || ranges.len() >= PARALLEL_BATCH_ITEMS
                 {
-                    items.push((env.sort_created, env.sort_id, m));
+                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
                 }
             }
-            None => return Err(de::Error::custom("EOF while parsing messages array")),
+            None => {
+                flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                return Err(de::Error::custom("EOF while parsing messages array"));
+            }
         }
+    }
+}
+
+fn flush_pending_messages(
+    pool: &mut BatchPool,
+    batch_buf: &mut Vec<u8>,
+    ranges: &mut Vec<(usize, usize)>,
+    items: &mut Vec<(i64, Option<SharedStr>, Message)>,
+) -> Result<(), serde_json::Error> {
+    if ranges.is_empty() {
+        return Ok(());
+    }
+    pool.decode_batch(batch_buf, ranges, |env| {
+        if let Some(env) = env
+            && let Some(m) = env.message
+        {
+            items.push((env.sort_created, env.sort_id, m));
+        }
+    })
+}
+
+fn append_raw_value<R: BufRead>(
+    src: &mut R,
+    dst: &mut Vec<u8>,
+    max_depth: Option<usize>,
+) -> Result<(), serde_json::Error> {
+    let Some(first) = peek_non_ws(src)? else {
+        return Err(de::Error::custom("EOF while parsing JSON value"));
+    };
+    let outcome = {
+        let buf = src.fill_buf().map_err(de::Error::custom)?;
+        scan_value_end(buf, first, max_depth)
+    };
+    match outcome {
+        ScanOutcome::End(end) => {
+            let buf = src.fill_buf().map_err(de::Error::custom)?;
+            dst.extend_from_slice(&buf[..end]);
+            src.consume(end);
+            Ok(())
+        }
+        ScanOutcome::DepthExceeded => Err(de::Error::custom("recursion limit exceeded")),
+        ScanOutcome::NeedMore => match first {
+            b'"' => {
+                dst.push(b'"');
+                src.consume(1);
+                read_string_slow(src, dst)
+            }
+            b'{' | b'[' => {
+                if max_depth == Some(0) {
+                    return Err(de::Error::custom("recursion limit exceeded"));
+                }
+                dst.push(first);
+                src.consume(1);
+                read_container_slow(src, dst, max_depth)
+            }
+            _ => read_primitive_slow(src, dst),
+        },
     }
 }
 
@@ -161,7 +246,7 @@ fn read_json_string<R: BufRead>(
     read_parsed_value(src, scratch, Some(0), |clean| serde_json::from_str(clean))
 }
 
-enum ScanOutcome {
+pub(super) enum ScanOutcome {
     End(usize),
     NeedMore,
     DepthExceeded,
@@ -273,7 +358,7 @@ fn find_string_end(buf: &[u8], mut i: usize, leading_bs: usize) -> Option<usize>
 /// Fast single-buffer scan returning `Some(end)` when the entire JSON value starting at `buf[0]`
 /// (`== first`) fits inside `buf`, or `None` when it continues into subsequent reads.
 #[inline]
-fn scan_value_end(buf: &[u8], first: u8, max_depth: Option<usize>) -> ScanOutcome {
+pub(super) fn scan_value_end(buf: &[u8], first: u8, max_depth: Option<usize>) -> ScanOutcome {
     match first {
         b'"' => find_string_end(buf, 1, 0).map_or(ScanOutcome::NeedMore, ScanOutcome::End),
         b'{' | b'[' => {
