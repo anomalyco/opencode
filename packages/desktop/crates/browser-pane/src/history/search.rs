@@ -308,6 +308,8 @@ pub(crate) struct ColdRow<'a> {
     pub visited: i64,
 }
 
+type ColdVisitor<'a> = dyn FnMut(&Query, &mut dyn FnMut(ColdRow<'_>)) + 'a;
+
 /// Compact in-memory search index synchronized with `history.sqlite`.
 #[derive(Default)]
 pub struct PageIndex {
@@ -497,7 +499,7 @@ impl PageIndex {
         text: &str,
         limit: usize,
         now_ms: i64,
-        visit_cold: &mut dyn FnMut(&Query, &mut dyn FnMut(ColdRow<'_>)),
+        visit_cold: &mut ColdVisitor<'_>,
         shown: &mut dyn FnMut(i64) -> Option<(String, String)>,
         front: &mut dyn FnMut(&str) -> Option<(String, String)>,
     ) -> Vec<FoundPage> {
