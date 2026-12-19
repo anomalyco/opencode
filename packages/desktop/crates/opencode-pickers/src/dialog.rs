@@ -52,11 +52,17 @@ pub(super) fn favorite_star(p: &Pal) -> El {
 
 /// The scrim, the dialog and the lit model's flyout, while the model picker is open.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
+    let flyout = flyout::view(s, p);
+    let has_flyout = flyout.is_some();
     // A press on the scrim closes it and hands focus back to the composer, as Desktop's picker
     // does on an outside click.
     let scrim = col().key("picker-model-scrim").absolute(0.0, 0.0).w_full().h_full().px(16.0).py(48.0).center()
         .fill(p.scrim)
         .transition(Transition::none())
+        // Omit the scrim's implicit modal `dialog` role (avoiding a nested dialog around
+        // `picker-model`) while keeping `.modal_tx` here for outside-click dismissal and flyout
+        // hover tracking.
+        .role("none")
         .focusable(false)
         .on_press(|s: &mut S, tx: &mut Tx| {
             tx.instant();
@@ -76,26 +82,80 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             }
         })
         // The size's box holds the fitting dialog at its top; the room under it is the scrim's.
-        .child(col().key("picker-model-box").w_full().max_w(SIZE.width(f32::INFINITY)).h(SIZE.height(f32::INFINITY)).shrink().min_h(0.0).child(dialog(s, p)));
+        .child(col().key("picker-model-box").w_full().max_w(SIZE.width(f32::INFINITY)).h(SIZE.height(f32::INFINITY)).shrink().min_h(0.0).child(dialog(s, p, has_flyout)));
     let mut out = vec![hover::watch::<S>(scrim)];
-    out.extend(flyout::view(s, p));
+    out.extend(flyout);
     out
 }
 
-fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
+fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
     let pk = s.pickers();
-    let active_desc = flyout::active_option_key(s)
-        .or_else(|| s.picker_active().map(|k| format!("option-{k}")));
-    let field = pop::search_field(p, "picker-search", &pk.search, opencode_i18n::t!("dialog.model.search.placeholder"))
+    // Keep `active_descendant` scoped to the controlled `picker-options` listbox; while navigating
+    // `#effort-flyout`, focus and `active_descendant` live on the flyout `menu` itself.
+    let flyout_active = has_flyout && flyout::active_option_key(s).is_some();
+    let preedit = (flyout_active && !pk.search.focused).then(|| pk.hover.ime_preedit()).flatten();
+    let active_desc = (!flyout_active)
+        .then(|| s.picker_active().map(|k| format!("option-{k}")))
+        .flatten();
+    let placeholder = if preedit.is_some() { "" } else { opencode_i18n::t!("dialog.model.search.placeholder") };
+    let mut field = pop::search_field(p, "picker-search", &pk.search, placeholder)
         .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
-        .active_descendant(active_desc.unwrap_or_default())
+        .role("combobox")
+        .has_popup(rune::HasPopup::Listbox)
+        .auto_complete(rune::AutoComplete::List)
+        .expanded(true)
+        .controls("picker-options");
+    if flyout_active {
+        // Keep the OS/web IME active at `#picker-search` while `#effort-flyout` holds focus so
+        // CJK/dead-key compositions route through `App::on_ime` -> `PickerHost::picker_ime`.
+        field = field.ime_cursor();
+    }
+    if let Some(id) = active_desc {
+        field = field.active_descendant(id);
+    }
+    let field = field
         .on_edit(|s: &mut S| &mut s.pickers_mut().search)
         .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
-        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx));
+        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx))
+        .on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
+            if focused && s.pickers().hover.is_composing() {
+                s.pickers_mut().hover.set_ime_preedit("");
+                tx.instant();
+            }
+        });
+    let mut search_slot = row().key("picker-search-slot").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(field);
+    if let Some(pre) = preedit {
+        let (a, b) = pk.search.range();
+        let mut shown = String::with_capacity(pk.search.text.len() - (b - a) + pre.len());
+        shown.push_str(&pk.search.text[..a]);
+        shown.push_str(pre);
+        shown.push_str(&pk.search.text[b..]);
+        search_slot = search_slot.child(
+            row()
+                .key("picker-search-preedit")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center_y()
+                .fill(p.bg_base)
+                .transition(Transition::none())
+                .inert()
+                .a11y_hidden()
+                .child(
+                    rich(shown, vec![Span::new(a, a + pre.len()).underline(p.text)])
+                        .key("text")
+                        .font(UI.lh(20.0))
+                        .color(p.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
     let trailing: Vec<El> = s.picker_model_actions().into_iter().map(|a| model_action::<S>(p, a)).collect();
     col()
         .key("picker-model")
         .role("dialog")
+        .a11y_modal()
         .label_static(opencode_i18n::t!("dialog.model.select.title"))
         .w_full()
         .shrink()
@@ -115,7 +175,7 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
                 .shrink()
                 .min_h(0.0)
                 .clip_rounded(LIST.radius())
-                .child(pop::search_row(p, "picker-search-row", field, trailing))
+                .child(pop::search_row(p, "picker-search-row", search_slot, trailing))
                 .child(list(s, p)),
         )
 }
@@ -157,7 +217,11 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + 2.0 * LIST.inset + 1.0)).max(240.0);
     let total_h = exact_list_height(&items, ws_header.is_some());
     let window = pop::ViewportWindow::read("picker-scroll", "picker-options", max_vp_h).clamped(total_h, max_vp_h);
-    let mut list = pop::List::new("picker-options", LIST).stuck_headers(p).windowed(window);
+    let mut list = pop::List::new("picker-options", LIST)
+        .role("listbox")
+        .label(opencode_i18n::t!("dialog.model.select.title"))
+        .stuck_headers(p)
+        .windowed(window);
     let mut group = "";
     for item in &items {
         let mut is_first_in_group = false;

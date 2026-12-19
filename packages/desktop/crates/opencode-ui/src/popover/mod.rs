@@ -114,6 +114,12 @@ impl List {
     pub fn new(key: &str, look: Look) -> List {
         List(list::List::new(key, look.for_pointer()))
     }
+    pub fn role(self, role: &'static str) -> Self {
+        Self(self.0.role(role))
+    }
+    pub fn label(self, label: impl Into<String>) -> Self {
+        Self(self.0.label(label))
+    }
     pub fn windowed(self, window: ViewportWindow) -> Self {
         Self(self.0.windowed(window))
     }

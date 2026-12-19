@@ -417,8 +417,9 @@ fn timeline_inner<S: TimelineHost>(
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let select_key = std::rc::Rc::clone(&scroll_key);
     let session_title = assistive.then(|| s.session_title(id)).flatten();
+    let busy = assistive && s.run_state(id).is_running();
     let mut stack = marks.stack(
-        chrome::timeline_stack_base(p, fade_floor, assistive, session_title.as_deref())
+        chrome::timeline_stack_base(p, fade_floor, assistive, session_title.as_deref(), busy)
             .on_selection_change(
                 move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
                     on_selection_change(s, &select_key, change, tx)

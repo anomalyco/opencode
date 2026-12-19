@@ -89,6 +89,8 @@ struct Stuck {
 pub struct List {
     look: Look,
     key: String,
+    role: Option<&'static str>,
+    label: Option<String>,
     rows: Vec<El>,
     /// Total logical child count (mounted rows + skipped rows) for gap and spacer indexing.
     logical_count: usize,
@@ -113,6 +115,8 @@ impl List {
         List {
             look,
             key: key.to_owned(),
+            role: None,
+            label: None,
             rows: Vec::new(),
             logical_count: 0,
             h: 2.0 * look.inset,
@@ -124,6 +128,20 @@ impl List {
             window: None,
             skipped: None,
         }
+    }
+
+    /// Sets an explicit ARIA role on the list container (for example `"listbox"` when rows carry
+    /// `role("option")`; menu lists keep their enclosing `role("menu")` without one).
+    pub fn role(mut self, role: &'static str) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// Sets an accessible name on the list container (for example when paired with
+    /// [`Self::role`]`("listbox")`, which does not inherit its combobox's or dialog's label).
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// Enables viewport windowing for options added with [`Self::option_lazy`]: offscreen
@@ -312,7 +330,14 @@ impl List {
     /// The scroll keyed `key`, at most `max_h` tall.
     pub fn build(mut self, key: &str, max_h: f32) -> El {
         self.flush_skipped();
-        let list = col().key(self.key).w_full().padding(self.look.inset).pt(self.top).gap(self.look.row_gap).children(self.under).children(self.rows);
+        let mut list = col().key(self.key).w_full().padding(self.look.inset).pt(self.top).gap(self.look.row_gap);
+        if let Some(role) = self.role {
+            list = list.role(role);
+        }
+        if let Some(label) = self.label {
+            list = list.label(label);
+        }
+        let list = list.children(self.under).children(self.rows);
         // The list's 24 point linear mask at its bottom (`search-list.css`'s `--search-list-edge`);
         // under a stuck header its gradient fades the rows instead.
         let fade = if self.stuck.is_some() {
