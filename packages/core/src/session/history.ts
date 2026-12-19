@@ -242,6 +242,7 @@ const messageEntries = Effect.fnUntraced(function* (
   sessionID: SessionSchema.ID,
   boundary: Boundary,
   before?: number,
+  storedPath?: SessionRecentText.StoredPath,
 ): Effect.fn.Return<
   ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
   MessageDecodeError
@@ -274,8 +275,8 @@ const messageEntries = Effect.fnUntraced(function* (
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
   const start = decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
-    return yield* messageEntries(db, sessionID, boundary, compaction.seq)
-  const entries = compaction ? yield* withRecentText(db, sessionID, decoded) : decoded
+    return yield* messageEntries(db, sessionID, boundary, compaction.seq, storedPath)
+  const entries = compaction ? yield* withRecentText(db, sessionID, decoded, storedPath) : decoded
   // Re-expansion may cross a native checkpoint whose completion already advanced the instruction
   // epoch: the baseline supersedes the chronological updates before it. Forks seed their baseline
   // at sequence 0 but retain parent sequences, so the copied checkpoint still retires them.
@@ -301,6 +302,7 @@ const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   entries: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
+  storedPath?: SessionRecentText.StoredPath,
 ) {
   const first = entries[0]
   const compaction = first?.message
@@ -327,9 +329,12 @@ const withRecentText = Effect.fnUntraced(function* (
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
-  // The recent text names attachments by mime and name only, so their bytes are never read.
+  // The recent text names attachments by mime, name and stored file only, so their bytes are never read.
   const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
-  const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  const recent = kept
+    .map((message) => SessionRecentText.messageToText(message, storedPath))
+    .filter(Boolean)
+    .join("\n\n")
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
 })
 
@@ -347,11 +352,12 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
   sessionID: SessionSchema.ID,
   instructions: Instructions.List | undefined,
   boundary: Boundary,
+  storedPath?: SessionRecentText.StoredPath,
 ) {
   return yield* db
     .transaction(() =>
       Effect.gen(function* () {
-        const messages = yield* messageEntries(db, sessionID, boundary)
+        const messages = yield* messageEntries(db, sessionID, boundary, undefined, storedPath)
         return {
           initial: instructions ? yield* InstructionState.initial(db, sessionID, instructions) : [],
           entries: messages,
