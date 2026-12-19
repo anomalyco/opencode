@@ -6,6 +6,13 @@ use super::summary::WaitOutput;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// Proof carried from an upstream pass (e.g. `fast_env::unescape_swar_into`) that a string is
+/// pure ASCII with zero `0x1b` ESC, zero `b'\r'`, and exactly `lf_count` `b'\n'` bytes.
+#[derive(Clone, Copy)]
+pub(in crate::model) struct PlainAsciiScan {
+    pub(in crate::model) lf_count: usize,
+}
+
 /// Pre-extracted output summary facts stored inline in [`super::ToolSummary`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OutputFacts {
@@ -22,11 +29,12 @@ pub(crate) struct OutputFacts {
     pub(crate) sources_hash: u64,
 }
 
-pub(crate) fn scan_output_facts(
+pub(super) fn scan_output_facts(
     tool_name: &str,
     output: Option<&str>,
     job_id: Option<&str>,
     count_lines: bool,
+    pre: Option<PlainAsciiScan>,
 ) -> OutputFacts {
     let Some(raw) = output.filter(|s| !s.is_empty()) else {
         return OutputFacts::default();
@@ -37,7 +45,25 @@ pub(crate) fn scan_output_facts(
     let sources_hash = if want_sources { websearch_sources_hash(raw) } else { 0 };
     // Neither ESC (0x1b) nor C1 CSI (U+009B) is Unicode whitespace, so trimming before scanning
     // preserves all ANSI introducers and lets the common ANSI/CR-free path scan `raw` once.
-    let (cleaned, fused_lines) = if count_lines {
+    let (cleaned, fused_lines) = if let Some(pre) = pre {
+        debug_assert!(
+            raw.is_ascii()
+                && !raw.as_bytes().contains(&0x1b)
+                && !raw.as_bytes().contains(&b'\r')
+                && raw.bytes().filter(|&b| b == b'\n').count() == pre.lf_count
+        );
+        let after_lead = raw.trim_start();
+        let trimmed = after_lead.trim_end();
+        let lines = if count_lines {
+            let lead_lf = raw.as_bytes()[..raw.len() - after_lead.len()].iter().filter(|&&b| b == b'\n').count();
+            let trail_lf = after_lead.as_bytes()[trimmed.len()..].iter().filter(|&&b| b == b'\n').count();
+            let breaks = pre.lf_count.saturating_sub(lead_lf + trail_lf);
+            Some(breaks.saturating_add(1).min(u32::MAX as usize) as u32)
+        } else {
+            None
+        };
+        (Cow::Borrowed(trimmed), lines)
+    } else if count_lines {
         let raw_trimmed = raw.trim();
         if let Some(breaks) = scan_no_ansi_lf_if_no_cr(raw_trimmed.as_bytes()) {
             (Cow::Borrowed(raw_trimmed), Some(breaks.saturating_add(1).min(u32::MAX as usize) as u32))
@@ -47,7 +73,7 @@ pub(crate) fn scan_output_facts(
     } else {
         (strip_ansi_cow(raw), None)
     };
-    let trimmed = if fused_lines.is_some() { &*cleaned } else { cleaned.trim() };
+    let trimmed = if pre.is_some() || fused_lines.is_some() { &*cleaned } else { cleaned.trim() };
     let has_clean_output = !trimmed.is_empty() && trimmed != "undefined";
     let is_bg_placeholder = has_clean_output
         && job_id.is_some_and(|jid| !jid.is_empty() && is_bg_placeholder_str(jid, trimmed));
