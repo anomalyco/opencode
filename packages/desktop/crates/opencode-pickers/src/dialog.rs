@@ -88,8 +88,12 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
 fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
     let pk = s.pickers();
+    // Keep `active_descendant` scoped to the controlled `picker-options` listbox; while navigating
+    // `#effort-flyout`, focus and `active_descendant` live on the flyout `menu` itself.
     let active_desc = flyout::active_option_key(s)
-        .or_else(|| s.picker_active().map(|k| format!("option-{k}")));
+        .is_none()
+        .then(|| s.picker_active().map(|k| format!("option-{k}")))
+        .flatten();
     let mut field = pop::search_field(p, "picker-search", &pk.search, opencode_i18n::t!("dialog.model.search.placeholder"))
         .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
         .role("combobox")
@@ -170,7 +174,11 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + 2.0 * LIST.inset + 1.0)).max(240.0);
     let total_h = exact_list_height(&items, ws_header.is_some());
     let window = pop::ViewportWindow::read("picker-scroll", "picker-options", max_vp_h).clamped(total_h, max_vp_h);
-    let mut list = pop::List::new("picker-options", LIST).role("listbox").stuck_headers(p).windowed(window);
+    let mut list = pop::List::new("picker-options", LIST)
+        .role("listbox")
+        .label(opencode_i18n::t!("dialog.model.select.title"))
+        .stuck_headers(p)
+        .windowed(window);
     let mut group = "";
     for item in &items {
         let mut is_first_in_group = false;

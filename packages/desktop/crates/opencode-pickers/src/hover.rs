@@ -119,6 +119,13 @@ impl Hover {
     pub(super) fn option(&self) -> Option<usize> {
         match self.state { State::Keyed { option, .. } => option, _ => None }
     }
+    /// Drops keyboard option selection inside the flyout without changing focus (used when focus
+    /// leaves `#effort-flyout` via Tab or a pointer click elsewhere in the dialog).
+    pub(super) fn clear_option(&mut self) {
+        if let State::Keyed { option, .. } = &mut self.state {
+            *option = None;
+        }
+    }
     /// As the list opens: the highlight is the keys' until the pointer moves.
     pub fn fresh() -> Hover {
         Hover::default()
@@ -238,6 +245,7 @@ fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
         s.pickers().hover.clear_scroll(tx);
     }
     let before = s.pickers().hover.flyout_model().map(str::to_owned);
+    let before_option = s.pickers().hover.option();
     let effects = machine::step(&mut s.pickers_mut().hover.state, event);
     for effect in effects {
         match effect {
@@ -253,6 +261,28 @@ fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
             }
             Effect::Cancel => s.pickers_mut().hover.wait = Wait::Idle,
         }
+    }
+    let after_option = s.pickers().hover.option();
+    if before_option.is_none() && after_option.is_some() {
+        let enter = {
+            let pk = s.pickers();
+            pk.open() == Some(Kind::Model)
+                && pk.hover.flyout_model().is_some_and(|id| {
+                    pk.catalog.models.iter().any(|m| m.key.as_ref() == id)
+                        && s.picker_items().iter().any(|it| it.key == id)
+                })
+        };
+        if enter {
+            s.pickers_mut().search.focused = false;
+            tx.focus("effort-flyout", false);
+        }
+    } else if before_option.is_some()
+        && after_option.is_none()
+        && s.pickers().open() == Some(Kind::Model)
+        && matches!(tx.focused(), None | Some("effort-flyout" | "picker-search"))
+    {
+        s.pickers_mut().search.focused = true;
+        tx.focus("picker-search", false);
     }
     if s.pickers().hover.flyout_model() != before.as_deref() {
         tx.instant();
