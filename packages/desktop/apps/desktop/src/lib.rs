@@ -592,18 +592,29 @@ pub fn run_native() {
     if genui::skill::maybe_cli() {
         return;
     }
+    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
+    let drive = launch::drive::requested();
     // The exe's own pages for this launch, asked for at once on a thread instead of one disk
     // read per page fault (a new build's first start, or memory pressure since the last one).
+    // Skip short-lived headless, Drive, and `--profile-tabs` runs unless explicitly configured.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    rune::handoff::ask_image_pages(dirs::cache().as_deref());
+    {
+        let explicit = std::env::var_os("RUNE_IMAGE_PAGES").is_some()
+            || std::env::var_os("OPENCODE_RUNE_IMAGE_PAGES").is_some();
+        #[cfg(feature = "frame-profile")]
+        let profiling = flag("--profile-tabs");
+        #[cfg(not(feature = "frame-profile"))]
+        let profiling = false;
+        if explicit || (!headless() && !drive && !profiling) {
+            rune::handoff::ask_image_pages(dirs::cache().as_deref());
+        }
+    }
     // The app's state, read on its own thread beside the instance claim (`storage::start`). A
     // launch while the app runs hands its links (`deep_links`) to it and ends here.
     storage::start();
     // Only an argument on the app's own scheme is a link (`deep_links`): the value of
     // `--server http://…` isn't one, and a second launch with it still brings the window forward.
     rune::url_schemes([launch::product().scheme()]);
-    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
-    let drive = launch::drive::requested();
     if !headless() && !drive && !rune::single_instance(&launch::instance_id()) {
         return launch::trace::finish(0);
     }
