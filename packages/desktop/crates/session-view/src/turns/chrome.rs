@@ -33,8 +33,10 @@ pub(super) fn group_trigger_face(p: &Pal, words_text: String, open: bool, animat
         .h(28.0)
         .gap(4.0)
         .center_y()
-        .radius(4.0)
+        // Keep the sticky `bg_base` backing square so scrolled diff borders and the 2 pt rail
+        // cannot peek through rounded corners above `"pad"`, while keeping the concentric focus ring.
         .focus_default(p)
+        .focus_ring_radius(4.0 + crate::focus::OFFSET + crate::focus::WIDTH)
         .hover_group_focus()
         // The arrow fades in under the pointer (`collapsible.css:26-29`).
         .hover_motion(HOVER_FADE, HOVER_FADE);
