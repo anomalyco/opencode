@@ -155,6 +155,26 @@ describe("PowerShell scanner safety", () => {
     expect(ShellScan.scanPowerShell(input).kind).toBe("opaque")
   })
 
+  test.each([
+    ["Write-Output 'budget \u2013 r\u00e9el'", "budget \u2013 r\u00e9el"],
+    ['Write-Output "budget \u2014 r\u00e9el"', "budget \u2014 r\u00e9el"],
+    ['Write-Output "$(Write-Output \'budget \u2015 r\u00e9el\')"', '$(Write-Output \'budget \u2015 r\u00e9el\')'],
+  ])("preserves Unicode dashes inside recognized string literals: %s", (source, value) => {
+    const result = ShellScan.scanPowerShell(source)
+    expect(result.kind).toBe("scanned")
+    if (result.kind === "opaque") return
+    expect(result.commands[0]?.words).toEqual(["Write-Output", value])
+  })
+
+  test("ignores Unicode dashes in comments but refuses them in unquoted command text", () => {
+    expect(ShellScan.scanPowerShell("Write-Output ok # comment \u2013 \u2014 \u2015")).toMatchObject({
+      kind: "scanned",
+      commands: [{ words: ["Write-Output", "ok"] }],
+    })
+    for (const dash of ["\u2013", "\u2014", "\u2015"])
+      expect(ShellScan.scanPowerShell(`Write-Output ${dash}StackName old`).kind).toBe("opaque")
+  })
+
   test.each(["\n", "\r", "\r\n"])("ends stop-parsing at %j even adjacent to completed tokens", (newline) => {
     for (const argument of ["'x'", '"x"', "{}"]) {
       const result = ShellScan.scanPowerShell(`Write-Output ${argument}--% '${newline}Remove-Item victim${newline}# '`)
@@ -303,7 +323,10 @@ describe("PowerShell scanner safety", () => {
 
   test("bounds script block nesting and input size", () => {
     expect(ShellScan.scanPowerShell("% { ".repeat(33) + "Get-Item x" + " }".repeat(33)).kind).toBe("opaque")
-    expect(ShellScan.scanPowerShell(`Write-Output ${"x".repeat(64 * 1024)}`).kind).toBe("opaque")
+    expect(ShellScan.scanPowerShell(`Write-Output ${"x".repeat(64 * 1024)}`)).toEqual({
+      kind: "opaque",
+      reason: "input-too-long",
+    })
   })
 
   test("scans compound subexpressions with expression-mode comments inside expandable strings", () => {
