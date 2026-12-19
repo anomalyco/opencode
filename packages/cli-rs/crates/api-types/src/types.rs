@@ -14879,6 +14879,39 @@ impl ConfigEntryDocumentInfoExperimentalImageGenerate {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
+pub enum ConfigEntryDocumentInfoExperimentalGoalMaxRounds {
+    Number(i64),
+    String(String),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalGoalMaxRounds {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalGoalMaxRounds {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Number(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalGoal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<ConfigEntryDocumentInfoExperimentalGoalMaxRounds>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum ConfigEntryDocumentInfoExperimentalLocationIdleTimeout {
     String(String),
     Bool(bool),
@@ -15007,6 +15040,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub image_generate: Option<ConfigEntryDocumentInfoExperimentalImageGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_depth: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ConfigEntryDocumentInfoExperimentalGoal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_idle_timeout: Option<ConfigEntryDocumentInfoExperimentalLocationIdleTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -18,6 +18,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import type { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -82,6 +83,7 @@ describe("goal plugin", () => {
         status: "complete",
         reason: "All 12 tests pass.",
         rounds: 1,
+        maxRounds: 50,
       })
       const messages = yield* sessions.messages({ sessionID: session.id, order: "asc" })
       // The kickoff is a notice, so timelines show the objective rather than the whole template.
@@ -122,7 +124,7 @@ describe("goal plugin", () => {
   ])
     it.live(`pauses when ${scenario.name}`, () =>
       Effect.gen(function* () {
-        const session = yield* project()
+        const session = yield* project({ max_rounds: "unlimited" })
         const sessions = yield* Session.Service
         const verdicts = reviewer(
           ...scenario.reasons.map((reason) => JSON.stringify({ verdict: "continue", reason })),
@@ -130,7 +132,11 @@ describe("goal plugin", () => {
         )
         yield* serve(scenario.tools ? withTools(verdicts) : verdicts.respond)
 
-        yield* sessions.command({ sessionID: session.id, command: "goal", text: "Fix the flaky test" })
+        yield* sessions.command({
+          sessionID: session.id,
+          command: "goal",
+          text: "Fix the flaky test",
+        })
         yield* sessions.wait(session.id)
 
         // The third stalled round in a row pauses instead of sending another continuation.
@@ -160,6 +166,51 @@ describe("goal plugin", () => {
 
       expect(verdicts.asked()).toBe(4)
       expect(yield* goal(session.id)).toMatchObject({ status: "complete", rounds: 3, stalls: 0 })
+    }),
+  )
+
+  it.live("pauses after the requested number of continuations", () =>
+    Effect.gen(function* () {
+      const session = yield* project({ max_rounds: 2 })
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        '{"verdict":"continue","reason":"Two tests fail."}',
+        '{"verdict":"continue","reason":"One test fails."}',
+        '{"verdict":"done","reason":"Everything passes."}',
+      )
+      yield* serve(withTools(verdicts))
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: '"Make CI green"' })
+      yield* sessions.wait(session.id)
+
+      expect(verdicts.asked()).toBe(2)
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Make CI green",
+        status: "paused",
+        reason: "Reached the limit of 2 rounds",
+        rounds: 2,
+        maxRounds: 2,
+      })
+    }),
+  )
+
+  it.live("continues past 50 rounds when the user opts into unlimited rounds", () =>
+    Effect.gen(function* () {
+      const session = yield* project({ max_rounds: "unlimited" })
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        ...Array.from({ length: 51 }, (_, i) =>
+          JSON.stringify({ verdict: "continue", reason: `Finished check ${i}.` }),
+        ),
+        '{"verdict":"done","reason":"All checks pass."}',
+      )
+      yield* serve(withTools(verdicts))
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Make CI green" })
+      yield* sessions.wait(session.id)
+
+      expect(verdicts.asked()).toBe(52)
+      expect(yield* goal(session.id)).toMatchObject({ objective: "Make CI green", status: "complete", rounds: 51 })
     }),
   )
 
@@ -899,7 +950,7 @@ describe("goal plugin", () => {
 
   it.live("pauses, resumes and clears a goal through its subcommands", () =>
     Effect.gen(function* () {
-      const session = yield* project()
+      const session = yield* project({ max_rounds: "unlimited" })
       const sessions = yield* Session.Service
       const verdicts = reviewer(
         '{"verdict":"paused","reason":"The user asked to stop for now."}',
@@ -909,7 +960,11 @@ describe("goal plugin", () => {
 
       const llm = yield* TestLLM.Test
       const gate = yield* llm.gate()
-      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Update the changelog" })
+      yield* sessions.command({
+        sessionID: session.id,
+        command: "goal",
+        text: "Update the changelog",
+      })
       yield* gate.started
       yield* sessions.prompt({ sessionID: session.id, text: "Stop for now" })
       yield* sessions.synthetic({ sessionID: session.id, text: "Background job finished" })
@@ -922,7 +977,7 @@ describe("goal plugin", () => {
       expect(paused._tag).toBe("Failure")
 
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "Resume" })
-      expect(yield* goal(session.id)).toMatchObject({ status: "active", rounds: 1 })
+      expect(yield* goal(session.id)).toMatchObject({ status: "active", rounds: 1, maxRounds: 0 })
       yield* sessions.wait(session.id)
       expect(yield* goal(session.id)).toMatchObject({ status: "complete", rounds: 1 })
       const resumed = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
@@ -1066,9 +1121,11 @@ function eventually<A, R>(effect: Effect.Effect<A, unknown, R>, done: (value: A)
   )
 }
 
-function project() {
+function project(goal?: ConfigExperimental.Info["goal"]) {
   return Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
+    if (goal)
+      yield* Effect.promise(() => Bun.write(`${tmp.path}/opencode.json`, JSON.stringify({ experimental: { goal } })))
     const sessions = yield* Session.Service
     return yield* sessions.create({
       location: { directory: AbsolutePath.make(tmp.path) },

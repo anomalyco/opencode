@@ -5,6 +5,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import type { CommandDefinition } from "@opencode/plugin/effect/command"
 import { Event } from "@opencode/schema/event"
 import { Goal } from "@opencode/schema/goal"
+import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -19,7 +20,7 @@ import { testEffect } from "../lib/effect"
 import { host } from "./host"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Session.node, Database.node, SessionContext.node]), [
+  AppNodeBuilder.build(LayerNode.group([Session.node, Database.node, SessionContext.node, Config.node]), [
     Location.node.replace(tempLocationLayer),
     offlineModels,
   ]),
