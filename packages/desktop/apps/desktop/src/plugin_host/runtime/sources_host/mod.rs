@@ -51,6 +51,18 @@ pub(in crate::plugin_host::runtime) fn env() -> PluginSourcesEnv {
 pub(crate) struct WindowSidecarSync {
     pub(in crate::plugin_host::runtime) applied_rev: Cell<u64>,
     pub(in crate::plugin_host::runtime) applied_versions: RefCell<BTreeMap<String, u64>>,
+    pub(in crate::plugin_host::runtime) window_id: Cell<u64>,
+    pub(in crate::plugin_host::runtime) scope_ver: Cell<u64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for WindowSidecarSync {
+    fn drop(&mut self) {
+        let id = self.window_id.get();
+        if id != 0 {
+            super::sidecar::unregister_window(id);
+        }
+    }
 }
 
 /// Zero-sized per-window reconciliation watermark stub on `wasm32`.
@@ -194,17 +206,15 @@ pub(in crate::plugin_host::runtime) trait PluginSourcesHost {
     #[cfg(not(target_arch = "wasm32"))]
     fn window_ready_for_packages(&self) -> bool;
 
-    /// Returns `(images_cell_addr, home_state_slot_version)` for caching the local project-dir
-    /// hash (reads `HOME_STATE` version and performs the tracked deref of `self.plugins`).
+    /// Returns an untracked O(1) version digest covering this window's routed session/draft,
+    /// checkout, and busy-tab state so [`Self::local_project_dirs`] is skipped in steady state.
     #[cfg(not(target_arch = "wasm32"))]
-    fn home_scope_key(&self) -> (usize, u64);
+    fn project_scope_version(&self) -> u64;
 
-    /// Computes the untracked hash of all sidecar project directories in `HOME_STATE`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn local_project_dirs_hash(&self) -> u64;
-
-    /// Returns sorted, deduplicated absolute sidecar project directories from `HOME_STATE`
-    /// (untracked), excluding `home_dir`.
+    /// Returns sorted, deduplicated absolute local-sidecar directories that are actively needed
+    /// by this window (the routed session or draft, plus actively busy tabs — never every used
+    /// project or idle background tab, which would boot cold server locations and their stdio MCP
+    /// servers), excluding `home_dir`.
     #[cfg(not(target_arch = "wasm32"))]
     fn local_project_dirs(&self, home_dir: &str) -> Vec<String>;
 

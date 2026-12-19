@@ -9,7 +9,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
-use opencode_plugin_runtime::sidecar_gui::{SidecarGuiContent, SidecarGuiEntry};
+use opencode_kit::path::same_directory_key;
+use opencode_plugin_runtime::sidecar_gui::{
+    PackageReloadRequest, SidecarGuiContent, SidecarGuiEffect, SidecarGuiEntry, SidecarGuiEvent,
+    SidecarGuiMachine, SidecarGuiState,
+};
 use opencode_plugin_runtime::sources::Found;
 use opencode_plugin_spec::Manifest;
 use rune_psychoscript::LogLevel;
@@ -17,28 +21,86 @@ use rune_psychoscript::LogLevel;
 use super::super::sources_host::PluginSourcesEnv;
 use crate::plugin_host::{Origin, Tier, tasks};
 
+#[derive(Clone, Copy)]
+pub(super) struct FetchTag {
+    pub(super) attempt: u64,
+    pub(super) sidecar_gen: u64,
+    pub(super) scope_gen: u64,
+}
+
 #[derive(Clone)]
 pub(super) struct FetchedPackage {
     pub(super) entry: SidecarGuiEntry,
     pub(super) found: Found,
+    /// Normalized project scope directory key (`same_directory_key`), or `None` for `home_dir`.
+    pub(super) project_scope_key: Option<String>,
 }
 
 pub(super) enum FetchOutcome {
     Fetched {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
         packages: Vec<FetchedPackage>,
-        incomplete: bool,
+        failed_dirs: BTreeSet<String>,
+        partial_error: Option<String>,
     },
     Unsupported {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
     },
     Failed {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
         error: String,
     },
+}
+
+impl FetchOutcome {
+    pub(super) fn tag(&self) -> FetchTag {
+        match *self {
+            Self::Fetched { tag, .. } | Self::Unsupported { tag } | Self::Failed { tag, .. } => tag,
+        }
+    }
+}
+
+/// Returns `Some(effects)` when `tag` no longer matches the active fetch attempt/generation
+/// (empty effects: ignore and keep the latest fetch) or was superseded by `current_scope_gen`
+/// (emits `FetchSuperseded` to start the latest fetch without touching the current inventory).
+pub(super) fn step_stale_or_superseded(
+    machine: &mut SidecarGuiMachine,
+    tag: FetchTag,
+    current_scope_gen: u64,
+) -> Option<Vec<SidecarGuiEffect>> {
+    let active = match machine.state() {
+        SidecarGuiState::Fetching {
+            attempt,
+            sidecar_gen,
+            ..
+        } => Some((*attempt, *sidecar_gen)),
+        _ => None,
+    };
+    if active != Some((tag.attempt, tag.sidecar_gen)) {
+        Some(Vec::new())
+    } else if tag.scope_gen != current_scope_gen || tag.sidecar_gen != current_scope_gen {
+        Some(machine.step(SidecarGuiEvent::FetchSuperseded {
+            attempt: tag.attempt,
+            stamp: current_scope_gen,
+        }))
+    } else {
+        None
+    }
+}
+
+/// Returns the active manual-reload plugin IDs whose exact owner was retained from a failed dir.
+pub(super) fn retained_reload_ids(
+    state: &SidecarGuiState,
+    mut matches_retained: impl FnMut(&str, &PackageReloadRequest) -> bool,
+) -> BTreeSet<String> {
+    let SidecarGuiState::Fetching { active_reloads, .. } = state else {
+        return BTreeSet::new();
+    };
+    active_reloads
+        .iter()
+        .filter(|(id, req)| matches_retained(id, req))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// Resolved, immutable snapshot of one `Tier::Package` plugin after deterministic collision
@@ -142,17 +204,120 @@ pub(super) fn require_home_dir(env: PluginSourcesEnv) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Tracks the active local-sidecar directories contributed by each live window so the
+/// process-wide coordinator merges them into a single sorted, deduplicated set with a strictly
+/// monotonic generation counter (preventing sibling windows on different projects from
+/// ping-ponging `SidecarGuiMachine`).
+#[derive(Default)]
+pub(super) struct ScopeTracker {
+    next_window_id: u64,
+    scope_gen: u64,
+    last_sidecar_stamp: Option<u64>,
+    window_dirs: BTreeMap<u64, Vec<String>>,
+    active_dirs: Vec<String>,
+    active_keys: BTreeSet<String>,
+}
+
+impl ScopeTracker {
+    pub(super) fn alloc_window_id(&mut self) -> u64 {
+        self.next_window_id = self.next_window_id.wrapping_add(1).max(1);
+        self.next_window_id
+    }
+
+    pub(super) fn set_window_dirs(&mut self, window_id: u64, dirs: Vec<String>) {
+        let changed = if dirs.is_empty() {
+            self.window_dirs.remove(&window_id).is_some()
+        } else if self.window_dirs.get(&window_id) == Some(&dirs) {
+            false
+        } else {
+            self.window_dirs.insert(window_id, dirs);
+            true
+        };
+        if changed {
+            self.rebuild_active_dirs();
+        }
+    }
+
+    pub(super) fn remove_window(&mut self, window_id: u64) {
+        if self.window_dirs.remove(&window_id).is_some() {
+            self.rebuild_active_dirs();
+        }
+    }
+
+    pub(super) fn stamp_if_unchanged(&self, raw: u64) -> Option<u64> {
+        (self.last_sidecar_stamp == Some(raw)).then_some(self.scope_gen)
+    }
+
+    pub(super) fn sync_sidecar_stamp(&mut self, raw: u64) -> u64 {
+        if self.last_sidecar_stamp != Some(raw) {
+            self.last_sidecar_stamp = Some(raw);
+            self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+        }
+        self.scope_gen
+    }
+
+    pub(super) fn snapshot(&self) -> (Vec<String>, u64) {
+        (self.active_dirs.clone(), self.scope_gen)
+    }
+
+    pub(super) fn contains_dir_key(&self, key: &str) -> bool {
+        self.active_keys.contains(key)
+    }
+
+    fn rebuild_active_dirs(&mut self) {
+        let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+        for dirs in self.window_dirs.values() {
+            for d in dirs {
+                by_key
+                    .entry(same_directory_key(d))
+                    .or_insert_with(|| d.clone());
+            }
+        }
+        let next_keys: BTreeSet<String> = by_key.keys().cloned().collect();
+        let next: Vec<String> = by_key.into_values().collect();
+        if next != self.active_dirs || next_keys != self.active_keys {
+            self.active_dirs = next;
+            self.active_keys = next_keys;
+            self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+        }
+    }
+}
+
+/// Preserves previously fetched packages whose normalized project scope directory failed during
+/// this fetch and remains in the active scope, while letting packages from dropped or
+/// successfully scanned directories be removed. Returns the retained `server_id`s.
+pub(super) fn retain_failed_scope_packages(
+    packages: &mut Vec<FetchedPackage>,
+    prev_fetched: &BTreeMap<String, FetchedPackage>,
+    failed_dirs: &BTreeSet<String>,
+    scopes: &ScopeTracker,
+) -> BTreeSet<String> {
+    let seen: BTreeSet<String> = packages.iter().map(|p| p.entry.server_id.clone()).collect();
+    let mut retained = BTreeSet::new();
+    for (sid, prev) in prev_fetched {
+        if !seen.contains(sid)
+            && prev
+                .project_scope_key
+                .as_deref()
+                .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key))
+        {
+            retained.insert(sid.clone());
+            packages.push(prev.clone());
+        }
+    }
+    retained
+}
+
 pub(super) fn spawn_fetch(
     server: opencode_kit::client::Server,
     home_dir: String,
     project_dirs: Vec<String>,
-    attempt: u64,
-    sidecar_gen: u64,
+    tag: FetchTag,
     waker: Option<rune::Waker>,
     wake_all_windows: fn(),
 ) {
     tasks::run_async(async move {
-        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, attempt, sidecar_gen).await;
+        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, tag).await;
         push_outcome(outcome, waker.as_ref(), wake_all_windows);
     });
 }
@@ -161,28 +326,24 @@ async fn fetch_on_worker(
     server: &opencode_kit::client::Server,
     home_dir: &str,
     project_dirs: &[String],
-    attempt: u64,
-    sidecar_gen: u64,
+    tag: FetchTag,
 ) -> FetchOutcome {
     let plugins = match server.list_plugins(Some(home_dir)).await {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
-            return FetchOutcome::Unsupported {
-                attempt,
-                sidecar_gen,
-            };
+            return FetchOutcome::Unsupported { tag };
         }
         Err(err) => {
             return FetchOutcome::Failed {
-                attempt,
-                sidecar_gen,
+                tag,
                 error: err.to_string(),
             };
         }
     };
-    // Collect active GUI plugin candidates starting with `home_dir`, then explicit open local
-    // project roots (always scoped to an absolute directory, never `None`). Deduplicate by
-    // `server_id` first (home wins over duplicate) and by canonical `desc.directory` once fetched.
+    // Collect active GUI plugin candidates starting with `home_dir`, then active local-sidecar
+    // directories (routed session/draft and busy tabs, always absolute and never `None`).
+    // Deduplicate by `server_id` first (home wins over duplicate) and by canonical `desc.directory`
+    // once fetched.
     let mut candidates: Vec<(String, String, String)> = plugins
         .iter()
         .filter(|p| p.features.gui && matches!(p.state, PluginState::Active))
@@ -191,13 +352,15 @@ async fn fetch_on_worker(
             Some((id.to_owned(), home_dir.to_owned(), format_provenance(p, id)))
         })
         .collect();
-    let mut incomplete = false;
-    for dir in project_dirs.into_iter().take(64) {
+    let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut first_error: Option<String> = None;
+    for dir in project_dirs.iter().take(64) {
         let list = match server.list_plugins(Some(dir.as_str())).await {
             Ok(PluginEndpoint::Supported(list)) => list,
             Ok(PluginEndpoint::Unsupported) => continue,
-            Err(_) => {
-                incomplete = true;
+            Err(err) => {
+                failed_dirs.insert(same_directory_key(dir));
+                first_error.get_or_insert_with(|| format!("GET /api/plugin ({dir}): {err}"));
                 continue;
             }
         };
@@ -223,10 +386,7 @@ async fn fetch_on_worker(
         match server.plugin_gui(Some(scope_dir.as_str()), &server_id).await {
             Ok(PluginEndpoint::Unsupported) => {
                 if is_home {
-                    return FetchOutcome::Unsupported {
-                        attempt,
-                        sidecar_gen,
-                    };
+                    return FetchOutcome::Unsupported { tag };
                 }
                 continue;
             }
@@ -267,26 +427,37 @@ async fn fetch_on_worker(
                         content,
                     },
                     found,
+                    project_scope_key: (!is_home).then(|| same_directory_key(&scope_dir)),
                 });
             }
             Err(err) => {
                 if !is_home {
-                    incomplete = true;
+                    failed_dirs.insert(same_directory_key(&scope_dir));
+                    first_error.get_or_insert_with(|| {
+                        format!("GET /api/plugin/gui ({server_id}, {scope_dir}): {err}")
+                    });
                     continue;
                 }
                 return FetchOutcome::Failed {
-                    attempt,
-                    sidecar_gen,
+                    tag,
                     error: format!("GET /api/plugin/gui ({server_id}): {err}"),
                 };
             }
         }
     }
+    let partial_error = first_error.map(|first| {
+        let extra = failed_dirs.len().saturating_sub(1);
+        if extra == 0 {
+            first
+        } else {
+            format!("{first} (+{extra} more project directories)")
+        }
+    });
     FetchOutcome::Fetched {
-        attempt,
-        sidecar_gen,
+        tag,
         packages,
-        incomplete,
+        failed_dirs,
+        partial_error,
     }
 }
 

@@ -70,8 +70,9 @@ mod imp {
         self, PackageReplaceState, PluginSourcesEnv, PluginSourcesHost,
     };
     use super::fetch::{
-        self, FetchOutcome, FetchedPackage, PackageSnapshot, require_home_dir, resolve_packages,
-        spawn_fetch, take_outcomes,
+        self, FetchOutcome, FetchTag, FetchedPackage, PackageSnapshot, ScopeTracker,
+        require_home_dir, resolve_packages, retain_failed_scope_packages, retained_reload_ids,
+        spawn_fetch, step_stale_or_superseded, take_outcomes,
     };
     use super::reconcile::reconcile_window_packages;
 
@@ -95,6 +96,8 @@ mod imp {
         dir_watcher: Option<DirResyncWatcher>,
         /// Remote server keys already logged once for unsupported remote GUI plugins.
         noted_remote_servers: BTreeSet<ServerKey>,
+        /// Active local-sidecar directories merged across all live windows, with monotonic stamp.
+        scopes: ScopeTracker,
     }
 
     thread_local! {
@@ -120,25 +123,40 @@ mod imp {
     }
 
     fn scope_stamp(host: &dyn PluginSourcesHost, env: PluginSourcesEnv) -> u64 {
-        use std::cell::Cell;
-        use std::hash::{Hash, Hasher};
-        thread_local! {
-            static LAST: Cell<(usize, u64, u64)> = const { Cell::new((0, u64::MAX, 0)) };
+        let raw = (env.sidecar_stamp)();
+        let update = host.try_sidecar_sync_untracked().and_then(|slot| {
+            let ver = host.project_scope_version();
+            let wid = slot.window_id.get();
+            (wid == 0 || slot.scope_ver.get() != ver).then(|| {
+                let home = (env.home_dir)();
+                (slot, wid, ver, host.local_project_dirs(home.trim()))
+            })
+        });
+        if let Some((slot, wid, ver, dirs)) = update {
+            return COORD.with_borrow_mut(|c| {
+                let wid = if wid != 0 {
+                    wid
+                } else {
+                    let id = c.scopes.alloc_window_id();
+                    slot.window_id.set(id);
+                    id
+                };
+                c.scopes.set_window_dirs(wid, dirs);
+                slot.scope_ver.set(ver);
+                c.scopes.sync_sidecar_stamp(raw)
+            });
         }
-        let (key_ptr, home_ver) = host.home_scope_key();
-        let proj_hash = {
-            let (p, v, h) = LAST.get();
-            if p == key_ptr && v == home_ver {
-                h
-            } else {
-                let next = host.local_project_dirs_hash();
-                LAST.set((key_ptr, home_ver, next));
-                next
+        COORD
+            .with_borrow(|c| c.scopes.stamp_if_unchanged(raw))
+            .unwrap_or_else(|| COORD.with_borrow_mut(|c| c.scopes.sync_sidecar_stamp(raw)))
+    }
+
+    pub(super) fn unregister_window(window_id: u64) {
+        let _ = COORD.try_with(|cell| {
+            if let Ok(mut c) = cell.try_borrow_mut() {
+                c.scopes.remove_window(window_id);
             }
-        };
-        let mut h = std::hash::DefaultHasher::new();
-        ((env.sidecar_stamp)(), proj_hash).hash(&mut h);
-        h.finish()
+        });
     }
 
     fn inspect_sidecar_target(
@@ -176,13 +194,13 @@ mod imp {
         if (env.flag)("--no-plugins") || !host.is_live() || !host.window_ready_for_packages() {
             return false;
         }
+        let stamp = scope_stamp(host, env);
         if fetch::has_pending_outcomes() {
             return true;
         }
         let Some(slot) = host.try_sidecar_sync_untracked() else {
             return false;
         };
-        let stamp = scope_stamp(host, env);
         let ms = now_ms();
         COORD.with_borrow(|c| {
             c.dir_watcher.as_ref().is_some_and(DirResyncWatcher::has_dirty)
@@ -364,39 +382,75 @@ mod imp {
             changed = true;
         }
 
-        // 1. Drain completed background fetches first.
+        // 1. Observe the current sidecar, home-directory, and project-scope generation before
+        //    draining outcomes so a fetch superseded by a newer scope is rejected without stalling.
+        match inspect_sidecar_target(host, env) {
+            SidecarTarget::Eligible { stamp, .. } => {
+                let effects = COORD.with_borrow_mut(|c| {
+                    c.machine
+                        .step(SidecarGuiEvent::ObservedEligible { stamp, now_ms: ms })
+                });
+                changed |= run_effects(host, env, effects, None, tx);
+            }
+            SidecarTarget::Unavailable { stamp, reason } => {
+                let effects = COORD.with_borrow_mut(|c| {
+                    c.machine
+                        .step(SidecarGuiEvent::ObservedUnavailable { stamp, reason })
+                });
+                changed |= run_effects(host, env, effects, Some(BTreeMap::new()), tx);
+            }
+        }
+
+        // 2. Drain completed background fetches.
         for outcome in take_outcomes() {
+            let current_scope_gen = scope_stamp(host, env);
+            let superseded = COORD.with_borrow_mut(|c| {
+                step_stale_or_superseded(&mut c.machine, outcome.tag(), current_scope_gen)
+            });
+            if let Some(effects) = superseded {
+                changed |= run_effects(host, env, effects, None, tx);
+                continue;
+            }
             match outcome {
                 FetchOutcome::Fetched {
-                    attempt,
-                    sidecar_gen,
+                    tag,
                     mut packages,
-                    incomplete,
+                    failed_dirs,
+                    partial_error,
                 } => {
-                    if incomplete {
-                        // Preserve currently known project-scoped packages whose directory failed to scan.
-                        let seen: std::collections::BTreeSet<String> =
-                            packages.iter().map(|p| p.entry.server_id.clone()).collect();
-                        COORD.with_borrow(|c| {
-                            for (sid, prev) in &c.fetched {
-                                if !seen.contains(sid) {
-                                    packages.push(prev.clone());
-                                }
-                            }
-                        });
-                    }
-                    let mut fetched_map: BTreeMap<String, FetchedPackage> = BTreeMap::new();
-                    let mut entries = Vec::with_capacity(packages.len());
-                    for pkg in packages {
-                        entries.push(pkg.entry.clone());
-                        fetched_map.insert(pkg.entry.server_id.clone(), pkg);
-                    }
-                    let effects = COORD.with_borrow_mut(|c| {
-                        c.machine.step(SidecarGuiEvent::Fetched {
-                            attempt,
-                            sidecar_gen,
+                    let (effects, fetched_map) = COORD.with_borrow_mut(|c| {
+                        let deferred_reloads = if failed_dirs.is_empty() {
+                            BTreeSet::new()
+                        } else {
+                            let retained = retain_failed_scope_packages(
+                                &mut packages,
+                                &c.fetched,
+                                &failed_dirs,
+                                &c.scopes,
+                            );
+                            retained_reload_ids(c.machine.state(), |id, req| {
+                                c.packages.get(id).is_some_and(|pkg| {
+                                    retained.contains(&pkg.snapshot.server_id)
+                                        && pkg.version == req.generation
+                                        && pkg.snapshot.origin.dir() == req.directory.as_deref()
+                                })
+                            })
+                        };
+                        let mut fetched_map = BTreeMap::new();
+                        let mut entries = Vec::with_capacity(packages.len());
+                        for pkg in packages {
+                            entries.push(pkg.entry.clone());
+                            fetched_map.insert(pkg.entry.server_id.clone(), pkg);
+                        }
+                        let ev = SidecarGuiEvent::Fetched {
+                            attempt: tag.attempt,
+                            sidecar_gen: tag.sidecar_gen,
                             entries,
-                        })
+                            partial_error,
+                            deferred_reloads,
+                            now_ms: ms,
+                        };
+                        (c.machine.step(ev), fetched_map)
                     });
                     let applied_diff = effects
                         .iter()
@@ -413,51 +467,24 @@ mod imp {
                         });
                     }
                 }
-                FetchOutcome::Unsupported {
-                    attempt,
-                    sidecar_gen,
-                } => {
-                    let effects = COORD.with_borrow_mut(|c| {
-                        c.machine.step(SidecarGuiEvent::Unsupported {
-                            attempt,
-                            sidecar_gen,
-                        })
-                    });
+                FetchOutcome::Unsupported { tag } => {
+                    let ev = SidecarGuiEvent::Unsupported {
+                        attempt: tag.attempt,
+                        sidecar_gen: tag.sidecar_gen,
+                    };
+                    let effects = COORD.with_borrow_mut(|c| c.machine.step(ev));
                     changed |= run_effects(host, env, effects, Some(BTreeMap::new()), tx);
                 }
-                FetchOutcome::Failed {
-                    attempt,
-                    sidecar_gen,
-                    error,
-                } => {
-                    let effects = COORD.with_borrow_mut(|c| {
-                        c.machine.step(SidecarGuiEvent::FetchFailed {
-                            attempt,
-                            sidecar_gen,
-                            error,
-                            now_ms: ms,
-                        })
-                    });
+                FetchOutcome::Failed { tag, error } => {
+                    let ev = SidecarGuiEvent::FetchFailed {
+                        attempt: tag.attempt,
+                        sidecar_gen: tag.sidecar_gen,
+                        error,
+                        now_ms: ms,
+                    };
+                    let effects = COORD.with_borrow_mut(|c| c.machine.step(ev));
                     changed |= run_effects(host, env, effects, None, tx);
                 }
-            }
-        }
-
-        // 2. Drive the explicit machine from the current sidecar & home-directory observation.
-        match inspect_sidecar_target(host, env) {
-            SidecarTarget::Eligible { stamp, .. } => {
-                let effects = COORD.with_borrow_mut(|c| {
-                    c.machine
-                        .step(SidecarGuiEvent::ObservedEligible { stamp, now_ms: ms })
-                });
-                changed |= run_effects(host, env, effects, None, tx);
-            }
-            SidecarTarget::Unavailable { stamp, reason } => {
-                let effects = COORD.with_borrow_mut(|c| {
-                    c.machine
-                        .step(SidecarGuiEvent::ObservedUnavailable { stamp, reason })
-                });
-                changed |= run_effects(host, env, effects, Some(BTreeMap::new()), tx);
             }
         }
 
@@ -499,17 +526,14 @@ mod imp {
                     SidecarTarget::Eligible {
                         server, home_dir, ..
                     } => {
-                        let projects = host.local_project_dirs(&home_dir);
-                        let waker = host.waker();
-                        spawn_fetch(
-                            server,
-                            home_dir,
-                            projects,
+                        let (projects, scope_gen) = COORD.with_borrow(|c| c.scopes.snapshot());
+                        let tag = FetchTag {
                             attempt,
                             sidecar_gen,
-                            waker,
-                            env.wake_all_windows,
-                        );
+                            scope_gen,
+                        };
+                        let waker = host.waker();
+                        spawn_fetch(server, home_dir, projects, tag, waker, env.wake_all_windows);
                     }
                     SidecarTarget::Unavailable { stamp, reason } => {
                         let follow = COORD.with_borrow_mut(|c| {
@@ -743,4 +767,10 @@ pub(in crate::plugin_host::runtime) fn commit_applied_version(
     ver: u64,
 ) {
     imp::commit_applied_version(app, id, ver);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(in crate::plugin_host::runtime) fn unregister_window(window_id: u64) {
+    imp::unregister_window(window_id);
 }

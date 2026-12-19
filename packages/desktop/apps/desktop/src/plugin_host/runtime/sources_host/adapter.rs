@@ -10,6 +10,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::path::{same_directory_key, trim};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::servers::link::Link;
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::sources::Found;
 use rune::Tx;
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,6 +33,8 @@ use super::{
     PluginSourcesEnv, PluginSourcesHost, TrustPrompt, TrustSaveCallback, WindowSidecarSync,
 };
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Route;
 use crate::plugin_host::{Life, LifeEvent, Origin, Trust, console};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::{PluginHost, Tier};
@@ -169,55 +175,117 @@ impl PluginSourcesHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn home_scope_key(&self) -> (usize, u64) {
-        let home_ver = self.kernel.slots.version(&crate::projects::HOME_STATE);
-        let key_ptr = std::ptr::from_ref(&self.plugins.shared.images).addr();
-        (key_ptr, home_ver)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn local_project_dirs_hash(&self) -> u64 {
+    fn project_scope_version(&self) -> u64 {
         let mut h = DefaultHasher::new();
-        if let Some(home) = self
-            .kernel
-            .slots
-            .try_untracked(&crate::projects::HOME_STATE)
-        {
-            for sv in &home.servers {
-                if !sv.key.is_sidecar() {
-                    continue;
-                }
-                for proj in &sv.projects {
-                    proj.directory.hash(&mut h);
-                }
-            }
-        }
+        self.checkout.active_untracked().is_sidecar().hash(&mut h);
+        Tracked::id(&self.source).hash(&mut h);
+        Tracked::version(&self.source).hash(&mut h);
+        Tracked::id(&self.route).hash(&mut h);
+        Tracked::version(&self.route).hash(&mut h);
+        Tracked::id(&self.default_dir).hash(&mut h);
+        Tracked::version(&self.default_dir).hash(&mut h);
+        Tracked::id(&self.tabs).hash(&mut h);
+        Tracked::version(&self.tabs).hash(&mut h);
+        self.checkout.version().hash(&mut h);
+        crate::session_cost::sessions_lineage_version(self).hash(&mut h);
+        Tracked::id(&self.services.session_states).hash(&mut h);
+        Tracked::version(&self.services.session_states).hash(&mut h);
+        Tracked::id(&self.running).hash(&mut h);
+        Tracked::version(&self.running).hash(&mut h);
+        Tracked::id(&self.inboxes).hash(&mut h);
+        Tracked::version(&self.inboxes).hash(&mut h);
+        Tracked::id(&self.pending).hash(&mut h);
+        Tracked::version(&self.pending).hash(&mut h);
+        Tracked::id(&self.stops).hash(&mut h);
+        Tracked::version(&self.stops).hash(&mut h);
+        Tracked::id(&self.services.server_links).hash(&mut h);
+        Tracked::version(&self.services.server_links).hash(&mut h);
         h.finish()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn local_project_dirs(&self, home_dir: &str) -> Vec<String> {
-        let mut dirs = Vec::new();
-        if let Some(home) = self
-            .kernel
-            .slots
-            .try_untracked(&crate::projects::HOME_STATE)
-        {
-            for sv in &home.servers {
-                if !sv.key.is_sidecar() {
+        let home_trimmed = trim(home_dir.trim());
+        let home_key = (!home_trimmed.is_empty()).then(|| same_directory_key(home_trimmed));
+        let mut dirs: Vec<(String, String)> = Vec::new();
+        let mut push_dir = |raw: &str| {
+            let d = trim(raw.trim());
+            if d.is_empty() || !Path::new(d).is_absolute() {
+                return;
+            }
+            let key = same_directory_key(d);
+            if home_key.as_deref() == Some(key.as_str()) {
+                return;
+            }
+            if !dirs.iter().any(|(seen, _)| *seen == key) {
+                dirs.push((key, d.to_owned()));
+            }
+        };
+        let active = self.checkout.active_untracked();
+        let tabs = Tracked::untracked(&self.tabs);
+        // Query only the routed session/draft and actively busy local-sidecar tabs (matching
+        // `rune_mcp::sync`), never every `usedProjectIDs` entry or idle background tab, because
+        // `GET /api/plugin?location[directory]=...` runs under `LocationMiddleware` and boots cold
+        // server locations (and their configured stdio MCP servers).
+        match Tracked::untracked(&self.route) {
+            Route::Session { server, id } if server.is_sidecar() => {
+                let dir = active
+                    .is_sidecar()
+                    .then(|| {
+                        self.session_untracked(id)
+                            .map(|s| s.directory.as_str())
+                            .filter(|d| !d.is_empty())
+                    })
+                    .flatten()
+                    .or_else(|| {
+                        tabs.iter()
+                            .find(|t| !t.is_draft() && t.server.is_sidecar() && t.id == *id)
+                            .map(|t| t.directory.as_str())
+                            .filter(|d| !d.is_empty())
+                    });
+                if let Some(d) = dir {
+                    push_dir(d);
+                }
+            }
+            Route::Draft(id) => match tabs.iter().find(|t| t.is_draft() && t.id == *id) {
+                Some(t) if t.server.is_sidecar() => push_dir(t.directory.as_str()),
+                Some(_) => {}
+                None if active.is_sidecar() => {
+                    push_dir(Tracked::untracked(&self.default_dir).as_str());
+                }
+                None => {}
+            },
+            Route::Session { .. } | Route::Home | Route::Automations => {}
+        }
+        if tabs.iter().any(|t| !t.is_draft() && t.server.is_sidecar()) {
+            let busy_live = active.is_sidecar()
+                && Tracked::untracked(&self.services.server_links).state(active.as_str())
+                    == Link::Online
+                && Tracked::untracked(&self.stops).active_sync.synced();
+            let busy_roots = busy_live.then(|| self.busy_roots_untracked());
+            for t in tabs {
+                if t.is_draft() || !t.server.is_sidecar() {
                     continue;
                 }
-                for proj in &sv.projects {
-                    let d = proj.directory.trim();
-                    if !d.is_empty() && d != home_dir && Path::new(d).is_absolute() {
-                        dirs.push(d.to_owned());
+                if active.is_sidecar() {
+                    if busy_roots
+                        .as_ref()
+                        .is_some_and(|roots| roots.contains(t.id.as_str()))
+                    {
+                        let dir = self
+                            .session_untracked(&t.id)
+                            .map(|info| info.directory.as_str())
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or(t.directory.as_str());
+                        push_dir(dir);
                     }
+                } else if self.checkout.snap_busy(&t.server, &t.id) {
+                    push_dir(t.directory.as_str());
                 }
             }
         }
-        dirs.sort();
-        dirs.dedup();
-        dirs
+        dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        dirs.into_iter().map(|(_, d)| d).collect()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
