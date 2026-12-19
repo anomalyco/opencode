@@ -16,7 +16,7 @@ import {
   subscribeThemes,
   type ThemeDocumentSource,
 } from "../theme"
-import { generateSystem, terminalMode, watchSystemAppearance } from "../theme/system"
+import { generateSystem, systemAppearance, terminalMode, watchSystemAppearance } from "../theme/system"
 import { discoverThemes } from "../theme/discovery"
 import { createComponentTheme, type ComponentTheme } from "../theme/component"
 import {
@@ -265,6 +265,8 @@ const themeContext = createSimpleContext({
       setStore("lock", undefined)
       apply(renderer.themeMode ?? store.mode)
       startWatch()
+      // The watcher reports only later changes, so catch up on any made while locked.
+      void systemAppearance().then((mode) => mode && applyAppearance(mode))
       if (!persist) return
       void configState
         .update((draft) => {
