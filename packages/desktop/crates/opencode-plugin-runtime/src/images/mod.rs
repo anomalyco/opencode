@@ -256,7 +256,10 @@ impl Images {
             if width == 0 { ByteEncoding::Encoded { max_size: None } } else { ByteEncoding::RawOrSurface },
             bytes.into(),
         );
-        let image = if width == 0 { cache.load(bytes.clone()) } else { cache.rgba(width, height, bytes.clone()) };
+        let image = match encoding {
+            ByteEncoding::Encoded { max_size } => Self::decode_encoded(&cache, bytes.clone(), max_size),
+            ByteEncoding::RawOrSurface => cache.rgba(width, height, bytes.clone()),
+        };
         self.insert(plugin, vm, Load::Decoding { image, bytes, size: None }, encoding, None)
     }
 
