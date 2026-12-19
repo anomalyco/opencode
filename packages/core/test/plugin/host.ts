@@ -142,6 +142,16 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       transform: () => Effect.die("unused reference.transform"),
       reload: () => Effect.die("unused reference.reload"),
     },
+    lsp: overrides.lsp ?? {
+      transform: () => Effect.die("unused lsp.transform"),
+      reload: () => Effect.die("unused lsp.reload"),
+      status: () => Effect.die("unused lsp.status"),
+      diagnostics: () => Effect.die("unused lsp.diagnostics"),
+      definition: () => Effect.die("unused lsp.definition"),
+      references: () => Effect.die("unused lsp.references"),
+      hover: () => Effect.die("unused lsp.hover"),
+      request: () => Effect.die("unused lsp.request"),
+    },
     skill: overrides.skill ?? {
       list: () => Effect.die("unused skill.list"),
       transform: () => Effect.die("unused skill.transform"),

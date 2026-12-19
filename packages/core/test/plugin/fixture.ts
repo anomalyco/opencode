@@ -27,6 +27,7 @@ import { Integration } from "@opencode/core/integration"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
+import { Lsp } from "@opencode/core/lsp"
 import { Machines } from "@opencode/core/machine/machines"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Model } from "@opencode/core/model"
@@ -161,6 +162,7 @@ export const makePluginTestLayer = (
       InstructionEntry.node,
       PersistentPty.node,
       LocationServiceMap.node,
+      Lsp.node,
       Permission.node,
       PluginHooks.node,
       PushList.node,
