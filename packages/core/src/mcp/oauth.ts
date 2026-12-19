@@ -331,6 +331,15 @@ const decodeMetadata = Schema.decodeUnknownOption(Metadata)
 const metadataOf = (credential: Credential.OAuth): typeof Metadata.Type =>
   Option.getOrElse(decodeMetadata(credential.metadata ?? {}), () => ({}))
 
+// A token endpoint error that names its OAuth error code in `code`, without the standard `error` field.
+const decodeCodeError = Schema.decodeUnknownOption(
+  Schema.Struct({
+    error: Schema.optional(Schema.Undefined),
+    code: Schema.String,
+    description: Schema.optional(Schema.String),
+  }),
+)
+
 export const clientFromCredential = (credential: Credential.OAuth) => metadataOf(credential).client
 
 // A client without registered redirect URIs (a client ID metadata document) is not tied to one port.
@@ -518,6 +527,18 @@ const exchange = (input: {
         // A failing token endpoint says nothing about the login; report its status, not its body.
         if (init?.method === "POST" && (response.status === 429 || response.status >= 500))
           throw new Error(`HTTP ${response.status}`)
+        // Some servers (awork) name the OAuth error in `code` instead of `error`, which the SDK reads as a
+        // server error; a refused refresh token would then be kept and sent again forever.
+        if (init?.method === "POST" && (response.status === 400 || response.status === 401)) {
+          const body = decodeCodeError(
+            await response
+              .clone()
+              .json()
+              .catch(() => undefined),
+          )
+          if (Option.isSome(body) && rejections.has(body.value.code))
+            throw new RefreshRejected({ message: body.value.description ?? body.value.code })
+        }
         return response
       }
       const oauth = input.target.config.oauth || undefined
