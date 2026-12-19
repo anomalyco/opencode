@@ -10,7 +10,7 @@
 //! syntax and `metadata` without mutating global state and return [`RawEnvelope::DeferredUser`].
 //! The calling thread merges slots in input order: [`decode_str_slice`] returns `None` if any
 //! element fails (before hydrating any user) so `parse_wire_page` falls back to `PageVisitor` for
-//! exact document-relative diagnostics, while [`BatchPool::decode_batch`] stops at the first error
+//! exact document-relative diagnostics, while [`BatchPool::finish_batch`] stops at the first error
 //! in input order so duplicate-ID last-writer-wins ordering and error precedence are preserved.
 
 use super::envelope::{ParsedEnvelope, parse_envelope_str};
@@ -22,8 +22,11 @@ pub(super) const PARALLEL_MIN_BYTES: usize = 256 * 1024;
 /// allocations (including preallocated and worker-local vectors) stay bounded to a fixed small
 /// count even on dense tiny-element arrays (e.g. `[null, ...]`).
 pub(super) const MAX_PARALLEL_PAGE_ITEMS: usize = 4_096;
-/// Per-buffer flush target. Because [`BatchPool`] double-buffers one in-flight batch against the
-/// caller's next batch, two buffers stay within the same 8 MiB transient (16 MiB retained) cap.
+/// Per-buffer flush threshold (`3.75 MiB`), leaving `256 KiB` of headroom below
+/// `MAX_RETAINED_BATCH` (`4 MiB`) so typical messages (`<= 256 KiB`) do not push a retained buffer
+/// past `4 MiB` and trigger power-of-two doubling. Because [`BatchPool`] double-buffers one
+/// in-flight batch against the caller's next batch, normal retained capacity stays `<= 8 MiB`
+/// across both buffers (a single oversized element may transiently exceed the threshold).
 pub(super) const PARALLEL_BATCH_BYTES: usize = 4 * 1024 * 1024 - 256 * 1024;
 pub(super) const PARALLEL_BATCH_ITEMS: usize = 128;
 pub(super) const MAX_RETAINED_BATCH: usize = 4 * 1024 * 1024;
@@ -89,7 +92,7 @@ fn decode_bytes_seq(
 fn reset_batch(buf: &mut Vec<u8>, ranges: &mut Vec<(usize, usize)>) {
     buf.clear();
     if buf.capacity() > MAX_RETAINED_BATCH {
-        buf.shrink_to(PARALLEL_BATCH_BYTES);
+        buf.shrink_to(MAX_RETAINED_BATCH);
     }
     ranges.clear();
 }
