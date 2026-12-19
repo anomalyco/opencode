@@ -40,8 +40,10 @@ runtime.quote = function quote(value) {
 };
 
 // Format-split sentinel so shell startup echoing the command line cannot forge a match.
-const PATH_PROBE_CMD = "printf '\\n__OC_%s__=%s\\n' PATH \"$PATH\"";
-const FISH_PATH_PROBE_CMD = "printf '\\n__OC_%s__=%s\\n' PATH (string join : -- $PATH)";
+const PATH_PROBE_CMD =
+    "printf '\\n__OC_%s__=%s\\n' PATH \"${PATH:-}\"; printf '\\n__OC_%s__=%s\\n' XDG_STATE_HOME \"${XDG_STATE_HOME:-}\"";
+const FISH_PATH_PROBE_CMD =
+    "printf '\\n__OC_%s__=%s\\n' PATH (string join : -- $PATH); printf '\\n__OC_%s__=%s\\n' XDG_STATE_HOME \"$XDG_STATE_HOME\"";
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_ENV_KEYS = new Set([
@@ -205,6 +207,13 @@ runtime.installScript = function installScript(version) {
 // sidecar-authoritative overrides.
 function envPreludeLines(serviceEnv) {
     const envLines = [];
+    const hasServiceStateHome =
+        serviceEnv !== null &&
+        typeof serviceEnv === "object" &&
+        !Array.isArray(serviceEnv) &&
+        Object.prototype.hasOwnProperty.call(serviceEnv, "XDG_STATE_HOME") &&
+        typeof serviceEnv.XDG_STATE_HOME === "string" &&
+        serviceEnv.XDG_STATE_HOME.length > 0;
     if (serviceEnv !== null && typeof serviceEnv === "object" && !Array.isArray(serviceEnv)) {
         for (const key of Object.keys(serviceEnv)) {
             const value = serviceEnv[key];
@@ -226,6 +235,7 @@ function envPreludeLines(serviceEnv) {
     return [
         "set -euo pipefail",
         'cd "${HOME:-/}" || cd /',
+        '__oc_probed_state=""',
         "__oc_user=$(id -un 2>/dev/null || true)",
         '__oc_shell=""',
         'if [ -n "$__oc_user" ]; then',
@@ -261,6 +271,8 @@ function envPreludeLines(serviceEnv) {
         "          __oc_probe_rc=0",
         '          timeout "${__oc_timeout_args[@]}" "$__oc_shell" "$__oc_probe_flag" "$__oc_probe_cmd" </dev/null >"$__oc_probe_file" 2>/dev/null || __oc_probe_rc=$?',
         '          __oc_probed_path=$(awk \'/^__OC_PATH__=/{sub(/^__OC_PATH__=/, ""); val=$0} END{printf "%s", val}\' "$__oc_probe_file" 2>/dev/null || true)',
+        '          __oc_cand_state=$(awk \'/^__OC_XDG_STATE_HOME__=/{sub(/^__OC_XDG_STATE_HOME__=/, ""); val=$0} END{printf "%s", val}\' "$__oc_probe_file" 2>/dev/null || true)',
+        '          if [ -z "$__oc_probed_state" ] && [ -n "$__oc_cand_state" ]; then __oc_probed_state="$__oc_cand_state"; fi',
         '          rm -f -- "$__oc_probe_file"',
         '          if [ -n "$__oc_probed_path" ]; then',
         '            PATH="${__oc_probed_path}${PATH:+:$PATH}"',
@@ -319,6 +331,9 @@ function envPreludeLines(serviceEnv) {
         'export NO_PROXY="$__oc_no_proxy"',
         'export no_proxy="$__oc_no_proxy"',
         "export OPENCODE_CLIENT=desktop",
+        ...(hasServiceStateHome
+            ? []
+            : ['if [ -z "${XDG_STATE_HOME:-}" ] && [ -n "$__oc_probed_state" ]; then XDG_STATE_HOME="$__oc_probed_state"; fi']),
         'export XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME:-}/.local/state}"',
     ];
 }
@@ -344,81 +359,81 @@ const SED_PID = 's/\\\\\\\\//g; s/\\\\"//g; s/.*"pid"[[:space:]]*:[[:space:]]*\\
 const SED_URL = 's/\\\\\\\\//g; s/\\\\"//g; s/.*"url"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p';
 
 // Adopts a running WSL `opencode serve --service` (or starts it via `service start` when none
-// is live), prints status and live `service*.json` registrations inside format-split random
-// sentinels, then holds the WSL session open while the selected daemon PID stays alive.
+// is live), selects a single winning `service*.json` registration per scan (avoiding re-reading
+// from disk), prints that exact payload inside format-split random sentinels, then holds the
+// WSL session open while the selected daemon PID stays alive.
 runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, serviceEnv) {
     if (typeof marker !== "string" || marker.length === 0) return "exit 1\n";
     const qBegin = runtime.quote(`WSL_REG_BEGIN_${marker}`);
     const qEnd = runtime.quote(`WSL_REG_END_${marker}`);
     const qItemBegin = runtime.quote(`WSL_ITEM_BEGIN_${marker}`);
     const qItemEnd = runtime.quote(`WSL_ITEM_END_${marker}`);
+    const qSedPid = runtime.quote(SED_PID);
+    const qSedUrl = runtime.quote(SED_URL);
     return [
         ...envPreludeLines(serviceEnv),
         `__oc_bin=${runtime.quote(opencode)}`,
         '__oc_state="$XDG_STATE_HOME"',
         "__oc_norm_url() {",
-        "  __oc_u=$(printf '%s' \"${1%/}\" | tr '[:upper:]' '[:lower:]')",
+        "  __oc_u=$(printf '%s' \"${1:-}\" | tr '[:upper:]' '[:lower:]')",
+        '  case "$__oc_u" in http://*) __oc_u="${__oc_u#http://}" ;; *) return 0 ;; esac',
+        '  __oc_u="${__oc_u%%[/?#]*}"',
         '  case "$__oc_u" in',
-        '    "http://localhost:"*) printf \'http://127.0.0.1:%s\' "${__oc_u#http://localhost:}" ;;',
-        '    "http://0.0.0.0:"*) printf \'http://127.0.0.1:%s\' "${__oc_u#http://0.0.0.0:}" ;;',
-        '    "http://localhost"|"http://0.0.0.0"|"http://127.0.0.1") printf \'http://127.0.0.1:80\' ;;',
-        '    "http://[::]:"*) printf \'http://[::1]:%s\' "${__oc_u#*]:}" ;;',
-        '    "http://[::]"|"http://[::1]") printf \'http://[::1]:80\' ;;',
-        "    *) printf '%s' \"$__oc_u\" ;;",
+        '    localhost:*) __oc_h="127.0.0.1"; __oc_p="${__oc_u#localhost:}" ;;',
+        '    127.0.0.1:*) __oc_h="127.0.0.1"; __oc_p="${__oc_u#127.0.0.1:}" ;;',
+        '    0.0.0.0:*) __oc_h="127.0.0.1"; __oc_p="${__oc_u#0.0.0.0:}" ;;',
+        '    "[::1]:"*) __oc_h="[::1]"; __oc_p="${__oc_u#*]:}" ;;',
+        '    "[::]:"*) __oc_h="[::1]"; __oc_p="${__oc_u#*]:}" ;;',
+        "    *) return 0 ;;",
         "  esac",
-        "}",
-        "__oc_read_pid() {",
-        `  __oc_pid=$(sed -n ${runtime.quote(SED_PID)} "$1" 2>/dev/null | head -n 1 || true)`,
-        '  case "$__oc_pid" in \'\'|*[!0-9]*) __oc_pid="" ;; esac',
-        '  if [ -n "$__oc_pid" ] && ! [ "$__oc_pid" -gt 0 ] 2>/dev/null; then __oc_pid=""; fi',
+        "  case \"$__oc_p\" in ''|0*|*[!0-9]*) return 0 ;; esac",
+        '  [ "${#__oc_p}" -le 5 ] && [ "$__oc_p" -ge 1 ] && [ "$__oc_p" -le 65535 ] 2>/dev/null || return 0',
+        "  printf 'http://%s:%s' \"$__oc_h\" \"$__oc_p\"",
         "}",
         "__oc_scan() {",
         '  __oc_status=$("$__oc_bin" service status </dev/null 2>/dev/null | tr -d \'\\r\' | head -n 1 || true)',
-        '  __oc_status_norm=""',
-        "  __oc_status_lower=$(printf '%s' \"$__oc_status\" | tr '[:upper:]' '[:lower:]')",
-        '  if [ -n "$__oc_status" ] && [ "$__oc_status_lower" != "stopped" ]; then',
-        '    case "$__oc_status_lower" in http://*) __oc_status_norm=$(__oc_norm_url "$__oc_status") ;; esac',
-        "  fi",
-        '  __oc_watch_pid=""; __oc_first_pid=""',
+        '  __oc_status_norm=$(__oc_norm_url "$__oc_status")',
+        '  __oc_pid=""; __oc_sel_json=""; __oc_first_pid=""; __oc_first_json=""',
         '  for __oc_file in "$__oc_state"/opencode/service*.json; do',
         '    [ -f "$__oc_file" ] && [ -r "$__oc_file" ] || continue',
-        '    __oc_read_pid "$__oc_file"',
-        '    [ -n "$__oc_pid" ] && kill -0 "$__oc_pid" 2>/dev/null || continue',
-        '    [ -n "$__oc_first_pid" ] || __oc_first_pid="$__oc_pid"',
-        '    if [ -n "$__oc_status_norm" ] && [ -z "$__oc_watch_pid" ]; then',
-        `      __oc_url=$(sed -n ${runtime.quote(SED_URL)} "$__oc_file" 2>/dev/null | head -n 1 || true)`,
-        '      [ "$(__oc_norm_url "$__oc_url")" = "$__oc_status_norm" ] && __oc_watch_pid="$__oc_pid" || true',
+        '    __oc_raw=$(cat -- "$__oc_file" 2>/dev/null || true)',
+        '    [ -n "$__oc_raw" ] || continue',
+        `    __oc_cand_pid=$(printf '%s\\n' "$__oc_raw" | sed -n ${qSedPid} 2>/dev/null | head -n 1 || true)`,
+        '    case "$__oc_cand_pid" in \'\'|0*|*[!0-9]*) __oc_raw=""; continue ;; esac',
+        '    if ! { [ "${#__oc_cand_pid}" -le 18 ] && [ "$__oc_cand_pid" -gt 0 ]; } 2>/dev/null; then __oc_raw=""; continue; fi',
+        '    if ! kill -0 "$__oc_cand_pid" 2>/dev/null; then __oc_raw=""; continue; fi',
+        `    __oc_cand_url=$(printf '%s\\n' "$__oc_raw" | sed -n ${qSedUrl} 2>/dev/null | head -n 1 || true)`,
+        '    __oc_cand_norm=$(__oc_norm_url "$__oc_cand_url")',
+        '    if [ -z "$__oc_cand_norm" ]; then __oc_raw=""; continue; fi',
+        '    if [ -z "$__oc_first_pid" ]; then __oc_first_pid="$__oc_cand_pid"; __oc_first_json="$__oc_raw"; fi',
+        '    if [ -n "$__oc_status_norm" ] && [ "$__oc_cand_norm" = "$__oc_status_norm" ]; then',
+        '      __oc_pid="$__oc_cand_pid"; __oc_sel_json="$__oc_raw"; __oc_raw=""; break',
         "    fi",
+        '    __oc_raw=""',
         "  done",
-        '  if [ -z "$__oc_watch_pid" ] && [ -z "$__oc_status_norm" ]; then __oc_watch_pid="$__oc_first_pid"; fi',
+        '  if [ -z "$__oc_pid" ]; then __oc_pid="$__oc_first_pid"; __oc_sel_json="$__oc_first_json"; fi',
+        "  unset __oc_raw __oc_first_json",
         "}",
         "__oc_scan",
-        'if [ -z "$__oc_watch_pid" ]; then',
+        'if [ -z "$__oc_pid" ]; then',
         '  "$__oc_bin" service start </dev/null >/dev/null || true',
         "  __oc_scan",
         "fi",
-        '[ -n "$__oc_watch_pid" ] || exit 1',
+        '[ -n "$__oc_pid" ] && [ -n "$__oc_sel_json" ] || exit 1',
         `printf '\\n__OC_%s__\\n' ${qBegin}`,
         'if [ -n "$__oc_status" ]; then printf \'STATUS=%s\\n\' "$__oc_status"; fi',
-        'for __oc_file in "$__oc_state"/opencode/service*.json; do',
-        '  [ -f "$__oc_file" ] && [ -r "$__oc_file" ] || continue',
-        '  __oc_alive=unknown; __oc_read_pid "$__oc_file"',
-        '  if [ -n "$__oc_pid" ]; then',
-        '    if kill -0 "$__oc_pid" 2>/dev/null; then __oc_alive=1; else __oc_alive=0; fi',
-        "  fi",
-        '  if [ "$__oc_alive" = "0" ]; then continue; fi',
-        `  printf '__OC_%s__ alive=%s\\n' ${qItemBegin} "$__oc_alive"`,
-        '  cat -- "$__oc_file" 2>/dev/null || true',
-        `  printf '\\n__OC_%s__\\n' ${qItemEnd}`,
-        "done",
+        `printf '__OC_%s__ alive=1\\n' ${qItemBegin}`,
+        "printf '%s\\n' \"$__oc_sel_json\"",
+        "unset __oc_sel_json",
+        `printf '__OC_%s__\\n' ${qItemEnd}`,
         `printf '\\n__OC_%s__\\n' ${qEnd}`,
-        'while kill -0 "$__oc_watch_pid" 2>/dev/null; do sleep 2; done',
+        'while kill -0 "$__oc_pid" 2>/dev/null; do sleep 2; done',
         "",
     ].join("\n");
 };
 
 function validPort(value) {
-    if (!/^\d+$/.test(value)) return false;
+    if (!/^[1-9]\d{0,4}$/.test(value)) return false;
     const n = Number(value);
     return Number.isFinite(n) && n >= 1 && n <= 65535;
 }
@@ -427,7 +442,8 @@ function isPositiveInt(value) {
     return typeof value === "number" && Number.isFinite(value) && Math.floor(value) === value && value > 0;
 }
 
-// Normalizes a loopback `http://` URL to `http://127.0.0.1:<port>` or `http://[::1]:<port>`.
+// Normalizes a loopback `http://` URL with an explicit port (`1..65535`, no leading zeros) to
+// `http://127.0.0.1:<port>` or `http://[::1]:<port>`.
 function normalizeLoopbackUrl(raw) {
     if (typeof raw !== "string") return null;
     const restMatch = trim(raw).match(/^http:\/\/(.*)$/i);
@@ -435,12 +451,9 @@ function normalizeLoopbackUrl(raw) {
     const hpMatch = restMatch[1].match(/^[^/?#]*/);
     const hostport = hpMatch ? hpMatch[0] : "";
     const splitMatch = hostport.match(/^(.*):(\d+)$/);
-    let host = splitMatch ? splitMatch[1] : null;
-    let port = splitMatch ? splitMatch[2] : null;
-    if (host === null || (host.endsWith("]") && !hostport.startsWith("["))) {
-        host = hostport;
-        port = "80";
-    }
+    if (!splitMatch) return null;
+    const host = splitMatch[1];
+    const port = splitMatch[2];
     if (!validPort(port)) return null;
     const lower = host.toLowerCase();
     if (lower === "127.0.0.1" || lower === "localhost" || lower === "0.0.0.0") return `http://127.0.0.1:${Number(port)}`;
@@ -501,7 +514,7 @@ runtime.parseServiceRegistration = function parseServiceRegistration(output, mar
     const pick = (list) => list.find((c) => c.alive === "1") || list[0] || null;
     const chosen =
         statusUrl !== null
-            ? pick(candidates.filter((c) => c.url === statusUrl))
+            ? pick(candidates.filter((c) => c.url === statusUrl)) || pick(candidates)
             : statusStopped
               ? candidates.find((c) => c.alive === "1") || null
               : pick(candidates);

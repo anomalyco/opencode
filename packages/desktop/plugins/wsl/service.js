@@ -34,13 +34,44 @@ service.isHealthyInfo = function isHealthyInfo(answer) {
     );
 };
 
-// Rejects cross-OS loopback port collisions (e.g. a Windows server bound to the same port) when
-// both the WSL registration and `/api/info` report positive integer PIDs.
+// Rejects cross-OS loopback port collisions (e.g. a Windows server bound to the same port).
+// Fails closed whenever `expectedPid` is a positive integer: `/api/info` must be a JSON object
+// whose `pid` is that exact positive integer (matching `probe.rs:234-239`).
 service.pidMatches = function pidMatches(info, expectedPid) {
-    if (isPositiveInt(expectedPid) && info && isPositiveInt(info.pid)) {
-        return info.pid === expectedPid;
+    if (!isPositiveInt(expectedPid)) {
+        return true;
     }
-    return true;
+    return (
+        info !== null &&
+        info !== undefined &&
+        typeof info === "object" &&
+        !Array.isArray(info) &&
+        isPositiveInt(info.pid) &&
+        info.pid === expectedPid
+    );
+};
+
+// True when a response explicitly reports a different positive integer PID (used to fail fast on
+// `503` without waiting out startup retry when another OpenCode process owns the port).
+service.hasWrongPid = function hasWrongPid(info, expectedPid) {
+    return (
+        isPositiveInt(expectedPid) &&
+        info !== null &&
+        info !== undefined &&
+        typeof info === "object" &&
+        !Array.isArray(info) &&
+        isPositiveInt(info.pid) &&
+        info.pid !== expectedPid
+    );
+};
+
+// A starting daemon returns HTTP `503` while already holding a live registration.
+service.isRetryableStatus = function isRetryableStatus(answer, expectedPid, allowNetworkError) {
+    const status = answer ? answer.status : 0;
+    if (status === 0) {
+        return allowNetworkError === true;
+    }
+    return status === 503 && !service.hasWrongPid(answer.json, expectedPid);
 };
 
 // Streaming stdout collector for `serviceSidecarScript`: strips complete, split-chunk, and
@@ -225,8 +256,11 @@ service.createAdopter = function createAdopter(deps) {
                     onAdopted(attempt, side);
                     return "adopted";
                 }
-                if (answer && answer.status !== 0) {
-                    return teardown(`probe failed (status ${answer.status})`);
+                if (answer && answer.status === 503 && service.hasWrongPid(answer.json, reg.pid)) {
+                    return teardown(`probe pid mismatch (expected ${reg.pid}, got ${answer.json.pid})`);
+                }
+                if (!service.isRetryableStatus(answer, reg.pid, true)) {
+                    return teardown(`probe failed (status ${answer ? answer.status : 0})`);
                 }
                 if (System.Now() >= probeDeadline) {
                     return teardown("probe timed out");

@@ -404,18 +404,24 @@ module.exports = plugin.defineApp((ctx) => {
     async function reconnectDistro(distro) {
         if (shuttingDown || typeof distro !== "string" || distro.length === 0) return;
         const cur = findReadyDistro(distro);
-        if (!cur) return;
+        if (!cur || resolving[distro] === cur.attempt) return;
         const attempt = cur.attempt;
-        if (resolving[distro] === attempt) return;
         resolving[distro] = attempt;
         try {
-            const answer = await Http.FetchAsync(service.infoProbeRequest(cur.url, cur.password, 2));
-            const side = sidecars[attempt];
-            if (shuttingDown || (service.isHealthyInfo(answer) && service.pidMatches(answer.json, side ? side.pid : 0))) {
-                return;
+            const deadline = System.Now() + runtime.SERVICE_PROBE_TIMEOUT * 1000;
+            while (!shuttingDown) {
+                const rem = Math.max(0.1, Math.min(2, (deadline - System.Now()) / 1000));
+                const answer = await Http.FetchAsync(service.infoProbeRequest(cur.url, cur.password, rem));
+                const expectedPid = sidecars[attempt] ? sidecars[attempt].pid : 0;
+                if (shuttingDown || (service.isHealthyInfo(answer) && service.pidMatches(answer.json, expectedPid))) return;
+                const still = findReadyDistro(distro);
+                if (!still || still.attempt !== attempt) return;
+                if (!service.isRetryableStatus(answer, expectedPid, false) || System.Now() >= deadline) {
+                    dispatch({ type: "start", id: `wsl:${distro}`, attempt: nextAttempt() });
+                    return;
+                }
+                await task.wait(0.2);
             }
-            const now = findReadyDistro(distro);
-            if (now && now.attempt === attempt) dispatch({ type: "start", id: `wsl:${distro}`, attempt: nextAttempt() });
         } finally {
             if (resolving[distro] === attempt) delete resolving[distro];
         }
