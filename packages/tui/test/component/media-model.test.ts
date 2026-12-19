@@ -9,6 +9,7 @@ import {
   mediaKind,
   mediaName,
   mediaPath,
+  mentionedImages,
   mentionedVideos,
   pathFlavor,
   viewerMedia,
@@ -125,6 +126,85 @@ test("a reply names the playable videos its words, spans and link targets write,
     expect(mentionedVideos(input.text, directory, home)).toEqual(named)
     expect(mentionedVideos(input.text.split("\n").map(repeat).join("\n"), directory, home)).toEqual(named)
   }))
+
+test("a reply's Markdown images resolve local paths, skip code examples and remote URLs, and keep first mention order", () => {
+  const text = [
+    "Before ![Before](./before.png)",
+    "![Space](<shots/my shot.jpg> \"title\")",
+    "![Encoded](./after%20shot.webp)",
+    "![File](file:///work/file.png)",
+    "![Home](~/home.png)",
+    "![Remote](https://x/a.png) ![Data](data:image/png;base64,AAAA)",
+    "`![Inline](./inline.png)`",
+    "```md",
+    "![Fence](./fence.png)",
+    "```",
+    "Again ![Before](/work/before.png) and ![Gif](anim.gif) ![Note](./notes.txt)",
+  ].join("\n")
+  expect(mentionedImages(text, "/work", "/home/me")).toEqual([
+    { file: "/work/before.png", mime: "image/png" },
+    { file: "/work/shots/my shot.jpg", mime: "image/jpeg" },
+    { file: "/work/after shot.webp", mime: "image/webp" },
+    { file: "/work/file.png", mime: "image/png" },
+    { file: "/home/me/home.png", mime: "image/png" },
+    { file: "/work/anim.gif", mime: "image/gif" },
+  ])
+  expect(mentionedImages("![Win](C:\\work\\win.png)", "C:\\work")).toEqual([
+    { file: "C:\\work\\win.png", mime: "image/png" },
+  ])
+  expect(mentionedImages("![Escaped](\\![not](a.png)) ![UNC](\\\\host\\a.png)", "/work")).toEqual([])
+  expect(
+    mentionedImages("| Before | After |\n| --- | --- |\n| ![Before](./before.png) | ![After](./after.png) |", "/work"),
+  ).toEqual([
+    { file: "/work/before.png", mime: "image/png" },
+    { file: "/work/after.png", mime: "image/png" },
+  ])
+})
+
+test("a finished reply shows each local Markdown image once, under its text part and only when the file exists", () => {
+  const directory = "/work"
+  const location = { directory }
+  const content = [
+    { type: "text" as const, text: "![A](./a.png) ![Missing](./missing.png) ![B](<b b.png>)" },
+    { type: "text" as const, text: "![A again](/work/a.png) ![C](./c.jpg)" },
+  ]
+  const message = (completed: number | undefined) => ({
+    id: "msg",
+    type: "assistant" as const,
+    time: completed === undefined ? { created: 1 } : { created: 1, completed },
+    agent: "build",
+    model: { id: "model", providerID: "provider" },
+    content,
+  })
+  const exists = (file: string) => ["/work/a.png", "/work/b b.png", "/work/c.jpg"].includes(file)
+  expect(collectSessionMedia([message(2)], location, { exists }, false)).toEqual([
+    {
+      id: "msg:text:0:image:0",
+      kind: "image",
+      mime: "image/png",
+      uri: "file:///work/a.png",
+      name: "a.png",
+      location,
+    },
+    {
+      id: "msg:text:0:image:2",
+      kind: "image",
+      mime: "image/png",
+      uri: "file:///work/b%20b.png",
+      name: "b b.png",
+      location,
+    },
+    {
+      id: "msg:text:1:image:1",
+      kind: "image",
+      mime: "image/jpeg",
+      uri: "file:///work/c.jpg",
+      name: "c.jpg",
+      location,
+    },
+  ])
+  expect(collectSessionMedia([message(undefined)], location, { exists }, false)).toEqual([])
+})
 
 function fileUrl(file: string, raw = false) {
   const [, host = "", drive = "", rest = ""] = /^(?:\\\\([^\\]+)|([a-z]:))?[\\/](.*)$/i.exec(file)!

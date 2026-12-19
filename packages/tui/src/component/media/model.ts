@@ -65,9 +65,9 @@ export type MentionedFiles = Readonly<{
 
 /**
  * Every image and video in a session, in transcript order: user attachments, tool file content, the images of
- * finished image generation notices, and, given `mentioned`, the existing videos a finished reply's text names.
- * `location` is the session's, for files on the server. On a remote server, a generated image saved outside it, as in
- * the server's temporary directory by default, is out of this terminal's reach and left out.
+ * finished image generation notices, and, given `mentioned`, the existing videos and local Markdown images a finished
+ * reply's text names. `location` is the session's, for files on the server. On a remote server, a generated image saved
+ * outside it, as in the server's temporary directory by default, is out of this terminal's reach and left out.
  */
 export function collectSessionMedia(
   messages: readonly SessionMessageInfo[],
@@ -97,14 +97,29 @@ export function collectSessionMedia(
         if (part.type === "text") {
           // Text is read once the reply is finished, not while it streams.
           if (!location || !mentioned || message.time.completed === undefined) return []
-          return mentionedVideos(part.text, location.directory, mentioned.home).flatMap((video, index): MediaItem[] => {
-            if (named.has(video.file)) return []
-            named.add(video.file)
-            if (!mentioned.exists(video.file, location)) return []
-            const id = `${message.id}:text:${texts.indexOf(part)}:${index}`
-            const name = pathFlavor(video.file).basename(video.file)
-            return [{ id, kind: "video", mime: video.mime, uri: fileURL(video.file), name, location }]
-          })
+          const partIndex = texts.indexOf(part)
+          const videos = mentionedVideos(part.text, location.directory, mentioned.home).flatMap(
+            (video, index): MediaItem[] => {
+              if (named.has(video.file)) return []
+              named.add(video.file)
+              if (!mentioned.exists(video.file, location)) return []
+              const id = `${message.id}:text:${partIndex}:${index}`
+              const name = pathFlavor(video.file).basename(video.file)
+              return [{ id, kind: "video", mime: video.mime, uri: fileURL(video.file), name, location }]
+            },
+          )
+          // Local Markdown images (`![alt](path)`) preview under the reply part that shows them, like mentioned videos.
+          const images = mentionedImages(part.text, location.directory, mentioned.home).flatMap(
+            (image, index): MediaItem[] => {
+              if (named.has(image.file)) return []
+              named.add(image.file)
+              if (!mentioned.exists(image.file, location)) return []
+              const id = `${message.id}:text:${partIndex}:image:${index}`
+              const name = pathFlavor(image.file).basename(image.file)
+              return [{ id, kind: "image", mime: image.mime, uri: fileURL(image.file), name, location }]
+            },
+          )
+          return [...videos, ...images]
         }
         if (part.type !== "tool") return []
         return toolDisplayContent(part.state).flatMap((content, index) =>
@@ -136,6 +151,10 @@ export function collectSessionMedia(
   })
 }
 
+// A Markdown image's inline target, with an optional title, parens inside the target, or an angle-bracketed path.
+const IMAGE =
+  /(?<!\\)!\[[^[\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|([^()\r\n]*(?:\([^()\r\n]*\)[^()\r\n]*)*?))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?\s*\)/gu
+
 // A span in backticks, quotes, or a link target may hold spaces; a link's label is skipped. A quote inside a word, as
 // in "it's", opens no span. Groups 1-3 are quoted spans, 4 and 5 link targets.
 const SPAN =
@@ -165,6 +184,86 @@ export function mentionedVideos(text: string, directory: string, home?: string) 
     const mime = mediaMime(file, flavor)
     return mime && PLAYABLE.includes(mime) && !file.startsWith("\\\\") ? [{ file, mime }] : []
   })
+}
+
+/**
+ * The local Markdown images (`![alt](path)`) `text` names, deduplicated with the first mention first, as server paths
+ * in the path flavor of `directory`. Images inside fenced or inline code are examples, not previews, and are skipped.
+ */
+export function mentionedImages(text: string, directory: string, home?: string) {
+  const flavor = pathFlavor(directory)
+  const files = withoutMarkdownCode(text)
+    .split("\n")
+    .flatMap((line) => [...line.matchAll(IMAGE)])
+    .flatMap((match) => {
+      const raw =
+        match[1] ??
+        (match[2] ?? "")
+          .trim()
+          .replace(/\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\))$/, "")
+          .trim()
+      const target = /^file:/i.test(raw) ? raw : (decode(raw) ?? raw)
+      const file = mentionPath(target, flavor, home)
+      return file ? [flavor.resolve(directory, file)] : []
+    })
+  return [...new Set(files)].flatMap((file) => {
+    const mime = mediaMime(file, flavor)
+    return mime?.startsWith("image/") && !file.startsWith("\\\\") ? [{ file, mime }] : []
+  })
+}
+
+// Prose with fenced code blocks and inline code spans blanked out, so images written as examples are not names.
+function withoutMarkdownCode(text: string) {
+  let fence: { char: string; length: number } | undefined
+  return text
+    .split("\n")
+    .map((line) => {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+      if (fence) {
+        if (
+          marker &&
+          marker[1]![0] === fence.char &&
+          marker[1]!.length >= fence.length &&
+          line.slice(marker[0].length).trim() === ""
+        )
+          fence = undefined
+        return ""
+      }
+      if (marker) {
+        fence = { char: marker[1]![0]!, length: marker[1]!.length }
+        return ""
+      }
+      let visible = ""
+      for (let index = 0; index < line.length; ) {
+        if (line[index] !== "`") {
+          visible += line[index++]
+          continue
+        }
+        let length = 1
+        while (line[index + length] === "`") length++
+        let close = -1
+        for (let at = index + length; at < line.length; ) {
+          const next = line.indexOf("`", at)
+          if (next === -1) break
+          let closing = 1
+          while (line[next + closing] === "`") closing++
+          if (closing === length) {
+            close = next
+            break
+          }
+          at = next + closing
+        }
+        if (close === -1) {
+          visible += line.slice(index, index + length)
+          index += length
+          continue
+        }
+        visible += " ".repeat(close + length - index)
+        index = close + length
+      }
+      return visible
+    })
+    .join("\n")
 }
 
 /** The path module for a server's paths, which follow its own OS, judged from one of its absolute paths. */
