@@ -48,11 +48,11 @@ pub(crate) fn runtime_peer(key: &ServerKey) -> Option<Rc<ServerPeer>> {
 }
 
 pub(crate) fn runtime_keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
-    runtime::keep_peer_host(key, Rc::clone(peer));
+    runtime::keep_peer_host(key, Rc::<ServerPeer>::clone(peer));
 }
 
 pub(crate) fn runtime_drop_peer(peer: &Rc<ServerPeer>) {
-    let erased: Rc<dyn SharedServerPeer> = Rc::clone(peer);
+    let erased: Rc<dyn SharedServerPeer> = Rc::<ServerPeer>::clone(peer);
     runtime::drop_peer_host(&erased);
 }
 
