@@ -9,12 +9,14 @@ use rune::{Color, El, col, el, row, text};
 use super::super::row_actions::{
     ACTION_BTN, ActionRow, ROW_END_PAD, STATUS_OVERHANG, action_bar, actions_clear, visible_action_count,
 };
-use super::{AgeBucket, Design, LINE_GAP, Shown};
+use super::{AgeBucket, Design, LINE_GAP, Shown, slot_age_el, slot_age_width};
 use crate::App;
 use crate::view::sidebar::section_head::{self, FADE, fade};
 
 const ROW_H: f32 = 28.0;
 const SLOT_W: f32 = 20.0;
+/// How far a 16 pt icon centred in the status slot sits from the slot's end.
+const AGE_INSET: f32 = (SLOT_W - 16.0) * 0.5;
 const DRAFT_W: f32 = 16.0;
 const ROW_GAP: f32 = 8.0;
 const ROW_PR: f32 = 4.0;
@@ -123,13 +125,20 @@ impl<'a> PinDetails<'a> {
         let (bar_el, act_count, always_show, hover_none) =
             built.map_or((None, 0, false, false), |(bar, count, always, touch)| (Some(bar), count, always, touch));
         let hover_actions = act_count > 0 && !always_show;
+        let meta = if highlighted { p.muted } else { p.faint };
+        let age = self.age.map(AgeBucket::format);
+        // Time alone on row: with nothing else at the end the age takes the status slot, ending
+        // where a 16 pt icon centred in it would, as on Recent's rows.
+        let slot_age = self.design.slot_age(age.as_deref(), mark.is_some() || draft.is_some());
+        let age_w = slot_age.map_or(0.0, |a| slot_age_width(a).max(16.0) + AGE_INSET);
         // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
         // instead of hiding it, since inactive titles share `p.muted`.
-        let keep_status = hover_none && act_count > 0 && mark.is_some();
+        let keep_status = hover_none && act_count > 0 && (mark.is_some() || slot_age.is_some());
         let actions_in = if keep_status { (ACTIONS_END + actions_clear(act_count) - ROW_PR).max(0.0) } else { 0.0 };
         let trail = ROW_PR
             + if draft.is_some() { DRAFT_W + ROW_GAP } else { 0.0 }
-            + if mark.is_some() { SLOT_W + ROW_GAP } else { 0.0 };
+            + if mark.is_some() { SLOT_W + ROW_GAP } else { 0.0 }
+            + if slot_age.is_some() { age_w + ROW_GAP } else { 0.0 };
         let end_clear = if act_count > 0 && !keep_status { (ACTIONS_END + actions_clear(act_count) - trail).max(0.0) } else { 0.0 };
         let title_el = match title {
             PinTitle::Edit(field) => field,
@@ -167,12 +176,14 @@ impl<'a> PinDetails<'a> {
             let slot = el().key("status").size(SLOT_W, h).center().child(m);
             if keep_status { slot.mr(actions_in) } else { fade_for_actions(slot, always_show, hover_actions) }
         };
+        let age_slot = |a: &str| {
+            let slot = slot_age_el(a, 16.0, meta).key("status");
+            if keep_status { slot.mr(AGE_INSET + actions_in) } else { fade_for_actions(slot.mr(AGE_INSET), always_show, hover_actions) }
+        };
         let inline = bar_el.map(|bar| {
             let pinned = bar.pin(None, Some((ROW_H - ACTION_BTN) * 0.5), Some(ACTIONS_END), None);
             if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) }
         });
-        let meta = if highlighted { p.muted } else { p.faint };
-        let age = self.age.map(AgeBucket::format);
         match self.design.second_line(p, self.project, self.server.as_deref(), age.as_deref(), meta) {
             // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
             None => item
@@ -181,6 +192,7 @@ impl<'a> PinDetails<'a> {
                 .child(title_el)
                 .children(draft)
                 .children(mark.map(|m| status_slot(m, SLOT_W)))
+                .children(slot_age.map(|a| age_slot(a)))
                 .children(inline),
             Some(line2) => {
                 let line1 = row()
