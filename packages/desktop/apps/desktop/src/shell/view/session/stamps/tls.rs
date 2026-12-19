@@ -79,6 +79,7 @@ pub(super) struct RefCacheEntry {
     pub(super) shown: String,
     pub(super) own_ver: u64,
     pub(super) msg_len: usize,
+    pub(super) first_id: String,
     pub(super) overflow: bool,
     pub(super) ids: Vec<String>,
     pub(super) ids_rev: u64,
@@ -185,6 +186,7 @@ pub(crate) fn rest_trim(keep_ids: &[&str]) {
             {
                 e.tail_cursors.shrink_to_fit();
             }
+            e.first_id.shrink_to_fit();
             e.stamp_scope.shrink_to_fit();
             e.stamp_active.shrink_to_fit();
             true
@@ -252,6 +254,7 @@ pub(crate) fn estimated_bytes() -> usize {
                 acc.saturating_add(e.shown.capacity())
                     .saturating_add(e.ids.capacity().saturating_mul(size_of::<String>()))
                     .saturating_add(id_strings)
+                    .saturating_add(e.first_id.capacity())
                     .saturating_add(e.tail_msg_id.capacity())
                     .saturating_add(e.stamp_scope.capacity())
                     .saturating_add(e.stamp_active.capacity())

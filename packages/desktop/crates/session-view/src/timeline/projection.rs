@@ -235,6 +235,7 @@ pub(in crate::timeline) mod ops {
         fn transcript_source_id(&self) -> u64;
         fn transcript_version(&self, sid: &str) -> Option<u64>;
         fn transcript_changed_from(&self, sid: &str, since: u64) -> Option<usize>;
+        fn transcript_change_since(&self, sid: &str, since: u64) -> Option<(usize, usize)>;
         fn fold_user_messages(&self) -> bool;
         fn sources_enabled(&self) -> bool;
         fn has_working_label(&self, sid: &str) -> bool;
@@ -254,6 +255,7 @@ pub(in crate::timeline) mod ops {
         fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
         fn transcript_version(&self, sid: &str) -> Option<u64> { <S as TimelineHost>::transcript_version(self, sid) }
         fn transcript_changed_from(&self, sid: &str, since: u64) -> Option<usize> { <S as TimelineHost>::transcript_changed_from(self, sid, since) }
+        fn transcript_change_since(&self, sid: &str, since: u64) -> Option<(usize, usize)> { <S as TimelineHost>::transcript_change_since(self, sid, since) }
         fn fold_user_messages(&self) -> bool { <S as TimelineHost>::fold_user_messages(self) }
         fn sources_enabled(&self) -> bool { <S as TimelineHost>::sources_enabled(self) }
         fn has_working_label(&self, sid: &str) -> bool { <S as TimelineHost>::working_label_for(self, sid).is_some() }
@@ -291,6 +293,7 @@ fn rows_ops(s: &dyn ops::ProjectionOps, t: &Transcript) -> Rc<Projection> {
     }
     s.record_cache_lookup(false);
     let changed_from = |since: u64| s.transcript_changed_from(sid, since);
+    let change_since = |since: u64| s.transcript_change_since(sid, since);
     let host = ProjectHost {
         source_id,
         version: Some(version),
@@ -300,7 +303,7 @@ fn rows_ops(s: &dyn ops::ProjectionOps, t: &Transcript) -> Rc<Projection> {
         inbox: inbox.filter(|_| inp.revert.is_none()),
         changed_from: &changed_from,
     };
-    rebuild_projection_miss_cold(&host, t, &inp, global, version, tail, partial)
+    rebuild_projection_miss_cold(&host, t, &inp, global, version, tail, partial, &change_since)
 }
 
 /// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
@@ -319,14 +322,16 @@ fn project_unversioned_cold(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs
 
 #[cold]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn rebuild_projection_miss_cold(
     host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, global: GlobalRef<'_>,
     version: u64, tail: TailRef<'_>, partial: bool,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) -> Rc<Projection> {
     let source_id = host.source_id;
     let kept = take_session(source_id, &t.session);
     let session = match kept {
-        Some(k) if k.global.matches(&global) => update(host, t, inp, k, version, tail)
+        Some(k) if k.global.matches(&global) => update(host, t, inp, k, version, tail, change_since)
             .unwrap_or_else(|g| first(host, t, inp, g, version, tail.into_owned(), false)),
         Some(_) => first(host, t, inp, global.into_owned(), version, tail.into_owned(), false),
         None => first(host, t, inp, global.into_owned(), version, tail.into_owned(), partial),
@@ -367,11 +372,14 @@ fn first(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, global: Globa
 /// A page landing above moves the spans down; messages gone or replaced under them (`Err`)
 /// project the transcript afresh.
 #[inline(never)]
-fn update(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Session, version: u64, tail: TailRef<'_>) -> Result<Session, Global> {
+fn update(
+    host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Session, version: u64,
+    tail: TailRef<'_>, change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
+) -> Result<Session, Global> {
     let messages = &t.messages[..inp.shown()];
-    let mut dirty = usize::MAX;
-    let mut moved_rows = false;
-    let mut structure_dirty = false;
+    let (mut dirty, mut moved_rows, mut structure_dirty) = (usize::MAX, false, false);
+    let (mut prepended_spans, mut prepended_by, mut seam_run_open) = (0usize, 0usize, false);
+    let (mut verified_prepend, was_older, fork_at) = (false, k.tail.is_older(), inp.fork_at());
     if k.version != version {
         // Messages that landed above the projected ones (an older page) move them down.
         let top = k.top();
@@ -384,8 +392,8 @@ fn update(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Sessi
             None => Some(0),
         };
         let Some(by) = moved else { return Err(k.global) };
-        if k.fork_at.map(|f| f + by) != inp.fork_at() { return Err(k.global); }
-        k.fork_at = inp.fork_at();
+        if k.fork_at.map(|f| f + by) != fork_at { return Err(k.global); }
+        k.fork_at = fork_at;
         if by > 0 {
             moved_rows = true;
             structure_dirty = true;
@@ -402,6 +410,7 @@ fn update(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Sessi
                     return Err(k.global);
                 }
                 let mut page = project_stamped(host, t, inp, 0..end);
+                prepended_spans = page.len();
                 page.append(&mut k.spans);
                 k.spans = page;
             }
@@ -409,13 +418,24 @@ fn update(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Sessi
         if k.spans.iter().any(|sp| sp.range.end > messages.len() || !span::boundary(messages, sp.range.end) || (sp.range.start > 0 && !span::boundary(messages, sp.range.start))) {
             return Err(k.global);
         }
-        // A streamed reply's writes say where they changed messages (`transcript_changed_from`):
-        // the spans that read only messages above that keep their stamps, so a word streaming
-        // into a long transcript compares its own span, not every message above it.
-        let from = if by > 0 { 0 } else { (host.changed_from)(k.version).unwrap_or(0) };
+        // A verified prepend (with no `Message::Note` whose shell echo could alter later notices)
+        // leaves shifted spans past any seam `run_at`/`older` change untouched below `dirty_from`.
+        let (change_by, dirty_from) = change_since(k.version).unwrap_or((0, 0));
+        verified_prepend = by > 0
+            && change_by == by
+            && dirty_from > by
+            && !messages[..by].iter().any(|m| matches!(m, Message::Note { .. }));
+        prepended_by = if verified_prepend { by } else { 0 };
+        seam_run_open = verified_prepend && span::run_at(t, by, fork_at).is_some();
+        let from = if verified_prepend || (by == 0 && change_by == 0) { dirty_from } else { 0 };
         dirty = from;
-        for sp in &mut k.spans {
-            if let Some(stamp) = span_stamp(t, inp, &sp.range, from)
+        for sp in &mut k.spans[prepended_spans..] {
+            let sp_from = if verified_prepend && ((sp.range.start == by && !was_older) || (seam_run_open && !has_run_barrier(t, by, sp.range.start, fork_at))) {
+                0
+            } else {
+                from
+            };
+            if let Some(stamp) = span_stamp(t, inp, &sp.range, sp_from)
                 && sp.stamp != stamp
             {
                 k.heights_generation = next_heights_generation();
@@ -427,15 +447,14 @@ fn update(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Sessi
         let next_top = messages.get(k.top()).map(Message::id);
         super::lru::sync_opt_str(&mut k.top, next_top);
     }
-    // Whether older messages remain above is the transcript's first span's to read (its first
-    // row starts the session, or stands under what is still to land): it projects again when
-    // that changes, whether or not a message did.
-    if k.tail.is_older() != tail.is_older() && let Some(sp) = k.spans.first_mut().filter(|sp| sp.range.start == 0) {
+    // Whether older messages remain above is the transcript's first span's to read (skip when
+    // `prepended_spans > 0` because `project_stamped` just projected it with current `inp`).
+    if prepended_spans == 0 && k.tail.is_older() != tail.is_older() && let Some(sp) = k.spans.first_mut().filter(|sp| sp.range.start == 0) {
         sp.out = span::project_with(host, t, inp, sp.range.clone(), false);
         stamp_all(t, inp, &mut k.spans[..1]);
         structure_dirty = true;
     }
-    if k.fork_at != inp.fork_at() { return Err(k.global); }
+    if k.fork_at != fork_at { return Err(k.global); }
     // The newest span starts where the spans above end, and splits at each prompt since.
     let mut from = k.spans.last().map_or(k.newest.0.start, |sp| sp.range.end);
     if from > messages.len() || (from > 0 && !span::boundary(messages, from)) {
@@ -454,22 +473,33 @@ fn update(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Sessi
         structure_dirty = true;
     }
     let range = start..inp.shown();
-    let shifted = moved_rows || k.newest.0.start != start;
+    let newest_run_changed = verified_prepend && seam_run_open && !has_run_barrier(t, prepended_by, start, fork_at);
+    let can_shift_newest = verified_prepend
+        && k.newest.0 == range
+        && dirty > start
+        && !newest_run_changed
+        && !(start == prepended_by && !was_older)
+        && inp.hint_footer.is_none()
+        && inp.pending.is_empty()
+        && k.tail.matches_shifted(&tail, prepended_by, start > 0);
+    let shifted = !can_shift_newest && (moved_rows || k.newest.0.start != start);
+    let tail_changed = !can_shift_newest && !k.tail.matches(&tail);
     // A host without an edit range conservatively reports 0. Historical content edits must
     // invalidate even when they preserve every row key and structural message stamp.
     if shifted || dirty <= k.newest.0.start || inp.shown() < k.newest.0.end
         || k.tail.is_older() != tail.is_older() || k.tail.is_busy() != tail.is_busy()
-        || (!tail.is_busy() && (k.version != version || !k.tail.matches(&tail)))
+        || (!tail.is_busy() && (!can_shift_newest || dirty < usize::MAX) && (k.version != version || tail_changed))
     {
         k.heights_generation = next_heights_generation();
     }
     if shifted { k.newest_shapes.clear(); }
     let changed = refresh_shapes(t, inp, range.clone(), if shifted { 0 } else { dirty }, &mut k.newest_shapes);
-    // A streamed word changes what its row draws, not which rows the turn projects. Reuse
-    // the rows as well as their keys; each mounted row still reads the current transcript.
-    if shifted || changed || !k.tail.matches(&tail) {
+    // A streamed word or pure prepend changes no row structure in `newest`; shift or reuse it.
+    if shifted || changed || tail_changed {
         k.newest = (range, span::project_with(host, t, inp, start..inp.shown(), true));
         structure_dirty = true;
+    } else if can_shift_newest {
+        k.newest.1.shift_by(prepended_by);
     }
     k.version = version;
     k.tail.sync_from(tail);
@@ -565,6 +595,12 @@ fn stamp_all(t: &Transcript, inp: &Inputs, spans: &mut [Kept]) {
 
 pub(super) fn hasher() -> impl Hasher { std::hash::BuildHasherDefault::<rustc_hash::FxHasher>::default().build_hasher() }
 
+#[inline]
+fn has_run_barrier(t: &Transcript, by: usize, at: usize, fork_at: Option<usize>) -> bool {
+    fork_at.is_some_and(|fk| fk >= by && fk <= at)
+        || t.prev_idle_before(at).is_some_and(|idle| idle >= by)
+}
+
 /// One span's stamp: everything about its messages its rows show, the prompts that start the
 /// next span, and the run under way where it starts. Returns `None` when `end <= from`.
 fn span_stamp(t: &Transcript, inp: &Inputs, r: &Range<usize>, from: usize) -> Option<u64> {
@@ -572,7 +608,7 @@ fn span_stamp(t: &Transcript, inp: &Inputs, r: &Range<usize>, from: usize) -> Op
     let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
     if end <= from { return None; }
     let mut h = hasher();
-    (span::run_at(t, r.start, inp.fork_at()), (r.start == 0).then_some(inp.older())).hash(&mut h);
+    (span::run_at(t, r.start, inp.fork_at()), r.start > 0 || inp.older()).hash(&mut h);
     for i in r.start..end.min(messages.len()) {
         shape(t, inp.shown(), i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode()).hash(&mut h);
     }

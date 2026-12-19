@@ -395,7 +395,7 @@ pub(super) fn lookup<S: TimelineHost>(
 ) -> Option<CacheHit> {
     let version = s.transcript_version(&t.session)?;
     let sig = spec_sig(s, t, r, proj, ctx)?;
-    let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
+    let change_since = |since: u64| s.transcript_change_since(&t.session, since);
     let shell_ver = || s.shell_output_version();
     let script_file_ver = || s.script_file_version(&t.session);
     let group_stamp = |deps: &Dependencies| deps.stamp(s, &t.session, &r.key);
@@ -407,7 +407,7 @@ pub(super) fn lookup<S: TimelineHost>(
         sig,
         find_ver,
         expanded: s.expanded(),
-        changed_from: &changed_from,
+        change_since: &change_since,
         shell_ver: &shell_ver,
         script_file_ver: &script_file_ver,
         group_stamp: &group_stamp,
@@ -459,7 +459,7 @@ macro_rules! store_host {
             expanded: $s.expanded(),
             sig: &|| spec_sig($s, $t, $r, $proj, $ctx),
             action_stamp: &|ids: &[Box<str>]| action_stamp($s, ids),
-            changed_from: &|since: u64| $s.transcript_changed_from(&$t.session, since),
+            change_since: &|since: u64| $s.transcript_change_since(&$t.session, since),
         }
     };
 }

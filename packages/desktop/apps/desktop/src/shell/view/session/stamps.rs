@@ -258,13 +258,21 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             let idx = match pos {
                 Some(i) if entries[i].own_ver == own_ver && entries[i].msg_len == t.messages.len() => i,
                 existing => {
-                    let from = existing
+                    let (prepended, from) = existing
                         .filter(|&i| t.messages.len() >= entries[i].msg_len)
-                        .and_then(|i| s.transcript_changed_from(shown, entries[i].own_ver))
-                        .unwrap_or(0);
+                        .and_then(|i| s.transcript_change_since(shown, entries[i].own_ver))
+                        .unwrap_or((0, 0));
+                    let shift = existing.filter(|&i| {
+                        prepended > 0 && from > prepended && !entries[i].first_id.is_empty()
+                            && t.messages.get(prepended).is_some_and(|m| m.id() == entries[i].first_id)
+                            && entries[i].msg_len.checked_add(prepended).is_some_and(|n| {
+                                if from == usize::MAX { t.messages.len() == n } else { t.messages.len() >= n }
+                            })
+                    }).map_or(0, |_| prepended);
+                    let from = if shift > 0 || prepended == 0 { from } else { 0 };
                     let idx = match existing {
                         Some(i) => {
-                            if from == 0 {
+                            if shift == 0 && from == 0 {
                                 if !entries[i].ids.is_empty() {
                                     entries[i].ids.clear();
                                     entries[i].ids_rev = entries[i].ids_rev.wrapping_add(1);
@@ -282,9 +290,9 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                             }
                             entries.push_back(RefCacheEntry {
                                 t_cell_id, shown: shown.to_owned(), own_ver: 0, msg_len: 0,
-                                overflow: false, ids: Vec::new(), ids_rev: 0, tail_msg_id: String::new(),
-                                tail_cursors: Vec::new(), stamp_key: None, stamp_scope: String::new(),
-                                stamp_active: String::new(), cached_stamp: 0,
+                                first_id: String::new(), overflow: false, ids: Vec::new(), ids_rev: 0,
+                                tail_msg_id: String::new(), tail_cursors: Vec::new(), stamp_key: None,
+                                stamp_scope: String::new(), stamp_active: String::new(), cached_stamp: 0,
                             });
                             entries.len() - 1
                         }
@@ -295,7 +303,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                     let start = from.min(t.messages.len());
                     let reuse_tail = last_mi.is_some_and(|tail| {
                         start == tail
-                            && t.messages.len() == entry.msg_len
+                            && entry.msg_len.checked_add(shift) == Some(t.messages.len())
                             && !entry.tail_msg_id.is_empty()
                             && t.messages[tail].id() == entry.tail_msg_id
                     });
@@ -303,12 +311,12 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                         entry.tail_msg_id.clear();
                         entry.tail_cursors.clear();
                     }
-                    for (off, msg) in t.messages[start..].iter().enumerate() {
+                    let rest = t.messages[start..].iter().enumerate().map(|(off, m)| (start + off, m));
+                    for (mi, msg) in t.messages[..shift].iter().enumerate().chain(rest) {
                         if entry.overflow {
                             entry.tail_cursors.clear();
                             break;
                         }
-                        let mi = start + off;
                         match msg {
                             Message::User { text, .. } => { if text.may_have_session_id() { text.with_str(|s| scan_text(&mut entry.ids, &mut entry.overflow, shown, s)); } }
                             Message::Assistant(a) if last_mi == Some(mi) => {
@@ -405,6 +413,8 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                     if entry.overflow {
                         entry.stamp_key = None;
                     }
+                    let first = t.messages.first().map_or("", Message::id);
+                    if entry.first_id != first { entry.first_id.clear(); entry.first_id.push_str(first); }
                     entry.own_ver = own_ver;
                     entry.msg_len = t.messages.len();
                     idx

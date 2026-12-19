@@ -258,6 +258,9 @@ impl session_view::TimelineHost for App {
     fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
         App::transcript_changed_from(self, session, since)
     }
+    fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
+        App::transcript_change_since(self, session, since)
+    }
     fn transcript_source_id(&self) -> u64 {
         rune::Tracked::id(&self.transcripts)
     }

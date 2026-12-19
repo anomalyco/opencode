@@ -366,7 +366,7 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     let md = configure_markdown::<S>(
         p,
         Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
-        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts, selectable: true },
+        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),
