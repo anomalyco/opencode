@@ -4,6 +4,7 @@
 //! (`GET /api/location` with no directory, `packages/server/src/location.ts`), read when its
 //! stream opens and again after it comes back.
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use opencode_kit::client::Request;
@@ -28,12 +29,14 @@ struct PendingNewSession {
 }
 
 /// Each server's default directory, once it has said, plus which servers have already triggered
-/// the one-shot empty-model catalog refresh on initial `DefaultDirectory`. Keyed by the app's own
-/// [`ServerKey`]s (trusted internal keys), so both use `Fx` hashing.
+/// the one-shot empty-model catalog refresh on initial `DefaultDirectory` and how many
+/// `DefaultDirectory` requests are currently in flight. Keyed by the app's own [`ServerKey`]s
+/// (trusted internal keys), so all maps use `Fx` hashing.
 #[derive(Default)]
 pub struct ServerDirectories {
     dirs: FxHashMap<ServerKey, String>,
     refreshed_empty: FxHashSet<ServerKey>,
+    in_flight: RefCell<FxHashMap<ServerKey, u32>>,
     pending_new_session: Option<PendingNewSession>,
 }
 
@@ -42,6 +45,7 @@ impl ServerDirectories {
         let same = crate::servers::runtime::same_peer_key;
         self.dirs.keys().any(|k| same(k, server))
             || self.refreshed_empty.iter().any(|k| same(k, server))
+            || self.in_flight.borrow().keys().any(|k| same(k, server))
             || self
                 .pending_new_session
                 .as_ref()
@@ -52,6 +56,8 @@ impl ServerDirectories {
         let same = crate::servers::runtime::same_peer_key;
         self.dirs.retain(|k, _| !same(k, server));
         self.refreshed_empty.retain(|k| !same(k, server));
+        let in_flight = self.in_flight.get_mut();
+        in_flight.retain(|k, _| !same(k, server));
         if self
             .pending_new_session
             .as_ref()
@@ -64,6 +70,9 @@ impl ServerDirectories {
         }
         if self.refreshed_empty.is_empty() && self.refreshed_empty.capacity() > 0 {
             self.refreshed_empty.shrink_to_fit();
+        }
+        if in_flight.is_empty() && in_flight.capacity() > 0 {
+            in_flight.shrink_to_fit();
         }
     }
 }
@@ -109,13 +118,20 @@ pub(crate) fn ask_on_connect(s: &mut App) {
 }
 
 fn try_ask(s: &App) -> bool {
-    matches!(&*s.source, Source::Live { requests: Some(r), .. } if r.send(Request::DefaultDirectory).is_ok())
+    let sent = matches!(&*s.source, Source::Live { requests: Some(r), .. } if r.send(Request::DefaultDirectory).is_ok());
+    if sent && let Some(d) = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES) {
+        let server = crate::servers::runtime::current();
+        let mut in_flight = d.in_flight.borrow_mut();
+        let count = in_flight.entry(server).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    sent
 }
 
 /// Drops any queued `new_session` retry for the current server and asks the server the turn
 /// works against for its default directory.
 pub(crate) fn ask(s: &mut App) {
-    cancel_pending_new_session_for_current(s);
+    clear_pending_new_session_for(s, &crate::servers::runtime::current());
     let _ = try_ask(s);
 }
 
@@ -126,16 +142,24 @@ pub(crate) fn cancel_pending_new_session(s: &mut App) {
     }
 }
 
-/// Drops any queued Home/Settings "New session" retry targeting the current server.
-pub(crate) fn cancel_pending_new_session_for_current(s: &mut App) {
-    let server = crate::servers::runtime::current();
+fn clear_pending_new_session_for(s: &mut App, server: &ServerKey) {
     if s.kernel
         .slots
         .try_untracked(&SERVER_DIRECTORIES)
-        .is_some_and(|d| d.pending_new_session.as_ref().is_some_and(|p| p.server == server))
+        .is_some_and(|d| d.pending_new_session.as_ref().is_some_and(|p| p.server == *server))
     {
         s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
     }
+}
+
+/// Drops any queued Home/Settings "New session" retry and in-flight `DefaultDirectory` count
+/// targeting the current server.
+pub(crate) fn cancel_pending_new_session_for_current(s: &mut App) {
+    let server = crate::servers::runtime::current();
+    if let Some(d) = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES) {
+        d.in_flight.borrow_mut().remove(&server);
+    }
+    clear_pending_new_session_for(s, &server);
 }
 
 /// Completes a queued `App::new_session` once its `DefaultDirectory` reply arrives, or clears it
@@ -178,11 +202,27 @@ pub(crate) fn poll_pending_new_session(s: &mut App, tx: &mut rune::Tx) -> bool {
 }
 
 pub(crate) fn answered(s: &mut App, directory: String) {
+    let server = crate::servers::runtime::current();
+    let remaining = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES).map_or(0, |d| {
+        let mut in_flight = d.in_flight.borrow_mut();
+        match in_flight.get_mut(&server) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                *count
+            }
+            Some(_) => {
+                in_flight.remove(&server);
+                0
+            }
+            None => 0,
+        }
+    });
     if directory.is_empty() {
-        cancel_pending_new_session_for_current(s);
+        if remaining == 0 {
+            clear_pending_new_session_for(s, &server);
+        }
         return;
     }
-    let server = crate::servers::runtime::current();
     let unchanged = s.kernel.slots.untracked(&SERVER_DIRECTORIES).dirs.get(&server) == Some(&directory);
     let is_first = !unchanged
         && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone()).is_none();
