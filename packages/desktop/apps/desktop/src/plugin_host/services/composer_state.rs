@@ -463,14 +463,14 @@ pub fn apply_update_attachment(app: &mut App, plugin: &str, id: String, patch: C
     let Some(key) = find_owned_quote_key(app, plugin, &id) else {
         return;
     };
-    let would_change = app
+    let Some(would_change) = app
         .kernel
         .slots
         .untracked(&crate::quote::QUOTE)
         .items
         .iter()
         .find(|q| q.key == key)
-        .is_some_and(|item| match &item.comment {
+        .map(|item| match &item.comment {
             PromptComment::File(f) => {
                 patch.comment.as_deref().is_some_and(|c| f.comment != c)
                     || patch.preview.as_deref().is_some_and(|p| f.preview.as_deref() != Some(p))
@@ -482,7 +482,11 @@ pub fn apply_update_attachment(app: &mut App, plugin: &str, id: String, patch: C
             PromptComment::Quote(q) => {
                 patch.comment.as_deref().is_some_and(|c| q.comment.as_deref() != Some(c))
             }
-        });
+        })
+    else {
+        return;
+    };
+    tx.instant();
     if !would_change {
         return;
     }
@@ -491,7 +495,6 @@ pub fn apply_update_attachment(app: &mut App, plugin: &str, id: String, patch: C
     {
         let quotes = app.kernel.slots.get_mut(&crate::quote::QUOTE);
         if let Some(item) = quotes.items.iter_mut().find(|q| q.key == key) {
-            tx.instant();
             match &mut item.comment {
                 PromptComment::File(f) => {
                     if let Some(c) = patch.comment {

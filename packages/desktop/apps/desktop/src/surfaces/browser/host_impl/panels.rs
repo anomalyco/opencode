@@ -30,12 +30,29 @@ fn pane_is_open(pane: SessionPane, side_open: bool, bottom_open: bool) -> bool {
 
 fn session_side_needs_close(st: &SessionSideState, key: &str) -> bool {
     let t = &st.tab_state.tabs;
-    t.all.iter().any(|k| k == key)
+    if t.all.iter().any(|k| k == key)
         || t.active.as_deref() == Some(key)
-        || t.selected.values().any(|k| k == key)
-        || t.panes.contains_key(key)
         || st.tab_state.preview.as_deref() == Some(key)
         || (t.all.is_empty() && st.visibility.open())
+        || t.panes.iter().any(|(k, &p)| p == SessionPane::Side || !t.all.iter().any(|a| a == k))
+    {
+        return true;
+    }
+    let active_pane = t.active.as_deref().map(|a| session_tab_pane(t, a));
+    SESSION_PANES.into_iter().any(|pane| {
+        let cur = t.selected.get(&pane).map(String::as_str);
+        if Some(pane) == active_pane {
+            cur != t.active.as_deref()
+        } else {
+            match cur {
+                Some(s) => session_tab_pane(t, s) != pane,
+                None => {
+                    pane != SessionPane::Side
+                        && t.all.iter().any(|k| session_tab_pane(t, k) == pane)
+                }
+            }
+        }
+    })
 }
 
 fn close_empty_side_tab(st: &mut SessionSideState, key: &str) {
