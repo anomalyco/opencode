@@ -217,6 +217,7 @@ const layer = Layer.effect(
           args: [
             "--no-config",
             "--files",
+            "--no-messages",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
             `--glob=${input.pattern}`,
@@ -246,6 +247,7 @@ const layer = Layer.effect(
           args: [
             "--no-config",
             "--files",
+            "--no-messages",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
             ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
