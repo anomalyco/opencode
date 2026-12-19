@@ -124,6 +124,7 @@ pub enum Bind {
     WindowNew,
     WindowClose,
     WindowFullScreen,
+    AppQuit,
     McpToggle,
     BranchChoose,
     LocationSelect,
@@ -392,6 +393,16 @@ fn table() -> Vec<Binding> {
         // keys: Toggle Full Screen is F11 (electron 44 `menu-item-roles.ts` `togglefullscreen`;
         // `native/menu.ts` builds only on macOS, where the View menu's item has Ctrl+Cmd+F).
         hidden(WindowFullScreen, "window.toggleFullScreen", key!("desktop.menu.toggleFullScreen"), General, on("f11").on(Mac, "none")),
+        // Linux's Quit accelerator (Ctrl+Q); macOS keeps AppKit's ⌘Q, Windows uses Alt+F4 to close
+        // windows, and wasm32 leaves Ctrl+Q to the host browser. Unlisted (not hidden) so a focused
+        // terminal yields Ctrl+Q unless a terminal leader key is active.
+        unlisted(
+            AppQuit,
+            "app.quit",
+            key!("desktop.backgroundNotice.quit"),
+            General,
+            if cfg!(target_arch = "wasm32") { on("none") } else { on("none").on(Linux, "ctrl+q") },
+        ),
         row(McpToggle, "mcp.toggle", key!("command.mcp.toggle"), Models, on("mod+semicolon")),
         // The new-session page's (`new-session/{workspace/selector,view,commands}.tsx`). Off macOS
         // Ctrl+Alt+B is also the Browser's launcher, which only a session has.
@@ -607,7 +618,8 @@ impl Bind {
             | Self::Rewind
             | Self::WindowNew
             | Self::WindowClose
-            | Self::WindowFullScreen => S::Global,
+            | Self::WindowFullScreen
+            | Self::AppQuit => S::Global,
         }
     }
 

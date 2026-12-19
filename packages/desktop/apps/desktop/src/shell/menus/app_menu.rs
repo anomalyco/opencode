@@ -36,6 +36,8 @@ pub(crate) enum Act {
     CloseWindow,
     /// macOS's File › Close All, Close Window's Option alternate.
     CloseAll,
+    /// Quits the app across all windows (non-macOS File › Quit).
+    Quit,
     /// An Edit item: the key it sends to the focused field.
     Edit(EditKey),
     ToggleSidebar,
@@ -97,6 +99,8 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
         it(opencode_i18n::key!("desktop.menu.newWindow"), Act::NewWindow, Keys::Command(Bind::WindowNew)),
         None,
         it(opencode_i18n::key!("desktop.menu.closeWindow"), Act::CloseWindow, Keys::Command(Bind::WindowClose)),
+        None,
+        it(opencode_i18n::key!("desktop.backgroundNotice.quit"), Act::Quit, Keys::Command(Bind::AppQuit)),
     ]),
     ("Edit", opencode_i18n::key!("desktop.menu.edit"), &[
         it(opencode_i18n::key!("desktop.menu.undo"), Act::Edit(EditKey::Undo), Keys::Fixed("Ctrl+Z")),
@@ -278,6 +282,7 @@ fn act_slug(act: Act) -> &'static str {
         Act::CloseTab => "close-tab",
         Act::CloseWindow => "close-window",
         Act::CloseAll => "close-all",
+        Act::Quit => "quit",
         Act::Edit(EditKey::Undo) => "undo",
         Act::Edit(EditKey::Redo) => "redo",
         Act::Edit(EditKey::Cut) => "cut",
@@ -369,7 +374,7 @@ fn enabled(s: &App, act: Act) -> bool {
 
 pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
     // An item that acts in the window brings back the last window Close Window hid.
-    let revealed = !matches!(act, Act::CloseWindow | Act::CloseAll | Act::Open(_) | Act::ExportLogs) && s.reveal();
+    let revealed = !matches!(act, Act::CloseWindow | Act::CloseAll | Act::Quit | Act::Open(_) | Act::ExportLogs) && s.reveal();
     match act {
         Act::NewSession => s.new_session(tx),
         Act::Settings => {
@@ -389,6 +394,7 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::CloseWindow => s.close_window(tx),
         Act::CloseAll => s.close_all_windows(tx),
+        Act::Quit => s.quit(tx),
         Act::Edit(key) => {
             // Back to the field focused as the menu opened, then the key (`windows-menu.tsx:69`).
             if let Some(field) = s.popup.remembered().map(str::to_owned) {

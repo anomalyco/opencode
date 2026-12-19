@@ -19,8 +19,8 @@ use crate::keymap::Bind;
 /// Dispatch phase determining where in the key chain a shortcut entry is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Native menu accelerators (`Ctrl+Shift+N` / `Ctrl+Shift+W` off macOS): dispatched in
-    /// `keys::on_key` right before `App::shortcut`.
+    /// Native menu accelerators (`Ctrl+Shift+N` / `Ctrl+Shift+W` / `F11` off macOS, `Ctrl+Q` on
+    /// Linux): dispatched in `keys::on_key` right before `App::shortcut`.
     WindowAccelerator,
     /// Built-in commands dispatched inside `App::shortcut` ahead of plugin shortcuts and default
     /// `.keybind(...)` commands (formerly `commands::KEY_BINDS`). First matching bind decides
@@ -80,6 +80,11 @@ const TABLE: &[Entry] = &[
     }),
     direct(Bind::WindowFullScreen, Phase::WindowAccelerator, false, |_, tx| {
         tx.toggle_full_screen();
+        true
+    }),
+    #[cfg(not(target_arch = "wasm32"))]
+    direct(Bind::AppQuit, Phase::WindowAccelerator, true, |s, tx| {
+        s.quit(tx);
         true
     }),
     // ── BeforePlugins (dispatched inside `App::shortcut` before plugin shortcuts) ────────────────
@@ -317,8 +322,8 @@ pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether `ev` is a window-wide shortcut that a focused browser page yields to the shell
-/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and `Phase::Global`
-/// entries marked `claims_from_browser`).
+/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and
+/// `Phase::WindowAccelerator` / `Phase::Global` entries marked `claims_from_browser`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
     if crate::keys::is_bare_escape(ev, tx) {
@@ -328,9 +333,11 @@ pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
         .iter()
         .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx))
         .is_some_and(|e| e.claims_from_browser)
-        || TABLE
-            .iter()
-            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches_tx(ev, tx))
+        || TABLE.iter().any(|e| {
+            matches!(e.phase, Phase::WindowAccelerator | Phase::Global)
+                && e.claims_from_browser
+                && e.bind.matches_tx(ev, tx)
+        })
 }
 
 /// The nearest other tab in `offset`'s direction, wrapping, that `include` accepts
