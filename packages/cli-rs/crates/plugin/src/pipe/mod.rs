@@ -29,7 +29,8 @@ use proto::{Down, Up};
 
 /// The JS host's source, written to a private directory and run by Bun.
 const SOURCE: &str = include_str!("host.ts");
-/// The V2 compatibility layer the JS host imports, generated from `compat/` by `script/gen/js-host.ts`.
+/// The TUI module a plugin's directory resolves to, checked against the plugin's real directory (`opencode#71081`).
+const ENTRY: &str = include_str!("entry.ts");/// The V2 compatibility layer the JS host imports, generated from `compat/` by `script/gen/js-host.ts`.
 const COMPAT: &str = include_str!("compat.js");
 
 /// The JS host's own `bunfig.toml`: Bun installs nothing a plugin imports (js-no-install).
@@ -1734,6 +1735,7 @@ impl Scripts {
         if self.script.borrow().is_none() {
             let dir = opencode_util::temp::tempdir()?;
             std::fs::write(dir.path().join("host.ts"), SOURCE)?;
+            std::fs::write(dir.path().join("entry.ts"), ENTRY)?;
             std::fs::write(dir.path().join("compat.js"), COMPAT)?;
             std::fs::write(dir.path().join("bunfig.toml"), BUNFIG)?;
             *self.script.borrow_mut() = Some(dir);
