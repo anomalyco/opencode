@@ -436,6 +436,65 @@ path prefix:
 - Omit `apiKey` when the endpoint does not require bearer authentication.
 - Disable discovery with `"plugins": ["-opencode.provider.ollama"]`.
 
+### Git command previews
+
+Git itself does not require an AI provider. A local model can translate a request into a command preview without
+sending prompts to OpenAI or GitHub Copilot. Install Ollama and download a model while online, then start its server
+with cloud inference disabled. For example, in PowerShell:
+
+```powershell
+ollama pull qwen3:4b
+$env:OLLAMA_NO_CLOUD = "1"
+ollama serve
+```
+
+If Ollama is already running, restart that server with the environment variable set. Setting it only on the OpenCode
+client does not change an existing Ollama server.
+
+Configure the local model and a preview-only agent:
+
+```jsonc title="opencode.jsonc"
+{
+  "model": "ollama/qwen3:4b",
+  "agents": {
+    "git-preview": {
+      "mode": "primary",
+      "model": "ollama/qwen3:4b",
+      "system": "Suggest a Git command and explain it briefly. Do not execute commands or read files. Preserve explicit paths and commit messages. If repository state is required, explain what to inspect instead of guessing.",
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "ollama", "effect": "allow" },
+    { "action": "tool.use", "resource": "*", "effect": "deny" },
+  ],
+}
+```
+
+The ordered provider rules exclude cloud providers even if credentials are present. The tool policy blocks execution
+and file access; a prompt alone is not an execution safeguard. Run from the repository you want to work with:
+
+```powershell
+$env:OPENCODE_DISABLE_MODELS_FETCH = "1"
+$env:OPENCODE_DISABLE_AUTOUPDATE = "1"
+opencode run --standalone --agent git-preview --model ollama/qwen3:4b "Show the last five commits, one line each."
+```
+
+`--standalone` starts a private OpenCode server with these environment settings rather than reusing a background
+server. Review the suggested command before running it yourself. This configuration controls model inference and
+tools, not every network connection: existing plugins, integrations, and configuration can have their own network
+activity. For an air-gapped workflow, install dependencies first and verify with outbound access disabled in an
+isolated environment. See [policies](/policies) for configuration precedence.
+
+Small models are not interchangeable with larger ones. Before choosing a smaller model, compare the same requests
+with the same generation settings, check argument boundaries and option-like filenames, and measure warmed latency
+separately from model loading. Accept equivalent Git options rather than scoring only one spelling. Check preservation
+of staged changes explicitly: `reset --mixed` and `reset --hard` are not substitutes for `reset --soft`.
+
+A short, shared command reference in the agent's system prompt can help small models distinguish commands such as
+`switch NAME` from `switch -c NAME`. Apply that reference to every model being compared. Matching a larger model on a
+small test set is not a guarantee for other Git workflows.
+
 ### LM Studio
 
 With an unauthenticated LM Studio server at `http://127.0.0.1:1234`, select a discovered model with the `lmstudio`
