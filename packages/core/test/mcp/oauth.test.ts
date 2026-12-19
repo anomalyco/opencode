@@ -907,7 +907,12 @@ const refreshes: ReadonlyArray<{
           const pending = unauthorized(provider, server.url)
           while (server.state.tokens.length === 0) yield* Effect.promise(() => Bun.sleep(1))
           yield* TestClock.adjust("30 seconds")
-          return yield* Effect.promise(() => pending)
+          const error = yield* Effect.promise(() => pending)
+          // The caller gave up, but the request runs on in case the server already rotated the refresh token.
+          const aborted = Promise.race([server.state.aborted.promise, Bun.sleep(20).then(() => false)])
+          expect(yield* Effect.promise(() => aborted)).toBe(false)
+          yield* TestClock.adjust("5 minutes")
+          return error
         }).pipe(Effect.provide(TestClock.layer())),
       )
       expect(error instanceof OAuthError && error.code).toBe("temporarily_unavailable")
