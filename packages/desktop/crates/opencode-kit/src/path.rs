@@ -42,7 +42,6 @@ pub fn is_video(path: &str) -> bool {
     })
 }
 
-/// Cheap reject before parsing a reply a second time for standalone movie links.
 const fn first_letter_mask(groups: &[&[&str]]) -> u32 {
     let mut mask = 0u32;
     let mut g = 0;
@@ -59,6 +58,7 @@ const fn first_letter_mask(groups: &[&[&str]]) -> u32 {
 
 const VIDEO_FIRST_MASK: u32 = first_letter_mask(&[&VIDEO_EXTENSIONS]);
 
+/// Cheap reject before parsing a reply a second time for standalone movie links.
 pub fn mentions_video(source: &str) -> bool {
     let bytes = source.as_bytes();
     let mut pos = 0;
