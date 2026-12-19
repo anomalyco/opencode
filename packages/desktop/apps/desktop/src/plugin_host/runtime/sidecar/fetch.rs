@@ -311,23 +311,23 @@ pub(super) fn retain_failed_scope_packages(
     retained
 }
 
-/// Bounded off-thread backoff for a cold managed-sidecar location whose initial `GET /api/plugin`
-/// returns empty before server-side plugin activation populates `inventory` (3.1 s total max).
+/// Shared off-thread backoff budget for cold managed-sidecar locations whose initial
+/// `GET /api/plugin` returns empty before server-side plugin activation populates `inventory`
+/// (3.1 s total max across `home_dir` and all project directories in one fetch).
 const EMPTY_INVENTORY_DELAYS_MS: [u64; 5] = [100, 200, 400, 800, 1_600];
 
 async fn list_plugins_ready(
     server: &Server,
     dir: &str,
-    managed: bool,
+    retry_idx: &mut usize,
 ) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
     let mut res = server.list_plugins(Some(dir)).await;
-    if !managed {
-        return res;
-    }
-    for delay_ms in EMPTY_INVENTORY_DELAYS_MS {
+    while *retry_idx < EMPTY_INVENTORY_DELAYS_MS.len() {
         if !matches!(&res, Ok(PluginEndpoint::Supported(list)) if list.is_empty()) {
             return res;
         }
+        let delay_ms = EMPTY_INVENTORY_DELAYS_MS[*retry_idx];
+        *retry_idx += 1;
         sleep_async(Duration::from_millis(delay_ms)).await;
         res = server.list_plugins(Some(dir)).await;
     }
@@ -356,7 +356,8 @@ async fn fetch_on_worker(
     managed: bool,
     tag: FetchTag,
 ) -> FetchOutcome {
-    let plugins = match list_plugins_ready(server, home_dir, managed).await {
+    let mut retry_idx = if managed { 0 } else { EMPTY_INVENTORY_DELAYS_MS.len() };
+    let plugins = match list_plugins_ready(server, home_dir, &mut retry_idx).await {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
             return FetchOutcome::Unsupported { tag };
@@ -383,7 +384,7 @@ async fn fetch_on_worker(
     let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
     let mut first_error: Option<String> = None;
     for dir in project_dirs.iter().take(64) {
-        let list = match list_plugins_ready(server, dir.as_str(), managed).await {
+        let list = match list_plugins_ready(server, dir.as_str(), &mut retry_idx).await {
             Ok(PluginEndpoint::Supported(list)) => list,
             Ok(PluginEndpoint::Unsupported) => continue,
             Err(err) => {
