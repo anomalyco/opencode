@@ -1050,6 +1050,30 @@ function projectSession(
           workspace_id: event.data.location.workspaceID ?? null,
           time_updated: event.created,
         })
+        if (!event.data.projectID) return
+        // Automations that run through the session follow it to the new project, or every run pauses. A prompt sent to
+        // another session depends only on that session's project, so it stays.
+        const automations = yield* db
+          .select({ id: AutomationTable.id, action: AutomationTable.action })
+          .from(AutomationTable)
+          .where(eq(AutomationTable.session_id, event.data.sessionID))
+          .all()
+          .pipe(Effect.orDie)
+        const moved = automations
+          .filter(
+            (row) =>
+              row.action.type !== "prompt" ||
+              row.action.to.session === undefined ||
+              row.action.to.session === event.data.sessionID,
+          )
+          .map((row) => row.id)
+        if (moved.length === 0) return
+        yield* db
+          .update(AutomationTable)
+          .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
+          .where(inArray(AutomationTable.id, moved))
+          .run()
+          .pipe(Effect.orDie)
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
