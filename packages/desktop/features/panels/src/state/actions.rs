@@ -407,7 +407,7 @@ pub fn sync_empty_side(host: &mut dyn PanelsHost, defer_route_settle: bool) -> b
         return false;
     }
     // True 0-tab empty state renders the launcher card stack directly without a "New tab" pill.
-    host.queue_panel_launchers_wake();
+    let _ = host.queue_panel_launchers_wake();
     true
 }
 

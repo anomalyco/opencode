@@ -297,28 +297,36 @@ pub fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
     adopted || woke
 }
 
-/// Queues deferred launcher plugins and dormant plugins whose New tab entries require a live VM at
-/// `Wait::Next` so [`poll`] adopts and wakes them off the input handler (at most one per poll).
-/// Recorded dormant launchers keep rendering immediately until each VM starts.
-pub fn want_launchers(host: &dyn PluginDormancyHost) {
-    if host.query(Q::EngineFailed) { return; }
-    let mut ids: Vec<String> = Vec::new();
-    let _ = host.any_deferred(ReadMode::Untracked, &mut |f| {
-        if f.tier != Tier::Bundled
-            || LAUNCHER_LATER_KINDS.iter().any(|k| host.source_contributions(f.id).contains(k))
-        {
-            ids.push(f.id.to_owned());
-        }
+/// Adopts any deferred launcher plugins still queued in `boot.later()` synchronously (avoiding an
+/// empty-pane flash on fresh profiles without cached dormant records), then queues dormant plugins
+/// whose New tab entries require a live VM at `Wait::Next` so [`poll`] wakes them off the input
+/// handler (at most one per poll). Skips `DozeOwed` and `AdoptLaterKinds` on warm launches where
+/// no matching plugin is deferred. Returns `true` if any deferred launcher plugin was adopted.
+pub fn want_launchers(host: &mut dyn PluginDormancyHost) -> bool {
+    if host.query(Q::EngineFailed) { return false; }
+    let has_deferred = {
+        let ro: &dyn PluginDormancyHost = &*host;
+        ro.any_deferred(ReadMode::Untracked, &mut |f| {
+            f.tier != Tier::Bundled
+                || LAUNCHER_LATER_KINDS.iter().any(|k| ro.source_contributions(f.id).contains(k))
+        })
+    };
+    let adopted = if has_deferred {
+        host.run(A::DozeOwed);
+        host.run_bool(BoolAction::AdoptLaterKinds(LAUNCHER_LATER_KINDS))
+    } else {
         false
-    });
-    for (id, a) in host.asleep(ReadMode::Untracked) {
-        if a.wait < Wait::Next && !debug_held(id) && launcher_needs(&a.record) {
-            ids.push(id.clone());
-        }
-    }
+    };
+    let ids: Vec<String> = host
+        .asleep(ReadMode::Untracked)
+        .iter()
+        .filter(|(id, a)| a.wait < Wait::Next && !debug_held(id) && launcher_needs(&a.record))
+        .map(|(id, _)| id.clone())
+        .collect();
     for id in &ids {
         want_now(host, id);
     }
+    adopted
 }
 
 fn want_at(host: &dyn PluginDormancyHost, id: &str, to: Wait) {

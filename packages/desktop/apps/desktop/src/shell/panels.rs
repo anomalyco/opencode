@@ -286,8 +286,8 @@ impl PanelsHost for App {
         crate::plugin_host::dormant::wake_launchers(self)
     }
 
-    fn queue_panel_launchers_wake(&self) {
-        crate::plugin_host::dormant::want_launchers(self);
+    fn queue_panel_launchers_wake(&mut self) -> bool {
+        crate::plugin_host::dormant::want_launchers(self)
     }
 
     fn wake_pane_plugins(&mut self, session_id: &str, bottom: bool) {
