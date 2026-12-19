@@ -1,4 +1,5 @@
 import { incompleteStreamError } from "./executor-service.js"
+import { requireTerminalEvent, semanticChunkTimeout } from "./semantic-timeout.js"
 import { httpApi, internal, isCustom } from "../api-internal.js"
 import { Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
@@ -191,23 +192,6 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   }
 }
 
-const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEvent, AIError>) =>
-  Stream.suspend(() => {
-    let terminal = false
-    return events.pipe(
-      Stream.mapEffect((event) => {
-        // Raw events carry provider frames that may trail the terminal event.
-        if (terminal && event.type !== "raw")
-          return Effect.fail(
-            ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
-          )
-        if (event.type === "finish") terminal = true
-        return Effect.succeed(event)
-      }),
-      Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError())))),
-    )
-  })
-
 const decodeJsonOption = Schema.decodeUnknownOption(ProviderShared.Json)
 
 // JSON text frames are parsed; non-JSON sentinels such as `[DONE]` stay strings.
@@ -327,6 +311,11 @@ export const streamPrepared = (
             : parsed
         }).pipe(
           requireTerminalEvent(route),
+          semanticChunkTimeout(route, request, {
+            getIdleTimeout: () => execution.idleTimeout,
+            getHttp: () => execution.http,
+            getBudget: () => execution.timeoutBudget,
+          }),
           Stream.mapError((error) =>
             error.reason.http !== undefined || execution.http === undefined
               ? error
@@ -426,9 +415,8 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
     Effect.gen(function* () {
       const resolved = yield* executeOptions(options)
       const compiled = yield* compile(request, resolved)
-      const route = label(compiled.request.model)
       const stream = isCustom(compiled.api)
-        ? compiled.api.run(compiled.request, runtime, resolved).pipe(requireTerminalEvent(route))
+        ? compiled.api.run(compiled.request, runtime, resolved)
         : streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
       const cacheTTL = requestTTL(compiled.request)

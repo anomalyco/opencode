@@ -649,7 +649,7 @@ export const layer = Layer.effect(
             ? {
                 webSocket: {
                   session: session.id,
-                  idleTimeout: model.chunkTimeout ?? SessionModelTransport.IDLE_TIMEOUT_MS,
+                  ...(model.chunkTimeout === undefined ? {} : { idleTimeout: model.chunkTimeout }),
                 },
               }
             : {}),

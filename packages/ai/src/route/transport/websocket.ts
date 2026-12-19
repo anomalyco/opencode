@@ -3,6 +3,7 @@ import { Socket } from "effect/socket"
 import {
   AIError,
   decodeTimeout,
+  DEFAULT_CHUNK_TIMEOUT_MS,
   type HttpContext,
   timeoutConfig,
   type TransportOperation,
@@ -31,7 +32,7 @@ export interface Connector {
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const OVERSIZED_BODY_PREFIX = 2000
-const IDLE_TIMEOUT = Duration.minutes(30)
+const IDLE_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
 export const transportError = (
   message: string,
   input: {
@@ -375,6 +376,7 @@ export const makeDirect = (
         let observed = false
         return {
           http: connection.http,
+          idleTimeout,
           frames: connection.receive.pipe(
             Stream.timeoutOrElse({
               duration: idleTimeout,

@@ -11,6 +11,7 @@ import type {
   WebSocketChannelDriver,
   WebSocketChannelExchange,
 } from "../route/transport/index.js"
+import { makeTimeoutBudget, type TimeoutBudget } from "../route/semantic-timeout.js"
 import { WebSocketTransport } from "../route/transport/websocket.js"
 import * as ProviderShared from "./shared.js"
 import { OpenResponses } from "./open-responses.js"
@@ -167,6 +168,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
       Effect.gen(function* () {
         if (!executeOptions?.webSocket || !prepared.channel) return yield* http.execute(prepared.http, request, runtime)
         let fallbackHttp: HttpContext | undefined
+        let timeoutBudget: TimeoutBudget | undefined
         const exchange: WebSocketChannelExchange = {
           connect: {
             url: prepared.channel.url,
@@ -175,22 +177,36 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
           },
           fallback: () =>
             Stream.unwrap(
-              http.execute(prepared.http, request, runtime).pipe(
-                Effect.map((execution) => {
-                  fallbackHttp = execution.http
-                  return execution.frames
-                }),
-              ),
+              Effect.gen(function* () {
+                const budget = timeoutBudget
+                if (budget) yield* budget.suspend
+                return yield* http.execute(prepared.http, request, runtime).pipe(
+                  Effect.tap((execution) =>
+                    Effect.sync(() => {
+                      fallbackHttp = execution.http
+                    }),
+                  ),
+                  Effect.tap(() => (budget ? budget.release(true) : Effect.void)),
+                  Effect.map((execution) => execution.frames),
+                )
+              }),
             ),
           driver: prepared.channel.driver,
           request,
         }
         const execution = yield* executeOptions.webSocket.execute(exchange)
+        timeoutBudget = execution.timeoutBudget ?? makeTimeoutBudget()
         return {
           frames: execution.frames,
           complete: execution.complete,
+          get idleTimeout() {
+            return fallbackHttp ? undefined : execution.idleTimeout
+          },
           get http() {
             return fallbackHttp ?? execution.http
+          },
+          get timeoutBudget() {
+            return timeoutBudget
           },
         }
       }),

@@ -10,6 +10,7 @@ import type { BaseURL, EndpointPart } from "./route/endpoint.js"
 import { byModel } from "./api-internal.js"
 import { flattenRequest, wrapSystemUpdate } from "./protocols/shared.js"
 import { RequestExecutor } from "./route/executor.js"
+import { makeTimeoutBudget, requireTerminalEvent, semanticChunkTimeout } from "./route/semantic-timeout.js"
 import { Send } from "./route/send.js"
 import { httpError, responseHttp } from "./route/executor-service.js"
 import type { Framing } from "./route/framing.js"
@@ -25,6 +26,7 @@ import {
   UserMessage,
   type Capabilities,
   type LanguageModelCompatibility,
+  type HttpContext,
   type LLMRequest,
   type NativeOptions,
   type NativeOptionsOf,
@@ -502,14 +504,35 @@ export const make = <const Name extends string>(input: {
   kind: input.kind,
   compact: undefined,
   run: (request, runtime, options) => {
-    const execute = Send.execute(runtime.http.execute, request.http)
+    const budget = makeTimeoutBudget()
+    let http: HttpContext | undefined
+    const base = Send.execute(runtime.http.execute, request.http)
+    const execute: RequestExecutor.Interface["execute"] = (input, middleware) =>
+      Effect.acquireUseRelease(
+        budget.suspend.pipe(Effect.as(true)),
+        () =>
+          base(input, middleware).pipe(
+            Effect.tap((response) =>
+              Effect.sync(() => {
+                http = responseHttp(response)
+              }),
+            ),
+          ),
+        () => budget.release(true),
+      )
     const middleware = RequestExecutor.withFetch(request.http?.fetch, options?.http)
+    const route = `${request.model.provider}/${request.model.api.name}`
     return Stream.unwrap(
       resolveApiKey(request.model.auth, request.apiKey).pipe(
         Effect.map((apiKey) =>
           input.stream(normalize(request), { apiKey }).pipe(
             Stream.provideContext(RequestExecutor.clientContext(execute, middleware)),
             Stream.mapError((error) => (error instanceof AIError ? error : fromClientError(error))),
+            requireTerminalEvent(route),
+            semanticChunkTimeout(route, request, {
+              getHttp: () => http,
+              getBudget: () => budget,
+            }),
           ),
         ),
       ),
