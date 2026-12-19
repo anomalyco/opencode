@@ -246,9 +246,10 @@ const layer = Layer.effect(
       return toInfo(row)
     })
 
-    // In one write transaction with the check, so a write of the same bytes can't land between them and lose its file.
+    // Commit the delete before touching disk so a rolled-back commit can't lose bytes; reclaimHash then rechecks
+    // the hash inside a fresh write transaction so a concurrent write of the same bytes can't lose its file.
     const remove = Effect.fn("BlobStore.remove")(function* (id: ID) {
-      yield* db
+      const removed = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
             const shown = yield* tx
@@ -259,19 +260,13 @@ const layer = Layer.effect(
               .get()
             if (shown !== undefined)
               return yield* new InUseError({ id, message: `Blob ${id} is still referenced by a session` })
-            const removed = yield* tx
+            const row = yield* tx
               .delete(BlobV2Table)
               .where(eq(BlobV2Table.id, id))
               .returning({ hash: BlobV2Table.hash })
               .get()
-            if (removed === undefined) return yield* missing(id)
-            const shared = yield* tx
-              .select({ id: BlobV2Table.id })
-              .from(BlobV2Table)
-              .where(eq(BlobV2Table.hash, removed.hash))
-              .limit(1)
-              .get()
-            if (shared === undefined) yield* unlink(file(removed.hash))
+            if (row === undefined) return yield* missing(id)
+            return row.hash
           }),
         )
         .pipe(
@@ -279,6 +274,7 @@ const layer = Layer.effect(
             error instanceof NotFoundError || error instanceof InUseError ? Effect.fail(error) : Effect.die(error),
           ),
         )
+      yield* reclaimHash(removed)
     })
 
     const store = Effect.fnUntraced(function* <E>(id: ID, stream: Stream.Stream<Uint8Array, E>, options: WriteOptions) {
@@ -371,28 +367,26 @@ const layer = Layer.effect(
       Effect.sync(() => {
         for (const hash of hashes) released.add(hash)
       })
+    function reclaimHash(hash: Hash) {
+      return db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const named = yield* tx
+              .select({ id: BlobV2Table.id })
+              .from(BlobV2Table)
+              .where(eq(BlobV2Table.hash, hash))
+              .limit(1)
+              .get()
+            if (named === undefined) yield* unlink(file(hash))
+          }),
+        )
+        // Tried again on the next pass, such as when the database was busy.
+        .pipe(Effect.catchCause(() => Effect.sync(() => released.add(hash))))
+    }
     const reclaim = Effect.gen(function* () {
       const hashes = [...released]
       released.clear()
-      yield* Effect.forEach(
-        hashes,
-        (hash) =>
-          db
-            .transaction((tx) =>
-              Effect.gen(function* () {
-                const named = yield* tx
-                  .select({ id: BlobV2Table.id })
-                  .from(BlobV2Table)
-                  .where(eq(BlobV2Table.hash, hash))
-                  .limit(1)
-                  .get()
-                if (named === undefined) yield* unlink(file(hash))
-              }),
-            )
-            // Tried again on the next pass, such as when the database was busy.
-            .pipe(Effect.catchCause(() => Effect.sync(() => released.add(hash)))),
-        { discard: true },
-      )
+      yield* Effect.forEach(hashes, reclaimHash, { discard: true })
     })
     yield* reclaim.pipe(Effect.repeat(Schedule.spaced(RECLAIM_INTERVAL)), Effect.forkScoped)
     yield* Effect.addFinalizer(() => reclaim)
