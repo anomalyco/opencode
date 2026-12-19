@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import {
   createClipboard,
   type ClipboardReadOptions,
@@ -239,6 +243,62 @@ test("only reads xclip targets that the selection owner advertises", () => {
   expect(xclipSupportsMimeType(new Set(["image/png"]), "image/png")).toBe(true)
   expect(xclipSupportsMimeType(new Set(), "text/plain")).toBe(false)
 })
+
+test.skipIf(process.platform !== "linux")(
+  "kills clipboard helpers that ignore SIGTERM on timeout",
+  async () => {
+    const bin = mkdtempSync(join(tmpdir(), "opencode-clipboard-term-"))
+    try {
+      const shim = `#!/bin/sh\ntrap '' TERM\ni=0\nwhile [ "$i" -lt 15 ]; do sleep 1; i=$((i+1)); done\nexit 0\n`
+      for (const name of ["wl-paste", "wl-copy"]) {
+        const path = join(bin, name)
+        writeFileSync(path, shim, { mode: 0o755 })
+        chmodSync(path, 0o755)
+      }
+      const moduleUrl = pathToFileURL(join(import.meta.dir, "..", "src", "clipboard.ts")).href
+      const worker = `
+        const { linuxClipboardTools } = await import(${JSON.stringify(moduleUrl)})
+        const tools = linuxClipboardTools({ WAYLAND_DISPLAY: "wayland-0" })
+        const time = async (fn) => {
+          const started = performance.now()
+          let error = null
+          try { await fn() } catch (caught) { error = caught instanceof Error ? caught.message : String(caught) }
+          return { error, ms: Math.round(performance.now() - started) }
+        }
+        const read = await time(() => tools.read(["image/png", "text/plain"]))
+        const write = await time(() => tools.write("x"))
+        console.log(JSON.stringify({ read, write }))
+      `
+      const env: Record<string, string> = {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        WAYLAND_DISPLAY: "wayland-0",
+      }
+      delete env.DISPLAY
+      const child = Bun.spawnSync([process.execPath, "-e", worker], {
+        cwd: join(import.meta.dir, ".."),
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 10_000,
+      })
+      if (child.exitCode !== 0) {
+        throw new Error(`worker failed: exit=${child.exitCode} stderr=${new TextDecoder().decode(child.stderr)}`)
+      }
+      const result = JSON.parse(new TextDecoder().decode(child.stdout)) as {
+        read: { error: string | null; ms: number }
+        write: { error: string | null; ms: number }
+      }
+      expect(result.read.error).toContain("timed out reading from the clipboard")
+      expect(result.read.ms).toBeLessThan(4_000)
+      expect(result.write.error).toContain("timed out writing to the clipboard")
+      expect(result.write.ms).toBeLessThan(5_500)
+    } finally {
+      rmSync(bin, { recursive: true, force: true })
+    }
+  },
+  15_000,
+)
 
 test("writes through the system tools when the native host has no backend", async () => {
   const writes: string[] = []

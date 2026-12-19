@@ -255,7 +255,7 @@ async function runLinuxClipboardWrite(command: string[], text: string) {
   let timedOut = false
   const timeout = setTimeout(() => {
     timedOut = true
-    child.kill()
+    child.kill("SIGKILL")
     void reader.cancel().catch(() => {})
   }, LINUX_WRITE_TIMEOUT_MS)
 
@@ -301,17 +301,18 @@ async function runLinuxClipboard(
     return undefined
   }
 
+  const reader = child.stdout!.getReader()
   let timedOut = false
   const timeout = setTimeout(() => {
     timedOut = true
-    child.kill()
+    child.kill("SIGKILL")
+    void reader.cancel().catch(() => {})
   }, options.timeoutMs)
 
   try {
     const chunks: Uint8Array[] = []
     let total = 0
     let overflow = false
-    const reader = child.stdout!.getReader()
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
@@ -319,7 +320,8 @@ async function runLinuxClipboard(
       total += value.byteLength
       if (total > options.maxBytes) {
         overflow = true
-        child.kill()
+        child.kill("SIGKILL")
+        void reader.cancel().catch(() => {})
         break
       }
       chunks.push(value)
