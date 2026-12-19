@@ -41,6 +41,27 @@ describe("CredentialLegacy", () => {
     ).toEqual(decode(legacy))
   })
 
+  test("decodes legacy v1 api key credentials into type key", () => {
+    expect(decode({ type: "api", key: "secret" })).toEqual({
+      type: "key",
+      key: "secret",
+    })
+    expect(decode({ type: "api", key: "secret", metadata: { imported: true } })).toEqual({
+      type: "key",
+      key: "secret",
+      metadata: { imported: true },
+    })
+    expect(
+      Schema.decodeUnknownSync(CredentialLegacy.Entry)({
+        id: "cred_v1_api",
+        integrationID: "opencode",
+        label: "OpenCode",
+        active: true,
+        value: { type: "api", key: "secret" },
+      }).value,
+    ).toEqual({ type: "key", key: "secret" })
+  })
+
   test("rejects invalid legacy configuration", () => {
     expect(() => decode({ type: "key", key: "secret", configuration: "answered" })).toThrow()
   })
