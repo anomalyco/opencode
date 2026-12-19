@@ -4,6 +4,7 @@ import path from "path"
 import { describe, expect } from "bun:test"
 import { Event } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
+import { Worktree } from "@opencode/schema/worktree"
 import {
   Context,
   DateTime,
@@ -462,6 +463,30 @@ describe("LocationServiceMap", () => {
             expect(yield* locations.keys).toHaveLength(0)
           }),
         ),
+      ),
+    ),
+  )
+
+  it.live("keeps a cached Location when a worktree resolution repeats its project ID", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const directory = AbsolutePath.make(dir.path)
+          const ref = Location.Ref.make({ directory })
+          const locations = yield* LocationServiceMap.Service
+          const bus = yield* Bus.Service
+          const location = yield* Location.Service.pipe(Effect.provide(locations.get(ref)), Effect.scoped)
+
+          yield* bus.publish(Worktree.Event.Resolved, {
+            projectID: location.project.id,
+            directory,
+            previous: location.project.id,
+          })
+
+          expect(yield* locations.has(ref)).toBe(true)
+          const cached = yield* locations.contextEffectOption(ref).pipe(Effect.scoped)
+          expect(Context.get(Option.getOrThrow(cached), Location.Service).project.id).toBe(location.project.id)
+        }),
       ),
     ),
   )

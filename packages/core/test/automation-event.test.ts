@@ -24,6 +24,8 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Permission } from "@opencode/core/permission"
+import { Project } from "@opencode/core/project"
+import { Location } from "@opencode/core/location"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Tool } from "@opencode/schema/tool"
@@ -37,6 +39,7 @@ import { eq } from "drizzle-orm"
 import { languageModel } from "../../ai/test/lib/model"
 import { eventProducer } from "./fixture/event-server"
 import { hostEnvironmentLayer } from "./fixture/environment"
+import { git, initGit } from "./fixture/git"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -52,6 +55,7 @@ const app = (replacements: LayerNode.Replacements) =>
       Database.node,
       LocationActivity.node,
       LocationServiceMap.node,
+      Project.node,
       Session.node,
       SessionProjector.node,
     ]),
@@ -223,6 +227,71 @@ const setup = Effect.fnUntraced(function* () {
         ),
   }
 })
+
+it.effect("follows a first root commit before dispatching a code handoff to a subagent", () =>
+  Effect.gen(function* () {
+    wakes.length = 0
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.promise(() => initGit(tmp.path))
+    const location = { directory: AbsolutePath.make(tmp.path) }
+    const sessions = yield* Session.Service
+    const projects = yield* Project.Service
+    const locations = yield* LocationServiceMap.Service
+    const automations = yield* Automation.Service
+    const ref = LocationServiceMap.canonical(location)
+    yield* sessions.create({
+      id: sessionID,
+      location,
+      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+    })
+    const setHelper = Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) => {
+        editor.update(Agent.defaultID, (agent) => {
+          agent.mode = "primary"
+        })
+        editor.update(Agent.ID.make("helper"), (agent) => {
+          agent.mode = "subagent"
+        })
+      })
+    })
+    yield* setHelper.pipe(Effect.provide(locations.get(ref)))
+    const before = yield* Location.Service.pipe(Effect.provide(locations.get(ref)), Effect.scoped)
+    const automation = yield* automations.create(
+      {
+        sessionID,
+        name: "triage",
+        trigger: { type: "every", every: "1 minute" },
+        action: {
+          type: "code",
+          code: `return { done: true, send: { to: { subagent: "helper" }, prompt: "Triage the failure" } }`,
+        },
+      },
+      invocation,
+    )
+    expect(automation.projectID).toBe(before.project.id)
+
+    yield* Effect.promise(() => git(tmp.path, "commit", "--allow-empty", "-qm", "root"))
+    const resolved = yield* projects.resolve(location.directory)
+    expect(resolved.id).not.toBe(before.project.id)
+
+    const migrated = yield* automations.get(automation.id)
+    expect(migrated.projectID).toBe(resolved.id)
+    expect((yield* sessions.get(sessionID)).projectID).toBe(resolved.id)
+    yield* setHelper.pipe(Effect.provide(locations.get(ref)))
+    const current = yield* Location.Service.pipe(Effect.provide(locations.get(ref)), Effect.scoped)
+    expect(current.project.id).toBe(migrated.projectID)
+
+    const ran = yield* automations.runNow(automation.id)
+    expect(ran).toMatchObject({
+      status: "done",
+      runCount: 1,
+      lastOutcome: "fired",
+      lastOutput: `Started subagent ses_${automation.id}_1`,
+    })
+    expect(wakes).toEqual([Session.ID.make(`ses_${automation.id}_1`)])
+  }),
+)
 
 const llm = TestLLM.layer({ fallback: TestLLM.text("Acknowledged", "ack") })
 const runner = testEffect(
