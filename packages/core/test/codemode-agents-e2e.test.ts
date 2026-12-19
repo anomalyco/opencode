@@ -753,6 +753,8 @@ describe("llm()", () => {
         expect(call.messages).toHaveLength(1)
         expect(call.tools).toEqual([])
         expect(call.affinity).toBeUndefined()
+        expect(call.http?.headers?.["x-opencode-project"]).toBe(h.parent.projectID)
+        expect(call.http?.headers?.["x-opencode-client"]).toBe("opencode")
         expect(call.http?.headers?.["x-opencode-session-id"]).toBeUndefined()
         expect(call.http?.headers?.["x-opencode-session"]).toBeDefined()
       }

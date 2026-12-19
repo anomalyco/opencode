@@ -26,6 +26,7 @@ import type {
 } from "@opencode/plugin/effect/session"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
+import type { Project } from "@opencode/schema/project"
 import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -449,6 +450,7 @@ export interface Interface {
   /** Apply provider routing and HTTP hooks to a prepared request without changing its prompt. */
   readonly provider: (
     scope: Omit<PluginHooks.Domains["session"]["model.request"], "baseURL" | "headers">,
+    projectID: Project.ID,
     base: LLMRequest,
   ) => Effect.Effect<Pick<Prepared, "request" | "options">>
   readonly primary: (input: Input) => Effect.Effect<Prepared<SessionContext>>
@@ -543,9 +545,7 @@ export const layer = Layer.effect(
             "X-Session-Id": affinity,
             ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
             "User-Agent": App.useragent(app),
-            "x-opencode-project": session.projectID,
             "x-opencode-session": affinity,
-            "x-opencode-client": app.name,
           },
           fetch: model.fetch,
         },
@@ -571,7 +571,7 @@ export const layer = Layer.effect(
         native: Object.keys(native).length === 0 ? undefined : native,
       })
 
-      const prepared = yield* provider(scope, base)
+      const prepared = yield* provider(scope, session.projectID, base)
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
       const interceptor: SessionModelTransport.Interceptor | undefined =
@@ -635,12 +635,12 @@ export const layer = Layer.effect(
       }
     })
 
-    const provider: Interface["provider"] = Effect.fnUntraced(function* (scope, base) {
+    const provider: Interface["provider"] = Effect.fnUntraced(function* (scope, projectID, base) {
       const baseURL = base.model.api.baseURL
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,
-        headers: { ...base.http?.headers },
+        headers: { ...base.http?.headers, "x-opencode-project": projectID, "x-opencode-client": app.name },
       })
       const request = {
         ...base,
