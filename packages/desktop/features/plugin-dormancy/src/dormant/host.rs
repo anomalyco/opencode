@@ -43,6 +43,7 @@ pub enum NextDefer {
     #[default]
     Idle,
     Deferred { first_deferred: f64, wake_armed: f64 },
+    PendingCancel,
 }
 
 /// Interior-mutable warmth and code-block scan cache handles stored inside the window's dormant
