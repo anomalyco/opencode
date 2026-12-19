@@ -1264,7 +1264,7 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("omits reasoning-only and reasoning-plus-whitespace assistant messages", () =>
+  it.effect("omits reasoning-only assistant messages and merges the surrounding user turns", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
@@ -1281,9 +1281,34 @@ describe("OpenAI Chat route", () => {
         }),
       )
 
+      expect(prepared.body.messages).toEqual([{ role: "user", content: "Before.\n\nRetry." }])
+    }),
+  )
+
+  it.effect("merges consecutive user messages while preserving multipart content", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Before."),
+            Message.user({ type: "media", media: Media.base64("AAEC", "image/png") }),
+            Message.user("After."),
+          ],
+        }),
+      )
+
       expect(prepared.body.messages).toEqual([
-        { role: "user", content: "Before." },
-        { role: "user", content: "Retry." },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Before." },
+            { type: "text", text: "\n\n" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
+            { type: "text", text: "\n\n" },
+            { type: "text", text: "After." },
+          ],
+        },
       ])
     }),
   )

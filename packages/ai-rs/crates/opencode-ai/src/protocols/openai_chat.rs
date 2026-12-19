@@ -550,6 +550,53 @@ fn lower_native_options(
     }
 }
 
+fn user_content_parts(content: Value) -> Vec<Value> {
+    match content {
+        Value::String(text) if text.is_empty() => Vec::new(),
+        Value::String(text) => vec![json!({ "type": "text", "text": text })],
+        Value::Array(parts) => parts,
+        other => vec![other],
+    }
+}
+
+fn merge_user_content(previous: Value, next: Value) -> Value {
+    match (previous, next) {
+        (Value::String(previous), Value::String(next)) => {
+            if previous.is_empty() {
+                return Value::String(next);
+            }
+            if next.is_empty() {
+                return Value::String(previous);
+            }
+            Value::String(format!("{previous}\n\n{next}"))
+        }
+        (previous, next) => {
+            let mut parts = user_content_parts(previous);
+            let mut next_parts = user_content_parts(next);
+            if parts.is_empty() {
+                return Value::Array(next_parts);
+            }
+            if next_parts.is_empty() {
+                return Value::Array(parts);
+            }
+            parts.push(json!({ "type": "text", "text": "\n\n" }));
+            parts.append(&mut next_parts);
+            Value::Array(parts)
+        }
+    }
+}
+
+fn push_user_message(out: &mut Vec<Value>, content: Value) {
+    if let Some(last) = out.last_mut().and_then(Value::as_object_mut)
+        && last.get("role").and_then(Value::as_str) == Some("user")
+    {
+        let previous = last.remove("content").unwrap_or(Value::Null);
+        last.insert("content".into(), merge_user_content(previous, content));
+        return;
+    }
+    out.push(json!({ "role": "user", "content": content }));
+}
+
 fn lower_messages(
     request: &Request,
     metadata_key: &str,
@@ -815,11 +862,12 @@ fn lower_messages(
                         }
                     }
                 }
-                if all_plain_text {
-                    out.push(json!({ "role": "user", "content": plain_buf }));
+                let content = if all_plain_text {
+                    Value::String(plain_buf)
                 } else {
-                    out.push(json!({ "role": "user", "content": parts }));
-                }
+                    Value::Array(parts)
+                };
+                push_user_message(&mut out, content);
             }
             Message::Assistant(assistant) => {
                 // Skip reasoning-only / whitespace-only assistant messages without burning cache markers.
