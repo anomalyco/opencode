@@ -328,6 +328,7 @@ fn recover_location(s: &mut App, location: &sync::Location) {
     let dir = (!location.directory.is_empty()).then_some(location.directory.as_str());
     if let crate::Source::Live { server, .. } = rune::Tracked::untracked(&s.source) {
         server.invalidate_inflight_gets();
+        if let Some(d) = dir { opencode_kit::servers::fs::invalidate_dir(&server.base, d, ""); }
     }
     if s.live() {
         crate::connect::picker_reads::refresh(s);
@@ -341,6 +342,8 @@ fn recover_location(s: &mut App, location: &sync::Location) {
     s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, dir, crate::servers::runtime::same_peer_key);
     if location.kind == sync::Kind::Draft {
         s.forget_refreshed_worktrees();
+    } else if location.kind == sync::Kind::Session && s.files_visible() {
+        s.refresh_workspace_tree(&location.id, true);
     }
 }
 

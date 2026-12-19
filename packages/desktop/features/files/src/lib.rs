@@ -493,6 +493,7 @@ pub(crate) struct DirBatch {
     pub dir_key: Option<path_index::DirKey>,
     pub generation: u64,
     pub is_refresh: bool,
+    pub missing_location: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
 pub(crate) struct FindBatch { pub dir_key: path_index::DirKey, pub session_id: String, pub seq: u64, pub query: String, pub found: Vec<String> }

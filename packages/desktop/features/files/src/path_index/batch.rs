@@ -297,7 +297,8 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
             && !ws.tree_load.is_ready()
         {
             let was_failed = ws.tree_load.is_failed();
-            if let TreeLoadEffect::WakeAfter(d) = ws.tree_load.step(TreeLoadEvent::Failed(now))
+            let event = if batch.missing_location { TreeLoadEvent::MissingLocation } else { TreeLoadEvent::Failed(now) };
+            if let TreeLoadEffect::WakeAfter(d) = ws.tree_load.step(event)
                 && tree_visible
             {
                 wake_delay = Some(wake_delay.map_or(d, |cur| cur.min(d)));
@@ -331,4 +332,61 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
         return true;
     }
     false
+}
+
+/// Clears stale negative `/api/fs/list` cache entries on `location.shutdown` and `session.moved`,
+/// and marks matching trees stale (or resets off-screen failed loads) on shutdown without issuing
+/// eager requests that would immediately re-boot an evicted idle location.
+pub(crate) fn on_location_event(
+    host: &mut dyn FilesHost,
+    ty: &str,
+    data: &serde_json::Value,
+    ev_dir: Option<&str>,
+) {
+    let Some(base) = host.live_server().map(|s| s.base.clone()) else { return };
+    if ty == "session.moved" {
+        if let Some(dir) = data["location"]["directory"].as_str().filter(|d| !d.is_empty()) {
+            opencode_kit::servers::fs::invalidate_dir(&base, dir, "");
+        }
+        return;
+    }
+    let Some(dir) = ev_dir.filter(|d| !d.is_empty()) else { return };
+    opencode_kit::servers::fs::invalidate_dir(&base, dir, "");
+    let candidates: Vec<(String, bool)> = host
+        .files_untracked()
+        .sessions
+        .iter()
+        .filter_map(|(sid, ws)| {
+            let needs_stale = ws.tree_load.is_ready()
+                && !matches!(ws.tree_refresh, TreeRefresh::Stale | TreeRefresh::RunningStale { .. });
+            let is_failed = ws.tree_load.is_failed();
+            if !(needs_stale || is_failed) {
+                return None;
+            }
+            let sdir = host.session_directory(sid).filter(|d| !d.is_empty())?;
+            (ws.matches_live_dir(&base, sdir) && opencode_kit::path::same_directory(sdir, dir))
+                .then(|| (sid.clone(), is_failed))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let shown_tree = candidates.iter().any(|(_, failed)| *failed).then(|| {
+        host.checked_out_active_session_id()
+            .and_then(|active| host.files_tree_shown_session().filter(|sid| sid == active))
+    }).flatten();
+    if !candidates.iter().any(|(sid, failed)| !*failed || shown_tree.as_deref() != Some(sid.as_str())) {
+        return;
+    }
+    let pane = host.files_mut();
+    for (sid, failed) in candidates {
+        let Some(ws) = pane.sessions.get_mut(&sid) else { continue };
+        if failed {
+            if shown_tree.as_deref() != Some(sid.as_str()) {
+                ws.tree_load.step(TreeLoadEvent::ResetFailed);
+            }
+        } else {
+            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+        }
+    }
 }
