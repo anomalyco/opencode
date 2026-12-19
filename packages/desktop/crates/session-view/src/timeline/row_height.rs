@@ -289,6 +289,21 @@ const ASCII_PROSE_TENTHS: [u8; 128] = {
     t
 };
 
+/// Fast-path proportional tenths (`0` marks bytes requiring inline dispatch: control chars,
+/// whitespace, Markdown/HTML/entity/`ses_` triggers, and non-ASCII UTF-8 bytes).
+const ASCII_FAST_TENTHS: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut b = 0x21usize;
+    while b <= 0x7E {
+        t[b] = match b as u8 {
+            b'!' | b'&' | b'*' | b'<' | b'[' | b'\\' | b']' | b'_' | b'`' | b's' | b'~' => 0,
+            _ => ASCII_PROSE_TENTHS[b],
+        };
+        b += 1;
+    }
+    t
+};
+
 #[inline]
 fn next_char_end(s: &str, i: usize) -> usize {
     match s.as_bytes().get(i) {
@@ -298,67 +313,113 @@ fn next_char_end(s: &str, i: usize) -> usize {
     }
 }
 
+#[inline]
 fn prose_visible_tenths(line: &str, mode: &mut InlineMode) -> usize {
-    let trimmed = line.trim();
+    prose_visible_tenths_trimmed(line.trim(), mode)
+}
+
+fn prose_visible_tenths_trimmed(trimmed: &str, mode: &mut InlineMode) -> usize {
     if let InlineMode::Text { prev_space } = mode { *prev_space = true; }
     let bytes = trimmed.as_bytes();
     let (mut tenths, mut i) = (0usize, 0usize);
     while i < bytes.len() {
-        let b = bytes[i];
-        if b < 0x80 {
-            let idx = i;
-            i += 1;
-            match mode {
-                InlineMode::LinkDest { depth } => match b {
-                    b'\\' => i = next_char_end(trimmed, i),
-                    b'(' => *depth = depth.saturating_add(1),
-                    b')' => { *depth = depth.saturating_sub(1); if *depth == 0 { *mode = InlineMode::Text { prev_space: false }; } }
-                    _ => {}
-                },
-                InlineMode::BracketSkip { depth } => match b {
-                    b'\\' => i = next_char_end(trimmed, i),
-                    b'[' => *depth = depth.saturating_add(1),
-                    b']' => {
-                        *depth = depth.saturating_sub(1);
-                        if *depth == 0 {
-                            *mode = match bytes.get(i) {
-                                Some(b'(') => { i += 1; InlineMode::LinkDest { depth: 1 } }
-                                Some(b'[') => { i += 1; InlineMode::BracketSkip { depth: 1 } }
-                                _ => InlineMode::Text { prev_space: false },
-                            };
+        match mode {
+            InlineMode::Text { prev_space } => {
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    let w = ASCII_FAST_TENTHS[b as usize];
+                    if w != 0 {
+                        let mut sum = usize::from(w);
+                        i += 1;
+                        while i < bytes.len() {
+                            let nw = ASCII_FAST_TENTHS[bytes[i] as usize];
+                            if nw == 0 { break; }
+                            sum = sum.saturating_add(usize::from(nw));
+                            i += 1;
                         }
+                        if bytes.get(i) == Some(&b' ') {
+                            sum = sum.saturating_add(25);
+                            *prev_space = true;
+                            i += 1;
+                        } else {
+                            *prev_space = false;
+                        }
+                        tenths = tenths.saturating_add(sum);
+                        continue;
                     }
-                    _ => {}
-                },
-                InlineMode::HtmlTag => if b == b'>' { *mode = InlineMode::Text { prev_space: false }; },
-                InlineMode::Text { prev_space } => match b {
-                    b'!' | b']' if bytes.get(i) == Some(&b'[') => { i += 1; *mode = InlineMode::BracketSkip { depth: 1 }; }
-                    b']' if bytes.get(i) == Some(&b'(') => { i += 1; *mode = InlineMode::LinkDest { depth: 1 }; }
-                    b'<' if bytes.get(i).is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, b'/' | b'!' | b'?')) => *mode = InlineMode::HtmlTag,
-                    b'&' => {
-                        let rest = &bytes[i..];
-                        if let Some(semi) = rest.iter().take(32).position(|&x| x == b';')
-                            && semi > 0 && rest[..semi].iter().all(|x| x.is_ascii_alphanumeric() || *x == b'#')
-                        {
-                            i += semi + 1;
-                        } else { *prev_space = false; tenths = tenths.saturating_add(50); }
+                    if b >= 0x80 {
+                        let Some(c) = trimmed[i..].chars().next() else { return tenths };
+                        i += c.len_utf8();
+                        *prev_space = false;
+                        tenths = tenths.saturating_add(glyph_min_tenths(c, false));
+                        continue;
                     }
-                    b's' if bytes[idx..].starts_with(b"ses_") && bytes.get(idx + 4).is_some_and(u8::is_ascii_alphanumeric) => {
-                        i = idx + 5;
-                        while bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) { i += 1; }
+                    let idx = i;
+                    i += 1;
+                    match b {
+                        b'!' | b']' if bytes.get(i) == Some(&b'[') => { i += 1; *mode = InlineMode::BracketSkip { depth: 1 }; break; }
+                        b']' if bytes.get(i) == Some(&b'(') => { i += 1; *mode = InlineMode::LinkDest { depth: 1 }; break; }
+                        b'<' if bytes.get(i).is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, b'/' | b'!' | b'?')) => { *mode = InlineMode::HtmlTag; break; }
+                        b'&' => {
+                            let rest = &bytes[i..];
+                            if let Some(semi) = rest.iter().take(32).position(|&x| x == b';')
+                                && semi > 0 && rest[..semi].iter().all(|x| x.is_ascii_alphanumeric() || *x == b'#')
+                            {
+                                i += semi + 1;
+                            } else { *prev_space = false; tenths = tenths.saturating_add(50); }
+                        }
+                        b's' if bytes[idx..].starts_with(b"ses_") && bytes.get(idx + 4).is_some_and(u8::is_ascii_alphanumeric) => {
+                            i = idx + 5;
+                            while bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) { i += 1; }
+                        }
+                        b'*' | b'_' | b'~' | b'`' | b'\\' | b'[' | b']' => {}
+                        b' ' | b'\t' => if !*prev_space { tenths = tenths.saturating_add(25); *prev_space = true; },
+                        _ if b.is_ascii_whitespace() => {}
+                        _ => { *prev_space = false; tenths = tenths.saturating_add(usize::from(ASCII_PROSE_TENTHS[b as usize])); }
                     }
-                    b'*' | b'_' | b'~' | b'`' | b'\\' | b'[' | b']' => {}
-                    b' ' | b'\t' => if !*prev_space { tenths = tenths.saturating_add(25); *prev_space = true; },
-                    _ if b.is_ascii_whitespace() => {}
-                    _ => { *prev_space = false; tenths = tenths.saturating_add(ASCII_PROSE_TENTHS[b as usize] as usize); }
-                },
+                }
             }
-        } else {
-            let Some(c) = trimmed[i..].chars().next() else { break };
-            i += c.len_utf8();
-            if let InlineMode::Text { prev_space } = mode {
-                *prev_space = false;
-                tenths = tenths.saturating_add(glyph_min_tenths(c, false));
+            InlineMode::HtmlTag => {
+                if let Some(off) = bytes[i..].iter().position(|&b| b == b'>') {
+                    i += off + 1;
+                    *mode = InlineMode::Text { prev_space: false };
+                } else {
+                    return tenths;
+                }
+            }
+            InlineMode::LinkDest { depth } => {
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    i += 1;
+                    match b {
+                        b'\\' => i = next_char_end(trimmed, i),
+                        b'(' => *depth = depth.saturating_add(1),
+                        b')' => { *depth = depth.saturating_sub(1); if *depth == 0 { *mode = InlineMode::Text { prev_space: false }; break; } }
+                        _ => {}
+                    }
+                }
+            }
+            InlineMode::BracketSkip { depth } => {
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    i += 1;
+                    match b {
+                        b'\\' => i = next_char_end(trimmed, i),
+                        b'[' => *depth = depth.saturating_add(1),
+                        b']' => {
+                            *depth = depth.saturating_sub(1);
+                            if *depth == 0 {
+                                *mode = match bytes.get(i) {
+                                    Some(b'(') => { i += 1; InlineMode::LinkDest { depth: 1 } }
+                                    Some(b'[') => { i += 1; InlineMode::BracketSkip { depth: 1 } }
+                                    _ => InlineMode::Text { prev_space: false },
+                                };
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -534,7 +595,7 @@ fn flush_mode(mode: &mut ScanMode, sink: &mut dyn MarkdownSink) {
 }
 
 #[inline(never)]
-fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &str) -> ScanEffect {
+fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &str, has_comment: bool, has_pipe: bool) -> ScanEffect {
     let line = raw.strip_suffix('\r').unwrap_or(raw);
     // Inside a fence, strip AT MOST the fence's own `quote_depth` so literal `> ``` ` cannot close it.
     if let ScanMode::Fence { marker, len, wrappable, quote_depth: qd } = *mode {
@@ -584,7 +645,7 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
     if indent >= 4 && matches!(first, b'`' | b'~') && matches!(mode, ScanMode::Prose(acc) if acc.in_list) && !matches!(parse_fence_open(trimmed), FenceOpen::None) {
         return ScanEffect::Bail;
     }
-    if tbytes.contains(&b'<') && let Some(pos) = trimmed.rfind("<!--") && !trimmed[pos + 4..].contains("-->") {
+    if has_comment && tbytes.contains(&b'<') && let Some(pos) = trimmed.rfind("<!--") && !trimmed[pos + 4..].contains("-->") {
         flush_mode(mode, sink); *mode = ScanMode::HtmlComment; return ScanEffect::Continue;
     }
     if first == b'<' {
@@ -599,7 +660,7 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
             flush_mode(mode, sink); if !after.contains("$$") { *mode = ScanMode::MathBlock; } return ScanEffect::Continue;
         }
     }
-    if quote_depth == 0 && indent <= 3 && let ScanMode::Prose(acc) = mode && acc.last_table_cells > 0 && tbytes.contains(&b'|') && table_separator_cells(trimmed) == acc.last_table_cells {
+    if has_pipe && quote_depth == 0 && indent <= 3 && let ScanMode::Prose(acc) = mode && acc.last_table_cells > 0 && tbytes.contains(&b'|') && table_separator_cells(trimmed) == acc.last_table_cells {
         sink.push_prose(acc.prev_tenths);
         sink.push_table_row();
         *mode = ScanMode::Table;
@@ -618,7 +679,7 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
     // Bail on link reference definitions (`[id]: url` can hide multi-line invisible titles).
     if first == b'[' && trimmed.contains("]:") { return ScanEffect::Bail; }
     if matches!(mode, ScanMode::Table) {
-        if quote_depth == 0 && tbytes.contains(&b'|') && (!matches!(first, b'-' | b'*' | b'+' | b'0'..=b'9') || parse_list_item(trimmed, true).is_none()) {
+        if has_pipe && quote_depth == 0 && tbytes.contains(&b'|') && (!matches!(first, b'-' | b'*' | b'+' | b'0'..=b'9') || parse_list_item(trimmed, true).is_none()) {
             if table_separator_cells(trimmed) == 0 { sink.push_table_row(); }
             return ScanEffect::Continue;
         }
@@ -634,26 +695,29 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
         return ScanEffect::Continue;
     }
     if let ScanMode::Prose(acc) = mode && quote_depth <= acc.quote_depth {
-        let tenths = prose_visible_tenths(trimmed, &mut acc.inline);
+        let tenths = prose_visible_tenths_trimmed(trimmed, &mut acc.inline);
         acc.prev_tenths = ProseAcc::join(acc.prev_tenths, acc.last_tenths);
         acc.last_tenths = tenths;
-        acc.last_table_cells = if quote_depth == 0 && indent <= 3 && matches!(acc.inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
+        acc.last_table_cells = if has_pipe && quote_depth == 0 && indent <= 3 && matches!(acc.inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
         acc.quote_depth = quote_depth;
         return ScanEffect::Continue;
     }
     flush_mode(mode, sink);
     let mut inline = InlineMode::default();
-    let last_tenths = prose_visible_tenths(trimmed, &mut inline);
-    let last_table_cells = if quote_depth == 0 && indent <= 3 && matches!(inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
+    let last_tenths = prose_visible_tenths_trimmed(trimmed, &mut inline);
+    let last_table_cells = if has_pipe && quote_depth == 0 && indent <= 3 && matches!(inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
     *mode = ScanMode::Prose(ProseAcc { last_tenths, last_table_cells, inline, quote_depth, ..ProseAcc::default() });
     ScanEffect::Continue
 }
 
 #[inline(never)]
 fn scan_markdown(body: &str, sink: &mut dyn MarkdownSink) -> bool {
+    let capped = cap_utf8(body, ESTIMATE_MAX_BYTES);
+    let has_comment = capped.contains("<!--");
+    let has_pipe = capped.as_bytes().contains(&b'|');
     let mut mode = ScanMode::Idle;
-    for raw in cap_utf8(body, ESTIMATE_MAX_BYTES).split('\n') {
-        if matches!(step_markdown_line(&mut mode, sink, raw), ScanEffect::Bail) { return false; }
+    for raw in capped.split('\n') {
+        if matches!(step_markdown_line(&mut mode, sink, raw, has_comment, has_pipe), ScanEffect::Bail) { return false; }
     }
     flush_mode(&mut mode, sink);
     true
