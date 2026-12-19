@@ -272,10 +272,29 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
   return {
     ...store,
     write: (chunk: Uint8Array) =>
-      Effect.sync(() => {
-        if (outputError !== undefined) return
-        stream.write(chunk)
+      Effect.callback<void>((resume) => {
+        if (outputError !== undefined) {
+          resume(Effect.void)
+          return
+        }
+        const cleanup = () => {
+          stream.off("drain", done)
+          stream.off("error", done)
+          stream.off("close", done)
+        }
+        const done = () => {
+          cleanup()
+          resume(Effect.void)
+        }
+        stream.once("drain", done)
+        stream.once("error", done)
+        stream.once("close", done)
+        const ready = stream.write(chunk)
         scan(chunk)
+        // Stop pulling stdout until the file buffer drains instead of queuing
+        // the command's entire output in memory when host writes are slow.
+        if (ready) done()
+        return Effect.sync(cleanup)
       }),
     dispose: () => closeStream(stream),
   }
