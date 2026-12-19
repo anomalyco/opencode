@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import os from "os"
 import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
@@ -16,6 +16,7 @@ const directory = AbsolutePath.make(FSUtil.resolve("/repo/packages/core"))
 const projectDirectory = AbsolutePath.make(FSUtil.resolve("/repo"))
 const timestamp = Date.parse("2026-06-03T12:00:00.000Z")
 const temporary = os.tmpdir()
+const genericTemporary = process.platform === "win32" ? temporary : "/tmp"
 const localDate = (time: number) => new Date(time).toDateString()
 const locationLayer = Layer.succeed(
   Location.Service,
@@ -52,7 +53,7 @@ describe("InstructionBuiltIns", () => {
           `  Platform: ${process.platform}`,
           "</env>",
           "",
-          `Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+          `Prefer ${temporary} over generic system temporary directories such as ${genericTemporary}; it is pre-created and approved for external access.`,
         ].join("\n"),
       )
     }),
@@ -82,10 +83,19 @@ describe("InstructionBuiltIns", () => {
       const movedBack = yield* readUpdate(yield* context.load(), movedToRemote)
       expect(movedBack.values["core/temp-dir"]).toBe(temporary)
       expect(movedBack.text).toContain(
-        `Prefer ${temporary} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+        `Prefer ${temporary} over generic system temporary directories such as ${genericTemporary}; it is pre-created and approved for external access.`,
       )
     }),
   )
+
+  test("names the Windows temp directory instead of /tmp on Windows", () => {
+    expect(InstructionBuiltIns.preferTemporary("C:\\Temp\\opencode", "win32")).toBe(
+      `Prefer C:\\Temp\\opencode over generic system temporary directories such as ${temporary}; it is pre-created and approved for external access.`,
+    )
+    expect(InstructionBuiltIns.preferTemporary("/tmp/opencode", "linux")).toBe(
+      "Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.",
+    )
+  })
 
   it.effect("updates the date without repeating unchanged environment instructions", () =>
     Effect.gen(function* () {
