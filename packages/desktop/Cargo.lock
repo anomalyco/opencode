@@ -3668,6 +3668,7 @@ version = "0.0.1"
 dependencies = [
  "browser-policy",
  "harness-log",
+ "memchr",
  "opencode-i18n",
  "opencode-kit",
  "opencode-runtime",
