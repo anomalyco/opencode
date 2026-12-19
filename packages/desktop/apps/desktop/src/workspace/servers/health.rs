@@ -340,13 +340,15 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
         if key.is_sidecar() && super::local_server_disabled() {
             continue;
         }
-        let current_attempt = HEALTH.with_borrow(|h| {
-            matches!(
-                h.state.get(&key),
-                Some(health::Slot::Checking { attempt: current, .. } | health::Slot::Refreshing { attempt: current, .. })
-                    if *current == attempt
-            )
+        let (current_attempt, was_healthy) = HEALTH.with_borrow(|h| match h.state.get(&key) {
+            Some(health::Slot::Checking { attempt: current, .. }) if *current == attempt => (true, false),
+            Some(health::Slot::Refreshing { attempt: current, result: prev, .. }) if *current == attempt => {
+                (true, matches!(prev, ProbeResult::Healthy { .. }))
+            }
+            _ => (false, false),
         });
+        #[cfg(target_arch = "wasm32")]
+        let _ = was_healthy;
         if !current_attempt {
             continue;
         }
@@ -366,7 +368,9 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
                 host.observe_sidecar_healthy(pid, version, notice_gen);
             }
             #[cfg(not(target_arch = "wasm32"))]
-            host.retry_sidecar_plugins_if_failed(&key);
+            if !was_healthy {
+                host.retry_sidecar_plugins_if_failed(&key);
+            }
         }
         if fresh_sidecar
             && let Some((actual, _)) = discovered
