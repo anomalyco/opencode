@@ -123,7 +123,7 @@ cmd_revoke() {
             | {
                 paused: false,
                 version: $next.version,
-                metadata: {
+                metadata: ({
                   notes_url: ($next.notes_url // (if $ch == "latest" then "https://github.com/anomalyco/opencode/releases/tag/v" + $next.version else "https://github.com/anomalyco/opencode" end)),
                   rollout_percent: 100,
                   revoked_versions: $rev,
@@ -131,7 +131,7 @@ cmd_revoke() {
                   history: ([$hist[] | select(.version != $next.version)][:8]),
                   files: $next.files,
                   manifests: ($next.manifests | with_entries(.value |= del(.stagingPercentage)))
-                }
+                } + (if $ch != "latest" and ($next.highlights | type) == "array" then {highlights: $next.highlights} else {} end))
               }
           else
             {
@@ -221,9 +221,10 @@ cmd_publish() {
   if [ "$feed_kind" != empty ]; then
     jq -c '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | unique' "$live" > "$work/revoked.json"
   fi
+  local valid_hl='def valid_highlights: type == "array" and length <= 5 and all(.[]; type == "object" and (keys - ["title", "description"] | length == 0) and (.title | type == "string" and length > 0 and length <= 80) and (.description | type == "string" and length > 0 and length <= 320));'
   if [ "$feed_kind" = rune ]; then
-    jq -c --arg cur "$OPENCODE_VERSION" '
-      ([{version: .version, targets: .metadata.targets, files: .metadata.files, manifests: .metadata.manifests, notes_url: .metadata.notes_url}]
+    jq -c --arg cur "$OPENCODE_VERSION" --arg ch "$OPENCODE_CHANNEL" "$valid_hl"'
+      ([{version: .version, targets: .metadata.targets, files: .metadata.files, manifests: .metadata.manifests, notes_url: .metadata.notes_url, highlights: .metadata.highlights}]
        + ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end))
       | reduce .[] as $e ({seen: [$cur], out: []};
           if (.seen | index($e.version) != null) then .
@@ -232,6 +233,7 @@ cmd_publish() {
             + (if ($e.files | type) == "object" then {files: $e.files} else {} end)
             + (if ($e.manifests | type) == "object" then {manifests: $e.manifests} else {} end)
             + (if ($e.notes_url | type) == "string" then {notes_url: $e.notes_url} else {} end)
+            + (if $ch != "latest" and ($e.highlights | valid_highlights) then {highlights: $e.highlights} else {} end)
           ])} end)
       | .out[:8]
     ' "$live" > "$work/history.json"
@@ -404,12 +406,21 @@ NODE_EOF
     --argjson larm "$(feed_manifest "$rollout_percent" "$date_str" "$lin_arm64_app" "$lin_arm64_deb" "$lin_arm64_rpm")" \
     '{"desktop.yml": $win, "desktop-mac.yml": $mac, "desktop-linux.yml": $lin, "desktop-linux-arm64.yml": $larm}' > "$work/manifests.json"
 
+  printf '[]\n' > "$work/highlights.json"
+  local raw_highlights="$in_dir/release-notes/highlights.json"
+  if [ "$OPENCODE_CHANNEL" != latest ] && [ -s "$raw_highlights" ]; then
+    jq -ce "$valid_hl select(valid_highlights)" "$raw_highlights" > "$work/highlights.json" 2>/dev/null || {
+      echo "::warning::Ignoring malformed release-notes/highlights.json; falling back to []" >&2
+      printf '[]\n' > "$work/highlights.json"
+    }
+  fi
+
   notes_url="https://github.com/anomalyco/opencode"
   [ "$OPENCODE_CHANNEL" != latest ] || notes_url="https://github.com/anomalyco/opencode/releases/tag/v$OPENCODE_VERSION"
-  jq -n --arg notes_url "$notes_url" --argjson rollout_percent "$rollout_percent" \
+  jq -n --arg notes_url "$notes_url" --arg ch "$OPENCODE_CHANNEL" --argjson rollout_percent "$rollout_percent" \
     --slurpfile revoked "$work/revoked.json" --slurpfile targets "$work/targets.json" --slurpfile history "$work/history.json" \
-    --slurpfile files "$work/files.json" --slurpfile manifests "$work/manifests.json" \
-    '{notes_url: $notes_url, rollout_percent: $rollout_percent, revoked_versions: $revoked[0], targets: $targets[0], history: $history[0], files: $files[0], manifests: $manifests[0]}' > "$work/metadata.json"
+    --slurpfile files "$work/files.json" --slurpfile manifests "$work/manifests.json" --slurpfile highlights "$work/highlights.json" \
+    '({notes_url: $notes_url, rollout_percent: $rollout_percent, revoked_versions: $revoked[0], targets: $targets[0], history: $history[0], files: $files[0], manifests: $manifests[0]} + (if $ch != "latest" then {highlights: $highlights[0]} else {} end))' > "$work/metadata.json"
   publish_update desktop opencode "@$work/metadata.json"
 }
 
