@@ -27,6 +27,12 @@ async function fixture(files: Record<string, string>, installed = false) {
 }
 
 describe("Host.resolve", () => {
+  it("keeps a missing installation unresolved when the same package is available above it", async () => {
+    await using plugin = await fixture({ "package.json": JSON.stringify({ name }), "index.js": source }, true)
+    const directory = path.join(plugin.target.directory, "other", "node_modules", name)
+    assert.equal(Host.resolve({ name, directory }).server, undefined)
+  })
+
   it("resolves conventional entrypoints without package.json", async () => {
     await using plugin = await fixture({ "index.ts": source, "tui.tsx": source, "rpc.ts": source })
     assert.deepEqual(Host.resolve(plugin.target), {
