@@ -407,6 +407,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
 /// untracked reads (`cell_id`, `version`, and `untracked` record no `Tracked` subscriptions).
 fn cached_mention_found_stamp(s: &App) -> u64 {
     use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     struct Entry {
@@ -418,7 +419,7 @@ fn cached_mention_found_stamp(s: &App) -> u64 {
 
     const CAP: usize = 4;
     thread_local! {
-        static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+        static CACHE: RefCell<VecDeque<Entry>> = const { RefCell::new(VecDeque::new()) };
     }
 
     let _paused = rune::tracked::Paused::new();
@@ -430,8 +431,11 @@ fn cached_mention_found_stamp(s: &App) -> u64 {
             .iter()
             .rposition(|e| e.cell_id == cell_id && e.ver == ver && e.srv == *srv)?;
         let stamp = entries[pos].stamp;
-        if pos + 1 < entries.len() {
-            entries[pos..].rotate_left(1);
+        let len = entries.len();
+        if pos + 1 < len
+            && let Some(item) = entries.remove(pos)
+        {
+            entries.push_back(item);
         }
         Some(stamp)
     }) {
@@ -452,14 +456,22 @@ fn cached_mention_found_stamp(s: &App) -> u64 {
         if let Some(pos) = entries.iter().rposition(|e| e.cell_id == cell_id && e.srv == *srv) {
             entries[pos].ver = ver;
             entries[pos].stamp = stamp;
-            if pos + 1 < entries.len() {
-                entries[pos..].rotate_left(1);
+            let len = entries.len();
+            if pos + 1 < len
+                && let Some(item) = entries.remove(pos)
+            {
+                entries.push_back(item);
             }
         } else {
             if entries.len() >= CAP {
-                entries.remove(0);
+                entries.pop_front();
             }
-            entries.push(Entry { cell_id, ver, srv: srv.clone(), stamp });
+            entries.push_back(Entry {
+                cell_id,
+                ver,
+                srv: srv.clone(),
+                stamp,
+            });
         }
     });
     stamp

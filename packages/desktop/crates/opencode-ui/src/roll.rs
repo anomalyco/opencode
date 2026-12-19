@@ -64,14 +64,25 @@ impl<M: Clone + Default + 'static> RollStore<M> {
     pub(crate) fn update<R>(&mut self, key: &str, f: impl FnOnce(&mut M) -> R) -> R {
         self.tick += 1;
         let tick = self.tick;
-        let entry = self.entries.entry(key.to_owned()).or_insert_with(|| (tick, M::default()));
-        entry.0 = tick;
-        let previous = rune::memo::snapshot(key, &entry.1);
-        let mut next = (*previous).clone();
-        let out = f(&mut next);
-        entry.1 = next;
-        self.evict(key);
-        out
+        let apply = |entry: &mut (u64, M)| {
+            entry.0 = tick;
+            let previous = rune::memo::snapshot(key, &entry.1);
+            let mut next = (*previous).clone();
+            let out = f(&mut next);
+            entry.1 = next;
+            out
+        };
+        if let Some(entry) = self.entries.get_mut(key) {
+            apply(entry)
+        } else {
+            let entry = self
+                .entries
+                .entry(key.to_owned())
+                .or_insert_with(|| (tick, M::default()));
+            let out = apply(entry);
+            self.evict(key);
+            out
+        }
     }
 
     fn evict(&mut self, keep: &str) {

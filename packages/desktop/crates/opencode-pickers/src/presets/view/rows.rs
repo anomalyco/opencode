@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::effort_label;
-use opencode_search::case_fold::lower_query;
+use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
@@ -328,12 +328,17 @@ fn name_match_range(name: &str, query: &str) -> Option<Range<usize>> {
             .position(|w| w.eq_ignore_ascii_case(needle))
             .map(|at| at..at + needle.len());
     }
+    let lower_q = lower_query(q);
+    let lower_q: &str = &lower_q;
+    // Skip `name.to_lowercase()` allocation on unmatched rows while preserving exact byte
+    // offsets and `is_char_boundary` checks (including `İ`, `K`, and contextual `Σ`) on hits.
+    if !contains_fold(name, lower_q) {
+        return None;
+    }
     let lower_name = name.to_lowercase();
     if lower_name.len() != name.len() {
         return None;
     }
-    let lower_q = lower_query(q);
-    let lower_q: &str = &lower_q;
     let at = lower_name.find(lower_q)?;
     let end = at + lower_q.len();
     (end <= name.len() && name.is_char_boundary(at) && name.is_char_boundary(end))

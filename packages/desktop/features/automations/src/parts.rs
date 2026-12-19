@@ -1,6 +1,7 @@
 //! Shared workbench sections, metadata and copy controls.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -201,7 +202,7 @@ struct GutterCacheEntry {
 }
 
 thread_local! {
-    static GUTTER_CACHE: RefCell<Vec<GutterCacheEntry>> = const { RefCell::new(Vec::new()) };
+    static GUTTER_CACHE: RefCell<VecDeque<GutterCacheEntry>> = const { RefCell::new(VecDeque::new()) };
     static GUTTER_REST_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -222,7 +223,7 @@ fn hash_body(body: &str) -> u64 {
 }
 
 fn find_gutter_entry(
-    cache: &[GutterCacheEntry],
+    cache: &VecDeque<GutterCacheEntry>,
     body: &Rc<str>,
     hash_slot: &mut Option<u64>,
 ) -> Option<usize> {
@@ -252,9 +253,10 @@ fn cached_line_numbers(body: &Rc<str>, width: f32) -> Rc<str> {
         let Ok(mut cache) = cell.try_borrow_mut() else { return None };
         let idx = find_gutter_entry(&cache, body, &mut hash_slot)?;
         let last = cache.len() - 1;
-        if idx != last {
-            let entry = cache.remove(idx);
-            cache.push(entry);
+        if idx != last
+            && let Some(entry) = cache.remove(idx)
+        {
+            cache.push_back(entry);
         }
         let entry = &mut cache[last];
         if !Rc::ptr_eq(&entry.body, body) {
@@ -275,9 +277,9 @@ fn cached_line_numbers(body: &Rc<str>, width: f32) -> Rc<str> {
             cache.remove(idx);
         }
         if cache.len() >= GUTTER_CACHE_CAP {
-            cache.remove(0);
+            cache.pop_front();
         }
-        cache.push(GutterCacheEntry {
+        cache.push_back(GutterCacheEntry {
             width_bits,
             font_epoch,
             hash_fx,
