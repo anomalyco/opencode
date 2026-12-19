@@ -635,7 +635,7 @@ export const layer = Layer.effect(
       const split = splitConversation(messages, keep)
       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
       // Near the limit, new messages form the tail. An idle session may only add a single reply, so keep recent context too.
-      const keepID = background && !background.idle ? undefined : split.keepID
+      let keepID = background && !background.idle ? undefined : split.keepID
 
       const previous = previousCompaction(messages)
       const prompt = buildPrompt(
@@ -691,6 +691,36 @@ export const layer = Layer.effect(
         trigger.reason === "overflow"
           ? budget
           : Math.max(budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
+      let history = withoutTail(prepared.request, keepID)
+      let text = trigger.reason === "overflow"
+      const sameModel =
+        context.session.model === undefined ||
+        (context.session.model.providerID === context.model.ref.providerID &&
+          context.session.model.id === context.model.ref.id)
+      // An overflow already rejected the whole conversation. Before falling back to a cold, flattened transcript,
+      // keep enough newest messages verbatim that the remaining prefix fits the target: its original system, tools
+      // and messages stay identical to earlier requests, so the provider can serve them from its prompt cache.
+      if (text && keepID !== undefined && sameModel) {
+        const limit = budget - overhead
+        let candidateID = keepID
+        let candidateHistory = history
+        let tail = keep
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const excess = estimateRequest(candidateHistory) - limit
+          if (excess <= 0) {
+            keepID = candidateID
+            history = candidateHistory
+            text = false
+            break
+          }
+          const nextKeep = tail + Math.ceil(excess * 1.1) + 64
+          const next = splitConversation(messages, nextKeep)
+          if (!next?.keepID || next.keepID === candidateID) break
+          tail = nextKeep
+          candidateID = next.keepID
+          candidateHistory = withoutTail(prepared.request, candidateID)
+        }
+      }
       const result = yield* deliver(
         trigger,
         prepared,
@@ -698,10 +728,9 @@ export const layer = Layer.effect(
         send,
         {
           fit: fit - overhead,
-          history: withoutTail(prepared.request, keepID),
+          history,
           measured,
-          // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
-          text: trigger.reason === "overflow",
+          text,
         },
         background,
       )
