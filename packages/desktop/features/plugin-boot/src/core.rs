@@ -15,7 +15,10 @@ use opencode_plugin_spec::Manifest;
 use rune::{Tx, Waker};
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::deferred::{TurnCommit, run_later_slice};
+use super::deferred::{
+    BootSliceItem, TurnCommit, enqueue_slice_items, run_later_slice, schedule_later_slice,
+    warm_next_slice_targets,
+};
 use super::deferred::spawn_read_folders;
 #[cfg(not(target_arch = "wasm32"))]
 use super::host::CompileJob;
@@ -165,6 +168,81 @@ fn start_later(host: &mut dyn PluginBootHost) {
         }
     }
     host.run(BootAction::LoadStoresForLater(ids));
+    // Overlap off-thread precompilation for the plugins `finish_start_later` will wake with the
+    // in-flight batch `stores::load` on live native windows.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !host.query(HostQuery::Headless) {
+        precompile_start_later_targets(host);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn is_headless_sync(host: &dyn PluginBootHost) -> bool {
+    host.query(HostQuery::Headless) && !host.query(HostQuery::Realtime)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn precompile_start_later_targets(host: &mut dyn PluginBootHost) {
+    let mut targets = host.string_list(StringListQuery::DormantAppHalves);
+    if host.query(HostQuery::DebugBarShown) {
+        targets.push("debug".to_owned());
+    }
+    targets.extend(host.string_list(StringListQuery::DormantRouteSlots));
+    if !host.query(HostQuery::SettingsOpen)
+        && let Some(sid) = host.text(TextQuery::ActiveSessionId).map(str::to_owned)
+    {
+        targets.extend(host.string_list(StringListQuery::VisibleTabPlugins(&sid)));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(targets.len());
+    for id in &targets {
+        if seen.insert(id.as_str()) {
+            host.run(BootAction::PrecompileDormant(id));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn enqueue_start_later_slices(host: &mut dyn PluginBootHost) {
+    let mut batch = Vec::new();
+    for id in host.string_list(StringListQuery::DormantAppHalves) {
+        batch.push(BootSliceItem::AppHalf(id));
+    }
+    if host.query(HostQuery::DebugBarShown) {
+        batch.push(BootSliceItem::AdoptAndWake("debug".to_owned()));
+    }
+    for id in host.string_list(StringListQuery::DormantRouteSlots) {
+        batch.push(BootSliceItem::WakeUse(id));
+    }
+    if host.query(HostQuery::SwitcherOpen) {
+        let ro: &dyn PluginBootHost = &*host;
+        for f in ro.boot(ReadMode::Tracked).later() {
+            if f.tier != Tier::Bundled
+                || ro.query(HostQuery::BuiltinHasAnyContribution {
+                    id: &f.manifest.id,
+                    kinds: &["Command"],
+                })
+            {
+                batch.push(BootSliceItem::AdoptLater(f.manifest.id.clone()));
+            }
+        }
+    }
+    if host.query(HostQuery::SettingsOpen) {
+        batch.push(BootSliceItem::WakeSettings);
+    } else if let Some(sid) = host.text(TextQuery::ActiveSessionId).map(str::to_owned) {
+        for id in host.string_list(StringListQuery::VisibleTabPlugins(&sid)) {
+            batch.push(BootSliceItem::AdoptAndWake(id));
+        }
+    }
+    if host.query(HostQuery::AnyPickerOpen) {
+        batch.push(BootSliceItem::NotifyOpenPicker);
+    }
+    if !batch.is_empty() {
+        enqueue_slice_items(host, batch);
+        warm_next_slice_targets(host);
+    } else if !host.boot(ReadMode::Untracked).later().is_empty() {
+        warm_next_slice_targets(host);
+        schedule_later_slice(host);
+    }
 }
 
 /// Continuation invoked on the window thread once [`start_later`]'s batch store hydration finishes.
@@ -174,6 +252,11 @@ pub fn finish_start_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
     settle_later(host);
     #[cfg(not(target_arch = "wasm32"))]
     host.run(BootAction::OnBrowserPluginChanged);
+    #[cfg(not(target_arch = "wasm32"))]
+    if !is_headless_sync(host) {
+        enqueue_start_later_slices(host);
+        return;
+    }
     host.run(BootAction::StartDormantAppHalves);
     if host.query(HostQuery::DebugBarShown) {
         adopt_later_id(host, "debug");
@@ -538,6 +621,7 @@ pub fn adopt_one(
     } else {
         LifeEvent::Load
     };
+    let precompiled = precompiled.filter(|_| matches!(first, LifeEvent::Load));
     host.run(BootAction::CommitAdopted(Box::new(AdoptedPlugin {
         found,
         trust,
