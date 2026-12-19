@@ -578,3 +578,59 @@ describe.concurrent("Npm.check and Npm.update", () => {
     expect(outdated).toBeFalse()
   })
 })
+
+describe("Npm.prune", () => {
+  const exists = (target: string) => fs.stat(target).then(() => true, () => false)
+
+  test("removes cache keys no configured spec uses", async () => {
+    await using tmp = await tmpdir()
+    const cache = path.join(tmp.path, "cache")
+    const stale = String(Date.now() - 8 * 24 * 60 * 60 * 1000)
+    const keys = ["@fixture/kept@latest", "@fixture/dropped@latest", "flat-dropped@1.0.0"]
+    for (const key of keys) {
+      const pkg = path.join(cache, "npm", key, stale, "node_modules", "fixture")
+      await fs.mkdir(pkg, { recursive: true })
+      await writePackage(pkg, { name: "fixture" })
+    }
+
+    await Effect.gen(function* () {
+      const npm = yield* Npm.Service
+      yield* npm.prune(new Set(["@fixture/kept@latest"]))
+    }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
+
+    // Referenced key stays even though its only generation is older than the retention window.
+    expect(await exists(path.join(cache, "npm", "@fixture", "kept@latest"))).toBe(true)
+    expect(await exists(path.join(cache, "npm", "@fixture", "dropped@latest"))).toBe(false)
+    expect(await exists(path.join(cache, "npm", "flat-dropped@1.0.0"))).toBe(false)
+  })
+
+  test("keeps an unreferenced key whose install just finished", async () => {
+    await using tmp = await tmpdir()
+    const cache = path.join(tmp.path, "cache")
+    const fresh = String(Date.now())
+    const pkg = path.join(cache, "npm", "just-installed@latest", fresh, "node_modules", "fixture")
+    await fs.mkdir(pkg, { recursive: true })
+    await writePackage(pkg, { name: "fixture" })
+
+    await Effect.gen(function* () {
+      const npm = yield* Npm.Service
+      yield* npm.prune(new Set())
+    }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
+
+    expect(await exists(path.join(cache, "npm", "just-installed@latest"))).toBe(true)
+  })
+
+  test("leaves a key that has no completed generation alone", async () => {
+    await using tmp = await tmpdir()
+    const cache = path.join(tmp.path, "cache")
+    const staging = path.join(cache, "npm", "mid-install@latest", `.staging-${Date.now() - 8 * 24 * 60 * 60 * 1000}-fixture`)
+    await fs.mkdir(staging, { recursive: true })
+
+    await Effect.gen(function* () {
+      const npm = yield* Npm.Service
+      yield* npm.prune(new Set())
+    }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
+
+    expect(await exists(path.join(cache, "npm", "mid-install@latest"))).toBe(true)
+  })
+})

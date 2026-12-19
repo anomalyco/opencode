@@ -198,6 +198,12 @@ export const layer = Layer.effectDiscard(
         ),
       )
       packages = targets
+      // Drop cache keys for package specs this configuration no longer names, so changing a plugin's spec (or
+      // removing it) does not leave a full copy of the previous install behind forever.
+      yield* Effect.forEach([...targets], (target) => Effect.promise(() => Npm.cacheKey(target))).pipe(
+        Effect.flatMap((keys) => npm.prune(new Set(keys))),
+        Effect.catchCause((cause) => Effect.logWarning("failed to prune unused plugin cache", { cause })),
+      )
       yield* Effect.forEach(
         targets,
         (target) => updates.check(target).pipe(Effect.map((available) => [target, available] as const)),

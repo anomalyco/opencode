@@ -49,6 +49,12 @@ export interface Interface {
    */
   readonly reject: (pkg: string, version: string) => Effect.Effect<boolean, InstallFailedError | EffectFlock.LockError>
   readonly which: (pkg: string, bin?: string) => Effect.Effect<string | undefined>
+  /**
+   * Removes every cache key no configured spec uses. Keys are `<name>@<spec>`, so a plugin that changes its spec
+   * leaves a directory behind that nothing collects. A key whose newest generation is younger than the staging window
+   * is left alone: an install for a spec being added may be writing it right now.
+   */
+  readonly prune: (referenced: ReadonlySet<string>) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Npm") {}
@@ -401,6 +407,43 @@ const layer = Layer.effect(
       )
     })
 
+    // collect() only looks at one key's own generations, so a spec that is no longer configured keeps its directory,
+    // and every generation in it, for good. Keys of a scoped name are one level deeper: `@scope/name@spec`.
+    const prune = Effect.fn("Npm.prune")(function* (referenced: ReadonlySet<string>) {
+      const root = path.join(global.cache, "npm")
+      const names = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => [] as string[]))
+      const keys = yield* Effect.forEach(names, (name) => {
+        if (!name.startsWith("@")) return Effect.succeed([name])
+        return fs
+          .readDirectory(path.join(root, name))
+          .pipe(
+            Effect.orElseSucceed(() => [] as string[]),
+            Effect.map((entries) => entries.map((entry) => `${name}/${entry}`)),
+          )
+      })
+      const now = yield* Clock.currentTimeMillis
+      yield* Effect.forEach(
+        keys.flat(),
+        (key) => {
+          if (referenced.has(key)) return Effect.void
+          const dir = path.join(root, key)
+          return generations(dir).pipe(
+            Effect.flatMap((completed) => {
+              const newest = completed.at(-1)
+              // Nothing finished here yet, and an install in flight must not lose its directory.
+              if (!newest || now - Number(newest) <= stagingRetention) return Effect.void
+              return remove(dir, root).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("failed to remove unused npm cache key", { dir, cause }),
+                ),
+              )
+            }),
+          )
+        },
+        { concurrency: "unbounded", discard: true },
+      )
+    })
+
     const add = Effect.fn("Npm.add")(function* (pkg: string) {
       const target = yield* Effect.promise(() => parse(pkg))
       const dir = directory(pkg, target)
@@ -558,6 +601,7 @@ const layer = Layer.effect(
       follows,
       reject,
       which,
+      prune,
     })
   }),
 )
@@ -579,6 +623,7 @@ export const unsupportedService = Service.of({
   follows: () => Effect.succeed(false),
   reject: () => Effect.succeed(false),
   which: () => Effect.undefined,
+  prune: () => Effect.void,
 })
 
 export const unsupportedLayer = Layer.succeed(Service, unsupportedService)
