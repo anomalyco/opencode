@@ -17,6 +17,7 @@ pub(super) use caches::{
 };
 use caches::{cached_chained_counts, cached_chained_diff, cached_edit_counts, cached_open_input_diff};
 
+use opencode_ui::virtual_key::with_replaced_key;
 use rune::{El, Span, col, el, icon, rich, row, text};
 use rune_kit::diff::{FileDiff, parse};
 
@@ -564,21 +565,23 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     // away. Square and on `bg-base` behind the row (`[data-scope="apply-patch"]
     // [data-slot="accordion-header"]`), so the lines scrolling under it don't show at its
     // rounded corners.
-    // Only attach `sticky_top` when the item is expanded; a closed row (even with 1–3 inline
-    // diagnostic lines) stays short and matches `timeline::pose::has_sticky_disclosure` so
-    // `PoseOnly` scrolling is never blocked by a collapsed file card.
-    let mut header = row().key("head").w_full().fill(p.bg_base);
+    // Only attach `sticky_top` (and track it for `sticky_fade`) when the item is expanded; a
+    // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
+    let mut header = row().key("head").w_full().fill(p.bg_base)
+        .child(trigger)
+        .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
+    let mut head_anchor = None;
     if open {
         header = header.sticky_top(cx.sticky);
+        (head_anchor, header) = crate::recall::track_sticky_header(&format!("{k}/head"), cx.sticky, header);
     }
-    let header = header.child(trigger).children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
     // A key holds no `/`, which separates the parts of a path.
-    let mut out = col().key(format!("item-{}", shown.replace(['/', '\\'], ":"))).w_full();
+    let mut out = with_replaced_key("item-", shown, b"/\\", b':', |k| col().key(k)).w_full();
     if shape.overlap {
         // Stacked accordion items overlap by 1 pt so adjacent borders stay 1 pt (`accordion.css:15`).
         out = out.mt(-1.0); // motion-check: ok
     }
-    out = out.child(header);
+    out = out.children(head_anchor).child(header);
     if open {
         let corner = if shape.last && end { RADIUS } else { 0.0 };
         let inner = (corner - 1.0).max(0.0);
@@ -705,6 +708,7 @@ pub(super) fn counts_row_summary<S: TimelineHost>(
     if shape.overlap { out.mt(-1.0) } else { out } // motion-check: ok
 }
 
+
 /// A file's errors after the change (severity 1, the first three), as Desktop's
 /// `DiagnosticsDisplay` lists them (`[data-component="diagnostics"]`): 13/19.5 mono in
 /// `state-fg-danger` on `state-bg-danger`, 8 by 12 in (the enclosing `errors` frame already
@@ -714,8 +718,7 @@ fn diagnostics(p: &Pal, diags: &[opencode_kit::model::ToolDiagnosticSummary], fi
     iter.peek()?;
     let font = rune::TextStyle::new(13.0, 400.0).mono().lh(19.5);
     let label = rune::TextStyle::new(13.0, 530.0).mono().lh(19.5).tracking(-0.5);
-    let mut box_ = col()
-        .key(format!("diagnostics-{}", file.replace(['/', '\\'], ":")))
+    let mut box_ = with_replaced_key("diagnostics-", file, b"/\\", b':', |k| col().key(k))
         .w_full()
         .gap(4.0)
         .px(12.0)

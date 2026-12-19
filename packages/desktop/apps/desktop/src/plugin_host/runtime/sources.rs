@@ -16,8 +16,12 @@ pub fn intern_origin_icons(plugin: &str, origin: &Origin) {
 }
 
 fn log_rejected_icons(plugin: &str, rejected: Vec<(String, String)>) {
+    if rejected.is_empty() {
+        return;
+    }
+    let console_push = super::sources_host::env().console_push;
     for (name, reason) in rejected {
-        crate::plugin_host::console::push(
+        console_push(
             plugin,
             rune_psychoscript::LogLevel::Warn,
             &format!("icons/{name}.svg ignored: {reason}"),
@@ -277,13 +281,14 @@ pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
                 tiers.push((tier, dir));
             }
         };
-        if let Some(dir) = crate::arg("--plugin-dir") {
+        let env = super::sources_host::env();
+        if let Some(dir) = (env.arg)("--plugin-dir") {
             push(Tier::Dev, PathBuf::from(dir));
         }
-        if let Some(config) = crate::dirs::config() {
+        if let Some(config) = (env.config_dir)() {
             push(Tier::Override, config.join("plugins-override"));
         }
-        if let Some(data) = crate::dirs::data() {
+        if let Some(data) = (env.data_dir)() {
             push(Tier::User, data.join("plugins"));
             if let Some(parent) = data.parent() {
                 push(Tier::User, parent.join("rune-opencode").join("plugins"));
@@ -292,7 +297,7 @@ pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
         if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
             push(Tier::User, PathBuf::from(cfg_dir).join("plugins"));
         } else {
-            let home = crate::dirs::home();
+            let home = (env.home_dir)();
             if !home.is_empty() {
                 push(Tier::User, PathBuf::from(home).join(".config").join("opencode").join("plugins"));
             }
@@ -415,7 +420,7 @@ pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
     // The browser plugin registers its MCP tools only on builds with an engine, so an update that
     // adds or removes the engine source invalidates its dormant contribution record.
     #[cfg(not(target_arch = "wasm32"))]
-    if id == "browser" && !browser_pane::BrowserHost::engine_configured() {
+    if id == "browser" && !(super::sources_host::env().browser_engine_configured)() {
         return Some(format!("{base}:no-engine"));
     }
     Some(base)

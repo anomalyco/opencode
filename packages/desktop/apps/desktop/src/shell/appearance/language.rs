@@ -3,9 +3,14 @@
 //! and until one is picked the system's preferred languages choose (`detectLocale`). A pick
 //! switches every window at once: each rebuilds its memoized rows on its next poll.
 
+#![forbid(unsafe_code)]
+
 use rune::Tx;
 
-use crate::App;
+pub use super::adapter::{
+    language_poll as poll, language_set as set, language_sync_setting as sync_setting,
+};
+use super::host::{self, AppearanceHost};
 
 /// The locale this window's view last built in.
 #[derive(Debug, Default)]
@@ -13,57 +18,57 @@ pub struct Applied(Option<usize>);
 
 /// Makes the saved language current, else `--language <id>`, else the system's; a headless run
 /// with neither stays in English, so captures don't follow the machine they run on.
-pub fn apply(s: &mut App) {
-    if let Some(id) = crate::arg("--language") {
-        s.settings.language = Some(id);
+pub(super) fn apply_host(host: &mut dyn AppearanceHost) {
+    if let Some(id) = super::cli_arg("--language") {
+        host.settings_mut().language = Some(id);
     }
-    let id = match &s.settings.language {
+    let id = match &host.settings().language {
         Some(id) => id.as_str(),
-        None if crate::headless() => "en",
+        None if rune::is_headless() => "en",
         None => opencode_i18n::detect(),
     };
     opencode_i18n::set_locale(id);
-    s.appearance_state.language.0 = Some(opencode_i18n::I18N.locale());
+    host.applied_language_mut().0 = Some(opencode_i18n::I18N.locale());
     rune::set_labels(label);
-    sync_runtime_locale();
+    sync_runtime_locale(host);
 }
 
 /// Settings' Language row: saves `id` and switches to it, the macOS menu bar included.
-pub fn set(s: &mut App, id: &str) {
+pub(super) fn set_host(host: &mut dyn AppearanceHost, id: &str) {
     if opencode_i18n::locales().iter().all(|l| l.id() != id) {
         return;
     }
     let id = id.to_owned();
     if opencode_i18n::set_locale(&id) {
-        sync_runtime_locale();
-        crate::menubar::refresh();
-        crate::windows::wake_all_windows();
+        sync_runtime_locale(host);
+        host.refresh_menubar();
+        host.wake_all_windows();
     }
-    s.change_settings(|x| x.language = Some(id));
+    host::change_settings(host, |x| x.language = Some(id));
 }
 
-/// Applies a live `s.settings.language` change (including `None` resetting to the system locale),
+/// Applies a live `settings.language` change (including `None` resetting to the system locale),
 /// refreshing runtime labels, the menu bar, memoized views, and waking sibling windows.
-pub fn sync_setting(s: &mut App, tx: &mut Tx) {
-    let id = match &s.settings.language {
+pub(super) fn sync_setting_host(host: &mut dyn AppearanceHost, tx: &mut Tx) {
+    let id = match &host.settings().language {
         Some(id) => id.as_str(),
-        None if crate::headless() => "en",
+        None if rune::is_headless() => "en",
         None => opencode_i18n::detect(),
     };
     let changed = opencode_i18n::set_locale(id);
-    sync_runtime_locale();
-    crate::menubar::refresh();
-    let _ = poll(s, tx);
+    sync_runtime_locale(host);
+    host.refresh_menubar();
+    let _ = poll_host(host, tx);
     if changed {
-        crate::windows::wake_all_windows();
+        host.wake_all_windows();
     }
 }
 
-fn sync_runtime_locale() {
+fn sync_runtime_locale(host: &dyn AppearanceHost) {
     text_language();
     rune::labels::set_locale(opencode_i18n::t!("intl.names.locale"));
     // Rune's native menus (text fields', Windows' window menu, macOS's) read the language's way.
-    rune::labels::set_direction(crate::view::ui_direction());
+    rune::labels::set_direction(host.ui_direction());
 }
 
 fn text_language() {
@@ -100,23 +105,22 @@ fn label(label: rune::Label<'_>) -> Option<String> {
 
 /// A switch made in any window: rebuilds this window's memoized subtrees, which keep the strings
 /// they were built with.
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let now = opencode_i18n::I18N.locale();
-    if s.appearance_state.language.0 == Some(now) {
+    if host.applied_language().0 == Some(now) {
         return false;
     }
-    let first = s.appearance_state.language.0.is_none();
-    s.appearance_state.language.0 = Some(now);
+    let first = host.applied_language().0.is_none();
+    host.applied_language_mut().0 = Some(now);
     if first {
         return false;
     }
-    sync_runtime_locale();
-    crate::menubar::refresh();
-    if s.window.is_settings() {
-        tx.set_title(crate::view::settings_window_title());
+    sync_runtime_locale(host);
+    host.refresh_menubar();
+    if host.is_settings_window() {
+        tx.set_title(host.settings_window_title());
     }
     tx.invalidate_memos_by_prefix("");
-    crate::plugin_host::services::locale_changed(s);
-    crate::plugin_host::dormant::locale_changed(s);
+    host.notify_locale_changed();
     true
 }

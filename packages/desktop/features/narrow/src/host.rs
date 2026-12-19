@@ -35,6 +35,7 @@ pub struct NarrowTab {
     pub title: String,
     pub is_draft: bool,
     pub has_draft: bool,
+    pub pinned: bool,
     pub status: Option<NarrowTabStatus>,
 }
 
@@ -59,6 +60,10 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     }
     /// Whether the Settings screen currently covers the active route.
     fn settings_open(&self) -> bool {
+        false
+    }
+    /// Whether the Home screen is currently shown (and Settings is not open).
+    fn home_shown(&self) -> bool {
         false
     }
     /// Active server key the window currently works against (empty when unscoped).
@@ -99,6 +104,10 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
         self.narrow_tabs().into_iter().find(|t| t.uid == uid)
     }
     /// Pure-data descriptors of every open tab, in strip order.
+    /// Optional pin glyph shown beside pinned session rows in the narrow tabs drawer.
+    fn pin_icon(&self) -> Option<&'static rune::Icon> {
+        None
+    }
     fn narrow_tabs(&self) -> Vec<NarrowTab> {
         Vec::new()
     }
@@ -154,6 +163,10 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn open_settings(&mut self) {}
     /// Starts a new session (from the tabs drawer).
     fn new_session(&mut self, tx: &mut Tx) {
+        let _ = tx;
+    }
+    /// Opens Home (from the tabs drawer).
+    fn open_home(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
     /// Opens session search (from the tabs drawer).

@@ -29,6 +29,8 @@ import automationEventPosition from "@opencode/core/database/migration/202611161
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
 import artifactMigration from "@opencode/core/database/migration/20261125001949_artifact"
 import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
+import inboxWakeOnRestartMigration from "@opencode/core/database/migration/20261201211559_inbox_wake_on_restart"
+import sessionDoorbellMigration from "@opencode/core/database/migration/20261218030000_session_doorbell"
 import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
 import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
 import { Global } from "@opencode/util/global"
@@ -247,6 +249,47 @@ describe("DatabaseMigration", () => {
         yield* DatabaseMigration.applyOnly(db, [dropSessionPendingMigration])
 
         expect(yield* db.all(sql`SELECT name FROM sqlite_master WHERE name LIKE 'session_pending%'`)).toEqual([])
+      }),
+    )
+  })
+
+  test("backfills wake_on_restart marks into doorbells, clears the marks, and retains the column", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, revert text)`)
+        yield* db.run(
+          sql`CREATE TABLE session_inbox (id text PRIMARY KEY, session_id text NOT NULL, delivery text NOT NULL)`,
+        )
+        yield* DatabaseMigration.applyOnly(db, [inboxWakeOnRestartMigration])
+        yield* db.run(sql`
+          INSERT INTO session_v2 (id, revert) VALUES
+            ('ses_marked', NULL),
+            ('ses_queued', NULL),
+            ('ses_reverted', '{}')
+        `)
+        yield* db.run(sql`
+          INSERT INTO session_inbox (id, session_id, delivery, wake_on_restart) VALUES
+            ('msg_marked', 'ses_marked', 'steer', 1),
+            ('msg_queued', 'ses_queued', 'queue', 1),
+            ('msg_reverted', 'ses_reverted', 'steer', 1)
+        `)
+        yield* DatabaseMigration.applyOnly(db, [sessionDoorbellMigration])
+        expect(yield* db.all(sql`SELECT id, doorbell FROM session_v2 ORDER BY id`)).toEqual([
+          { id: "ses_marked", doorbell: 1 },
+          { id: "ses_queued", doorbell: 1 },
+          { id: "ses_reverted", doorbell: 1 },
+        ])
+        expect(
+          (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
+            (column) => column.name,
+          ),
+        ).toEqual(["id", "session_id", "delivery", "wake_on_restart"])
+        expect(yield* db.all(sql`SELECT id, wake_on_restart FROM session_inbox ORDER BY id`)).toEqual([
+          { id: "msg_marked", wake_on_restart: 0 },
+          { id: "msg_queued", wake_on_restart: 0 },
+          { id: "msg_reverted", wake_on_restart: 0 },
+        ])
       }),
     )
   })

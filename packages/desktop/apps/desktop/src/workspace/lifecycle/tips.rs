@@ -18,6 +18,10 @@ impl TipsHost for App {
         self.kernel.slots.get(&TIPS)
     }
 
+    fn tips_untracked(&self) -> &Tips {
+        self.kernel.slots.untracked(&TIPS)
+    }
+
     fn tips_mut(&mut self) -> &mut Tips {
         self.kernel.slots.get_mut(&TIPS)
     }
@@ -35,7 +39,13 @@ impl TipsHost for App {
     }
 
     fn route_key(&self) -> TipRoute {
-        TipRoute::from_hash(rune::Tracked::untracked(&self.route))
+        let version = rune::Tracked::version(&self.route);
+        self.kernel
+            .slots
+            .untracked(&TIPS)
+            .cached_route(version, || {
+                TipRoute::from_hash(rune::Tracked::untracked(&self.route))
+            })
     }
 
     fn browse_installed(&self) -> Option<bool> {

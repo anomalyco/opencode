@@ -178,18 +178,20 @@ pub(super) fn ensure_loaded(s: &mut App, mut tx: Option<&mut Tx>) {
     }
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&DEVTOOLS_SPLIT);
+        let prev_phase = st.phase;
         if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
-        match tx.as_deref_mut() {
+        let started = match tx.as_deref_mut() {
             Some(tx) if st.slot.is_idle() => st.slot.load(tx),
             Some(tx) if st.slot.is_failed() => st.slot.retry(tx),
             _ => false,
-        }
+        };
+        started || st.phase != prev_phase
     };
     if changed { s.kernel.slots.touch(&DEVTOOLS_SPLIT); }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     drain_with_opt_tx(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
 }
 
 fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {

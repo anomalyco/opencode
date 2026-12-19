@@ -329,9 +329,11 @@ pub(super) fn prepare_open_side_body<'a>(
                     .filter(|(sid, _)| sid == &r.session_id)
                     .map(|(_, k)| k);
                 let pt = crate::menus::designated_pose_pane(host, r, body_w, bottom_w, geom_known);
-                let empty_tabs = SessionTabs::default();
-                let stored =
-                    side.sessions.get(&r.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+                let stored = if let Some(st) = side.sessions.get(&r.session_id) {
+                    &st.tab_state.tabs
+                } else {
+                    SessionTabs::empty()
+                };
                 let follows = panes.iter().any(|&pane| {
                     let pane_held = if pane == SessionPane::Split { hsp } else { hs };
                     let selected = pane_held
@@ -393,7 +395,7 @@ pub(super) fn prepare_open_side_body<'a>(
             exact_col_h.to_bits(),
             scale.to_bits(),
         ),
-        (host.panel_tabs_stamp(), pose_chrome, reg_stamp),
+        (host.panel_tabs_stamp(), pose_chrome, reg_stamp, host.panel_header_window_drag()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (

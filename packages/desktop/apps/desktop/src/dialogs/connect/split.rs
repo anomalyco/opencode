@@ -299,7 +299,7 @@ pub(super) fn start_or_enqueue(s: &mut App, action: Option<PendingConnectAction>
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     drain_with_opt_tx(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
 }
 
 fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {

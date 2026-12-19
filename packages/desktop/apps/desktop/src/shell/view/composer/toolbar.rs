@@ -143,9 +143,9 @@ impl ToolbarModelMeta {
             let model_name = s.composer_ext.pickers.model_name(model);
             let provider = s.composer_ext.pickers.provider_label(model);
             let model_w = if self.presets {
-                session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
+                opencode_pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
             } else {
-                session_view::pickers::view::model_label_w(
+                opencode_pickers::view::model_label_w(
                     &s.diag.knobs,
                     model,
                     provider.as_deref(),
@@ -156,7 +156,7 @@ impl ToolbarModelMeta {
             let badge = resolve_badge(s, model, self.badge_stamp);
             let agent_w = agent.as_deref().map(|name| narrow::text_w(name, UI));
             let badge_w = badge.as_ref().map_or(0.0, |(b, _)| {
-                4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE)
+                4.0 + 8.0 + narrow::text_w(b, opencode_pickers::view::TRIGGER_BADGE)
             });
             ToolbarMeasured {
                 default_effort,
@@ -273,7 +273,7 @@ fn resolve_badge(
     match badge_stamp {
         Some((true, _)) => Some((t!("model.tag.free").into(), false)),
         Some((false, Some(_))) => super::super::header::plugins::with_colon_key(&model.provider, &model.id, |key| {
-            session_view::pickers::view::model_trigger_badge(s, key)
+            opencode_pickers::view::model_trigger_badge(s, key)
         }),
         _ => None,
     }
@@ -310,10 +310,10 @@ fn items_inner(
     let mut out = vec![crate::add_menu::trigger(s, p)];
     out.extend(agent.map(hidden));
     if meta.presets {
-        out.push(hidden(session_view::pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
+        out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
         out.push(hidden(
-            session_view::pickers::view::model_trigger(
+            opencode_pickers::view::model_trigger(
                 s,
                 p,
                 model,
@@ -326,9 +326,9 @@ fn items_inner(
             .min_w(0.0),
         ));
         if effort_shows {
-            out.push(hidden(session_view::pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
+            out.push(hidden(opencode_pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
         }
-        if let Some(sp) = session_view::pickers::view::speed_trigger(s, p, fold.chevrons) {
+        if let Some(sp) = opencode_pickers::view::speed_trigger(s, p, fold.chevrons) {
             out.push(hidden(sp));
         }
     }
@@ -442,5 +442,5 @@ fn folds(
 }
 
 fn agent_icon(s: &App, p: &Pal, name: &str) -> El {
-    session_view::pickers::view::agent_icon(s, p, name)
+    opencode_pickers::view::agent_icon(s, p, name)
 }

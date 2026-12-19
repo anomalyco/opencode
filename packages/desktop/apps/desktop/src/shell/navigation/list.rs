@@ -77,29 +77,52 @@ pub fn poll_viewed(s: &mut App, tx: &mut Tx) -> bool {
 /// didn't switch, the move rides the list's springs, whatever moved them (a manual unread mark
 /// cleared on open, a session loading). A page switch lands at once, its moves with it.
 pub fn settle_moves(s: &mut App, tx: &mut Tx) -> bool {
-    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
+    // Drop the previous snapshot while another surface is active or the sidebar is hidden so
+    // off-screen moves never trigger a stale animation when re-opening (and don't retain the old
+    // `ListView` in memory).
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions
+        || !(*s.sidebar_open || s.peek_state().shown())
+    {
         super::state(s).settled.replace(None);
         return false;
     }
     let (_, now) = super::cached_view(s);
-    let route = (*s.route).clone();
-    let before = super::state(s).settled.replace(Some((Rc::clone(&now), route.clone())));
-    if let Some((before, was)) = before
-        && was == route
-        && !Rc::ptr_eq(&before, &now)
-        && moved(&before, &now)
-    {
+    let route = &*s.route;
+    let animate = {
+        let mut settled = super::state(s).settled.borrow_mut();
+        match settled.as_mut() {
+            Some((before, was)) => {
+                let same_route = *was == *route;
+                let changed = !Rc::ptr_eq(before, &now);
+                let did_move = same_route && changed && moved(before, &now);
+                if changed {
+                    *before = now;
+                }
+                if !same_route {
+                    *was = route.clone();
+                }
+                did_move
+            }
+            None => {
+                *settled = Some((now, route.clone()));
+                false
+            }
+        }
+    };
+    if animate {
         tx.animated();
     }
     false
 }
 
 fn moved(a: &ListView, b: &ListView) -> bool {
-    a.order != b.order
-        || a.lines_inline.1 != b.lines_inline.1
+    a.lines_inline.1 != b.lines_inline.1
         || a.lines_shelf.1 != b.lines_shelf.1
         || a.sections.len() != b.sections.len()
-        || a.sections.iter().zip(&b.sections).any(|(x, y)| x.id != y.id || x.rows.len() != y.rows.len() || x.collapsed != y.collapsed)
+        || (!Rc::ptr_eq(&a.order, &b.order) && a.order != b.order)
+        || a.sections.iter().zip(&b.sections).any(|(x, y)| {
+            !Rc::ptr_eq(x, y) && (x.id != y.id || x.rows.len() != y.rows.len() || x.collapsed != y.collapsed)
+        })
 }
 
 /// Visible row UIDs in exact rendered top-to-bottom order (for `App::nav_order`).
@@ -242,10 +265,10 @@ pub fn view(s: &App, p: &Pal) -> El {
     let settings = &s.settings.new_navigation;
     let shown = Shown::of(settings, input.servers.len());
 
-    // Keep the tracked route reads outside `rune::memo` so `sidebar-list` stays subscribed to
-    // selection changes (`navigation/mod.rs`), while reusing the static action buttons across
-    // session switches when `home_active` and `auto_active` stay unchanged.
-    let auto_active = *s.route == Route::Automations && !s.settings_open();
+    // Read `auto_active` untracked (covered by `sidebar::region_inputs` and `NavCacheStamp.route`);
+    // `s.home_shown()` retains the single tracked `s.route` read outside `rune::memo` so
+    // `sidebar-list` stays subscribed to `Route::Session` selection changes.
+    let auto_active = *rune::Tracked::untracked(&s.route) == Route::Automations && !s.settings_open();
     let home_active = s.home_shown();
     let actions_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -296,8 +319,20 @@ pub fn view(s: &App, p: &Pal) -> El {
         let row_count = lines.iter().filter(|l| matches!(l, NavLine::Row { .. })).count();
         let band = (row_count > rune_kit::shell::BAND_PAST)
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
-        // Pins are side tabs' pinned area, the same in both sorts.
-        let pinned = crate::view::sidebar::pinned_area::vertical(s, p, false);
+        // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
+        // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
+        // session list via `App::nav_order`.
+        let pinned = if crate::view::sidebar::pinned_area::has_visible_items(s) {
+            let mut shortcuts = [""; crate::view::sidebar::pinned_area::SHORTCUT_LIMIT];
+            let len = if crate::tab_hints::shown(s) {
+                crate::view::sidebar::pinned_area::take_shortcut_uids(s, &list_view.order, &mut shortcuts)
+            } else {
+                0
+            };
+            crate::view::sidebar::pinned_area::vertical_with_nav(s, p, false, &shortcuts[..len])
+        } else {
+            None
+        };
         let mut y = if band.is_some() && pinned.is_some() {
             rune::memo::layout_with("pinned-area", |r| r[3].max(0.0).round() as i32).unwrap_or(0) as f32
         } else {
@@ -441,7 +476,9 @@ fn user_header(s: &App, p: &Pal, sec: &Section, id: &str, name: &str) -> El {
         HiddenMark::Working => TabItemStatus::Busy,
     });
     let count = sec.hidden_sessions.len() + sec.rows.len();
-    crate::view::sidebar::sections::recent_header(s, p, format!("nav-sec-hdr-{}", sec.id), id, name, sec.collapsed, count, status)
+    opencode_ui::virtual_key::with_prefixed_key("nav-sec-hdr-", &sec.id, |key| {
+        crate::view::sidebar::sections::recent_header(s, p, key, id, name, sec.collapsed, count, status)
+    })
 }
 
 fn action_btn(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &'static str, pressed: bool) -> El {

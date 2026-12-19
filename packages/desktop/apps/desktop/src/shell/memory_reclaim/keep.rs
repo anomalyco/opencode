@@ -5,9 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
 use opencode_kit::model::SessionInfo;
-use rustc_hash::{FxHashMap, FxHasher};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use super::maintenance::SweepMode;
 use crate::{App, Route, files, windows};
@@ -20,13 +20,13 @@ use crate::{App, Route, files, windows};
 /// packing are owned separately by `tab_hibernate.rs`).
 pub(super) struct ServerKeep<'a> {
     srv: &'a ServerKey,
-    shown: HashSet<&'a str>,
+    shown: FxHashSet<&'a str>,
     starts: &'a crate::new_session::Starts,
     sessions_tracked: &'a Tracked<Vec<SessionInfo>>,
     sessions: &'a [SessionInfo],
     catalog: Option<&'a crate::session_catalog::Catalog>,
     lineage: (u64, u64),
-    parents: OnceCell<HashMap<&'a str, Option<&'a str>>>,
+    parents: OnceCell<FxHashMap<&'a str, Option<&'a str>>>,
 }
 
 impl<'a> ServerKeep<'a> {
@@ -57,7 +57,8 @@ impl<'a> ServerKeep<'a> {
             return hit.and_then(|i| self.sessions[i].parent.as_deref());
         }
         let map = self.parents.get_or_init(|| {
-            let mut m = HashMap::with_capacity(self.sessions.len());
+            let mut m =
+                FxHashMap::with_capacity_and_hasher(self.sessions.len(), Default::default());
             for s in self.sessions { m.entry(s.id.as_str()).or_insert(s.parent.as_deref()); }
             m
         });
@@ -94,7 +95,7 @@ impl<'a> ServerKeep<'a> {
         for &id in &self.shown {
             if !kept_ids.contains(id) { kept_ids.insert(id.to_owned()); }
         }
-        let mut seen_raw_dirs: HashSet<&str> = HashSet::new();
+        let mut seen_raw_dirs: FxHashSet<&str> = FxHashSet::default();
         for sess in self.sessions {
             if !self.is_session_kept(sess) { continue; }
             if !kept_ids.contains(sess.id.as_str()) { kept_ids.insert(sess.id.to_string()); }
@@ -297,7 +298,7 @@ pub(super) fn push_surviving_hashes(
     srv: &ServerKey, transcripts: &HashMap<String, opencode_kit::model::Transcript>, gone: &[String], out: &mut Vec<u64>,
 ) {
     // An empty `gone` collects into an unallocated set and skips every probe.
-    let gone_set: HashSet<&str> = gone.iter().map(String::as_str).collect();
+    let gone_set: FxHashSet<&str> = gone.iter().map(String::as_str).collect();
     let survives = |id: &&String| gone_set.is_empty() || !gone_set.contains(id.as_str());
     out.extend(transcripts.keys().filter(survives).map(|id| hash_transcript_key(srv, id)));
 }

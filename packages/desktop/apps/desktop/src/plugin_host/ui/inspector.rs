@@ -11,6 +11,7 @@ use opencode_ui::dialog::{DialogSize, TITLE};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::UI_SMALL;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use opencode_ui::widgets::{BODY, DIALOG_CLOSE, Fit, button, dialog_window, sized_modal, status_dot};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
@@ -258,7 +259,12 @@ fn submit_repl(app: &mut App, tx: &mut Tx) {
 }
 
 fn sync_console_version(app: &mut App) {
-    let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::PollConsole(console::version()));
+    let ver = console::version();
+    if app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).is_some_and(|i| {
+        matches!(&i.state, InspectorState::Open(s) if s.last_console_version != ver)
+    }) {
+        let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::PollConsole(ver));
+    }
 }
 
 fn run_effects(app: &mut App, effects: Vec<InspectorEffect>, mut tx: Option<&mut Tx>) {
@@ -546,8 +552,7 @@ fn metrics_strip(p: &Pal, lp: &Plugin) -> El {
 }
 
 fn metric_cell(p: &Pal, id: &str, label: &'static str, value: String, grow: f32) -> El {
-    col()
-        .key(format!("plugin-inspector-metric-{id}"))
+    with_prefixed_key("plugin-inspector-metric-", id, |k| col().key(k))
         .grow(grow).min_w(0.0).px(8.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.layer1)
         .box_shadow(Pal::ring_in(p.border_muted))
@@ -652,8 +657,7 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
         meta = meta.child(rune::el::text_fmt(format_args!("×{}", line.count)).font(MONO_SMALL).color(p.faint));
     }
     let body_color = if is_prompt { p.interactive } else if line.level == LogLevel::Error { p.danger } else { p.text };
-    col()
-        .key(format!("plugin-inspector-log-{idx}"))
+    with_u64_key("plugin-inspector-log-", idx as u64, |k| col().key(k))
         .w_full().px(10.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.bg_base)
         .box_shadow(Pal::ring_in(border_color))
@@ -696,9 +700,14 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .label(t!("rune.plugins.inspector.repl.placeholder").to_owned())
         .text_style(MONO)
         .selection_style(p.field_selection)
-        .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
-            InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
-            InspectorState::Closed => None,
+        .on_edit_opt(|s: &mut App| {
+            if !s.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).is_some_and(|i| matches!(i.state, InspectorState::Open(_))) {
+                return None;
+            }
+            match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
+                InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
+                InspectorState::Closed => None,
+            }
         })
         .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
         .on_submit(|s: &mut App, tx: &mut Tx| submit_repl(s, tx))

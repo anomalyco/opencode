@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_protocol::cjk::{BASE_URL, FILES, VERSION};
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 enum Pack {
     Unknown,

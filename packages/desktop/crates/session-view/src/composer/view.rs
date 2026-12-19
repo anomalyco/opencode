@@ -11,6 +11,17 @@ use super::{
 use crate::palette::{Elevate as _, Pal};
 use crate::user_parts::composer_pill_style;
 
+fn prompt_enter_key_hint() -> rune::EnterKeyHint {
+    if opencode_ui::style::touch_controls() {
+        return rune::EnterKeyHint::Enter;
+    }
+    let enter = rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() };
+    let submits = opencode_ui::keymap::Bind::PROMPT
+        .into_iter()
+        .any(|b| b != opencode_ui::keymap::Bind::Newline && b.keybind().matches(&enter));
+    if submits { rune::EnterKeyHint::Send } else { rune::EnterKeyHint::Enter }
+}
+
 /// The room a scroll bar takes from layout where a scroll box reserves it (`scrollbar.css`).
 const SCROLLBAR: f32 = 8.0;
 
@@ -71,8 +82,14 @@ fn submit_button_face(p: &Pal, stop: bool, shell: bool, live: bool) -> El {
     // Official `<Tooltip placement="top" inactive={!stopping && disabled}>` and
     // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
     if live {
-        let b = if shell { b.tab_index(-1) } else { b };
-        b.help(label).help_above()
+        let mut b = if shell { b.tab_index(-1) } else { b }.help(label);
+        if !stop {
+            let keys = opencode_ui::keymap::Bind::Submit.keycaps();
+            if !keys.is_empty() {
+                b = b.help_keys(keys);
+            }
+        }
+        b.help_above()
     } else {
         b
     }
@@ -200,18 +217,15 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         .wrap_anywhere()
         .w_full()
         .min_h(spec.min_editor_h)
-        // Official Desktop snaps composer line-wrap height in
-        // 0 ms (`packages/app/src/composer/editor/editor.tsx`);
-        // prompt submit flights still animate via `tx.animated()`.
+        // Keep dependent layout animated so line wraps glide in lockstep with `tx.follow_edge()`
+        // instead of emitting `Commit::Instant` on every keystroke, which drops active bottom
+        // scroll slack and `follow_edge` while a paste, dictation, or send transition settles.
+        .animate_edit_layout()
         .placeholder(spec.placeholder.0, spec.placeholder.1)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .spellcheck(spec.spellcheck)
-        .enter_key_hint(if opencode_ui::style::touch_controls() {
-            rune::EnterKeyHint::Enter
-        } else {
-            rune::EnterKeyHint::Send
-        })
+        .enter_key_hint(prompt_enter_key_hint())
 }
 
 #[inline(never)]
@@ -415,20 +429,31 @@ fn prompt_multiline(edit: &TextEdit, scope: &str, min_editor_h: f32) -> bool {
                 .unwrap_or(false))
 }
 
-fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
+struct PromptPadPrep<'a> {
+    edit: &'a TextEdit,
+    prompt_font: TextStyle,
+    min_editor_h: f32,
+    shell: bool,
+    fade: bool,
+    empty: bool,
+    ghost: Option<(&'a str, &'a str)>,
+    placeholder: (String, Color),
+    assistive: bool,
+    active_popup: Option<&'static str>,
+    active_option: Option<String>,
+    smart_period: bool,
+    text_replacement: bool,
+    spellcheck: bool,
+}
+
+fn prep_prompt_pad<'a, S: ComposerHost>(s: &'a S, p: &Pal, scope: &str) -> PromptPadPrep<'a> {
     let shell = s.composer_shell_mode();
-    let prompt_font = if shell {
-        SHELL_PROMPT
-    } else {
-        crate::style::bubble_font(p.dark)
-    };
+    let prompt_font = if shell { SHELL_PROMPT } else { crate::style::bubble_font(p.dark) };
     let min_editor_h = editor_min_h(prompt_font);
     let edit = s.composer_edit();
     let fade = s.composer_held_height().is_some() || prompt_multiline(edit, scope, min_editor_h);
     let empty = edit.text.is_empty();
-    let ghost = (!edit.is_composing() && !shell)
-        .then(|| s.composer_ghost_text())
-        .flatten();
+    let ghost = (!edit.is_composing() && !shell).then(|| s.composer_ghost_text()).flatten();
     let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
     let placeholder = match ghost {
         Some((gt, kind)) if empty => (gt.to_owned(), ghost_color(kind)),
@@ -436,29 +461,122 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         _ => (String::new(), p.faint),
     };
     let assistive = s.assistive();
-    let active_popup = (assistive && !shell)
-        .then(|| s.composer_active_popup())
-        .flatten();
+    let active_popup = (assistive && !shell).then(|| s.composer_active_popup()).flatten();
     let active_option = assistive.then(|| s.composer_active_option()).flatten();
+    let substitutions = (!shell).then(rune::spell::system_substitution_prefs).unwrap_or_default();
+    PromptPadPrep {
+        edit,
+        prompt_font,
+        min_editor_h,
+        shell,
+        fade,
+        empty,
+        ghost,
+        placeholder,
+        assistive,
+        active_popup,
+        active_option,
+        smart_period: substitutions.smart_period,
+        text_replacement: substitutions.text_replacement,
+        spellcheck: s.composer_spellcheck() && !shell,
+    }
+}
+
+fn prompt_pad_version<S: ComposerHost>(s: &S, p: &Pal, prep: &PromptPadPrep<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    let edit = prep.edit;
+    let plain = edit.is_plain();
+    (
+        (
+            edit.model_id(),
+            edit.content_revision(),
+            edit.text_fingerprint(),
+        ),
+        (
+            edit.anchor,
+            edit.focus,
+            std::mem::discriminant(&edit.affinity),
+            edit.focused,
+            edit.is_secure(),
+            edit.is_revealed(),
+            edit.is_single_line(),
+            edit.line_home_end(),
+            edit.is_rich(),
+            plain,
+        ),
+        (
+            edit.return_inserts_newline(),
+            edit.forced_dir(),
+            edit.is_byte_order(),
+            edit.substitutions(),
+            edit.quote_style(),
+        ),
+        (
+            edit.marks(),
+            edit.soft_breaks(),
+            edit.blocks().len(),
+            edit.concealed(),
+            edit.replacements(),
+        ),
+    )
+        .hash(&mut h);
+    // Pending `typing` style is private and only arms at a collapsed caret; `is_plain()` covers
+    // the empty-marks transition from `Inherited`, and `active_marks()` covers the armed marks.
+    if !plain && edit.anchor == edit.focus {
+        edit.active_marks().hash(&mut h);
+    }
+    let mut sec = 0usize;
+    for (a, f, af) in edit.secondary_carets() {
+        (a, f, std::mem::discriminant(&af)).hash(&mut h);
+        sec += 1;
+    }
+    let composing = edit.is_composing();
+    (sec, composing).hash(&mut h);
+    if composing {
+        (edit.preedit(), edit.preedit_target(), edit.preedit_clauses()).hash(&mut h);
+    }
+    let inline = s.composer_attachments();
+    inline.len().hash(&mut h);
+    for f in inline {
+        (&f.mime, &f.name, &f.media, f.bytes.as_ptr().addr(), f.bytes.len()).hash(&mut h);
+    }
+    let paths = s.composer_path_attachments();
+    paths.len().hash(&mut h);
+    for f in paths {
+        (&f.mime, &f.name, &f.path).hash(&mut h);
+    }
+    (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (opencode_ui::style::touch_controls(), opencode_ui::keymap::overrides::version(), opencode_i18n::locale().id()),
+        (prep.shell, prep.fade, prep.empty, prep.assistive, prep.spellcheck, prep.smart_period, prep.text_replacement),
+        (prep.ghost, &prep.placeholder.0, prep.active_popup, prep.active_option.as_deref()),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -> El {
     let prompt = prompt_field_face(
         p,
         PromptFieldSpec {
-            edit,
-            prompt_font,
-            min_editor_h,
-            shell,
-            assistive,
-            active_popup,
-            active_option,
-            placeholder,
-            spellcheck: s.composer_spellcheck() && !shell,
+            edit: prep.edit,
+            prompt_font: prep.prompt_font,
+            min_editor_h: prep.min_editor_h,
+            shell: prep.shell,
+            assistive: prep.assistive,
+            active_popup: prep.active_popup,
+            active_option: prep.active_option,
+            placeholder: prep.placeholder,
+            spellcheck: prep.spellcheck,
         },
     )
-    .smart_period(!shell && rune::spell::system_substitution_prefs().smart_period)
+    .smart_period(prep.smart_period)
+    .text_replacement(prep.text_replacement)
     .on_edit(S::composer_edit_mut)
     .pill_style(composer_pill_style(
         p,
-        edit,
+        prep.edit,
         s.composer_attachments(),
         s.composer_path_attachments(),
     ))
@@ -472,7 +590,12 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             s.composer_send(tx);
         }
     });
-    prompt_pad_frame(p, prompt, fade, ghost, empty)
+    prompt_pad_frame(p, prompt, prep.fade, prep.ghost, prep.empty)
+}
+
+fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
+    let prep = prep_prompt_pad(s, p, scope);
+    finish_prompt_pad(s, p, prep)
 }
 
 /// Renders the shared composer (`key("composer")`).
@@ -496,7 +619,12 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
             .w_full()
             .retained(region, move |s: &S, cx: &mut rune::Cx<S>| {
                 let p = sync_pal(s, cx);
-                build_prompt_pad(s, &p, "")
+                let prep = prep_prompt_pad(s, &p, "");
+                if prep.edit.is_secure() || !prep.edit.blocks().is_empty() {
+                    return finish_prompt_pad(s, &p, prep);
+                }
+                let ver = prompt_pad_version(s, &p, &prep);
+                rune::region_with("editor-pad-inner", ver, || finish_prompt_pad(s, &p, prep))
             })
     })
 }

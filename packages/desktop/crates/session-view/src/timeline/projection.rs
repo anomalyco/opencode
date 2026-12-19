@@ -17,9 +17,12 @@ use std::rc::Rc;
 use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
 mod assemble;
+mod host;
 
 use self::assemble::{HeightsMeta, assemble};
 pub(super) use self::assemble::shifted;
+pub(super) use self::host::ProjectHost;
+use self::host::{Global, GlobalRef, Tail, TailRef, global_of, needs_host_waiting, tail_of};
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use super::span::{self, Inputs, MsgIx, SpanOut};
 use super::{RowSpec, rhythm};
@@ -121,47 +124,6 @@ impl Projection {
     }
 }
 
-/// What every span reads besides its messages.
-#[derive(PartialEq)]
-pub(super) struct Global {
-    extras: u64,
-    pub(super) revert: Option<String>,
-    /// The device scale the rows were spaced at (`rhythm::prose_insets`): a projection filled
-    /// before a window's first view spaced them at 1, so the view that knows the scale respaces.
-    scale: u32,
-    /// Bit-packed `Detail` (21 bits: 7 × 3) + 6 boolean projection flags (`turn_diffs`,
-    /// `full_codemode`, `flatten_code_mode`, `timeline_tiles`, `fold_user`, `sources`).
-    detail_flags: u32,
-}
-
-/// What only the newest span reads: whether the turn runs or was stopped, its tail, and what
-/// waits to send.
-#[derive(PartialEq)]
-pub(super) struct Tail {
-    pub(super) queued: Option<String>,
-    inbox: u64,
-    actions: Option<MsgIx>,
-    /// Bit 0 = `older`, bit 1 = `busy`, bits 2..=9 = newest-span status flags.
-    flags: u16,
-}
-
-impl Tail {
-    const OLDER: u16 = 1 << 0;
-    const BUSY: u16 = 1 << 1;
-
-    #[inline]
-    const fn is_older(&self) -> bool { (self.flags & Self::OLDER) != 0 }
-
-    #[inline]
-    const fn is_busy(&self) -> bool { (self.flags & Self::BUSY) != 0 }
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(std::mem::size_of::<Global>() <= 40);
-    assert!(std::mem::size_of::<Tail>() <= 40);
-};
-
 /// A span above the newest: its messages, their stamp, and its projected chunks/turns.
 pub(super) struct Kept {
     range: Range<usize>,
@@ -243,86 +205,131 @@ fn sync_climbing_count(m: &SessionLru<OwnedSessionKey, Session, KEPT>) {
     CLIMBING_COUNT.set(m.iter().filter(|(_, s)| s.needs_fill()).count());
 }
 
-/// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
-pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
-    let Some(version) = s.transcript_version(&t.session) else {
-        return project_unversioned_cold(s, t);
-    };
-    let fold_user = s.fold_user_messages();
-    let inp = Inputs::read(s, t);
-    let sources = s.sources_enabled();
-    let global = Global {
-        extras: model::prompt_extras_generation(),
-        revert: inp.revert.map(str::to_owned),
-        scale: crate::scroller::device_scale().to_bits(),
-        detail_flags: pack_detail_flags(inp.detail, &inp, fold_user, sources),
-    };
-    let tail = tail_of(s, t, &inp);
-    // Only a reader at the end can start with the newest rows: one scrolled up needs the row it
-    // stands on.
-    let partial = s.ends().at_end(&t.session);
-    let source_id = s.transcript_source_id();
-    let lookup = (source_id, t.session.as_str());
-    let fork_at = inp.fork_at();
-    if let Some(rows) = SESSIONS.with_borrow_mut(|m| {
+fn lookup_cached(source_id: u64, session: &str, global: &GlobalRef<'_>, version: u64, tail: &TailRef<'_>, fork_at: Option<usize>) -> Option<Rc<Projection>> {
+    let lookup = (source_id, session);
+    SESSIONS.with_borrow_mut(|m| {
         m.get_mut(&lookup as &dyn SessionKey)
-            .filter(|k| k.global == global && k.version == version && k.tail == tail && k.fork_at == fork_at)
+            .filter(|k| k.global.matches(global) && k.version == version && k.tail.matches(tail) && k.fork_at == fork_at)
             .map(|k| k.rows.clone())
-    }) {
-        s.record_cache_lookup(true);
-        return rows;
-    }
-    s.record_cache_lookup(false);
-    rebuild_projection_miss_cold(s, t, &inp, global, version, tail, partial, source_id)
+    })
 }
 
-#[cold]
-#[inline(never)]
-fn project_unversioned_cold<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
-    let inp = Inputs::read(s, t);
-    let out = span::project(s, t, &inp, 0..inp.shown(), true);
-    Rc::new(Projection::new(
-        out.chunks,
-        out.turns,
-        None,
-        t,
-        inp.timeline_tiles(),
-        None,
-        s.more_above(&t.session),
-        HeightsMeta {
-            generation: next_heights_generation(),
-            stable_rows: usize::MAX,
-            stamp_settled_rows: usize::MAX,
-        },
-    ))
-}
-
-#[cold]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn rebuild_projection_miss_cold<S: TimelineHost>(
-    s: &S,
-    t: &Transcript,
-    inp: &Inputs<'_>,
-    global: Global,
-    version: u64,
-    tail: Tail,
-    partial: bool,
-    source_id: u64,
-) -> Rc<Projection> {
-    let lookup = (source_id, t.session.as_str());
-    let kept = SESSIONS.with_borrow_mut(|m| {
+fn take_session(source_id: u64, session: &str) -> Option<Session> {
+    let lookup = (source_id, session);
+    SESSIONS.with_borrow_mut(|m| {
         let k = m.remove(&lookup as &dyn SessionKey);
         if k.as_ref().is_some_and(Session::needs_fill) {
             sync_climbing_count(m);
         }
         k
-    });
+    })
+}
+
+pub(in crate::timeline) mod ops {
+    use opencode_kit::model::{Inbox, Transcript};
+
+    use super::{Inputs, TimelineHost};
+
+    pub(in crate::timeline) trait ProjectionOps: 'static {
+        fn active_session_id(&self) -> Option<&str>;
+        fn transcript_source_id(&self) -> u64;
+        fn transcript_version(&self, sid: &str) -> Option<u64>;
+        fn transcript_changed_from(&self, sid: &str, since: u64) -> Option<usize>;
+        fn fold_user_messages(&self) -> bool;
+        fn sources_enabled(&self) -> bool;
+        fn has_working_label(&self, sid: &str) -> bool;
+        fn has_session_waiting(&self, sid: &str) -> bool;
+        fn inbox_for(&self, sid: &str) -> Option<&Inbox>;
+        fn at_end(&self, sid: &str) -> bool;
+        fn record_cache_lookup(&self, hit: bool);
+        fn is_session_stopped(&self, sid: &str) -> bool;
+        fn read_inputs(&self, t: &Transcript) -> Inputs<'_>;
+        fn visit_transcript(&self, sid: &str, f: &mut dyn FnMut(&Transcript));
+    }
+
+    const _: Option<&dyn ProjectionOps> = None;
+
+    impl<S: TimelineHost> ProjectionOps for S {
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
+        fn transcript_version(&self, sid: &str) -> Option<u64> { <S as TimelineHost>::transcript_version(self, sid) }
+        fn transcript_changed_from(&self, sid: &str, since: u64) -> Option<usize> { <S as TimelineHost>::transcript_changed_from(self, sid, since) }
+        fn fold_user_messages(&self) -> bool { <S as TimelineHost>::fold_user_messages(self) }
+        fn sources_enabled(&self) -> bool { <S as TimelineHost>::sources_enabled(self) }
+        fn has_working_label(&self, sid: &str) -> bool { <S as TimelineHost>::working_label_for(self, sid).is_some() }
+        fn has_session_waiting(&self, sid: &str) -> bool { <S as TimelineHost>::session_waiting(self, sid).is_some() }
+        fn inbox_for(&self, sid: &str) -> Option<&Inbox> { <S as TimelineHost>::inbox_for(self, sid) }
+        fn at_end(&self, sid: &str) -> bool { <S as TimelineHost>::ends(self).at_end(sid) }
+        fn record_cache_lookup(&self, hit: bool) { <S as TimelineHost>::record_cache_lookup(self, hit) }
+        fn is_session_stopped(&self, sid: &str) -> bool { <S as TimelineHost>::is_session_stopped(self, sid) }
+        fn read_inputs(&self, t: &Transcript) -> Inputs<'_> { Inputs::read(self, t) }
+        fn visit_transcript(&self, sid: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, sid, f); }
+    }
+}
+
+#[inline(never)]
+fn rows_ops(s: &dyn ops::ProjectionOps, t: &Transcript) -> Rc<Projection> {
+    let sid = t.session.as_str();
+    let Some(version) = s.transcript_version(sid) else {
+        let inp = s.read_inputs(t);
+        let changed_from = |since: u64| s.transcript_changed_from(sid, since);
+        return project_unversioned_cold(&ProjectHost::for_span(s, t, &inp, true, &changed_from), t, &inp);
+    };
+    let fold_user = s.fold_user_messages();
+    let inp = s.read_inputs(t);
+    let sources = s.sources_enabled();
+    let global = global_of(&inp, fold_user, sources);
+    let (has_label, has_waiting, inbox) = (s.has_working_label(sid), s.has_session_waiting(sid), s.inbox_for(sid));
+    let tail = tail_of(t, &inp, has_label, has_waiting, inbox);
+    // Only a reader at the end can start with the newest rows: one scrolled up needs the row it
+    // stands on.
+    let partial = s.at_end(sid);
+    let source_id = s.transcript_source_id();
+    if let Some(rows) = lookup_cached(source_id, sid, &global, version, &tail, inp.fork_at()) {
+        s.record_cache_lookup(true);
+        return rows;
+    }
+    s.record_cache_lookup(false);
+    let changed_from = |since: u64| s.transcript_changed_from(sid, since);
+    let host = ProjectHost {
+        source_id,
+        version: Some(version),
+        stopped: s.is_session_stopped(sid),
+        sources_enabled: sources,
+        has_host_waiting: needs_host_waiting(&inp) && (has_waiting || has_label),
+        inbox: inbox.filter(|_| inp.revert.is_none()),
+        changed_from: &changed_from,
+    };
+    rebuild_projection_miss_cold(&host, t, &inp, global, version, tail, partial)
+}
+
+/// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
+#[inline]
+pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> { rows_ops(s, t) }
+
+#[cold]
+#[inline(never)]
+fn project_unversioned_cold(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>) -> Rc<Projection> {
+    let out = span::project_with(host, t, inp, 0..inp.shown(), true);
+    Rc::new(Projection::new(
+        out.chunks, out.turns, None, t, inp.timeline_tiles(), None, inp.older(),
+        HeightsMeta { generation: next_heights_generation(), stable_rows: usize::MAX, stamp_settled_rows: usize::MAX },
+    ))
+}
+
+#[cold]
+#[inline(never)]
+fn rebuild_projection_miss_cold(
+    host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, global: GlobalRef<'_>,
+    version: u64, tail: TailRef<'_>, partial: bool,
+) -> Rc<Projection> {
+    let source_id = host.source_id;
+    let kept = take_session(source_id, &t.session);
     let session = match kept {
-        Some(k) if k.global == global => update(s, t, inp, k, version, tail)
-            .unwrap_or_else(|g| first(s, t, inp, g, version, tail_of(s, t, inp), false)),
-        Some(_) => first(s, t, inp, global, version, tail, false),
-        None => first(s, t, inp, global, version, tail, partial),
+        Some(k) if k.global.matches(&global) => update(host, t, inp, k, version, tail)
+            .unwrap_or_else(|g| first(host, t, inp, g, version, tail.into_owned(), false)),
+        Some(_) => first(host, t, inp, global.into_owned(), version, tail.into_owned(), false),
+        None => first(host, t, inp, global.into_owned(), version, tail.into_owned(), partial),
     };
     let rows = session.rows.clone();
     super::lru::ensure_rest_hook();
@@ -333,56 +340,19 @@ fn rebuild_projection_miss_cold<S: TimelineHost>(
     rows
 }
 
-const _: () = {
-    assert!(crate::detail::Category::ALL.len() <= 7);
-    assert!(std::mem::size_of::<crate::detail::Detail>() == 14);
-};
-
-fn pack_detail_flags(detail: crate::detail::Detail, inp: &Inputs, fold_user: bool, sources: bool) -> u32 {
-    let mut bits = 0u32;
-    for (i, act) in detail.0.iter().enumerate() {
-        let p = match act.placement {
-            crate::detail::Placement::Separate => 0u32,
-            crate::detail::Placement::Grouped => 1u32,
-            crate::detail::Placement::Hidden => 2u32,
-        };
-        bits |= (p | (u32::from(act.expanded) << 2)) << (i * 3);
-    }
-    bits | (u32::from(inp.turn_diffs()) << 21)
-        | (u32::from(inp.full_codemode()) << 22)
-        | (u32::from(inp.flatten_code_mode()) << 23)
-        | (u32::from(inp.timeline_tiles()) << 24)
-        | (u32::from(fold_user) << 25)
-        | (u32::from(sources) << 26)
-}
-
-fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
-    let sid = &t.session;
-    let flags = u16::from(inp.older())
-        | (u16::from(inp.busy()) << 1)
-        | (u16::from(inp.stopped()) << 2)
-        | (u16::from(inp.executing()) << 3)
-        | (u16::from(inp.turn_busy()) << 4)
-        | (u16::from(!inp.pending.is_empty()) << 5)
-        | (u16::from(s.working_label_for(sid).is_some()) << 6)
-        | (u16::from(s.session_waiting(sid).is_some()) << 7)
-        | (u16::from(inp.hint_footer.is_some()) << 8);
-    Tail { queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown()), actions: inp.actions, flags }
-}
-
 /// A session's projection afresh: its newest span, then older ones, all of them, or (`partial`)
 /// until [`FIRST`] messages show, [`poll`] projecting the rest on the next frame.
-#[allow(clippy::too_many_arguments)]
-fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, version: u64, tail: Tail, partial: bool) -> Session {
+#[inline(never)]
+fn first(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, global: Global, version: u64, tail: Tail, partial: bool) -> Session {
     let messages = &t.messages[..inp.shown()];
     let start = newest_start(t, inp.shown(), 0, inp.hint_footer);
-    let newest = (start..inp.shown(), span::project(s, t, inp, start..inp.shown(), true));
+    let newest = (start..inp.shown(), span::project_with(host, t, inp, start..inp.shown(), true));
     let mut spans = Vec::new();
     let mut top = start;
     while top > 0 && (!partial || inp.shown() - top < FIRST) {
         let range = older(messages, top, if partial { FIRST } else { SPAN });
         top = range.start;
-        spans.push(project_kept(s, t, inp, range));
+        spans.push(project_kept(host, t, inp, range));
     }
     spans.reverse();
     stamp_all(t, inp, &mut spans);
@@ -396,7 +366,8 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
 /// change keep their rows, the newest projects again, and new prompts start spans of their own.
 /// A page landing above moves the spans down; messages gone or replaced under them (`Err`)
 /// project the transcript afresh.
-fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, version: u64, tail: Tail) -> Result<Session, Global> {
+#[inline(never)]
+fn update(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Session, version: u64, tail: TailRef<'_>) -> Result<Session, Global> {
     let messages = &t.messages[..inp.shown()];
     let mut dirty = usize::MAX;
     let mut moved_rows = false;
@@ -430,7 +401,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
                 if !span::boundary(messages, end) {
                     return Err(k.global);
                 }
-                let mut page = project_stamped(s, t, inp, 0..end);
+                let mut page = project_stamped(host, t, inp, 0..end);
                 page.append(&mut k.spans);
                 k.spans = page;
             }
@@ -441,14 +412,14 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         // A streamed reply's writes say where they changed messages (`transcript_changed_from`):
         // the spans that read only messages above that keep their stamps, so a word streaming
         // into a long transcript compares its own span, not every message above it.
-        let from = if by > 0 { 0 } else { s.transcript_changed_from(&t.session, k.version).unwrap_or(0) };
+        let from = if by > 0 { 0 } else { (host.changed_from)(k.version).unwrap_or(0) };
         dirty = from;
         for sp in &mut k.spans {
             if let Some(stamp) = span_stamp(t, inp, &sp.range, from)
                 && sp.stamp != stamp
             {
                 k.heights_generation = next_heights_generation();
-                sp.out = span::project(s, t, inp, sp.range.clone(), false);
+                sp.out = span::project_with(host, t, inp, sp.range.clone(), false);
                 sp.stamp = stamp;
                 structure_dirty = true;
             }
@@ -460,7 +431,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     // row starts the session, or stands under what is still to land): it projects again when
     // that changes, whether or not a message did.
     if k.tail.is_older() != tail.is_older() && let Some(sp) = k.spans.first_mut().filter(|sp| sp.range.start == 0) {
-        sp.out = span::project(s, t, inp, sp.range.clone(), false);
+        sp.out = span::project_with(host, t, inp, sp.range.clone(), false);
         stamp_all(t, inp, &mut k.spans[..1]);
         structure_dirty = true;
     }
@@ -475,7 +446,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         let mut added = Vec::new();
         while from < start {
             let end = (from + 1..=start).find(|&c| c == start || (c - from >= SPAN && span::boundary(messages, c))).unwrap_or(start);
-            added.push(project_kept(s, t, inp, from..end));
+            added.push(project_kept(host, t, inp, from..end));
             from = end;
         }
         stamp_all(t, inp, &mut added);
@@ -488,7 +459,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     // invalidate even when they preserve every row key and structural message stamp.
     if shifted || dirty <= k.newest.0.start || inp.shown() < k.newest.0.end
         || k.tail.is_older() != tail.is_older() || k.tail.is_busy() != tail.is_busy()
-        || (!tail.is_busy() && (k.version != version || k.tail != tail))
+        || (!tail.is_busy() && (k.version != version || !k.tail.matches(&tail)))
     {
         k.heights_generation = next_heights_generation();
     }
@@ -496,12 +467,12 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     let changed = refresh_shapes(t, inp, range.clone(), if shifted { 0 } else { dirty }, &mut k.newest_shapes);
     // A streamed word changes what its row draws, not which rows the turn projects. Reuse
     // the rows as well as their keys; each mounted row still reads the current transcript.
-    if shifted || changed || k.tail != tail {
-        k.newest = (range, span::project(s, t, inp, start..inp.shown(), true));
+    if shifted || changed || !k.tail.matches(&tail) {
+        k.newest = (range, span::project_with(host, t, inp, start..inp.shown(), true));
         structure_dirty = true;
     }
     k.version = version;
-    k.tail = tail;
+    k.tail.sync_from(tail);
     if k.spans.is_empty() {
         super::lru::sync_opt_str(&mut k.top, messages.get(start).map(Message::id));
     }
@@ -515,7 +486,8 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
 /// Projects one more span above a partial projection; with the climb at the transcript's top,
 /// lands them all at once (each landing costs the timeline's list a pass over all its keys).
 /// Returns the session and whether the spans landed.
-fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) -> (Session, bool) {
+#[inline(never)]
+fn fill(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, mut k: Session) -> (Session, bool) {
     let messages = &t.messages[..inp.shown()];
     let (mut top, mut climbed) = match std::mem::take(&mut k.fill) {
         Fill::Climbing { top, spans } if top <= k.top() => (top, spans),
@@ -524,7 +496,7 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
     if top > 0 {
         let range = older(messages, top, SPAN);
         top = range.start;
-        climbed.extend(project_stamped(s, t, inp, range));
+        climbed.extend(project_stamped(host, t, inp, range));
     }
     if top > 0 {
         k.fill = Fill::Climbing { top, spans: climbed };
@@ -573,12 +545,14 @@ fn older(messages: &[Message], top: usize, size: usize) -> Range<usize> {
     (1..=top.saturating_sub(size)).rev().find(|&c| span::boundary(messages, c)).unwrap_or(0)..top
 }
 
-fn project_kept<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, range: Range<usize>) -> Kept {
-    Kept { stamp: 0, out: span::project(s, t, inp, range.clone(), false), range }
+#[inline(never)]
+fn project_kept(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, range: Range<usize>) -> Kept {
+    Kept { stamp: 0, out: span::project_with(host, t, inp, range.clone(), false), range }
 }
 
-fn project_stamped<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, range: Range<usize>) -> Vec<Kept> {
-    let mut spans = vec![project_kept(s, t, inp, range)];
+#[inline(never)]
+fn project_stamped(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, range: Range<usize>) -> Vec<Kept> {
+    let mut spans = vec![project_kept(host, t, inp, range)];
     stamp_all(t, inp, &mut spans);
     spans
 }
@@ -589,7 +563,7 @@ fn stamp_all(t: &Transcript, inp: &Inputs, spans: &mut [Kept]) {
     }
 }
 
-fn hasher() -> impl Hasher { std::hash::BuildHasherDefault::<rustc_hash::FxHasher>::default().build_hasher() }
+pub(super) fn hasher() -> impl Hasher { std::hash::BuildHasherDefault::<rustc_hash::FxHasher>::default().build_hasher() }
 
 /// One span's stamp: everything about its messages its rows show, the prompts that start the
 /// next span, and the run under way where it starts. Returns `None` when `end <= from`.
@@ -692,20 +666,6 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
     h.finish()
 }
 
-fn inbox_hash<S: TimelineHost>(s: &S, t: &Transcript, shown: usize) -> u64 {
-    let mut h = hasher();
-    if let Some(i) = s.inbox_for(&t.session) {
-        for item in &i.items {
-            (&item.id, &item.text, std::mem::discriminant(&item.delivery), item.files.len()).hash(&mut h);
-        }
-        i.compaction.hash(&mut h);
-        for n in i.waiting_notices().filter(|n| !super::echoes_user_shell_in(t, shown, n)) {
-            (&n.id, matches!(n.kind, NoticeKind::Job { .. })).hash(&mut h);
-        }
-    }
-    h.finish()
-}
-
 pub(super) fn rest_trim_for(keep_sessions: Option<&[&str]>) -> Option<Vec<(u64, String)>> {
     SESSIONS.with(|c| c.try_borrow_mut().ok().map(|mut m| {
         match keep_sessions { Some([]) => m.trim_to(0), Some(ids) => m.retain_and_shrink(|k, _| ids.contains(&k.1.as_str())), None => m.trim_to(REST_KEPT) }
@@ -733,39 +693,45 @@ pub fn wanted() -> u64 { WANTED.get() }
 #[inline]
 pub fn is_climbing() -> bool { CLIMBING_COUNT.get() > 0 }
 
-/// Has the open session's partial projection project the rest, and asks for the next frame,
-/// whose build of the timeline shows it ([`wanted`]).
-pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
-    if CLIMBING_COUNT.get() == 0 {
-        return false;
-    }
+fn is_climbing_at(source_id: u64, session: &str, version: Option<u64>) -> bool {
+    let lookup = (source_id, session);
+    SESSIONS.with_borrow(|m| m.get(&lookup as &dyn SessionKey).is_some_and(|k| k.top() > 0 && Some(k.version) == version))
+}
+
+#[inline(never)]
+fn finish_poll(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, k: Session, id: &str) -> bool {
+    let (k, landed) = fill(host, t, inp, k);
+    SESSIONS.with_borrow_mut(|m| {
+        m.insert_or_evict(OwnedSessionKey(host.source_id, id.to_owned()), k);
+        sync_climbing_count(m);
+    });
+    landed
+}
+
+#[inline(never)]
+fn poll_ops(s: &dyn ops::ProjectionOps, tx: &mut rune::Tx) -> bool {
     let Some(id) = s.active_session_id() else { return false };
     let source_id = s.transcript_source_id();
-    let lookup = (source_id, id);
     let version = s.transcript_version(id);
     // A transcript that changed since its timeline last built projects in its next build.
-    if !SESSIONS.with_borrow(|m| m.get(&lookup as &dyn SessionKey).is_some_and(|k| k.top() > 0 && Some(k.version) == version)) {
+    if !is_climbing_at(source_id, id, version) {
         return false;
     }
-    let filled = s.with_transcript(id, |t| {
-        let Some(k) = SESSIONS.with_borrow_mut(|m| {
-            let k = m.remove(&lookup as &dyn SessionKey);
-            sync_climbing_count(m);
-            k
-        }) else {
-            return false;
-        };
-        let inp = Inputs::read(s, t);
-        let (k, landed) = fill(s, t, &inp, k);
-        SESSIONS.with_borrow_mut(|m| {
-            m.insert_or_evict(OwnedSessionKey(source_id, id.to_owned()), k);
-            sync_climbing_count(m);
-        });
-        landed
+    let mut filled = false;
+    s.visit_transcript(id, &mut |t| {
+        let Some(k) = take_session(source_id, id) else { return };
+        let inp = s.read_inputs(t);
+        let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
+        filled = finish_poll(&ProjectHost::for_span(s, t, &inp, false, &changed_from), t, &inp, k, id);
     });
     // Climbing: the next frame projects the next span; nothing shows changed yet.
     tx.wake_after(std::time::Duration::ZERO);
-    if filled != Some(true) { return false; }
+    if !filled { return false; }
     WANTED.set(WANTED.get() + 1);
     true
 }
+
+/// Has the open session's partial projection project the rest, and asks for the next frame,
+/// whose build of the timeline shows it ([`wanted`]).
+#[inline]
+pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool { CLIMBING_COUNT.get() != 0 && poll_ops(s, tx) }

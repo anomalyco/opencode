@@ -11,6 +11,7 @@ use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsFn, JsResult, Val, arg_opt_str, arg_u64, arg_val, json_to_data, map,
 };
 use rune::{KeyEvent, Keybind, Tx};
+use rustc_hash::FxHashMap;
 use crate::plugin_host::{LiveVm, runtime::engine};
 
 mod menus;
@@ -210,7 +211,7 @@ pub(in crate::plugin_host) fn run_fn_impl(app: &mut App, i: usize, f: &JsFn, inp
     struct RestoreDeclined(bool);
     impl Drop for RestoreDeclined { fn drop(&mut self) { DECLINED.set(self.0); } }
     let restore = RestoreDeclined(DECLINED.replace(false));
-    let spawned = cx::enter(app, || script.spawn_fn_with(&wrap, |ctx| vec![f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx))).is_ok();
+    let spawned = cx::enter(app, || script.spawn_fn_with(&wrap, |ctx| [f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx))).is_ok();
     let declined = DECLINED.get();
     drop(restore);
     super::requests::carry_out(app, tx);
@@ -238,7 +239,7 @@ struct ToolScopeEntry {
 #[derive(Default)]
 struct ToolScopeState {
     active: Vec<u64>,
-    in_flight: HashMap<u64, ToolScopeEntry>,
+    in_flight: FxHashMap<u64, ToolScopeEntry>,
 }
 
 #[derive(Clone, Default)]
@@ -453,6 +454,9 @@ pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
 
 /// Whether plugin command `c`'s effective keybind (Settings › Shortcuts override, else default) matches `ev`.
 fn effective_keybind_matches(c: &Cmd, ev: &KeyEvent, tx: &Tx) -> bool {
+    if crate::keymap::types_plain_text_in_field(ev, tx) {
+        return false;
+    }
     crate::keymap::overrides::command(c.id).as_deref().or(c.keybind.as_ref()).is_some_and(|k| k.matches_tx(ev, tx))
 }
 
@@ -467,7 +471,7 @@ fn run_matching_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx, extra: impl Fn(&C
 
 /// A plugin command's keybind.
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(ev.key, rune::Key::Modifier { .. }) {
+    if matches!(ev.key, rune::Key::Modifier { .. }) || crate::keymap::types_plain_text_in_field(ev, tx) {
         return false;
     }
     crate::plugin_host::runtime::boot::adopt_later_for_key(app, ev, tx);
@@ -581,7 +585,7 @@ pub(in crate::plugin_host) fn run_mcp_call_impl(app: &mut App, i: usize, f: &JsF
     let id = app.plugins.next_mcp_call.get() + 1;
     app.plugins.next_mcp_call.set(id);
     app.plugins.mcp_calls.borrow_mut().insert(id, (call, rune::time::Instant::now() + TOOL_TIMEOUT));
-    let spawn_res = cx::enter(app, || script.spawn_fn_with(&wrap, move |ctx| vec![f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(session), ctx.new_str(&caller)], Some(&mut *tx)));
+    let spawn_res = cx::enter(app, || script.spawn_fn_with(&wrap, move |ctx| [f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(session), ctx.new_str(&caller)], Some(&mut *tx)));
     if let Err(e) = spawn_res && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id) { call.respond(McpResult::error(e.message)); }
     super::requests::carry_out(app, tx);
     expire_calls(app, tx);
@@ -729,6 +733,7 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
                 complete: None,
                 keys: None,
                 chord: c.keybind.as_ref().and_then(|k| k.chords().first().copied()),
+                keybind: c.keybind,
                 section: c.section,
                 hidden: c.hidden,
                 follows: c.follows,

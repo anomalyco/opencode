@@ -144,6 +144,41 @@ impl Contribs {
     }
 }
 
+fn prepare_spec_json(
+    ctx: &HostCtx<'_>,
+    obj: Val,
+    type_name: &'static str,
+    knows: fn(&str) -> bool,
+    warn: &dyn Fn(&str),
+) -> serde_json::Value {
+    let data = Data::from_val(ctx, obj);
+    if let Data::Map(fields) = &data {
+        for name in fields.keys().filter(|k| !knows(k)) {
+            warn(&format!("{type_name}: unknown key {name:?}"));
+        }
+    }
+    data.to_json()
+}
+
+fn pin_callbacks(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    callbacks: &[&'static str],
+) -> BTreeMap<&'static str, JsFn> {
+    let mut fns = BTreeMap::new();
+    // A key that takes a value or a function (`enabled`) keeps only a function here; its value
+    // decoded into the spec.
+    for &name in callbacks {
+        let k = ctx.key(name);
+        if let Some(v) = ctx.obj_get(obj, k)
+            && let Some(f) = JsFn::pin(ctx, v)
+        {
+            fns.insert(name, f);
+        }
+    }
+    fns
+}
+
 /// Decodes `obj` as `S` (calling `warn` per unknown key), keeps its functions, and replaces any
 /// earlier contribution with the same key.
 fn push<S: DeserializeOwned + Record>(
@@ -153,26 +188,9 @@ fn push<S: DeserializeOwned + Record>(
     key: &'static str,
     warn: &dyn Fn(&str),
 ) -> JsResult<()> {
-    let data = Data::from_val(ctx, obj);
-    if let Data::Map(fields) = &data {
-        for name in fields.keys().filter(|k| !S::knows(k)) {
-            warn(&format!("{}: unknown key {name:?}", S::NAME));
-        }
-    }
-    let json = data.to_json();
-    let spec: S = S::deserialize(&json)
-        .map_err(|e| JsError::runtime(format!("{}: {e}", S::NAME)))?;
-    let mut fns = BTreeMap::new();
-    // A key that takes a value or a function (`enabled`) keeps only a function here; its value
-    // decoded into the spec.
-    for &name in S::CALLBACKS {
-        let k = ctx.key(name);
-        if let Some(v) = ctx.obj_get(obj, k)
-            && let Some(f) = JsFn::pin(ctx, v)
-        {
-            fns.insert(name, f);
-        }
-    }
+    let json = prepare_spec_json(ctx, obj, S::NAME, S::knows, warn);
+    let spec: S = S::deserialize(&json).map_err(|e| crate::js::decode_err(S::NAME, e))?;
+    let fns = pin_callbacks(ctx, obj, S::CALLBACKS);
     list.retain(|c| c.key != key);
     list.push(Contrib { spec, fns, key });
     Ok(())

@@ -9,35 +9,98 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
-use opencode_plugin_runtime::sidecar_gui::{SidecarGuiContent, SidecarGuiEntry};
+use opencode_kit::path::same_directory_key;
+use opencode_plugin_runtime::sidecar_gui::{
+    PackageReloadRequest, SidecarGuiContent, SidecarGuiEffect, SidecarGuiEntry, SidecarGuiEvent,
+    SidecarGuiMachine, SidecarGuiState,
+};
+use opencode_plugin_runtime::sources::Found;
 use opencode_plugin_spec::Manifest;
 use rune_psychoscript::LogLevel;
 
-use super::super::sources;
-use crate::plugin_host::{Origin, Tier, console, tasks};
+use super::super::sources_host::PluginSourcesEnv;
+use crate::plugin_host::{Origin, Tier, tasks};
+
+#[derive(Clone, Copy)]
+pub(super) struct FetchTag {
+    pub(super) attempt: u64,
+    pub(super) sidecar_gen: u64,
+    pub(super) scope_gen: u64,
+}
 
 #[derive(Clone)]
 pub(super) struct FetchedPackage {
     pub(super) entry: SidecarGuiEntry,
-    pub(super) found: sources::Found,
+    pub(super) found: Found,
+    /// Normalized project scope directory key (`same_directory_key`), or `None` for `home_dir`.
+    pub(super) project_scope_key: Option<String>,
 }
 
 pub(super) enum FetchOutcome {
     Fetched {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
         packages: Vec<FetchedPackage>,
-        incomplete: bool,
+        failed_dirs: BTreeSet<String>,
+        partial_error: Option<String>,
     },
     Unsupported {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
     },
     Failed {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
         error: String,
     },
+}
+
+impl FetchOutcome {
+    pub(super) fn tag(&self) -> FetchTag {
+        match *self {
+            Self::Fetched { tag, .. } | Self::Unsupported { tag } | Self::Failed { tag, .. } => tag,
+        }
+    }
+}
+
+/// Returns `Some(effects)` when `tag` no longer matches the active fetch attempt/generation
+/// (empty effects: ignore and keep the latest fetch) or was superseded by `current_scope_gen`
+/// (emits `FetchSuperseded` to start the latest fetch without touching the current inventory).
+pub(super) fn step_stale_or_superseded(
+    machine: &mut SidecarGuiMachine,
+    tag: FetchTag,
+    current_scope_gen: u64,
+) -> Option<Vec<SidecarGuiEffect>> {
+    let active = match machine.state() {
+        SidecarGuiState::Fetching {
+            attempt,
+            sidecar_gen,
+            ..
+        } => Some((*attempt, *sidecar_gen)),
+        _ => None,
+    };
+    if active != Some((tag.attempt, tag.sidecar_gen)) {
+        Some(Vec::new())
+    } else if tag.scope_gen != current_scope_gen || tag.sidecar_gen != current_scope_gen {
+        Some(machine.step(SidecarGuiEvent::FetchSuperseded {
+            attempt: tag.attempt,
+            stamp: current_scope_gen,
+        }))
+    } else {
+        None
+    }
+}
+
+/// Returns the active manual-reload plugin IDs whose exact owner was retained from a failed dir.
+pub(super) fn retained_reload_ids(
+    state: &SidecarGuiState,
+    mut matches_retained: impl FnMut(&str, &PackageReloadRequest) -> bool,
+) -> BTreeSet<String> {
+    let SidecarGuiState::Fetching { active_reloads, .. } = state else {
+        return BTreeSet::new();
+    };
+    active_reloads
+        .iter()
+        .filter(|(id, req)| matches_retained(id, req))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// Resolved, immutable snapshot of one `Tier::Package` plugin after deterministic collision
@@ -54,8 +117,8 @@ pub(super) struct PackageSnapshot {
 }
 
 impl PackageSnapshot {
-    pub(super) fn into_found(&self) -> sources::Found {
-        sources::Found {
+    pub(super) fn into_found(&self) -> Found {
+        Found {
             manifest: self.manifest.clone(),
             origin: self.origin.clone(),
             tier: Tier::Package,
@@ -107,7 +170,7 @@ pub(super) fn has_pending_outcomes() -> bool {
     PENDING_FLAG.load(Ordering::Acquire)
 }
 
-fn push_outcome(outcome: FetchOutcome, waker: Option<&rune::Waker>) {
+fn push_outcome(outcome: FetchOutcome, waker: Option<&rune::Waker>, wake_all_windows: fn()) {
     {
         let mut q = outcomes_queue().lock().unwrap_or_else(|e| e.into_inner());
         q.push(outcome);
@@ -116,7 +179,7 @@ fn push_outcome(outcome: FetchOutcome, waker: Option<&rune::Waker>) {
     if let Some(w) = waker {
         w();
     }
-    crate::windows::wake_all_windows();
+    wake_all_windows();
 }
 
 pub(super) fn take_outcomes() -> Vec<FetchOutcome> {
@@ -132,8 +195,8 @@ pub(super) fn take_outcomes() -> Vec<FetchOutcome> {
 /// Resolves a required absolute user home directory for global-only sidecar discovery.
 /// Returns `None` if unavailable so discovery never falls back to an unscoped `dir: None`
 /// request that could leak an adopted daemon's working-directory `.opencode/opencode.json`.
-pub(super) fn require_home_dir() -> Option<String> {
-    let home = crate::dirs::home();
+pub(super) fn require_home_dir(env: PluginSourcesEnv) -> Option<String> {
+    let home = (env.home_dir)();
     let trimmed = home.trim();
     if trimmed.is_empty() || !Path::new(trimmed).is_absolute() {
         return None;
@@ -141,17 +204,121 @@ pub(super) fn require_home_dir() -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Tracks the active local-sidecar directories contributed by each live window so the
+/// process-wide coordinator merges them into a single sorted, deduplicated set with a strictly
+/// monotonic generation counter (preventing sibling windows on different projects from
+/// ping-ponging `SidecarGuiMachine`).
+#[derive(Default)]
+pub(super) struct ScopeTracker {
+    next_window_id: u64,
+    scope_gen: u64,
+    last_sidecar_stamp: Option<u64>,
+    window_dirs: BTreeMap<u64, Vec<String>>,
+    active_dirs: Vec<String>,
+    active_keys: BTreeSet<String>,
+}
+
+impl ScopeTracker {
+    pub(super) fn alloc_window_id(&mut self) -> u64 {
+        self.next_window_id = self.next_window_id.wrapping_add(1).max(1);
+        self.next_window_id
+    }
+
+    pub(super) fn set_window_dirs(&mut self, window_id: u64, dirs: Vec<String>) {
+        let changed = if dirs.is_empty() {
+            self.window_dirs.remove(&window_id).is_some()
+        } else if self.window_dirs.get(&window_id) == Some(&dirs) {
+            false
+        } else {
+            self.window_dirs.insert(window_id, dirs);
+            true
+        };
+        if changed {
+            self.rebuild_active_dirs();
+        }
+    }
+
+    pub(super) fn remove_window(&mut self, window_id: u64) {
+        if self.window_dirs.remove(&window_id).is_some() {
+            self.rebuild_active_dirs();
+        }
+    }
+
+    pub(super) fn stamp_if_unchanged(&self, raw: u64) -> Option<u64> {
+        (self.last_sidecar_stamp == Some(raw)).then_some(self.scope_gen)
+    }
+
+    pub(super) fn sync_sidecar_stamp(&mut self, raw: u64) -> u64 {
+        if self.last_sidecar_stamp != Some(raw) {
+            self.last_sidecar_stamp = Some(raw);
+            self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+        }
+        self.scope_gen
+    }
+
+    pub(super) fn snapshot(&self) -> (Vec<String>, u64) {
+        (self.active_dirs.clone(), self.scope_gen)
+    }
+
+    pub(super) fn contains_dir_key(&self, key: &str) -> bool {
+        self.active_keys.contains(key)
+    }
+
+    fn rebuild_active_dirs(&mut self) {
+        let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+        for dirs in self.window_dirs.values() {
+            for d in dirs {
+                by_key
+                    .entry(same_directory_key(d))
+                    .or_insert_with(|| d.clone());
+            }
+        }
+        let next_keys: BTreeSet<String> = by_key.keys().cloned().collect();
+        let next: Vec<String> = by_key.into_values().collect();
+        if next != self.active_dirs || next_keys != self.active_keys {
+            self.active_dirs = next;
+            self.active_keys = next_keys;
+            self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+        }
+    }
+}
+
+/// Preserves previously fetched packages whose normalized project scope directory failed during
+/// this fetch and remains in the active scope, while letting packages from dropped or
+/// successfully scanned directories be removed. Returns the retained `server_id`s.
+pub(super) fn retain_failed_scope_packages(
+    packages: &mut Vec<FetchedPackage>,
+    prev_fetched: &BTreeMap<String, FetchedPackage>,
+    failed_dirs: &BTreeSet<String>,
+    scopes: &ScopeTracker,
+) -> BTreeSet<String> {
+    let seen: BTreeSet<String> = packages.iter().map(|p| p.entry.server_id.clone()).collect();
+    let mut retained = BTreeSet::new();
+    for (sid, prev) in prev_fetched {
+        if !seen.contains(sid)
+            && prev
+                .project_scope_key
+                .as_deref()
+                .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key))
+        {
+            retained.insert(sid.clone());
+            packages.push(prev.clone());
+        }
+    }
+    retained
+}
+
 pub(super) fn spawn_fetch(
     server: opencode_kit::client::Server,
     home_dir: String,
     project_dirs: Vec<String>,
-    attempt: u64,
-    sidecar_gen: u64,
+    tag: FetchTag,
     waker: Option<rune::Waker>,
+    wake_all_windows: fn(),
 ) {
     tasks::run_async(async move {
-        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, attempt, sidecar_gen).await;
-        push_outcome(outcome, waker.as_ref());
+        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, tag).await;
+        push_outcome(outcome, waker.as_ref(), wake_all_windows);
     });
 }
 
@@ -159,28 +326,24 @@ async fn fetch_on_worker(
     server: &opencode_kit::client::Server,
     home_dir: &str,
     project_dirs: &[String],
-    attempt: u64,
-    sidecar_gen: u64,
+    tag: FetchTag,
 ) -> FetchOutcome {
     let plugins = match server.list_plugins(Some(home_dir)).await {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
-            return FetchOutcome::Unsupported {
-                attempt,
-                sidecar_gen,
-            };
+            return FetchOutcome::Unsupported { tag };
         }
         Err(err) => {
             return FetchOutcome::Failed {
-                attempt,
-                sidecar_gen,
+                tag,
                 error: err.to_string(),
             };
         }
     };
-    // Collect active GUI plugin candidates starting with `home_dir`, then explicit open local
-    // project roots (always scoped to an absolute directory, never `None`). Deduplicate by
-    // `server_id` first (home wins over duplicate) and by canonical `desc.directory` once fetched.
+    // Collect active GUI plugin candidates starting with `home_dir`, then active local-sidecar
+    // directories (routed session/draft and busy tabs, always absolute and never `None`).
+    // Deduplicate by `server_id` first (home wins over duplicate) and by canonical `desc.directory`
+    // once fetched.
     let mut candidates: Vec<(String, String, String)> = plugins
         .iter()
         .filter(|p| p.features.gui && matches!(p.state, PluginState::Active))
@@ -189,13 +352,15 @@ async fn fetch_on_worker(
             Some((id.to_owned(), home_dir.to_owned(), format_provenance(p, id)))
         })
         .collect();
-    let mut incomplete = false;
-    for dir in project_dirs.into_iter().take(64) {
+    let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut first_error: Option<String> = None;
+    for dir in project_dirs.iter().take(64) {
         let list = match server.list_plugins(Some(dir.as_str())).await {
             Ok(PluginEndpoint::Supported(list)) => list,
             Ok(PluginEndpoint::Unsupported) => continue,
-            Err(_) => {
-                incomplete = true;
+            Err(err) => {
+                failed_dirs.insert(same_directory_key(dir));
+                first_error.get_or_insert_with(|| format!("GET /api/plugin ({dir}): {err}"));
                 continue;
             }
         };
@@ -221,10 +386,7 @@ async fn fetch_on_worker(
         match server.plugin_gui(Some(scope_dir.as_str()), &server_id).await {
             Ok(PluginEndpoint::Unsupported) => {
                 if is_home {
-                    return FetchOutcome::Unsupported {
-                        attempt,
-                        sidecar_gen,
-                    };
+                    return FetchOutcome::Unsupported { tag };
                 }
                 continue;
             }
@@ -265,26 +427,37 @@ async fn fetch_on_worker(
                         content,
                     },
                     found,
+                    project_scope_key: (!is_home).then(|| same_directory_key(&scope_dir)),
                 });
             }
             Err(err) => {
                 if !is_home {
-                    incomplete = true;
+                    failed_dirs.insert(same_directory_key(&scope_dir));
+                    first_error.get_or_insert_with(|| {
+                        format!("GET /api/plugin/gui ({server_id}, {scope_dir}): {err}")
+                    });
                     continue;
                 }
                 return FetchOutcome::Failed {
-                    attempt,
-                    sidecar_gen,
+                    tag,
                     error: format!("GET /api/plugin/gui ({server_id}): {err}"),
                 };
             }
         }
     }
+    let partial_error = first_error.map(|first| {
+        let extra = failed_dirs.len().saturating_sub(1);
+        if extra == 0 {
+            first
+        } else {
+            format!("{first} (+{extra} more project directories)")
+        }
+    });
     FetchOutcome::Fetched {
-        attempt,
-        sidecar_gen,
+        tag,
         packages,
-        incomplete,
+        failed_dirs,
+        partial_error,
     }
 }
 
@@ -309,7 +482,7 @@ fn read_package_folder(
     provenance: &str,
     dir: &Path,
     options: &serde_json::Value,
-) -> sources::Found {
+) -> Found {
     if let Some(mut found) = opencode_plugin_runtime::sources::read(Tier::Package, dir) {
         if found.error.is_none() && found.tier.needs_trust() {
             found.hash = Some(found.origin.content_hash());
@@ -318,7 +491,7 @@ fn read_package_folder(
         found.provenance = Some(provenance.to_owned());
         return found;
     }
-    sources::Found {
+    Found {
         manifest: opencode_plugin_runtime::sources::placeholder_manifest(
             &sanitize_id(server_id),
             server_id,
@@ -358,6 +531,7 @@ fn alloc_refusal_id(
     server_id: &str,
     claimed_real: &BTreeMap<String, String>,
     reserved_refusals: &mut BTreeSet<String>,
+    is_builtin_id: fn(&str) -> bool,
 ) -> String {
     let prefix = "pkg-conflict-";
     let slug = sanitize_id(server_id);
@@ -377,7 +551,7 @@ fn alloc_refusal_id(
         !real.contains_key(cand)
             && !refused.contains(cand)
             && cand != "opencode"
-            && !sources::builtin_ids().any(|b| b == cand)
+            && !is_builtin_id(cand)
     };
     if is_free(&base, claimed_real, reserved_refusals) {
         reserved_refusals.insert(base.clone());
@@ -411,6 +585,7 @@ fn alloc_refusal_id(
 pub(super) fn resolve_packages(
     fetched: &BTreeMap<String, FetchedPackage>,
     log_conflicts: bool,
+    env: PluginSourcesEnv,
 ) -> BTreeMap<String, PackageSnapshot> {
     // Pass 1: reserve every valid, non-builtin real manifest ID across the entire set.
     let mut claimed_real: BTreeMap<String, String> = BTreeMap::new();
@@ -419,7 +594,7 @@ pub(super) fn resolve_packages(
             continue;
         }
         let raw_id = pkg.found.manifest.id.as_str();
-        if raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id) {
+        if raw_id == "opencode" || (env.is_builtin_id)(raw_id) {
             continue;
         }
         claimed_real
@@ -435,21 +610,31 @@ pub(super) fn resolve_packages(
         let found = &pkg.found;
         let entry = &pkg.entry;
         let raw_id = found.manifest.id.as_str();
-        let is_builtin = raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id);
+        let is_builtin = raw_id == "opencode" || (env.is_builtin_id)(raw_id);
 
         let (plugin_id, manifest, error, hash) = if let Some(ref read_err) = found.error {
-            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let cid = alloc_refusal_id(
+                server_id,
+                &claimed_real,
+                &mut reserved_refusals,
+                env.is_builtin_id,
+            );
             let mut m = found.manifest.clone();
             m.id = cid.clone();
             (cid, m, Some(read_err.clone()), None)
         } else if is_builtin {
-            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let cid = alloc_refusal_id(
+                server_id,
+                &claimed_real,
+                &mut reserved_refusals,
+                env.is_builtin_id,
+            );
             let msg = format!(
                 "Package {} declared id {:?}, which conflicts with a built-in plugin",
                 entry.provenance, raw_id
             );
             if log_conflicts {
-                console::push(&cid, LogLevel::Error, &msg);
+                (env.console_push)(&cid, LogLevel::Error, &msg);
             }
             let mut m = found.manifest.clone();
             m.id = cid.clone();
@@ -458,13 +643,18 @@ pub(super) fn resolve_packages(
             .get(raw_id)
             .filter(|owner| owner.as_str() != server_id.as_str())
         {
-            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let cid = alloc_refusal_id(
+                server_id,
+                &claimed_real,
+                &mut reserved_refusals,
+                env.is_builtin_id,
+            );
             let msg = format!(
                 "Package {} declared duplicate id {:?} (already claimed by {owner})",
                 entry.provenance, raw_id
             );
             if log_conflicts {
-                console::push(&cid, LogLevel::Error, &msg);
+                (env.console_push)(&cid, LogLevel::Error, &msg);
             }
             let mut m = found.manifest.clone();
             m.id = cid.clone();

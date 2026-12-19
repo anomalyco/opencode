@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use rune::{El, ScrollAnchor, Tracked, Tx};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::index::fences::FenceSyntaxCache;
 use super::index::{HeadingEntry, VirtualDoc};
@@ -186,7 +186,7 @@ pub(super) struct DocRecall {
     read_w_rev: Tracked<()>,
     /// Laid-out content `(y, h)` recorded on layout.
     content_yh: Cell<(f32, f32)>,
-    rows: RefCell<HashMap<u32, RowMark>>,
+    rows: RefCell<FxHashMap<u32, RowMark>>,
     visible: Cell<(u32, u32)>,
     tick: Cell<u64>,
     anchor: Cell<AnchorState>,

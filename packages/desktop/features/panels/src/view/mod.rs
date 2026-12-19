@@ -174,9 +174,13 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     }
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
+    let side_flying = side.is_side_flying();
+    if side_flying {
+        rune::Tracked::token(&side.live_size.side_motion.settled).record();
+    }
     // Hold only the estimates during live layout. Mounted text wraps at the real
     // width; removing the marker on release or landing refreshes cold row heights.
-    let estimate = if resizing_w || host.sidebar_flying() {
+    let estimate = if resizing_w || host.sidebar_flying() || side_flying {
         let key = "timeline-estimate-width";
         rune::memo::layout_with(key, |r| r[2])
             .or_else(|| rune::memo::layout_with("timeline", |r| r[2]))

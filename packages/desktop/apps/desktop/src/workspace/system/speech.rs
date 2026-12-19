@@ -11,7 +11,7 @@
 //!
 //! None of it runs while no assistive technology reads the window (`Tx::assistive_technology`).
 
-use std::cell::Cell;
+use std::{cell::Cell, collections::VecDeque};
 
 use rune::{LiveRegion, Tracked, Tx};
 use serde_json::Value;
@@ -25,7 +25,9 @@ const TOOL_GAP: f64 = 4.0;
 const REPLY_MAX: usize = 1000;
 /// How long late text deltas must pause after `session.execution.succeeded` before announcing once.
 const REPLY_QUIET: f64 = 0.25;
-
+/// Early announcements buffered while `Mode::Silent` waits for lazy assistive-tech activation.
+const EARLY_CAP: usize = 4;
+const EARLY_TTL: f64 = 3.0;
 
 /// The open session's run, as speech follows it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,22 +85,21 @@ pub struct Speech {
 
 pub(crate) static SPEECH: opencode_kernel::Slot<Speech> = opencode_kernel::Slot::new();
 
-#[derive(Debug, Default)]
-enum Mode {
-    #[default]
-    Silent,
-    Listening(Box<Listening>),
-}
-
-enum ModeEvent {
-    Assistive(bool),
-}
+#[derive(Debug)]
+enum Mode { Silent(VecDeque<(Say, f64)>), Listening(Box<Listening>) }
+impl Default for Mode { fn default() -> Self { Self::Silent(VecDeque::new()) } }
+enum ModeEvent { Assistive(bool) }
 
 impl Mode {
-    fn step(&mut self, event: ModeEvent) {
-        match (&self, event) {
-            (Self::Silent, ModeEvent::Assistive(true)) => *self = Self::Listening(Box::default()),
-            (Self::Listening(_), ModeEvent::Assistive(false)) => *self = Self::Silent,
+    fn step(&mut self, event: ModeEvent, now: f64) {
+        match event {
+            ModeEvent::Assistive(true) if matches!(self, Self::Silent(_)) => {
+                let Self::Silent(early) = std::mem::take(self) else { return };
+                let mut l = Box::<Listening>::default();
+                l.queued.extend(early.into_iter().filter(|(_, at)| (0.0..=EARLY_TTL).contains(&(now - *at))).map(|(s, _)| s));
+                *self = Self::Listening(l);
+            }
+            ModeEvent::Assistive(false) if matches!(self, Self::Listening(_)) => *self = Self::default(),
             _ => {}
         }
     }
@@ -136,6 +137,7 @@ fn current_dock_stamp(app: &App) -> DockStamp {
 #[derive(Debug, Default)]
 struct Listening {
     turn: Turn,
+    viewed: Option<String>,
     queued: Vec<Say>,
     /// Focus was in the prompt, or nowhere, at the last poll: a request that replaces the prompt
     /// may take it.
@@ -300,29 +302,29 @@ const OUTPUT_QUIET: f64 = 0.4;
 const OUTPUT_LINES: usize = 5;
 
 impl Speech {
-    /// Queues `words` for the next poll (a toast's message).
-    pub fn say(&mut self, words: String, how: LiveRegion) {
-        if let Mode::Listening(l) = &mut self.mode
-            && !words.trim().is_empty()
-        {
-            l.queued.push(Say { words, how });
+    /// Queues `words` for the next poll (a toast's message), buffering up to `EARLY_CAP` while silent.
+    pub fn say(&mut self, words: String, how: LiveRegion, now: f64) {
+        if words.trim().is_empty() { return; }
+        match &mut self.mode {
+            Mode::Listening(l) => l.queued.push(Say { words, how }),
+            Mode::Silent(early) => {
+                if early.len() >= EARLY_CAP { early.pop_front(); }
+                early.push_back((Say { words, how }, now));
+            }
         }
     }
 
     /// The last thing queued interrupts rather than waits (a failure's toast).
     pub fn urgent(&mut self) {
-        if let Mode::Listening(l) = &mut self.mode
-            && let Some(say) = l.queued.last_mut()
-        {
-            say.how = LiveRegion::Assertive;
-        }
+        let last = match &mut self.mode {
+            Mode::Listening(l) => l.queued.last_mut(),
+            Mode::Silent(early) => early.back_mut().map(|(s, _)| s),
+        };
+        if let Some(say) = last { say.how = LiveRegion::Assertive; }
     }
 
     fn tool_name(&self, session: &str, id: &str) -> Option<&str> {
-        match &self.mode {
-            Mode::Listening(l) => l.turn.tool_name(session, id),
-            Mode::Silent => None,
-        }
+        match &self.mode { Mode::Listening(l) => l.turn.tool_name(session, id), Mode::Silent(_) => None }
     }
 }
 
@@ -360,7 +362,7 @@ pub fn step(turn: Turn, heard: Heard) -> (Turn, Option<Say>) {
         (turn, Heard::AskedElsewhere { words }) => (turn, assertive(words)),
         (turn, Heard::Elsewhere { title, failed }) => {
             let words = if failed { opencode_i18n::t!("sidebar.inbox.announce.failed", title = title) } else { opencode_i18n::t!("sidebar.inbox.announce.done", title = title) };
-            (turn, polite(words))
+            (turn, if failed { assertive(words) } else { polite(words) })
         }
         (turn, _) => (turn, None),
     }
@@ -386,10 +388,14 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
         }
     }
     if !listening_untracked(app) {
+        if matches!(ty, "session.execution.failed" | "permission.asked" | "form.created")
+            && let Some(heard) = hear(app, ty, data, sid)
+            && let (_, Some(s)) = step(Turn::Working { session: sid.to_owned(), said: None, tools: Vec::new() }, heard)
+        { let now = *app.clock; app.kernel.slots.get_mut(&SPEECH).say(s.words, s.how, now); }
         return;
     }
     if crate::flag("--log-speech") && (ty.starts_with("session.") || ty.ends_with(".asked") || ty.starts_with("form.")) {
-        eprintln!("speech: {ty} session {sid:?} open {:?}", open_root(app));
+        eprintln!("speech: {ty} session {sid:?} open {:?}", open_session(app));
     }
     if matches!(ty, "session.text.started" | "session.text.delta" | "session.text.ended" | "session.step.streamed")
         && matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid))
@@ -404,6 +410,7 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
             }
         } else {
             let now = *app.clock;
+            if !matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid && p.saw_delta_at != Some(now))) { return; }
             if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode && let Some(p) = &mut l.awaiting_reply && p.session == sid {
                 p.saw_delta_at = Some(now);
             }
@@ -443,6 +450,14 @@ pub fn listening(app: &App) -> bool {
     matches!(app.kernel.slots.get(&SPEECH).mode, Mode::Listening(_))
 }
 
+/// Seeds or resets `turn` silently when listening starts or the routed session changes.
+fn sync_viewed(l: &mut Listening, viewed: Option<String>, busy: bool) {
+    let keep = busy && matches!(&l.turn, Turn::Working { session, .. } if Some(session.as_str()) == viewed.as_deref());
+    if !keep { l.turn = match (&viewed, busy) { (Some(s), true) => Turn::Working { session: s.clone(), said: None, tools: Vec::new() }, _ => Turn::Idle }; }
+    if l.awaiting_reply.as_ref().is_some_and(|p| Some(p.session.as_str()) != viewed.as_deref()) { l.awaiting_reply = None; }
+    l.viewed = viewed;
+}
+
 #[inline]
 fn listening_untracked(app: &App) -> bool {
     matches!(app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(_))
@@ -458,50 +473,34 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
     {
         tx.focus_when_shown(key, tx.focus_visible());
     }
-    let is_listening = tx.assistive_technology();
+    let (is_listening, now) = (tx.assistive_technology(), *app.clock);
     if !is_listening {
-        if listening_untracked(app) {
-            app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(false));
-        }
+        if listening_untracked(app) { app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(false), now); }
         return;
     }
-    if !listening_untracked(app) {
-        let busy_root = open_root(app).filter(|r| app.busy(r));
+    let was_listening = listening_untracked(app);
+    let route_changed = !was_listening || matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.viewed.as_deref() != open_session(app));
+    if route_changed {
+        let viewed = open_session(app).map(str::to_owned);
+        let busy = viewed.as_deref().is_some_and(|s| app.busy(s));
         let speech = app.kernel.slots.get_mut(&SPEECH);
-        speech.mode.step(ModeEvent::Assistive(true));
-        if let Some(session) = busy_root
-            && let Mode::Listening(l) = &mut speech.mode
-        {
-            // Seed mid-run state silently so completion announces without a bogus "started" cue.
-            l.turn = Turn::Working { session, said: None, tools: Vec::new() };
-        }
+        if !was_listening { speech.mode.step(ModeEvent::Assistive(true), now); }
+        if let Mode::Listening(l) = &mut speech.mode { sync_viewed(l, viewed, busy); }
     }
     let dock_stamp = current_dock_stamp(app);
-    let check_dock = matches!(
-        &app.kernel.slots.untracked(&SPEECH).mode,
-        Mode::Listening(l) if l.dock_stamp.get() != Some(dock_stamp)
-    );
+    let check_dock = matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.dock_stamp.get() != Some(dock_stamp));
     if check_dock {
         let shown = dock_request(app);
         let dock_changed = match &app.kernel.slots.untracked(&SPEECH).mode {
-            Mode::Listening(l) => {
-                l.dock_stamp.set(Some(dock_stamp));
-                shown.as_ref().map(|(id, _, _)| id) != l.dock.as_ref()
-            }
-            Mode::Silent => false,
+            Mode::Listening(l) => { l.dock_stamp.set(Some(dock_stamp)); shown.as_ref().map(|(id, _, _)| id) != l.dock.as_ref() }
+            Mode::Silent(_) => false,
         };
-        if dock_changed
-            && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode
-        {
+        if dock_changed && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
             if let Some((id, words, focus)) = shown {
                 l.queued.push(Say { words, how: LiveRegion::Assertive });
-                if l.in_prompt {
-                    tx.focus(focus, tx.focus_visible());
-                }
+                if l.in_prompt { tx.focus(focus, tx.focus_visible()); }
                 l.dock = Some(id);
-            } else {
-                l.dock = None;
-            }
+            } else { l.dock = None; }
         }
     }
     terminal_output(app, tx);
@@ -513,7 +512,7 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
     let queued = if has_queued {
         match &mut app.kernel.slots.get_mut(&SPEECH).mode {
             Mode::Listening(l) => std::mem::take(&mut l.queued),
-            Mode::Silent => Vec::new(),
+            Mode::Silent(_) => Vec::new(),
         }
     } else {
         Vec::new()
@@ -673,18 +672,17 @@ fn permission_words(action: &str, target: Option<&str>) -> String {
     out
 }
 
-fn open_root(app: &App) -> Option<String> {
-    match &*app.route {
-        crate::Route::Session { id, .. } => Some(app.root_of(id).to_owned()),
-        _ => None,
-    }
+fn open_session(app: &App) -> Option<&str> {
+    match &*app.route { crate::Route::Session { id, .. } => Some(id.as_str()), _ => None }
 }
+fn open_root(app: &App) -> Option<String> { open_session(app).map(|id| app.root_of(id).to_owned()) }
 
 fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
     if crate::servers::registry::is_hidden(app, crate::servers::runtime::active(app)) {
         return None;
     }
-    let open = open_root(app).is_some_and(|r| r == sid);
+    let open = open_session(app) == Some(sid);
+    let open_family = open || open_root(app).as_deref() == Some(app.root_of(sid));
     let session = sid.to_owned();
     let eligible = || app.session_alert_title(sid).is_some();
     let family_eligible = || app.session_alert_title(sid).is_some() || app.session_alert_title(app.root_of(sid)).is_some();
@@ -707,7 +705,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
             Heard::Elsewhere { title, failed: ty == "session.execution.failed" }
         }
         // The open page's own requests are said as its dock shows them (`poll`).
-        "permission.asked" if !open && family_eligible() => {
+        "permission.asked" if !open_family && family_eligible() => {
             let unattended = data["metadata"]["unattended"].as_bool() == Some(true);
             let target = unattended
                 .then(|| {
@@ -720,7 +718,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
             Heard::AskedElsewhere { words: format!("{title}: {}", permission_words(data["action"].as_str().unwrap_or(""), target)) }
         }
-        "form.created" if !open && family_eligible() => {
+        "form.created" if !open_family && family_eligible() => {
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
             Heard::AskedElsewhere { words: opencode_i18n::t!("sidebar.inbox.announce.input", title = title) }
         }
@@ -731,10 +729,10 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
 fn pending_reply(app: &mut App, tx: &mut Tx) {
     let state = match &app.kernel.slots.untracked(&SPEECH).mode {
         Mode::Listening(l) => l.awaiting_reply.as_ref().map(|p| (p.session.clone(), p.saw_delta_at)),
-        Mode::Silent => None,
+        Mode::Silent(_) => None,
     };
     let Some((session, saw_delta_at)) = state else { return };
-    if open_root(app).as_deref() != Some(session.as_str()) {
+    if open_session(app) != Some(session.as_str()) {
         if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode { l.awaiting_reply = None; }
         return;
     }

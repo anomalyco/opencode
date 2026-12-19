@@ -274,7 +274,8 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
                 let status = match &kinds {
                     // A folder holding changes shows no letter (Pierre hides its git lane).
                     Some(k) => k.get(tr.id).filter(|_| !node.dir).and_then(|k| kind_status(k)),
-                    None => s.review_file_status(&sid_rows, tr.id),
+                    None if !node.dir => s.review_file_status(&sid_rows, tr.id),
+                    None => None,
                 };
                 let active = act_owned.as_deref() == Some(tr.id);
                 let is_dir = node.dir;

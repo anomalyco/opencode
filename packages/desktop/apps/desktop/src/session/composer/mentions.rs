@@ -52,7 +52,7 @@ pub(crate) fn forget_server(app: &mut App, key: &opencode_kit::servers::ServerKe
 }
 
 /// Resolves the active composer directory for the current route and active server peer.
-fn composer_dir(app: &App) -> Option<&str> {
+pub(crate) fn composer_dir(app: &App) -> Option<&str> {
     let live = app.live();
     let server = crate::servers::runtime::active(app);
     match &*app.route {
@@ -186,6 +186,13 @@ impl MentionsHost for App {
             0u8.hash(&mut h);
         }
         let attach = self.composer_ext.attach.queue_tracked();
+        // `Tracked::version` does not record a reactive read; dereference `attach` so adding the
+        // first attachment wakes cache-hit views, and `self.composer` only while attachments exist
+        // (when `attachment_mention_labels` depends on composer pills).
+        let has_attachments = !attach.files.is_empty() || !attach.paths.is_empty();
+        if has_attachments {
+            let _ = &*self.composer;
+        }
         (
             h.finish().max(1),
             rune::Tracked::id(attach) ^ rune::Tracked::version(attach).rotate_left(17),

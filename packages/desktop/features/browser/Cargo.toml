@@ -1,0 +1,47 @@
+[package]
+name = "opencode-feature-browser"
+version = "0.0.1"
+description = "Embedded Chromium browser pane state, link routing, persistence, previews, extensions, prompts, and experimental.browser RPC driver for OpenCode (Rune)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Heap-size attribution helpers and the `perf.toggle` default keybind used when `opencode-desktop` enables `perf-monitor`.
+perf-monitor = []
+
+[dependencies]
+browser-policy = { path = "../../crates/browser-policy" }
+opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-kernel = { path = "../../crates/opencode-kernel" }
+rune.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64.workspace = true
+browser-extensions = { path = "../../crates/browser-extensions" }
+browser-pane = { path = "../../crates/browser-pane" }
+getrandom = "0.4"
+jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
+opencode-kit = { path = "../../crates/opencode-kit" }
+opencode-platform = { path = "../../crates/opencode-platform" }
+opencode-servers = { path = "../../crates/opencode-servers" }
+opencode-storage = { path = "../../crates/opencode-storage" }
+opencode-ui = { path = "../../crates/opencode-ui" }
+procwatch.workspace = true
+rune = { workspace = true, features = ["jpeg", "png"] }
+rune-codecs.workspace = true
+rune-deflate.workspace = true
+rune-jpeg.workspace = true
+rune-kit.workspace = true
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
+rune-theme-opencode.workspace = true
+rustc-hash.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+url.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
+
+[lints]
+workspace = true

@@ -7,6 +7,7 @@ use opencode_ui::keymap::{self, Bind};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self, MENU, Opt};
 use opencode_ui::style::UI;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 use rune::{Align, Anim, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use rune_knobs::Knobs;
@@ -105,11 +106,11 @@ pub fn designated_pose_pane(
                 .iter()
                 .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom));
 
-    let empty_tabs = SessionTabs::default();
-    let stored = side
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = side.sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let launcher_on = launcher_pose_scroll(host.knobs());
 
     let candidate = |pane: SessionPane| -> Option<PosePaneTarget> {
@@ -355,11 +356,11 @@ fn launcher_layer_id(
     (vp_w, vp_h, list_w, list_h, env_scale): (f32, f32, f32, f32, f32),
 ) -> RetainedLayerId {
     let side = host.side();
-    let empty_tabs = SessionTabs::default();
-    let stored = side
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = side.sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let pane_active = crate::keys::closing_side_entry(host, reg, pane)
         .map(|e| e.key.clone())
         .or_else(|| reg.pane_active(pane, stored));
@@ -429,8 +430,7 @@ fn launcher_card_shell(
     }
 
     // `LauncherRow`: 41 tall, 8 corners, a 0.5 `border-base` edge on `layer-01`.
-    let mut card = row()
-        .key(format!("side-launch-{plugin}-{}", desc.id))
+    let mut card = with_stack_key_parts(&["side-launch-", plugin, "-", desc.id], |k| row().key(k))
         .role("button")
         .label(desc.title.clone())
         .w_full()

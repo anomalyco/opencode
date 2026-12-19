@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use rune::{El, Tx, row, text};
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI_SMALL;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use super::{AfterCheck, Phase, SendFailedHost, State};
 
@@ -141,7 +142,7 @@ pub fn footer_version(host: &dyn SendFailedHost, id: &str) -> u64 {
 /// Status line under a user prompt bubble while sending, waiting, checking delivery, or failed.
 pub fn footer<H: SendFailedHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
     let spec = footer_spec(host, id)?;
-    let mut line = row().key(format!("send-status-{id}")).h(20.0).gap(8.0).center_y().child(text(spec.label).font(UI_SMALL).color(p.faint));
+    let mut line = with_prefixed_key("send-status-", id, |k| row().key(k)).h(20.0).gap(8.0).center_y().child(text(spec.label).font(UI_SMALL).color(p.faint));
     match spec.actions {
         FooterActions::None => {}
         FooterActions::OutboxRetry => {

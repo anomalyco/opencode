@@ -40,13 +40,39 @@ struct Blit {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy)]
 struct SlotUniform {
     rect: [f32; 4],
     clip: [f32; 4],
     pass: [f32; 4],
     fade: [u32; 4],
     flags: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<SlotUniform>() == 80);
+
+impl SlotUniform {
+    fn to_le_bytes(self) -> [u8; 80] {
+        let mut out = [0u8; 80];
+        write_f32_4(&mut out[0..16], self.rect);
+        write_f32_4(&mut out[16..32], self.clip);
+        write_f32_4(&mut out[32..48], self.pass);
+        write_u32_4(&mut out[48..64], self.fade);
+        write_f32_4(&mut out[64..80], self.flags);
+        out
+    }
+}
+
+fn write_f32_4(dst: &mut [u8], src: [f32; 4]) {
+    for (chunk, v) in dst.chunks_exact_mut(4).zip(src) {
+        chunk.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn write_u32_4(dst: &mut [u8], src: [u32; 4]) {
+    for (chunk, v) in dst.chunks_exact_mut(4).zip(src) {
+        chunk.copy_from_slice(&v.to_le_bytes());
+    }
 }
 
 impl OfficeCompositor {
@@ -209,7 +235,7 @@ impl OfficeCompositor {
             registry::fail_marks(&[site.mark], &reason);
             return;
         }
-        queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
+        queue.write_buffer(&target.uniform, 0, &uniform.to_le_bytes());
         pass.set_pipeline(gpu.blit.pipeline(device, format));
         pass.set_bind_group(0, &target.bind, &[]);
         pass.draw(0..4, 0..1);

@@ -25,6 +25,44 @@ fn fnv1a_128_field(h: &mut u128, bytes: &[u8]) {
     }
 }
 
+fn unsupported_toml_value() -> serde_json::Value {
+    // Private 1-key object (not `Null`, which `Option<T>` accepts as `None`) so Serde's
+    // `IgnoredAny` skips unknown fields while every known `Manifest` field rejects it.
+    // Safe only while `Manifest` and its nested structs lack `Value`/map or all-default structs.
+    let mut map = serde_json::Map::with_capacity(1);
+    map.insert("$__toml_unsupported".to_owned(), serde_json::Value::Null);
+    serde_json::Value::Object(map)
+}
+
+fn toml_to_json(mut value: rune_toml::Value) -> serde_json::Value {
+    // `rune_toml::Value` implements iterative `Drop`, so move payloads out via `&mut`.
+    match &mut value {
+        rune_toml::Value::String(s) => serde_json::Value::String(std::mem::take(s)),
+        rune_toml::Value::Integer(n) => serde_json::Value::Number((*n).into()),
+        rune_toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map_or_else(unsupported_toml_value, serde_json::Value::Number),
+        rune_toml::Value::Bool(b) => serde_json::Value::Bool(*b),
+        rune_toml::Value::Datetime(_) => unsupported_toml_value(),
+        rune_toml::Value::Array(items) => {
+            serde_json::Value::Array(items.drain(..).map(toml_to_json).collect())
+        }
+        rune_toml::Value::Table(entries) => {
+            let mut out = serde_json::Map::with_capacity(entries.len());
+            for (key, val) in entries.drain(..) {
+                out.insert(key, toml_to_json(val));
+            }
+            serde_json::Value::Object(out)
+        }
+    }
+}
+
+fn parse_manifest(src: &str) -> Result<opencode_plugin_spec::Manifest, String> {
+    // `rune-toml` parses TOML 1.0, so TOML 1.1-only `\xHH` and `\e` escapes are not accepted.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
+    serde_json::from_value(toml_to_json(value)).map_err(|e| e.to_string())
+}
+
 /// Computes a compiler identity combining the pinned `anomalyco/rune` revision with a probe `.psbc`
 /// module (whose header encodes `PSBC` magic, format version, and `bytecode_format_id()`, and whose
 /// body reflects `rune-psychoscript`'s transform/codegen). Returns `None` when the Rune pin is
@@ -183,7 +221,7 @@ fn embed_js_plugins(
         println!("cargo:rerun-if-changed={}", toml.display());
         let manifest_src = std::fs::read_to_string(&toml)
             .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
-        let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
+        let manifest = parse_manifest(&manifest_src)
             .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
         if wasm
             && !manifest.os.is_empty()
@@ -316,8 +354,8 @@ fn embed_js_plugins(
         writeln!(code, "    ({:?}, &[", bundle.id).ok();
         for (rel, path) in &bundle.files {
             // `plugin.toml` was already watched above and is replaced with its build-time
-            // serialized `plugin.manifest.json` on all targets so startup avoids `toml_edit`
-            // parsing (and `wasm32` omits `toml_edit` / `winnow` entirely).
+            // serialized `plugin.manifest.json` on all targets so startup avoids `rune-toml`
+            // parsing (and `wasm32` omits `rune-toml` entirely).
             if rel == "plugin.toml" {
                 continue;
             }

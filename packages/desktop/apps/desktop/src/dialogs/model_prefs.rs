@@ -1,4 +1,4 @@
-//! The model list's Favorites and Recent, each model's effort (`session_view::pickers::prefs`),
+//! The model list's Favorites and Recent, each model's effort (`opencode_pickers::prefs`),
 //! and the explicit state machine coordinating deferred post-Frame-0 launch hydration.
 //!
 //! Model preferences live in Desktop's global `model` and `model.presets` keys
@@ -13,7 +13,7 @@
 //! either `on_ready` runs immediately after Frame 0 or a caller demands them earlier.
 
 use opencode_kernel::Slot;
-pub use session_view::pickers::{ModelPrefs, ModelPresetsStore};
+pub use opencode_pickers::{ModelPrefs, ModelPresetsStore};
 
 use crate::pickers::Effort;
 use crate::{App, Route};

@@ -1,6 +1,7 @@
 //! Control `ui.*` host nodes split from `ui_nodes.rs`: `segmented`, `tabs`, `collapsible`, and `slider`.
 
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, Spring, TextStyle, el, icon as rune_icon, row, text};
 use rune_kit::{Collapsible, ControlSize, Slider};
 use rune_psychoscript::{Data, NodeArgs};
@@ -101,8 +102,7 @@ pub(super) fn tabs(a: &mut NodeArgs) -> Result<El, String> {
         let badge = item.get("badge").as_str().filter(|s| !s.is_empty());
         let disabled = item.get("disabled").as_bool() == Some(true);
         let active = id == value;
-        let mut tab = row()
-            .key(format!("tab-{id}"))
+        let mut tab = with_prefixed_key("tab-", &id, |key| row().key(key))
             .role("tab")
             .label(label.clone())
             .focus_selected(active)

@@ -330,7 +330,11 @@ fn hear(d: &mut Dictation, phase: Phase, h: Heard, now: f64) -> (bool, Option<Ef
         (Phase::Listening { rec, hold, .. }, Heard::Partial { stable, tentative }) => {
             Phase::Listening { heard: rec.partial(stable, tentative), rec, hold }
         }
-        (Phase::Finishing { rec, stopped, send, .. }, Heard::Partial { stable, tentative }) => {
+        (Phase::Finishing { rec, heard, stopped, send }, Heard::Partial { stable, tentative }) => {
+            if stable.is_empty() && tentative.is_empty() {
+                d.phase = Phase::Finishing { rec, heard, stopped, send };
+                return (false, None);
+            }
             Phase::Finishing { heard: rec.partial(stable, tentative), rec, stopped, send }
         }
         (Phase::Finishing { rec, send, .. }, Heard::Words(words)) => {

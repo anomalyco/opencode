@@ -519,7 +519,8 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         }
         Request::Announce { message, assertive } => {
             let region = if assertive { rune::LiveRegion::Assertive } else { rune::LiveRegion::Polite };
-            app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region);
+            let now = *app.clock;
+            app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region, now);
         }
         Request::ComposerGhostText { vm, text, kind, route_key } => {
             if !services::composer_state::route_key_matches(app, &route_key) {

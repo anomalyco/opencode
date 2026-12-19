@@ -194,7 +194,7 @@ pub struct PluginHost {
     /// with the VM id that set them so reload/stop drops stale entries.
     pub(crate) model_badges: BTreeMap<String, (u64, ModelBadgeMap)>,
     /// Per-plugin OpenCode Go usage windows for the model picker header (`Models:SetGoUsage`).
-    pub(crate) go_usage: BTreeMap<String, (u64, session_view::pickers::GoUsage)>,
+    pub(crate) go_usage: BTreeMap<String, (u64, opencode_pickers::GoUsage)>,
     pub overlay: Overlay,
     pub dialog: Option<OpenDialog>,
     /// The titlebar item the pointer is over, whose pill opens to show its label.
@@ -234,12 +234,14 @@ pub struct PluginHost {
     pub(crate) panel_listed: RefCell<HashMap<panels::ListedKey, panels::Listed>>,
     /// Per-window memo cache for `AddTitlebarItem` `show()` answers (`surfaces::titlebar_pills`).
     pub(crate) titlebar_answers: RefCell<surfaces::TitlebarAnswerCache>,
-    /// Fingerprint of listed titlebar-item plugins and VM ids, used to prune stale cache entries.
-    pub(crate) titlebar_vms: Cell<u64>,
+    /// `(contrib_epoch, plugins_ver, vms)` gate and fingerprint for listed titlebar-item plugins
+    /// and VM ids: skips rescanning while neither epoch moved and prunes stale entries when `vms` moves.
+    pub(crate) titlebar_vms: Cell<(u64, u64, u64)>,
     /// Per-window memo cache for `AddComposerPill` `show()` answers (`surfaces::pill_views`).
     pub(crate) pill_answers: RefCell<surfaces::PillAnswerCache>,
-    /// Fingerprint of listed composer-pill plugins and VM ids, used to prune stale cache entries.
-    pub(crate) pill_vms: Cell<u64>,
+    /// `(contrib_epoch, plugins_ver, vms)` gate and fingerprint for listed composer-pill plugins
+    /// and VM ids: skips rescanning while neither epoch moved and prunes stale entries when `vms` moves.
+    pub(crate) pill_vms: Cell<(u64, u64, u64)>,
     /// Per-window cache of each session's last step with token usage (`services::session`).
     pub(crate) last_usage: RefCell<HashMap<String, services::CachedUsage>>,
     /// Per-window bounded 8-server LRU `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
@@ -339,12 +341,12 @@ impl PluginHost {
     }
 
     /// Active OpenCode Go usage windows published for the model picker header (`Models:SetGoUsage`).
-    pub fn go_usage(&self) -> Option<session_view::pickers::GoUsage> {
+    pub fn go_usage(&self) -> Option<opencode_pickers::GoUsage> {
         self.go_usage.values().next().map(|(_, go)| *go)
     }
 
     /// Replaces `plugin`'s OpenCode Go usage windows (`None` clears them).
-    pub fn set_go_usage(&mut self, plugin: &str, vm: u64, go: Option<session_view::pickers::GoUsage>) {
+    pub fn set_go_usage(&mut self, plugin: &str, vm: u64, go: Option<opencode_pickers::GoUsage>) {
         match go {
             Some(go) => { self.go_usage.insert(plugin.to_owned(), (vm, go)); }
             None => { self.go_usage.remove(plugin); }

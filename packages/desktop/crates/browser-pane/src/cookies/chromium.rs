@@ -180,6 +180,7 @@ struct ChromiumRow {
 
 /// Reads and decrypts a Chromium profile's cookie database from a private snapshot.
 /// When `keep` is `Some`, only matching hosts are decrypted and counted.
+#[inline]
 pub fn read_chromium_cookies<F>(
     database: &Path,
     key: &ChromiumKey,
@@ -189,6 +190,21 @@ pub fn read_chromium_cookies<F>(
 where
     F: FnMut(&str) -> bool,
 {
+    read_chromium_cookies_in(
+        database,
+        key,
+        scratch,
+        keep.as_mut().map(|f| f as &mut dyn FnMut(&str) -> bool),
+    )
+}
+
+#[inline(never)]
+fn read_chromium_cookies_in(
+    database: &Path,
+    key: &ChromiumKey,
+    scratch: &SnapshotScratch,
+    mut keep: Option<&mut dyn FnMut(&str) -> bool>,
+) -> Result<CookieRead, ImportFailure> {
     let (rows, damaged) = snapshot_database(database, scratch, |conn| {
         let mut stmt = conn.prepare(&format!(
             "SELECT host_key, name, value, encrypted_value, path, expires_utc, \

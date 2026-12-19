@@ -79,9 +79,49 @@ pub fn own_media(name: &str, status: &ToolStatus, payload: &ToolPayload) -> bool
     !wire::media_meta(kind, payload).saved_paths.is_empty()
 }
 
+mod ops {
+    use opencode_kit::model::{JobInfo, Transcript};
+    use rune_knobs::Knobs;
+
+    use crate::TimelineHost;
+
+    pub(super) trait MediaToolOps: 'static {
+        fn running_job(&self, job_id: &str) -> Option<JobInfo>;
+        fn transcript_media(&self) -> bool;
+        fn knobs(&self) -> &Knobs;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+    }
+
+    const _: Option<&dyn MediaToolOps> = None;
+
+    impl<S: TimelineHost> MediaToolOps for S {
+        fn running_job(&self, job_id: &str) -> Option<JobInfo> {
+            <S as TimelineHost>::running_job(self, job_id)
+        }
+
+        fn transcript_media(&self) -> bool {
+            <S as TimelineHost>::transcript_media(self)
+        }
+
+        fn knobs(&self) -> &Knobs {
+            <S as TimelineHost>::knobs(self)
+        }
+
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _ = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+    }
+}
+
 /// Stamp of the background job a completed media call follows, so its row rebuilds as job
 /// progress arrives and again when the job leaves the running set.
+#[inline]
 pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> Option<u64> {
+    job_stamp_inner(s, name, payload)
+}
+
+#[inline(never)]
+fn job_stamp_inner(s: &dyn ops::MediaToolOps, name: &str, payload: &ToolPayload) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let kind = media_tool(name)?;
     let meta = wire::media_meta(kind, payload);
@@ -102,7 +142,8 @@ pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> O
     Some(h.finish())
 }
 
-fn live_job<S: TimelineHost>(s: &S, meta: &wire::MediaMeta) -> Option<JobInfo> {
+#[inline(never)]
+fn live_job(s: &dyn ops::MediaToolOps, meta: &wire::MediaMeta) -> Option<JobInfo> {
     let id = meta.job_id.as_deref()?;
     s.running_job(id).filter(JobInfo::is_running)
 }
@@ -110,7 +151,13 @@ fn live_job<S: TimelineHost>(s: &S, meta: &wire::MediaMeta) -> Option<JobInfo> {
 /// Whether media call `c` currently displays a body below its trigger row (live monochrome
 /// progress card while running or tracking an active background job, or unified gallery handoff
 /// once completed).
+#[inline]
 pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
+    shows_body_inner(s, cx, c)
+}
+
+#[inline(never)]
+fn shows_body_inner(s: &dyn ops::MediaToolOps, cx: Ctx, c: &Call) -> bool {
     let Some(kind) = media_tool(c.name) else {
         return false;
     };
@@ -220,14 +267,16 @@ fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Op
 
 /// Media paths already named in assistant prose of the same turn, used to suppress duplicate
 /// tool-row media when `Dedupe::Reply` is enabled.
-fn turn_prose_media<S: TimelineHost>(s: &S, session: &str, call_id: &str) -> Vec<String> {
-    s.with_transcript(session, |t| turn_prose_media_in(t, call_id))
-        .flatten()
-        .unwrap_or_default()
+#[inline(never)]
+fn turn_prose_media(s: &dyn ops::MediaToolOps, session: &str, call_id: &str) -> Vec<String> {
+    let mut out = None;
+    s.visit_transcript(session, &mut |t| out = turn_prose_media_in(t, call_id));
+    out.unwrap_or_default()
 }
 
-fn filtered_paths<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn filtered_paths(
+    s: &dyn ops::MediaToolOps,
     cx: &Ctx,
     c: &Call,
     meta: &wire::MediaMeta,

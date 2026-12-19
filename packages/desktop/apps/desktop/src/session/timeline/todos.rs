@@ -179,13 +179,13 @@ impl Feature<App> for TimelineExtrasFeature {
             EscapeLayer::<App>::new(
                 "escape.permission",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| s.permission_asked().is_some(),
+                crate::escape::permission_waiting,
                 |s, ev, tx| {
-                    if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
+                    if !crate::keys::is_bare_escape(ev, tx) {
                         return;
                     }
-                    if let Some(p) = s.permission_asked() {
-                        session_view::dock::permission::decide(s, p.id(), "reject", tx);
+                    if let Some(id) = session_view::dock::permission::rendered_id(s) {
+                        session_view::dock::permission::decide(s, &id, "reject", tx);
                     }
                 },
             )

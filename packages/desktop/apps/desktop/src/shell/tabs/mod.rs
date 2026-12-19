@@ -8,7 +8,8 @@
 //! process) so the two show the same tabs; without Desktop it starts with none.
 
 pub mod actions;
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+// Keep `tab-badges` registered without `stories` for `pgo-train-macos.sh` (`--scene tab-badges`).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod badges;
 pub mod hints;
 pub(crate) mod navigation;
@@ -19,6 +20,7 @@ pub mod snooze;
 pub mod strip_motion;
 pub(crate) mod undo_history;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use opencode_servers::tabs as doc;
@@ -283,12 +285,19 @@ pub fn draft_title(raw: Option<&str>) -> String {
 /// a missing or timestamped fallback title does (`sessionTabTitle`). Any embedded line breaks or
 /// non-space whitespace are collapsed to single spaces so sidebar rows stay single-line.
 pub fn tab_title(title: &str) -> String {
+    tab_title_cow(title).into_owned()
+}
+
+/// Borrowed counterpart to [`tab_title`], returning `Cow::Borrowed` unless embedded non-space
+/// whitespace must be collapsed.
+pub(crate) fn tab_title_cow(title: &str) -> Cow<'_, str> {
     let trimmed = title.trim();
     let fallback = ["New session - ", "Child session - "].iter().any(|p| trimmed.strip_prefix(p).is_some_and(is_iso_stamp));
+    let fallback_title = opencode_i18n::t!("session.tab.session");
     if trimmed.is_empty() || fallback {
-        opencode_i18n::t!("session.tab.session").into()
+        Cow::Borrowed(fallback_title)
     } else {
-        opencode_ui::style::single_line_title(trimmed, opencode_i18n::t!("session.tab.session")).into_owned()
+        opencode_ui::style::single_line_title(trimmed, fallback_title)
     }
 }
 

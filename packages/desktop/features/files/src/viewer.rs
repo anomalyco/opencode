@@ -87,8 +87,11 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
     let Some(path) = active_path.filter(|_| !placeholder) else {
         return files_placeholder(p);
     };
-    let empty = SessionFiles::default();
-    let ws = if session_matches(s, ws, session_id) { ws } else { &empty };
+    let ws = if session_matches(s, ws, session_id) {
+        ws
+    } else {
+        s.files_untracked().empty_session()
+    };
     let doc = ws.docs.get(path);
     if let Some(d) = doc
         && !ws.is_forced_source(path)
@@ -253,8 +256,11 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
     route: Route,
 ) -> El {
-    let empty = SessionFiles::default();
-    let ws = if session_matches(s, ws, session_id) { ws } else { &empty };
+    let ws = if session_matches(s, ws, session_id) {
+        ws
+    } else {
+        s.files_untracked().empty_session()
+    };
     code_area_inner(
         s,
         p,

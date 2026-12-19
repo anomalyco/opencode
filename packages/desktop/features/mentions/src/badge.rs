@@ -17,8 +17,10 @@ pub use opencode_kit::mention::{
 
 /// The mentions of a prompt sent from the composer, over its trimmed text (what a pending
 /// steer shows until the server's copy replaces it).
+#[inline]
 pub fn echo<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)]) -> Vec<UserMention> {
-    echo_with(text, pills, |_| false)
+    let (lead, _, inside) = super::wire::inside_trimmed(text, pills);
+    echo_resolved(text, lead, &mut inside.map(|(r, s)| (r.clone(), s.as_ref())), &|_: &str| None)
 }
 
 pub(crate) fn attached_kind(mime: &str) -> Option<MentionKind> {
@@ -32,23 +34,30 @@ pub(crate) fn attached_kind(mime: &str) -> Option<MentionKind> {
 }
 
 /// Like [`echo`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
+#[inline]
 pub fn echo_with<S: AsRef<str>>(
     text: &str,
     pills: &[(Range<usize>, S)],
     is_image: impl Fn(&str) -> bool,
 ) -> Vec<UserMention> {
-    echo_resolved(text, pills, |id| is_image(id).then_some(MentionKind::Image))
+    let (lead, _, inside) = super::wire::inside_trimmed(text, pills);
+    echo_resolved(
+        text,
+        lead,
+        &mut inside.map(|(r, s)| (r.clone(), s.as_ref())),
+        &|id: &str| is_image(id).then_some(MentionKind::Image),
+    )
 }
 
-fn echo_resolved<S: AsRef<str>>(
+#[inline(never)]
+fn echo_resolved(
     text: &str,
-    pills: &[(Range<usize>, S)],
-    resolve: impl Fn(&str) -> Option<MentionKind>,
+    lead: usize,
+    pills: &mut super::wire::PillIter<'_>,
+    resolve: &dyn Fn(&str) -> Option<MentionKind>,
 ) -> Vec<UserMention> {
-    let (lead, _, pills) = super::wire::inside_trimmed(text, pills);
     pills
         .filter_map(|(r, id)| {
-            let id = id.as_ref();
             let mut kind = kind_for(id, &text[r.clone()])?;
             if let Some(att_id) = id.strip_prefix("attachment:")
                 && let Some(resolved) = resolve(att_id)
@@ -76,7 +85,8 @@ pub fn echo_mentions(host: &dyn MentionsHost, id: &str) {
     } else {
         Vec::new()
     };
-    let marks = echo_resolved(&composer.text, &pills, |att_id| {
+    let (lead, _, inside) = super::wire::inside_trimmed(&composer.text, &pills);
+    let marks = echo_resolved(&composer.text, lead, &mut inside.map(|(r, s)| (r.clone(), *s)), &|att_id: &str| {
         attached.iter().find(|a| a.id == att_id).and_then(|a| attached_kind(&a.mime))
     });
     mention::set_user_mentions(id, marks);

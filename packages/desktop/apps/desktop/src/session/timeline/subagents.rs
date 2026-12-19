@@ -264,7 +264,7 @@ impl SubagentsHost for App {
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let m = session_view::TimelineHost::subagent_model_ref(self, id)?;
         let provider = self.composer_ext.pickers.provider_label(m);
-        let provider_icon = session_view::pickers::mark::icon_for(&m.provider, None, Some(&m.id));
+        let provider_icon = opencode_pickers::mark::icon_for(&m.provider, None, Some(&m.id));
         let name = self.composer_ext.pickers.model_name(m);
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
         Some(SubagentModel { provider, provider_icon, name, variant })
@@ -410,6 +410,9 @@ impl App {
 
     /// A replaced server half drops its reply channel. Drop its hydration state too.
     pub(crate) fn forget_server_jobs(&mut self, key: &ServerKey) {
+        if self.kernel.slots.try_untracked(&SHELLS).is_none_or(|s| !s.jobs.contains_key(key.as_str())) {
+            return;
+        }
         if let Some(tracker) = self.kernel.slots.get_mut(&SHELLS).jobs.remove(key.as_str())
             && tracker.running().any(|job| job.is_working_background())
         {

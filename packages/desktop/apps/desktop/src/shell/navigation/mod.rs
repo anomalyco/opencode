@@ -56,7 +56,6 @@ struct NavInputStamp {
     permission_sent: CellVer,
     menus: CellVer,
     new_worktree: CellVer,
-    draft_stamp: u64,
     servers_ver: u64,
     servers_runtime_ver: u64,
     servers_health_ver: u64,
@@ -76,6 +75,7 @@ struct NavInputStamp {
 #[derive(PartialEq, Eq)]
 pub(crate) struct NavCacheStamp {
     rest: NavInputStamp,
+    draft_stamp: u64,
     route: CellVer,
     settings_open: bool,
 }
@@ -483,6 +483,11 @@ fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> CellVer {
     slot_ver(s, k)
 }
 
+fn working_jobs_stamp(s: &App) -> CellVer {
+    let _ = s.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+    (s.kernel.slots.cell_id(&crate::subagents::WORKING_JOBS), crate::view::sidebar::list_stamp::working_jobs_sidebar_digest(s))
+}
+
 pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
     ReplyPruneStamp {
         source: untracked_ver(&s.source),
@@ -546,9 +551,11 @@ fn can_fast_path_selection(
     if prev_route == next_route {
         return true;
     }
-    if !rune::Tracked::untracked(&s.requests).is_empty() {
-        return false;
-    }
+    let requests = rune::Tracked::untracked(&s.requests);
+    let touches_request = |id: &str| {
+        let root = s.root_of(id);
+        requests.iter().any(|(sid, _)| sid.as_str() == id || sid.as_str() == root || s.root_of(sid) == root)
+    };
     let here = crate::servers::runtime::active(s);
     let closed = rune::Tracked::untracked(&s.project_state.closed);
     let is_closed = |pid: &str| !pid.is_empty() && closed.iter().any(|c| c == pid);
@@ -564,7 +571,7 @@ fn can_fast_path_selection(
         let Some(info) = s.session_untracked(old_id) else {
             return false;
         };
-        if info.unread() {
+        if info.unread() || (!requests.is_empty() && touches_request(old_id)) {
             return false;
         }
         if !closed.is_empty() {
@@ -590,7 +597,7 @@ fn can_fast_path_selection(
         let Some(info) = s.session_untracked(new_id) else {
             return false;
         };
-        if info.unread() {
+        if info.unread() || (!requests.is_empty() && touches_request(new_id)) {
             return false;
         }
         let Some(new_nav) = find_session(new_id, &mut key_buf) else {
@@ -622,9 +629,9 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
             sessions: crate::view::sidebar::list_stamp::stamp(s),
-            projects: tracked(&s.projects),
+            projects: { let _ = &*s.projects; crate::session_cost::projects_structural_version(s) },
             running: tracked(&s.running),
-            working_jobs: slot(s, &crate::subagents::WORKING_JOBS),
+            working_jobs: working_jobs_stamp(s),
             requests: tracked(&s.requests),
             pending: tracked(&s.pending),
             inboxes: tracked(&s.inboxes),
@@ -642,7 +649,6 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
             permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
             menus: slot(s, &crate::session_menu::MENUS),
             new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
-            draft_stamp: drafts::drafts_restore_stamp(s),
             servers_ver: crate::servers::version(),
             servers_runtime_ver: crate::servers::runtime::version(),
             servers_health_ver: crate::servers::health::version(),
@@ -658,6 +664,7 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
             now_min,
             locale: opencode_i18n::locale().id(),
         },
+        draft_stamp: drafts::drafts_restore_stamp(s),
         route: untracked_ver(&s.route),
         settings_open,
     }
@@ -705,37 +712,52 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
     }
     let nav_settings = &s.settings.new_navigation;
     let next_route = active_cached_route(s);
-    // Pure selection fast path: when only `route` / `settings_open` moved and neither old nor new
-    // route is a draft or triggers unread/attention status changes or closed-project reveal, reuse
-    // the cached session slice without walking parked server checkouts.
+    // Fast paths when every non-draft, non-route input stamp and navigation settings match:
+    // 1. Draft-only: only `draft_stamp` moved on the same `Route::Draft` (and `settings_open`).
+    // 2. Pure selection: only `route` / `settings_open` moved without touching drafts, unread or
+    //    attention status suppression, or closed-project reveal.
     {
         let mut cache = nav_state.view_cache.borrow_mut();
         if let Some(prev) = cache.as_mut()
             && prev.stamp.rest == stamp.rest
             && prev.settings == *nav_settings
-            && can_fast_path_selection(s, &prev.route, &next_route, &prev.input)
         {
-            let next_selected = {
-                let _paused = rune::tracked::Paused::new();
-                source::resolve_selected(s)
-            };
-            if prev.input.selected == next_selected {
+            if prev.stamp.route == stamp.route
+                && prev.stamp.settings_open == stamp.settings_open
+                && prev.route == CachedRoute::Draft
+            {
+                if let Some((next_input, next_list)) = drafts::patch_cached_drafts(s, &prev.input, &prev.list, nav_settings) {
+                    prev.input = next_input;
+                    prev.list = next_list;
+                }
                 prev.stamp = stamp;
-                prev.route = next_route;
                 return (Rc::clone(&prev.input), Rc::clone(&prev.list));
             }
-            let mut next_input = (*prev.input).clone();
-            next_input.selected = next_selected;
-            let next_input = Rc::new(next_input);
-            let next_list = Rc::new(
-                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref())
-                    .unwrap_or_else(|| view_model::project(&next_input, nav_settings, Some(&prev.list), pin_drag::dropped(s))),
-            );
-            prev.stamp = stamp;
-            prev.route = next_route;
-            prev.input = Rc::clone(&next_input);
-            prev.list = Rc::clone(&next_list);
-            return (next_input, next_list);
+            if prev.stamp.draft_stamp == stamp.draft_stamp
+                && can_fast_path_selection(s, &prev.route, &next_route, &prev.input)
+            {
+                let next_selected = {
+                    let _paused = rune::tracked::Paused::new();
+                    source::resolve_selected(s)
+                };
+                if prev.input.selected == next_selected {
+                    prev.stamp = stamp;
+                    prev.route = next_route;
+                    return (Rc::clone(&prev.input), Rc::clone(&prev.list));
+                }
+                let mut next_input = (*prev.input).clone();
+                next_input.selected = next_selected;
+                let next_input = Rc::new(next_input);
+                let next_list = Rc::new(
+                    view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref())
+                        .unwrap_or_else(|| view_model::project(&next_input, nav_settings, Some(&prev.list), pin_drag::dropped(s))),
+                );
+                prev.stamp = stamp;
+                prev.route = next_route;
+                prev.input = Rc::clone(&next_input);
+                prev.list = Rc::clone(&next_list);
+                return (next_input, next_list);
+            }
         }
     }
     // All tracked dependencies were touched above; pause tracking across `collect_input` so

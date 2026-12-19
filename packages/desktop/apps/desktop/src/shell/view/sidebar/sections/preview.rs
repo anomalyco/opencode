@@ -8,6 +8,7 @@ use super::*;
 use crate::tabs::sections::drag::{DragState, Settling};
 use crate::tabs::sections::model::{Drop, Item};
 use crate::tabs::sections::{self as sec, model};
+use opencode_ui::virtual_key::with_prefixed_key;
 
 /// Whether the sidebar sections surface is onscreen (story stage, docked open, or hover-peek open).
 /// Closing the sidebar or leaving hover-peek immediately hides the overlay preview and restores
@@ -73,7 +74,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                     let pos = before.tab(u);
                     let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, false, None, bare(u));
                     cards.push(
-                        el().key(format!("sec-preview-tab-{u}"))
+                        with_prefixed_key("sec-preview-tab-", u, |k| el().key(k))
                             .absolute(x, 0.0)
                             .unmirrored()
                             .w(items_w)
@@ -90,7 +91,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             if let Some(tab) = s.tab(lead) {
                 let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, true, count, bare(lead));
                 cards.push(
-                    el().key(format!("sec-preview-tab-{lead}"))
+                    with_prefixed_key("sec-preview-tab-", lead, |k| el().key(k))
                         .absolute(x, 0.0)
                         .unmirrored()
                         .w(items_w)
@@ -109,7 +110,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             let Some(span) = before.block_span(id) else { return Vec::new() };
             if let Some(card) = section_card(s, p, id, &nav_order, show_hints, true) {
                 cards.push(
-                    card.key(format!("sec-preview-sec-{id}"))
+                    with_prefixed_key("sec-preview-sec-", id, |k| card.key(k))
                         .absolute(x, 0.0)
                         .unmirrored()
                         .w(items_w)
@@ -134,8 +135,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                         }
                         let Some(tab) = s.tabs.get(tab_idx) else { continue };
                         let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, false, None, bare(&shown, u, None));
-                        let wrap = el()
-                            .key(format!("sec-preview-tab-{u}"))
+                        let wrap = with_prefixed_key("sec-preview-tab-", u, |k| el().key(k))
                             .absolute(x, 0.0)
                             .unmirrored()
                             .w(items_w)
@@ -157,7 +157,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                     }
                     if let Some(card) = section_card(s, p, id, &nav_order, show_hints, false) {
                         cards.push(
-                            card.key(format!("sec-preview-sec-{id}"))
+                            with_prefixed_key("sec-preview-sec-", id, |k| card.key(k))
                                 .absolute(x, 0.0)
                                 .unmirrored()
                                 .w(items_w)
@@ -216,7 +216,7 @@ fn section_card(
         let rows = tab_indices.iter().filter_map(|&i| {
             let tab = s.tabs.get(i)?;
             Some(
-                el().key(format!("row-{}", tab.uid()))
+                with_prefixed_key("row-", tab.uid_str(), |k| el().key(k))
                     .w_full()
                     .h(style.slot_h(tab.uid_str(), grouped))
                     .py(super::REACH)

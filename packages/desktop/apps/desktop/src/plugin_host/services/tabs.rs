@@ -131,11 +131,11 @@ fn tab_meta<'a>(app: &'a App, active_server: &ServerKey, tab: &'a Tab) -> (&'a s
 pub fn tabs_version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let active_server = crate::servers::runtime::active(app);
-    app.current_tab().hash(&mut h);
+    app.current_tab_str().hash(&mut h);
     app.tabs.len().hash(&mut h);
     for tab in app.tabs.iter() {
         let (title, dir) = tab_meta(app, active_server, tab);
-        (tab.uid(), tab.kind, title, &tab.server, dir).hash(&mut h);
+        (tab.uid_str(), tab.kind, title, &tab.server, dir).hash(&mut h);
     }
     h.finish()
 }
@@ -206,8 +206,12 @@ pub(crate) fn apply_open(app: &mut App, server: ServerKey, session_id: Option<St
             app.composer.focused = false;
         } else if app.fixture_run.stage.is_none() {
             app.search.focused = false;
-            app.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-            app.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            if app.kernel.slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.input.focused) {
+                app.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+            }
+            if app.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| side.focus.is_focused()) {
+                app.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            }
             crate::plugin_host::blur_fields(app);
             app.composer.focused = true;
             tx.focus("prompt", tx.focus_visible());

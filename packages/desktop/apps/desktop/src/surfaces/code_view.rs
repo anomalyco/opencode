@@ -14,10 +14,10 @@ pub struct DesktopKeys;
 
 impl KeyMatch for DesktopKeys {
     fn is_find(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::Find.matches_tx(ev, tx)
+        !crate::keys::is_bare_escape(ev, tx) && Bind::Find.matches_tx(ev, tx)
     }
 
     fn is_copy_selection(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::CopySelection.matches_tx(ev, tx)
+        !crate::keys::is_bare_escape(ev, tx) && Bind::CopySelection.matches_tx(ev, tx)
     }
 }

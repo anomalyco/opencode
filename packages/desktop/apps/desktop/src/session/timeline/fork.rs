@@ -41,6 +41,10 @@ impl ForkHost for App {
         self.transcripts.get(session)
     }
 
+    fn transcript_summary_version(&self, session: &str) -> Option<u64> {
+        Some(self.own_transcript_summary_version(session))
+    }
+
     fn insert_transcript(&mut self, session: String, transcript: Transcript) {
         self.transcript_edits.edit_or_insert(&mut self.transcripts, &session, |t, _| {
             *t = transcript;

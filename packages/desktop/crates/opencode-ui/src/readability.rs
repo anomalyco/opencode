@@ -28,12 +28,20 @@ pub enum TableLook {
 impl TableLook {
     /// Parses a `--table-look` flag value (`v2` / `legacy` / `flat` / `tonal` / `hairline`).
     pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "legacy" | "old" | "tray" => Self::LegacyTray,
-            "flat" | "2567" => Self::Flat,
-            "tonal" => Self::TonalTray,
-            "hairline" => Self::Hairline,
-            _ => Self::ConsoleV2,
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("legacy")
+            || trimmed.eq_ignore_ascii_case("old")
+            || trimmed.eq_ignore_ascii_case("tray")
+        {
+            Self::LegacyTray
+        } else if trimmed.eq_ignore_ascii_case("flat") || trimmed == "2567" {
+            Self::Flat
+        } else if trimmed.eq_ignore_ascii_case("tonal") {
+            Self::TonalTray
+        } else if trimmed.eq_ignore_ascii_case("hairline") {
+            Self::Hairline
+        } else {
+            Self::ConsoleV2
         }
     }
 

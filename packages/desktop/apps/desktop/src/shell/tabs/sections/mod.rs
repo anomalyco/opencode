@@ -6,12 +6,8 @@
 //! draft leaves its section, and a section left empty goes. A closed session stays in its section,
 //! which the Recent sidebar lists too (`sessions`).
 
-pub mod drag;
-pub mod model;
-pub mod naming;
 mod old_groups;
 mod ops;
-pub mod select;
 pub mod sessions;
 
 use std::cell::{Cell, RefCell};
@@ -21,9 +17,10 @@ use std::time::Duration;
 
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayKind, OverlayRegistration, Slot};
 use rune::{KeyEvent, Live as RuneLive, ScrollPos, Tx};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use model::{Doc, Drop, Entry, Laid, Section};
+pub use opencode_runtime::sections::{drag, model, naming, select};
 pub use ops::{
     clear_selection, close_tabs, closed_membership, delete, header_drag, header_press, hide,
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
@@ -34,6 +31,10 @@ pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 use crate::App;
 use crate::tabs::Tab;
 use crate::tabs::pins::{self, PinItem, PinsDoc};
+
+const _: () = assert!(model::HEAD_H.to_bits() == crate::view::sidebar::section_head::H.to_bits());
+const _: () =
+    assert!(model::TWO_LINE_H.to_bits() == crate::shell::navigation::row::TWO_LINE_H.to_bits());
 
 /// A window's sections, its selection, the name being edited and the drag.
 #[derive(Default)]
@@ -59,7 +60,7 @@ pub static SECTIONS: Slot<SectionsState> = Slot::new();
 /// What the rows and scroll viewport report without redrawing: laid-out rects and scroll viewport
 /// rect + offset for drag auto-scroll and floating overlay placement.
 pub struct Live {
-    pub rects: RefCell<HashMap<String, [f32; 4]>>,
+    pub rects: RefCell<FxHashMap<String, [f32; 4]>>,
     /// `scroll_pos.offset[1]` when `"content"` (`sidebar-sections-items`) last reported `on_layout_tx`.
     pub content_scroll_y: Cell<f32>,
     /// Last `tx.clock()` timestamp when `auto_scroll` stepped, keeping velocity uniform at 60/120 Hz.
@@ -84,7 +85,7 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Self {
-            rects: RefCell::new(HashMap::new()),
+            rects: RefCell::new(FxHashMap::default()),
             content_scroll_y: Cell::new(0.0),
             last_auto_scroll_at: Cell::new(None),
             scroll_rect: RuneLive::new([0.0; 4]),
@@ -331,6 +332,79 @@ pub fn shown(s: &App) -> Vec<(usize, String)> {
     s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pinned.holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
 }
 
+/// Zero-allocation check matching
+/// `laid(s).visible().any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))`.
+///
+/// Preserves tracked subscriptions on `s.tabs`, `STRIP_MOTION`, `pins::PINS`, `SECTIONS` (`doc`
+/// and `folded`), and `s.settings` alongside server/owner visibility checks. Skips `s.projects`
+/// on the common path (Group by Project off, user section, draft tab, or no matching folded
+/// project group) and keeps the single-tab project lookup tracked when a matching folded project
+/// group exists so visibility changes cannot go stale.
+pub fn is_tab_visible(s: &App, uid: &str) -> bool {
+    let tabs = &*s.tabs;
+    let Some((tab_idx, tab)) = tabs.iter().enumerate().find(|(_, t)| t.uid_eq(uid)) else {
+        return false;
+    };
+    if !s.tab_in_strip(tab) || pins::holds(s, tab) {
+        return false;
+    }
+    let st = state(s);
+    let grouped = on(s)
+        && s.settings.new_navigation.manual_group_by
+            == crate::settings::new_navigation::ManualGroupBy::Project;
+    if let Some(sec) = st.doc.section_of(uid) {
+        // `model::{items, lay}` emit only the first encountered section per `id` in `shown` order.
+        let emitted = if st.doc.sections.iter().filter(|other| other.id == sec.id).count() > 1 {
+            let winner = tabs[..tab_idx]
+                .iter()
+                .find_map(|other| {
+                    let owner = st.doc.section_of(other.uid_str())?;
+                    (owner.id == sec.id && s.tab_in_strip(other) && !pins::holds(s, other))
+                        .then_some(owner)
+                })
+                .unwrap_or(sec);
+            if !std::ptr::eq(winner, sec) && !winner.members.iter().any(|m| m == uid) {
+                return false;
+            }
+            winner
+        } else {
+            sec
+        };
+        if !grouped || !model::is_group(&emitted.id) {
+            return !emitted.collapsed;
+        }
+    }
+    if !grouped || st.folded.is_empty() {
+        return true;
+    }
+    let server = tab.server.as_str();
+    let matches_folded = |project_id: Option<&str>| {
+        st.folded.iter().any(|f| {
+            let Some(rest) = f.strip_prefix(model::GROUP) else {
+                return false;
+            };
+            match project_id {
+                Some(pid) => {
+                    rest.strip_prefix(server)
+                        .and_then(|tail| tail.strip_prefix('\0'))
+                        == Some(pid)
+                }
+                None => rest.is_empty(),
+            }
+        })
+    };
+    let maybe_folded = st.folded.iter().any(|f| {
+        f.strip_prefix(model::GROUP).is_some_and(|rest| {
+            rest.is_empty() || rest.strip_prefix(server).is_some_and(|tail| tail.starts_with('\0'))
+        })
+    });
+    if !maybe_folded {
+        return true;
+    }
+    let project_id = crate::view::tab_strip::project_of(s, tab).map(|p| p.id.as_str());
+    !matches_folded(project_id)
+}
+
 pub fn laid(s: &App) -> Laid {
     lay_in(s, &shown(s))
 }
@@ -355,7 +429,7 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
     }
     let mut g = model::Grouping { folded: state(s).folded.clone(), ..model::Grouping::default() };
     for t in s.tabs.iter() {
-        let (id, name) = match crate::view::tab_strip::face(s, t).project {
+        let (id, name) = match crate::view::tab_strip::project_of(s, t) {
             Some(pr) => (format!("{}{}\0{}", model::GROUP, t.server.as_str(), pr.id), pr.name.clone()),
             None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
         };

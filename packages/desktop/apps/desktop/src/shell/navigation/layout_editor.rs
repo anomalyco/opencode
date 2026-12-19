@@ -8,6 +8,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_kernel::AppOverlays as _;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window, sized_modal};
 use rune::{Align, Color, Cx, El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::ButtonVariant;
@@ -176,7 +177,11 @@ fn lane_view(s: &App, p: &Pal, layout: &RowLayout, lane: Lane) -> El {
         chips = chips.child(chip);
     }
     let well = el().w_full().min_h(44.0).padding(8.0).radius(8.0).border(0.5, p.border_muted).fill(p.bg_deep).child(chips);
-    col().key(format!("nle-lane-{}", lane.name())).w_full().gap(6.0).child(text(lane.label()).font(LANE_HEAD).color(p.muted)).child(well)
+    with_prefixed_key("nle-lane-", lane.name(), |k| col().key(k))
+        .w_full()
+        .gap(6.0)
+        .child(text(lane.label()).font(LANE_HEAD).color(p.muted))
+        .child(well)
 }
 
 pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {

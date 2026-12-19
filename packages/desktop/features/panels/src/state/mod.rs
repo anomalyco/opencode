@@ -688,8 +688,11 @@ pub fn tab_state(host: &dyn PanelsHost, session: &str, key: &str) -> u64 {
 /// The tab pane `pane` of the routed session shows, if any.
 pub fn pane_shown_tab(host: &dyn PanelsHost, pane: SessionPane) -> Option<String> {
     let reg = resolve_side_region(host)?;
-    let empty = SessionTabs::default();
-    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(&reg.session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     reg.pane_active(pane, stored)
 }
 
@@ -700,7 +703,22 @@ pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
     }
     let Some(sid) = host.panel_session_id() else { return false };
     let Some(st) = host.side().sessions.get(sid) else { return false };
-    let pane = session_tab_pane(&st.tab_state.tabs, key);
-    let open = if pane == SessionPane::Bottom { st.bottom_open } else { session_side_open(host, sid) };
-    open && pane_shown_tab(host, pane).as_deref() == Some(key)
+    let tabs = &st.tab_state.tabs;
+    let pane = session_tab_pane(tabs, key);
+    let open = if pane == SessionPane::Bottom {
+        st.bottom_open
+    } else {
+        session_side_open(host, sid)
+    };
+    if !open {
+        return false;
+    }
+    // `resolve_side_region_for` only inserts tabs absent from `tabs.all` when `tab.pinned`, and
+    // pinned tabs always live in `SessionPane::Side`. Keep `Side` going through `pane_shown_tab`
+    // so `plugin_surfaces_version()` and `read.read()` tracked subscriptions remain intact for
+    // every `PanelsHost`.
+    if pane != SessionPane::Side && !tabs.all.iter().any(|k| k == key) {
+        return false;
+    }
+    pane_shown_tab(host, pane).as_deref() == Some(key)
 }

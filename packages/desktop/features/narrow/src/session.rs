@@ -8,6 +8,7 @@ use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::INSTANT;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::host::{NarrowChrome, NarrowHost};
 use crate::machine::{CONVERSATION, MoreEvent};
@@ -337,8 +338,7 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     for v in rows {
         let current = shown == v.id;
         let (view, drawer) = (v.id.clone(), v.kind == Kind::Drawer);
-        let mut r = row()
-            .key(format!("narrow-more-{}", v.id))
+        let mut r = with_prefixed_key("narrow-more-", &v.id, |k| row().key(k))
             .role("button")
             .label(v.title.clone())
             .w_full()

@@ -146,12 +146,13 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let touch = cx.touch_controls();
     session_view::style::set_pointer(cx.hover_none(), touch);
     // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
-    // height subscription so short desktop windows never rebuild per pixel). Touch viewports read
-    // Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so phones
-    // rotated to landscape (`932×430`) stay narrow at full width and `resizes-content` tablet
-    // keyboards never flip wide -> narrow mid-typing.
+    // height subscription so short desktop windows never rebuild per pixel). Web touch viewports
+    // read Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so
+    // rotated phones (`932×430`) stay narrow; native desktop omits the height check because
+    // Windows leaves `unoccluded_viewport_size()` equal to the live window size, so a docked touch
+    // keyboard shrinking height below 500 pt must not collapse Sidebar layout into narrow mode.
     let was_narrow = s.layout.narrow.is_narrow();
-    let measured = if touch {
+    let measured = if cfg!(target_arch = "wasm32") && touch {
         let (uw, uh) = cx.unoccluded_viewport_size();
         if uw.is_finite() && uw > 0.0 { s.layout.narrow.measure_viewport(uw, uh, true) } else { was_narrow }
     } else {
@@ -201,7 +202,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             mac_titlebar(layout, zoom, chrome().bottom)
         });
     } else {
-        cx.titlebar_height(titlebar_height(zoom));
+        cx.titlebar_height(layout_titlebar_height(layout, zoom));
     }
     // A system contrast theme draws them in its text colour, as Desktop's `window-text` (opencode#65324).
     cx.caption_color(if p.forced { p.text } else { caption_color(p.bg_deep) });
@@ -240,8 +241,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             cx.time_scale(crate::knobs::time_scale(s));
             crate::stories::page(s, p, st)
         }
-        None if s.window.is_settings() => settings_window::shell(s, cx),
-        None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
+        None if s.window.is_settings() => { clear_rendered_dock(s); settings_window::shell(s, cx) }
+        None if crate::servers::connect_screen::should_show(s) => { clear_rendered_dock(s); crate::servers::connect_screen::view(s, p, cx) }
         None => shell(s, cx, zoom),
     };
     inner = inner
@@ -290,7 +291,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             } else {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::dictation::window_left(s, false, tx);
-                changed |= crate::key_sequence::disarm_leader(s, tx) | crate::panels::disarm_close_guard(s);
+                changed |= crate::key_sequence::disarm_on_blur(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
@@ -418,6 +419,10 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
     !s.loading_session(id) && s.displayed_session(id) == Some(id.as_str())
 }
 
+fn clear_rendered_dock(s: &App) {
+    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
+}
+
 fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     let p = &pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));
@@ -543,6 +548,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
     };
+    if s.settings_open() || !matches!(*s.route, Route::Session { .. }) {
+        clear_rendered_dock(s);
+    }
     let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
             Route::Home if home_needs_panel => home_region(
@@ -645,11 +653,11 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     if side_tabs && chrome().sidebar_header() {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
-    let foot_clear = sb.foot_clear;
+    let foot_clear = safe_area::shell_foot_clear(sb.foot_clear, kb, chrome(), cx);
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
-    let mut body = row().key("window-body").w_full().grow(1.0).min_h(0.0);
+    let mut body = sidebar::track_peek(s, row().key("window-body").w_full().grow(1.0).min_h(0.0));
     // Desktop keeps its route history in memory (`titlebar.tsx:206-213`, UP-116 #65129); mouse
     // Back/Forward side buttons step it on button-down via `on_button` (Rune exposes no release
     // handler for extra buttons, and `on_button` avoids exposing a no-op `AXPress`/`Invoke`
@@ -669,7 +677,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         // edges so LTR right-edge and RTL mirrored left-edge controls are never overlapped.
         .child({
             let (left, right) = chrome().physical_chrome_insets();
-            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().chrome_top()).window_drag().unmirrored()
+            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().chrome_top()).window_drag_thresholded().unmirrored()
         })
         // The titlebar row before the page, as in Desktop's DOM, so Tab reaches it first.
         .children(band)
@@ -768,20 +776,14 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     }
     if let Route::Session { server, id } = &*s.route {
         let root = s.root_of(id);
-        if crate::tabs::pins::visible_refs(s)
-            .iter()
-            .any(|r| r.server == *server && r.session_id == root)
-        {
+        if crate::tabs::pins::is_visible_pin(s, server, root) {
             let prefix = if side { "pin-" } else { "pin-h-" };
             return Some(format!("{prefix}{}\0{root}", server.as_str()));
         }
     }
     let uid = s.current_tab_str()?;
     if side {
-        crate::tabs::sections::laid(s)
-            .visible()
-            .any(|i| s.tabs.get(i).is_some_and(|t| t.uid_eq(uid)))
-            .then(|| format!("sec-tab-{uid}"))
+        crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
     } else {
         Some(format!("t-{uid}"))
     }

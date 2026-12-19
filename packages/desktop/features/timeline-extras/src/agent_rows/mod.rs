@@ -53,6 +53,10 @@ pub trait AgentRowsHost: opencode_kernel::AppEnv {
     fn session_view_visible(&self) -> bool {
         true
     }
+    /// Whether rendered timeline subagent rows show a live elapsed duration (default `true`).
+    fn shows_run_clock(&self) -> bool {
+        true
+    }
     /// Optional O(1) structural stamp `[(id, ver); 3]` for `(running, route, sessions_structural)`
     /// enabling zero-allocation negative caching when no running subagent tile is visible.
     fn poll_stamp(&self) -> Option<[(u64, u64); 3]> {

@@ -563,8 +563,14 @@ impl FilesHost for App {
             .slots
             .get(&crate::review::REVIEW)
             .session_for(sid, live_base)
-            .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
-            .map(|m| m.status)
+            .and_then(|sr| match sr.tree.get(path) {
+                Some(n) if !n.dir => n.data.as_ref().map(|m| m.status),
+                // `FileTree::build_entries` keeps the directory node at `a` when `sr.meta` holds
+                // both file `a` and descendant `a/b` (with `compact_folders(false)`), so fall back
+                // to `sr.meta` only on directory hits while keeping normal files and misses O(1).
+                Some(_) => sr.meta.iter().find(|m| m.path == path).map(|m| m.status),
+                None => None,
+            })
     }
 
     fn on_markdown_selection_change(&mut self, sid: &str, path: &str, scroll_key: &str, selection: MarkdownSelection<'_>, tx: &mut Tx) {

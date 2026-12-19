@@ -69,6 +69,7 @@ pub(super) fn timeline_stack_base(
     fade_floor: f32,
     assistive: bool,
     title: Option<&str>,
+    busy: bool,
 ) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
@@ -107,6 +108,7 @@ pub(super) fn timeline_stack_base(
         };
         base.caret_browsing(true)
             .role("document")
+            .busy(busy)
             .landmark_entry()
             .focus_inset(p)
             .tab_index(if cfg!(not(target_arch = "wasm32")) { 0 } else { -1 })

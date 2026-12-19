@@ -457,9 +457,9 @@ pub fn view<H: ReviewHost + 'static>(
     title: El,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let empty = SessionReview::default();
+    let mut empty = None;
     let live_base = s.live_server().map(|srv| srv.base.as_str());
-    let sr = s.review().session_for(id, live_base).unwrap_or(&empty);
+    let sr = s.review().session_for(id, live_base).unwrap_or_else(|| empty.insert(SessionReview::default()));
     let (adds, dels) = sr.totals();
     let has = !sr.meta.is_empty();
     let touch = opencode_ui::style::touch_controls();
@@ -534,8 +534,8 @@ fn counts(p: &Pal, adds: u32, dels: u32) -> El {
         .gap(8.0)
         .center_y()
         // `--text-diff-add-base` and `-delete-base`, which Desktop's theme points at `state-fg-*`.
-        .child(text(format!("+{adds}")).dir(Direction::Ltr).font(COUNT).color(p.success))
-        .child(text(format!("-{dels}")).dir(Direction::Ltr).font(COUNT).color(p.danger))
+        .child(rune::el::text_fmt(format_args!("+{adds}")).dir(Direction::Ltr).font(COUNT).color(p.success))
+        .child(rune::el::text_fmt(format_args!("-{dels}")).dir(Direction::Ltr).font(COUNT).color(p.danger))
 }
 
 fn empty_state(p: &Pal, sr: &SessionReview) -> El {

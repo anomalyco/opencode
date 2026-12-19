@@ -57,7 +57,11 @@ pub fn terminal_waker(host: &dyn TerminalSurfaceHost) -> Waker {
     let dirty = host.terminal().dirty_flag.clone();
     let app_waker = host.waker();
     Arc::new(move || {
-        dirty.store(true, Ordering::Release);
+        // Use an `AcqRel` RMW rather than a plain `store` so concurrent workers preserve a single
+        // release/acquire chain (a plain `store` breaks the release sequence in C++20/Rust);
+        // `poll_terminal`'s `swap(false, AcqRel)` then synchronizes with every prior worker's
+        // `has_events` store, not only the last writer's.
+        dirty.swap(true, Ordering::AcqRel);
         if let Some(w) = &app_waker {
             w();
         }

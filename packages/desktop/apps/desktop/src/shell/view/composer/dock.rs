@@ -2,13 +2,14 @@
 //! `shell/view/composer.rs`.
 //!
 //! Keeps `&*s.route` reads out of `region_with("composer-dock", ...)` by feeding all visible
-//! per-session composer dependencies into `composer_dock_hash` and `composer_body_hash`, so
-//! clean-to-clean tab switches reuse `"composer-dock"` and `"composer-body"` cleanly.
+//! per-session composer dependencies (including routed server/session/draft identity and any
+//! active dock request identity) into `composer_dock_hash` and `composer_body_hash`.
 
 use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kernel::Slot;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{El, RetainedRegion, Transition, col};
 
 /// Per-window isolated [`RetainedRegion`] handles for the session composer, draft composer, and
@@ -303,6 +304,50 @@ pub(super) fn dictation_stamp(s: &App) -> u64 {
 /// `"composer-body"` inputs and route-gated dock predicates are evaluated once per keystroke
 /// instead of twice.
 #[derive(Clone, Copy, Hash)]
+struct ActiveDockStamp {
+    /// Identifies `(route_server, checkout_server, route_session, kind, request_id, request_session)`
+    /// so different sessions, servers, or request/form IDs never share a retained dock region.
+    region: u64,
+    /// Extends `region` with the active question's tab/check/fold state for `composer-body` inputs
+    /// without remounting the region when stepping within the same form.
+    state: u64,
+}
+
+/// O(1)-when-empty untracked fingerprint of the winning dock request for the routed session,
+/// using `App::dock_request` so `question > secret > permission` precedence matches `dock::face`.
+fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
+    if pending_stamp == 0 {
+        return None;
+    }
+    let (route_server, route_session) = match rune::Tracked::untracked(&s.route) {
+        Route::Session { server, id } => (server.as_str(), id.as_str()),
+        _ => return None,
+    };
+    let checkout_server = s.checkout.active_untracked().as_str();
+    let _paused = rune::tracked::Paused::new();
+    let req = s.dock_request()?;
+    let (kind, req_id, req_session, q_step) = match req {
+        opencode_kit::model::Pending::Form { id, session, secret: None, .. } => {
+            let q = s.kernel.slots.untracked(&crate::question::QUESTION);
+            let step = q.state.for_form(id).map(|a| (q.tab, a.checked, q.is_minimized(id)));
+            (1u8, id.as_str(), session.as_str(), step)
+        }
+        opencode_kit::model::Pending::Form { id, session, secret: Some(_), .. } => {
+            (2u8, id.as_str(), session.as_str(), None)
+        }
+        opencode_kit::model::Pending::Permission { id, session, .. } => {
+            (3u8, id.as_str(), session.as_str(), None)
+        }
+    };
+    let mut rh = DefaultHasher::new();
+    (route_server, checkout_server, route_session, kind, req_id, req_session).hash(&mut rh);
+    let region = rh.finish();
+    let mut sh = DefaultHasher::new();
+    (region, q_step).hash(&mut sh);
+    Some(ActiveDockStamp { region, state: sh.finish() })
+}
+
+#[derive(Clone, Copy, Hash)]
 pub(in crate::shell::view) struct ComposerDockStamp {
     dock_hash: u64,
     above_hash: u64,
@@ -313,17 +358,27 @@ pub(in crate::shell::view) struct ComposerDockStamp {
     free_limited: bool,
     has_go_limit: bool,
     has_queue: bool,
+    active_dock_region: Option<u64>,
     body_hash: Option<u64>,
     chrome_stamp: Option<u64>,
 }
 
 /// Complete visual input hash for `"composer-body"` (`composer(s, p)`), covering every visible
 /// per-session and global dependency without reading `&*s.route` directly inside the region.
-fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -> u64 {
+fn composer_body_hash(
+    s: &App,
+    p: &Pal,
+    pending_stamp: u64,
+    active_dock: Option<ActiveDockStamp>,
+    chrome_stamp: u64,
+) -> u64 {
     let route = rune::Tracked::untracked(&s.route);
-    let (is_session_route, session_id) = match route {
-        Route::Session { id, .. } => (true, Some(id.as_str())),
-        _ => (false, None),
+    let checkout_server = s.checkout.active_untracked().as_str();
+    let (route_kind, route_server, route_id, is_session_route, session_id) = match route {
+        Route::Session { server, id } => (1u8, server.as_str(), id.as_str(), true, Some(id.as_str())),
+        Route::Draft(id) => (2u8, checkout_server, id.as_str(), false, None),
+        Route::Home => (3u8, checkout_server, "", false, None),
+        Route::Automations => (4u8, checkout_server, "", false, None),
     };
     let busy = session_id.is_some_and(|id| s.busy(id));
     let has_queued = session_id
@@ -370,6 +425,10 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
         .hash(&mut h);
     (
         (
+            route_kind,
+            route_server,
+            checkout_server,
+            route_id,
             is_session_route,
             busy,
             has_queued,
@@ -398,6 +457,7 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
             s.kernel.slots.cell_id(&crate::permission::PERMISSION_SENT),
             s.kernel.slots.version(&crate::permission::PERMISSION_SENT),
             pending_stamp,
+            active_dock.map(|d| d.state),
             std::mem::discriminant(&s.settings.follow_up),
         ),
         (
@@ -421,7 +481,7 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
 /// launch flights, attachments, model/agent selection, and composer controls invalidate the
 /// draft region while plain character edits hit cache.
 pub(in crate::shell::view) fn composer_draft_body_hash(s: &App, p: &Pal) -> u64 {
-    composer_body_hash(s, p, pending_requests_stamp(s), composer_chrome_stamp_hash(s))
+    composer_body_hash(s, p, pending_requests_stamp(s), None, composer_chrome_stamp_hash(s))
 }
 
 /// Precomputed untracked inputs for `composer-dock`, shared with the enclosing `session` page
@@ -433,18 +493,17 @@ pub(in crate::shell::view) fn composer_dock_hash(
     composer_surfaces_ver: u64,
     known_session_chrome: Option<(&str, u64)>,
 ) -> ComposerDockStamp {
-    let (session_id, is_child) = match rune::Tracked::untracked(&s.route) {
-        Route::Session { id, .. } => (
+    let checkout_server = s.checkout.active_untracked().as_str();
+    let (route_server, session_id, is_child) = match rune::Tracked::untracked(&s.route) {
+        Route::Session { server, id } => (
+            server.as_str(),
             Some(id.as_str()),
             s.session_untracked(id).is_some_and(|i| i.parent.is_some()),
         ),
-        _ => (None, false),
+        _ => (checkout_server, None, false),
     };
     let missing = !is_child && crate::location_missing::replaces_composer(s);
     let free_limited = !is_child && !missing && crate::free_limit::shown(s);
-    // Only child/subagent docks (`SubagentBar`) and missing-location cards depend on per-session
-    // `session_chrome_stamp` (`id`/`title`/`dir`); normal root sessions feed their visible
-    // composer dependencies via `composer_body_hash` so clean-to-clean tab switches hit cache.
     let session_chrome = (is_child || missing)
         .then(|| {
             session_id.map(|id| {
@@ -458,14 +517,15 @@ pub(in crate::shell::view) fn composer_dock_hash(
         .then(|| {
             session_id.and_then(|id| {
                 let rows = crate::queue::rows(s, id);
-                (!rows.is_empty()).then(|| (id, rows.len(), s.busy(id)))
+                (!rows.is_empty()).then(|| (route_server, checkout_server, id, rows.len(), s.busy(id)))
             })
         })
         .flatten();
     let pending_stamp = pending_requests_stamp(s);
+    let active_dock = active_dock_stamp(s, pending_stamp);
     let chrome_stamp = (!is_child && !missing)
         .then(|| composer_chrome_stamp_hash(s));
-    let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, cs));
+    let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, active_dock, cs));
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
     // `model_badge_stamp_for`, so skip the duplicate `selected_model_badge` lookup when present.
     let selected_badge = (!is_child && body_hash.is_none()).then(|| selected_model_badge(s));
@@ -478,14 +538,14 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let queue_stamp = (!is_child && !missing)
         .then(|| {
             let mut qh = DefaultHasher::new();
-            (pal_key, locale_id, dock_w_bits, queue_key).hash(&mut qh);
+            (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
             qh.finish()
         })
         .unwrap_or(0);
     let above_hash = (has_go_limit || free_limited)
         .then(|| {
             let mut ah = DefaultHasher::new();
-            (pal_key, locale_id, dock_w_bits, go_stamp, free_limited).hash(&mut ah);
+            (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited).hash(&mut ah);
             ah.finish()
         })
         .unwrap_or(0);
@@ -494,8 +554,8 @@ pub(in crate::shell::view) fn composer_dock_hash(
         locale_id,
         dock_w_bits,
         composer_surfaces_ver,
-        (is_child, missing, free_limited, session_chrome, queue_key, body_hash),
-        (go_stamp, pending_stamp, selected_badge),
+        (route_server, checkout_server, session_id, is_child, missing, free_limited, session_chrome, queue_key, body_hash),
+        (go_stamp, pending_stamp, active_dock.map(|d| d.state), selected_badge),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
@@ -509,6 +569,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         free_limited,
         has_go_limit,
         has_queue,
+        active_dock_region: active_dock.map(|d| d.region),
         body_hash,
         chrome_stamp,
     }
@@ -523,6 +584,12 @@ pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
         None,
     );
     composer_dock_with(s, p, stamp)
+}
+
+fn hex_u64(dh: u64, buf: &mut [u8; 16]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (i, byte) in buf.iter_mut().enumerate() { *byte = HEX[((dh >> (60 - i * 4)) & 0xf) as usize]; }
+    std::str::from_utf8(buf).unwrap_or_default()
 }
 
 pub(in crate::shell::view) fn composer_dock_with(
@@ -540,6 +607,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         free_limited,
         has_go_limit,
         has_queue,
+        active_dock_region,
         body_hash,
         chrome_stamp,
     } = stamp;
@@ -570,18 +638,19 @@ pub(in crate::shell::view) fn composer_dock_with(
     if is_child
         && let Route::Session { id, .. } = rune::Tracked::untracked(&s.route)
     {
-        let (mut child_buf, mut child_owned) = ([0u8; 160], String::new());
-        let child_key = super::super::session::stack_region_key(&mut child_buf, &mut child_owned, "composer-child-", id);
-        let child = rune::region_with(child_key, (dock_hash, true), || {
-            let req_dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
-            let status = crate::subagents::reply::status_line(s, p, id);
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .children(req_dock)
-                .children(status)
-        });
+        let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
+        let build = |child_key: &str| -> El {
+            rune::region_with(child_key, (dock_hash, true, render_epoch), || {
+                let req_dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
+                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                let status = crate::subagents::reply::status_line(s, p, id);
+                col().transition(Transition::none()).w_full().center().children(req_dock).children(status)
+            })
+        };
+        let child = match active_dock_region {
+            None => with_prefixed_key("composer-child-", id, build),
+            Some(dh) => { let mut hex = [0u8; 16]; with_stack_key_parts(&["composer-child-", id.as_str(), "-", hex_u64(dh, &mut hex)], build) }
+        };
         return dock.child(child);
     }
     // A session whose folder is gone shows its card in the composer's place, and nothing
@@ -597,19 +666,19 @@ pub(in crate::shell::view) fn composer_dock_with(
         _ => None,
     };
     let above = (has_go_limit || free_limited).then(|| {
-        let (mut above_buf, mut above_owned) = ([0u8; 160], String::new());
-        let above_key = super::super::session::stack_region_key(&mut above_buf, &mut above_owned, "composer-above-", target);
-        rune::region_with(above_key, above_hash, || {
-            let go_tray = match rune::Tracked::untracked(&s.route) {
-                Route::Session { id, .. } if has_go_limit => crate::go_limit::tray(s, p, id),
-                _ => None,
-            };
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .children(go_tray)
-                .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
+        with_prefixed_key("composer-above-", target, |above_key| {
+            rune::region_with(above_key, above_hash, || {
+                let go_tray = match rune::Tracked::untracked(&s.route) {
+                    Route::Session { id, .. } if has_go_limit => crate::go_limit::tray(s, p, id),
+                    _ => None,
+                };
+                col()
+                    .transition(Transition::none())
+                    .w_full()
+                    .center()
+                    .children(go_tray)
+                    .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
+            })
         })
     });
     let plugin_before = (!missing)
@@ -627,32 +696,36 @@ pub(in crate::shell::view) fn composer_dock_with(
         })
         .flatten();
     let body = if missing {
-        let (mut miss_buf, mut miss_owned) = ([0u8; 160], String::new());
-        let miss_key = super::super::session::stack_region_key(&mut miss_buf, &mut miss_owned, "composer-missing-", target);
-        rune::region_with(miss_key, (dock_hash, true), || {
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .child(crate::location_missing::panel(s, p))
-        })
-    } else if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
-        rune::region_with("composer-body", (body_hash.unwrap_or(0), surfaces_ver), || {
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .child(composer_retained(s, p, &slot.region))
+        if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
+        with_prefixed_key("composer-missing-", target, |miss_key| {
+            rune::region_with(miss_key, (dock_hash, true), || {
+                col().transition(Transition::none()).w_full().center().child(crate::location_missing::panel(s, p))
+            })
         })
     } else {
-        let body_ver = (body_hash.unwrap_or(0), surfaces_ver, rune::Tracked::version(&s.composer));
-        rune::memo("composer-body", body_ver, || {
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .child(composer(s, p))
-        })
+        // Plain composer stays on `"composer-body"`; active docks use a per-(session, server,
+        // request) region key so Rune never reuses retained dock elements or handlers across tabs.
+        let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
+        let build_body = |body_key: &str| {
+            if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
+                rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
+                    let inner = composer_retained(s, p, &slot.region);
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    col().transition(Transition::none()).w_full().center().child(inner)
+                })
+            } else {
+                let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
+                rune::memo(body_key, body_ver, || {
+                    let inner = composer(s, p);
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    col().transition(Transition::none()).w_full().center().child(inner)
+                })
+            }
+        };
+        match active_dock_region {
+            None => build_body("composer-body"),
+            Some(dh) => { let mut hex = [0u8; 16]; with_prefixed_key("composer-body-dock-", hex_u64(dh, &mut hex), build_body) }
+        }
     };
     dock.children(queue).children(above).children(plugin_before).child(body)
 }
