@@ -385,18 +385,18 @@ impl App {
                 *self.opening = Some(crate::session_pages::Opening::new(id, from, false, *self.clock));
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
             } else if has_ready_page {
-                *self.opening = None;
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, left_settings, tx);
                 self.open_page(id, tx);
                 if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
                     self.land_place(id, tx);
                 }
             } else {
-                *self.opening = None;
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
             }
         } else {
-            *self.opening = None;
+            if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
             let page = if defer_page { PageLoad::Deferred } else { PageLoad::Done };
             self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
             if !defer_page {
@@ -561,7 +561,15 @@ impl App {
             if rune::Tracked::untracked(&self.queue.starts).has_launches() {
                 self.queue.starts.clear_launches();
             }
-            session_view::jump::settle(self, tx);
+            // When the displayed session's saved place is due, `land_place` / `poll_places` emits
+            // the single authoritative `tx.scroll_key_to`; keep `tx.instant()` so it isn't pinned.
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id)
+                && session_view::TimelineHost::displayed_session_id(self) == Some(id)
+            {
+                tx.instant();
+            } else {
+                session_view::jump::settle(self, tx);
+            }
         }
         let diff = if prepare_diff_now { DiffPrefetch::AlreadyPrepared } else { DiffPrefetch::Deferred };
         if self.live() {

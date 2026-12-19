@@ -456,13 +456,18 @@ fn far<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     }
 }
 
-/// Records whether session `id`'s timeline shows its end.
+/// Records whether session `id`'s timeline shows its end; skips rebuild when view state ignores it.
 fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     let id = id.to_owned();
     move |s: &mut S, at| {
-        let moved = s.ends().moves(&id, Event::AtEnd(at));
-        if moved { s.ends_mut().set_at_end(&id, at); }
-        moved
+        if !s.ends().moves(&id, Event::AtEnd(at)) { return false; }
+        let was_far = s.ends().is_far_untracked(&id);
+        s.ends_mut().set_at_end(&id, at);
+        s.ends().is_far_untracked(&id) != was_far
+            || s.loading_older(&id)
+            || s.is_session_live(&id)
+            || !crate::timeline::is_fully_projected(s, &id)
+            || s.working_state().settling_row_key(&id).is_some()
     }
 }
 
