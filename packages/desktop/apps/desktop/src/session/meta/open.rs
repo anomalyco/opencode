@@ -401,11 +401,10 @@ impl App {
             self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
             if !defer_page {
                 self.open_page(id, tx);
-                // Its place comes back now if its row is here, else when a page brings it
-                // (`PageLoad::Deferred` already lands inside `open_with_mode` or `poll_open`).
-                if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
-                    self.land_place(id, tx);
-                }
+            }
+            // Its place comes back now if its row is here, else when a page brings it.
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
+                self.land_place(id, tx);
             }
         }
     }
