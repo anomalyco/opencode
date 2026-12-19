@@ -37,7 +37,9 @@ fn speed_is_free(pk: &Pickers, model: &Model, speed: &str) -> bool {
         || pk
             .speed_model_key(&model.key, Some(speed))
             .and_then(|key| pk.catalog.models.find_key(&key))
-            .is_some_and(|v| v.free() || (is_free_eligible(pk, v) && has_zero_cost(pk, v)))
+            .is_some_and(|v| {
+                (!v.paid() && v.free()) || (is_free_eligible(pk, v) && has_zero_cost(pk, v))
+            })
 }
 
 /// Builds a row for a `"free"` match without inheriting a paid speed from a saved favorite or
