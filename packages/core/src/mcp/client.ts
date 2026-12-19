@@ -928,7 +928,11 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
                       execution: isRecord(tool.execution) ? tool.execution : undefined,
-                      _meta: isRecord(tool._meta) ? tool._meta : undefined,
+                      _meta: isRecord(tool._meta)
+                        ? advertised("resources")
+                          ? tool._meta
+                          : withoutView(tool._meta)
+                        : undefined,
                     },
                   ]
                 })
@@ -1296,4 +1300,13 @@ function matcher(schema: Record<string, unknown>) {
   if (!codec) return undefined
   const decode = Schema.decodeUnknownOption(codec, { onExcessProperty: "error" })
   return (value: unknown) => Option.isSome(decode(value))
+}
+
+// MCP Apps: a view is one of its server's resources, so a server that offers none can't show one, as when a gateway
+// passes a server's tools through without its resources. Its tools answer as plain tools; who may call them stays.
+const withoutView = (meta: Record<string, unknown>) => {
+  const { "ui/resourceUri": _legacy, ...rest } = meta
+  if (!isRecord(rest.ui)) return rest
+  const { resourceUri: _uri, ...ui } = rest.ui
+  return { ...rest, ui }
 }
