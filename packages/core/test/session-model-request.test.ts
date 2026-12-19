@@ -330,7 +330,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
 })
 
 describe("SessionModelRequest.unsupportedParts audio and video", () => {
-  test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
+  test("refuses audio on protocols that cannot carry it, but carries video on chat-completions when the model lists it", () => {
     const messages = [
       Message.user([
         { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
@@ -340,13 +340,14 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
     const accepts = capabilities(["text", "audio", "video"])
 
     expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
-    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
+    const chat = unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content
+    expect(chat?.[0]).toEqual(
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
-      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
-    ])
+    )
+    expect(chat?.[1]).toEqual(messages[0]?.content[1])
   })
 
-  test("carries audio but not video on Responses, as the model's modalities allow", () => {
+  test("carries audio and video on Responses, as the model's modalities allow", () => {
     const audio = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
     const video = Message.user({ type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" })
 
@@ -354,7 +355,9 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
     expect(unsupportedParts([audio], capabilities(["text", "image"]), "openai", "responses")[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
-    expect(unsupportedParts([video], capabilities(["text", "video"]), "openai", "responses")[0]?.content).toEqual([
+    expect(unsupportedParts([video], capabilities(["text", "video"]), "openai", "responses")[0]).toBe(video)
+    expect(unsupportedParts([video], capabilities(["text", "video"]), "anthropic", "messages")[0]).toBe(video)
+    expect(unsupportedParts([video], capabilities(["text", "image"]), "openai", "responses")[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])
   })
