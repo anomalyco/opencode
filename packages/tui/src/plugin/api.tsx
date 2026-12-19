@@ -1,3 +1,4 @@
+import type { RpcApi } from "@opencode/client"
 import { PluginContextProvider } from "@opencode/plugin/tui"
 import {
   children,
@@ -168,8 +169,11 @@ export function createPluginContext(input: {
     input.owned.push(async () => unregister())
     return unregister
   }
+  const controller = new AbortController()
+  let client: Context["client"] | undefined
   let cleanups: Set<() => void> | undefined = new Set()
   input.owned.push(async () => {
+    controller.abort()
     const active = cleanups
     cleanups = undefined
     active?.forEach((dispose) => dispose())
@@ -181,7 +185,9 @@ export function createPluginContext(input: {
     },
     app: { version: host.app.version, channel: host.app.channel },
     renderer: host.renderer,
-    client: host.client.api,
+    get client() {
+      return (client ??= pluginClient(host.client.api, controller.signal))
+    },
     data: host.data,
     attention: host.attention,
     get theme() {
@@ -343,6 +349,24 @@ export function createPluginContext(input: {
     },
   }
   return context
+}
+
+// Scope RPC subscriptions to this activation without closing other users of the shared event stream.
+function pluginClient(api: Context["client"], signal: AbortSignal): Context["client"] {
+  const scope = (options?: { signal?: AbortSignal }) => ({
+    signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+  })
+  const rpc: RpcApi = (definition) => {
+    const client = api.rpc(definition)
+    return {
+      ...client,
+      events: {
+        on: (name, handler, options) => client.events.on(name, handler, scope(options)),
+        subscribe: (name, options) => client.events.subscribe(name, scope(options)),
+      },
+    }
+  }
+  return { ...api, rpc: Object.assign(rpc, api.rpc) }
 }
 
 // A dialog promise must settle exactly once even when confirm and close
