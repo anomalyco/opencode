@@ -465,6 +465,13 @@ fn markdown_view_inner<S: TimelineHost>(
     };
     let hints = scan.map(row_height::TextScan::markdown_hints);
     let animate = crate::style::streaming_motion(s);
+    // Window only settled whole top-level timeline replies (`> 32` top-level blocks or table rows)
+    // outside Find highlights, native assistive trees (matching `timeline/mod.rs`), and eager mode.
+    let allow_windowed = text_part.is_some()
+        && !streaming
+        && hits.is_none()
+        && !(cfg!(not(target_arch = "wasm32")) && s.assistive())
+        && !crate::timeline::EAGER_ROWS.get();
     let heading_offset = std::cell::Cell::new(None);
     let media = std::cell::OnceCell::new();
 
@@ -536,7 +543,19 @@ fn markdown_view_inner<S: TimelineHost>(
                             .flatten(),
                     )
                     .with_code_source(if whole { make_code_source() } else { None });
-                crate::style::markdown_styled_wrap_scanned::<S>(
+                let whole_stream_key = if whole { stream_key } else { None };
+                let table_key = whole_stream_key.map(|k| {
+                    crate::table_fmt::TableCacheKey::new(
+                        k.source_id,
+                        crate::table_fmt::StreamRole::Full,
+                    )
+                });
+                let heading_level_offset = heading_offset.get().unwrap_or_else(|| {
+                    let offset = crate::style::reply_heading_offset(src, streaming);
+                    heading_offset.set(Some(offset));
+                    offset
+                });
+                crate::style::markdown_styled_wrap_split::<S>(
                     p,
                     body,
                     eff_fade,
@@ -558,12 +577,13 @@ fn markdown_view_inner<S: TimelineHost>(
                     links.clone(),
                     wrap,
                     if whole { hints } else { None },
-                    if whole { stream_key } else { None },
-                    heading_offset.get().unwrap_or_else(|| {
-                        let offset = crate::style::reply_heading_offset(src, streaming);
-                        heading_offset.set(Some(offset));
-                        offset
-                    }),
+                    whole_stream_key,
+                    crate::style::SplitMarkdownOpts {
+                        table_key,
+                        code_index_offset: 0,
+                        heading_level_offset,
+                        windowed: allow_windowed && whole,
+                    },
                 )
             },
             video_reply: &|render_seg| {

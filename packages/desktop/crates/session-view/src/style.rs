@@ -421,6 +421,7 @@ pub(crate) struct SplitMarkdownOpts {
     pub(crate) table_key: Option<crate::table_fmt::TableCacheKey>,
     pub(crate) code_index_offset: usize,
     pub(crate) heading_level_offset: u8,
+    pub(crate) windowed: bool,
 }
 
 #[inline]
@@ -493,7 +494,12 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
         code_wrap,
         hints,
         stream_key,
-        SplitMarkdownOpts { table_key, code_index_offset: 0, heading_level_offset },
+        SplitMarkdownOpts {
+            table_key,
+            code_index_offset: 0,
+            heading_level_offset,
+            windowed: false,
+        },
     )
 }
 
@@ -600,6 +606,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
             stream_key,
             edit_state: enhanced.stream_edit_state(),
             split,
+            windowed: split_opts.windowed,
             scope: &code_wrap.scope,
         });
         let code_ok = streaming && rewritten.is_none() && !enhanced.is_edited();
@@ -659,6 +666,7 @@ pub fn markdown_plugin<S: TimelineHost>(
         stream_key: None,
         edit_state: crate::table_fmt::StreamEditState::Identity,
         split: false,
+        windowed: false,
         scope: &code_wrap.scope,
     });
     let mut md = configure_markdown_offset::<S>(
