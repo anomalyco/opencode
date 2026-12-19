@@ -143,7 +143,8 @@ export type StreamEvent =
       readonly cols: number
       readonly rows: number
       readonly generation: number
-      readonly checkpoint: Uint8Array
+      /** Base64 checkpoint forwarded verbatim from the daemon without decode/re-encode. */
+      readonly checkpoint: string
     }
   | { readonly type: "exited"; readonly exitCode?: number; readonly finalOffset: number }
   | { readonly type: "controller_changed"; readonly attachmentID?: string; readonly generation: number }
@@ -588,76 +589,154 @@ async function subscribePromise(
   input: SubscribeInput,
 ): Promise<DaemonAttachment> {
   const socket = net.createConnection(registration.socket)
-  const frames = decoder(socket)
+  const buffer = new FrameBuffer()
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", resolve)
       socket.once("error", reject)
     })
-    socket.write(
-      encode({
-        token: registration.token,
-        request: {
-          op: "subscribe",
-          id,
-          offset: input.cursor,
-          attachment_id: input.attachmentID,
-          role: input.role,
-          takeover: input.takeover ?? false,
-        },
-      }),
-    )
-    const initial = await frames.next()
-    if (initial.done) throw new Error("opencode-pty closed before attachment")
-    const response = decode(initial.value)
-    if (response.type === "error") throw responseError(response.message)
-    if (response.type !== "attached") throw new Error(`unexpected opencode-pty response: ${response.type}`)
+
+    let ready = false
+    let activated = false
     let detached = false
-    const pump = async () => {
+    let ended = false
+    let finished = false
+    let failed = false
+
+    const finish = () => {
+      if (finished) return
+      finished = true
+      if (!detached) input.onEnd()
+    }
+
+    const dispatch = (frame: Buffer) => {
+      if (frame[0] === 0) {
+        if (frame.length < 17) throw new Error("invalid opencode-pty output frame")
+        input.onEvent({
+          type: "output",
+          start: readUInt64BE(frame, 1),
+          end: readUInt64BE(frame, 9),
+          data: frame.subarray(17),
+        })
+        return false
+      }
+      const event = decode(frame)
+      if (event.type === "resized")
+        input.onEvent({
+          type: "resized",
+          cols: event.cols,
+          rows: event.rows,
+          generation: event.generation,
+          checkpoint: event.checkpoint_base64,
+        })
+      if (event.type === "controller_changed")
+        input.onEvent({
+          type: "controller_changed",
+          attachmentID: event.attachment_id ?? undefined,
+          generation: event.generation,
+        })
+      if (event.type === "title_changed") input.onEvent({ type: "title_changed", title: event.title })
+      if (event.type === "foreground_process_changed")
+        input.onEvent({ type: "foreground_process_changed", process: event.process })
+      if (event.type === "exited") {
+        input.onEvent({
+          type: "exited",
+          exitCode: event.exit_code ?? undefined,
+          finalOffset: event.final_offset,
+        })
+        return true
+      }
+      return false
+    }
+
+    const drain = () => {
+      if (!activated || detached || finished) return
       try {
-        for await (const frame of frames) {
-          if (frame[0] === 0) {
-            if (frame.length < 17) throw new Error("invalid opencode-pty output frame")
-            input.onEvent({
-              type: "output",
-              start: Number(frame.readBigUInt64BE(1)),
-              end: Number(frame.readBigUInt64BE(9)),
-              data: frame.subarray(17),
-            })
-            continue
-          }
-          const event = decode(frame)
-          if (event.type === "resized")
-            input.onEvent({
-              type: "resized",
-              cols: event.cols,
-              rows: event.rows,
-              generation: event.generation,
-              checkpoint: Buffer.from(event.checkpoint_base64, "base64"),
-            })
-          if (event.type === "controller_changed")
-            input.onEvent({
-              type: "controller_changed",
-              attachmentID: event.attachment_id ?? undefined,
-              generation: event.generation,
-            })
-          if (event.type === "title_changed") input.onEvent({ type: "title_changed", title: event.title })
-          if (event.type === "foreground_process_changed")
-            input.onEvent({ type: "foreground_process_changed", process: event.process })
-          if (event.type === "exited") {
-            input.onEvent({
-              type: "exited",
-              exitCode: event.exit_code ?? undefined,
-              finalOffset: event.final_offset,
-            })
+        while (!detached && !finished) {
+          const frame = buffer.shift()
+          if (!frame) break
+          if (dispatch(frame)) {
+            socket.destroy()
+            finish()
             return
           }
         }
-      } finally {
-        if (!detached) input.onEnd()
+        if (failed || ended) finish()
+      } catch {
+        socket.destroy()
+        finish()
       }
     }
-    let activated = false
+
+    const initial = await new Promise<Buffer | undefined>((resolve, reject) => {
+      const resolveOnce = (value: Buffer | undefined) => {
+        if (ready) return
+        ready = true
+        resolve(value)
+      }
+      const rejectOnce = (error: unknown) => {
+        if (ready) return
+        ready = true
+        reject(error)
+      }
+      socket.on("data", (value: Buffer | string) => {
+        buffer.push(Buffer.isBuffer(value) ? value : Buffer.from(value))
+        if (!ready) {
+          try {
+            const frame = buffer.shift()
+            if (!frame) return
+            // Pause until the caller applies replay and invokes activate().
+            socket.pause()
+            resolveOnce(frame)
+          } catch (error) {
+            rejectOnce(error)
+          }
+          return
+        }
+        drain()
+      })
+      socket.on("error", (error) => {
+        if (!ready) {
+          rejectOnce(error)
+          return
+        }
+        failed = true
+        drain()
+      })
+      const onClosed = () => {
+        if (!ready) {
+          if (buffer.hasPending()) {
+            rejectOnce(new Error("opencode-pty truncated frame"))
+            return
+          }
+          resolveOnce(undefined)
+          return
+        }
+        ended = true
+        drain()
+      }
+      socket.on("end", onClosed)
+      socket.on("close", onClosed)
+      socket.write(
+        encode({
+          token: registration.token,
+          request: {
+            op: "subscribe",
+            id,
+            offset: input.cursor,
+            attachment_id: input.attachmentID,
+            role: input.role,
+            takeover: input.takeover ?? false,
+          },
+        }),
+      )
+    })
+
+    if (!initial) throw new Error("opencode-pty closed before attachment")
+    const response = decode(initial)
+    if (response.type === "error") throw responseError(response.message)
+    if (response.type !== "attached") throw new Error(`unexpected opencode-pty response: ${response.type}`)
+
     return {
       terminal: response.process,
       role: response.role,
@@ -672,7 +751,8 @@ async function subscribePromise(
       activate() {
         if (activated || detached) return
         activated = true
-        void pump().catch(() => {})
+        drain()
+        if (!detached && !finished && !ended) socket.resume()
       },
       detach() {
         if (detached) return
@@ -718,26 +798,152 @@ function encode(value: unknown) {
   return output
 }
 
-async function* decoder(socket: net.Socket) {
-  let pending = Buffer.alloc(0)
-  for await (const value of socket) {
-    const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value)
-    pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk])
-    while (pending.length >= 4) {
-      const length = pending.readUInt32BE(0)
-      if (length > MaxFrameBytes) throw new Error("opencode-pty frame too large")
-      if (pending.length < length + 4) break
-      yield pending.subarray(4, length + 4)
-      pending = pending.subarray(length + 4)
+const EMPTY_BUFFER = Buffer.alloc(0)
+const FRAME_COMPACT_HEAD = 64
+
+class FrameBuffer {
+  private chunks: Buffer[] = []
+  private head = 0
+  private offset = 0
+  private total = 0
+  private frameLength = -1
+
+  push(chunk: Buffer) {
+    if (chunk.length === 0) return
+    this.chunks.push(chunk)
+    this.total += chunk.length
+  }
+
+  hasPending() {
+    return this.total > 0
+  }
+
+  private advance(count: number) {
+    let remaining = count
+    this.total -= count
+    while (remaining > 0) {
+      const current = this.chunks[this.head]
+      const available = current.length - this.offset
+      if (remaining < available) {
+        this.offset += remaining
+        return
+      }
+      remaining -= available
+      this.chunks[this.head] = EMPTY_BUFFER
+      this.head += 1
+      this.offset = 0
+    }
+    if (this.head === this.chunks.length) {
+      this.chunks.length = 0
+      this.head = 0
     }
   }
-  if (pending.length !== 0) throw new Error("opencode-pty truncated frame")
+
+  private readHeaderLength() {
+    const first = this.chunks[this.head]
+    if (first.length - this.offset >= 4) return first.readUInt32BE(this.offset)
+    let value = 0
+    let needed = 4
+    let index = this.head
+    let pos = this.offset
+    while (needed > 0) {
+      const current = this.chunks[index]
+      while (pos < current.length && needed > 0) {
+        value = value * 256 + current[pos]
+        pos += 1
+        needed -= 1
+      }
+      index += 1
+      pos = 0
+    }
+    return value
+  }
+
+  private compact() {
+    if (this.head > FRAME_COMPACT_HEAD && this.head * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head)
+      this.head = 0
+    }
+  }
+
+  shift(): Buffer | undefined {
+    if (this.frameLength === -1) {
+      if (this.total < 4) return undefined
+      const length = this.readHeaderLength()
+      if (length > MaxFrameBytes) throw new Error("opencode-pty frame too large")
+      this.frameLength = length
+    }
+    const needed = this.frameLength + 4
+    if (this.total < needed) return undefined
+    const length = this.frameLength
+    this.frameLength = -1
+
+    const first = this.chunks[this.head]
+    if (first.length - this.offset >= needed) {
+      const start = this.offset + 4
+      const frame = first.subarray(start, start + length)
+      this.advance(needed)
+      this.compact()
+      return frame
+    }
+
+    this.advance(4)
+    const payloadChunk = this.chunks[this.head]
+    if (payloadChunk && payloadChunk.length - this.offset >= length) {
+      const frame = payloadChunk.subarray(this.offset, this.offset + length)
+      this.advance(length)
+      this.compact()
+      return frame
+    }
+
+    const out = Buffer.allocUnsafe(length)
+    let written = 0
+    while (written < length) {
+      const current = this.chunks[this.head]
+      const available = current.length - this.offset
+      const take = Math.min(length - written, available)
+      current.copy(out, written, this.offset, this.offset + take)
+      written += take
+      this.total -= take
+      if (take < available) {
+        this.offset += take
+        continue
+      }
+      this.chunks[this.head] = EMPTY_BUFFER
+      this.head += 1
+      this.offset = 0
+    }
+    if (this.head === this.chunks.length) {
+      this.chunks.length = 0
+      this.head = 0
+      return out
+    }
+    this.compact()
+    return out
+  }
+}
+
+function readUInt64BE(buf: Buffer, offset: number) {
+  return buf.readUInt32BE(offset) * 0x1_0000_0000 + buf.readUInt32BE(offset + 4)
+}
+
+async function* decoder(socket: net.Socket) {
+  const buffer = new FrameBuffer()
+  for await (const value of socket) {
+    buffer.push(Buffer.isBuffer(value) ? value : Buffer.from(value))
+    while (true) {
+      const frame = buffer.shift()
+      if (!frame) break
+      yield frame
+    }
+  }
+  if (buffer.hasPending()) throw new Error("opencode-pty truncated frame")
 }
 
 const decodeWireResponse = Schema.decodeUnknownSync(Schema.fromJsonString(WireResponse))
 
-function decode(payload: Uint8Array) {
-  return decodeWireResponse(Buffer.from(payload).toString("utf8"))
+function decode(payload: Buffer) {
+  return decodeWireResponse(payload.toString("utf8"))
 }
 
 function responseError(message: string) {
