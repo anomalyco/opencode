@@ -63,7 +63,7 @@ const SUBPROCESS: PreferenceRow = PreferenceRow::switch(
     |s| s.proxy.subprocess,
     |s, on| s.proxy.subprocess = on,
 )
-.keywords("proxy http https socks server terminal command environment")
+.keywords("proxy http https socks server terminal command environment browser tab page")
 .visible(has_address);
 
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[API, SUBPROCESS];

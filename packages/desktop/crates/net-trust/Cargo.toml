@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# `Proxy-Authorization` on the `CONNECT` the socket dialers send (`src/proxy/socket.rs`).
+base64.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-native-certs = "0.8"
 # `socks-proxy` adds no dependency of its own: it only compiles ureq's own SOCKS connector in, so

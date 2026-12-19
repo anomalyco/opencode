@@ -15,7 +15,7 @@ use tungstenite::stream::MaybeTlsStream;
 
 use super::super::CONNECT_TIMEOUT;
 use crate::client::polled::{PolledWebSocket, tcp_ref};
-use crate::client::{Server, connect_first_tcp, resolve_url_addrs};
+use crate::client::Server;
 
 pub(super) type RawWebSocket = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -32,12 +32,15 @@ pub(super) fn dial(server: &Server, url: &str) -> ConnectOutcome {
     {
         req.headers_mut().insert("Authorization", val);
     }
-    let addrs = resolve_url_addrs(url);
-    if addrs.is_empty() {
-        return ConnectOutcome::Failed;
-    }
+    // A `wss://` server's certificate is checked as the operating system checks it (`net_trust`);
+    // a `ws://` one (the local server) builds no TLS configuration.
+    let tls = url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("wss:"));
+    let Some(host) = req.uri().host().map(str::to_owned) else { return ConnectOutcome::Failed };
+    let port = req.uri().port_u16().unwrap_or(if tls { 443 } else { 80 });
     let deadline = Instant::now() + CONNECT_TIMEOUT;
-    let Some(tcp) = connect_first_tcp(&addrs, deadline, Duration::from_millis(500)) else {
+    // Through the proxy Settings › Network names, so a remote MCP server is neither reached around
+    // it nor looked up here (`crates/net-trust/src/proxy/socket.rs`).
+    let Ok(tcp) = net_trust::proxy::dial(url, &host, port, CONNECT_TIMEOUT) else {
         return ConnectOutcome::Failed;
     };
     let rem = deadline.saturating_duration_since(Instant::now());
@@ -47,9 +50,6 @@ pub(super) fn dial(server: &Server, url: &str) -> ConnectOutcome {
     tcp.set_nodelay(true).ok();
     tcp.set_read_timeout(Some(rem)).ok();
     tcp.set_write_timeout(Some(rem)).ok();
-    // A `wss://` server's certificate is checked as the operating system checks it (`net_trust`);
-    // a `ws://` one (the local server) builds no TLS configuration.
-    let tls = url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("wss:"));
     match tungstenite::client_tls_with_config(req, tcp, None, tls.then(net_trust::rustls_client_config).flatten().map(tungstenite::Connector::Rustls)) {
         Ok((ws, _)) => ConnectOutcome::Connected(Box::new(ws)),
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp)))

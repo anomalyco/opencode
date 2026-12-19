@@ -102,7 +102,6 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     }
 
     apply_proxy(env);
-    apply_loopback_no_proxy(env);
 }
 
 /// Full user environment merged with the cached Unix login-shell environment, for plugin child
@@ -125,52 +124,21 @@ pub(super) fn login_env() -> Option<BTreeMap<String, String>> {
     }
 }
 
-/// Hands Settings › Network's proxy to the server and everything it runs, when that switch is on
-/// (`crates/net-trust/src/proxy.rs`). Off, the sidecar keeps whatever proxy the user's own
-/// environment gives it. The bypass list joins `NO_PROXY` through [`apply_loopback_no_proxy`],
-/// which runs next and dedupes it against the inherited one.
+/// Hands Settings › Network's proxy to the server and everything it runs, when that switch is on,
+/// and merges `127.0.0.1,localhost,::1` into both spellings of `NO_PROXY` either way
+/// (`crates/net-trust/src/proxy.rs`,
+/// `packages/desktop/src/main/lifecycle/environment.ts:136-147`). Off, the sidecar keeps whatever
+/// proxy the user's own environment gives it.
 fn apply_proxy(env: &mut BTreeMap<String, String>) {
-    let Some((address, bypass)) = net_trust::proxy::subprocess() else {
-        return;
-    };
-    // A `socks5h://` address goes into all six, not `ALL_PROXY` alone. A program that knows SOCKS
-    // reads whichever it finds; one that doesn't fails on it, and failing is the answer a proxy
-    // setting owes the person who turned it on — quietly connecting direct is not.
-    for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-        env.insert(key.into(), address.clone());
+    let bypassed = ["NO_PROXY", "no_proxy"]
+        .iter()
+        .filter_map(|key| env.get(*key))
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
+    for (key, value) in net_trust::proxy::environment(&bypassed) {
+        env.insert(key.into(), value);
     }
-    if bypass.trim().is_empty() {
-        return;
-    }
-    let merged = match env.get("NO_PROXY") {
-        Some(inherited) if !inherited.trim().is_empty() => format!("{inherited},{bypass}"),
-        _ => bypass,
-    };
-    env.insert("NO_PROXY".into(), merged);
-}
-
-/// Merges `127.0.0.1,localhost,::1` into both `NO_PROXY` and `no_proxy`
-/// (`packages/desktop/src/main/lifecycle/environment.ts:136-147`).
-fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
-    // Entries borrow from `env` until the one joined `String` is built: no per-entry copies.
-    let joined = {
-        let mut seen: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
-        let mut merged: Vec<&str> = Vec::new();
-        for source in [
-            env.get("NO_PROXY").map(String::as_str).unwrap_or(""),
-            env.get("no_proxy").map(String::as_str).unwrap_or(""),
-            "127.0.0.1,localhost,::1",
-        ] {
-            for entry in source.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                if seen.insert(entry) {
-                    merged.push(entry);
-                }
-            }
-        }
-        merged.join(",")
-    };
-    env.insert("NO_PROXY".into(), joined.clone());
-    env.insert("no_proxy".into(), joined);
 }
 
 /// Resolves the CLI's config directory (`packages/desktop/src/main/service/service-options.ts:50-52`,
@@ -230,8 +198,9 @@ pub(super) fn apply_saved_service_env(
         env.retain(|existing, _| !existing.eq_ignore_ascii_case(&k));
         env.insert(k, v);
     }
-    // Keep loopback bypasses intact if the saved env also overrides NO_PROXY / no_proxy.
-    apply_loopback_no_proxy(env);
+    // Last, so a saved environment that carries a proxy of its own doesn't beat Settings › Network
+    // or drop the loopback bypasses.
+    apply_proxy(env);
 }
 
 #[cfg(unix)]
