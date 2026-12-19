@@ -441,7 +441,7 @@ export const Operations = [
   ),
   operation(
     "wait",
-    'Wait until a condition holds in this tab, or pause. Pass one of: text (visible text appears), textGone, selector or ref (a matching element is visible; with state: "hidden", until none is), url (a substring or * glob of the address), delayMs (a plain pause; Code Mode has no timers; time up to 60 counts as seconds, larger as milliseconds), or nothing (the page finishes loading). Only a timeout or timeoutMs, with no condition, pauses that long. For example wait({ tabID, text: "Saved", timeout: 5000 }). A timeout is a result, not an error: it returns met: false with what the page showed; waited says what the call waited for. timeoutMs defaults to 10000; values above 30000 count as 30000.',
+    'Wait until a condition holds in this tab, or pause. Pass one of: text (visible text appears), textGone, selector or ref (a matching element is visible; state: "attached" waits until it is in the DOM, "hidden" until none is visible, "detached" until none is in the DOM), url (a substring or * glob of the address), delayMs (a plain pause; Code Mode has no timers; time up to 60 counts as seconds, larger as milliseconds), or nothing (the page finishes loading). Only a timeout or timeoutMs, with no condition, pauses that long. For example wait({ tabID, text: "Saved", timeout: 5000 }). A timeout is a result, not an error: it returns met: false with what the page showed; waited says what the call waited for. timeoutMs defaults to 10000; values above 30000 count as 30000.',
     { ...tab, ...frame, condition: Schema.Literals(["load", "text", "textGone", "delay", "url"]), text: optional(short), url: optional(short), timeoutMs },
     Waited,
     {
@@ -454,7 +454,7 @@ export const Operations = [
       ),
       text: optional(short.annotate({ description: "Wait until this literal text is on the page." })),
       textGone: optional(short.annotate({ description: "Wait until this literal text is no longer on the page." })),
-      selector: optional(short.annotate({ description: "CSS selector: wait until a matching element is visible." })),
+      selector: optional(short.annotate({ description: "CSS selector: wait until a matching element reaches state. Default visible." })),
       ref: optional(Ref),
       state: optional(
         Schema.Literals([
@@ -467,7 +467,7 @@ export const Operations = [
           "networkidle",
         ]).annotate({
           description:
-            "With text, selector or ref: hidden or detached waits for it to go away. Alone: any load state waits for loading.",
+            'With selector or ref: visible (default), attached, hidden or detached, as in Playwright. With text: hidden or detached waits for it to go away. Alone: any load state waits for loading.',
         }),
       ),
       url: optional(

@@ -245,15 +245,37 @@ describe("wait reads the condition from the keys models write", () => {
       kind: "element",
       waited: "element",
       element: { selector: "#app .ready" },
-      gone: false,
+      state: "visible",
       timeoutMs: 8_000,
     })
     expect(plan({ selector: ".spinner", state: "hidden", frameID: "frame" })).toEqual({
       kind: "element",
       waited: "elementGone",
       element: { selector: ".spinner" },
-      gone: true,
+      state: "hidden",
       frameID: "frame",
+      timeoutMs: 10_000,
+    })
+    expect(plan({ selector: ".spinner", state: "attached", timeout: 500 })).toEqual({
+      kind: "element",
+      waited: "element",
+      element: { selector: ".spinner" },
+      state: "attached",
+      timeoutMs: 500,
+    })
+    expect(plan({ selector: ".spinner", state: "detached", timeout: 500 })).toEqual({
+      kind: "element",
+      waited: "elementGone",
+      element: { selector: ".spinner" },
+      state: "detached",
+      timeoutMs: 500,
+    })
+    // The legacy explicit condition keeps its meaning when no state is given.
+    expect(plan({ selector: ".spinner", condition: "elementGone" })).toEqual({
+      kind: "element",
+      waited: "elementGone",
+      element: { selector: ".spinner" },
+      state: "hidden",
       timeoutMs: 10_000,
     })
     const ref = Browser.Ref.make("e4")
@@ -261,7 +283,7 @@ describe("wait reads the condition from the keys models write", () => {
       kind: "element",
       waited: "element",
       element: { ref },
-      gone: false,
+      state: "visible",
       timeoutMs: 10_000,
     })
     expect(plan({ url: "**/dashboard" })).toEqual({
@@ -303,6 +325,34 @@ describe("wait reads the condition from the keys models write", () => {
     expect(() => plan({ condition: "delay" })).toThrow(
       "browser.wait needs a duration to pause, for example browser.wait({ tabID, delayMs: 500 }).",
     )
+  })
+
+  test("element waits test DOM presence for attached and detached, visibility for visible and hidden", () => {
+    const cases = [
+      {
+        name: "a visible element",
+        count: 1,
+        visible: 1,
+        met: { visible: true, attached: true, hidden: false, detached: false },
+      },
+      {
+        name: "a hidden but attached element",
+        count: 1,
+        visible: 0,
+        met: { visible: false, attached: true, hidden: true, detached: false },
+      },
+      {
+        name: "no matching element",
+        count: 0,
+        visible: 0,
+        met: { visible: false, attached: false, hidden: true, detached: true },
+      },
+    ] as const
+    for (const observed of cases)
+      for (const state of ["visible", "attached", "hidden", "detached"] as const)
+        expect(BrowserTools.elementWaitMet(state, observed)).toBe(observed.met[state])
+    for (const state of ["visible", "attached", "hidden", "detached"] as const)
+      expect(BrowserTools.elementWaitMet(state, { count: undefined, visible: undefined })).toBe(false)
   })
 
   test("url matches a substring or a * glob of the whole address", () => {
