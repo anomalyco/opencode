@@ -171,12 +171,19 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
   if (!defaultAgent) return yield* new ACPError.CatalogNotReadyError({ reason: "agents" })
   const commands = commandResult.data.filter((command) => !builtinCommands.has(command.name))
   const commandNames = new Set(commands.map((command) => command.name))
+  // A fresh session runs the default agent's pinned model when it names one, then the server's
+  // default (`SessionRunnerModel.select`); the pinned variant is the effort in effect, and with
+  // none pinned ACP reports the model's own "default" variant.
+  const pinned = defaultAgent.model ? findModel(models, defaultAgent.model) : undefined
+  const defaultInfo = pinned ?? defaultModel
   return {
     models,
     defaultModel: {
-      providerID: defaultModel.providerID,
-      id: defaultModel.id,
-      variant: defaultModel.variants.find((variant) => variant.id === "default")?.id,
+      providerID: defaultInfo.providerID,
+      id: defaultInfo.id,
+      variant: pinned
+        ? defaultAgent.model?.variant
+        : defaultInfo.variants.find((variant) => variant.id === "default")?.id,
     },
     modes: agents.map((agent) => ({ id: agent.id, name: agent.name, description: agent.description })),
     defaultModeID: defaultAgent.id,
