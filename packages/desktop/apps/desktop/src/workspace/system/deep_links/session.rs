@@ -61,6 +61,13 @@ pub(crate) struct SessionLookups {
     state: LookupState,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl SessionLookups {
+    pub(super) fn is_active(&self) -> bool {
+        !matches!(self.state, LookupState::Idle)
+    }
+}
+
 #[cfg(feature = "perf-monitor")]
 impl SessionLookups {
     pub(crate) fn estimated_bytes(&self) -> usize {

@@ -326,6 +326,7 @@ fn begin_open_deferred(s: &mut App, page: pages::Page, server: Option<ServerKey>
         }
     }
     if opening {
+        crate::start_location::cancel_pending_new_session(s);
         s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(true);
         AppOverlays::on_overlay_opened(s, OVERLAY_ID, return_focus);
     }
@@ -511,6 +512,7 @@ fn cancel_pending_and_close_screen(s: &mut App) {
     on_screen_closed_direct(s);
     if s.window.is_settings() { return; }
     if s.settings_open() {
+        crate::start_location::cancel_pending_new_session(s);
         s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(false);
         AppOverlays::on_overlay_closed(s, OVERLAY_ID);
     }

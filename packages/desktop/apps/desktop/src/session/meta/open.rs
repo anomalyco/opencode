@@ -330,6 +330,7 @@ impl App {
     /// Opens a session with explicit [`OpenMode`]: held-key repeats switch the visible route and
     /// timeline immediately while coalescing invisible background HTTP/RPC side effects.
     pub(crate) fn open_mode(&mut self, id: &str, mode: OpenMode, tx: &mut Tx) {
+        crate::start_location::cancel_pending_new_session(self);
         crate::tabs::strip_motion::cancel_user_close(
             self,
             &crate::tabs::session_uid(crate::servers::runtime::active(self), self.root_of(id)),
@@ -679,10 +680,12 @@ impl App {
         crate::inbox_model::reset_archived(self);
         crate::reconnect::request_active(self, true);
         crate::reconnect::request_shared(self);
-        let need_default_dir = crate::start_location::server_directory(self).is_none()
-            || !matches!(*self.route, Route::Session { .. });
-        if need_default_dir && let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::DefaultDirectory).ok();
+        crate::start_location::cancel_pending_new_session_for_current(self);
+        let need_default_dir = (crate::start_location::server_directory(self).is_none()
+            || !matches!(*self.route, Route::Session { .. }))
+            && crate::start_location::should_ask_on_connect(self);
+        if need_default_dir {
+            crate::start_location::ask(self);
         }
     }
 
