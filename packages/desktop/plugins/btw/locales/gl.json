@@ -1,0 +1,19 @@
+{
+  "working": "Traballando",
+  "requestFailed": "Fallou a solicitude",
+  "copied": "Copiado",
+  "copyMessage": "Copiar mensaxe",
+  "modelVariant": "{{model}} ({{variant}})",
+  "duration.seconds": "{{count}}s",
+  "duration.minutesSeconds": "{{minutes}}m {{seconds}}s",
+  "category.session": "Sesión",
+  "command.title": "Facer unha pregunta á parte",
+  "command.description": "Obtén unha resposta puntual sen engadila á conversa",
+  "tab.title": "/btw",
+  "tab.unread": "Nova resposta",
+  "question.required": "Engade unha pregunta despois de /btw",
+  "error": "Non se puido responder esa pregunta",
+  "error.empty": "O modelo respondeu sen ningún texto.",
+  "retry": "Reintentar",
+  "copy": "Copiar resposta"
+}
