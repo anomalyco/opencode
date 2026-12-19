@@ -56,7 +56,6 @@ export class Model implements LanguageModelV3 {
     // Branches offer the chat's tools and system prompt so Claude reuses the chat's prompt cache.
     const offered = primary || branch ? tools : []
     const convert = ConvertClaudeStream.make(offered)
-    // /btw and llm() both use "generate", but only /btw has a source session to reuse.
     const system =
       primary || sourceID !== undefined
         ? ClaudeSystemPrompt.make(agent, instructions)
