@@ -47,8 +47,7 @@ pub(super) type ReconcileFn = fn(&mut dyn PluginLifecycleHost, &mut Tx) -> bool;
 /// Native hot-reload watcher batch item: `(plugin_id, watched_dir, event)`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) type WatcherEvent = (String, PathBuf, HotEvent);
-/// Type-erased profiling callback backing [`SpanRecorder`] when `perf-monitor` is active.
-#[cfg(feature = "perf-monitor")]
+/// Type-erased profiling callback backing [`SpanRecorder`] when host profiling is active.
 pub(super) type SpanRunner = Rc<dyn Fn(PerfSpan, Option<&'static str>, &mut dyn FnMut())>;
 /// Resolved `(catalogs, sources, compiled)` tuple returned when preparing a half to start.
 pub(super) type ResolvedStart = (Catalogs, Sources, Option<Compiled>);
@@ -74,33 +73,22 @@ pub(in crate::plugin_host::runtime) enum PerfSpan { Events, Vm, MediaReq }
 
 /// Owned, zero-cost span recorder handle (`None` when profiling is inactive or disabled).
 #[derive(Clone, Default)]
-pub(in crate::plugin_host::runtime) struct SpanRecorder(
-    #[cfg(feature = "perf-monitor")] Option<SpanRunner>,
-);
+pub(in crate::plugin_host::runtime) struct SpanRecorder(Option<SpanRunner>);
 
 impl SpanRecorder {
-    #[cfg(feature = "perf-monitor")]
     pub(super) fn new(runner: Option<SpanRunner>) -> Self { Self(runner) }
 
     #[inline]
-    pub(super) fn is_active(&self) -> bool {
-        #[cfg(feature = "perf-monitor")]
-        { self.0.is_some() }
-        #[cfg(not(feature = "perf-monitor"))]
-        { false }
-    }
+    pub(super) fn is_active(&self) -> bool { self.0.is_some() }
 
     #[inline]
     pub(super) fn record<R>(&self, span: PerfSpan, label: Option<&'static str>, f: impl FnOnce() -> R) -> R {
-        #[cfg(feature = "perf-monitor")]
         if let Some(run) = &self.0 {
             let mut f = Some(f);
             let mut out = None;
             run(span, label, &mut || { if let Some(f) = f.take() { out = Some(f()); } });
             return match out { Some(val) => val, None => unreachable!("span callback runs once") };
         }
-        #[cfg(not(feature = "perf-monitor"))]
-        let _ = (span, label);
         f()
     }
 }

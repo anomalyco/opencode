@@ -36,16 +36,15 @@ use super::super::trust::{step_trust, step_trust_local};
 use super::super::{app_half, dormant, dormant_sweep, hot, plugin, poll_state, precompile, sidecar, sources, vm};
 #[cfg(not(target_arch = "wasm32"))]
 use super::WindowDisposePhase;
-#[cfg(feature = "perf-monitor")]
-use super::host::{PerfSpan, SpanRunner};
 #[cfg(not(target_arch = "wasm32"))]
 use super::host::{PackageReloadTarget, WatcherEvent, WindowPeer};
 use super::host::{
     ActiveRoute, AppHalfEnsure, DirFiles, EmbedMessage, FindPlugin, FirstScreenPanes,
     HostAction as A, HostBoolAction as B, HostQuery as Q, HostText, HostU64, PluginLifeKind,
-    PluginLifecycleHost, PluginLifecycleVmHost, PluginSummary, PollMediaBatch, PollSnap,
+    PerfSpan, PluginLifecycleHost, PluginLifecycleVmHost, PluginSummary, PollMediaBatch, PollSnap,
     PollVmsInput, ReadMode, ResolvedStart, RoAction as R, RoBoolAction as RB, ScriptReloadOutcome,
-    ServerEvent, SpanRecorder, SpawnedScript, StartInputs, StepLifeResult, VmAction as VA,
+    ServerEvent, SpanRecorder, SpanRunner, SpawnedScript, StartInputs, StepLifeResult,
+    VmAction as VA,
     VmOptU64, VmQuery as VQ, VmRoAction as VR,
 };
 use super::Restarts;
@@ -385,17 +384,13 @@ impl PluginLifecycleHost for App {
     fn stop_vm_engine(&mut self, index: usize, script: Box<dyn LiveVm>, sleeping: bool) { if let Some(eng) = engine::ready(self) { (eng.stop_vm)(self, index, script, sleeping); } }
     fn fire_named_engine(&self, index: usize, name: &str, payload: Data) -> bool { engine::ready(self).is_some_and(|eng| (eng.fire_named)(self, index, name, payload)) }
     fn active_span_recorder(&self) -> SpanRecorder {
-        #[cfg(feature = "perf-monitor")]
-        {
-            SpanRecorder::new(crate::shell::perf::active_span_handle(self).map(|handle| {
-                let runner: SpanRunner = Rc::new(move |span, label, f: &mut dyn FnMut()| {
-                    let id = match span { PerfSpan::Events => crate::shell::perf::spans::POLL_PLUGINS_EVENTS, PerfSpan::Vm => crate::shell::perf::spans::POLL_PLUGINS_VM, PerfSpan::MediaReq => crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ };
-                    crate::shell::perf::spans::record_with_sample(&handle, id, label, f);
-                });
-                runner
-            }))
-        }
-        #[cfg(not(feature = "perf-monitor"))] { SpanRecorder::default() }
+        SpanRecorder::new(crate::shell::perf::active_span_handle(self).map(|handle| {
+            let runner: SpanRunner = Rc::new(move |span, label, f: &mut dyn FnMut()| {
+                let id = match span { PerfSpan::Events => crate::shell::perf::spans::POLL_PLUGINS_EVENTS, PerfSpan::Vm => crate::shell::perf::spans::POLL_PLUGINS_VM, PerfSpan::MediaReq => crate::shell::perf::spans::POLL_PLUGINS_MEDIA_REQ };
+                crate::shell::perf::spans::record_opt(Some(&handle), id, label, f);
+            });
+            runner
+        }))
     }
     fn check_zero_vm_quiescent(&self, now: f64, tx: &Tx) -> bool { poll_state::check_zero_vm_quiescent(self, now, tx) }
     fn check_quiescent(&self, snap: PollSnap, tx: &mut Tx) -> bool { poll_state::check_quiescent(self, to_poll_snap(snap), tx) }
@@ -435,7 +430,10 @@ impl PluginLifecycleHost for App {
     fn builtin_ids(&self) -> Vec<&'static str> { sources::builtin_ids().collect() }
     fn source_contributions(&self, id: &str) -> &'static [&'static str] { sources::contributions(id) }
     fn source_code_languages(&self, id: &str) -> Option<&'static [&'static str]> { sources::code_languages(id) }
-    fn kept_dormant_record(&self, id: &str, origin: &Origin, tier: Tier) -> Option<&Record> { self.plugins.dormant.kept(id, &sources::files_hash(id, origin, tier)?) }
+    fn kept_dormant_record(&self, id: &str, origin: &Origin, tier: Tier) -> Option<&Record> {
+        let hash = sources::files_hash(id, origin, tier)?;
+        self.plugins.dormant.kept(id, &hash)
+    }
     fn record_code_block_languages<'a>(&self, record: &'a Record) -> Option<Vec<&'a str>> { dormant::code_block_languages(record) }
     fn transcript_messages_untracked(&self, session: &str) -> Option<&[Message]> { Tracked::untracked(&self.transcripts).get(session).map(|t| t.messages.as_slice()) }
     fn boot_preview_bytes(&self, server: &str, session: &str) -> Option<Vec<u8>> { crate::storage::boot_preview(server, session).map(|(_, b)| b) }

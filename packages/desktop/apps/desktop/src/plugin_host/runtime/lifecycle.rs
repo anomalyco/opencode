@@ -21,13 +21,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_plugin_runtime::hot::Prepared;
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_plugin_runtime::machines::HotEffect;
-use opencode_plugin_runtime::machines::{LifeEffect, LifeEvent, LiveVm, TrustEvent};
+use opencode_plugin_runtime::icons;
+use opencode_plugin_runtime::machines::{LifeEvent, LiveVm, TrustEvent};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::process::flush_detached;
 use opencode_plugin_runtime::sources::Tier;
-use opencode_plugin_runtime::{console, icons};
 use opencode_plugin_spec::DisposeReason;
 use rune::Tx;
 use rune_psychoscript::{Data, LogLevel};
@@ -49,6 +47,9 @@ pub(super) use self::start::compile_sources;
 use self::start::start;
 pub(super) use self::start::{plugin_folder, start_app_half};
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::HotEffect;
+use crate::plugin_host::{LifeEffect, console};
 
 /// Steps plugin `i`'s life with `event` and carries out what the step asks for.
 pub(super) fn drive_host(host: &mut dyn PluginLifecycleHost, i: usize, event: LifeEvent) {
