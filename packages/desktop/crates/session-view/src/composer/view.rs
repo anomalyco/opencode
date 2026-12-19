@@ -488,7 +488,15 @@ fn prompt_pad_version<S: ComposerHost>(s: &S, p: &Pal, prep: &PromptPadPrep<'_>)
     let edit = prep.edit;
     (
         (edit.model_id(), edit.content_revision(), edit.text_fingerprint()),
-        (edit.anchor, edit.focus, edit.focused, edit.is_secure(), edit.is_revealed(), edit.is_rich()),
+        (
+            edit.anchor,
+            edit.focus,
+            std::mem::discriminant(&edit.affinity),
+            edit.focused,
+            edit.is_secure(),
+            edit.is_revealed(),
+            edit.is_rich(),
+        ),
         (edit.return_inserts_newline(), edit.marks(), edit.soft_breaks(), edit.blocks().len()),
     )
         .hash(&mut h);
