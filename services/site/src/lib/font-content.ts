@@ -120,6 +120,7 @@ export const words = [
   "cod",
   "eon",
   "pop",
+  "eco",
 ]
 
 /* Analysis. Everything below is derived from the outlines and the module maps above. */
