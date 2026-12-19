@@ -107,13 +107,23 @@ export const Plugin = {
         })
         editor.add({
           name: "update",
-          description: "Update an automation in place; omitted fields stay unchanged.",
+          description:
+            "Update an automation in place; omitted fields stay unchanged. Provide at least one field to change.",
           input: UpdateInput,
           output: View,
           options: { namespace: "automation", codemode: true },
           execute: ({ id, ...changes }, context) =>
             owned(id, context.sessionID).pipe(
-              Effect.andThen(automations.update({ id, ...changes }, Permission.invocation(context))),
+              Effect.andThen(
+                Object.values(changes).every((value) => value === undefined)
+                  ? Effect.fail(
+                      new Automation.InvalidError({
+                        reason:
+                          'No fields to update. Provide at least one of name, trigger, action, expires, timeout, or state. To change a prompt, pass action: { type: "prompt", prompt, to? }.',
+                      }),
+                    )
+                  : automations.update({ id, ...changes }, Permission.invocation(context)),
+              ),
               Effect.map(changed("Updated")),
               Effect.mapError(failure),
             ),

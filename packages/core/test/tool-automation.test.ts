@@ -317,6 +317,36 @@ describe("AutomationTools", () => {
     }),
   )
 
+  it.effect("rejects an update with no recognized fields instead of reporting success", () =>
+    Effect.gen(function* () {
+      const { registry, rows, service } = yield* setup()
+      yield* run(registry, "automation_create", {
+        name: "ping",
+        trigger: { type: "every", every: "1 hour" },
+        action: { type: "prompt", prompt: "ping" },
+      })
+      const update = spyOn(service, "update")
+      for (const input of [{ id: "aut_1" }, { id: "aut_1", prompt: "new text" }]) {
+        const result = yield* call(registry, "automation_update", input)
+        expect(result.metadata).toMatchObject({ error: true })
+        const text = result.content?.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("") ?? ""
+        expect(text).toContain("No fields to update")
+        expect(text).toContain("action:")
+      }
+      expect(update).not.toHaveBeenCalled()
+      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({
+        name: "ping",
+        action: { type: "prompt", prompt: "ping" },
+      })
+      expect(
+        yield* run(registry, "automation_update", {
+          id: "aut_1",
+          action: { type: "prompt", prompt: "new text" },
+        }),
+      ).toMatchObject({ action: { type: "prompt", prompt: "new text" } })
+    }),
+  )
+
   it.effect("rejects a malformed trigger, target or empty name", () =>
     Effect.gen(function* () {
       const { registry, rows } = yield* setup()
