@@ -49,6 +49,8 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
     metadata: SessionCwdStore.readStored(row.metadata).metadata,
     permissions: row.permission ?? undefined,
     revert: row.revert ? decodeRevert(row.revert) : undefined,
+    experimental:
+      row.credentials && Object.keys(row.credentials).length > 0 ? { credentials: row.credentials } : undefined,
     outcome: row.idle_outcome ?? undefined,
     time: {
       created: DateTime.makeUnsafe(row.time_created),

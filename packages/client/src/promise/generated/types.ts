@@ -84,6 +84,10 @@ export type FileDiffInfo = {
   more?: true
 }
 
+export type IntegrationID = string
+
+export type CredentialID = string
+
 export type SessionsCursor = string
 
 export type SessionActive = { type: "running" }
@@ -105,8 +109,6 @@ export type SessionInboxSyntheticPayload = { text: string; description?: string;
 export type SessionInboxCompactionPayload = {}
 
 export type ShellID = string
-
-export type CredentialID = string
 
 export type SessionMessageNative = { [x: string]: JsonValue }
 
@@ -300,8 +302,6 @@ export type VoiceTransportType = "webrtc" | "websocket"
 export type VoiceWebRTCTransport = { type: "webrtc"; sdp: string }
 
 export type VoiceWebSocketTransport = { type: "websocket"; url: string; token: string; expiresAt: number }
-
-export type IntegrationID = string
 
 export type IntegrationMethodID = string
 
@@ -1614,6 +1614,16 @@ export type SessionModelSelected = {
   data: { sessionID: SessionID; model: ModelRef; previous?: ModelRef }
 }
 
+export type SessionCredentialSelected = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.credential.selected"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; integrationID: IntegrationID; credentialID: CredentialID | null }
+}
+
 export type SessionMoved = {
   id: EventID
   created: number
@@ -2922,6 +2932,7 @@ export type SessionInfo = {
   metadata?: SessionMetadata
   permissions?: PermissionRuleset
   revert?: SessionRevert
+  experimental?: { credentials?: { [x: IntegrationID]: CredentialID } }
   location: LocationPublicRef
 }
 
@@ -3199,6 +3210,7 @@ export type ConfigEntry =
           no_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
+          session_credential?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -3516,6 +3528,7 @@ export type SessionEventDurable =
   | SessionCreated
   | SessionAgentSelected
   | SessionModelSelected
+  | SessionCredentialSelected
   | SessionMoved
   | SessionRenamed
   | SessionMetadataUpdated
@@ -3575,6 +3588,7 @@ export type V2Event =
   | SessionCreated
   | SessionAgentSelected
   | SessionModelSelected
+  | SessionCredentialSelected
   | SessionMoved
   | SessionRenamed
   | SessionMetadataUpdated
@@ -4633,6 +4647,7 @@ export type ExperimentalSessionImportInput = {
         readonly more?: true
       }>
     }
+    readonly experimental?: { readonly credentials?: { readonly [x: string]: string } }
     readonly location: { readonly directory: string }
   }
   readonly messages: ReadonlyArray<JsonValue>
@@ -4644,6 +4659,14 @@ export type ExperimentalSessionImportOutput = { data: SessionInfo }["data"]
 export type ExperimentalSessionExportInput = { readonly sessionID: string; readonly sanitize?: boolean | undefined }
 
 export type ExperimentalSessionExportOutput = { data: SessionTransferData }["data"]
+
+export type ExperimentalSessionSwitchCredentialInput = {
+  readonly sessionID: string
+  readonly integrationID: string
+  readonly credentialID: string | null
+}
+
+export type ExperimentalSessionSwitchCredentialOutput = void
 
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: string
@@ -5242,6 +5265,7 @@ export type EventSubscribeInput = {
         | "session.created"
         | "session.agent.selected"
         | "session.model.selected"
+        | "session.credential.selected"
         | "session.moved"
         | "session.renamed"
         | "session.metadata.updated"

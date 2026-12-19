@@ -21,6 +21,7 @@ import {
   CommandNotFoundError,
   FormAlreadySettledError,
   FormInvalidAnswerError,
+  ForbiddenError,
   FormNotFoundError,
   InvalidCursorError,
   InvalidRequestError,
@@ -33,6 +34,8 @@ import {
   UnknownError,
 } from "../errors.js"
 import { Agent } from "@opencode/schema/agent"
+import { Credential } from "@opencode/schema/credential"
+import { IntegrationID } from "@opencode/schema/integration-id"
 import { Skill } from "@opencode/schema/skill"
 import { Model } from "@opencode/schema/model"
 import { Permission } from "@opencode/schema/permission"
@@ -341,6 +344,27 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "session.switchModel",
           summary: "Switch session model",
           description: "Change the model the session uses from its next model call on.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.switchCredential", "/api/experimental/session/:sessionID/credential", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          integrationID: IntegrationID,
+          credentialID: Schema.NullOr(Credential.ID).annotate({
+            description:
+              "The saved account this session should use, or null to go back to the integration's active one.",
+          }),
+        }),
+        success: HttpApiSchema.NoContent,
+        error: [SessionNotFoundError, InvalidRequestError, ForbiddenError, LocationNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.switchCredential",
+          summary: "Switch session credential",
+          description:
+            "Pin this session to one of an integration's saved accounts instead of its active one, so two sessions can run on two accounts of the same provider at once. The session keeps one pin per integration. Requires experimental.session_credential. Experimental: may change without compatibility guarantees.",
         }),
       ),
     )

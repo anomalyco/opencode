@@ -33,6 +33,7 @@ impl Menus {
         let mut total = self
             .exports
             .estimated_bytes(seen_bytes)
+            .saturating_add(self.accounts.estimated_bytes(seen_bytes))
             .saturating_add(self.on.as_ref().map_or(0, |t| target_bytes(t, seen_bytes)))
             .saturating_add(self.edit.text.capacity())
             .saturating_add(self.dialog_edit.text.capacity())

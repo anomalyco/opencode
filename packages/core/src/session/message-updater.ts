@@ -484,6 +484,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
         yield* adapter.appendMessage(failed)
       })
     case "session.created":
+    case "session.credential.selected":
     case "session.viewed":
     case "session.archived":
     case "session.unarchived":

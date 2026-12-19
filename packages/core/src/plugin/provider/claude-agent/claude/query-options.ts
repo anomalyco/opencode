@@ -68,7 +68,9 @@ export function connectionEnv(connection: {
 export function configDirs(value: unknown) {
   const dirs: string[] = []
   for (const item of Array.isArray(value) ? value : [value]) {
-    if (typeof item !== "string") continue
+    // An empty answer means the default folder, which is named by leaving the variable out; resolving it would
+    // point Claude Code at the project directory instead.
+    if (typeof item !== "string" || item.trim() === "") continue
     // Claude Code does not expand ~, so a configDir like ~/.claude-work would point inside the project.
     // An absolute path also means Claude Code and our own transcript lookups agree on the folder.
     const dir = item.startsWith("~/") ? path.join(os.homedir(), item.slice(2)) : item

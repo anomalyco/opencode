@@ -207,6 +207,46 @@ impl SessionMenuHost for App {
         crate::tabs::pins::run_menu(self, server, id, menu_id, tx)
     }
 
+    /// The accounts a session can be pinned to are the ones its own server holds, so only the
+    /// checked-out server's sessions offer the submenu; the integrations come from the same
+    /// catalog the model picker reads, asked for here when a menu opens on a cold window.
+    fn prepare_session_accounts(&mut self, server: &ServerKey, id: &str) -> bool {
+        if server != crate::servers::runtime::active(self) || !crate::session::meta::flags::flag(self, id, "session_credential") {
+            return false;
+        }
+        if self.integrations(session_account_dir(self, id).as_deref()).is_none() {
+            crate::connect::picker_reads::refresh_if_stale(
+                self,
+                &[crate::connect::PickerList::Integrations],
+                std::time::Duration::from_secs(5),
+            );
+        }
+        true
+    }
+
+    /// An integration with one account has nothing to choose between, and an MCP server's sign-in
+    /// is no model credential, so neither lists a group.
+    fn session_account_groups(&self, server: &ServerKey, id: &str) -> Vec<AccountGroup> {
+        if server != crate::servers::runtime::active(self) || !crate::session::meta::flags::flag(self, id, "session_credential") {
+            return Vec::new();
+        }
+        let Some(integrations) = self.integrations(session_account_dir(self, id).as_deref()) else {
+            return Vec::new();
+        };
+        integrations
+            .iter()
+            .filter(|i| i.source.as_deref() != Some("mcp"))
+            .filter_map(|i| {
+                let accounts = i.accounts();
+                (accounts.len() > 1).then(|| AccountGroup {
+                    integration: i.id.clone(),
+                    name: i.name.clone(),
+                    accounts: accounts.iter().map(|c| (c.id.clone(), c.label.clone())).collect(),
+                })
+            })
+            .collect()
+    }
+
     fn tab_menu_extra(&self, uid: &str) -> Vec<crate::session_menu::Line> {
         // Experimental › Snooze tabs adds its submenu after the others.
         let snooze = crate::tabs::snooze::menu_lines(self, uid);
@@ -354,6 +394,12 @@ fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
             }
         }) as crate::jobs::Apply
     });
+}
+
+/// The folder whose integrations a session's accounts come from: its own, or the server's default
+/// while the session has none (its row is known before its directory is).
+fn session_account_dir(s: &App, id: &str) -> Option<String> {
+    s.session_untracked(id).map(|info| info.directory.as_str().to_owned()).filter(|dir| !dir.is_empty())
 }
 
 /// Kernel feature registration for session context menus, rename, delete, unread, and preferences.

@@ -87,6 +87,7 @@ const withLimits = <A, E>(
                       method: "oauth" as const,
                     },
                   ),
+                pinned: unused,
                 resolve: () => Effect.succeed(credential),
                 key: unused,
                 external: unused,

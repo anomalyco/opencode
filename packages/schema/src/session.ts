@@ -3,6 +3,8 @@ export * as Session from "./session.js"
 import { Effect, Result, Schema, SchemaGetter, SchemaParser } from "effect"
 import { Base64Url } from "effect/encoding"
 import { Agent } from "./agent.js"
+import { Credential } from "./credential.js"
+import { IntegrationID } from "./integration-id.js"
 import { Location } from "./location.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
@@ -60,6 +62,12 @@ export const Info = Schema.Struct({
   /** Evaluated after the agent's rules; the last matching rule wins. */
   permissions: Permission.Ruleset.pipe(optional),
   revert: Revert.pipe(optional),
+  experimental: Schema.Struct({
+    credentials: Schema.Record(IntegrationID, Credential.ID).pipe(optional).annotate({
+      description:
+        "Experimental: may change without compatibility guarantees. The saved account this session uses for an integration, instead of that integration's active one. Absent keys follow the active account.",
+    }),
+  }).pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 
 export const ListAnchor = Schema.Struct({

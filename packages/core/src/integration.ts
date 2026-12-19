@@ -201,6 +201,8 @@ export interface Interface extends State.Transformable<Editor> {
   readonly connection: {
     /** Returns the active connection for one integration. */
     readonly active: (id: ID) => Effect.Effect<IntegrationConnection.Info | undefined>
+    /** One integration's connection to a specific saved credential, or undefined when that credential isn't usable by it. */
+    readonly pinned: (id: ID, credentialID: Credential.ID) => Effect.Effect<IntegrationConnection.Info | undefined>
     /** Resolves a connection into credential material or an external credential-source reference. */
     readonly resolve: (
       connection: IntegrationConnection.Info,
@@ -815,6 +817,13 @@ const layer = Layer.effect(
           const entry = state.get().integrations.get(id)
           const saved = yield* savedFor(id, entry)
           return resolveConnections(entry, saved.own, saved.shared)[0]
+        }),
+        pinned: Effect.fn("Integration.connection.pinned")(function* (id, credentialID) {
+          const entry = state.get().integrations.get(id)
+          const saved = yield* savedFor(id, entry)
+          return resolveConnections(entry, saved.own, saved.shared).find(
+            (connection) => connection.type === "credential" && connection.id === credentialID,
+          )
         }),
         resolve: Effect.fn("Integration.connection.resolve")(function* (connection) {
           if (connection.type === "env") {
