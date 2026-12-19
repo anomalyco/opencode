@@ -96,4 +96,35 @@ describe("provider proxy", () => {
       expect(proxied).toEqual([`http://${lanAddress}:${served.port}/v1/models`])
     }),
   )
+
+  it.live("the provider's proxy replaces the environment's NO_PROXY for its requests", () =>
+    Effect.gen(function* () {
+      const proxied: string[] = []
+      const proxy = yield* localProxy(proxied)
+      const served = yield* target
+      // NO_PROXY names the target's host, so it would bypass even an explicit proxy without the provider's own
+      // setting; the request must still go through the provider's proxy.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const previous = process.env.NO_PROXY
+          process.env.NO_PROXY = lanAddress
+          return previous
+        }),
+        (previous) =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.NO_PROXY
+            else process.env.NO_PROXY = previous
+          }),
+      )
+      const client = withProxy.pipe(Layer.provide(FetchHttpClient.layer))
+
+      const through = yield* HttpClient.execute(HttpClientRequest.get(`http://${lanAddress}:${served.port}/v1/models`)).pipe(
+        Effect.provide(client),
+        Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+        Effect.provideService(AI.CurrentProxy, origin(proxy)),
+      )
+      expect(yield* through.text).toBe("from the proxy")
+      expect(proxied).toEqual([`http://${lanAddress}:${served.port}/v1/models`])
+    }),
+  )
 })

@@ -75,7 +75,19 @@ export const withProxy = Layer.effect(
           Effect.provide(FetchHttpClient.layer),
           Effect.provideService(
             FetchHttpClient.Fetch,
-            (input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, { ...init, proxy }),
+            // The environment's NO_PROXY bypasses even an explicit init.proxy (as curl's --noproxy beats --proxy), so
+            // the provider's proxy suspends it for the call. Bun reads the variable synchronously, and the suspend and
+            // restore are one synchronous window, so no other request can run inside it.
+            (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+              const upper = process.env.NO_PROXY
+              const lower = process.env.no_proxy
+              if (upper !== undefined) delete process.env.NO_PROXY
+              if (lower !== undefined) delete process.env.no_proxy
+              const sent = fetch(input, { ...init, proxy })
+              if (upper !== undefined) process.env.NO_PROXY = upper
+              if (lower !== undefined) process.env.no_proxy = lower
+              return sent
+            },
           ),
           // The provider's own timeouts guard the request; Bun's fetch timeout would end a long response first.
           Effect.provideService(FetchHttpClient.RequestInit, { ...init, timeout: false } as BunFetchRequestInit),
