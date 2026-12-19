@@ -86,8 +86,8 @@ pub fn parse_utf8_with<T>(
     parse(text)
 }
 /// Fast-path precheck: every UTF-16 surrogate escape (`\uD800`–`\uDFFF`) begins with `\ud` or
-/// `\uD`. Advancing by 1 byte after each `\` ensures an escaped backslash before `\ud800`
-/// (`"\\\ud800"`) is never missed while skipping buffers with no `\ud`/`\uD` in one SIMD pass.
+/// `\uD`. Scanning for `\u` and advancing by 2 bytes after each match ensures an escaped
+/// backslash before `\ud800` (`"\\\ud800"`) is never missed while skipping other escapes.
 fn may_contain_surrogate_escape(bytes: &[u8]) -> bool {
     let mut pos = 0;
     while let Some(off) = memchr::memmem::find(&bytes[pos..], b"\\u") {
