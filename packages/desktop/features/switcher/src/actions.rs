@@ -182,6 +182,10 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     if matches!(host.switcher().restore, Restore::Restoring { .. }) {
         return;
     }
+    // A project shows its sessions: the Sessions tab narrowed to it, a new session there first.
+    if let Action::Project { server, id, .. } = action {
+        return crate::scope::drill(host, crate::scope::ProjectFilter { server, id }, tx);
+    }
     let restore = host.switcher().mode == SwitcherMode::Archived;
     // An archived session is restored on its own server first, and opens once that server has
     // (`session-search-machine.ts`): the dialog waits without switching the active server early.
@@ -248,7 +252,8 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
             host.open_session(&id, find.as_deref().map(|m| (q.as_str(), m)), tx);
         }
         Action::RemoteSession { .. } => {}
-        Action::Project { server, directory } => host.open_project(&server, &directory, tx),
+        Action::NewSession { server, directory } => host.open_project(&server, &directory, tx),
+        Action::Project { .. } => {}
         Action::Command(id) => {
             host.switcher_mut().phase = SwitcherPhase::Dispatching { restore_composer: back, restore_focus: back_focus.clone() };
             host.run_command(id, tx);

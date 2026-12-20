@@ -7,7 +7,9 @@ use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use rune::{TextEdit, Tx};
 
-use crate::entries::contains_fold;
+use opencode_i18n::t;
+
+use crate::entries::{Action, Entry, contains_fold};
 use crate::{SwitcherHost, SwitcherMode, quick_open, servers, shown};
 
 /// The project a session search is narrowed to.
@@ -49,6 +51,39 @@ pub(crate) fn set(host: &mut dyn SwitcherHost, filter: Option<ProjectFilter>, tx
     tx.instant();
     tx.scroll_to_y("switcher-scroll", 0.0);
     tx.focus("switcher-input", false);
+}
+
+/// Picking a project: the Sessions tab narrowed to it, from an empty query (the name typed to
+/// find it has done its work).
+pub(crate) fn drill(host: &mut dyn SwitcherHost, filter: ProjectFilter, tx: &mut Tx) {
+    let sw = host.switcher_mut();
+    sw.search = TextEdit::new("");
+    sw.filter = Some(filter);
+    sw.query_changed();
+    crate::tabs::switch(host, SwitcherMode::Sessions, tx);
+}
+
+/// The Sessions tab narrowed to a project offers a new session there first, while nothing is
+/// typed: picking a project and pressing Enter twice starts one, as Quick Open's single Enter did.
+pub(crate) fn new_session(host: &dyn SwitcherHost, q: &str, group: &'static str) -> Option<Entry> {
+    if host.switcher().mode != SwitcherMode::Sessions || !q.trim().is_empty() {
+        return None;
+    }
+    let filter = active(host)?;
+    let project = chosen(host, filter)?;
+    Some(Entry {
+        key: format!("new-session:{}:{}", filter.server, project.directory),
+        action: Action::NewSession { server: filter.server.clone(), directory: project.directory.clone() },
+        title: t!("command.session.new").to_owned(),
+        project: project.id.clone(),
+        description: name(host, &filter.server, Some(project), &filter.id),
+        hint: None,
+        chord: None,
+        group,
+        updated: None,
+        open: false,
+        archived: false,
+    })
 }
 
 /// The project `filter` names, from its server's list.

@@ -1,7 +1,7 @@
 //! ⌘O, Quick Open (`DialogSessionSearch projects`, `shell/commands/session-search.tsx`): the
 //! search dialog's Projects tab. It lists every project the servers know, the ones this client
 //! used first, most recent first; with a query, each one whose name or folder holds it. Choosing
-//! a project starts a new session there.
+//! a project shows its sessions, a new session there first (`scope::drill`).
 
 use opencode_i18n::t;
 use opencode_kit::model::Project;
@@ -109,7 +109,7 @@ pub(crate) fn title_str(p: &Project) -> &str {
 fn entry(server: &ServerKey, tag: Option<&str>, p: &Project, description: Option<String>) -> Entry {
     Entry {
         key: format!("project:{server}:{}", p.directory),
-        action: Action::Project { server: server.clone(), directory: p.directory.clone() },
+        action: Action::Project { server: server.clone(), id: p.id.clone(), directory: p.directory.clone() },
         title: title_str(p).to_owned(),
         project: p.id.clone(),
         description: description.unwrap_or_else(|| servers::located(&p.directory, tag)),
