@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Завеликий обсяг для показу тут ({{size}})",
   "rune.search.draft": "Чернетка",
   "rune.search.partial": "Поки історія індексується, показано частину результатів",
+  "rune.search.type": "Тип",
   "rune.send.disconnected": "Немає підключення до сервера OpenCode",
   "rune.send.failed": "Не вдалося надіслати",
   "rune.send.nothingSent": "Нічого не надіслано",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Редагувати автоматизацію",
   "rune.automations.edit.tooOften": "Запускайте не частіше ніж раз на хвилину",
   "rune.automations.edit.tooOftenCode": "Запускайте не частіше ніж раз на 15 секунд",
-  "rune.automations.edit.yourZone": "ваш часовий пояс ({{zone}})"
+  "rune.automations.edit.yourZone": "ваш часовий пояс ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Пошук сеансів, проєктів і команд в одному діалоговому вікні з вкладками та фільтрування сеансів за проєктом.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Єдиний пошук"
 }

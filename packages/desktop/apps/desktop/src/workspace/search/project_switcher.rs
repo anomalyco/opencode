@@ -1,6 +1,10 @@
 //! Desktop host adapter for `opencode_feature_switcher::project` (`features/switcher`).
 
-pub use opencode_feature_switcher::project::*;
+pub use opencode_feature_switcher::project::WorktreePick;
+
+use opencode_feature_switcher::project::{
+    ListedServer, ProjectSwitcher, ProjectSwitcherHost, ServerKind, apply_branch_answer,
+};
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -13,6 +17,7 @@ use rune::{El, KeyEvent, Tracked, Tx};
 use session_view::palette::Pal;
 
 use crate::pickers::PickerHost as _;
+use super::split::{self, ProjectAction, Target};
 use crate::{App, Route, Source};
 
 pub(crate) static PROJECT_SWITCHER: opencode_kernel::Slot<ProjectSwitcher> = opencode_kernel::Slot::new();
@@ -312,7 +317,7 @@ impl ProjectSwitcherHost for App {
         // `NewSessionLocationDialog` returns focus to the composer or original trigger
         // (`palette.ts:210-219`, `dialog-machine.ts:20-27,167-181,229-253`,
         // `new-session/location/dialog.tsx:52-64`, `new-session/screen.tsx:24,41-42`).
-        let restore = crate::switcher::merge_restore_origin(
+        let restore = opencode_feature_switcher::merge_restore_origin(
             self.kernel.slots.get(&crate::switcher::SWITCHER).restore_origin(),
             self.composer.focused || self.composer_ext.pickers.open().is_some(),
             return_focus,
@@ -349,32 +354,37 @@ impl ProjectSwitcherHost for App {
     }
 }
 
+/// Opens `project`'s worktree step on its own (`useWorktreeDialog`), queuing across split load.
+pub fn open_worktree_dialog(s: &mut App, project: &str, omit: String, tx: &mut Tx) {
+    split::project_action(s, ProjectAction::WorktreeDialog { project, omit }, tx);
+}
+
 impl App {
     pub fn toggle_project_switcher(&mut self, tx: &mut Tx) {
-        toggle(self, tx);
+        split::project_action(self, ProjectAction::Toggle, tx);
     }
 
     pub fn open_project_switcher(&mut self) {
-        open(self);
+        split::open_now(self, Target::Project);
     }
 
     pub fn open_project_worktrees(&mut self, project: &str, tx: &mut Tx) {
-        open_worktrees(self, project, tx);
+        split::project_action(self, ProjectAction::Worktrees(project), tx);
     }
 
     pub fn close_project_switcher(&mut self, restore: bool) {
-        close(self, restore);
+        split::close(self, restore, Target::Project);
     }
 
     pub fn drill_project_worktrees(&mut self, project_id: &str, tx: &mut Tx) {
-        drill_worktrees(self, project_id, tx);
+        split::project_action(self, ProjectAction::DrillWorktrees(project_id), tx);
     }
 
     pub fn project_switcher_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        key(self, ev, tx)
+        split::key(self, ev, tx, Target::Project)
     }
 
     pub(crate) fn open_git_location(&mut self, base: bool, tx: &mut Tx) {
-        open_git_location(self, base, tx);
+        split::project_action(self, ProjectAction::GitLocation(base), tx);
     }
 }

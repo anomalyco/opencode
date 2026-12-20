@@ -540,6 +540,49 @@ impl LineComments {
     ) {
         self.forget_server_dyn(server, &same_peer, &normalize, record_forgotten);
     }
+
+    /// Records that `(server, sid)` was cleared before the initial saved-comment read landed so
+    /// loaded rows are dropped and deleted instead of resurrected.
+    #[inline]
+    pub fn record_cleared_session(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        self.saved.record_cleared_session(server, sid, same_peer);
+    }
+
+    /// Records that comment `id` on `(server, sid)` was deleted before the initial saved-comment
+    /// read landed so it is filtered out when storage finishes loading.
+    #[inline]
+    pub fn record_deleted_comment(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        self.saved.record_deleted_comment(server, sid, id, same_peer);
+    }
+
+    /// Removes a pending pre-read deletion tombstone when a comment with `id` is added again.
+    #[inline]
+    pub fn unrecord_deleted_comment(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        self.saved.unrecord_deleted_comment(server, sid, id, same_peer);
+    }
+
+    /// Whether any pre-read deletion tombstones are recorded while awaiting the initial read.
+    #[inline]
+    pub fn has_deleted_comment_tombstones(&self) -> bool {
+        self.saved.has_deleted_ids()
+    }
 }
 
 fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, floor: usize) {

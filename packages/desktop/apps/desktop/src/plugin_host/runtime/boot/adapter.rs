@@ -4,6 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod headless;
+
 use std::cell::RefCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -277,7 +280,7 @@ fn loading_plugin_is_quiet(app: &App, id: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_compile_job(id: &str, origin: &Origin, entry: &str) -> CompileJob {
     let folder = lifecycle::plugin_folder(origin, id);
-    let sources = origin.own_scripts(&folder, entry);
+    let sources = super::super::precompile::origin_scripts(id, origin, &folder, entry);
     let prev = app_half::compiled_for(id, origin);
     let embedded = matches!(origin, Origin::Embedded { .. });
     CompileJob {
@@ -372,6 +375,7 @@ impl PluginBootHost for App {
             }
             HostQuery::Headless => crate::headless(),
             HostQuery::Realtime => crate::realtime(),
+            #[cfg(not(target_arch = "wasm32"))] HostQuery::CanPlanHeadless => headless::can_plan(self),
             HostQuery::Narrow => self.narrow(),
             HostQuery::SettingsOpen => self.settings_open(),
             HostQuery::SwitcherOpen => self.kernel.slots.get(&crate::switcher::SWITCHER).is_open(),
@@ -469,7 +473,7 @@ impl PluginBootHost for App {
                 opencode_storage::is_lazy_plugin_namespace(&opencode_storage::plugin_namespace(id))
             }
             HostQuery::AppHalfRuns(id) => app_half::runs(id),
-            HostQuery::StoreAnswersFor(id) => stores::answers_for(&self.plugins.record_key(id)),
+            HostQuery::StoreAnswersFor(id) => stores::answers_for(&self.plugins.store_key(id)),
             HostQuery::ShowsLaunchers(session) => dormant::shows_launchers(self, session),
             HostQuery::IsSleptQuiet(id) => slept_plugin_is_quiet(self, id),
             #[cfg(target_arch = "wasm32")]
@@ -551,7 +555,10 @@ impl PluginBootHost for App {
 
     fn plan_first_screen(&self, builtins: &[Found]) -> FirstScreenPlan {
         let first_screen::Plan { full, app_only } = first_screen::plan(self, builtins);
-        FirstScreenPlan { full, app_only }
+        let plan = FirstScreenPlan { full, app_only };
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::headless() { return headless::extend_loaded_code_blocks(self, builtins, plan); }
+        plan
     }
 
     fn take_dormant_record(&mut self, id: &str, origin: &Origin, tier: Tier) -> Option<Record> {
@@ -662,7 +669,7 @@ impl PluginBootHost for App {
             }
             BootAction::CommitAdopted(adopted) => commit_adopted(self, *adopted),
             BootAction::LoadStoresForLater(ids) => {
-                let keys = ids.into_iter().map(|id| self.plugins.record_key(&id).into_owned()).collect();
+                let keys = ids.into_iter().map(|id| self.plugins.store_key(&id).into_owned()).collect();
                 stores::load(self, keys, true, |app, tx| core::finish_start_later(app, tx));
             }
             BootAction::EnsureEngineReady(tx) => {

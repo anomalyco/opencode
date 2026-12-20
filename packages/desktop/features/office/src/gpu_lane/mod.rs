@@ -318,10 +318,10 @@ pub(crate) fn on_engine_hello(caps: Option<GpuLaneCapabilities>, child_pid: Opti
     };
     let host_luid = if compatible && enabled { host_adapter_luid() } else { None };
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    LAST_OBSERVED_LUID.store(pack_luid(host_luid), Ordering::Relaxed);
+    LAST_OBSERVED_LUID.store(pack_luid(host_luid), Ordering::Release);
     #[cfg(not(target_os = "macos"))]
     let _ = child_pid;
-    dispatch(|c| {
+    let invalidate = dispatch(|c| {
         #[cfg(target_os = "macos")]
         {
             c.child_pid = child_pid;
@@ -334,8 +334,42 @@ pub(crate) fn on_engine_hello(caps: Option<GpuLaneCapabilities>, child_pid: Opti
             None
         };
         GpuLaneEvent::EngineHello { caps, host_luid, epoch, nonce, enabled }
-    })
+    });
+    subscribe_adapter_luid(compatible && enabled);
+    invalidate
 }
+
+#[cfg(target_os = "windows")]
+fn notify_adapter_luid_change() {
+    if !HAS_CAPS.load(Ordering::Acquire) {
+        return;
+    }
+    let packed = pack_luid(host_adapter_luid());
+    if packed != 0 && LAST_OBSERVED_LUID.load(Ordering::Acquire) != packed {
+        NEEDS_DEVICE_BIND.store(true, Ordering::Release);
+        crate::registry::redraw();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn subscribe_adapter_luid(active: bool) {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    if !active {
+        return;
+    }
+    let mut registered = false;
+    HOOK.call_once(|| {
+        registered = true;
+        rune::native_surface::windows::on_adapter_luid(|_| notify_adapter_luid_change());
+    });
+    if !registered {
+        notify_adapter_luid_change();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[inline]
+fn subscribe_adapter_luid(_active: bool) {}
 
 /// Fast per-frame device & adapter check called by `OfficeCompositor::prepare`.
 /// Does a single atomic load when no Office sidecar with GPU capabilities is active, skipping env
@@ -349,11 +383,11 @@ pub(crate) fn sync_host_device(device: rune::compose::DeviceKey, device_reset: b
     let packed = pack_luid(luid);
     if !device_reset
         && !NEEDS_DEVICE_BIND.load(Ordering::Acquire)
-        && LAST_OBSERVED_LUID.load(Ordering::Relaxed) == packed
+        && LAST_OBSERVED_LUID.load(Ordering::Acquire) == packed
     {
         return false;
     }
-    LAST_OBSERVED_LUID.store(packed, Ordering::Relaxed);
+    LAST_OBSERVED_LUID.store(packed, Ordering::Release);
     dispatch(|c| {
         let enabled = gpu_lane_enabled();
         let needs_offer = enabled && c.state.needs_offer(device, luid, device_reset);
@@ -394,7 +428,7 @@ pub(crate) fn report_import_failed(epoch: u64, reason: String) -> bool {
 
 pub(crate) fn on_engine_stopped() -> bool {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    LAST_OBSERVED_LUID.store(0, Ordering::Relaxed);
+    LAST_OBSERVED_LUID.store(0, Ordering::Release);
     dispatch(|c| {
         #[cfg(target_os = "macos")]
         {

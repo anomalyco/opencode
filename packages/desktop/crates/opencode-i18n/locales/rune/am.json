@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "እዚህ ለማሳየት በጣም ትልቅ ነው ({{size}})",
   "rune.search.draft": "ረቂቅ",
   "rune.search.partial": "ታሪኩ በመጠቆም ላይ እያለ ከፊል ውጤቶች",
+  "rune.search.type": "ዓይነት",
   "rune.send.disconnected": "ከOpenCode አገልጋይ ጋር አልተገናኘም",
   "rune.send.failed": "መላክ አልተሳካም",
   "rune.send.nothingSent": "ምንም አልተላከም",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "ራስ-ሰር ተግባርን አርትዕ",
   "rune.automations.edit.tooOften": "ቢበዛ በደቂቃ አንድ ጊዜ እንዲሠራ ያድርጉት",
   "rune.automations.edit.tooOftenCode": "ቢበዛ በየ15 ሰከንዱ እንዲሠራ ያድርጉት",
-  "rune.automations.edit.yourZone": "የእርስዎ የሰዓት ሰቅ ({{zone}})"
+  "rune.automations.edit.yourZone": "የእርስዎ የሰዓት ሰቅ ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ክፍለ ጊዜዎችን፣ ፕሮጀክቶችን እና ትዕዛዞችን ትሮች ባሉት አንድ የንግግር ሳጥን ውስጥ ይፈልጉ፤ ክፍለ ጊዜዎችንም በአንድ ፕሮጀክት ይገድቡ።",
+  "rune.settings.experimental.row.unifiedSearch.title": "የተዋሃደ ፍለጋ"
 }

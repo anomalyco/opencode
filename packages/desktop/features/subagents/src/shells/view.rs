@@ -178,24 +178,56 @@ pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind,
     build_end_layout(p, key, ms, time_col_w, stopping || armed, stop)
 }
 
+trait ShellPanelOps {
+    fn wire_back(&self, el: El) -> El;
+    fn wire_stop(&self, el: El, id: String, kind: Kind) -> El;
+    fn scroll_output(&self, key: String, p: &Pal, viewport: El, content: El, stick_bottom: bool) -> El;
+    fn command_view(&self, p: &Pal, sh: &Shell) -> (El, f32);
+    fn swallow_press(&self, el: El) -> El;
+}
+
+const _: Option<&dyn ShellPanelOps> = None;
+
+impl<H: SubagentsHost + 'static> ShellPanelOps for H {
+    fn wire_back(&self, el: El) -> El {
+        el.on_hover_change(|s: &mut H, inside, _: &mut Tx| back_hover_changed(s, inside))
+            .on_press(|s: &mut H, tx: &mut Tx| back_pressed(s, tx))
+    }
+
+    fn wire_stop(&self, el: El, id: String, kind: Kind) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| request_stop(s, id.clone(), kind, tx))
+    }
+
+    fn scroll_output(&self, key: String, p: &Pal, viewport: El, content: El, stick_bottom: bool) -> El {
+        let scroller = session_view::scroller::scroller(key);
+        if stick_bottom { scroller.stick_bottom() } else { scroller }.build::<H>(p, viewport, content)
+    }
+
+    fn command_view(&self, p: &Pal, sh: &Shell) -> (El, f32) {
+        command_view::<H>(p, sh)
+    }
+
+    fn swallow_press(&self, el: El) -> El {
+        el.on_press(|_: &mut H| {})
+    }
+}
+
 /// Shell and script detail share a fixed control row. Only shells have a separate command
 /// above their live output; scripts already show their source in the body.
 pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
+    panel_inner(host, p, id, host)
+}
+
+#[inline(never)]
+fn panel_inner(host: &dyn SubagentsHost, p: &Pal, id: &str, ops: &dyn ShellPanelOps) -> Option<El> {
     if let Some((sc, phase, code, back_lit)) = host.shells().activity.shown_script() {
-        let back = build_back_button_shell(p, back_lit)
-            .on_hover_change(|s: &mut H, inside, _: &mut Tx| back_hover_changed(s, inside))
-            .on_press(|s: &mut H, tx: &mut Tx| back_pressed(s, tx));
+        let back = ops.wire_back(build_back_button_shell(p, back_lit));
         let status = match phase {
             ScriptPhase::Ended(e) => build_script_ended_status(p, e),
             ScriptPhase::Running => {
                 let stopping = is_stopping(host, &sc.id);
                 let stop = build_panel_stop_shell(p, stopping, stopping);
-                if stopping {
-                    stop
-                } else {
-                    let job = sc.id.clone();
-                    stop.on_press(move |s: &mut H, tx: &mut Tx| request_stop(s, job.clone(), Kind::Script, tx))
-                }
+                if stopping { stop } else { ops.wire_stop(stop, sc.id.clone(), Kind::Script) }
             }
         };
         let completed = match phase {
@@ -212,36 +244,29 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         };
         let scroller_key = format!("script-output-{id}-{}", sc.id);
         let (header, output_box, output_inner) = build_detail_sections(host, p, content, back, status, 0.0);
-        let output = session_view::scroller::scroller(scroller_key).build::<H>(p, output_box, output_inner);
+        let output = ops.scroll_output(scroller_key, p, output_box, output_inner, false);
         let label = opencode_i18n::t!("ui.timeline.script.title");
-        return Some(build_panel_frame(host.knobs(), p, id, label, header, output).on_press(|_: &mut H| {}));
+        return Some(ops.swallow_press(build_panel_frame(host.knobs(), p, id, label, header, output)));
     }
     let (sh, phase, read, back_lit) = host.shells().activity.shown()?;
-    let back = build_back_button_shell(p, back_lit)
-        .on_hover_change(|s: &mut H, inside, _: &mut Tx| back_hover_changed(s, inside))
-        .on_press(|s: &mut H, tx: &mut Tx| back_pressed(s, tx));
+    let back = ops.wire_back(build_back_button_shell(p, back_lit));
     let status = match phase {
         Phase::Ended(e) => build_ended_status(p, e),
         phase => {
             let stopping = is_stopping(host, &sh.id);
             let disabled = stopping || phase != Phase::Running;
             let stop = build_panel_stop_shell(p, stopping, disabled);
-            if disabled {
-                stop
-            } else {
-                let id = sh.id.clone();
-                stop.on_press(move |s: &mut H, tx: &mut Tx| request_stop(s, id.clone(), Kind::Shell, tx))
-            }
+            if disabled { stop } else { ops.wire_stop(stop, sh.id.clone(), Kind::Shell) }
         }
     };
-    let (command, command_h) = command_view::<H>(p, sh);
+    let (command, command_h) = ops.command_view(p, sh);
     let content = shell_content(sh, phase, read);
     let (header, output_box, output_inner) = build_detail_sections(host, p, content, back, status, command_h);
     let header = col().w_full().child(header).child(command);
     // `session-activity-shell-output`: a plain `overflow-y: auto` box's bar (`activity-chips.css:207-212`).
-    let output = session_view::scroller::scroller(format!("shell-output-{id}")).stick_bottom().build::<H>(p, output_box, output_inner);
+    let output = ops.scroll_output(format!("shell-output-{id}"), p, output_box, output_inner, true);
     let label = opencode_i18n::t!("session.activity.section.shells");
-    Some(build_panel_frame(host.knobs(), p, id, label, header, output).on_press(|_: &mut H| {}))
+    Some(ops.swallow_press(build_panel_frame(host.knobs(), p, id, label, header, output)))
 }
 
 /// Opens background script `script`'s detail view inside the activity popover.

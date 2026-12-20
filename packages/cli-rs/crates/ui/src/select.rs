@@ -7,7 +7,9 @@ use crate::dialog::{
 };
 use crate::fuzzy;
 use crate::keymap::{Bind, KeymapLayer, TuiCommand};
+use crate::locale::{string_width, take_width, truncate_width};
 use crate::theme::Surface;
+use opencode_api_types::js;
 use opentui::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -288,6 +290,8 @@ pub struct SelectProps<T> {
     /// No footer while `footer` is hidden and no action shows, as for TS `footer={shown ? … : undefined}`. Call
     /// [`Select::refresh_footer`] after showing or hiding it.
     pub collapse_footer: bool,
+    /// Shows a selected row's description in the detail area when it clips on the row (`clippedDescriptionDetail`).
+    pub clipped_description_detail: bool,
 }
 
 impl<T: Clone + 'static> SelectProps<T> {
@@ -329,6 +333,7 @@ impl<T: Clone + 'static> SelectProps<T> {
             section_navigation: false,
             footer: None,
             collapse_footer: false,
+            clipped_description_detail: false,
         }
     }
 }
@@ -377,6 +382,8 @@ struct Inner<T> {
     rows_stale: Cell<bool>,
     /// The content width the rows' details were cut to.
     width: Cell<u32>,
+    /// Whether any option's description clips at a row width (`hasDetail`), until the options change.
+    clips: Cell<Option<(usize, bool)>>,
     /// The position of the row drawn as selected.
     active: Cell<Option<usize>>,
     /// Whether the body holds the list rather than the empty view.
@@ -507,6 +514,7 @@ pub fn select<T: Clone + PartialEq + 'static>(cx: &Rc<DialogCx>, props: SelectPr
         headers: RefCell::new(Vec::new()),
         rows_stale: Cell::new(true),
         width: Cell::new(0),
+        clips: Cell::new(None),
         active: Cell::new(None),
         listed: Cell::new(false),
         tail: RefCell::new(Vec::new()),
@@ -851,6 +859,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         state.grouped = grouped;
         state.filtered = filtered;
         self.0.rows_stale.set(true);
+        self.0.clips.set(None);
     }
 
     // `focusTarget ?? current` with `focusCurrent`, used at mount and when the filter clears.
@@ -1304,9 +1313,30 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
                 row.line_stale = false;
             }
         }
+        drop(state);
+        // The detail area's room depends on whether the footer shows.
+        self.render_footer();
+        let state = self.0.state.borrow();
         let selected = state.flat.get(state.selected).copied();
+        let flattened = self.props().search.is_some() || (self.props().flat && !state.filter.is_empty());
+        let clipped = self.clipped_detail_room();
+        let clips = |width: usize| match self.0.clips.get() {
+            Some((cached, any)) if cached == width => any,
+            _ => {
+                let any = state.filtered.iter().any(|option| clipped_description(option, flattened, width).is_some());
+                self.0.clips.set(Some((width, any)));
+                any
+            }
+        };
         // Reserved whenever any option has a detail, so the dialog does not resize as the selection moves.
-        let detail = state.detailed.then(|| selected.and_then(|index| state.filtered[index].detail.clone()));
+        let detailed = state.detailed || clipped.is_some_and(|(width, _)| clips(width));
+        let detail = detailed.then(|| {
+            let option = &state.filtered[selected?];
+            option.detail.clone().or_else(|| {
+                let (width, rows) = clipped?;
+                Some(Detail::Text(clamp_detail(clipped_description(option, flattened, width)?, width, rows)))
+            })
+        });
         drop(state);
         scroll.height(self.list_height());
         let mut tail = self.0.tail.borrow_mut();
@@ -1335,8 +1365,37 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             body.add(&area);
             tail.push(area.as_any());
         }
-        drop(tail);
-        self.render_footer();
+    }
+
+    // The row text's width and the detail's most lines when a clipped description may show (`canShowClippedDetail`).
+    fn clipped_detail_room(&self) -> Option<(usize, usize)> {
+        let props = self.props();
+        let cx = &self.0.cx;
+        let (width, height) = cx.app.size();
+        let panel = i64::from(cx.dialogs.size().width()).min((i64::from(width) - 2).max(0));
+        let row = panel - i64::from(DIALOG_LIST_INSET) * 2;
+        let limit = i64::from(height) / 2 - 6;
+        let (tight, centered) = (cx.dialogs.tight(), cx.dialogs.centered());
+        let top = if centered { 0 } else { (f64::from(height) / 4.0).ceil() as i64 };
+        let header = if props.search_in_title && props.render_filter {
+            1
+        } else {
+            1 + i64::from(props.description.as_ref().is_some_and(|text| !text.is_empty()))
+                + 2 * i64::from(props.render_filter)
+        };
+        let footer = self.0.footer_key.borrow().as_ref().is_some_and(|(_, items)| !items.is_empty())
+            || props.footer.as_ref().is_some_and(|footer| !props.collapse_footer || footer.is_visible());
+        let footer = if !footer {
+            0
+        } else if tight {
+            2
+        } else {
+            i64::from(props.footer_gap) + 2
+        };
+        let chrome = if tight { 0 } else { 3 } + header + footer + 1;
+        let rows = i64::from(height) - top - chrome - i64::from(self.list_height());
+        (props.clipped_description_detail && row >= 10 && limit > 0 && rows > 0)
+            .then_some((row as usize, rows as usize))
     }
 
     // Matches the rows to the options near the view: a row whose option draws the same stays untouched; one whose outer
@@ -1622,6 +1681,45 @@ fn look<T>(option: &SelectOption<T>, flattened: bool) -> Look<'_, T> {
     }
     .filter(|footer| !footer.is_empty());
     (option, description, footer)
+}
+
+// The description a row clips at `width` (`optionClippedDetail`).
+fn clipped_description<T>(option: &SelectOption<T>, flattened: bool, width: usize) -> Option<&str> {
+    if option.detail.is_some() || option.title_spans.is_some() {
+        return None;
+    }
+    let (_, description, footer) = look(option, flattened);
+    let description = description.filter(|text| !text.is_empty())?;
+    let trailing = footer.map_or(0, |footer| string_width(footer).saturating_sub(option.footer_overhang as usize) + 1);
+    let needed = string_width(&shown_title(option)) + 1 + string_width(description);
+    (needed + trailing > width).then_some(description)
+}
+
+// `clampDetail`: `text` wrapped at spaces to `width`, its last line cut with `…` past `lines` lines.
+fn clamp_detail(text: &str, width: usize, lines: usize) -> String {
+    let mut done: Vec<&str> = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if string_width(rest) <= width {
+            done.push(rest);
+            return done.join("\n");
+        }
+        if done.len() + 1 == lines {
+            return done
+                .into_iter()
+                .map(str::to_owned)
+                .chain([truncate_width(rest, width)])
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let fit = take_width(rest, width);
+        let space = if rest[fit.len()..].starts_with(' ') { Some(fit.len()) } else { fit.rfind(' ') };
+        let first = rest.chars().next().map_or(1, char::len_utf8);
+        let split = space.filter(|&space| space > 0).unwrap_or(if fit.is_empty() { first } else { fit.len() });
+        done.push(rest[..split].trim_end_matches(js::is_whitespace));
+        rest = rest[split..].trim_start_matches(js::is_whitespace);
+    }
+    text.to_owned()
 }
 
 fn breaks(text: &str) -> u32 {

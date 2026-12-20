@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "ធំពេកមិនអាចបង្ហាញនៅទីនេះបានទេ ({{size}})",
   "rune.search.draft": "សេចក្ដីព្រាង",
   "rune.search.partial": "លទ្ធផលមួយផ្នែក ខណៈពេលកំពុងបង្កើតលិបិក្រមប្រវត្តិ",
+  "rune.search.type": "ប្រភេទ",
   "rune.send.disconnected": "មិនបានតភ្ជាប់ទៅម៉ាស៊ីនមេ OpenCode ទេ",
   "rune.send.failed": "ការផ្ញើបរាជ័យ",
   "rune.send.nothingSent": "មិនបានផ្ញើអ្វីទេ",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "កែសម្រួលស្វ័យប្រវត្តិកម្ម",
   "rune.automations.edit.tooOften": "ដំណើរការវាមិនឲ្យញឹកញាប់ជាងម្ដងក្នុងមួយនាទីទេ",
   "rune.automations.edit.tooOftenCode": "ដំណើរការវាមិនឲ្យញឹកញាប់ជាងរៀងរាល់ 15 វិនាទីម្ដងទេ",
-  "rune.automations.edit.yourZone": "ល្វែងម៉ោងរបស់អ្នក ({{zone}})"
+  "rune.automations.edit.yourZone": "ល្វែងម៉ោងរបស់អ្នក ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ស្វែងរកវគ្គ គម្រោង និងពាក្យបញ្ជាពីប្រអប់តែមួយដែលមានផ្ទាំង ហើយច្រោះវគ្គឱ្យនៅត្រឹមគម្រោងមួយ។",
+  "rune.settings.experimental.row.unifiedSearch.title": "ការស្វែងរករួម"
 }

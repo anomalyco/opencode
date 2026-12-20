@@ -72,10 +72,14 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
     host.run(BootAction::InitProcessResolver);
     host.run(BootAction::ReadOwnVersion);
     // The built-ins this launch's first screen shows start now, the rest after its first frame
-    // (`first_screen`); a headless run (no first-frame hook) starts them all.
+    // (`first_screen`). A headless run drops `on_ready` unless realtime, so it plans first-screen
+    // built-ins only for static native captures (plus loaded-transcript code blocks) where frame 0
+    // is self-contained; eager, scripted, indexed, profiled, realtime, writable, and overlay-open
+    // headless runs keep starting every built-in up front.
     let builtins = host.load_found(FoundQuery::Builtins);
     host.run(BootAction::EnsureDormantRead);
-    let first = (!host.query(HostQuery::Headless)).then(|| host.plan_first_screen(&builtins));
+    let first = (!host.query(HostQuery::Headless) || can_plan_headless(host))
+        .then(|| host.plan_first_screen(&builtins));
     let (now, later): (Vec<_>, Vec<_>) = builtins
         .into_iter()
         .partition(|f| first.as_ref().is_none_or(|p| p.full.contains(&f.manifest.id.as_str())));
@@ -130,6 +134,24 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
             start_later(host);
         }
     }
+}
+
+/// Whether a headless launch may restrict synchronous built-in startup to `plan_first_screen`.
+#[cfg(not(target_arch = "wasm32"))]
+fn can_plan_headless(host: &dyn PluginBootHost) -> bool {
+    !host.query(HostQuery::Realtime)
+        && !host.query(HostQuery::PluginsEager)
+        && !host.query(HostQuery::PluginIndex)
+        && !host.query(HostQuery::SettingsOpen)
+        && !host.query(HostQuery::SwitcherOpen)
+        && !host.query(HostQuery::AnyPickerOpen)
+        && !host.query(HostQuery::ActiveSessionShowsLaunchers)
+        && host.query(HostQuery::CanPlanHeadless)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn can_plan_headless(_host: &dyn PluginBootHost) -> bool {
+    false
 }
 
 /// Takes the plugins' enabled overrides and trust from the storage (memory or the boot record);
@@ -582,7 +604,13 @@ pub fn adopt_one(
     let id = found.manifest.id.clone();
     let shadows = matches!(found.tier, Tier::User | Tier::Package)
         && host.query(HostQuery::IsBuiltinId(&id));
-    let existing = host.plugin_entry(&id, ReadMode::Tracked);
+    let existing = match host.plugin_entry(&id, ReadMode::Tracked) {
+        None if shadows => {
+            adopt_shadowed_builtin(host, &id);
+            host.plugin_entry(&id, ReadMode::Tracked)
+        }
+        existing => existing,
+    };
     let replaces = existing.filter(|e| e.tier > found.tier).map(|e| e.index);
     if existing.is_some() && replaces.is_none() && !shadows {
         return;
@@ -631,6 +659,32 @@ pub fn adopt_one(
         first,
         record,
     })));
+}
+
+/// Adopts (or dozes from its cached dormant record) a deferred `Tier::Bundled` plugin before a
+/// shadowing `Tier::User` or `Tier::Package` entry is appended as `Life::Refused`, preserving
+/// bundled-first precedence in `plugins.list` for `find`, `half`, `plugin_available`, and native
+/// header triggers.
+fn adopt_shadowed_builtin(host: &mut dyn PluginBootHost, id: &str) {
+    let has_deferred = host
+        .boot(ReadMode::Tracked)
+        .later()
+        .iter()
+        .any(|f| f.tier == Tier::Bundled && f.manifest.id == id);
+    if !has_deferred || !ensure_records_known(host) {
+        return;
+    }
+    let queued = host.boot_mut().take_later();
+    let (matched, keep): (Vec<_>, Vec<_>) =
+        queued.into_iter().partition(|f| f.tier == Tier::Bundled && f.manifest.id == id);
+    host.boot_mut().set_later(keep);
+    let eager = host.query(HostQuery::PluginsEager);
+    for builtin in matched {
+        let record = (!eager)
+            .then(|| host.take_dormant_record(&builtin.manifest.id, &builtin.origin, builtin.tier))
+            .flatten();
+        adopt_one(host, builtin, record, None);
+    }
 }
 
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.

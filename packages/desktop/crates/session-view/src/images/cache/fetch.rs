@@ -136,7 +136,7 @@ pub struct Media {
     fetcher: std::cell::RefCell<FetcherState>,
     pub(in crate::images) state: Arc<Mutex<FxHashMap<String, Fetched>>>,
     pub(in crate::images) landed: Arc<AtomicBool>,
-    version: Arc<AtomicU64>,
+    pub(in crate::images) version: Arc<AtomicU64>,
     #[cfg(target_arch = "wasm32")]
     visibility: Arc<Mutex<VisibilityMode>>,
 }

@@ -1,19 +1,57 @@
 //! Desktop host adapter for `opencode-feature-annotations::line_comments` (`features/annotations`).
+//!
+//! `LINE_COMMENTS` and lightweight types/predicates remain eagerly registered in `main.wasm`;
+//! `dyn LineCommentsHost` / `dyn QuoteHost` coercion, overlays, and feature logic sit behind
+//! `#[rune::split("annotations")]` in [`split`].
 
-pub use opencode_feature_annotations::line_comments::*;
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
+
+pub(crate) mod split;
+
+pub use opencode_feature_annotations::line_comments::{
+    Discarded, Range, Spot, Surface, focused_comment_id_matching,
+};
+
+pub mod host {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    pub use opencode_feature_annotations::line_comments::host::Notes;
+    pub use opencode_feature_annotations::line_comments::host::pose_quiet_matching;
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub use super::split::vtable::Notes;
+}
 
 use std::rc::Rc;
 
+use opencode_feature_annotations::line_comments::host::{
+    code_doc_preview, code_doc_selection, diff_doc_file_selection, diff_doc_preview,
+    scroll_code_doc, scroll_diff_doc, set_code_doc_selection, set_diff_doc_selection,
+};
+use opencode_feature_annotations::line_comments::{LineComments, LineCommentsHost, machine, selection};
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::model::CommentOrigin;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::Menu;
-use rune::{El, Tx};
+use rune::{El, Mods, Tx};
 use rune_kit::diff::Side;
 use serde_json::Value;
 
 use crate::App;
 use crate::quote::comment::{Config, FieldEvent};
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_comment_with_id(
+    s: &mut App, server: &ServerKey, sid: &str, id: String, file: String,
+    selection: Range, comment: String, origin: Option<CommentOrigin>, tx: &mut Tx,
+) {
+    split::add_comment_with_id(s, split::vtable::AddCommentArgs {
+        server: server.clone(), sid: sid.to_owned(), id, file, selection, comment, origin,
+    }, tx);
+}
+pub fn update_comment_by_id(s: &mut App, server: &ServerKey, sid: &str, id: &str, comment: String) -> bool { split::update_comment_by_id(s, server, sid, id, comment) }
+pub fn set_focused_comment(s: &mut App, server: &ServerKey, sid: &str, id: Option<&str>, tx: &mut Tx) { split::set_focused_comment(s, server, sid, id, tx); }
+pub fn remove_line_comment(s: &mut App, server: &ServerKey, sid: &str, id: &str) { split::remove_line_comment(s, server, sid, id); }
+pub fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool { split::line_comments_modifiers(s, mods, tx) }
 
 pub(crate) static LINE_COMMENTS: Slot<LineComments> = Slot::new();
 
@@ -36,6 +74,8 @@ fn normalize_peer_key(k: &ServerKey) -> ServerKey {
 pub(crate) fn forget_server(app: &mut App, key: &ServerKey, permanent: bool, tx: &mut Tx) {
     let same = crate::servers::runtime::same_peer_key;
     crate::plugin_host::services::comments::forget_server(app, key);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split::forget_server(app, key, permanent);
     if !permanent {
         if app
             .kernel
@@ -47,7 +87,7 @@ pub(crate) fn forget_server(app: &mut App, key: &ServerKey, permanent: bool, tx:
         }
         return;
     }
-    let track_boot_read = app.persists();
+    let track_boot_read = app.persists() && !split::saved_checked_empty(app);
     if app
         .kernel
         .slots
@@ -55,7 +95,7 @@ pub(crate) fn forget_server(app: &mut App, key: &ServerKey, permanent: bool, tx:
         .is_some_and(|lc| lc.has_server_state(key, same, track_boot_read))
     {
         if app.kernel.slots.untracked(&LINE_COMMENTS).has_server_selection(key, same) {
-            selection::dispatch(app, selection::Event::Clear, tx);
+            split::selection_dispatch(app, selection::Event::Clear, tx);
         }
         app.kernel
             .slots
@@ -284,7 +324,7 @@ impl LineCommentsHost for App {
         menu: Menu,
         on_pick: Rc<dyn Fn(&mut dyn LineCommentsHost, Option<&str>, &mut Tx)>,
     ) -> El {
-        view::popup_menu_button::<App>(trigger, anchor, menu, on_pick)
+        opencode_feature_annotations::line_comments::view::popup_menu_button::<App>(trigger, anchor, menu, on_pick)
     }
 
     fn storage_ready(&self) -> bool {
@@ -324,7 +364,7 @@ impl LineCommentsHost for App {
 }
 
 impl App {
-    fn is_active_comment_server(&self, server: &ServerKey) -> bool {
+    pub(super) fn is_active_comment_server(&self, server: &ServerKey) -> bool {
         use crate::servers::runtime::{active, desired, same_peer_key};
         let current = active(self);
         if !same_peer_key(server, current) {
@@ -394,31 +434,31 @@ impl App {
 
     pub fn clear_line_comments(&mut self, sid: &str) {
         let server = self.comment_server_for_session(sid);
-        clear_line_comments(self, &server, sid);
+        split::clear_line_comments(self, &server, sid);
     }
 
     pub(crate) fn restore_discarded_comment(&mut self, d: Discarded, tx: &mut Tx) {
-        restore_discarded_comment(self, d, tx);
+        split::restore_discarded_comment(self, d, tx);
     }
 
     pub fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {
-        open_line_comment_card(self, key, tx);
+        split::open_line_comment_card(self, key, tx);
     }
 
     pub fn remove_line_comment_card(&mut self, key: u64) {
-        remove_line_comment_card(self, key);
+        split::remove_line_comment_card(self, key);
     }
 
     pub fn line_comment(&mut self, spot: &Spot, event: machine::Event, tx: &mut Tx) {
-        line_comment(self, spot, event, tx);
+        split::line_comment(self, spot, event, tx);
     }
 
     pub fn line_comment_field(&mut self, spot: &Spot, event: FieldEvent, tx: &mut Tx) -> bool {
-        line_comment_field(self, spot, event, tx)
+        split::line_comment_field(self, spot, event, tx)
     }
 
     pub fn line_comment_config(&self, spot: &Spot) -> Config {
-        line_comment_config(self, spot)
+        split::line_comment_config(self, spot)
     }
 
     pub fn remove_line_comment(&mut self, sid: &str, id: &str) {
@@ -438,35 +478,28 @@ impl Feature<App> for AnnotationsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder
             .register_slot(&crate::quote::QUOTE)
-            .register_slot(&LINE_COMMENTS);
+            .register_slot(&LINE_COMMENTS)
+            .register_slot(&split::ANNOTATIONS_SPLIT);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.quote_editor")
-                .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    crate::quote::editor::view(s, p, cx).into_iter().collect()
-                }),
+                .with_is_open(split::is_quote_editor_open)
+                .with_render(crate::overlays::layer::FLOATING_CHROME, split::render_quote_editor_overlay),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.quote_toolbar")
-                .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    crate::quote::toolbar(s, p, cx).into_iter().collect()
-                })
+                .with_render(crate::overlays::layer::FLOATING_CHROME, split::render_quote_toolbar_overlay)
                 .above("overlay.quote_editor"),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.line_comment_toolbar")
-                .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    selection::toolbar(s, p, cx).into_iter().collect()
-                })
+                .with_render(crate::overlays::layer::FLOATING_CHROME, split::render_line_comment_toolbar_overlay)
                 .above("overlay.quote_toolbar"),
         );
         builder.register_escape_layer(
             EscapeLayer::<App>::new(
                 "escape.quote",
                 crate::overlays::escape_band::CHROME,
-                |s| s.kernel.slots.get(&crate::quote::QUOTE).offered(),
+                split::is_quote_escape_open,
                 |s, _, tx| {
                     tx.instant();
                     crate::quote::dismiss(s, tx);
@@ -478,27 +511,24 @@ impl Feature<App> for AnnotationsFeature {
             EscapeLayer::<App>::new(
                 "escape.comment_selection",
                 crate::overlays::escape_band::CHROME,
-                |s| matches!(s.kernel.slots.get(&LINE_COMMENTS).selection, selection::State::Settling { .. } | selection::State::Shown(_)),
+                split::is_comment_selection_escape_open,
                 |s, _, tx| {
-                    selection::dispatch(s, selection::Event::Clear, tx);
+                    split::selection_dispatch(s, selection::Event::Clear, tx);
                 },
             )
             .after("escape.peek"),
         );
-        builder.add_setup("annotations.waker", |s, w| {
-            crate::quote::setup(s, w.clone());
-            setup(s, w);
-        });
+        builder.add_setup("annotations.waker", split::setup_waker);
         builder.schedule(crate::tick::stage::INGEST_SESSION_PRE, "quote.poll", |s, now, tx| {
             crate::quote::poll(s, now, tx)
         });
         builder.schedule(crate::tick::stage::INGEST_SESSION_PRE, "line_comments.poll", |s, _, tx| {
-            poll(s, tx)
+            split::poll_line_comments(s, tx)
         });
         builder.schedule(
             crate::tick::stage::PERSIST_FLUSH,
             "annotations.poll_saved",
-            |s, _, _| s.persists() && poll_saved(s),
+            |s, _, _| s.persists() && split::poll_saved(s),
         );
     }
 }
@@ -511,11 +541,11 @@ pub(crate) fn other_file_impl(s: &App, spot: &Spot) -> bool {
 
 pub(crate) fn view_selection_impl(s: &App, spot: &Spot) -> Option<Range> {
     match spot.surface {
-        Surface::Files => s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path).and_then(host::code_doc_selection),
+        Surface::Files => s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path).and_then(code_doc_selection),
         Surface::Review | Surface::Narrow => {
             let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
             let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            host::diff_doc_file_selection(diffs, &spot.path)
+            diff_doc_file_selection(diffs, &spot.path)
         }
     }
 }
@@ -525,9 +555,9 @@ pub(crate) fn set_view_selection_impl(s: &mut App, spot: &Spot, range: Option<Ra
         Surface::Files => {
             let want = range.map(|r| Range { start: r.start, end: r.end, side: None, end_side: None });
             let unchanged = s.kernel.slots.untracked(&crate::files::FILES).sessions.get(&spot.session)
-                .and_then(|w| w.docs.get(&spot.path)).is_none_or(|d| host::code_doc_selection(d) == want);
+                .and_then(|w| w.docs.get(&spot.path)).is_none_or(|d| code_doc_selection(d) == want);
             if !unchanged && let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
-                host::set_code_doc_selection(d, range);
+                set_code_doc_selection(d, range);
             }
         }
         Surface::Review | Surface::Narrow => {
@@ -538,22 +568,22 @@ pub(crate) fn set_view_selection_impl(s: &mut App, spot: &Spot, range: Option<Ra
             });
             let unchanged = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session)
                 .and_then(|sr| if spot.surface == Surface::Review { Some(&sr.diffs) } else { sr.narrow.diff(&spot.path) })
-                .is_none_or(|diffs| diffs.file_index(&spot.path).is_none() || host::diff_doc_file_selection(diffs, &spot.path) == want);
+                .is_none_or(|diffs| diffs.file_index(&spot.path).is_none() || diff_doc_file_selection(diffs, &spot.path) == want);
             if unchanged { return; }
             let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) else { return };
             let diffs = if spot.surface == Surface::Review { Some(&mut sr.diffs) } else { sr.narrow.diff_mut(&spot.path) };
-            if let Some(diffs) = diffs { host::set_diff_doc_selection(diffs, &spot.path, range); }
+            if let Some(diffs) = diffs { set_diff_doc_selection(diffs, &spot.path, range); }
         }
     }
 }
 
 pub(crate) fn line_preview_impl(s: &App, spot: &Spot, range: Range) -> Option<String> {
     match spot.surface {
-        Surface::Files => host::code_doc_preview(s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?, range),
+        Surface::Files => code_doc_preview(s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?, range),
         Surface::Review | Surface::Narrow => {
             let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
             let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            host::diff_doc_preview(diffs, &spot.path, range)
+            diff_doc_preview(diffs, &spot.path, range)
         }
     }
 }
@@ -568,12 +598,12 @@ pub(crate) fn scroll_to_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: &
     match spot.surface {
         Surface::Files => {
             if let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
-                host::scroll_code_doc(d, &spot.session, &spot.path, range, tx);
+                scroll_code_doc(d, &spot.session, &spot.path, range, tx);
             }
         }
         Surface::Review => {
             if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) {
-                host::scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
+                scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
             }
         }
         Surface::Narrow => {}

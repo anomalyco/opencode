@@ -87,10 +87,33 @@ pub(super) fn view<S: TimelineHost>(
     kind: Kind,
     gap: (&str, u64),
     bottom_r: f32,
+    request_load: bool,
 ) -> El {
     let can_open = s.can_open_script_file();
-    let fallback = s.script_file_fallback(session, msg, path, true);
+    let fallback = s.script_file_fallback(session, msg, path, request_load);
     view_inner(s, p, session, path, kind, gap, bottom_r, can_open, fallback)
+}
+
+/// Capped inline line estimate for a loaded patchless fallback without pinning or queueing a read.
+/// `CAP` sits well above `FOLD_TRAVEL_CAP`'s 2,000 pt ceiling so large previews stay above the cap.
+pub(super) fn estimated_lines<S: TimelineHost>(s: &S, session: &str, msg: &str, path: &str, kind: Kind) -> usize {
+    const CAP: usize = 256;
+    match s.script_file_fallback(session, msg, path, false) {
+        ScriptFileFallback::Text(content) if !content.is_empty() => {
+            let (shown, _) = slice_inline_preview(content);
+            shown.lines().take(CAP).count().max(shown.len() / 64).min(CAP)
+        }
+        ScriptFileFallback::Diff(tf) => {
+            let patch = tf.patch().unwrap_or("");
+            let mut h = FxHasher::default();
+            (kind as u8, patch).hash(&mut h);
+            let fd = cached_fallback_diff("fb-patch", h.finish(), path, || {
+                super::diff::parse_patch(path, kind == Kind::Add, kind == Kind::Delete, patch)
+            });
+            fd.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>().min(CAP)
+        }
+        _ => 1,
+    }
 }
 
 #[inline(never)]

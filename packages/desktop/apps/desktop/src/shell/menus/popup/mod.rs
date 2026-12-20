@@ -241,3 +241,16 @@ pub(crate) fn modal_open_below_popup(s: &App) -> bool {
         || crate::background_notice::is_open(s)
         || crate::deep_links::asking(s)
 }
+
+/// The drawn popup for the window's `CHROME_POPUP` layer. A hover-peeking sidebar is `.raise()`d
+/// over the panel (`view::sidebar`), and a raised subtree paints and hit-tests above the
+/// unraised overlay layers, so a row's context menu opened from the peek would sit under it
+/// (opencode#73986). Raise the popup too while the sidebar peeks; over a modal the popup is
+/// already lifted in its own raised modal scope.
+pub(crate) fn layer(s: &App, p: &Pal) -> Vec<El> {
+    let layer = view(s, p);
+    if !s.peek_state().shown() || modal_open_below_popup(s) {
+        return layer;
+    }
+    layer.into_iter().map(El::raise).collect()
+}

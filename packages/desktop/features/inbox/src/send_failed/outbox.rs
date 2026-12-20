@@ -87,12 +87,12 @@ impl Log {
     pub fn absorb(&mut self, from: Log) {
         self.restores.extend(from.restores);
         for s in from.sent {
-            if !self.store.cancelled(&s.id) && !self.index.contains_key(&s.id) {
+            if !self.store.cancelled(&s.id) && !self.store.cancelled_session(&s.session) && !self.index.contains_key(&s.id) {
                 self.index.insert(s.id.clone(), self.sent.len());
                 self.sent.push(s);
             }
         }
-        self.sent.retain(|s| !from.store.cancelled(&s.id));
+        self.sent.retain(|s| !from.store.cancelled(&s.id) && !from.store.cancelled_session(&s.session));
         self.sort_by_seq();
         self.store.absorb(from.store);
         self.listened_token.set(None);
@@ -160,7 +160,11 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
     };
     let mut changed = false;
     if read_ready {
-        let (oks, errs): (Vec<_>, Vec<_>) = host.unsent_mut().store.take_ready_reads().into_iter().partition(Result::is_ok);
+        let (reads, deletes) = host.unsent_mut().store.take_ready_reads();
+        for op in deletes {
+            host.with_storage(op);
+        }
+        let (oks, errs): (Vec<_>, Vec<_>) = reads.into_iter().partition(Result::is_ok);
         for rows in oks.into_iter().chain(errs) {
             stored_prompts(host, &server, rows);
             changed = true;
@@ -325,6 +329,30 @@ pub fn enqueue_prompt_first(host: &mut dyn SendFailedHost, sent: Sent, write: Wr
     enqueue_prompt_as(host, sent, write, false, true)
 }
 
+/// Allocates a `seq` strictly before `next` and strictly after `prev` (if any). Returns
+/// `(seq, true)` when `next - prev <= 1`, signaling that entries from `next` onward must shift by
+/// `+1024` and be re-persisted.
+pub fn allocate_seq_between(prev: Option<i64>, next: i64) -> (i64, bool) {
+    match prev {
+        None => (next.saturating_sub(1024), false),
+        Some(prev) if next.saturating_sub(prev) > 1 => (prev + (next - prev) / 2, false),
+        Some(prev) => (prev.saturating_add(512), true),
+    }
+}
+
+/// Appends `new_id` to `op`'s `SendFirst.after` anchor list when `op` is an earlier queue-first
+/// entry now ordered behind `new_seq`, returning `true` when `op` changed.
+pub fn record_first_after(op: &mut Operation, seq: i64, new_seq: i64, new_id: &str) -> bool {
+    if seq > new_seq
+        && let Some(after) = op.first_after_mut()
+        && !after.iter().any(|id| id == new_id)
+    {
+        after.push(new_id.to_owned());
+        return true;
+    }
+    false
+}
+
 /// Computes a durable `seq` strictly before the earliest non-terminal queued follow-up for
 /// `session` (and strictly after any earlier entry such as a steer or another session's prompt).
 /// Returns `(seq, bumped_ids)` where any `bumped_ids` had their `seq` shifted and must be re-put.
@@ -340,21 +368,17 @@ fn seq_before_queued(sent: &mut [Sent], session: &str, exclude: Option<&str>) ->
     let Some(at) = pos else {
         return (store::next_seq(), Vec::new());
     };
-    let next_seq = sent[at].seq;
-    let prev_seq = at.checked_sub(1).map(|i| sent[i].seq);
-    match prev_seq {
-        None => (next_seq.saturating_sub(1024), Vec::new()),
-        Some(prev) if next_seq - prev > 1 => (prev + (next_seq - prev) / 2, Vec::new()),
-        Some(prev) => {
-            let mut bumped = Vec::new();
-            for s in &mut sent[at..] {
-                s.seq = s.seq.saturating_add(1024);
-                s.row = store::Row::None;
-                bumped.push(s.id.clone());
-            }
-            (prev.saturating_add(512), bumped)
-        }
+    let (seq, bump) = allocate_seq_between(at.checked_sub(1).map(|i| sent[i].seq), sent[at].seq);
+    if !bump {
+        return (seq, Vec::new());
     }
+    let mut bumped = Vec::new();
+    for s in &mut sent[at..] {
+        s.seq = s.seq.saturating_add(1024);
+        s.row = store::Row::None;
+        bumped.push(s.id.clone());
+    }
+    (seq, bumped)
 }
 
 fn persist_ids(host: &mut dyn SendFailedHost, ids: Vec<String>) {
@@ -389,12 +413,9 @@ fn enqueue_prompt_as(host: &mut dyn SendFailedHost, mut sent: Sent, write: Write
         for other in &mut host.unsent_mut().sent {
             if other.journaled
                 && other.session == sent.session
-                && other.seq > seq
                 && !matches!(other.phase, Phase::Accepted | Phase::Failed { .. })
-                && let Some(after) = other.operation.first_after_mut()
-                && !after.contains(&sent.id)
+                && record_first_after(&mut other.operation, other.seq, seq, &sent.id)
             {
-                after.push(sent.id.clone());
                 ids.push(other.id.clone());
             }
         }
@@ -728,4 +749,16 @@ fn hand_over(writer: &opencode_kit::async_task::AsyncQueue<Write>, write: Write,
     }
     #[cfg(target_arch = "wasm32")]
     Some(Forward::After { writer: writer.clone(), write: Box::new(write), handoff })
+}
+
+/// Drops and deletes every durable non-accepted outbox entry for `session` (fencing `Store::Reading`).
+pub fn drop_session(host: &mut dyn SendFailedHost, session: &str) -> bool {
+    let ids: Vec<String> = host.unsent_untracked().sent.iter()
+        .filter(|s| s.session == session && s.journaled && s.phase != Phase::Accepted)
+        .map(|s| s.id.clone())
+        .collect();
+    let mut dropped = false;
+    for id in ids { dropped |= super::drop_cancelled(host, session, &id); }
+    store::cancel_loading_session(host, session);
+    dropped
 }

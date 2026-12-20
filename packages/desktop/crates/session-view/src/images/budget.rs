@@ -32,6 +32,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::Attachment;
@@ -256,6 +257,7 @@ pub(super) struct ResidencyClock {
     residency: Cell<Residency>,
     last_active: Cell<u64>,
     frame: Cell<u64>,
+    frame_armed: Cell<bool>,
 }
 
 impl ResidencyClock {
@@ -275,14 +277,27 @@ impl ResidencyClock {
         let mut r = self.residency.get();
         let _ = step_residency(&mut r, ResidencyEvent::BeginFrame);
         self.residency.set(r);
-        self.frame.set(self.frame.get().wrapping_add(1).max(1));
+        self.frame_armed.set(true);
         self.last_active.set(next_tick());
+    }
+
+    /// Advances the render-frame epoch once per armed active frame on first media touch so
+    /// non-timeline view passes do not age out in-flight decodes. Returns `0` while `Parked`.
+    pub(super) fn touch_frame(&self) -> u64 {
+        if self.is_parked() { return 0; }
+        if self.frame_armed.replace(false) {
+            self.frame.set(self.frame.get().wrapping_add(1).max(1));
+        }
+        self.frame.get()
     }
 
     pub(super) fn park(&self) -> bool {
         let mut r = self.residency.get();
         let trim = step_residency(&mut r, ResidencyEvent::Park) == ResidencyEffect::ParkTrim;
-        if trim { self.residency.set(r); }
+        if trim {
+            self.residency.set(r);
+            self.frame_armed.set(false);
+        }
         trim
     }
 }
@@ -434,6 +449,7 @@ pub(super) struct StoreSlot {
     pub(super) ref_sizes: RefCell<FxHashMap<String, [u32; 2]>>,
     pub(super) shas: RefCell<FxHashMap<rune::ImageId, String>>,
     pub(super) media_state: Arc<Mutex<FxHashMap<String, Fetched>>>,
+    pub(super) media_version: Arc<AtomicU64>,
     pub(super) markdown: Rc<MdStore>,
 }
 

@@ -724,70 +724,67 @@ fn finish_picker_menu(
     pop::place(knobs, menu, kind.key(), Side::Top, Align::Start, 6.0)
 }
 
-/// The open menu (agent, effort or project), above its trigger.
-pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
-    let Some(kind) = s.pickers().open() else {
-        return el();
-    };
-    let active = s.picker_active();
-    let selected = s.picker_current(kind);
-    let items = s.picker_items();
-    let width = picker_menu_width(kind, &items);
-    let menu = pop::surface::<S>(
-        p,
-        MENU,
-        format!("picker-{}", kind.key()),
-        kind.choose_label(),
-    )
-    .w(width)
-    .focusable(true)
-    .tab_index(-1)
-    .no_focus_ring()
-    .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
-    let mut list = pop::List::new("picker-options", MENU);
-    let mut footer: Option<El> = None;
-    let mut group = "";
+mod picker_ops {
+    use opencode_ui::palette::Pal;
+    use opencode_ui::popover::{self as pop, MENU, Opt};
+    use rune::{El, Tx};
+    use rune_knobs::Knobs;
+    use super::super::{Kind, PickerHost, PickerItems, Pickers};
+
+    pub(super) trait PickerOps {
+        fn pickers(&self) -> &Pickers;
+        fn knobs(&self) -> &Knobs;
+        fn picker_active(&self) -> Option<String>;
+        fn picker_current(&self, kind: Kind) -> String;
+        fn picker_items(&self) -> PickerItems;
+        fn project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El>;
+        fn surface(&self, p: &Pal, kind: Kind) -> El;
+        fn option(&self, p: &Pal, opt: Opt, key: String) -> El;
+    }
+
+    const _: Option<&dyn PickerOps> = None;
+
+    impl<S: PickerHost> PickerOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn knobs(&self) -> &Knobs { <S as PickerHost>::knobs(self) }
+        fn picker_active(&self) -> Option<String> { <S as PickerHost>::picker_active(self) }
+        fn picker_current(&self, kind: Kind) -> String { <S as PickerHost>::picker_current(self, kind) }
+        fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
+        fn project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El> { self.picker_project_lead(p, key, label) }
+        fn surface(&self, p: &Pal, kind: Kind) -> El {
+            pop::surface::<S>(p, MENU, format!("picker-{}", kind.key()), kind.choose_label())
+                .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx))
+        }
+        fn option(&self, p: &Pal, opt: Opt, key: String) -> El {
+            let hover_key = key.clone();
+            pop::option_tx(p, MENU, opt, move |s: &mut S, tx: &mut Tx| s.hover_picker_option(hover_key.clone(), tx), move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&key, tx))
+        }
+    }
+}
+
+#[inline(never)]
+fn picker_inner(s: &dyn picker_ops::PickerOps, p: &Pal) -> El {
+    let Some(kind) = s.pickers().open() else { return el(); };
+    let (active, selected, items) = (s.picker_active(), s.picker_current(kind), s.picker_items());
+    let menu = s.surface(p, kind).w(picker_menu_width(kind, &items)).focusable(true).tab_index(-1).no_focus_ring();
+    let (mut list, mut footer, mut group) = (pop::List::new("picker-options", MENU), None, "");
     for item in &items {
         let is_add = kind == Kind::Project && item.key == ADD_PROJECT_KEY;
         if !is_add && !item.group.is_empty() && item.group != group {
-            let heading = if item.heading.is_empty() {
-                item.group.as_str()
-            } else {
-                item.heading.as_str()
-            };
+            let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
             list.header(p, format!("group-{}", item.group), heading);
             group = &item.group;
         }
-        let key = item.key.clone();
-        let is_active = active.as_deref() == Some(key.as_str());
-        let lead = (!is_add && kind == Kind::Project)
-            .then(|| s.picker_project_lead(p, &item.key, &item.label))
-            .flatten();
+        let is_active = active.as_deref() == Some(item.key.as_str());
+        let lead = (!is_add && kind == Kind::Project).then(|| s.project_lead(p, &item.key, &item.label)).flatten();
         let o = picker_item_opt(p, is_add, item, is_active, &selected, lead);
-        let hover_key = key.clone();
-        let row = pop::option_tx(
-            p,
-            MENU,
-            o,
-            move |s: &mut S, tx: &mut Tx| s.hover_picker_option(hover_key.clone(), tx),
-            move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&key, tx),
-        )
-        .focusable(true)
-        .tab_index(-1)
-        .no_focus_ring();
-        if is_add {
-            footer = Some(row);
-        } else {
-            list.option(row, is_active);
-        }
+        let row = s.option(p, o, item.key.clone()).focusable(true).tab_index(-1).no_focus_ring();
+        if is_add { footer = Some(row); } else { list.option(row, is_active); }
     }
-    finish_picker_menu(
-        s.knobs(),
-        p,
-        kind,
-        &s.pickers().search.text,
-        menu,
-        list,
-        footer,
-    )
+    finish_picker_menu(s.knobs(), p, kind, &s.pickers().search.text, menu, list, footer)
+}
+
+/// The open menu (agent, effort or project), above its trigger.
+pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
+    picker_inner(s, p)
 }

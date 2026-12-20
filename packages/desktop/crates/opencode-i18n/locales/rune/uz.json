@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Bu yerda koʻrsatish uchun juda katta ({{size}})",
   "rune.search.draft": "Qoralama",
   "rune.search.partial": "Tarix indekslanmoqda; natijalar hozircha to‘liq emas",
+  "rune.search.type": "Turi",
   "rune.send.disconnected": "OpenCode serveriga ulanmagan",
   "rune.send.failed": "Yuborib bo‘lmadi",
   "rune.send.nothingSent": "Hech narsa yuborilmadi",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Avtomatlashtirishni tahrirlash",
   "rune.automations.edit.tooOften": "Uni daqiqasiga koʻpi bilan bir marta ishga tushiring",
   "rune.automations.edit.tooOftenCode": "Uni koʻpi bilan har 15 soniyada bir marta ishga tushiring",
-  "rune.automations.edit.yourZone": "vaqt mintaqangiz ({{zone}})"
+  "rune.automations.edit.yourZone": "vaqt mintaqangiz ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Seanslar, loyihalar va buyruqlarni varaqli bitta oynadan qidiring hamda seanslarni loyiha boʻyicha filtrlang.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Yagona qidiruv"
 }

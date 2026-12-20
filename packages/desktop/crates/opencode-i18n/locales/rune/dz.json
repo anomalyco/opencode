@@ -52,6 +52,7 @@
   "rune.scale.tooLarge": "ནཱ་ལུ་སྟོན་ནི་ལུ་སྦོམ་དྲགས་པས། ({{size}})",
   "rune.search.draft": "ཟིན་བྲིས།",
   "rune.search.partial": "ལོ་རྒྱུས་ཀྱི་དཀར་ཆག་བཟོ་བའི་སྐབས་ཀྱི་གྲུབ་འབྲས་ཆ་ཤས།",
+  "rune.search.type": "དབྱེ་བ",
   "rune.send.retry": "བསྐྱར་དུ་ཚོད་ལྟ་",
   "rune.session.chip.copyId": "ལཱ་ཡུན་གྱི་ཨའི་ཌི་འདྲ་བཤུས་འབད།",
   "rune.session.header.openParent": "{{title}} ཁ་ཕྱེ།",
@@ -189,5 +190,7 @@
   "rune.automations.edit.title": "རང༌འགུལ༌ལཱ༌ ཞུན༌དག",
   "rune.automations.edit.tooOften": "སྐར༌མ༌གཅིག༌ནང༌ ཚར༌གཅིག༌ལས༌ མ༌ལྷག༌པར༌ གཡོག༌བཀོལ",
   "rune.automations.edit.tooOftenCode": "སྐར༌ཆ༌ 15 ནང༌ ཚར༌གཅིག༌ལས༌ མ༌ལྷག༌པར༌ གཡོག༌བཀོལ",
-  "rune.automations.edit.yourZone": "ཁྱོད༌ཀྱི༌ཆུ༌ཚོད༌ས༌ཁོངས༌ ({{zone}})"
+  "rune.automations.edit.yourZone": "ཁྱོད༌ཀྱི༌ཆུ༌ཚོད༌ས༌ཁོངས༌ ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ཊེབ་ཡོད་པའི་ཌའི་ལོག་གཅིག་ནང་ལས་ ལཱ་ཡུན་དང་ ལས་འགུལ་ བརྡ་བཀོད་ཚུ་ འཚོལ་ཞིབ་འབད་ཞིནམ་ལས་ ལཱ་ཡུན་ཚུ་ ལས་འགུལ་གཅིག་གི་ནང་འཁོད་ལུ་ ཚད་བཀག་འབད།",
+  "rune.settings.experimental.row.unifiedSearch.title": "གཅིག་བསྡུས་འཚོལ་ཞིབ།"
 }

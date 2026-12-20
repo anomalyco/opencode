@@ -141,6 +141,10 @@ impl EmbedsHost for App {
             .send_cdp(tab_id, method, params, None)
     }
 
+    fn cancel_cdp(&mut self, request_id: u64) {
+        self.workspace_panes.browser.host.cancel_cdp(request_id);
+    }
+
     fn has_vm_live(&self, plugin_id: &str, vm_id: Option<u64>) -> bool {
         self.plugins.list.iter().any(|pl| {
             &*pl.half.id == plugin_id

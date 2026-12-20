@@ -128,6 +128,8 @@ impl CachedSessionSweep {
         self.entries.clear();
         self.entries.shrink_to_fit();
         ROUTED_PAYLOAD_CACHE.with_borrow_mut(|slot| *slot = None);
+        ROUTE_CACHE.with_borrow_mut(|slot| *slot = None);
+        KEY_BUF.with_borrow_mut(|buf| { buf.clear(); buf.shrink_to_fit(); });
     }
 
     fn enforce_byte_cap(&mut self) {
@@ -234,8 +236,67 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     /// Per-poll UI-thread memo for `Sessions.RoutedChanged` payload so `session_data(app, id)`
     /// is built once per route change rather than once per subscribed plugin VM.
-    static ROUTED_PAYLOAD_CACHE: std::cell::RefCell<Option<CachedRoutedPayload>> =
-        const { std::cell::RefCell::new(None) };
+    static ROUTED_PAYLOAD_CACHE: std::cell::RefCell<Option<CachedRoutedPayload>> = const { std::cell::RefCell::new(None) };
+    static ROUTE_CACHE: std::cell::RefCell<Option<CachedRoute>> = const { std::cell::RefCell::new(None) };
+    static KEY_BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+#[derive(PartialEq, Eq)]
+enum RouteDetail {
+    Settings(Option<Stamp>),
+    Automations,
+    Home(Option<Stamp>, Stamp, Stamp, Stamp, u64),
+    Draft(bool, Stamp, Stamp, u64),
+    Session(bool, (u64, u64), Stamp, u64),
+}
+#[derive(PartialEq, Eq)]
+struct RouteStamp { route: Stamp, server: opencode_kit::servers::ServerKey, detail: RouteDetail }
+struct CachedRoute { stamp: RouteStamp, hash: Option<u64>, payload: Option<Data> }
+
+fn route_stamp(app: &App) -> RouteStamp {
+    let slots = &app.kernel.slots;
+    let detail = if app.settings_open() {
+        RouteDetail::Settings(slots.try_tracked(&crate::settings::SETTINGS_PAGES).map(Stamp::of))
+    } else {
+        match &*app.route {
+            crate::Route::Automations => RouteDetail::Automations,
+            crate::Route::Home => RouteDetail::Home(slots.try_tracked(&crate::projects::HOME_STATE).map(Stamp::of), Stamp::of(&app.projects), Stamp::of(&app.project_state.used), Stamp(slots.cell_id(&crate::new_worktree::NEW_WORKTREE), slots.version(&crate::new_worktree::NEW_WORKTREE)), opencode_kit::model::project_sandboxes_version()),
+            crate::Route::Draft(_) => RouteDetail::Draft(app.live(), Stamp::of(&app.tabs), Stamp::of(&app.default_dir), crate::servers::runtime::version()),
+            crate::Route::Session { .. } => RouteDetail::Session(app.live(), crate::session_cost::sessions_lineage_version(app), Stamp::of(&app.tabs), crate::servers::runtime::version()),
+        }
+    };
+    RouteStamp { route: Stamp::of(&app.route), server: crate::servers::runtime::active(app).clone(), detail }
+}
+
+fn route_changed_version(app: &App) -> u64 {
+    let stamp = route_stamp(app);
+    if let Some(hit) = ROUTE_CACHE.with_borrow(|s| s.as_ref().filter(|c| c.stamp == stamp).and_then(|c| c.hash)) { return hit; }
+    let ver = super::app::route_hash(app);
+    ROUTE_CACHE.with_borrow_mut(|slot| match slot { Some(c) if c.stamp == stamp => c.hash = Some(ver), _ => *slot = Some(CachedRoute { stamp, hash: Some(ver), payload: None }) });
+    ver
+}
+
+fn route_changed_payload(app: &App) -> Data {
+    let stamp = route_stamp(app);
+    if let Some(hit) = ROUTE_CACHE.with_borrow(|s| s.as_ref().filter(|c| c.stamp == stamp).and_then(|c| c.payload.clone())) { return hit; }
+    let r = super::app::current_route_info(app);
+    let payload = map([("kind", Data::String(r.kind)), ("server", r.server.map_or(Data::Nil, Data::String)), ("sessionId", r.session_id.map_or(Data::Nil, Data::String)), ("directory", r.directory.map_or(Data::Nil, Data::String)), ("settingsPage", r.settings_page.map_or(Data::Nil, Data::String))]);
+    ROUTE_CACHE.with_borrow_mut(|slot| match slot { Some(c) if c.stamp == stamp => c.payload = Some(payload.clone()), _ => *slot = Some(CachedRoute { stamp, hash: None, payload: Some(payload.clone()) }) });
+    payload
+}
+
+/// Formats `"{prefix}{a}{sep}{b}"` into a thread-local buffer to avoid per-lookup `String` allocs.
+pub(super) fn with_scoped_key<R>(prefix: &str, a: &str, sep: char, b: &str, f: impl FnOnce(&str) -> R) -> R {
+    KEY_BUF.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut buf) => { buf.clear(); buf.push_str(prefix); buf.push_str(a); buf.push(sep); buf.push_str(b); let out = f(buf.as_str()); if buf.capacity() > 512 { buf.clear(); buf.shrink_to(256); } out }
+        Err(_) => f(&format!("{prefix}{a}{sep}{b}")),
+    })
+}
+
+fn with_record_key<R>(app: &App, plugin: &str, f: impl FnOnce(&str) -> R) -> R {
+    match app.plugins.list.iter().find(|p| p.manifest.id == plugin).and_then(|p| p.half.server.as_deref()).filter(|s| !s.is_empty()) {
+        Some(srv) => f(opencode_plugin_runtime::sources::secret_owner(plugin, Some(srv)).as_ref()), None => f(plugin),
+    }
 }
 
 fn routed_changed_version(app: &App) -> u64 {
@@ -322,7 +383,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
         "I18n.Changed" | "App.LocaleChanged" => Some(hash(opencode_i18n::locale().id())),
         "App.ReducedMotionChanged" => Some(u64::from(*app.appearance_state.reduced_motion)),
         "App.VisibilityChanged" => Some(u64::from(super::app_meta::window_visible(app))),
-        "App.RouteChanged" => Some(super::app::route_hash(app)),
+        "App.RouteChanged" => Some(route_changed_version(app)),
         // The event connection of the server the window works against (the routed tab's): it
         // fires as that connection drops or comes back, and with the new one's state as the
         // window moves to another server.
@@ -344,9 +405,9 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Some(super::super::editors::text_hash_in(app, plugin, index))
             } else if let Some(store) = n.strip_prefix("Store.").and_then(|s| s.strip_suffix(".Changed")) {
-                Some(store_version(&app.plugins.record_key(plugin), store))
+                Some(with_record_key(app, plugin, |k| store_version(k, store)))
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
-                Some(super::store::memory_version(&app.plugins.record_key(plugin), store))
+                Some(with_record_key(app, plugin, |k| super::store::memory_version(k, store)))
             } else if let Some(id) = n.strip_prefix("Diff.custom.").and_then(|s| s.strip_suffix(".Changed")).and_then(|s| s.parse::<u64>().ok()) {
                 Some(super::super::native::custom_diff::version(app, id))
             } else if let Some(session) = n.strip_prefix("Diff.").and_then(|s| s.strip_suffix(".Changed")) {
@@ -382,16 +443,7 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
         "I18n.Changed" | "App.LocaleChanged" => Data::String(opencode_i18n::locale().id().to_owned()),
         "App.ReducedMotionChanged" => Data::Bool(*app.appearance_state.reduced_motion),
         "App.VisibilityChanged" => Data::Bool(super::app_meta::window_visible(app)),
-        "App.RouteChanged" => {
-            let r = super::app::current_route_info(app);
-            map([
-                ("kind", Data::String(r.kind)),
-                ("server", r.server.map_or(Data::Nil, Data::String)),
-                ("sessionId", r.session_id.map_or(Data::Nil, Data::String)),
-                ("directory", r.directory.map_or(Data::Nil, Data::String)),
-                ("settingsPage", r.settings_page.map_or(Data::Nil, Data::String)),
-            ])
-        },
+        "App.RouteChanged" => route_changed_payload(app),
         "Server.Connected" => Data::Bool(app.live() && !crate::reconnect::down(app)),
         "ctx.FocusChanged" => Data::Bool(!app.plugins.window_blurred.get()),
         #[cfg(not(target_arch = "wasm32"))]
@@ -413,7 +465,7 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Data::String(super::super::editors::text_in(app, plugin, index))
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
-                let payload = super::store::memory_value(&app.plugins.record_key(plugin), store).unwrap_or(Data::Nil);
+                let payload = with_record_key(app, plugin, |k| super::store::memory_value(k, store)).unwrap_or(Data::Nil);
                 Data::List(vec![payload])
             } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
                 Data::String(reg.to_owned())
@@ -613,61 +665,77 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
     true
 }
 
-fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &SessionInputs) {
-    let running: FxHashSet<&'a str> = running_ancestors(app);
-    let proj_by_id: FxHashMap<&'a str, &'a opencode_kit::model::Project> =
-        app.projects.iter().map(|p| (p.id.as_str(), p)).collect();
-    let mut dir_cache: FxHashMap<(&'a str, &'a str), Option<&'a str>> = FxHashMap::default();
-    let mut req_flags: FxHashMap<&'a str, (bool, bool)> = FxHashMap::default();
-    if !app.requests.is_empty() {
-        let sent = app
-            .kernel
-            .slots
-            .get(&crate::permission::PERMISSION_SENT)
-            .for_server(app.checkout.active_untracked());
-        for (sid, req_id) in app.requests.iter() {
-            let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
-                Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
-                Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
-                None => (!req_id.starts_with("per"), false),
-            };
-            let active_perm = !is_form && !sent.busy(req_id) && (!app.auto_accepts(sid) || required);
-            if !is_form && !active_perm {
-                continue;
-            }
-            for anc in app.ancestors(sid) {
-                let flags = req_flags.entry(anc).or_insert((false, false));
-                if is_form {
-                    flags.1 = true;
-                } else {
-                    flags.0 = true;
-                }
+type DirCache<'a> = FxHashMap<(&'a str, &'a str), Option<&'a str>>;
+enum FamilyCosts<'a> { Small(FxHashMap<&'a str, f64>), Parents(FxHashSet<&'a str>), Direct }
+/// Precomputed per-batch lookup tables shared by `rebuild_sweep_entry` and `Sessions.List`/`Open`.
+pub(super) struct SessionIndex<'a> {
+    running: FxHashSet<&'a str>, proj_by_id: FxHashMap<&'a str, &'a opencode_kit::model::Project>,
+    dir_cache: DirCache<'a>, req_flags: FxHashMap<&'a str, u8>, costs: FamilyCosts<'a>,
+}
+
+impl<'a> SessionIndex<'a> {
+    pub(super) fn new(app: &'a App) -> Self {
+        let mut proj_by_id: FxHashMap<&'a str, &'a opencode_kit::model::Project> = FxHashMap::with_capacity_and_hasher(app.projects.len(), Default::default());
+        for p in app.projects.iter() { proj_by_id.entry(p.id.as_str()).or_insert(p); }
+        let mut req_flags: FxHashMap<&'a str, u8> = FxHashMap::default();
+        if !app.requests.is_empty() {
+            let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT).for_server(app.checkout.active_untracked());
+            for (sid, req_id) in app.requests.iter() {
+                let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
+                    Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
+                    Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
+                    None => (!req_id.starts_with("per"), false),
+                };
+                if !is_form && (sent.busy(req_id) || (app.auto_accepts(sid) && !required)) { continue; }
+                let (sub_bit, root_bit) = if is_form { (0b0010u8, 0b1000u8) } else { (0b0001u8, 0b0100u8) };
+                for anc in std::iter::successors(Some(sid.as_str()), |cur| app.session_untracked(cur)?.parent.as_deref()).take(32) { *req_flags.entry(anc).or_insert(0) |= sub_bit; }
+                *req_flags.entry(app.root_of(sid.as_str())).or_insert(0) |= root_bit;
             }
         }
+        Self { running: running_ancestors(app), proj_by_id, dir_cache: FxHashMap::default(), req_flags, costs: build_family_costs(&app.sessions) }
     }
+
+    pub(super) fn canonical(&self, app: &'a App, info: &'a opencode_kit::model::SessionInfo) -> &'a opencode_kit::model::SessionInfo {
+        if matches!(self.costs, FamilyCosts::Direct) { app.session(info.id.as_str()).unwrap_or(info) } else { info }
+    }
+
+    pub(super) fn fields(&mut self, app: &'a App, info: &'a opencode_kit::model::SessionInfo, t: Option<&'a opencode_kit::model::Transcript>) -> super::session::SessionFields<'a> {
+        let id = info.id.as_str();
+        let (busy, (failed, err_status)) = (self.running.contains(id), super::session::last_assistant_failure(t));
+        let f = self.req_flags.get(id).copied().unwrap_or(0);
+        let (has_perm, has_form) = if info.parent.is_none() && f & 0b1100 != 0 { (f & 0b0100 != 0, f & 0b1000 != 0) } else { (f & 0b0001 != 0, f & 0b0010 != 0) };
+        let status = if has_perm { "waiting-permission" } else if has_form { "waiting-question" } else if busy { "busy" } else if failed || info.outcome_str() == Some("failed") { "error" } else { "idle" };
+        let proj_id = super::session::resolve_project_id_fast(app, info, &self.proj_by_id, &mut self.dir_cache);
+        let cost = match &self.costs { FamilyCosts::Direct => app.session_cost_untracked(id), FamilyCosts::Small(t) if info.parent.is_none() => t.get(id).copied().unwrap_or(info.cost), FamilyCosts::Parents(p) if info.parent.is_none() && p.contains(id) => app.session_cost_untracked(id), FamilyCosts::Small(_) | FamilyCosts::Parents(_) => info.cost };
+        super::session::SessionFields { t, busy, status, err_status, proj_id, cost }
+    }
+}
+
+fn build_family_costs(sessions: &[opencode_kit::model::SessionInfo]) -> FamilyCosts<'_> {
+    let mut row_by_id: FxHashMap<&str, usize> = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+    for (i, s) in sessions.iter().enumerate() { if row_by_id.insert(s.id.as_str(), i).is_some() { return FamilyCosts::Direct; } }
+    if sessions.len() >= crate::session_catalog::THRESHOLD { return FamilyCosts::Parents(sessions.iter().filter_map(|s| s.parent.as_deref()).collect()); }
+    if !sessions.iter().any(|s| s.parent.is_some()) { return FamilyCosts::Parents(FxHashSet::default()); }
+    let mut levels: FxHashMap<usize, Vec<f64>> = FxHashMap::default();
+    for s in sessions.iter().filter(|s| s.parent.is_some()) {
+        let mut parent = s.parent.as_deref();
+        for depth in 0..32 {
+            let Some(&i) = parent.and_then(|p| row_by_id.get(p)) else { break };
+            parent = sessions[i].parent.as_deref();
+            if parent.is_none() { let d = levels.entry(i).or_default(); if d.len() <= depth { d.resize(depth + 1, -0.0_f64); } d[depth] += s.cost; break; }
+        }
+    }
+    FamilyCosts::Small(levels.into_iter().map(|(i, d)| (sessions[i].id.as_str(), d.iter().fold(sessions[i].cost, |sum, &v| sum + v))).collect())
+}
+
+fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &SessionInputs) {
+    let mut index = SessionIndex::new(app);
     let transcripts = rune::Tracked::untracked(&app.transcripts);
     let cw = rune::Tracked::untracked(&app.context_windows);
     let srv = inputs.server.as_str();
-    let compute = |s: &'a opencode_kit::model::SessionInfo,
-                   dir_cache: &mut FxHashMap<(&'a str, &'a str), Option<&'a str>>| {
-        let id = s.id.as_str();
-        let busy = running.contains(id);
-        let t = transcripts.get(id);
-        let (failed, err_status) = super::session::last_assistant_failure(t);
-        let (has_perm, has_form) = req_flags.get(id).copied().unwrap_or((false, false));
-        let status = if has_perm {
-            "waiting-permission"
-        } else if has_form {
-            "waiting-question"
-        } else if busy {
-            "busy"
-        } else if failed || s.outcome_str() == Some("failed") {
-            "error"
-        } else {
-            "idle"
-        };
-        let proj_id = super::session::resolve_project_id_fast(app, s, &proj_by_id, dir_cache);
-        super::session::session_version_with(app, s, t, busy, status, err_status, proj_id)
+    let mut compute = |s: &'a opencode_kit::model::SessionInfo| {
+        let fields = index.fields(app, s, transcripts.get(s.id.as_str()));
+        super::session::session_version_with(app, s, &fields)
     };
     let has_windows = cw.server_ids(srv).next().is_some();
     let mut list_hash = list_hash_seed(app.sessions.len());
@@ -683,7 +751,7 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
             if has_windows && cw.contains(srv, s.id.as_str()) {
                 entry.open_windows.insert(s.id.clone());
             }
-            let next_v = compute(s, &mut dir_cache);
+            let next_v = compute(s);
             list_hash ^= mix_row_hash(idx, next_v);
             *v = next_v;
         }
@@ -700,7 +768,7 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
             if has_windows && cw.contains(srv, s.id.as_str()) {
                 entry.open_windows.insert(s.id.clone());
             }
-            let v = compute(s, &mut dir_cache);
+            let v = compute(s);
             list_hash ^= mix_row_hash(idx, v);
             entry.rows.push((fx_hash64(s.id.as_str()), v));
         }

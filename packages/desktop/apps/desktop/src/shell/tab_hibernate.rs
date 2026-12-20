@@ -32,6 +32,8 @@
 
 pub(crate) mod sweep;
 
+use std::collections::HashSet;
+
 use opencode_kit::servers::ServerKey;
 use opencode_runtime::machines::tab_hibernate::{
     PhaseEffect, PhaseEvent, SessionKey, SweepPhase, SweepPolicy, TabWarmth, step_phase,
@@ -327,20 +329,29 @@ impl TabHibernateInner {
 /// active routed tab, sessions visible in split / peer windows, recently visited (MRU), then the rest.
 pub(crate) fn ordered_tabs(s: &App, server: &ServerKey) -> Vec<String> {
     let tabs = Tracked::untracked(&s.tabs);
-    let is_open = |id: &str| {
+    let mut remaining: Option<HashSet<&str>> = (tabs.len() > 16).then(|| {
         tabs.iter()
-            .any(|t| !t.is_draft() && t.server == *server && t.id == id)
-    };
+            .filter(|t| !t.is_draft() && t.server == *server)
+            .map(|t| t.id.as_str())
+            .collect()
+    });
     let mut out = Vec::with_capacity(tabs.len());
     let active_srv = crate::servers::runtime::active(s);
     let mut push = |id: &str| {
         let root = if server == active_srv {
-            s.root_of(id).to_owned()
+            s.root_of(id)
         } else {
-            id.to_owned()
+            id
         };
-        if is_open(&root) && !out.iter().any(|x| x == &root) {
-            out.push(root);
+        let should_push = match &mut remaining {
+            Some(set) => set.remove(root),
+            None => {
+                tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == root)
+                    && !out.iter().any(|x| x == root)
+            }
+        };
+        if should_push {
+            out.push(root.to_owned());
         }
     };
     if let Route::Session { server: srv, id } = Tracked::untracked(&s.route)
@@ -363,7 +374,11 @@ pub(crate) fn ordered_tabs(s: &App, server: &ServerKey) -> Vec<String> {
         }
     }
     for t in tabs.iter().filter(|t| !t.is_draft() && t.server == *server) {
-        if !out.iter().any(|x| x == &t.id) {
+        let should_push = match &mut remaining {
+            Some(set) => set.remove(t.id.as_str()),
+            None => !out.iter().any(|x| x == &t.id),
+        };
+        if should_push {
             out.push(t.id.clone());
         }
     }

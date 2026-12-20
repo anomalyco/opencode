@@ -314,7 +314,7 @@ fn restore_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live:
 }
 
 #[inline(never)]
-fn header_layout(total: usize, minimized: bool) -> (ProgressMode, bool) {
+fn header_layout(total: usize, minimized: bool) -> (ProgressMode, f32, bool) {
     let sibling_actions_w = if total > 1 {
         if minimized { 72.0 } else { 36.0 }
     } else if minimized {
@@ -328,7 +328,13 @@ fn header_layout(total: usize, minimized: bool) -> (ProgressMode, bool) {
         ProgressMode::Dashes
     };
     let actions_w = sibling_actions_w + if total > 1 { progress_w(total, progress_mode) } else { 0.0 };
-    (progress_mode, dock_narrower_than(COMPOSER_HEADER_CHROME + actions_w + MIN_PROMPT_W))
+    (progress_mode, actions_w, dock_narrower_than(COMPOSER_HEADER_CHROME + actions_w + MIN_PROMPT_W))
+}
+
+pub(super) fn prompt_width(total: usize, minimized: bool) -> f32 {
+    let (_, actions_w, stacked) = header_layout(total, minimized);
+    let chrome = if stacked { 28.0 } else { COMPOSER_HEADER_CHROME + actions_w };
+    (crate::style::dock_w() - chrome).max(MIN_PROMPT_W)
 }
 
 #[inline(never)]
@@ -389,7 +395,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<
     let total = f.fields.len();
     let tint = header_tint(s, &f.id, live);
     let fold_focused = s.dock().state.for_form(&f.id).is_some_and(|a| a.fold == FoldPhase::Open { fold_key_focused: true });
-    let (progress_mode, stacked) = header_layout(total, minimized);
+    let (progress_mode, _, stacked) = header_layout(total, minimized);
     let dashes = (total > 1).then(|| progress(s, p, f, bound, tab, live, progress_mode));
     let fold_btn = if minimized {
         restore_button::<S>(p, bound, live)

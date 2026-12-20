@@ -15,6 +15,8 @@
 
 use std::borrow::Cow;
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -58,34 +60,100 @@ pub struct WireMessagePage {
     pub next_cursor: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const WIRE_PAGE_PARALLEL_MIN_BYTES: usize = parallel::PARALLEL_MIN_BYTES;
+
 /// Decodes a message page (or single-message `/message/:id` response) from raw UTF-8 JSON bytes.
 pub fn parse_wire_page(bytes: &[u8]) -> Result<WireMessagePage, serde_json::Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if bytes.len() >= parallel::PARALLEL_MIN_BYTES {
+        if let Some(sanitized) = crate::json::sanitize_lone_surrogates(bytes) {
+            return parse_wire_page_shared_clean(Arc::new(sanitized));
+        }
+        let text = std::str::from_utf8(bytes).map_err(de::Error::custom)?;
+        return parse_wire_page_str(text);
+    }
     crate::json::parse_utf8_with(bytes, parse_wire_page_str)
 }
 
-fn parse_wire_page_str(text: &str) -> Result<WireMessagePage, serde_json::Error> {
-    #[cfg(not(target_arch = "wasm32"))]
+/// Decodes a message page from an owned/shared raw UTF-8 JSON buffer, dispatching large pages to
+/// the elastic `opencode-wire` worker pool without copying the payload or using `unsafe`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn parse_wire_page_shared(bytes: Arc<Vec<u8>>) -> Result<WireMessagePage, serde_json::Error> {
+    let sanitized = crate::json::sanitize_lone_surrogates(&bytes);
+    let bytes = match sanitized {
+        Some(sanitized) => {
+            drop(bytes);
+            Arc::new(sanitized)
+        }
+        None => bytes,
+    };
+    parse_wire_page_shared_clean(bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_wire_page_shared_clean(bytes: Arc<Vec<u8>>) -> Result<WireMessagePage, serde_json::Error> {
+    let text = std::str::from_utf8(&bytes).map_err(de::Error::custom)?;
     if text.len() >= parallel::PARALLEL_MIN_BYTES
-        && let Some(res) = try_parse_wire_page_parallel(text)
+        && let Some((ranges, next_cursor)) = scan_wire_page_parallel(text)
     {
-        return res;
+        let mut stubs = Vec::with_capacity(ranges.len());
+        let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
+        if parallel::decode_shared_slice(Arc::clone(&bytes), text, ranges, |env| {
+            push_page_envelope(&mut stubs, &mut items, env);
+        })
+        .is_some()
+        {
+            return Ok(WireMessagePage { messages: finalize_messages(items), stubs, next_cursor });
+        }
     }
+    parse_wire_page_seq(text)
+}
+
+fn parse_wire_page_seq(text: &str) -> Result<WireMessagePage, serde_json::Error> {
     let mut de = serde_json::Deserializer::from_str(text);
     let page = de.deserialize_any(PageVisitor)?;
     de.end()?;
     Ok(page)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn try_parse_wire_page_parallel(text: &str) -> Option<Result<WireMessagePage, serde_json::Error>> {
-    use stream::{ScanOutcome, scan_value_end};
-
-    fn skip_ws(b: &[u8], mut i: usize) -> usize {
-        while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
-            i += 1;
+fn parse_wire_page_str(text: &str) -> Result<WireMessagePage, serde_json::Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if text.len() >= parallel::PARALLEL_MIN_BYTES
+        && let Some((ranges, next_cursor)) = scan_wire_page_parallel(text)
+    {
+        let mut stubs = Vec::with_capacity(ranges.len());
+        let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
+        if parallel::decode_str_slice(text, ranges, |env| {
+            push_page_envelope(&mut stubs, &mut items, env);
+        })
+        .is_some()
+        {
+            return Ok(WireMessagePage { messages: finalize_messages(items), stubs, next_cursor });
         }
-        i
     }
+    parse_wire_page_seq(text)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn push_page_envelope(
+    stubs: &mut Vec<MessageStub>,
+    items: &mut Vec<(i64, Option<SharedStr>, Message)>,
+    env: Option<envelope::ParsedEnvelope>,
+) {
+    if let Some(env) = env {
+        stubs.push(env.stub);
+        if let Some(m) = env.message {
+            items.push((env.sort_created, env.sort_id, m));
+        }
+    } else {
+        stubs.push(MessageStub { id: SharedStr::default(), kind: MessageStubKind::Other, created: 0 });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scan_wire_page_parallel(text: &str) -> Option<(Vec<(usize, usize)>, Option<String>)> {
+    use stream::{ScanOutcome, scan_value_end, skip_ws};
 
     fn scan_array(b: &[u8], mut i: usize) -> Option<(Vec<(usize, usize)>, usize)> {
         if *b.get(i)? != b'[' {
@@ -201,23 +269,7 @@ fn try_parse_wire_page_parallel(text: &str) -> Option<Result<WireMessagePage, se
         },
         None => None,
     };
-    let mut stubs = Vec::with_capacity(ranges.len());
-    let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
-    parallel::decode_str_slice(text, &ranges, |env| {
-        if let Some(env) = env {
-            stubs.push(env.stub);
-            if let Some(m) = env.message {
-                items.push((env.sort_created, env.sort_id, m));
-            }
-        } else {
-            stubs.push(MessageStub {
-                id: SharedStr::default(),
-                kind: MessageStubKind::Other,
-                created: 0,
-            });
-        }
-    })?;
-    Some(Ok(WireMessagePage { messages: finalize_messages(items), stubs, next_cursor }))
+    Some((ranges, next_cursor))
 }
 
 #[inline]

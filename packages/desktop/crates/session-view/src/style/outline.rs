@@ -274,15 +274,24 @@ pub(super) fn finish_reasoning_body(section: El, top_offset: f32, closing: bool)
     crate::disclosure::body_slot(section, closing)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LinkHelpFns {
+    pub(super) has_chip_preview: bool,
+    pub(super) version: fn() -> Option<u64>,
+    pub(super) lookup: fn(&str) -> Option<String>,
+}
+
 #[inline(never)]
-pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
+pub(super) fn apply_markdown_link_help(
     mut md: Markdown,
     code_links: Option<&CodeLinks>,
     code_key: Option<u64>,
     tips: Rc<[(String, String)]>,
+    host: LinkHelpFns,
 ) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
-    if let Some(ver) = S::reply_link_help_version() {
+    let LinkHelpFns { has_chip_preview, version, lookup } = host;
+    if let Some(ver) = version() {
         md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id()));
     }
     // A verified inline-code path shows its resolved target when workspace suffix search
@@ -290,13 +299,13 @@ pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
     // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
     // NEVER suppress their hover URL.
     if code_links.is_none() && tips.is_empty() {
-        md.link_help(|url| {
+        md.link_help(move |url| {
             if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+                || (has_chip_preview && session_of_link(url).is_some())
             {
                 None
             } else {
-                S::reply_link_help(url)
+                lookup(url)
             }
         })
     } else {
@@ -308,14 +317,14 @@ pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
                 return tip.clone();
             }
             if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+                || (has_chip_preview && session_of_link(url).is_some())
             {
                 return None;
             }
             tips.iter()
                 .find(|(l, _)| l == url)
                 .map(|(_, t)| t.clone())
-                .or_else(|| S::reply_link_help(url))
+                .or_else(|| lookup(url))
         })
     }
 }
@@ -382,6 +391,7 @@ pub(super) struct MarkdownBaseSpec<'a> {
     pub(super) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     pub(super) edit_state: crate::table_fmt::StreamEditState,
     pub(super) split: bool,
+    pub(super) prefix: bool,
     pub(super) windowed: bool,
     pub(super) scope: &'a str,
 }
@@ -411,6 +421,8 @@ pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
     );
     let base = if !spec.split && !spec.scope.is_empty() {
         base.key(format!("{}-markdown", spec.scope))
+    } else if spec.windowed && spec.prefix && !spec.scope.is_empty() {
+        base.key(format!("{}-md-prefix", spec.scope))
     } else {
         base
     };
@@ -642,4 +654,139 @@ pub(crate) fn reply_heading_offset_split_keyed(
         return 2;
     }
     offset_for_min_level(settled_min.min(min_heading_level_uncached(tail)))
+}
+
+pub(super) struct WrapSplitArgs<'a> {
+    pub(super) src: &'a str,
+    pub(super) rewritten: Option<String>,
+    pub(super) fade: f32,
+    pub(super) streaming: bool,
+    pub(super) animate: bool,
+    pub(super) style: rune_kit::MarkdownStyle,
+    pub(super) highlights: &'a [(&'a [std::ops::Range<usize>], rune_kit::Highlight)],
+    pub(super) copied: Rc<[String]>,
+    pub(super) make_message: &'a mut dyn FnMut() -> Option<Rc<str>>,
+    pub(super) make_media: &'a mut dyn FnMut() -> Option<super::MdMedia>,
+    pub(super) chips: &'a [(String, String)],
+    pub(super) tentative: Option<rune::Direction>,
+    pub(super) code_links: Option<CodeLinks>,
+    pub(super) code_wrap: super::CodeWrap,
+    pub(super) hints: Option<super::MarkdownHints>,
+    pub(super) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    pub(super) split_opts: super::SplitMarkdownOpts,
+    pub(super) configure: &'a dyn Fn(&Pal, Markdown, super::MarkdownExtras<'_>, usize) -> Markdown,
+    pub(super) pictures: &'a dyn Fn(&Pal, Markdown, super::MdMedia) -> Markdown,
+}
+
+#[inline(never)]
+pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) -> El {
+    let WrapSplitArgs {
+        src, rewritten, fade, streaming, animate, style, highlights, copied,
+        make_message, make_media, chips, tentative, code_links, code_wrap, hints,
+        stream_key, split_opts, configure, pictures,
+    } = a;
+    let is_rewritten = rewritten.is_some();
+    let raw_src = rewritten.as_deref().unwrap_or(src);
+    let hints = if is_rewritten { None } else { hints };
+    let table_key = if is_rewritten { None } else { split_opts.table_key };
+    let build = |enhanced: &crate::table_fmt::EnhancedView<'_>| -> El {
+        let md_src = enhanced.text;
+        let has_session_refs = !chips.is_empty()
+            || hints.map_or_else(|| md_src.contains("session-raw:"), |h| h.has_ses_raw);
+        let remapped_ranges: Vec<Vec<std::ops::Range<usize>>> =
+            if !highlights.is_empty() && enhanced.is_edited() {
+                highlights
+                    .iter()
+                    .map(|(rs, _)| {
+                        super::normalize_highlight_ranges(rs)
+                            .into_iter()
+                            .map(|r| enhanced.remap_range(r))
+                            .collect()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let remapped_highlights: Vec<(&[std::ops::Range<usize>], rune_kit::Highlight)> =
+            if remapped_ranges.is_empty() {
+                Vec::new()
+            } else {
+                remapped_ranges
+                    .iter()
+                    .zip(highlights)
+                    .map(|(rs, (_, hl))| (rs.as_slice(), hl.clone()))
+                    .collect()
+            };
+        let highlights = if remapped_highlights.is_empty() { highlights } else { remapped_highlights.as_slice() };
+        let (has_img, has_link) = hints.map_or((true, true), |h| (h.has_img, h.has_link));
+        let media = if has_img || has_link { make_media() } else { None };
+        let may_have_any_link = has_img
+            || has_link
+            || code_links.is_some()
+            || md_src.contains("](")
+            || md_src.contains('<')
+            || md_src.contains("]:");
+        let link_opts = super::MarkdownLinkOpts {
+            check_can_open_session: false,
+            instant_external: false,
+            session: None,
+            message: if may_have_any_link {
+                make_message().or_else(|| media.as_ref().and_then(|m| m.message.clone()))
+            } else {
+                None
+            },
+        };
+        let has_fence = hints.map_or_else(
+            || md_src.contains("```") || md_src.contains("~~~"),
+            |h| h.has_fence,
+        ) && super::wrap::may_have_mermaid_diagram(md_src);
+        let role = split_opts.table_key.map(|key| key.role);
+        let split = matches!(
+            role,
+            Some(crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail)
+        );
+        let base = build_markdown_base(MarkdownBaseSpec {
+            raw_src_len: raw_src.len(),
+            md_src_len: md_src.len(),
+            streaming,
+            animate,
+            rewritten: is_rewritten,
+            stream_key,
+            edit_state: enhanced.stream_edit_state(),
+            split,
+            prefix: matches!(role, Some(crate::table_fmt::StreamRole::Prefix)),
+            windowed: split_opts.windowed,
+            scope: &code_wrap.scope,
+        });
+        let code_ok = streaming && !is_rewritten && !enhanced.is_edited();
+        let md = configure(
+            p,
+            base.heading_level_offset(split_opts.heading_level_offset),
+            super::MarkdownExtras {
+                style,
+                highlights,
+                copied,
+                tips: super::shared_tips(chips),
+                has_session_refs,
+                may_have_links: may_have_any_link || has_session_refs,
+                has_fence,
+                code_links,
+                code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
+                link_opts,
+                selectable: true,
+            },
+            split_opts.code_index_offset,
+        );
+        let (md, favicons_only) = match media {
+            Some(m) if has_img => (pictures(p, md, m), None),
+            Some(m) if has_link => (md, Some(m.store)),
+            _ => (md, None),
+        };
+        finish_markdown_el(p, md, md_src, animate, fade, tentative, favicons_only)
+    };
+    if hints.is_some_and(|h| !h.has_pipe) {
+        build(&crate::table_fmt::EnhancedView::borrowed(raw_src))
+    } else {
+        crate::table_fmt::with_enhanced_tables(raw_src, streaming, table_key, build)
+    }
 }

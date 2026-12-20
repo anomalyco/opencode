@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "یہاں دکھانے کے لیے بہت بڑا ہے ({{size}})",
   "rune.search.draft": "مسودہ",
   "rune.search.partial": "تاریخ کا اشاریہ بن رہا ہے؛ نتائج ابھی نامکمل ہیں",
+  "rune.search.type": "قسم",
   "rune.send.disconnected": "OpenCode سرور سے منسلک نہیں",
   "rune.send.failed": "بھیجنا ناکام رہا",
   "rune.send.nothingSent": "کچھ نہیں بھیجا گیا",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "آٹومیشن میں ترمیم کریں",
   "rune.automations.edit.tooOften": "اسے زیادہ سے زیادہ ایک منٹ میں ایک بار چلائیں",
   "rune.automations.edit.tooOftenCode": "اسے زیادہ سے زیادہ ہر 15 سیکنڈ میں ایک بار چلائیں",
-  "rune.automations.edit.yourZone": "آپ کا ٹائم زون ({{zone}})"
+  "rune.automations.edit.yourZone": "آپ کا ٹائم زون ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ٹیبز والے ایک ہی ڈائیلاگ سے سیشنز، پروجیکٹس اور کمانڈز تلاش کریں، اور سیشنز کو کسی ایک پروجیکٹ تک محدود کریں۔",
+  "rune.settings.experimental.row.unifiedSearch.title": "یکجا تلاش"
 }

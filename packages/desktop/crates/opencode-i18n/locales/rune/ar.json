@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "الحجم أكبر من أن يُعرض هنا ({{size}})",
   "rune.search.draft": "مسودة",
   "rune.search.partial": "نتائج جزئية أثناء فهرسة السجل",
+  "rune.search.type": "النوع",
   "rune.send.disconnected": "غير متصل بخادم OpenCode",
   "rune.send.failed": "فشل الإرسال",
   "rune.send.nothingSent": "لم يُرسل شيء",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "تحرير الأتمتة",
   "rune.automations.edit.tooOften": "شغّلها مرة واحدة في الدقيقة كحد أقصى",
   "rune.automations.edit.tooOftenCode": "شغّلها مرة كل 15 ثانية كحد أقصى",
-  "rune.automations.edit.yourZone": "منطقتك الزمنية ({{zone}})"
+  "rune.automations.edit.yourZone": "منطقتك الزمنية ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ابحث في الجلسات والمشاريع والأوامر من نافذة واحدة مقسّمة إلى علامات تبويب، واعرض جلسات مشروع معيّن فقط.",
+  "rune.settings.experimental.row.unifiedSearch.title": "البحث الموحّد"
 }

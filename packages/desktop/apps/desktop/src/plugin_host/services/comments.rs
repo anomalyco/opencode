@@ -86,6 +86,7 @@ pub fn forget_server(app: &App, server: &ServerKey) {
 
 struct CommentsHost {
     plugin: Rc<str>,
+    server: Option<std::sync::Arc<str>>,
 }
 
 impl binding::Service for CommentsHost {
@@ -97,34 +98,49 @@ impl binding::Service for CommentsHost {
         cx::read(Dep::Routed);
         cx::read(Dep::Server);
         let list = with_app("Comments.List", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(Vec::new()); }
             let Some((server, sid)) = active_target_ref(app) else {
                 return Ok(Vec::new());
             };
             cx::read(Dep::Comments(sid.to_owned()));
             let lc = app.kernel.slots.get(&LINE_COMMENTS);
-            let Some(session) = lc.session_matching(server, sid, same_peer_key) else {
-                return Ok(Vec::new());
+            let to_draft = |id: &str, path: &str, sel: Range, comment: &str| {
+                let (start, stop) = sel.ordered();
+                let side = sel.side.map(|s| match s {
+                    Side::Old => spec::CommentSide::Old,
+                    Side::New => spec::CommentSide::New,
+                });
+                spec::DraftComment {
+                    id: id.to_owned(),
+                    file: path.to_owned(),
+                    start_line: i64::from(start),
+                    stop_line: i64::from(stop),
+                    comment: comment.to_owned(),
+                    side,
+                }
             };
-            Ok(session
-                .list()
-                .iter()
-                .filter(|c| file.as_deref().is_none_or(|f| c.file == f))
-                .map(|c| {
-                    let (start, stop) = c.selection.ordered();
-                    let side = c.selection.side.map(|s| match s {
-                        Side::Old => spec::CommentSide::Old,
-                        Side::New => spec::CommentSide::New,
-                    });
-                    spec::DraftComment {
-                        id: c.id.clone(),
-                        file: c.file.clone(),
-                        start_line: i64::from(start),
-                        stop_line: i64::from(stop),
-                        comment: c.comment.clone(),
-                        side,
-                    }
+            let mut out: Vec<spec::DraftComment> = lc
+                .session_matching(server, sid, same_peer_key)
+                .map(|session| {
+                    session
+                        .list()
+                        .iter()
+                        .filter(|c| file.as_deref().is_none_or(|f| c.file == f))
+                        .map(|c| to_draft(&c.id, &c.file, c.selection, &c.comment))
+                        .collect()
                 })
-                .collect())
+                .unwrap_or_default();
+            let removed = app.kernel.slots.untracked(&COMMENTS_BRIDGE).in_flight_removed.borrow();
+            for (id, path, sel, comment) in crate::line_comments::split::pending_comments_for(app, server, sid) {
+                if has_in_flight(&removed, server, sid, &id)
+                    || file.as_deref().is_some_and(|f| f != path)
+                    || out.iter().any(|c| c.id == id)
+                {
+                    continue;
+                }
+                out.push(to_draft(&id, &path, sel, &comment));
+            }
+            Ok(out)
         })?;
         Ok(list.into())
     }
@@ -138,7 +154,7 @@ impl binding::Service for CommentsHost {
             return Ok(None);
         }
         with_app("Comments.Add", |app| {
-            if !app.has_composer() || app.settings_open() {
+            if !super::origin_matches_app(self.server.as_deref(), app) || !app.has_composer() || app.settings_open() {
                 return Ok(None);
             }
             let Some(sid) = crate::quote::QuoteHost::quote_session(app).map(str::to_owned) else {
@@ -163,6 +179,7 @@ impl binding::Service for CommentsHost {
             return Ok(false);
         }
         with_app("Comments.Update", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(false); }
             let Some((server, sid)) = active_target(app) else {
                 return Ok(false);
             };
@@ -179,6 +196,7 @@ impl binding::Service for CommentsHost {
             return Ok(false);
         }
         with_app("Comments.Remove", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(false); }
             let Some((server, sid)) = active_target(app) else {
                 return Ok(false);
             };
@@ -197,10 +215,14 @@ impl binding::Service for CommentsHost {
         cx::read(Dep::Routed);
         cx::read(Dep::Server);
         with_app("Comments.Focused", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(None); }
             let Some((server, sid)) = active_target_ref(app) else {
                 return Ok(None);
             };
             cx::read(Dep::Comments(sid.to_owned()));
+            if let Some(pending) = crate::line_comments::split::pending_focused_comment(app, server, sid) {
+                return Ok(pending);
+            }
             let lc = app.kernel.slots.get(&LINE_COMMENTS);
             Ok(crate::line_comments::focused_comment_id_matching(lc, server, sid, same_peer_key).map(str::to_owned))
         })
@@ -208,6 +230,7 @@ impl binding::Service for CommentsHost {
 
     fn set_focused(&self, _ctx: &mut HostCtx<'_>, id: Option<String>) -> JsResult<()> {
         with_app("Comments.SetFocused", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(()); }
             let Some((server, sid)) = active_target(app) else {
                 return Ok(());
             };
@@ -223,7 +246,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(CommentsHost { plugin: vmx.half.id.clone() }),
+        Rc::new(CommentsHost { plugin: vmx.half.id.clone(), server: vmx.half.server.clone() }),
     )?;
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
@@ -233,7 +256,9 @@ fn comment_exists(app: &App, server: &ServerKey, sid: &str, id: &str) -> bool {
     if has_in_flight(&bridge.in_flight_removed.borrow(), server, sid, id) {
         return false;
     }
-    if has_in_flight(&bridge.in_flight_added.borrow(), server, sid, id) {
+    if has_in_flight(&bridge.in_flight_added.borrow(), server, sid, id)
+        || crate::line_comments::split::has_pending_comment(app, server, sid, id)
+    {
         return true;
     }
     app.kernel
@@ -262,6 +287,10 @@ pub fn version(app: &App, sid: &str) -> u64 {
         }
     }
     crate::line_comments::focused_comment_id_matching(lc, &server, sid, same_peer_key).hash(&mut h);
+    let pending_ver = crate::line_comments::split::pending_comments_version(app, &server, sid);
+    if pending_ver != 0 {
+        pending_ver.hash(&mut h);
+    }
     h.finish()
 }
 

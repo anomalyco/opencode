@@ -316,7 +316,7 @@ fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
             let pk = s.pickers();
             pk.open() == Some(Kind::Model)
                 && pk.hover.flyout_model().is_some_and(|id| {
-                    pk.catalog.models.iter().any(|m| m.key.as_ref() == id)
+                    pk.catalog.models.find_first_key(id).is_some()
                         && s.picker_items().iter().any(|it| it.key == id)
                 })
         };

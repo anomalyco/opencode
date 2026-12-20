@@ -367,7 +367,7 @@ impl Drop for FetchAbortGuard {
     }
 }
 
-enum Ticket { Unsupported, Failed, Interrupted, Shutdown }
+enum Ticket { Unsupported, LocationNotFound, Failed, Interrupted, Shutdown }
 enum StepOutcome { Done, Interrupted, Shutdown }
 
 /// Dials, serves and redials with backoff until the handle closes or the app stops taking calls.
@@ -425,6 +425,7 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, 
                         }
                     }
                     Err(Ticket::Unsupported) => apply_event(&control, Event::TokenUnsupported),
+                    Err(Ticket::LocationNotFound) => apply_event(&control, Event::Shutdown),
                     Err(Ticket::Failed) => apply_event(&control, Event::TokenFailed),
                     Err(Ticket::Interrupted) => {}
                     Err(Ticket::Shutdown) => apply_event(&control, Event::Shutdown),
@@ -737,7 +738,7 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
                 if let Some(body) = text.as_string().and_then(|t| serde_json::from_str::<Value>(&t).ok())
                     && body["_tag"].as_str() == Some("LocationNotFoundError")
                 {
-                    return Err(Ticket::Failed);
+                    return Err(Ticket::LocationNotFound);
                 }
             }
         }

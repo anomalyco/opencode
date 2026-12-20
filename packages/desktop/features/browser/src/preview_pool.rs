@@ -10,10 +10,10 @@
 //!   `std::panic::catch_unwind` isolation ensures a panic never kills a worker or leaks a permit.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use browser_pane::PreviewAlive;
 use opencode_kit::client::PreviewAbort;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
@@ -177,7 +177,7 @@ fn step_worker_idle(state: &mut WorkerIdle, event: WorkerIdleEvent) -> WorkerIdl
 struct FetchTask {
     tab_id: u64,
     server_id: String,
-    alive: Arc<AtomicBool>,
+    alive: PreviewAlive,
     abort: PreviewAbort,
     job: Box<dyn FnOnce() + Send + 'static>,
     on_cancel: Box<dyn FnOnce() + Send + 'static>,
@@ -247,7 +247,7 @@ impl PoolState {
         let mut canceled = Vec::new();
         let mut i = 0;
         while i < self.queue.len() {
-            let dead = !self.queue[i].alive.load(Ordering::Acquire) || self.queue[i].abort.is_aborted();
+            let dead = !self.queue[i].alive.is_alive() || self.queue[i].abort.is_aborted();
             if dead {
                 if let Some(task) = self.queue.remove(i) {
                     Self::dec_tab(&mut self.queued_by_tab, task.tab_id);
@@ -449,7 +449,7 @@ impl PreviewFetchPool {
         &self,
         tab_id: u64,
         server_id: String,
-        alive: Arc<AtomicBool>,
+        alive: PreviewAlive,
         abort: PreviewAbort,
         on_cancel: impl FnOnce() + Send + 'static,
         on_panic: impl FnOnce() + Send + 'static,

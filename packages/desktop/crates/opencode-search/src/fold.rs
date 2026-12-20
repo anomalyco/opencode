@@ -51,20 +51,30 @@ impl SearchFold {
 
     #[inline]
     pub fn fold(self, s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        self.fold_into(s, &mut out);
+        out
+    }
+
+    /// Folds `s` into `out`, clearing and reusing its existing allocation.
+    #[inline]
+    pub fn fold_into(self, s: &str, out: &mut String) {
+        out.clear();
         if s.is_ascii() {
-            return s.to_ascii_lowercase();
+            out.push_str(s);
+            out.make_ascii_lowercase();
+            return;
         }
-        self.fold_unicode_cold(s)
+        self.fold_unicode_into_cold(s, out);
     }
 
     #[cold]
     #[inline(never)]
-    fn fold_unicode_cold(self, s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
+    fn fold_unicode_into_cold(self, s: &str, out: &mut String) {
+        out.reserve(s.len());
         for cluster in s.graphemes(true) {
-            self.push(cluster, &mut out);
+            self.push(cluster, out);
         }
-        out
     }
 
     fn push(self, cluster: &str, out: &mut String) {

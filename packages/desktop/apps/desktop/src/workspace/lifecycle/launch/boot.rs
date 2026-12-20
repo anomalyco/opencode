@@ -154,7 +154,11 @@ pub fn instance_id() -> String {
 /// Windows: the windows' title bar, taskbar and Alt+Tab icon, from icon resource 1 of the module
 /// this code is linked into: the one-file exe, or a packaged build's library (its `build.rs`).
 #[cfg(target_os = "windows")]
-pub fn apply_app_icon() { rune::set_app_icon_resource(1); }
+pub fn apply_app_icon() {
+    if !crate::headless() {
+        rune::set_app_icon_resource(1);
+    }
+}
 
 /// Sets the Dock icon to the embedded default during `cargo run`. A bundle names its own
 /// (`CFBundleIconFile`: `Contents/Resources/icon.icns`, a PR build's with its badge), and the Dock
@@ -166,12 +170,17 @@ pub fn apply_app_icon() { rune::set_app_icon_resource(1); }
 ///
 /// Linux: the desktop finds the app's icon by the window's application id (Wayland `app_id`, X11
 /// `WM_CLASS`), matched to `<id>.desktop`, as Desktop's `StartupWMClass: appId` does.
+///
+/// Headless runs skip icon and app-id registration: `rune::set_app_icon` eagerly decodes the
+/// embedded `.icns` via `NSImage::with_data` on macOS even when no window will open.
 #[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
 pub fn apply_app_icon() {
     #[cfg(target_os = "linux")]
-    rune::set_app_id(product().linux_id());
+    if !crate::headless() {
+        rune::set_app_id(product().linux_id());
+    }
     #[cfg(all(target_os = "macos", not(bundle_assets)))]
-    {
+    if !crate::headless() {
         let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/icon.icns"))).is_some_and(|icon| icon.is_file());
         if !bundled {
             let icon: &[u8] = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) {

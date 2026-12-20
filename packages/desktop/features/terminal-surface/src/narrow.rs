@@ -30,7 +30,55 @@ fn new_tab(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
     side_ops::create_terminal_tab(host, None, tx);
 }
 
+trait NarrowTerminalOps {
+    fn wire_close(&self, el: El, wk: String, id: String) -> El;
+    fn wire_tab(&self, el: El, wk: String, id: String) -> El;
+    fn wire_add(&self, el: El) -> El;
+    fn render_pane(&self, p: &Pal, wk: &str, id: &str, size: (f32, f32)) -> El;
+    fn touch_bar(&self, p: &Pal, wk: &str, id: &str) -> El;
+}
+
+const _: Option<&dyn NarrowTerminalOps> = None;
+
+impl<H: TerminalSurfaceHost + 'static> NarrowTerminalOps for H {
+    fn wire_close(&self, el: El, wk: String, id: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &wk, &id, tx))
+    }
+
+    fn wire_tab(&self, el: El, wk: String, id: String) -> El {
+        let (wk_mid, mid) = (wk.clone(), id.clone());
+        el.closable_tab(move |s: &mut H, tx: &mut Tx| close_tab(s, &wk_mid, &mid, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| pick_tab(s, &wk, &id, tx))
+    }
+
+    fn wire_add(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| new_tab(s, tx))
+    }
+
+    fn render_pane(&self, p: &Pal, wk: &str, id: &str, size: (f32, f32)) -> El {
+        grid::render_narrow_terminal_pane(
+            self,
+            p,
+            wk,
+            Some(id),
+            size,
+            opencode_ui::scroller::device_scale(),
+            !self.is_composer_focused(),
+            true,
+        )
+    }
+
+    fn touch_bar(&self, p: &Pal, wk: &str, id: &str) -> El {
+        touch_keys::bar::<H>(self, p, wk, id)
+    }
+}
+
 pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
+    view_inner(s, p, sid, s)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn TerminalSurfaceHost, p: &Pal, sid: &str, ops: &dyn NarrowTerminalOps) -> El {
     s.terminal().painted_dark.set(Some(p.dark));
     let wk = ops::terminal_workspace_key_for_session(s, sid);
     let ws = s.terminal().workspaces.get(&wk);
@@ -39,16 +87,12 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
         row().key("narrow-terminal-tabs").gap(8.0).center_y().min_w(0.0).scroll_x(),
         |strip, t| {
             let on = active.as_deref() == Some(t.id.as_str());
-            let (pick, close, mid, wk_pick, wk_close, wk_mid) = (t.id.clone(), t.id.clone(), t.id.clone(), wk.clone(), wk.clone(), wk.clone());
-            let close_btn = close_button_shell(p)
-                .on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &wk_close, &close, tx));
-            let tab = tab_shell(p, &t.id, t.display_title(), on, close_btn)
-                .closable_tab(move |s: &mut H, tx: &mut Tx| close_tab(s, &wk_mid, &mid, tx))
-                .on_press(move |s: &mut H, tx: &mut Tx| pick_tab(s, &wk_pick, &pick, tx));
+            let close_btn = ops.wire_close(close_button_shell(p), wk.clone(), t.id.clone());
+            let tab = ops.wire_tab(tab_shell(p, &t.id, t.display_title(), on, close_btn), wk.clone(), t.id.clone());
             strip.child(tab)
         },
     );
-    let add = add_button_shell(p).on_press(|s: &mut H, tx: &mut Tx| new_tab(s, tx));
+    let add = ops.wire_add(add_button_shell(p));
     let size = rune::memo::layout_with("narrow-terminal-body", |r| (r[2], r[3]))
         .unwrap_or((s.narrow_width() - 2.0, 600.0));
     let body = match (ws.and_then(|w| w.failure.clone()), active.as_deref()) {
@@ -60,16 +104,7 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
             .px(16.0)
             .child(text(why).font(UI).color(p.muted)),
         (None, Some(id)) => {
-            let el = grid::render_narrow_terminal_pane(
-                s,
-                p,
-                &wk,
-                Some(id),
-                size,
-                opencode_ui::scroller::device_scale(),
-                !s.is_composer_focused(),
-                true,
-            );
+            let el = ops.render_pane(p, &wk, id, size);
             grid::mark_tab_narrow_shown(id);
             if ws.is_some_and(|w| w.tabs.iter().any(|t| t.id == id && matches!(t.mount, crate::mount::Mount::Unmounted))) {
                 ops::terminal_waker(s)();
@@ -84,7 +119,7 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
             .child(text(t!("plugin.terminal.loading")).font(UI).color(p.muted)),
     };
     let touch_bar = (opencode_ui::style::touch_controls() && ws.is_none_or(|w| w.failure.is_none()))
-        .then(|| active.as_deref().map(|id| touch_keys::bar::<H>(s, p, &wk, id)))
+        .then(|| active.as_deref().map(|id| ops.touch_bar(p, &wk, id)))
         .flatten();
     frame_shell(p, bar_shell(p, tabs, add), body, touch_bar)
 }
@@ -158,6 +193,6 @@ fn frame_shell(p: &Pal, bar: El, body: El, touch_bar: Option<El>) -> El {
         .min_h(0.0)
         .fill(p.bg_base)
         .child(bar)
-        .child(el().key("narrow-terminal-body").w_full().grow(1.0).min_h(0.0).child(body))
+        .child(el().key("narrow-terminal-body").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(body))
         .children(touch_bar)
 }

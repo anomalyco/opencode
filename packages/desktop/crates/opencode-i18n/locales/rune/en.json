@@ -545,6 +545,8 @@
   "rune.settings.experimental.row.snoozeTabs.title": "Snooze tabs",
   "rune.settings.experimental.row.findPreviews.description": "Hover over the match count in Find to preview results before jumping.",
   "rune.settings.experimental.row.findPreviews.title": "Find previews",
+  "rune.settings.experimental.row.unifiedSearch.description": "Search sessions, projects and commands from one dialog with tabs, and narrow sessions to a project.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Unified search",
   "rune.settings.experimental.row.sources.description": "Show the pages a reply searched or read.",
   "rune.settings.experimental.row.sources.title": "Sources",
   "rune.settings.experimental.row.smoothTimeline.description": "Ease pending and queued messages into place as they arrive.",
@@ -792,6 +794,8 @@
   "rune.plugins.trust.description": "{{name}} {{version}} overrides a built-in plugin with full host access (files, programs, and network). Only enable overrides you trust.",
   "rune.plugins.trust.descriptionScoped": "{{name}} {{version}} requests the capabilities below. Only enable plugins you trust.",
   "rune.plugins.trust.descriptionReadOnly": "{{name}} {{version}} only requests UI and read-only access. Only enable plugins you trust.",
+  "rune.plugins.trust.descriptionRemoteScoped": "{{name}} {{version}} comes from {{server}} and runs on this computer with the capabilities below. Only enable plugins from servers you trust.",
+  "rune.plugins.trust.descriptionRemoteReadOnly": "{{name}} {{version}} comes from {{server}} and runs on this computer. It only requests UI and read-only access scoped to that server. Only enable plugins from servers you trust.",
   "rune.plugins.trust.source": "Source",
   "rune.plugins.trust.overrideFullAccess": "Built-in override: full host access across files, processes, network, and app services.",
   "rune.plugins.trust.overrideNotice": "Overrides always receive all host privileges (including when capabilities is empty) and inherit the replaced built-in plugin's host hooks.",
@@ -866,6 +870,7 @@
   "rune.settings.shortcuts.unbindFor": "Unbind {{title}} shortcut",
   "rune.command.prompt.newline": "Insert newline",
   "rune.command.prompt.submit": "Send prompt",
+  "rune.search.type": "Type",
   "rune.settings.followUp.unbound": "Choose whether to queue follow-ups or steer the current turn.",
   "rune.settings.shortcuts.promptNeedsModifier": "Use a modifier key, Enter, or a function key for prompt shortcuts."
 }

@@ -28,9 +28,9 @@
 //!    pipe, or timeout, the helper terminates the child before exiting non-zero so no untracked
 //!    duplicate server is ever left behind.
 //!
-//! This module uses only `std` + four `kernel32` calls (`GetStdHandle`, `SetHandleInformation`,
-//! `PeekNamedPipe`, `WaitForSingleObject`) so `apps/desktop-thin` mounts it directly with zero
-//! crate dependencies and exits before calling `LoadLibraryW("opencode-desktop.dll")`.
+//! This module uses only `std` + three `kernel32` calls (`GetStdHandle`, `SetHandleInformation`,
+//! `WaitForSingleObject`) so `apps/desktop-thin` mounts it directly with zero crate dependencies
+//! and exits before calling `LoadLibraryW("opencode-desktop.dll")`.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -61,8 +61,6 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 const MAX_ERR_MSG_BYTES: usize = 512;
 /// Bounded wait for each control-byte phase on `stdin`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Poll interval while waiting on `PeekNamedPipe` for a parent control byte.
-const POLL_INTERVAL: Duration = Duration::from_millis(2);
 /// Bounded wait after terminating an unacknowledged child on abort.
 const ABORT_KILL_WAIT_MS: u32 = 500;
 
@@ -89,7 +87,10 @@ pub(crate) fn run_if_asked() {
 }
 
 fn run_trampoline(mut args: impl Iterator<Item = OsString>) -> i32 {
-    if win_pipe::read_control_byte(HANDSHAKE_TIMEOUT) != Some(START_TOKEN) {
+    let Some(control) = win_pipe::ControlReader::spawn() else {
+        return 2;
+    };
+    if control.read_byte(HANDSHAKE_TIMEOUT) != Some(START_TOKEN) {
         return 2;
     }
     if let Err(err) = win_pipe::clear_control_pipe_inheritance() {
@@ -120,7 +121,7 @@ fn run_trampoline(mut args: impl Iterator<Item = OsString>) -> i32 {
                 writeln!(out, "OK {pid}").and_then(|()| out.flush())
             };
             if wrote.is_ok() {
-                match win_pipe::read_control_byte(HANDSHAKE_TIMEOUT) {
+                match control.read_byte(HANDSHAKE_TIMEOUT) {
                     Some(ACK_TOKEN) => {
                         drop(child);
                         return 0;
@@ -180,10 +181,11 @@ fn sanitize_single_line(text: &str, max_bytes: usize) -> String {
 #[allow(unsafe_code)]
 mod win_pipe {
     use std::ffi::c_void;
-    use std::io::{self, Read};
+    use std::io::{self, IsTerminal, Read};
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
@@ -194,14 +196,6 @@ mod win_pipe {
     unsafe extern "system" {
         fn GetStdHandle(which: u32) -> *mut c_void;
         fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
-        fn PeekNamedPipe(
-            pipe: *mut c_void,
-            buf: *mut c_void,
-            size: u32,
-            bytes_read: *mut u32,
-            total_avail: *mut u32,
-            bytes_left: *mut u32,
-        ) -> i32;
         fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     }
 
@@ -234,39 +228,46 @@ mod win_pipe {
         Ok(())
     }
 
-    /// Polls `STD_INPUT_HANDLE` as a pipe up to `timeout` and reads a single control byte.
-    /// Returns `None` immediately on broken pipe or non-pipe handles, or when `timeout` expires.
-    pub(super) fn read_control_byte(timeout: Duration) -> Option<u8> {
-        let handle = std_handle(STD_INPUT_HANDLE)?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            let mut avail: u32 = 0;
-            // SAFETY: `handle` is this process's stdin handle; `PeekNamedPipe` writes only to `avail`.
-            let ok = unsafe {
-                PeekNamedPipe(
-                    handle,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    &raw mut avail,
-                    std::ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
+    /// Reads the two handshake control bytes (`START_TOKEN`, then `ACK_TOKEN` / `ABORT_TOKEN`)
+    /// from `STD_INPUT_HANDLE` on a single blocking reader thread so callers wait via
+    /// `mpsc::Receiver::recv_timeout` without polling `PeekNamedPipe`.
+    pub(super) struct ControlReader {
+        rx: mpsc::Receiver<u8>,
+    }
+
+    impl ControlReader {
+        /// Spawns the blocking reader thread, or returns `None` when `stdin` is missing/invalid,
+        /// attached to a console, or the reader thread cannot be created.
+        pub(super) fn spawn() -> Option<Self> {
+            if std_handle(STD_INPUT_HANDLE).is_none() || io::stdin().is_terminal() {
                 return None;
             }
-            if avail > 0 {
-                let mut byte = [0u8; 1];
-                return match io::stdin().read(&mut byte) {
-                    Ok(1) => Some(byte[0]),
-                    _ => None,
-                };
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            let (tx, rx) = mpsc::channel();
+            if std::thread::Builder::new()
+                .name("opencode-trampoline-stdin".into())
+                .spawn(move || {
+                    let mut stdin = io::stdin().lock();
+                    for _ in 0..2 {
+                        let mut byte = [0u8; 1];
+                        let Ok(1) = stdin.read(&mut byte) else {
+                            break;
+                        };
+                        if tx.send(byte[0]).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .is_err()
+            {
                 return None;
             }
-            std::thread::sleep(remaining.min(super::POLL_INTERVAL));
+            Some(Self { rx })
+        }
+
+        /// Waits up to `timeout` for the next control byte, returning `None` on EOF, read error,
+        /// or timeout.
+        pub(super) fn read_byte(&self, timeout: Duration) -> Option<u8> {
+            self.rx.recv_timeout(timeout).ok()
         }
     }
 

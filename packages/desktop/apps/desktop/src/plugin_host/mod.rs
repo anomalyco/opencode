@@ -385,9 +385,8 @@ impl PluginHost {
         self.records_known
     }
 
-    pub fn record_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> {
-        opencode_plugin_runtime::sources::record_key(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref()))
-    }
+    pub fn record_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> { opencode_plugin_runtime::sources::record_key(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref())) }
+    pub fn store_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> { opencode_plugin_runtime::sources::secret_owner(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref())) }
     /// Whether the user explicitly disabled plugin id.
     pub fn is_disabled(&self, id: &str) -> bool {
         self.disabled.contains(self.record_key(id).as_ref())

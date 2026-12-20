@@ -416,6 +416,7 @@ pub(in crate::popup) trait PopupOps {
     fn key_level(&self) -> usize;
     fn set_active_and_prune_sub(&mut self, level: usize, n: usize) -> bool;
     fn query_focused(&self) -> bool;
+    fn is_composing(&self) -> bool { false }
     fn clear_query_focus(&mut self);
     fn init_open_fields(&mut self, field_takes_keys: bool, remembered: Option<String>);
     fn native_state(&self) -> &native::State;

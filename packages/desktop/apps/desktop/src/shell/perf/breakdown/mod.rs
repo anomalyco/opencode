@@ -602,13 +602,7 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
             directory.capacity().saturating_add(previous.as_ref().map_or(0, String::capacity))
         }
         NoticeKind::Instructions { sources } => vec_bytes(sources).saturating_add(sat_sum(sources.iter().map(String::capacity))),
-        NoticeKind::Finished(f) => f
-            .agent
-            .as_ref()
-            .map_or(0, String::capacity)
-            .saturating_add(f.data.as_ref().map_or(0, String::capacity))
-            .saturating_add(f.shell.as_ref().map_or(0, String::capacity))
-            .saturating_add(f.child.as_ref().map_or(0, String::capacity)),
+        NoticeKind::Finished(f) => f.heap_bytes(),
         NoticeKind::Job { id, description, body, .. } => id
             .capacity()
             .saturating_add(description.capacity())
@@ -707,7 +701,7 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::DiffMeta(s)
             | Dep::NarrowReview(s)
             | Dep::Files(s)
-            | Dep::FilesTree(s)
+            | Dep::FilesTree(s) | Dep::FilesTreeView(s)
             | Dep::Terminals(s)
             | Dep::TerminalScreen(s)
             | Dep::TimelineTurns(s)

@@ -331,7 +331,12 @@ fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
         opencode_kit::model::Pending::Form { id, session, secret: None, .. } => {
             let q = s.kernel.slots.untracked(&crate::question::QUESTION);
             let step = q.state.for_form(id).map(|a| (q.tab, a.checked, q.is_minimized(id)));
-            (1u8, id.as_str(), session.as_str(), step)
+            let wrap = (
+                rune::Tracked::untracked(&s.settings).wrap_code_blocks,
+                with_prefixed_key("q-", id, |k| session_view::TimelineHost::code_wrap_row_info(s, k)),
+                session_view::copied::stamp(s),
+            );
+            (1u8, id.as_str(), session.as_str(), Some((step, wrap)))
         }
         opencode_kit::model::Pending::Form { id, session, secret: Some(_), .. } => {
             (2u8, id.as_str(), session.as_str(), None)

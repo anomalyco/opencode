@@ -18,7 +18,8 @@ use crate::App;
 
 /// Appends disjoint, non-zero byte rows for remaining plugin, annotation, Files TLS, and
 /// prompt-history static caches.
-pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, usize), push: &mut impl FnMut(&'static str, usize)) {
+#[inline(never)]
+pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, usize), push: &mut dyn FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
     push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
@@ -29,6 +30,11 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
         "app.plugins.code_field_gutter",
         crate::plugin_host::ui::code_field::estimated_bytes(),
     );
+    push(
+        "app.plugins.timeline_turns",
+        crate::plugin_host::services::timeline::estimated_bytes(app),
+    );
+    push("app.plugins.sidecar_staged", crate::plugin_host::runtime::sidecar::staged_bundle_bytes());
     push(
         "app.annotations.line_comments",
         slots

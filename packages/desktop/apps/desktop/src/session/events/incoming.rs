@@ -2,7 +2,7 @@
 //! its server's stream events, which the server's copy took once and each window reacts to
 //! (`windows::peer`, `events`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::{Incoming, Ticket, TicketKind};
 use opencode_kit::model::{Project, SessionInfo};
@@ -23,6 +23,10 @@ pub(crate) use resync::{alerts_held, flush_resync_sound, on_focus, on_hidden, on
 
 fn has_session_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
     Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
+}
+
+fn borrow_in<'a>(slice: &'a [String], set: Option<&HashSet<&'a str>>, key: &str) -> Option<&'a str> {
+    set.map_or_else(|| slice.iter().find(|d| d.as_str() == key).map(String::as_str), |m| m.get(key).copied())
 }
 
 fn deleted_ids(s: &App, server: &opencode_kit::servers::ServerKey, id: &str, deleted: &[String]) -> (Vec<String>, bool) {
@@ -100,30 +104,22 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
             let reacted = s.react_live(e, tx);
             let (mut moved, mut pruned, mut marked_missing) = (false, false, false);
             if let Some((id, server, ids, _)) = deleted {
-                if let Some(archive) = s.sidebar_inbox.archives.get_mut(&server) {
-                    archive.list.retain(|a| !ids.iter().any(|d| d == a.id));
-                }
-                for del in &ids {
-                    s.close_browser_tabs_for_session(&server, del);
-                }
+                let id_set: Option<HashSet<&str>> = (ids.len() > 16
+                    || (ids.len() > 2 && s.sidebar_inbox.state_untracked().archives.get(&server).is_some_and(|a| a.list.len() > 16)))
+                    .then(|| ids.iter().map(String::as_str).collect());
+                if let Some(archive) = s.sidebar_inbox.archives.get_mut(&server) { archive.list.retain(|a| borrow_in(&ids, id_set.as_ref(), a.id.as_str()).is_none()); }
+                for del in &ids { s.close_browser_tabs_for_session(&server, del); }
                 crate::session_menu::unread::set(s, &server, id, false);
                 crate::notifications::seen(s, id);
                 crate::session_menu::preferences::forget(s, &server, id);
                 crate::pickers::saved::forget(s, id);
-                for del in &ids {
-                    crate::panels::width::forget_session_compact(s, del);
-                }
+                for del in &ids { crate::panels::width::forget_session_compact(s, del); }
                 s.forget_session_queues(&ids);
                 crate::restore::prune_promoted_sessions(s, &server, &ids);
-                let open_here = match &*s.route {
-                    Route::Session { id: open, server: on } if *on == server => Some(open.clone()),
-                    _ => None,
-                };
-                let open_deleted = open_here.as_deref().is_some_and(|open| ids.iter().any(|d| d == open));
-                let open_chain: Vec<String> = match open_here.as_deref() {
-                    Some(open) if open_deleted => s.ancestors(open).filter(|a| ids.iter().any(|d| d == a)).map(str::to_owned).collect(),
-                    _ => Vec::new(),
-                };
+                let open_here = match &*s.route { Route::Session { id: open, server: on } if *on == server => Some(open.clone()), _ => None };
+                let open_deleted = open_here.as_deref().is_some_and(|open| borrow_in(&ids, id_set.as_ref(), open).is_some());
+                let open_chain: Vec<&str> = open_here.as_deref().filter(|_| open_deleted)
+                    .map_or_else(Vec::new, |open| s.ancestors(open).filter_map(|a| borrow_in(&ids, id_set.as_ref(), a)).collect());
                 let surviving_parent = surviving_parent_for(s, id, &ids, e.done.deleted_parent.as_deref(), open_here.as_deref().filter(|_| open_deleted));
                 let keep_child = open_deleted && surviving_parent.is_some() && !open_here.as_deref().is_some_and(|open| has_session_tab(s, &server, open));
                 let starts = Tracked::untracked(&s.queue.starts);
@@ -135,23 +131,28 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 pruned = s.prune_deleted_session_tabs(&server, &to_prune, tx);
                 moved = pruned && open_deleted && !keep_child;
                 let mark_missing = !pruned || keep_child;
-                let mark_root = mark_missing
-                    && (open_deleted
-                        || ids.iter().any(|d| {
-                            has_session_tab(s, &server, d)
-                                || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), d)
-                        }));
+                let tab_hits: Option<HashSet<&str>> = (mark_missing && ids.len() > 2 && Tracked::untracked(&s.tabs).len() > 16).then(|| {
+                    Tracked::untracked(&s.tabs).iter().filter(|t| !t.is_draft() && t.server == server).filter_map(|t| borrow_in(&ids, id_set.as_ref(), t.id.as_str())).collect()
+                });
+                let mut fork_sources: Option<HashSet<&str>> = (ids.len() > 2 && Tracked::untracked(&s.sessions).len() > 16).then(|| {
+                    Tracked::untracked(&s.sessions).iter().filter_map(SessionInfo::fork_source).filter_map(|src| borrow_in(&ids, id_set.as_ref(), src)).collect()
+                });
+                let chain_set: Option<HashSet<&str>> = (mark_missing && ids.len() > 2 && open_chain.len() > 16).then(|| open_chain.iter().copied().collect());
+                let mark_root = mark_missing && (open_deleted || ids.iter().any(|d| {
+                    tab_hits.as_ref().map_or_else(|| has_session_tab(s, &server, d), |m| m.contains(d.as_str()))
+                        || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), d)
+                }));
                 for del in &ids {
-                    let is_fork = Tracked::untracked(&s.sessions).iter().any(|x| x.fork_source() == Some(del.as_str()));
-                    let should_mark = is_fork
-                        || (mark_missing
-                            && ((del == id && mark_root)
-                                || open_chain.iter().any(|a| a == del)
-                                || has_session_tab(s, &server, del)
-                                || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del)));
+                    let is_fork = fork_sources.as_ref().map_or_else(|| Tracked::untracked(&s.sessions).iter().any(|x| x.fork_source() == Some(del.as_str())), |m| m.contains(del.as_str()));
+                    let should_mark = is_fork || (mark_missing && ((del == id && mark_root)
+                        || chain_set.as_ref().map_or_else(|| open_chain.contains(&del.as_str()), |m| m.contains(del.as_str()))
+                        || tab_hits.as_ref().map_or_else(|| has_session_tab(s, &server, del), |m| m.contains(del.as_str()))
+                        || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del)));
                     if should_mark {
                         let parent_hint = if del == id { surviving_parent.as_deref() } else { surviving_parent.as_deref().or(Some(id)) };
+                        let before = Tracked::untracked(&s.sessions).len();
                         marked_missing |= crate::session_state::missing_on_server(s, &server, del, parent_hint, gone.then_some(&mut *tx));
+                        if Tracked::untracked(&s.sessions).len() != before { fork_sources = None; }
                     }
                 }
             } else if e.ty == "session.archived" && let Some(id) = e.data["sessionID"].as_str() {
@@ -238,8 +239,10 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.reconnected_starts(tx);
             if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, false); }
             #[cfg(not(target_arch = "wasm32"))]
-            crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
-            crate::plugin_host::on_sidecar_plugins_updated(s, &active_server);
+            {
+                crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
+                if crate::servers::sidecar::managed() && crate::servers::runtime::is_local_sidecar(&active_server) { crate::plugin_host::on_sidecar_plugins_updated(s, &active_server); }
+            }
         }
         Incoming::Status(e) => status_toast::from_server(s, e),
         Incoming::Failed(e) => failed(s, e, tx),

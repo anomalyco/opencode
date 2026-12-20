@@ -633,11 +633,12 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
             let events: Vec<_> = crate::activity::events::notice_event(n).into_iter().collect();
             // The row its trigger draws in (`n-{id}` or pending `c-ev-{id}`): a press holds that while the list folds.
             let hold = format!("{row_key}/trigger");
-            crate::activity::event_row::view(
+            crate::activity::event_row::view_in_row(
                 s,
                 p,
                 session_of(s),
                 &key,
+                row_key,
                 &events,
                 open,
                 crate::disclosure::set_in_row::<S>(key.clone(), false, row_key.to_owned(), hold.clone(), 0.0),

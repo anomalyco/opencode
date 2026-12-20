@@ -156,7 +156,8 @@ fn query_step(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     }
     // A new query starts from the top.
     tx.scroll_to_y("switcher-scroll", 0.0);
-    let ask = asks_sessions(host, &q);
+    // A search narrowed to another server's project asks that server alone (`servers.rs`).
+    let ask = asks_sessions(host, &q) && crate::scope::active(host).is_none_or(|f| f.server == host.active_server());
     // Typed searches wait for a pause; empty queries and exact session IDs resolve right away (`palette.ts:374-378`).
     let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
     sessions_step(host, search::Event::Query { query: q.clone(), ask, wait, now }, tx);
@@ -178,7 +179,8 @@ fn sessions_step(host: &mut dyn SwitcherHost, event: search::Event<()>, tx: &mut
             search::Effect::Fetch { attempt, query } => {
                 let Some(server) = host.live_server() else { continue };
                 let asked = Listed::asked(host.switcher().mode);
-                host.switcher_mut().fetch.request(query, move |q| async move { Reply { attempt, items: servers::found(&server, &q, asked).await } });
+                let project = crate::scope::active(host).map(|f| f.id.clone());
+                host.switcher_mut().fetch.request(query, move |q| async move { Reply { attempt, items: servers::found(&server, &q, asked, project.as_deref()).await } });
             }
         }
     }

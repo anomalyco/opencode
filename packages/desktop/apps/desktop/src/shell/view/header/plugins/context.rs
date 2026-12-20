@@ -127,10 +127,8 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
         false
     } else if let Some(model_id) = model.filter(|m| !m.is_empty()) {
         let prov = provider.unwrap_or("");
-        with_colon_key(prov, model_id, |key| {
-            let listed = catalog.models.find_key(key).is_some_and(|m| m.provider() == prov && m.id() == model_id);
-            !listed || catalog.paid.contains(key)
-        })
+        catalog.models.find_first_ref(prov, model_id).is_none()
+            || with_colon_key(prov, model_id, |key| catalog.paid.contains(key))
     } else {
         true
     };

@@ -18,10 +18,12 @@ use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
 mod assemble;
 mod host;
+mod iter;
 
 use self::assemble::{HeightsMeta, assemble, can_fill, next_first_step, prev_boundary};
 pub(super) use self::assemble::shifted;
 pub(super) use self::host::ProjectHost;
+pub use self::iter::ProjectionIter;
 use self::host::{Global, GlobalRef, Tail, TailRef, global_of, needs_host_waiting, tail_of};
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use super::span::{self, Inputs, MsgIx, SpanOut};
@@ -71,66 +73,6 @@ pub struct Projection {
     /// Row index strictly preceding the active turn's trailing open/streaming assistant step and
     /// `TurnTail`, extending `stamp_cache` eligibility to completed prefix rows inside a busy turn.
     pub stamp_settled_rows: usize,
-}
-
-impl Projection {
-    pub fn len(&self) -> usize { self.len }
-    pub fn is_empty(&self) -> bool { self.len == 0 }
-    /// Whether older loaded messages still await background projection above row 0.
-    #[inline]
-    pub fn is_partial(&self) -> bool { self.partial }
-    pub fn iter(&self) -> impl Iterator<Item = &RowSpec> { (0..self.len).filter_map(|i| self.get(i)) }
-
-    pub fn get(&self, i: usize) -> Option<&RowSpec> {
-        self.seams.binary_search_by_key(&i, |(at, _)| *at).ok().map(|k| &*self.seams[k].1).or_else(|| self.base(i))
-    }
-
-    /// Last row whose key equals `key`, walking chunk slices and seam overrides directly in
-    /// reverse in `O(rows_visited)` without per-index binary searches.
-    pub(crate) fn rfind_key(&self, key: &str) -> Option<&RowSpec> {
-        let mut seam = self.seams.len();
-        for (chunk, &base) in self.spans.iter().zip(&self.starts).rev() {
-            let end = base + chunk.len();
-            while seam > 0 && self.seams[seam - 1].0 >= end {
-                seam -= 1;
-            }
-            if seam == 0 || self.seams[seam - 1].0 < base {
-                if let Some(row) = chunk.iter().rev().find(|r| r.key == key) {
-                    return Some(row);
-                }
-                continue;
-            }
-            for (off, row) in chunk.iter().enumerate().rev() {
-                let effective = if seam > 0 && self.seams[seam - 1].0 == base + off {
-                    seam -= 1;
-                    &*self.seams[seam].1
-                } else {
-                    row
-                };
-                if effective.key == key {
-                    return Some(effective);
-                }
-            }
-        }
-        None
-    }
-
-    /// Current `(end, live)` for the turn starting at message `start`, falling back to
-    /// `(default_end, default_live)` when absent.
-    #[inline]
-    pub fn turn_bounds(&self, start: usize, default_end: usize, default_live: bool) -> (usize, bool) {
-        if let Some(last) = self.turns.last() && last.start == start { return (last.end, last.live); }
-        match self.turns.binary_search_by_key(&start, |m| m.start) {
-            Ok(i) => (self.turns[i].end, self.turns[i].live),
-            Err(_) => (default_end, default_live),
-        }
-    }
-
-    /// Row `i` as its chunk projected it.
-    fn base(&self, i: usize) -> Option<&RowSpec> {
-        let k = self.starts.partition_point(|&s| s <= i).checked_sub(1)?;
-        self.spans[k].get(i - self.starts[k])
-    }
 }
 
 /// A span above the newest: its messages, their stamp, and its projected chunks/turns.
@@ -710,7 +652,13 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
                 _ => {}
             }
         }
-        Message::Compaction(c) => (4u8, &c.id, crate::compaction::pieces(c).iter().map(|p| p.key("")).collect::<Vec<_>>()).hash(&mut h),
+        Message::Compaction(c) => {
+            let pieces = crate::compaction::pieces(c);
+            (4u8, &c.id, pieces.len()).hash(&mut h);
+            for p in pieces {
+                p.hash(&mut h);
+            }
+        }
     }
     h.finish()
 }

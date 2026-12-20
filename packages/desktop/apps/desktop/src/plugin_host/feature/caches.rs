@@ -44,8 +44,9 @@ pub(crate) fn surface_key_session<'a>(
                 .map(|s| s.spec.id.as_str()),
         )?;
         let sid = match slot_name {
-            "session.header" | "session.location.menu" | "session.panel.end" => after,
-            "session.panel.new"
+            "session.header" | "session.location.menu" => after,
+            "session.panel.end"
+            | "session.panel.new"
             | "session.panel.new.list"
             | "session.message.footer"
             | "session.message.menu" => after.split(':').next()?,
@@ -92,6 +93,7 @@ impl PluginHostFeature {
     /// sweeps evaluate liveness strictly against cached entries rather than cloning every subagent
     /// row across all servers.
     pub(crate) fn collect_cache_session_ids(s: &App, out: &mut std::collections::HashSet<String>) {
+        crate::plugin_host::services::timeline::collect_cache_session_ids(s, out);
         let mut insert = |id: &str| {
             if !id.is_empty() && !out.contains(id) {
                 out.insert(id.to_owned());
@@ -181,6 +183,7 @@ impl PluginHostFeature {
         let clear_code_node =
             full_rest && !s.any_other_live_window() && rune::Tracked::untracked(&s.tabs).is_empty();
         let mut pruned = ui::code_node::trim_cache(clear_code_node);
+        pruned |= crate::plugin_host::services::timeline::prune_turns_cache(s, keep, full_rest);
         let mut observers_changed = false;
         {
             let mut last_usage = plugins.last_usage.borrow_mut();

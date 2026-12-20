@@ -659,6 +659,9 @@ fn prepare_flush(reason: FlushReason, wait: bool) -> Option<Storage> {
                 QUIT_JOIN_TIMEOUT.as_secs()
             );
         }
+        // Release `PHASE` before draining to keep `PENDING -> PHASE` lock ordering and avoid
+        // self-deadlocking in `commit_if_current` -> `put_raw`.
+        drop(guard);
         #[cfg(not(target_arch = "wasm32"))]
         json_writer::drain_or_flush_sync();
     }

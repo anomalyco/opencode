@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "For stort til at blive vist her ({{size}})",
   "rune.search.draft": "Kladde",
   "rune.search.partial": "Delvise resultater, mens historikken indekseres",
+  "rune.search.type": "Type",
   "rune.send.disconnected": "Ikke forbundet til en OpenCode-server",
   "rune.send.failed": "Kunne ikke sende",
   "rune.send.nothingSent": "Intet blev sendt",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Rediger automatisering",
   "rune.automations.edit.tooOften": "Kør den højst én gang i minuttet",
   "rune.automations.edit.tooOftenCode": "Kør den højst hvert 15. sekund",
-  "rune.automations.edit.yourZone": "din tidszone ({{zone}})"
+  "rune.automations.edit.yourZone": "din tidszone ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Søg i sessioner, projekter og kommandoer fra én dialog med faner, og afgræns sessioner til et projekt.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Samlet søgning"
 }

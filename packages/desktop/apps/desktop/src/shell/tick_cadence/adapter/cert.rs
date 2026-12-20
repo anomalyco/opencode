@@ -16,7 +16,8 @@ use opencode_feature_tick_cadence::rpc::{
 use opencode_feature_tick_cadence::skip_flags::SKIP_BROWSER_RPC_QUIET;
 use opencode_feature_tick_cadence::skip_flags::{
     SKIP_FILES_QUIET, SKIP_HOME_IDLE, SKIP_LAYOUT_QUIET, SKIP_LINE_REVEAL_QUIET,
-    SKIP_PLUGINS_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET, SKIP_TIMELINE_QUIET,
+    SKIP_PLUGINS_QUIET, SKIP_RUNE_MCP_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET,
+    SKIP_TIMELINE_QUIET,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Slot, StateSlots};
@@ -408,6 +409,7 @@ pub(super) fn cert_host_next_due(
     now: f64,
     window_end: f64,
     mut next_due: f64,
+    input_waiting: bool,
 ) -> Option<f64> {
     let sl = &s.kernel.slots;
     if (skip_mask & (SKIP_TIMELINE_QUIET | SKIP_LINE_REVEAL_QUIET)) != 0
@@ -468,6 +470,11 @@ pub(super) fn cert_host_next_due(
         next_due = next_due.min(due);
     }
     if let Some(due) = crate::rune_mcp::next_defer_due(s) {
+        // `rune_mcp::is_quiet_settled` may defer a routing sync while `input_waiting` is true;
+        // skip certification so a subsequent `true -> false` flip cannot delay flushing it.
+        if input_waiting && (skip_mask & SKIP_RUNE_MCP_QUIET) != 0 {
+            return None;
+        }
         next_due = next_due.min(due - 1e-4);
     }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {

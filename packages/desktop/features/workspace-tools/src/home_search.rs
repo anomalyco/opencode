@@ -353,15 +353,18 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
             }
         }
     }
-    // Then the sessions only their messages match (full text), each with its line of context.
+    // Then the sessions full text found, each with its line of context: any whose title holds the
+    // query ahead of those only their messages match.
+    let mut text_only: Vec<&'a SessionInfo> = Vec::new();
     for r in host.fulltext_home_rows() {
-        if !records.iter().any(|s| s.id == r.session)
+        if !records.iter().chain(&text_only).any(|s| s.id == r.session)
             && let Some(s) = host.search_session(&r.session).or(r.fallback.as_ref())
             && selected.is_none_or(|proj| host.session_in_project(s, proj))
         {
-            records.push(s);
+            if fold.fold(&s.title).contains(&needle) { records.push(s) } else { text_only.push(s) }
         }
     }
+    records.extend(text_only);
     match host
         .home_search()
         .search
@@ -446,22 +449,25 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
             return true;
         }
     }
-    if !m.alt && !m.cmd && !m.ctrl && home_search_open(host) {
-        let selected = host.home_selected().cloned();
-        let ids: Vec<String> = home_search_results(host, selected.as_ref()).into_iter().map(|s| s.id.to_string()).collect();
-        match ev.key {
-            Key::Down | Key::Up if !m.shift && !ids.is_empty() => {
-                let active = home_search_active(host, &ids);
-                let from = ids.iter().position(|id| Some(id) == active.as_ref());
-                let next = cycle(ids.len(), from, if ev.key == Key::Down { 1 } else { -1 });
-                let picked = ids[next].clone();
-                host.home_search_mut().activate(picked.clone());
-                host.prefetch_session(&picked);
-                tx.instant();
-                tx.scroll_into_view_in("home-search-list", format!("sr-{picked}"));
-                return true;
-            }
-            Key::Enter if !m.shift => {
+    if home_search_open(host) {
+        let nav_step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+        let is_enter = !m.alt && !m.cmd && !m.ctrl && !m.shift && ev.key == Key::Enter;
+        if nav_step.is_some() || is_enter {
+            let selected = host.home_selected().cloned();
+            let ids: Vec<String> = home_search_results(host, selected.as_ref()).into_iter().map(|s| s.id.to_string()).collect();
+            if let Some(step) = nav_step {
+                if !ids.is_empty() {
+                    let active = home_search_active(host, &ids);
+                    let from = ids.iter().position(|id| Some(id) == active.as_ref());
+                    let next = cycle(ids.len(), from, step);
+                    let picked = ids[next].clone();
+                    host.home_search_mut().activate(picked.clone());
+                    host.prefetch_session(&picked);
+                    tx.instant();
+                    tx.scroll_into_view_in("home-search-list", format!("sr-{picked}"));
+                    return true;
+                }
+            } else {
                 if let Some(id) = home_search_active(host, &ids) {
                     if host.session(&id).is_none()
                         && let Some(ses) = host
@@ -478,7 +484,6 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
                 }
                 return true;
             }
-            _ => {}
         }
     }
     host.handle_fallback_key(ev, tx)

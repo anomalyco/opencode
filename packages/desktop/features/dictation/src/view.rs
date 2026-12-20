@@ -10,7 +10,7 @@ use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
 use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, col, el, icon, row, text};
 
 use crate::machine::{Notice, Phase, Words};
-use crate::{DictationHost, apply_fix, dismiss_error, dismiss_notice, resolve_backend, toggle};
+use crate::{DictationHost, resolve_backend, toggle};
 
 pub(crate) use opencode_ui::style::DICTATION_HEARD as HEARD_KEY;
 
@@ -28,13 +28,12 @@ const NOTICE_PAD_X: f32 = 10.0;
 fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     let d = host.dictation();
     let backend = resolve_backend(host);
-    // The first toolbar starts the presence watcher so the mic stays hidden without Hex.
-    // Its waker comes with the window's first frame (`on_ready`).
-    if !d.watching.get()
+    // The first toolbar joins Hex presence tracking, deferring the watcher thread while Hex is
+    // absent. Its waker comes with the window's first frame (`on_ready`).
+    if d.watching.get().is_none()
         && let Some(wake) = host.dictation_waker()
     {
-        backend.watch(Some(&wake));
-        d.watching.set(true);
+        drop(d.watching.set(backend.join(&wake)));
     }
     if !d.shows_mic(backend) {
         return None;
@@ -101,8 +100,56 @@ pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     Some(el().key("mic-slot").size(28.0, 28.0).transition(Transition::none()).child(b))
 }
 
-/// Dictation preparation and failures float above the mic without changing the composer height.
-pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
+mod overlay_ops {
+    use std::marker::PhantomData;
+
+    use hex_client::Fix;
+    use rune::{El, Tx};
+
+    use crate::{DictationHost, apply_fix, dismiss_error, dismiss_notice};
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: DictationHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait OverlayOps: 'static {
+        fn wire_fix(&self, btn: El, fix: Fix) -> El;
+        fn wire_fix_card(&self, card: El) -> El;
+        fn wire_error_tip(&self, tip: El) -> El;
+    }
+
+    const _: Option<&dyn OverlayOps> = None;
+
+    impl<H: DictationHost + 'static> OverlayOps for Wire<H> {
+        fn wire_fix(&self, btn: El, fix: Fix) -> El {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx))
+        }
+
+        fn wire_fix_card(&self, card: El) -> El {
+            card.on_press(|_: &mut H| {})
+                // A press outside the card hides it without consuming the click; presses
+                // inside reach the fix button normally. Escape is handled by `escape_error`.
+                .on_any_press(|s: &mut H, _, ev, _| {
+                    if ev.x < 0.0 || ev.y < 0.0 || ev.x > ev.w || ev.y > ev.h {
+                        dismiss_notice(s);
+                    }
+                })
+        }
+
+        fn wire_error_tip(&self, tip: El) -> El {
+            tip.on_press(|_: &mut H| {})
+                // Any press clears a transient no-fix tooltip without consuming the click.
+                .on_any_press(|s: &mut H, _, _, _| {
+                    dismiss_error(s);
+                })
+        }
+    }
+}
+
+#[inline(never)]
+fn overlay_inner(host: &dyn DictationHost, p: &Pal, ops: &dyn overlay_ops::OverlayOps) -> Vec<El> {
     let max_w = notice_max_w();
     let anchor = host.dictation_notice_anchor();
     match &host.dictation().phase {
@@ -129,33 +176,25 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                     .wrap_anywhere()
                     .w(content_w)
                     .align(Align::Center);
-                let fix_button = fix_button_el(p, fix)
-                    .on_press(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx));
-                let card = notice_stack(p, "dictation-error", max_w)
-                    .role("dialog")
-                    .label(problem.says.clone())
-                    .focus_return(anchor)
-                    .on_press(|_: &mut H| {})
-                    // A press outside the card hides it without consuming the click; presses
-                    // inside reach the fix button normally. Escape is handled by `escape_error`.
-                    .on_any_press(|s: &mut H, _, ev, _| {
-                        if ev.x < 0.0 || ev.y < 0.0 || ev.x > ev.w || ev.y > ev.h {
-                            dismiss_notice(s);
-                        }
-                    })
+                let fix_button = ops.wire_fix(fix_button_el(p, fix), fix);
+                let card = ops
+                    .wire_fix_card(
+                        notice_stack(p, "dictation-error", max_w)
+                            .role("dialog")
+                            .label(problem.says.clone())
+                            .focus_return(anchor),
+                    )
                     .child(message)
                     .child(row().w(content_w).justify_center().center_y().child(fix_button));
                 vec![anchored_notice(card, anchor)]
             }
             None => {
-                let tip = notice_surface(p, "dictation-error", max_w)
-                    .role("status")
-                    .label(problem.says.clone())
-                    .on_press(|_: &mut H| {})
-                    // Any press clears a transient no-fix tooltip without consuming the click.
-                    .on_any_press(|s: &mut H, _, _, _| {
-                        dismiss_error(s);
-                    })
+                let tip = ops
+                    .wire_error_tip(
+                        notice_surface(p, "dictation-error", max_w)
+                            .role("status")
+                            .label(problem.says.clone()),
+                    )
                     .child(
                         text(problem.says.clone())
                             .key("dictation-error-text")
@@ -170,6 +209,12 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
         },
         _ => Vec::new(),
     }
+}
+
+/// Dictation preparation and failures float above the mic without changing the composer height.
+#[inline]
+pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
+    overlay_inner(host, p, &overlay_ops::wire::<H>())
 }
 
 /// Heard words rise out of the top of the composer. The editor and toolbar

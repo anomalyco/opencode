@@ -95,6 +95,22 @@ pub fn holds_profile() -> Option<bool> {
     Some(true)
 }
 
+/// Waits up to `timeout` for the storage open to decide whether this process holds the profile,
+/// returning immediately when already decided. Returns `None` if `timeout` elapses first.
+/// The browser build has one profile per page: always `Some(true)`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn wait_holds_profile(timeout: std::time::Duration) -> Option<bool> {
+    native::lease::wait_holds_profile(timeout)
+}
+
+/// Waits up to `timeout` for the storage open to decide whether this process holds the profile,
+/// returning immediately when already decided. Returns `None` if `timeout` elapses first.
+/// The browser build has one profile per page: always `Some(true)`.
+#[cfg(target_arch = "wasm32")]
+pub fn wait_holds_profile(_timeout: std::time::Duration) -> Option<bool> {
+    Some(true)
+}
+
 /// Whether a held first frame (`BootSource::held`) was held for another copy of the app finishing
 /// a save, not for another program holding the file.
 pub fn held_by_another_copy() -> bool {

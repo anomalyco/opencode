@@ -2,6 +2,7 @@
 //! `<Dialog size="large" fit>` on `bg-base` with `--v2-elevation-overlay` and 12 pt corners.
 
 use opencode_i18n::t;
+use opencode_kit::servers::ServerKey;
 use opencode_search::query::{Highlight, Lit};
 use opencode_ui::dialog as dlg;
 use opencode_ui::focus::FocusExt as _;
@@ -27,16 +28,81 @@ static DASHED_SQUARE: rune::Icon = rune::Icon {
     body: r#"<path d="M4 2.5H2.5V4 M6.5 2.5H9.5 M12 2.5H13.5V4 M13.5 6.5V9.5 M13.5 12V13.5H12 M9.5 13.5H6.5 M4 13.5H2.5V12 M2.5 9.5V6.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+struct ProjectRowSpec<'a> {
+    r: &'a SwitcherRow,
+    active: bool,
+    q: &'a str,
+    w: f32,
+    reveal_on_hover: bool,
+}
+
+trait ProjectSwitcherOps {
+    fn wire_back(&self, node: El) -> El;
+    fn wire_input(&self, input: El) -> El;
+    fn wire_row(&self, line: El, key: &str) -> El;
+    fn wire_choose(&self, node: El, key: &'static str) -> El;
+    fn wire_drill_worktrees(&self, node: El, server: Option<ServerKey>, pid: String, key: String) -> El;
+    fn scroll_windowed(&self, p: &Pal, viewport: El, list: El) -> El;
+    fn scroll_listbox(&self, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El;
+    fn wire_modal_close(&self, card: El) -> El;
+}
+
+const _: Option<&dyn ProjectSwitcherOps> = None;
+
+impl<H: ProjectSwitcherHost + 'static> ProjectSwitcherOps for H {
+    fn wire_back(&self, node: El) -> El {
+        node.on_press(|s: &mut H, tx: &mut Tx| super::back(s, tx))
+    }
+
+    fn wire_input(&self, input: El) -> El {
+        input
+            .on_edit(|s: &mut H| &mut s.project_switcher_mut().search)
+            .on_input_change(|s: &mut H, tx: &mut Tx| super::branch_search(s, tx))
+            .on_input_key(|s: &mut H, ev, tx| super::key_or_shortcut(s, ev, tx))
+    }
+
+    fn wire_row(&self, line: El, key: &str) -> El {
+        let hover = key.to_owned();
+        let press = key.to_owned();
+        line.on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| super::row_pointer_move(s, &hover, ev, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| super::choose(s, &press, tx))
+    }
+
+    fn wire_choose(&self, node: El, key: &'static str) -> El {
+        node.on_press(move |s: &mut H, tx: &mut Tx| super::choose(s, key, tx))
+    }
+
+    fn wire_drill_worktrees(&self, node: El, server: Option<ServerKey>, pid: String, key: String) -> El {
+        node.on_press(move |s: &mut H, tx: &mut Tx| super::drill_server_worktrees(s, server.clone(), &pid, key.clone(), tx))
+    }
+
+    fn scroll_windowed(&self, p: &Pal, viewport: El, list: El) -> El {
+        scroller("project-switcher-scroll").bar(Bar::MenuScroll).build::<H>(p, viewport, list)
+    }
+
+    fn scroll_listbox(&self, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
+        dlg::compact_listbox_scroll::<H>("project-switcher-scroll", label, p, scroll_h, list)
+    }
+
+    fn wire_modal_close(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx: &mut Tx| super::close_with_tx(s, true, tx))
+    }
+}
+
 /// The dialog (`<Dialog size="large" fit>`, `new-session/location/dialog.tsx`): large, on bg-base
 /// with `--v2-elevation-overlay` and 12 pt corners, as tall as it needs up to the size's height,
 /// growing down from the size's top edge. The search field (28 tall, transparent, the placeholder
 /// in the base ink at half strength), a hairline 8 below it, and the rows 4 apart under it.
 pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
-    let host: &dyn ProjectSwitcherHost = s;
     let win = cx
         .layout_size("window")
         .or_else(|| cx.layout_size("zoomed"))
-        .unwrap_or([1280.0 / host.zoom().max(1e-3), 820.0 / host.zoom().max(1e-3)]);
+        .unwrap_or([1280.0 / s.zoom().max(1e-3), 820.0 / s.zoom().max(1e-3)]);
+    view_inner(s, s, p, win)
+}
+
+#[inline(never)]
+fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &Pal, win: [f32; 2]) -> [El; 2] {
     let size = DialogSize::Large;
     let (w, max_h) = (size.width(win[0]), size.height(win[1]));
     let Some(open) = host.project_switcher().state.open_state() else {
@@ -52,14 +118,16 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
     // project's worktrees alone has no step to go back to (`step().history.length > 0`,
     // opencode#66096).
     let leading = if !matches!(open.mode, StepMode::Projects) && !open.history.is_empty() {
-        search_back_shell(p).on_press(|s: &mut H, tx: &mut Tx| super::back(s, tx))
+        ops.wire_back(search_back_shell(p))
     } else {
         dlg::compact_search_icon(p)
     };
-    let input = dlg::compact_search_field(&host.project_switcher().search, p, "project-switcher-input", placeholder)
-        .on_edit(|s: &mut H| &mut s.project_switcher_mut().search)
-        .on_input_change(|s: &mut H, tx: &mut Tx| super::branch_search(s, tx))
-        .on_input_key(|s: &mut H, ev, tx| super::key_or_shortcut(s, ev, tx));
+    let input = ops.wire_input(dlg::compact_search_field(
+        &host.project_switcher().search,
+        p,
+        "project-switcher-input",
+        placeholder,
+    ));
     let search = dlg::compact_search_row("project-switcher-field", dlg::COMPACT_SEARCH_ROW, leading, input, None);
 
     // `command-palette-results` (`location/dialog.css:51-62`): 6 in at the sides and foot, rows 2
@@ -126,7 +194,7 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
         let tone = if is_active { KeycapTone::Selected } else { KeycapTone::Row };
         // The default first highlight isn't a keyboard choice.
         let keyboard = matches!(&open.active, Highlight::Chosen { key, by: Lit::Keys } if key == &r.key);
-        let line = draw_row(s, p, r, is_active, q, w, numbered && !keyboard)
+        let line = draw_row(host, ops, p, ProjectRowSpec { r, active: is_active, q, w, reveal_on_hover: numbered && !keyboard })
             .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)));
         children.push(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
     }
@@ -138,12 +206,12 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
     let scroll = if window.is_some() {
         // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
         let viewport = col().role("listbox").label_static(placeholder).w_full().h(scroll_h).on_scroll_offset(|_| {});
-        scroller("project-switcher-scroll").bar(Bar::MenuScroll).build::<H>(p, viewport, list)
+        ops.scroll_windowed(p, viewport, list)
     } else {
-        dlg::compact_listbox_scroll::<H>("project-switcher-scroll", placeholder, p, scroll_h, list)
+        ops.scroll_listbox(placeholder, p, scroll_h, list)
     };
     let card = dlg::CompactCard { dialog: "project-switcher", label: placeholder, search: "project-switcher-search", divider: "project-switcher-divider" };
-    let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + scroll_h], search, None, scroll).modal_tx(true, |s: &mut H, tx: &mut Tx| super::close_with_tx(s, true, tx));
+    let dialog = ops.wire_modal_close(dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + scroll_h], search, None, scroll));
     dlg::compact_modal_layer("project-switcher-scrim", p, size, win, dialog)
 }
 
@@ -204,26 +272,27 @@ fn flush_gap(children: &mut Vec<El>, skipped: &mut Option<(usize, usize)>) {
 /// A row (`palette-menu-row` at `data-size="compact"`, `dialog.css:97-121`): 28 tall, 6 in, 6 pt
 /// corners, the hover overlay while lit; its glyph, then its title (13 at 530) and its folder
 /// or description in faint, both cut with an ellipsis, and a chevron where it steps in.
-fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, active: bool, q: &str, w: f32, reveal_on_hover: bool) -> El {
-    let host: &dyn ProjectSwitcherHost = s;
-    let key = r.key.clone();
-    let hover = r.key.clone();
+#[inline(never)]
+fn draw_row(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &Pal, spec: ProjectRowSpec<'_>) -> El {
+    let ProjectRowSpec { r, active, q, w, reveal_on_hover } = spec;
     let multi = !host.project_switcher().servers().is_empty();
     let main = row_main(host, p, r, q, w);
-    let line = dlg::compact_option_row(p, format!("psw-{}", r.key), r.title.clone(), active, 8.0)
-        .child(main)
-        // Only a moving pointer takes the row (`dialog.tsx:395-399`), so rows the keys scroll
-        // under a still one leave the highlight alone.
-        .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| super::row_pointer_move(s, &hover, ev, tx))
-        .on_press(move |s: &mut H, tx: &mut Tx| super::choose(s, &key, tx));
+    // Only a moving pointer takes the row (`dialog.tsx:395-399`), so rows the keys scroll
+    // under a still one leave the highlight alone.
+    let line = ops.wire_row(
+        dlg::compact_option_row(p, format!("psw-{}", r.key), r.title.clone(), active, 8.0).child(main),
+        &r.key,
+    );
     match &r.kind {
-        RowKind::Add => line.children(multi.then(|| drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx)))),
-        RowKind::Other { .. } => line.child(drill(p, "psw-drill-other", t!("session.new.location.otherProjects"), |s: &mut H, tx: &mut Tx| super::choose(s, "other", tx))),
+        RowKind::Add => line.children(multi.then(|| ops.wire_choose(drill_shell(p, "psw-drill-servers", t!("session.new.location.servers")), "+add"))),
+        RowKind::Other { .. } => line.child(ops.wire_choose(drill_shell(p, "psw-drill-other", t!("session.new.location.otherProjects")), "other")),
         RowKind::Project { id, drillable: true, server, .. } => {
-            let (pid, server, key) = (id.clone(), server.clone(), r.key.clone());
-            let button = drill(p, &format!("psw-drill-{id}"), t!("session.new.location.worktrees"), move |s: &mut H, tx: &mut Tx| {
-                super::drill_server_worktrees(s, server.clone(), &pid, key.clone(), tx)
-            });
+            let button = ops.wire_drill_worktrees(
+                drill_shell(p, &format!("psw-drill-{id}"), t!("session.new.location.worktrees")),
+                server.clone(),
+                id.clone(),
+                r.key.clone(),
+            );
             line.hover_group().child(if reveal_on_hover { hover_reveal(button) } else { button })
         }
         _ => line,
@@ -300,9 +369,4 @@ fn drill_shell(p: &Pal, key: &str, label: &str) -> El {
         .hover_group()
         .hover(p.hover)
         .child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_faint).group_color(p.icon))
-}
-
-/// `new-session-location-drill`: a 20 pt chevron, faint, that lights with its own hover.
-fn drill<H: ProjectSwitcherHost + 'static>(p: &Pal, key: &str, label: &str, on: impl Fn(&mut H, &mut Tx) + 'static) -> El {
-    drill_shell(p, key, label).on_press(on)
 }

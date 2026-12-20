@@ -90,9 +90,46 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .child(actions)
 }
 
-/// A provider's section (`settings-models-provider`): its collapsible header over a `catalog` card.
-/// Active searches keep matching sections expanded without altering `collapsed_providers`.
-fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searching: bool) -> El {
+mod provider_ops {
+    use opencode_ui::palette::Pal;
+    use rune::{El, Tx};
+
+    use super::super::{PickerHost, Pickers};
+
+    pub(super) trait ProviderOps {
+        fn pickers(&self) -> &Pickers;
+        fn provider_mark(&self, p: &Pal, provider: &str) -> Option<El>;
+        fn wire_toggle(&self, header: El, fold: String) -> El;
+        fn wire_pick(&self, opt: El, pick: String) -> El;
+    }
+
+    const _: Option<&dyn ProviderOps> = None;
+
+    impl<S: PickerHost> ProviderOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn provider_mark(&self, p: &Pal, provider: &str) -> Option<El> { self.picker_provider_mark(p, provider) }
+        fn wire_toggle(&self, header: El, fold: String) -> El {
+            header.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                super::toggle_collapsed(s.pickers_mut(), &fold);
+            })
+        }
+        fn wire_pick(&self, opt: El, pick: String) -> El {
+            opt.on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+        }
+    }
+}
+
+#[inline(never)]
+fn toggle_collapsed(pk: &mut super::Pickers, fold: &str) {
+    if !pk.collapsed_providers.remove(fold) {
+        pk.collapsed_providers.insert(fold.to_owned());
+        pk.hover = super::hover::Hover::fresh();
+    }
+}
+
+#[inline(never)]
+fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], selected: &str, searching: bool) -> El {
     let first = &items[0];
     let fold = first.group.clone();
     let open = searching || !s.pickers().collapsed_providers.contains(&fold);
@@ -122,23 +159,18 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
         .center_y()
         .radius(6.0)
         .child(row().size(20.0, 20.0).center().child(chevron))
-        .child(row().gap(8.0).center_y().children(s.picker_provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
+        .child(row().gap(8.0).center_y().children(s.provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
     if let Some(label) = button_label {
-        header = header
-            .role("button")
-            .expanded(open)
-            .label(label)
-            .focus_default(p)
-            .hover(p.hover)
-            .press(p.pressed)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                let pk = s.pickers_mut();
-                if !pk.collapsed_providers.remove(&fold) {
-                    pk.collapsed_providers.insert(fold.clone());
-                    pk.hover = super::hover::Hover::fresh();
-                }
-            });
+        header = s.wire_toggle(
+            header
+                .role("button")
+                .expanded(open)
+                .label(label)
+                .focus_default(p)
+                .hover(p.hover)
+                .press(p.pressed),
+            fold,
+        );
     }
     let n = items.len();
     let card = open.then(|| {
@@ -148,17 +180,20 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
                 let pick = item.key.clone();
                 let starred = s.pickers().prefs.is_favorite(&item.key);
                 let corners = [if i == 0 { 8.0 } else { 0.0 }, if i == 0 { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }];
-                let mut opt = with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
-                    .role("option")
-                    .label(item.label.clone())
-                    .w_full()
-                    .h(48.0)
-                    .px(12.0)
-                    .gap(16.0)
-                    .center_y()
-                    .corners(corners)
-                    .hover(p.hover)
-                    .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+                let opt = s.wire_pick(
+                    with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
+                        .role("option")
+                        .label(item.label.clone())
+                        .w_full()
+                        .h(48.0)
+                        .px(12.0)
+                        .gap(16.0)
+                        .center_y()
+                        .corners(corners)
+                        .hover(p.hover),
+                    pick,
+                );
+                let mut opt = opt
                     .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                         .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
                         // The drawer leaves Favorites out, so every favorite shows its star here.
@@ -177,6 +212,12 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
         .pb(if open { 12.0 } else { 0.0 })
         .child(header)
         .children(card)
+}
+
+/// A provider's section (`settings-models-provider`): its collapsible header over a `catalog` card.
+/// Active searches keep matching sections expanded without altering `collapsed_providers`.
+fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searching: bool) -> El {
+    provider_inner(s, p, items, selected, searching)
 }
 
 /// Manage models or Connect an integration: `Button` ghost, 40 tall, its icon then its words.
