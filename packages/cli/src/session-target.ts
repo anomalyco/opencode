@@ -1,5 +1,6 @@
 import type { LocationGetOutput, ModelRef, OpenCodeClient, SessionInfo } from "@opencode/client/promise"
 import { Model } from "@opencode/schema/model"
+import { SessionID } from "@opencode/schema/session-id"
 import path from "node:path"
 import { errorMessage } from "./util/error"
 
@@ -42,6 +43,8 @@ export async function resolveSessionTarget(input: {
   prepare: SessionTargetPreparation
   signal?: AbortSignal
 }): Promise<SessionTarget> {
+  if (input.session !== undefined && SessionID.hasUnsafeCharacters(input.session))
+    throw new Error("Session ID must not contain whitespace or control characters")
   const selection = await selectSession(input)
   const selected = selection.session
   const location =

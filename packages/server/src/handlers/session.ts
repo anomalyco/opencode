@@ -147,6 +147,21 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.create",
         Effect.fnUntraced(function* (ctx) {
+          const id = ctx.payload.id
+          if (id !== undefined && Session.ID.hasUnsafeCharacters(id))
+            return {
+              // Preserve idempotent retries for legacy Sessions without allowing new malformed IDs.
+              data: yield* session.get(id).pipe(
+                Effect.catchTag(
+                  "Session.NotFoundError",
+                  () =>
+                    new InvalidRequestError({
+                      message: "Session ID must not contain whitespace or control characters",
+                      field: "id",
+                    }),
+                ),
+              ),
+            }
           return {
             data: yield* session
               .create({
