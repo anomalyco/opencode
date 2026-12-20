@@ -126,7 +126,7 @@ export function toRequestError(error: Error): RequestError {
         ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
       }
       if (error.service === "session" && error.errorName === "provider.quota")
-        return new RequestError(-32003, "Quota exceeded", data)
+        return new RequestError(-32003, error.safeMessage, data)
       return RequestError.internalError(data, error.safeMessage)
     }
     case "ACPServerUnavailableError":
