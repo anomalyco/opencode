@@ -353,7 +353,7 @@ impl DropFlags {
     }
 }
 
-fn ui_blocked(s: &App) -> bool {
+pub(super) fn ui_blocked(s: &App) -> bool {
     let _paused = Paused::new();
     s.settings_open() || s.dock_shown()
 }

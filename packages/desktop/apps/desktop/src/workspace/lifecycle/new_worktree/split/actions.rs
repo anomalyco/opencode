@@ -4,7 +4,7 @@
 #![deny(unsafe_code)]
 
 use opencode_feature_workspace_tools::new_worktree::TriggerBranch;
-use opencode_kernel::AppOverlays;
+use opencode_kernel::{AppOverlays, OverlayEntry, OverlayEvent, OverlayKind};
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use rune::{Cx, El, Key, KeyEvent, Tracked, Tx};
@@ -21,7 +21,7 @@ use super::modal::{
 use super::pending::{
     BRANCH_TRIGGER, BrowseRequest, PendingBranchPicker, PendingBrowse, PendingCycle, ServerOrigin,
     StaleBranchPicker, StaleBrowse, UiOrigin, WORKTREE_PICKER_OVERLAY_ID, branch_picker_valid,
-    browse_valid, consumes_pending_key, is_settings_open,
+    browse_valid, consumes_pending_key, is_settings_open, ui_blocked,
 };
 use super::{WORKSPACE_TOOLS_SPLIT, ready_module};
 use crate::new_worktree::NEW_WORKTREE;
@@ -30,6 +30,35 @@ use crate::view::home::browse;
 use crate::{App, Route};
 
 const SURFACE_NAME: &str = "workspace tools";
+
+/// Pushes a pending overlay entry whose `dismiss_on_escape` starts `false` when blocked by
+/// Settings or a permission/question dock so `escape::key` cannot pop it before the dock or
+/// Settings handles Escape.
+pub(crate) fn push_pending_overlay(s: &mut App, id: &'static str, return_focus: Option<String>) {
+    let mut entry = OverlayEntry::new(id, OverlayKind::Dialog);
+    if let Some(focus) = return_focus {
+        entry = entry.with_return_focus(focus);
+    }
+    entry.dismiss_on_escape = !ui_blocked(s);
+    let _effects = s.kernel.step_overlay(OverlayEvent::Push(entry));
+}
+
+/// Keeps a topmost pending overlay's `dismiss_on_escape` aligned with `!ui_blocked(s)` without
+/// reordering overlays beneath another topmost dialog or dropping its saved `return_focus`.
+pub(crate) fn sync_overlay_escape(s: &mut App, id: &'static str) {
+    let allow = !ui_blocked(s);
+    if s.kernel.overlays.top().is_some_and(|top| top.id == id && top.dismiss_on_escape != allow) {
+        let mut entry = OverlayEntry::new(id, OverlayKind::Dialog);
+        entry.dismiss_on_escape = allow;
+        let _effects = s.kernel.step_overlay(OverlayEvent::Push(entry));
+    }
+}
+
+pub(super) fn maybe_schedule_escape_sync(s: &App, id: &'static str, blocked: bool) {
+    if s.kernel.overlays.top().is_some_and(|top| top.id == id && top.dismiss_on_escape == blocked) {
+        schedule_poll_now(s);
+    }
+}
 
 pub(super) fn request_cycle_location(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     let draft_id = match Tracked::untracked(&s.route) { Route::Draft(id) => id.clone(), _ => return };
@@ -88,7 +117,7 @@ pub(in super::super) fn request_branch_picker(s: &mut App, tx: &mut Tx) {
     tx.instant();
     s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
     if !prev_open {
-        AppOverlays::on_overlay_opened(s, WORKTREE_PICKER_OVERLAY_ID, Some(BRANCH_TRIGGER.to_owned()));
+        push_pending_overlay(s, WORKTREE_PICKER_OVERLAY_ID, Some(BRANCH_TRIGGER.to_owned()));
     }
     if is_stale {
         if !prev_open {
@@ -159,10 +188,14 @@ pub(super) fn is_branch_picker_pending_open(s: &App) -> bool {
 }
 
 pub(in super::super) fn is_branch_picker_overlay_open(s: &App) -> bool {
-    if is_settings_open(s, true) || s.dock_shown() {
+    let blocked = is_settings_open(s, true) || s.dock_shown();
+    let st = s.kernel.slots.get(&WORKSPACE_TOOLS_SPLIT);
+    if st.lazy.has_branch_picker() {
+        maybe_schedule_escape_sync(s, WORKTREE_PICKER_OVERLAY_ID, blocked);
+    }
+    if blocked {
         return false;
     }
-    let st = s.kernel.slots.get(&WORKSPACE_TOOLS_SPLIT);
     if let Some(valid) = st.lazy.check_branch_picker(s, true) {
         if !valid {
             schedule_poll_now(s);
@@ -180,6 +213,9 @@ pub(in super::super) fn is_branch_picker_overlay_open(s: &App) -> bool {
 
 pub(in super::super) fn branch_picker_pending_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if is_settings_open(s, false) || s.dock_shown() {
+        if s.kernel.slots.try_untracked(&WORKSPACE_TOOLS_SPLIT).is_some_and(|st| st.lazy.has_branch_picker()) {
+            sync_overlay_escape(s, WORKTREE_PICKER_OVERLAY_ID);
+        }
         return false;
     }
     let Some(valid) = s

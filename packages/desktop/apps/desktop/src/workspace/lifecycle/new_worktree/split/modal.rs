@@ -19,11 +19,11 @@ use session_view::palette::Pal;
 
 use super::WORKSPACE_TOOLS_SPLIT;
 use super::actions::{
-    dismiss_branch_picker, is_branch_picker_pending_open, retry_branch_picker, retry_browse,
-    toggle_branch_picker,
+    dismiss_branch_picker, is_branch_picker_pending_open, maybe_schedule_escape_sync,
+    retry_branch_picker, retry_browse, toggle_branch_picker,
 };
 use super::lazy::{schedule_if_eligible, schedule_poll_now};
-use super::pending::{BRANCH_TRIGGER, is_settings_open};
+use super::pending::{BRANCH_TRIGGER, WORKTREE_PICKER_OVERLAY_ID, is_settings_open};
 use super::stash::pending_draft_base;
 use crate::App;
 use crate::palette::kit;
@@ -205,7 +205,9 @@ pub(super) fn render_branch_picker(s: &App, p: &Pal) -> Option<[El; 2]> {
         schedule_poll_now(s);
         return None;
     }
-    if is_settings_open(s, true) || s.dock_shown() {
+    let blocked = is_settings_open(s, true) || s.dock_shown();
+    maybe_schedule_escape_sync(s, WORKTREE_PICKER_OVERLAY_ID, blocked);
+    if blocked {
         return None;
     }
     if split.phase != LoadPhase::Initialized && split.slot.value().is_some() {
@@ -260,7 +262,9 @@ pub(super) fn render_browse(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         schedule_poll_now(s);
         return Vec::new();
     }
-    if is_settings_open(s, true) || s.dock_shown() {
+    let blocked = is_settings_open(s, true) || s.dock_shown();
+    maybe_schedule_escape_sync(s, browse::OVERLAY_ID, blocked);
+    if blocked {
         return Vec::new();
     }
     if split.phase != LoadPhase::Initialized && split.slot.value().is_some() {

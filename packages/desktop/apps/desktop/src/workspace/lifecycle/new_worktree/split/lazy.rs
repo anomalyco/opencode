@@ -11,6 +11,7 @@ use opencode_kernel::AppOverlays;
 use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx, Waker};
 
+use super::actions::sync_overlay_escape;
 use super::pending::{
     DraftMirror, DropFlags, PendingBranchPicker, PendingBrowse, PendingCycle, StaleBranchPicker,
     StaleBrowse, WORKTREE_PICKER_OVERLAY_ID, WorktreesMirror, branch_picker_valid, browse_valid,
@@ -504,6 +505,17 @@ fn should_wake_home_search(s: &App) -> bool {
 }
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let (has_browse, has_picker) = s
+        .kernel
+        .slots
+        .try_untracked(&WORKSPACE_TOOLS_SPLIT)
+        .map_or((false, false), |st| (st.lazy.has_browse(), st.lazy.has_branch_picker()));
+    if has_browse {
+        sync_overlay_escape(s, browse::OVERLAY_ID);
+    }
+    if has_picker {
+        sync_overlay_escape(s, WORKTREE_PICKER_OVERLAY_ID);
+    }
     let clear = (
         surface_is_clear(s),
         surface_clear_for(s, WORKTREE_PICKER_OVERLAY_ID),

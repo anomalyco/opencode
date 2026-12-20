@@ -99,7 +99,7 @@ pub(crate) fn begin_unloaded_projects(s: &mut App, tx: &mut Tx) -> bool {
         restore_composer,
     });
     if !was_open {
-        opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, restore_focus);
+        split::actions::push_pending_overlay(s, OVERLAY_ID, restore_focus);
     }
     tx.instant();
     was_open
@@ -118,7 +118,7 @@ pub(crate) fn begin_unloaded_history(s: &mut App, key: &ServerKey, project: &mod
         restore_composer,
     });
     if !was_open {
-        opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, restore_focus);
+        split::actions::push_pending_overlay(s, OVERLAY_ID, restore_focus);
     }
     tx.instant();
     was_open
@@ -439,10 +439,13 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match split::ready_module(s) {
         Some(m) if !split::actions::has_pending_browse(s) => (m.browse_key)(s, ev, tx),
         _ => {
-            if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed)
-                || s.settings_open()
-                || s.dock_shown()
-            {
+            if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed) {
+                return false;
+            }
+            if s.settings_open() || s.dock_shown() {
+                if split::actions::has_pending_browse(s) {
+                    split::actions::sync_overlay_escape(s, OVERLAY_ID);
+                }
                 return false;
             }
             if ev.key == Key::Escape {
