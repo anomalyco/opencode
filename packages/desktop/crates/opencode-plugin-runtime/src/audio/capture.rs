@@ -429,6 +429,8 @@ pub(super) fn run_capture_effect(effect: CaptureEffect) {
         CaptureEffect::RejectStart(done) => done.complete(Data::Nil),
         CaptureEffect::CancelStart { cancel, started_done } => {
             cancel.store(true, Ordering::Release);
+            #[cfg(target_os = "linux")]
+            platform::notify_start_cancelled();
             if let Some(done) = started_done {
                 done.complete(Data::Nil);
             }
