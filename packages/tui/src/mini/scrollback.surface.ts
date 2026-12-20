@@ -182,8 +182,12 @@ export class RunScrollbackStream {
   }
 
   private createEntry(commit: StreamCommit, body: ActiveBody): ActiveEntry {
+    const rows = separatorRows(this.rendered, commit, body)
+    const pendingSpacerRows = rows || (!this.rendered && this.wrote ? 1 : 0)
+    // The pending spacer is written before the first commit, so the entry then starts on a fresh row and its first
+    // line must wrap at the full width rather than continue the previous row's tail column.
     const surface = this.renderer.createScrollbackSurface({
-      startOnNewLine: entryFlags(commit).startOnNewLine,
+      startOnNewLine: entryFlags(commit).startOnNewLine || pendingSpacerRows > 0,
     })
     const style = entryLook(commit, this.theme.entry)
     const syntax = body.type === "text" ? undefined : entrySyntax(this.theme, surface.renderContext.nativeScene)
@@ -222,8 +226,6 @@ export class RunScrollbackStream {
     if (this.mono && renderable instanceof MarkdownRenderable) monoMarkdownRenderable(renderable)
     surface.root.add(renderable)
 
-    const rows = separatorRows(this.rendered, commit, body)
-
     return {
       body,
       commit,
@@ -233,7 +235,7 @@ export class RunScrollbackStream {
       content: "",
       committedRows: 0,
       committedBlocks: 0,
-      pendingSpacerRows: rows || (!this.rendered && this.wrote ? 1 : 0),
+      pendingSpacerRows,
       rendered: false,
     }
   }

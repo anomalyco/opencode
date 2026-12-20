@@ -476,6 +476,18 @@ test("markdown written in several commits keeps its blank rows on the terminal",
   expect(await terminalText([assistant("# A\n")])).toContain("A!")
 })
 
+test("a reply after a long prompt wraps its first line at the full width", async () => {
+  const text = await terminalText([
+    user("Please write me a few sentences about a fox"),
+    assistant("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november"),
+  ])
+  const rows = text.split("\n")
+  const first = rows.findIndex((row) => row.startsWith("alpha"))
+  expect(first).toBeGreaterThan(-1)
+  expect(rows[first]).toBe("alpha bravo charlie delta echo foxtrot golf hotel india")
+  expect(rows[first + 1]).toStartWith("juliet kilo lima mike november")
+})
+
 test("renders completed subagent markdown in monochrome mode", async () => {
   const out = await setup({ mono: true, width: 60 })
 
