@@ -351,6 +351,9 @@ fn embed_js_plugins(
         bundles.push(PluginBundle { id, files: non_locale_files, manifest_json, scripts, catalog });
     }
 
+    // Prune stale entries only during bundled builds (matching `crates/opencode-i18n/build.rs`):
+    // unbundled builds leave the shared profile-level `plugin-catalogs/` directory untouched so a
+    // sibling feature set's cached bundled build never loses its staged files.
     if let Some(beside) = catalog_beside.as_deref() {
         for entry in std::fs::read_dir(beside)
             .unwrap_or_else(|e| panic!("read {}: {e}", beside.display()))
@@ -369,15 +372,6 @@ fn embed_js_plugins(
                         .unwrap_or_else(|e| panic!("remove {}: {e}", path.display()));
                 }
             }
-        }
-    } else if !wasm
-        && let Some(profile) = out.ancestors().nth(3)
-    {
-        let stale = profile.join("plugin-catalogs");
-        if let Err(e) = std::fs::remove_dir_all(&stale)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            panic!("remove {}: {e}", stale.display());
         }
     }
 
