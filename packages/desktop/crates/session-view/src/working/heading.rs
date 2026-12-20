@@ -50,11 +50,22 @@ pub struct LiveThoughts<'a> {
     pub has_details: bool,
 }
 
+#[inline]
 pub(crate) fn walk_trailing_thoughts<'a>(
     messages: &'a [opencode_kit::model::Message],
     detail: &crate::detail::Detail,
     executing: bool,
     mut keep_going: impl FnMut(&'a str, usize, &'a ReasoningText, bool) -> bool,
+) -> bool {
+    walk_trailing_thoughts_dyn(messages, detail, executing, &mut keep_going)
+}
+
+#[inline(never)]
+fn walk_trailing_thoughts_dyn<'a>(
+    messages: &'a [opencode_kit::model::Message],
+    detail: &crate::detail::Detail,
+    executing: bool,
+    keep_going: &mut dyn FnMut(&'a str, usize, &'a ReasoningText, bool) -> bool,
 ) -> bool {
     use opencode_kit::model::{Message, NoticeKind, Part};
     let mut saw_live = false;
