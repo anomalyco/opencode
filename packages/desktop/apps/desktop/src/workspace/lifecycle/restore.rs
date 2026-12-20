@@ -9,16 +9,17 @@ mod split;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub use opencode_feature_restore::*;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-#[allow(unused_imports)]
 pub use opencode_feature_restore::{
-    ColdTranscript, ContextFile, DehydratedFile, DraftPromotion, DraftText, Hydration, InboxUi,
-    OrganizeState, Parked, ParkedFile, Restore, RestoreHost, RestoreRoute, RestoreTab,
-    RestoreVersions, StorageNotice, composer_holds, composer_parked, doc, draft_doc,
-    draft_document_of, draft_has_content, draft_tab_key, drop_shown_draft, host,
-    hydrate_draft_files, hydrate_restore, land_inline, land_place, land_upload, park_draft,
-    park_shown_draft, parked, persist, places, poll_draft_files, poll_restore_now,
+    DraftPromotion, DraftText, Parked, ParkedFile, Restore, composer_holds, hydrate_draft_files,
     promote_draft_state, prune_promoted_sessions, read_window, resolve_promoted_draft,
-    restore_ui, resume_settings_page, retry_unhydrated_draft_files, show_draft, tell_storage_notice,
+};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_restore::{
+    ColdTranscript, ContextFile, OrganizeState, RestoreHost, RestoreRoute, RestoreTab,
+    RestoreVersions, StorageNotice, draft_document_of, draft_has_content, drop_shown_draft, host,
+    hydrate_restore, land_inline, land_place, land_upload, park_draft, park_shown_draft, persist,
+    places, restore_ui, resume_settings_page, retry_unhydrated_draft_files, show_draft,
+    tell_storage_notice,
 };
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub use split::{clear_boot_preview, hydrate_boot_preview, stash_background_boot_previews, trim_restore};
@@ -704,7 +705,7 @@ impl App {
         let c = self.kernel.slots.untracked(&SIDE_PERSIST);
         c.clean_tick.set(None);
         let _ = c.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);
-        if !self.window.is_settings() { persist::poll_restore_side(self, now); }
+        if !self.window.is_settings() { persist::poll_restore_side(self, now); split::note_flushed(self, now); }
     }
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
     #[cfg(not(target_arch = "wasm32"))]
