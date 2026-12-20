@@ -16,6 +16,7 @@ use super::{LineComment, LineCommentsHost, Range, resolve_bucket};
 
 pub const NAMESPACE: &str = "opencode.comments";
 pub const KEY_PREFIX: &str = "comments:";
+const INDEX_THRESHOLD: usize = 16;
 
 pub fn key(server: &ServerKey, session: &str) -> String {
     let srv = server.as_str();
@@ -320,8 +321,40 @@ pub fn decode(v: &Value) -> Vec<LineComment> {
 fn merge_loaded(target: &mut Vec<LineComment>, loaded: Vec<LineComment>) {
     // Comments written meanwhile keep their place after the stored ones.
     let mut fresh = std::mem::replace(target, loaded);
-    fresh.retain(|c| !target.iter().any(|x| x.id == c.id));
+    if !fresh.is_empty() && target.len() > INDEX_THRESHOLD {
+        let seen: HashSet<&str> = target.iter().map(|x| x.id.as_str()).collect();
+        fresh.retain(|c| !seen.contains(c.id.as_str()));
+    } else {
+        fresh.retain(|c| !target.iter().any(|x| x.id == c.id));
+    }
     target.extend(fresh);
+}
+
+fn is_cleared_session(
+    host: &dyn LineCommentsHost,
+    cleared: &[(ServerKey, String)],
+    index: Option<&HashMap<&str, Vec<&ServerKey>>>,
+    server: &ServerKey,
+    sid: &str,
+) -> bool {
+    match index {
+        Some(map) => map.get(sid).is_some_and(|servers| servers.iter().any(|&cs| host.same_peer_key(cs, server))),
+        None => cleared.iter().any(|(cs, csid)| csid == sid && host.same_peer_key(cs, server)),
+    }
+}
+
+fn is_deleted_comment(
+    host: &dyn LineCommentsHost,
+    deleted: &[(ServerKey, String, String)],
+    index: Option<&HashMap<(&str, &str), Vec<&ServerKey>>>,
+    server: &ServerKey,
+    sid: &str,
+    id: &str,
+) -> bool {
+    match index {
+        Some(map) => map.get(&(sid, id)).is_some_and(|servers| servers.iter().any(|&ds| host.same_peer_key(ds, server))),
+        None => deleted.iter().any(|(ds, dsid, did)| dsid == sid && did == id && host.same_peer_key(ds, server)),
+    }
 }
 
 pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
@@ -386,10 +419,27 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                     std::mem::take(&mut saved.deleted_ids),
                 )
             };
+            let has_rows = !loaded.scoped.is_empty() || (forgotten.is_empty() && !loaded.legacy.is_empty());
+            let cleared_by_sid: Option<HashMap<&str, Vec<&ServerKey>>> =
+                (has_rows && cleared.len() > INDEX_THRESHOLD).then(|| {
+                    let mut map: HashMap<&str, Vec<&ServerKey>> = HashMap::new();
+                    for (cs, csid) in &cleared {
+                        map.entry(csid.as_str()).or_default().push(cs);
+                    }
+                    map
+                });
+            let deleted_by_key: Option<HashMap<(&str, &str), Vec<&ServerKey>>> =
+                (has_rows && deleted.len() > INDEX_THRESHOLD).then(|| {
+                    let mut map: HashMap<(&str, &str), Vec<&ServerKey>> = HashMap::new();
+                    for (ds, dsid, did) in &deleted {
+                        map.entry((dsid.as_str(), did.as_str())).or_default().push(ds);
+                    }
+                    map
+                });
             for (server, sid, mut list) in loaded.scoped {
                 let is_forgotten = forgotten.iter().any(|f| host.same_peer_key(f, &server));
                 let is_cleared = !is_forgotten
-                    && cleared.iter().any(|(cs, csid)| csid == &sid && host.same_peer_key(cs, &server));
+                    && is_cleared_session(host, &cleared, cleared_by_sid.as_ref(), &server, &sid);
                 if is_forgotten || is_cleared {
                     delete_keys.push(key(&server, &sid));
                     let norm = host.normalize_peer_key(&server);
@@ -406,9 +456,10 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                     continue;
                 }
                 let before_len = list.len();
-                list.retain(|c| {
-                    !deleted.iter().any(|(ds, dsid, did)| dsid == &sid && did == &c.id && host.same_peer_key(ds, &server))
-                });
+                if !deleted.is_empty() {
+                    let ro: &dyn LineCommentsHost = &*host;
+                    list.retain(|c| !is_deleted_comment(ro, &deleted, deleted_by_key.as_ref(), &server, &sid, &c.id));
+                }
                 let filtered = list.len() != before_len;
                 if list.is_empty() {
                     if filtered {
@@ -444,20 +495,27 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                     let Some(server) = host.legacy_comment_server(&sid) else {
                         continue;
                     };
-                    if cleared.iter().any(|(cs, csid)| csid == &sid && host.same_peer_key(cs, &server)) {
+                    if is_cleared_session(host, &cleared, cleared_by_sid.as_ref(), &server, &sid) {
                         list.clear();
-                    } else {
-                        list.retain(|c| {
-                            !deleted.iter().any(|(ds, dsid, did)| dsid == &sid && did == &c.id && host.same_peer_key(ds, &server))
-                        });
+                    } else if !deleted.is_empty() {
+                        let ro: &dyn LineCommentsHost = &*host;
+                        list.retain(|c| !is_deleted_comment(ro, &deleted, deleted_by_key.as_ref(), &server, &sid, &c.id));
                     }
                     let bucket = resolve_bucket(host, &server);
                     let lc = host.line_comments_mut();
                     if !list.is_empty() {
                         let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
                         session.mutate_list(|target| {
+                            let mut seen: Option<HashSet<String>> = None;
                             for c in list {
-                                if !target.iter().any(|x| x.id == c.id) {
+                                if seen.is_none() && target.len() > INDEX_THRESHOLD {
+                                    seen = Some(target.iter().map(|x| x.id.clone()).collect());
+                                }
+                                let is_new = match &mut seen {
+                                    Some(set) => set.insert(c.id.clone()),
+                                    None => !target.iter().any(|x| x.id == c.id),
+                                };
+                                if is_new {
                                     target.push(c);
                                 }
                             }
