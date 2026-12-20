@@ -38,10 +38,10 @@ MiniMax cancels a queued task or deletes an ended task's record at `DELETE /mini
 Google cancels a running interaction at `POST /google/v1beta/interactions/{id}/cancel`. Console has no cancel or delete
 endpoint for xAI or OpenRouter jobs.
 
-The models are `minimax-h3-video` on MiniMax, `grok-imagine-video-1.5` and `grok-imagine-video-1.5-lite` on xAI,
-`seedance-2.5`, `seedance-2.5-flash`, `veo-3.1`, and `veo-3.1-fast` on OpenRouter, and `gemini-omni-1.2-flash` on
-Google. The [live model list](/console/api/models#inference-model-lists) returns the current set with each model's
-`api` entry.
+The models are `minimax-h3-video`, `minimax-h3-highspeed`, and `minimax-h3-lite` on MiniMax,
+`grok-imagine-video-1.5` and `grok-imagine-video-1.5-lite` on xAI, `seedance-2.5`, `seedance-2.5-flash`,
+`veo-3.1`, and `veo-3.1-fast` on OpenRouter, and `gemini-omni-1.2-flash` on Google. The
+[live model list](/console/api/models#inference-model-lists) returns the current set with each model's `api` entry.
 
 ## Job lifecycle
 
@@ -214,19 +214,20 @@ curl -X POST "https://opencode.ai/inference/minimax/v2/video_generation" \
 
 | Field             | Required | Notes                                                                                                                                                     |
 | ----------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`           | Yes      | `minimax-h3-video`.                                                                                                                                       |
+| `model`           | Yes      | `minimax-h3-video`, `minimax-h3-highspeed`, or `minimax-h3-lite`.                                                                                         |
 | `content`         | Yes      | An array of content items. Every request needs one non-empty `text` item. Frames, references, and audio use `image_url`, `video_url`, and `audio_url` objects with a `url` and an optional `role` such as `first_frame` or `reference_image`. |
-| `resolution`      | Yes      | `2K` or `768P`.                                                                                                                                           |
+| `resolution`      | Yes      | `2K` or `768P` for `minimax-h3-video`; `480P` or `768P` for `minimax-h3-highspeed` and `minimax-h3-lite`.                                                |
 | `duration`        | Yes      | A whole number of seconds from 4 to 15.                                                                                                                   |
-| `ratio`           | No       | `adaptive`, `21:9`, `16:9`, `4:3`, `1:1`, `3:4`, or `9:16`. Text-only requests require a concrete ratio; other requests default to `adaptive`.            |
+| `ratio`           | No       | `adaptive`, `21:9`, `16:9`, `4:3`, `1:1`, `3:4`, or `9:16`. Text-only requests require a concrete ratio; other requests default to `adaptive`. `minimax-h3-lite` does not support `adaptive`. |
 | `generate_audio`  | No       | `true` (default) adds audio to the video; `false` renders a silent video.                                                                                 |
 | `response_format` | No       | `task` (default) returns polls nested under `task`; `flat` returns the task fields at the top level.                                                      |
 | `extra`           | No       | `{ "prompt_expansion_mode": "disabled" }`, `"balanced"`, or `"quality"`.                                                                                  |
 
 No other field is accepted, including `callback_url`. References use public HTTPS URLs or data URIs; `mm_file://`
 references and `file_id` fields are refused. `first_frame` and `last_frame` roles cannot be mixed with `reference_*`
-roles in one request. The first five input images per task are free, additional images bill at $0.04 each, and audio
-input is free. A failed or cancelled task is not charged.
+roles in one request. The first five input images per task are free, additional images bill at $0.04 each on
+`minimax-h3-video`, $0.03 each on `minimax-h3-highspeed`, or $0.02 each on `minimax-h3-lite`, and audio input is free.
+A failed or cancelled task is not charged.
 
 ```json
 { "task_id": "424010985738629" }
