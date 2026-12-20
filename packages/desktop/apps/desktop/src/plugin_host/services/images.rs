@@ -134,7 +134,7 @@ impl binding::Service for ImagesHost {
             {
                 let pending = app.plugins.shared.images.borrow().pending_decode(raw_id);
                 if let Some(img) = pending {
-                    wait_for_decodes(vec![img]);
+                    wait_for_decodes(&[img]);
                 }
                 app.plugins.shared.images.borrow_mut().settle_decoded(raw_id);
             }
@@ -292,35 +292,19 @@ fn non_neg_u32_i64(n: i64, arg: usize) -> JsResult<u32> {
 
 /// Waits up to 2,500 ms for `images` to finish decoding during non-realtime headless snapshots.
 ///
-/// Pinned `rune::Image::wait` takes no timeout (`OnceLock::wait` plus `wait_ready`), so it runs
-/// on a pooled `rune::task::spawn` worker while the caller parks in `recv_timeout` (0 Hz). If
-/// spawning a worker fails, falls back to bounded exponential backoff (`1..=16 ms`).
+/// Pinned `rune::Image::wait` takes no timeout and exposes no readiness callback, so this uses
+/// synchronous bounded exponential backoff (`1..=50 ms`, at most 55 sleeps over 2,500 ms) instead
+/// of spawning an untimed worker that would stay detached on a stalled decode.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn wait_for_decodes(images: Vec<rune::Image>) {
+pub(crate) fn wait_for_decodes(images: &[rune::Image]) {
     const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
-    const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_millis(16);
-    if images.iter().all(rune::Image::is_ready) {
-        return;
-    }
-    let shared: std::sync::Arc<[rune::Image]> = std::sync::Arc::from(images);
-    let waiter = std::sync::Arc::clone(&shared);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
-    if rune::task::spawn("plugin-image-wait", move || {
-        for img in waiter.iter() {
-            if !img.is_ready() {
-                img.wait().ok();
-            }
-        }
-        tx.send(()).ok();
-    })
-    .is_ok()
-    {
-        rx.recv_timeout(TIMEOUT).ok();
+    const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+    if images.is_empty() || images.iter().all(rune::Image::is_ready) {
         return;
     }
     let deadline = rune::time::now() + TIMEOUT;
     let mut delay = std::time::Duration::from_millis(1);
-    while !shared.iter().all(rune::Image::is_ready) {
+    while !images.iter().all(rune::Image::is_ready) {
         let remaining = deadline.saturating_duration_since(rune::time::now());
         if remaining.is_zero() {
             break;
