@@ -146,7 +146,7 @@ impl Registry {
             .iter()
             .filter(|(plugin, _)| match &listing_set {
                 Some(set) => !set.contains(plugin.as_str()),
-                None => !listing.iter().any(|&p| p == plugin.as_str()),
+                None => !listing.contains(&plugin.as_str()),
             })
             .flat_map(|(plugin, inv)| inv.servers.iter().map(|r| (plugin.clone(), inv.order, ServerRec { state: ServerState::Stopped, url: String::new(), password: String::new(), ..r.clone() })));
         live.chain(remembered).collect()
