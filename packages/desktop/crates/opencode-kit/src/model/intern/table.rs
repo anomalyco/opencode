@@ -56,6 +56,12 @@ enum Bucket<T> {
     Many(Box<Vec<Weak<T>>>),
 }
 
+enum BucketHit<T> {
+    Match(Arc<T>),
+    Dead(usize),
+    Collision,
+}
+
 struct InternTable<T> {
     /// Lazily initialized so `WeakInterner::new()` is `const fn` and empty interners hold `0 B`.
     map: Option<BucketMap<T>>,
@@ -100,61 +106,69 @@ impl<T> WeakInterner<T> {
             let mut guard = self.table.lock().unwrap_or_else(PoisonError::into_inner);
             let table = &mut *guard;
             let at_limit = table.entries >= MAX_LIVE_ENTRIES;
-            let map = table.map.get_or_insert_default();
-            let at_capacity = !map.is_empty() && map.len() >= map.capacity();
-            let needs_map_slot = match map.entry(hash) {
-                Entry::Occupied(mut occupied) => {
-                    let bucket = occupied.get_mut();
-                    match bucket {
-                        Bucket::One(weak) => {
-                            if let Some(arc) = weak.upgrade() {
-                                if matches(&arc, &value) {
-                                    break 'lookup arc;
+            let needs_map_slot = if let Some(map) = table.map.as_mut() {
+                if map.len() < map.capacity() {
+                    // Spare headroom (`growth_left > 0`): `entry()` will not call `reserve(1)`
+                    // before returning `Vacant`.
+                    match map.entry(hash) {
+                        Entry::Occupied(mut occupied) => {
+                            let bucket = occupied.get_mut();
+                            match Self::probe_bucket(bucket, &value, &matches, &mut deferred) {
+                                BucketHit::Match(arc) => break 'lookup arc,
+                                BucketHit::Dead(idx) => {
+                                    let new_arc = Arc::new(make(value));
+                                    Self::replace_dead(bucket, idx, Arc::downgrade(&new_arc));
+                                    break 'lookup new_arc;
                                 }
-                                deferred.push(arc);
-                            } else {
-                                let new_arc = Arc::new(make(value));
-                                *weak = Arc::downgrade(&new_arc);
-                                break 'lookup new_arc;
-                            }
-                        }
-                        Bucket::Many(slots) => {
-                            let mut first_dead: Option<usize> = None;
-                            for (i, weak) in slots.iter().enumerate() {
-                                if let Some(arc) = weak.upgrade() {
-                                    if matches(&arc, &value) {
-                                        break 'lookup arc;
+                                BucketHit::Collision => {
+                                    if !at_limit {
+                                        let new_arc = Arc::new(make(value));
+                                        if Self::insert_into_bucket(bucket, Arc::downgrade(&new_arc)) {
+                                            table.entries += 1;
+                                        }
+                                        break 'lookup new_arc;
                                     }
-                                    deferred.push(arc);
-                                } else if first_dead.is_none() {
-                                    first_dead = Some(i);
+                                    false
                                 }
                             }
-                            if let Some(i) = first_dead {
+                        }
+                        Entry::Vacant(vacant) => {
+                            if !at_limit {
                                 let new_arc = Arc::new(make(value));
-                                slots[i] = Arc::downgrade(&new_arc);
+                                vacant.insert(Bucket::One(Arc::downgrade(&new_arc)));
+                                table.entries += 1;
                                 break 'lookup new_arc;
                             }
+                            true
                         }
                     }
-                    if !at_limit {
-                        let new_arc = Arc::new(make(value));
-                        if Self::insert_into_bucket(bucket, Arc::downgrade(&new_arc)) {
-                            table.entries += 1;
+                } else if let Some(bucket) = map.get_mut(&hash) {
+                    // At capacity (`len >= capacity`): probe via `get_mut` first so hits, dead
+                    // slots, collisions, and misses never trigger `entry()`'s `reserve(1)` before
+                    // `can_admit_slot` sweeps dead entries.
+                    match Self::probe_bucket(bucket, &value, &matches, &mut deferred) {
+                        BucketHit::Match(arc) => break 'lookup arc,
+                        BucketHit::Dead(idx) => {
+                            let new_arc = Arc::new(make(value));
+                            Self::replace_dead(bucket, idx, Arc::downgrade(&new_arc));
+                            break 'lookup new_arc;
                         }
-                        break 'lookup new_arc;
+                        BucketHit::Collision => {
+                            if !at_limit {
+                                let new_arc = Arc::new(make(value));
+                                if Self::insert_into_bucket(bucket, Arc::downgrade(&new_arc)) {
+                                    table.entries += 1;
+                                }
+                                break 'lookup new_arc;
+                            }
+                            false
+                        }
                     }
-                    false
-                }
-                Entry::Vacant(vacant) => {
-                    if !at_limit && !at_capacity {
-                        let new_arc = Arc::new(make(value));
-                        vacant.insert(Bucket::One(Arc::downgrade(&new_arc)));
-                        table.entries += 1;
-                        break 'lookup new_arc;
-                    }
+                } else {
                     true
                 }
+            } else {
+                true
             };
             let new_arc = Arc::new(make(value));
             Self::store_new_weak(table, hash, Arc::downgrade(&new_arc), needs_map_slot);
@@ -162,6 +176,49 @@ impl<T> WeakInterner<T> {
         };
         drop(deferred);
         out
+    }
+
+    fn probe_bucket<V>(
+        bucket: &Bucket<T>,
+        value: &V,
+        matches: &impl Fn(&T, &V) -> bool,
+        deferred: &mut Vec<Arc<T>>,
+    ) -> BucketHit<T> {
+        match bucket {
+            Bucket::One(weak) => match weak.upgrade() {
+                Some(arc) if matches(&arc, value) => BucketHit::Match(arc),
+                Some(arc) => {
+                    deferred.push(arc);
+                    BucketHit::Collision
+                }
+                None => BucketHit::Dead(0),
+            },
+            Bucket::Many(slots) => {
+                let mut first_dead: Option<usize> = None;
+                for (i, weak) in slots.iter().enumerate() {
+                    if let Some(arc) = weak.upgrade() {
+                        if matches(&arc, value) {
+                            return BucketHit::Match(arc);
+                        }
+                        deferred.push(arc);
+                    } else if first_dead.is_none() {
+                        first_dead = Some(i);
+                    }
+                }
+                first_dead.map_or(BucketHit::Collision, BucketHit::Dead)
+            }
+        }
+    }
+
+    fn replace_dead(bucket: &mut Bucket<T>, idx: usize, weak: Weak<T>) {
+        match bucket {
+            Bucket::One(slot) => *slot = weak,
+            Bucket::Many(slots) => {
+                if let Some(slot) = slots.get_mut(idx) {
+                    *slot = weak;
+                }
+            }
+        }
     }
 
     /// Inserts `weak` into an existing `bucket`, reusing any dead slot in place and returning
@@ -188,24 +245,23 @@ impl<T> WeakInterner<T> {
         true
     }
 
-    /// Slow-path admission when saturated at [`MAX_LIVE_ENTRIES`] or at backing-map capacity,
-    /// enforcing sweep/shrink/reserve hysteresis before inserting via `entry`.
+    /// Slow-path admission when uninitialized, saturated at [`MAX_LIVE_ENTRIES`], or at
+    /// backing-map capacity, enforcing sweep/shrink/reserve hysteresis before inserting.
     fn store_new_weak(table: &mut InternTable<T>, hash: u64, weak: Weak<T>, needs_map_slot: bool) {
         if !Self::can_admit_slot(table, needs_map_slot) {
             return;
         }
         let map = table.map.get_or_insert_default();
-        match map.entry(hash) {
-            Entry::Occupied(mut occupied) => {
-                if Self::insert_into_bucket(occupied.get_mut(), weak) {
-                    table.entries += 1;
-                }
-            }
-            Entry::Vacant(vacant) => {
-                vacant.insert(Bucket::One(weak));
+        if !needs_map_slot
+            && let Some(bucket) = map.get_mut(&hash)
+        {
+            if Self::insert_into_bucket(bucket, weak) {
                 table.entries += 1;
             }
+            return;
         }
+        map.insert(hash, Bucket::One(weak));
+        table.entries += 1;
     }
 
     fn prune_dead(table: &mut InternTable<T>) {
