@@ -92,7 +92,7 @@ impl GuardOrigin {
                     .exact_server
                     .as_ref()
                     .is_none_or(|orig| server_available(orig, crate::servers::runtime::active(s)))
-                || s.nav.index() != self.nav_index
+                || !self.nav_matches_origin(s)
             {
                 return false;
             }
@@ -113,6 +113,24 @@ impl GuardOrigin {
             let _paused = rune::tracked::Paused::new();
             check()
         }
+    }
+
+    /// Allows Settings open/close round-trips on the same underlying route: opening Settings pushes
+    /// a `Place { route, settings: Some(_) }` entry, and closing via `close_settings` / Escape
+    /// pushes a new `Place { route, settings: None }` entry instead of stepping back.
+    fn nav_matches_origin(&self, s: &App) -> bool {
+        if s.settings_open() {
+            return true;
+        }
+        let cur = s.nav.index();
+        if cur == self.nav_index {
+            return true;
+        }
+        let places = s.nav.places();
+        let (lo, hi) = (self.nav_index.min(cur), self.nav_index.max(cur));
+        places.get(lo..=hi).is_some_and(|span| {
+            span.iter().any(|p| p.settings.is_some()) && span.iter().all(|p| p.route == self.route)
+        })
     }
 
     pub(super) fn belongs_to_server(&self, key: &ServerKey) -> bool {

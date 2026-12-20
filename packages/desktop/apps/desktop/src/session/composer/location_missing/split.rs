@@ -445,7 +445,15 @@ pub(crate) mod lazy {
             } else {
                 st.lazy.explicit_request |= explicit;
                 match st.phase {
-                    LoadPhase::Idle => { st.phase = LoadPhase::Requested { retry: false }; changed = true; }
+                    LoadPhase::Idle => {
+                        let retry = slot_failed_stale(&st.slot) == Some(false);
+                        if retry {
+                            st.lazy.failure_toast_shown = false;
+                            st.lazy.wake_gate.disarm();
+                        }
+                        st.phase = LoadPhase::Requested { retry };
+                        changed = true;
+                    }
                     LoadPhase::Failed { stale: false } if explicit => {
                         st.lazy.failure_toast_shown = false;
                         st.lazy.wake_gate.disarm();
@@ -485,7 +493,8 @@ pub(crate) mod lazy {
 
     pub(crate) fn maybe_schedule_background_load(s: &App) {
         let should = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_none_or(|st| {
-            st.phase == LoadPhase::Idle && st.slot.is_idle()
+            st.phase == LoadPhase::Idle
+                && (st.slot.is_idle() || slot_failed_stale(&st.slot) == Some(false))
         });
         if should {
             s.later(Box::new(|app: &mut App, tx: &mut Tx| request_load(app, false, Some(tx))));
@@ -496,7 +505,29 @@ pub(crate) mod lazy {
         request_load(s, true, Some(tx));
     }
 
+    /// True when an active guard slot outside `st.lazy` exposes a visible Retry control.
+    fn has_external_retry_surface(s: &App) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        let on_session = matches!(&*s.route, crate::Route::Session { .. });
+        let go_shown = match &*s.route {
+            crate::Route::Session { id, .. } => crate::go_limit::shown_for(s, id),
+            crate::Route::Draft(_) | crate::Route::Home | crate::Route::Automations => false,
+        };
+        let free_shown = on_session
+            && !s.composer_ext.pickers.has_paid_provider()
+            && s.kernel.slots.try_untracked(&crate::free_limit::FREE_LIMIT).is_some_and(|f| f.any());
+        crate::location_missing::replaces_composer(s)
+            || go_shown
+            || free_shown
+            || crate::deep_links::asking(s)
+    }
+
     fn step_slot(s: &mut App, plan: &PrunePlan, elig: Eligibility, tx: &mut Tx) -> PollStep {
+        let check_retry_ui = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
+            st.phase != LoadPhase::Initialized
+                && st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
+        });
+        let external_retry = check_retry_ui && has_external_retry_surface(s);
         let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
         let (mut changed, mut touches) = apply_prune(st, plan);
         changed |= drive_requested(st, tx);
@@ -528,11 +559,22 @@ pub(crate) mod lazy {
                 touches.secrets |= stale_touches.secrets;
                 stale_changed
             } else {
-                // Keep queued recovery, picker/worktree actions, and conditional Go refusals across
-                // transient failures so Retry replays them (stale builds, Dismiss/Cancel, and
-                // permanent origin invalidation still clear them).
-                st.phase = LoadPhase::Failed { stale: false };
-                false
+                // Keep queued recovery, picker/worktree actions, and retry-visible Go refusals across
+                // transient failures so Retry replays them. Clear a standalone conditional Go refusal
+                // when no visible Retry button exists and return to `Idle` so a later failure retries.
+                let has_retry_ui = external_retry
+                    || st.lazy.pending_secret.is_some()
+                    || st.lazy.pending_go.as_ref().is_some_and(|p| p.always_shows_tray)
+                    || !st.lazy.pending_location.is_empty();
+                let dropped_go = !has_retry_ui
+                    && st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
+                    && st.lazy.pending_go.take().is_some();
+                st.phase = if dropped_go && !st.lazy.has_replayable_pending() {
+                    LoadPhase::Idle
+                } else {
+                    LoadPhase::Failed { stale: false }
+                };
+                dropped_go
             };
             st.lazy.explicit_request = false;
             if transitioned { st.lazy.failure_toast_shown |= show_toast; }
