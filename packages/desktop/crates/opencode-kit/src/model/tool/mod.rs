@@ -376,32 +376,43 @@ impl ToolPayload {
         &self.0.summary
     }
 
-    pub fn output(&self, status: &ToolStatus) -> Option<Cow<'_, str>> {
-        let slot = match status {
+    /// Whether this payload carries a `content_output` slot (wire `content` text or
+    /// `opencode-kit.output`). When `false`, [`ToolSummary::has_clean_output`] and
+    /// [`ToolSummary::clean_output_lines`] were scanned from `meta_output` alone.
+    #[inline]
+    pub fn has_content_output(&self) -> bool {
+        self.0.tail.content_output().is_some()
+    }
+
+    #[inline]
+    fn output_slot(&self, status: &ToolStatus) -> Option<&ColdStr> {
+        match status {
             ToolStatus::Running => self.0.tail.meta_output(),
             _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map(ColdStr::as_cow)
+        }
+    }
+
+    pub fn output(&self, status: &ToolStatus) -> Option<Cow<'_, str>> {
+        self.output_slot(status).map(ColdStr::as_cow)
+    }
+
+    /// Clones the backing `Arc<str>` for [`Self::output`] in O(1) when stored uncompressed
+    /// (`Plain` or `Incompressible`), returning `None` when absent, empty, or compressed.
+    #[inline]
+    pub fn output_arc(&self, status: &ToolStatus) -> Option<Arc<str>> {
+        self.output_slot(status).and_then(ColdStr::as_arc)
     }
 
     /// Bounded UTF-8 prefix of [`Self::output`] (at most `max_bytes` bytes), streaming only the
     /// leading bytes when compressed instead of inflating multi-MB payloads.
     pub fn output_prefix(&self, status: &ToolStatus, max_bytes: usize) -> Option<Cow<'_, str>> {
-        let slot = match status {
-            ToolStatus::Running => self.0.tail.meta_output(),
-            _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map(|s| s.prefix(max_bytes))
+        self.output_slot(status).map(|s| s.prefix(max_bytes))
     }
 
     /// Uncompressed byte length of [`Self::output`] in O(1) without decompressing.
     #[inline]
     pub fn output_len(&self, status: &ToolStatus) -> usize {
-        let slot = match status {
-            ToolStatus::Running => self.0.tail.meta_output(),
-            _ => self.0.tail.content_output().or_else(|| self.0.tail.meta_output()),
-        };
-        slot.map_or(0, ColdStr::raw_len)
+        self.output_slot(status).map_or(0, ColdStr::raw_len)
     }
 
     /// Raw stored metadata JSON slice, decompressing on demand if cold.

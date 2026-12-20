@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::{Color, El, GrowthSpec, Span, Tx, col, el, row, text};
 
@@ -34,7 +35,7 @@ pub fn job_result<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let line = trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
     disclosure(s, line, d, || {
         let stack = col().key("bash-body").w_full();
-        body(output_console(s, p, cx.session, c.id, &output(c), stack, ConsoleFold::Job(d)), false, GAP)
+        body(output_console(s, p, cx.session, c.id, (&output(c), c.payload.output_arc(c.status)), stack, ConsoleFold::Job(d)), false, GAP)
     })
 }
 
@@ -73,13 +74,14 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let (line, decorated) = super::trigger_line(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
     if command.is_empty() {
         return disclosure(s, line, d, || {
-            body(console(s, p, cx.session, c.id, None, &current_output(s, c)), false, GAP)
+            let (out, shared) = current_output_shared(s, c);
+            body(console(s, p, cx.session, c.id, None, &out, shared), false, GAP)
         });
     }
     // Keep the command's path through the viewport even when folded. Only the open
     // or closing card needs output, scrolling, copy buttons or a ring.
-    let out = if d.mounted() { current_output(s, c) } else { Cow::Borrowed("") };
-    let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), &out);
+    let (out, shared) = if d.mounted() { current_output_shared(s, c) } else { (Cow::Borrowed(""), None) };
+    let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), &out, shared);
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
     shell_hover_wrap(line.paint_order(1), slot)
@@ -579,7 +581,7 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
 /// result, each with a copy button, scrolling together inside one region capped at [`MAX_H`]
 /// (`bash-scroll`, no scroll bar). The ring stays whole round all four corners, the scroll
 /// viewport clipped concentrically inside it.
-pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<(&str, Display, bool)>, out: &str) -> El {
+pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<(&str, Display, bool)>, out: &str, shared: Option<Arc<str>>) -> El {
     let mut stack = col().key("bash-body").w_full();
     let fold = command.map(|(_, d, _)| CommandFold::new(crate::disclosure::springing(s), s.knobs(), d));
     if let (Some((cmd, _, decorated)), Some(f)) = (command, fold) {
@@ -597,13 +599,13 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
         stack = stack.child(section);
     }
     let fold = fold.map_or(ConsoleFold::Static, ConsoleFold::Command);
-    output_console(s, p, session, id, out, stack, fold)
+    output_console(s, p, session, id, (out, shared), stack, fold)
 }
 
-fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, mut stack: El, fold: ConsoleFold) -> El {
+fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, (out, shared): (&str, Option<Arc<str>>), mut stack: El, fold: ConsoleFold) -> El {
     if !out.is_empty() {
         // A line break that ends the output opens no empty line, as in a `pre`.
-        let words = output_view::<S>(p, session, id, out, true);
+        let words = output_view_opt::<S>(p, session, Some(id), out, shared, true);
         let (sess, cid) = (session.to_owned(), id.to_owned());
         let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| super::plain::clean(&current_output(s, &c)).into_owned());
         let rule = matches!(fold, ConsoleFold::Command(_));
@@ -647,7 +649,7 @@ pub(crate) fn script_console<S: TimelineHost>(
             let shown = if formatted.is_empty() { raw } else { formatted.as_str() };
             let w = match json_len {
                 Some(n) if shown.len() <= MAX_SYNTAX_BYTES => highlighted_code::<S>(p, shown, "json", n),
-                _ => output_view_opt::<S>(p, session, call_id, shown, true),
+                _ => output_view_opt::<S>(p, session, call_id, shown, None, true),
             };
             (p.layer1, opencode_i18n::t!("ui.tool.execute.copyOutput"), w)
         };
@@ -682,6 +684,13 @@ pub fn current_output<'a, S: TimelineHost>(s: &'a S, c: &Call<'a>) -> Cow<'a, st
     }
 }
 
+fn current_output_shared<'a, S: TimelineHost>(s: &'a S, c: &Call<'a>) -> (Cow<'a, str>, Option<Arc<str>>) {
+    match follow(c, |_| false).and_then(|(id, _)| s.shell_output(id)).filter(|s| !s.is_empty()) {
+        Some(live) => (Cow::Borrowed(live), None),
+        None => (output(c), c.payload.output_arc(c.status)),
+    }
+}
+
 /// O(1) uncompressed byte length of [`current_output`] without decompressing cold payloads.
 pub fn current_output_len<S: TimelineHost>(s: &S, c: &Call<'_>) -> usize {
     match follow(c, |_| false).and_then(|(id, _)| s.shell_output(id)).filter(|s| !s.is_empty()) {
@@ -691,7 +700,7 @@ pub fn current_output_len<S: TimelineHost>(s: &S, c: &Call<'_>) -> usize {
 }
 
 pub fn output_view<S: TimelineHost>(p: &Pal, session: &str, id: &str, raw: &str, shell: bool) -> El {
-    output_view_opt::<S>(p, session, Some(id), raw, shell)
+    output_view_opt::<S>(p, session, Some(id), raw, None, shell)
 }
 
 #[inline(never)]
@@ -709,17 +718,16 @@ fn excerpt_card_frame(p: &Pal, bytes: usize, save_btn: Option<El>, body_el: El) 
     col().w_full().padding(12.0).radius(6.0).fill(p.bg_base).border(0.5, p.ring).gap(4.0).child(head).child(body_el)
 }
 
-fn output_view_opt<S: TimelineHost>(p: &Pal, session: &str, id: Option<&str>, raw: &str, shell: bool) -> El {
+fn output_view_opt<S: TimelineHost>(p: &Pal, session: &str, id: Option<&str>, raw: &str, shared: Option<Arc<str>>, shell: bool) -> El {
     let (font, ink, lh) = if shell { (TOOL_CODE, p.muted, 20.0) } else { (crate::style::MD, p.text, 22.4) };
-    let view = |t: &str| log::visible::<S>(p, t, font, ink, shell, lh);
     match Excerpt::new(raw) {
-        Excerpt::Whole(t) => view(t),
+        Excerpt::Whole(t) => log::visible_shared::<S>(p, t, shared, font, ink, shell, lh),
         Excerpt::Ends { first, last, bytes } => {
             let save_btn = id.map(|id| {
                 let (session, id) = (session.to_owned(), id.to_owned());
                 save_raw_button_face(p).on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &id, tx))
             });
-            excerpt_card_frame(p, bytes, save_btn, view(&format!("{first}\n…\n{last}")))
+            excerpt_card_frame(p, bytes, save_btn, log::visible::<S>(p, &format!("{first}\n…\n{last}"), font, ink, shell, lh))
         }
     }
 }
