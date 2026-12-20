@@ -1,5 +1,9 @@
 //! Row layout editor modal for New navigation's `Row details -> Custom`
 //! (`packages/app/src/shell/navigation/layout-editor.tsx`, `opencode#67795`).
+//!
+//! On split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), the editor modal UI
+//! and mutations sit behind `#[rune::split("shell_dialogs")]` in
+//! `crate::view::move_recovery::split`.
 
 use opencode_feature_settings::new_navigation::RowDetails;
 use opencode_feature_settings::row_layout::{FormItem, ItemForm, Lane, RowItem, RowLayout};
@@ -23,6 +27,28 @@ const LANE_HEAD: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 const SUB_META: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 
 pub fn open(s: &mut App, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        open_impl(s, tx);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if !crate::view::move_recovery::split::is_settings_open(s, false) {
+            close(s, tx);
+            return;
+        }
+        if !crate::view::move_recovery::split::dock_shown(s, false)
+            && let Some(m) = crate::view::move_recovery::split::ready_module(s)
+        {
+            let _cleared = crate::view::move_recovery::split::cancel_pending_layout(s, Some(tx));
+            (m.layout_editor_open)(s, tx);
+            return;
+        }
+        crate::view::move_recovery::split::request_layout_open(s, tx);
+    }
+}
+
+pub(crate) fn open_impl(s: &mut App, tx: &mut Tx) {
     let initial = s.settings.new_navigation.row_layout.clone().unwrap_or_else(RowLayout::default_custom);
     super::state_mut(s).layout_editor = Some(initial);
     s.on_overlay_opened(OVERLAY_ID, None);
@@ -30,6 +56,34 @@ pub fn open(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn close(s: &mut App, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        close_impl(s, tx);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let cleared = crate::view::move_recovery::split::cancel_pending_layout(s, Some(tx));
+        let has = s
+            .kernel
+            .slots
+            .try_untracked(&super::NEW_NAV)
+            .is_some_and(|n| n.layout_editor.is_some());
+        if !cleared && !has {
+            return;
+        }
+        if has && let Some(m) = crate::view::move_recovery::split::ready_module(s) {
+            (m.layout_editor_close)(s, tx);
+            return;
+        }
+        if has {
+            super::state_mut(s).layout_editor = None;
+        }
+        s.on_overlay_closed(OVERLAY_ID);
+        tx.instant();
+    }
+}
+
+pub(crate) fn close_impl(s: &mut App, tx: &mut Tx) {
     super::state_mut(s).layout_editor = None;
     s.on_overlay_closed(OVERLAY_ID);
     tx.instant();
@@ -185,6 +239,35 @@ fn lane_view(s: &App, p: &Pal, layout: &RowLayout, lane: Lane) -> El {
 }
 
 pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_impl(s, p, cx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if crate::view::move_recovery::split::has_pending_layout(s) {
+            return crate::view::move_recovery::split::render_layout_editor(s, p, cx);
+        }
+        if super::state(s).layout_editor.is_none() {
+            return Vec::new();
+        }
+        if !crate::view::move_recovery::split::is_settings_open(s, true) {
+            crate::view::move_recovery::split::schedule_layout_close(s);
+            return Vec::new();
+        }
+        let blocked = crate::view::move_recovery::split::dock_shown(s, true);
+        crate::view::move_recovery::split::maybe_sync_layout_escape(s, blocked);
+        if blocked {
+            return Vec::new();
+        }
+        match crate::view::move_recovery::split::ready_tracked(s) {
+            Some(m) => (m.layout_editor_view)(s, p, cx),
+            None => Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let Some(layout) = super::state(s).layout_editor.as_ref() else {
         return Vec::new();
     };
