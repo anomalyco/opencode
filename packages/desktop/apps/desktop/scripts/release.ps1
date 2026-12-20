@@ -386,8 +386,10 @@ switch ($pgoMode) {
     }
 }
 
-$prevEncodedRustflags = [Environment]::GetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS')
-$prevRustflags = [Environment]::GetEnvironmentVariable('RUSTFLAGS')
+$hadEncodedRustflags = Test-Path -LiteralPath 'Env:CARGO_ENCODED_RUSTFLAGS'
+$hadRustflags = Test-Path -LiteralPath 'Env:RUSTFLAGS'
+$prevEncodedRustflags = if ($hadEncodedRustflags) { [Environment]::GetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS') } else { $null }
+$prevRustflags = if ($hadRustflags) { [Environment]::GetEnvironmentVariable('RUSTFLAGS') } else { $null }
 $prevBuildRustflags = [Environment]::GetEnvironmentVariable('CARGO_BUILD_RUSTFLAGS')
 $hasEncodedRustflags = -not [string]::IsNullOrEmpty($prevEncodedRustflags)
 $hasRustflags = -not [string]::IsNullOrEmpty($prevRustflags)
@@ -396,6 +398,19 @@ $setRustflags = $false
 $prevRustcWrapper = [Environment]::GetEnvironmentVariable('RUSTC_WRAPPER')
 $setRustcWrapper = $false
 try {
+    # PowerShell 7.5+ (.NET 9+) can retain explicitly empty (`""`) Windows environment variables
+    # (for example after `SetEnvironmentVariable(name, $null)`). Cargo treats an empty global
+    # `CARGO_ENCODED_RUSTFLAGS` or `RUSTFLAGS` as an active override that suppresses
+    # `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` and `.cargo/config.toml`'s hybrid CRT flags, so remove
+    # them for the duration of the build and restore their exact original state in `finally`.
+    if ($hadEncodedRustflags -and -not $hasEncodedRustflags) {
+        Remove-Item -LiteralPath 'Env:CARGO_ENCODED_RUSTFLAGS' -ErrorAction SilentlyContinue
+        $setEncodedRustflags = $true
+    }
+    if ($hadRustflags -and -not $hasRustflags) {
+        Remove-Item -LiteralPath 'Env:RUSTFLAGS' -ErrorAction SilentlyContinue
+        $setRustflags = $true
+    }
     $flags = @(
         switch ($pgoMode) {
             'instrument' { "-Cprofile-generate=$rawDir" }
@@ -413,7 +428,15 @@ try {
     )
     $profileEnv = $Profile.ToUpperInvariant() -replace '-', '_'
     $profileDebug = [Environment]::GetEnvironmentVariable("CARGO_PROFILE_${profileEnv}_DEBUG")
+    # `release-thin` and `release-quick` inherit from `release` in Cargo.toml; a profile-specific
+    # env var still takes precedence over `CARGO_PROFILE_RELEASE_*` when non-empty.
+    if ([string]::IsNullOrWhiteSpace($profileDebug) -and $Profile -ne 'release') {
+        $profileDebug = [Environment]::GetEnvironmentVariable('CARGO_PROFILE_RELEASE_DEBUG')
+    }
     $profileDebugAssert = [Environment]::GetEnvironmentVariable("CARGO_PROFILE_${profileEnv}_DEBUG_ASSERTIONS")
+    if ([string]::IsNullOrWhiteSpace($profileDebugAssert) -and $Profile -ne 'release') {
+        $profileDebugAssert = [Environment]::GetEnvironmentVariable('CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS')
+    }
     $hasProfileDebug = (-not [string]::IsNullOrWhiteSpace($profileDebug) -and $profileDebug.Trim().ToLowerInvariant() -notin @('0', 'false', 'none')) -or
         (-not [string]::IsNullOrWhiteSpace($profileDebugAssert) -and $profileDebugAssert.Trim().ToLowerInvariant() -in @('1', 'true', 'yes', 'on'))
     $encodedState = Get-RustflagsState $prevEncodedRustflags $true
@@ -580,15 +603,15 @@ try {
 } finally {
     [Environment]::SetEnvironmentVariable($name, $before)
     if ($setEncodedRustflags) {
-        if ([string]::IsNullOrEmpty($prevEncodedRustflags)) {
-            Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+        if (-not $hadEncodedRustflags) {
+            Remove-Item -LiteralPath 'Env:CARGO_ENCODED_RUSTFLAGS' -ErrorAction SilentlyContinue
         } else {
             [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $prevEncodedRustflags)
         }
     }
     if ($setRustflags) {
-        if ([string]::IsNullOrEmpty($prevRustflags)) {
-            Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+        if (-not $hadRustflags) {
+            Remove-Item -LiteralPath 'Env:RUSTFLAGS' -ErrorAction SilentlyContinue
         } else {
             [Environment]::SetEnvironmentVariable('RUSTFLAGS', $prevRustflags)
         }

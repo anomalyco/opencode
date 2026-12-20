@@ -32,8 +32,13 @@
 # -> ``, active `CARGO_HOME/git/checkouts/<repo>-<hash>/<rev>` -> `<repo>`, with relative `cargo`,
 # `registry`, and `git` fallbacks) without affecting `include_str!` / `include_bytes!` reads or
 # `CARGO_MANIFEST_DIR`. Uses pure-Bash string ops and globs (zero forks per compile unit for normal
-# canonical absolute invocation paths) and skips proc-macros, compiler probes, kept-symbol builds,
-# debuginfo / debug-assertions units, and invocations that already pass `--remap-path-prefix`.
+# canonical absolute invocation paths; the existing `uname -sm` fallback still forks only when
+# `OSTYPE`/`HOSTTYPE` do not identify the host) and skips proc-macros, compiler probes, kept-symbol
+# builds, debuginfo / debug-assertions units, and invocations that already pass
+# `--remap-path-prefix`. Git repo names containing `=` fall back to the generic `git` mapping.
+# Also passes straight through (no injected flags or `RUSTC_BOOTSTRAP`) when
+# `RUSTC_WORKSPACE_WRAPPER` or `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` is non-empty, since Cargo then
+# passes the inner wrapper as `$1` (matching `rustc-share-generics.rs`).
 #
 # Opt-outs:
 #   OPENCODE_RUNE_SHARE_GENERICS=0  disable `-Zshare-generics=yes`
@@ -50,6 +55,9 @@
 set -euo pipefail
 rustc=$1
 shift
+if [ -n "${RUSTC_WORKSPACE_WRAPPER:-}" ] || [ -n "${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER:-}" ]; then
+  exec "$rustc" ${1+"$@"}
+fi
 unit=0
 fat_lto=0
 has_share_generics=0
@@ -257,7 +265,12 @@ if [ "${OPENCODE_RUNE_REMAP_PATHS:-1}" = 1 ] \
                 h4="$h$h$h$h"
                 repo_name=${repo_dir%-$h4$h4$h4$h4}
                 [ -n "$repo_name" ] || repo_name=$repo_dir
-                extra+=("--remap-path-prefix=$cargo_home/git/checkouts/$repo_dir/$rev_dir=$repo_name")
+                # `rustc` splits `--remap-path-prefix` on the last `=`; fall back to `git` if the
+                # destination repo name itself contains `=`.
+                case "$repo_name" in
+                  *=*) ;;
+                  *) extra+=("--remap-path-prefix=$cargo_home/git/checkouts/$repo_dir/$rev_dir=$repo_name") ;;
+                esac
               fi
               ;;
           esac
