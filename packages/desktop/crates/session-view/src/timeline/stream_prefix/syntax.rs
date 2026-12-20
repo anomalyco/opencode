@@ -70,22 +70,34 @@ pub(super) fn seam_margin(
     }
 }
 
-pub(super) fn leading_indent(line: &str) -> (usize, &str) {
-    let bytes = line.as_bytes();
-    let (mut cols, mut i) = (0usize, 0usize);
+fn leading_indent_from(
+    bytes: &[u8],
+    mut i: usize,
+    col: usize,
+    partial_tab: usize,
+) -> (usize, usize, usize) {
+    let (mut cols, mut c) = (partial_tab, col + partial_tab);
     while i < bytes.len() {
         match bytes[i] {
             b' ' => {
                 cols += 1;
+                c += 1;
                 i += 1;
             }
             b'\t' => {
-                cols += 4 - (cols % 4);
+                let step = 4 - (c % 4);
+                cols += step;
+                c += step;
                 i += 1;
             }
             _ => break,
         }
     }
+    (cols, i, c)
+}
+
+pub(super) fn leading_indent(line: &str) -> (usize, &str) {
+    let (cols, i, _) = leading_indent_from(line.as_bytes(), 0, 0, 0);
     (cols, &line[i..])
 }
 
@@ -186,7 +198,8 @@ pub(super) fn list_marker(line_indent: usize, rest: &str) -> Option<ListMarker<'
             return None;
         }
     };
-    let (sp_cols, after) = leading_indent(&rest[marker_len..]);
+    let (sp_cols, after_i, _) = leading_indent_from(b, marker_len, line_indent + marker_len, 0);
+    let after = &rest[after_i..];
     let col = line_indent
         + marker_len
         + if after.is_empty() || sp_cols >= 5 {
@@ -203,31 +216,38 @@ pub(super) fn list_marker(line_indent: usize, rest: &str) -> Option<ListMarker<'
     })
 }
 
-pub(super) fn strip_blockquote_prefix(mut rest: &str) -> (usize, &str) {
-    let mut depth = 0usize;
-    loop {
-        let (sp, next) = leading_indent(rest);
-        let Some(after) = (sp <= 3).then(|| next.strip_prefix('>')).flatten() else {
-            return (depth, rest);
-        };
+/// Strips up to `max_depth` CommonMark blockquote markers (`>`) using 4-column tab stops,
+/// returning `(stripped_depth, inner_indent, inner_rest)` where `inner_indent` preserves the
+/// remaining columns of a partially consumed tab after the final `>`.
+pub(super) fn strip_blockquote_cols(line: &str, max_depth: usize) -> (usize, usize, &str) {
+    let bytes = line.as_bytes();
+    let (mut pos, mut col, mut partial_tab, mut depth) = (0usize, 0usize, 0usize, 0usize);
+    while depth < max_depth {
+        let (sp, i, c) = leading_indent_from(bytes, pos, col, partial_tab);
+        if sp > 3 || i >= bytes.len() || bytes[i] != b'>' {
+            return (depth, sp, &line[i..]);
+        }
         depth += 1;
-        rest = after
-            .strip_prefix(' ')
-            .or_else(|| after.strip_prefix('\t'))
-            .unwrap_or(after);
+        pos = i + 1;
+        col = c + 1;
+        partial_tab = 0;
+        if pos < bytes.len() {
+            match bytes[pos] {
+                b' ' => {
+                    pos += 1;
+                    col += 1;
+                }
+                b'\t' => {
+                    partial_tab = 3 - (col % 4);
+                    pos += 1;
+                    col += 1;
+                }
+                _ => {}
+            }
+        }
     }
-}
-
-pub(super) fn strip_blockquote_exact(mut rest: &str, depth: usize) -> Option<&str> {
-    for _ in 0..depth {
-        let (sp, next) = leading_indent(rest);
-        let after = (sp <= 3).then(|| next.strip_prefix('>')).flatten()?;
-        rest = after
-            .strip_prefix(' ')
-            .or_else(|| after.strip_prefix('\t'))
-            .unwrap_or(after);
-    }
-    Some(rest)
+    let (inner_indent, i, _) = leading_indent_from(bytes, pos, col, partial_tab);
+    (depth, inner_indent, &line[i..])
 }
 
 /// Matches `rune-markdown/src/blocks/table.rs`'s `MAX_TABLE_COLUMNS`, single-backslash pipe
@@ -357,7 +377,7 @@ pub(super) fn list_child_bottom(after: &str, next: Option<&str>) -> Option<Block
         return None;
     }
     if after.starts_with('>') {
-        let (qi, qr) = leading_indent(strip_blockquote_prefix(after).1);
+        let (_, qi, qr) = strip_blockquote_cols(after, usize::MAX);
         if qi >= 4 || fence_open(qr).is_some() || starts_with_html_block(qr) {
             return None;
         }
@@ -375,13 +395,13 @@ pub(super) fn quote_child_bottom(
     next: Option<&str>,
     carry: Option<BlockKind>,
 ) -> BlockKind {
-    let inner = leading_indent(strip_blockquote_prefix(rest).1).1;
+    let inner = strip_blockquote_cols(rest, usize::MAX).2;
     // Trailing empty `>` lines preserve the previous quoted block's bottom margin (e.g. 24 pt Code).
     if inner.is_empty() {
         return carry.unwrap_or(BlockKind::Para);
     }
     let next_tbl = next.is_some_and(|l| {
-        let (ni, nr) = leading_indent(strip_blockquote_prefix(l).1);
+        let (_, ni, nr) = strip_blockquote_cols(l, usize::MAX);
         ni <= 3 && is_table_delimiter(nr)
     });
     child_bottom_kind(inner, next_tbl)
@@ -422,7 +442,7 @@ pub(super) fn is_plain_list_start(after: &str, next: Option<&str>) -> bool {
 pub(super) fn is_plain_quote_start(inner_rest: &str, next: Option<&str>) -> bool {
     is_plain_container_head(inner_rest)
         && !next.is_some_and(|l| {
-            let (ni, nr) = leading_indent(strip_blockquote_prefix(l).1);
+            let (_, ni, nr) = strip_blockquote_cols(l, usize::MAX);
             ni <= 3 && setext_level(nr).is_some()
         })
 }

@@ -23,7 +23,7 @@ use syntax::{
     is_plain_list_start, is_plain_quote_start, is_table_delimiter, is_thematic_break, lang_range,
     leading_indent, line_dir_and_rtl, list_child_bottom, list_marker, merge, nested_quote_bottom,
     quote_child_bottom, scan_hints, seam_margin, setext_level, starts_with_html_block,
-    strip_blockquote_exact, strip_blockquote_prefix, table_delimiter_cols, table_header_cols,
+    strip_blockquote_cols, table_delimiter_cols, table_header_cols,
     table_margin, table_pair_matches,
 };
 
@@ -308,6 +308,7 @@ impl Cursor {
     }
 
     fn step(&mut self, src: &str, line: &str, next: Option<&str>, guard: MathGuard) -> Option<()> {
+        if line.as_bytes().contains(&b'\r') { return None; }
         let line_start = self.pos;
         let (indent, rest) = leading_indent(line);
         let is_blank = rest.is_empty();
@@ -321,7 +322,8 @@ impl Cursor {
                         if indent - min_indent <= 3 && fence_close(rest, ch, len) { self.close_fence(src, lang, owner); }
                     }
                     FenceOwner::Quote { depth } => {
-                        let (inner_indent, inner_rest) = leading_indent(strip_blockquote_exact(line, depth)?);
+                        let (got, inner_indent, inner_rest) = strip_blockquote_cols(line, depth);
+                        if got < depth { return None; }
                         if inner_indent <= 3 && fence_close(inner_rest, ch, len) { self.close_fence(src, lang, owner); }
                     }
                     _ => {}
@@ -382,8 +384,7 @@ impl Cursor {
         let atx = atx_heading_level(rest);
 
         if is_quote {
-            let (q_depth, q_inner) = strip_blockquote_prefix(rest);
-            let (inner_indent, inner_rest) = leading_indent(q_inner);
+            let (q_depth, inner_indent, inner_rest) = strip_blockquote_cols(line, usize::MAX);
             if inner_indent >= 4 || starts_with_html_block(inner_rest) { return None; }
             if let Some(fence) = fence_open(inner_rest) {
                 if inside_list { return None; }
@@ -422,7 +423,7 @@ impl Cursor {
             else { BlockKind::Para };
             let safe_start = indent == 0 && line_start >= MIN_PREFIX_BYTES && match cur_kind {
                 BlockKind::List => self.prev_block != Some(BlockKind::List) && list_match.is_some_and(|m| is_plain_list_start(m.after, next)),
-                BlockKind::Quote => is_plain_quote_start(leading_indent(strip_blockquote_prefix(rest).1).1, next),
+                BlockKind::Quote => is_plain_quote_start(strip_blockquote_cols(line, usize::MAX).2, next),
                 _ => !rest.starts_with("!["),
             };
             if safe_start { self.seam(cur_kind); }

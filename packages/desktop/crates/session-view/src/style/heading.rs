@@ -178,12 +178,14 @@ fn has_blank_bracket(text: &str) -> bool {
 /// (which drops empty headings) or open a masked multi-line display equation.
 fn maybe_empty_inline(text: &str) -> bool {
     let bytes = text.as_bytes();
-    memchr::memchr(b'<', bytes).is_some()
+    let trimmed = text.trim();
+    trimmed.is_empty()
+        || trimmed == "\\"
+        || memchr::memchr(b'<', bytes).is_some()
         || text.contains("![")
         || has_blank_bracket(text)
         || (memchr::memchr(b'&', bytes).is_some() && memchr::memchr(b';', bytes).is_some())
         || is_display_math_opener(trim_end_ws(bytes))
-        || (!text.is_ascii() && text.trim().is_empty())
 }
 
 fn match_blockquote(bytes: &[u8], cur: LineCur) -> Option<LineCur> {
@@ -518,6 +520,11 @@ pub(super) fn scan_min_heading_level(src: &str) -> HeadingScan {
             }
 
             if all_matched && in_para && is_table_delim_like(trim_end_ws(rest)) {
+                // If `rune-markdown` rejects the table (mismatched column count), a delimiter line
+                // starting with `- ` / `-\t` falls through and opens a list item (e.g. `- | ---`).
+                if match_list_marker(bytes, cur).is_some() {
+                    return taint_scan(bytes, line_start, min_level);
+                }
                 st.leaf = ScanLeaf::MaybeTable;
                 continue 'lines;
             }
