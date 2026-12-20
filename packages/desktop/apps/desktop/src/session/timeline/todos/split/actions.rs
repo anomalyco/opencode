@@ -256,7 +256,7 @@ pub(super) fn dismiss_todos(s: &mut App) {
 }
 
 pub(super) fn todos_overlay_is_open(s: &App) -> bool {
-    if !crate::pill_menu::is_open(s, PillMenu::Todos) {
+    if !crate::pill_menu::is_open(s, PillMenu::Todos) || s.settings_open() {
         return false;
     }
     let Route::Session { id, .. } = &*s.route else {
@@ -265,9 +265,6 @@ pub(super) fn todos_overlay_is_open(s: &App) -> bool {
     let split = s.kernel.slots.get(&SESSION_OVERLAYS_SPLIT);
     if split.phase == LoadPhase::Initialized {
         return true;
-    }
-    if s.settings_open() {
-        return false;
     }
     if let Some(valid) = split.lazy.check_todo_panel(s, true) {
         if !valid || split.slot.value().is_some() {
