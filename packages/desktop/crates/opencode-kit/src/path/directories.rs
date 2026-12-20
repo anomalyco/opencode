@@ -2,7 +2,8 @@
 //! separators and ASCII case, then `path::same` checks candidates: Unix case sensitivity,
 //! Windows/UNC spelling, whitespace and root/trailing-separator rules stay unchanged.
 
-use std::hash::{DefaultHasher, Hasher};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, DefaultHasher, Hasher};
 
 #[derive(Default)]
 pub struct Directories {
@@ -12,12 +13,134 @@ pub struct Directories {
 
 fn trimmed(path: &str) -> &str { super::trim(path.trim()) }
 
+fn write_folded(hash: &mut impl Hasher, path: &str) {
+    let bytes = path.as_bytes();
+    if bytes.iter().all(|&b| b != b'\\' && !b.is_ascii_uppercase()) {
+        hash.write(bytes);
+        return;
+    }
+    let mut buf = [0_u8; 128];
+    for chunk in bytes.chunks(buf.len()) {
+        for (dst, &byte) in buf.iter_mut().zip(chunk) {
+            *dst = if byte == b'\\' { b'/' } else { byte.to_ascii_lowercase() };
+        }
+        hash.write(&buf[..chunk.len()]);
+    }
+}
+
 fn bucket(path: &str) -> u64 {
     let mut hash = DefaultHasher::new();
-    for byte in path.bytes() {
-        hash.write_u8(if byte == b'\\' { b'/' } else { byte.to_ascii_lowercase() });
-    }
+    write_folded(&mut hash, path);
     hash.finish()
+}
+
+enum Bucket {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+/// Deduplicates owned paths by [`super::trim`] + [`super::same`] in insertion order.
+/// Stays allocation-free (linear scan) through 8 entries, then switches to a per-instance
+/// seeded SipHash-1-3 bucket table so large worktree lists parse in `O(N)` time.
+#[derive(Default)]
+pub(crate) struct PathDedup {
+    entries: Vec<String>,
+    buckets: rune_core::HashMap<u64, Bucket>,
+    state: RandomState,
+}
+
+impl PathDedup {
+    const LINEAR_LIMIT: usize = 8;
+
+    fn hash_key(&self, trimmed: &str) -> u64 {
+        let mut hash = self.state.build_hasher();
+        write_folded(&mut hash, trimmed);
+        hash.finish()
+    }
+
+    fn insert_bucket(buckets: &mut rune_core::HashMap<u64, Bucket>, key: u64, idx: usize) {
+        if let Some(slot) = buckets.get_mut(&key) {
+            match slot {
+                Bucket::One(first) => *slot = Bucket::Many(vec![*first, idx]),
+                Bucket::Many(list) => list.push(idx),
+            }
+            return;
+        }
+        buckets.insert(key, Bucket::One(idx));
+    }
+
+    fn ensure_indexed(&mut self) {
+        if !self.buckets.is_empty() {
+            return;
+        }
+        for (i, entry) in self.entries.iter().enumerate() {
+            let key = self.hash_key(super::trim(entry));
+            Self::insert_bucket(&mut self.buckets, key, i);
+        }
+    }
+
+    fn contains_key(&self, key: u64, trimmed: &str) -> bool {
+        let Some(slot) = self.buckets.get(&key) else {
+            return false;
+        };
+        match slot {
+            Bucket::One(i) => super::same(super::trim(&self.entries[*i]), trimmed),
+            Bucket::Many(list) => list.iter().any(|&i| super::same(super::trim(&self.entries[i]), trimmed)),
+        }
+    }
+
+    pub(crate) fn insert_with(&mut self, trimmed: &str, make: impl FnOnce() -> String) -> bool {
+        if self.buckets.is_empty() && self.entries.len() < Self::LINEAR_LIMIT {
+            if self.entries.iter().any(|x| super::same(super::trim(x), trimmed)) {
+                return false;
+            }
+            self.entries.push(make());
+            return true;
+        }
+        self.ensure_indexed();
+        let key = self.hash_key(trimmed);
+        if self.contains_key(key, trimmed) {
+            return false;
+        }
+        let idx = self.entries.len();
+        self.entries.push(make());
+        Self::insert_bucket(&mut self.buckets, key, idx);
+        true
+    }
+
+    pub(crate) fn insert_owned(&mut self, value: String) -> bool {
+        let is_dup_or_key = {
+            let trimmed = super::trim(&value);
+            if self.buckets.is_empty() && self.entries.len() < Self::LINEAR_LIMIT {
+                if self.entries.iter().any(|x| super::same(super::trim(x), trimmed)) {
+                    return false;
+                }
+                None
+            } else {
+                Some(self.hash_key(trimmed))
+            }
+        };
+        match is_dup_or_key {
+            None => {
+                self.entries.push(value);
+                true
+            }
+            Some(key) => {
+                self.ensure_indexed();
+                if self.contains_key(key, super::trim(&value)) {
+                    return false;
+                }
+                let idx = self.entries.len();
+                self.entries.push(value);
+                Self::insert_bucket(&mut self.buckets, key, idx);
+                true
+            }
+        }
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<String> {
+        self.entries
+    }
 }
 
 impl From<Vec<String>> for Directories {
