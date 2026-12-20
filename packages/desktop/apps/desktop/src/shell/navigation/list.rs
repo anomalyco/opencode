@@ -331,12 +331,28 @@ pub fn view(s: &App, p: &Pal) -> El {
         } else {
             None
         };
+        // In Group by Project, show a `Projects` section header above the project groups.
+        let first_proj_hdr = lines.iter().position(|l| {
+            matches!(l, NavLine::Header { sec } if matches!(list_view.sections[*sec as usize].heading, Some(SectionHeading::Project { .. })))
+        });
+        // List options live on the first automatic section header (`Projects` when Group by
+        // Project leads, otherwise the first non-Pinned, non-User section header); fall back to
+        // `list_header` if none.
+        let options_hdr = lines.iter().position(|l| {
+            matches!(l, NavLine::Header { sec } if !matches!(list_view.sections[*sec as usize].kind, SectionKind::Pinned | SectionKind::User))
+        });
+        let projects_hdr_options = first_proj_hdr.is_some() && options_hdr == first_proj_hdr;
+        let projects_collapsed = super::state(s).collapsed.contains("projects");
+        let fallback_header = options_hdr.is_none().then(|| section_head::list_header(s, p));
         let mut y = if band.is_some() && pinned.is_some() {
             rune::memo::layout_with("pinned-area", |r| r[3].max(0.0).round() as i32).unwrap_or(0) as f32
         } else {
             0.0_f32
-        } + crate::view::sidebar::section_head::H + crate::view::sidebar::section_head::LIST_HEADER_GAP;
-        // The list's Sessions header holds List options, below the pins, as side tabs' does.
+        } + if fallback_header.is_some() {
+            section_head::H + section_head::LIST_HEADER_GAP
+        } else {
+            0.0
+        };
         let mut first_block = true;
         let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);
         let selected_key = input.selected.as_deref();
@@ -369,7 +385,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             .pb(8.0)
             .motion(crate::view::sidebar::row_motion::GLIDE)
             .children(pinned)
-            .child(crate::view::sidebar::section_head::list_header(s, p));
+            .children(fallback_header);
         let mut block_gap_run: Option<(u32, f32)> = None;
         let mut i = 0;
         while i < lines.len() {
@@ -380,8 +396,66 @@ pub fn view(s: &App, p: &Pal) -> El {
                 i = sec_end;
                 continue;
             }
-            let is_first = first_block;
-            let above = if is_first { 0.0 } else { section_head::GROUP_GAP };
+            let after_projects_hdr = first_proj_hdr == Some(i);
+            if after_projects_hdr {
+                blocks = flush_blocks(blocks, &mut block_gap_run);
+                let above_proj = if first_block { 0.0 } else { section_head::GROUP_GAP };
+                first_block = false;
+                y += above_proj + section_head::H;
+                let proj_sessions: usize = list_view
+                    .sections
+                    .iter()
+                    .filter(|sec| matches!(sec.heading, Some(SectionHeading::Project { .. })))
+                    .map(|sec| sec.hidden_sessions.len() + sec.rows.len())
+                    .sum();
+                let proj_hdr = section_head::motion(
+                    row()
+                        .key("nav-projects-header")
+                        .role("button")
+                        .label_static(t!("home.projects"))
+                        .expanded(!projects_collapsed)
+                        .w_full()
+                        .h(section_head::H)
+                        .mt(above_proj)
+                        .pl(section_head::PAD_START)
+                        .gap(section_head::GAP)
+                        .center_y()
+                        .radius(section_head::RADIUS)
+                        .hover(p.hover)
+                        .focus_inset(p),
+                )
+                .on_press(|s: &mut App, _: &mut Tx| {
+                    let c = &mut super::state_mut(s).collapsed;
+                    if !c.remove("projects") {
+                        c.insert("projects".to_owned());
+                    }
+                })
+                .child(section_head::heading(t!("home.projects").to_owned(), section_head::heading_ink(p), Some(p.muted), false))
+                .children(section_head::folded_count(s, p, projects_collapsed, proj_sessions))
+                .child(el().grow(1.0));
+                let (proj_hdr, pad_end) = section_head::end(
+                    s,
+                    p,
+                    proj_hdr,
+                    section_head::tail(crate::view::sidebar::sections::head_end_slot(p, None, false)),
+                    false,
+                    projects_hdr_options,
+                    projects_collapsed,
+                );
+                blocks = blocks.child(proj_hdr.pr(pad_end));
+            }
+            if projects_collapsed && matches!(section.heading, Some(SectionHeading::Project { .. })) {
+                i = sec_end;
+                continue;
+            }
+            let is_first = first_block || after_projects_hdr;
+            let above = if after_projects_hdr {
+                ROW_GAP
+            } else if first_block {
+                0.0
+            } else {
+                section_head::GROUP_GAP
+            };
             first_block = false;
             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
             let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
@@ -438,9 +512,10 @@ pub fn view(s: &App, p: &Pal) -> El {
             while i < sec_end {
                 match lines[i] {
                     NavLine::Header { .. } => {
+                        let options = !projects_hdr_options && options_hdr == Some(i);
                         let el = match &section.heading {
                             Some(SectionHeading::User { id, name }) => user_header(s, p, section, id, name),
-                            _ => render_section_header(s, p, section),
+                            _ => render_section_header(s, p, section, options),
                         };
                         header = Some(el.focus_return("nav-sessions-panes"));
                         y += header_h;
@@ -478,7 +553,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                 rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
             }
             let rows = (!rows.is_empty()).then_some(rows);
-            let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0);
+            let rail = matches!(section.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
+                .then_some(p.border_muted);
+            let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail);
             blocks = blocks.child(match section.heading {
                 Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),
                 _ => block,
@@ -507,7 +584,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             .ml(-INSET_START)
             .mb(-10.0)
             .pb(10.0)
-            .child(render_section_header(s, p, sec));
+            .child(render_section_header(s, p, sec, false));
         if !sec.rows.is_empty() {
             let rows = render_section_rows(s, p, sec, input.selected.as_deref(), shown, &input.servers, &settings.row_actions);
             tray = tray.child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
