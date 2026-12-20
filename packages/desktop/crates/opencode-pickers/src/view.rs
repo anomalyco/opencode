@@ -567,10 +567,10 @@ fn effort_trigger_wrap(button: El, shown: bool) -> El {
     } else {
         button.group_opacity(0.0, 1.0)
     };
-    el().key("effort-slot")
-        .hover_group_focus()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .child(button)
+    // Plain wrapper so `button.group_opacity` inherits the composer's pointer-only hover group
+    // (while still showing on its own keyboard focus) and `shell_hidden` keeps its own opacity
+    // motion without overwriting `button`'s instant cut.
+    el().key("effort-slot").child(button)
 }
 
 /// The effort's button. "Default", the absence of a choice, shows only while the pointer is
@@ -586,8 +586,7 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
     let shown = opencode_ui::style::hover_none()
         || !default
-        || s.pickers().open() == Some(Kind::Effort)
-        || s.pickers().composer_hovered;
+        || s.pickers().open() == Some(Kind::Effort);
     effort_trigger_wrap(button, shown)
 }
 

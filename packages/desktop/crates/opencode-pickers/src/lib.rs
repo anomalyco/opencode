@@ -205,9 +205,6 @@ pub struct PickersState {
     pub presets_store: ModelPresetsStore,
     /// Manage models, while it's open.
     pub manage: Option<manage::Manage>,
-    /// Whether the pointer is currently over the composer box (used to reveal the default effort
-    /// chip without lighting on prompt keyboard focus, `editor.css:87`).
-    pub composer_hovered: bool,
     /// Provider groups folded shut in the narrow/mobile model picker drawer (cleared on close).
     pub collapsed_providers: FxHashSet<String>,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
