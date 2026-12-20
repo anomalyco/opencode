@@ -469,26 +469,22 @@ enum Detail {
     Percent,
     Tokens,
     Cost,
-    /// Root session's descendant spend breakdown (`$0.45 sub`), gated with [`COST`].
-    Sub,
 }
 
-/// The indicator in `room` cells: the subagent breakdown goes first, then the cost (and both cost parts below
-/// [`NARROW`] columns), then the tokens, then the percent and the ring, leaving nothing.
+/// The indicator in `room` cells: cost first (and omitted below [`NARROW`] columns), then tokens, then percent, then
+/// ring, leaving nothing.
 fn fitted_in(snapshot: Snapshot, width: u16, room: usize, sidebar: bool, show_cost: bool, glyphs: Glyphs) -> Vec<Span> {
     let fits = |spans: &Vec<Span>| spans.iter().map(|span| span.text.width()).sum::<usize>() <= room;
-    let allow_cost = show_cost && width >= NARROW;
-    let cost = if allow_cost && snapshot.cost.is_finite() && snapshot.cost > 0.0 { snapshot.cost } else { 0.0 };
-    let subagent_cost = if allow_cost && cost > 0.0 && snapshot.subagent_cost.is_finite() {
-        snapshot.subagent_cost.max(0.0)
+    let cost = if show_cost && width >= NARROW && snapshot.cost.is_finite() && snapshot.cost > 0.0 {
+        snapshot.cost
     } else {
         0.0
     };
-    let first = if sidebar { Detail::Ring } else { Detail::Sub };
-    [Detail::Sub, Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
+    let first = if sidebar { Detail::Ring } else { Detail::Cost };
+    [Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
         .into_iter()
         .filter(|detail| *detail <= first && (!sidebar || *detail == Detail::Ring))
-        .map(|detail| indicator(snapshot.usage, cost, subagent_cost, detail, glyphs))
+        .map(|detail| indicator(snapshot.usage, cost, detail, glyphs))
         .find(fits)
         .unwrap_or_default()
 }
@@ -499,9 +495,9 @@ fn room(width: u16) -> usize {
     (width - (width / 2).min(28)) as usize
 }
 
-/// The usage up to `detail`: the ring, then `429k $3.1k  $0.45 sub`, with the percent before them once the context
-/// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
-fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
+/// The usage up to `detail`: the ring, then `429k $3.1k`, with the percent before them once the context nears full:
+/// `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
+fn indicator(usage: Option<Usage>, cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
     let ring = percent.map(|percent| glyphs.ring(percent));
     let lead = percent
@@ -514,8 +510,6 @@ fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail
             .flatten()
             .collect();
     let figures = (!figures.is_empty()).then(|| Span::new(figures.join(" ")));
-    let sub = (detail >= Detail::Sub && subagent_cost.is_finite() && subagent_cost > 0.0)
-        .then(|| Span::new(format!("{} sub", short_money(subagent_cost))));
     let mut spans = Vec::new();
     let mut push = |span: Option<Span>, gap: &'static str| {
         let Some(span) = span else { return };
@@ -527,7 +521,6 @@ fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail
     push(ring, " ");
     push(lead, " ");
     push(figures, " ");
-    push(sub, "  ");
     spans
 }
 
@@ -812,7 +805,7 @@ mod tests {
                 cache_hit_percent: None,
                 cold_start: false,
             });
-            let spans = indicator(usage, 1.0, 0.0, Detail::Cost, Glyphs::Quarters);
+            let spans = indicator(usage, 1.0, Detail::Cost, Glyphs::Quarters);
             let lead = spans.iter().find(|span| span.text == format!("{percent}%"));
             let error = lead.is_some_and(|span| span.fg == Some("text.feedback.error.base".into()));
             assert_eq!(lead.is_some(), percent >= NEAR, "{percent}");
@@ -826,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn the_indicator_fits_its_room_and_drops_extras_then_cost_first() {
+    fn the_indicator_fits_its_room_and_drops_cost_first() {
         let plain = |spans: Vec<Span>| spans.into_iter().map(|span| span.text).collect::<String>();
         for (percent, cost, sub) in [(43, 3108.02, 42.5), (86, 3140.1, 0.0), (99, 0.0, 0.0), (12, 123_456.78, 1200.0)] {
             let usage = Usage {
@@ -838,25 +831,20 @@ mod tests {
             };
             let snapshot = Snapshot { usage: Some(usage), cost, subagent_cost: sub };
             for show in [false, true] {
-                let mut wider = (false, false, false);
+                let mut wider = (false, false);
                 for room in 0..=60 {
                     let text = plain(fitted_in(snapshot, 200, room, false, show, Glyphs::Quarters));
                     let has_tokens = text.contains(&compact(usage.tokens));
-                    let has_sub = text.contains(" sub");
                     let has_cost = text.contains(&short_money(cost));
                     assert!(text.width() <= room, "{room}: {text}");
                     assert!(!text.contains("cache"), "{room}: cache shown inline: {text}");
+                    assert!(!text.contains(" sub"), "{room}: subagent cost shown inline: {text}");
                     assert!(has_tokens || !has_cost || cost == 0.0, "{room}: cost went after tokens: {text}");
-                    if show && cost > 0.0 {
-                        assert!(has_cost || !has_sub, "{room}: sub outlived cost: {text}");
-                    } else {
+                    if !show || cost == 0.0 {
                         assert!(!text.contains('$'), "{room}: a cost not chosen: {text}");
                     }
-                    let shown = (has_tokens, show && cost > 0.0 && has_cost, has_sub);
-                    assert!(
-                        shown.0 >= wider.0 && shown.1 >= wider.1 && shown.2 >= wider.2,
-                        "{room}: more room shows less: {text}"
-                    );
+                    let shown = (has_tokens, show && cost > 0.0 && has_cost);
+                    assert!(shown.0 >= wider.0 && shown.1 >= wider.1, "{room}: more room shows less: {text}");
                     wider = shown;
                 }
                 let narrow = plain(fitted_in(snapshot, NARROW - 1, 60, false, show, Glyphs::Quarters));
@@ -864,7 +852,7 @@ mod tests {
                 assert!(!narrow.contains(" sub"), "{narrow}");
             }
         }
-        // Subagent breakdown matches TS labels (no leading `+`), and cache rate stays out of the inline footer.
+        // Cache rate and subagent breakdown stay out of the inline footer; the hover tooltip keeps them.
         let warm = Snapshot {
             usage: Some(Usage {
                 tokens: 100_100.0,
@@ -879,8 +867,7 @@ mod tests {
         let text = plain(fitted_in(warm, 100, 60, false, true, Glyphs::Quarters));
         assert!(text.contains("$1.45"), "{text}");
         assert!(!text.contains("cache"), "{text}");
-        assert!(text.contains("$0.45 sub"), "{text}");
-        assert!(!text.contains("+$0.45 sub"), "{text}");
+        assert!(!text.contains(" sub"), "{text}");
         let cold = Snapshot {
             usage: Some(Usage { cache_hit_percent: Some(0.0), cold_start: true, ..warm.usage.unwrap() }),
             ..warm
@@ -895,11 +882,11 @@ mod tests {
             )
         );
         assert_eq!(words(cold).1[0], "cold start · 0% cached");
-        // Exact NARROW boundary keeps cost when room allows; `usage: None` still formats cost and subagent spend.
+        // Exact NARROW boundary keeps cost when room allows; `usage: None` still formats total cost only.
         let at_narrow = plain(fitted_in(warm, NARROW, 60, false, true, Glyphs::Quarters));
-        assert!(at_narrow.contains("$1.45") && at_narrow.contains("$0.45 sub"), "{at_narrow}");
+        assert!(at_narrow.contains("$1.45") && !at_narrow.contains(" sub"), "{at_narrow}");
         let cost_only = Snapshot { usage: None, cost: 1.45, subagent_cost: 0.45 };
-        assert_eq!(plain(fitted_in(cost_only, NARROW, 60, false, true, Glyphs::Quarters)), "$1.45  $0.45 sub");
+        assert_eq!(plain(fitted_in(cost_only, NARROW, 60, false, true, Glyphs::Quarters)), "$1.45");
         // Tooltip clamps cleanly to narrow terminal widths without underflowing.
         let mut clamped = tip(words(warm), 12);
         assert_eq!(clamped.layout_mut().and_then(|layout| layout.width), Some(Width::Cells(12)));
