@@ -336,16 +336,12 @@ impl CadenceCells {
             stamp,
         };
         let mut decision = self.step(PollCadenceEvent::Begin(input), tx);
-        let (timeline_quiet, timeline_animating) = if matches!(decision.mode, PollMode::Full | PollMode::Quiet) {
-            let mut tq = self.timeline_quiet.get();
-            let out = step_timeline_quiet(&mut tq, host.capture_timeline_quiet_input(now));
-            self.timeline_quiet.set(tq);
-            out
-        } else {
-            (false, false)
-        };
+        let mut tq = self.timeline_quiet.get();
+        let (timeline_quiet, timeline_animating) =
+            step_timeline_quiet(&mut tq, host.capture_timeline_quiet_input(now));
+        self.timeline_quiet.set(tq);
         decision.interactive_frame |= timeline_animating;
-        if decision.mode == PollMode::Quiet {
+        if matches!(decision.mode, PollMode::Quiet | PollMode::Drag | PollMode::SameFrame) {
             if timeline_quiet { decision.skip_mask |= SKIP_TIMELINE_QUIET; }
             decision.skip_mask |= host.quiet_extra_skip_mask(now, tx);
         }
