@@ -179,7 +179,7 @@ pub(super) mod lazy {
     use super::super::{composer_visible, timeline_chip_present, timeline_visible};
     use super::{MENTIONS_SPLIT, MentionsModule, MentionsSplit, ready_module};
     use crate::jobs::Apply;
-    use crate::palette::{Pal, kit};
+    use crate::palette::{Elevate as _, Pal, kit};
     use crate::suggestions::{SUGGEST, machine};
     use crate::surfaces::split::{
         ActionOrigin, LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale,
