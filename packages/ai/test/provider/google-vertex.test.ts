@@ -121,6 +121,58 @@ describe("Google Vertex providers", () => {
     }
   })
 
+  test("reports an unreachable ADC token endpoint as a retryable network error", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "vertex-adc-"))
+    try {
+      await Bun.write(
+        join(directory, "application_default_credentials.json"),
+        JSON.stringify({
+          type: "authorized_user",
+          client_id: "fixture-client",
+          client_secret: "fixture-secret",
+          refresh_token: "fixture-refresh-token",
+        }),
+      )
+      // A proxy on a closed port makes the token refresh fail to connect, as a network outage would.
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { ai } from ${JSON.stringify(join(import.meta.dir, "../../src/index.ts"))};
+           import { GoogleVertex } from ${JSON.stringify(join(import.meta.dir, "../../src/providers/google-vertex.ts"))};
+           const model = GoogleVertex.googleVertex({ project: "fixture-project", location: "global" }).model("gemini-3.5-flash");
+           const reason = await ai.generate({ model, prompt: "Hello" }).catch((error) => error.reason);
+           console.log(JSON.stringify({ tag: reason._tag, retryable: reason.isRetryable }));`,
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: directory,
+            APPDATA: directory,
+            CLOUDSDK_CONFIG: directory,
+            GOOGLE_APPLICATION_CREDENTIALS: undefined,
+            google_application_credentials: undefined,
+            METADATA_SERVER_DETECTION: "none",
+            HTTPS_PROXY: "http://127.0.0.1:9",
+            https_proxy: "http://127.0.0.1:9",
+            NO_PROXY: undefined,
+            no_proxy: undefined,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      )
+      const stdout = await new Response(child.stdout).text()
+      expect({ exitCode: await child.exited, stderr: await new Response(child.stderr).text() }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      })
+      expect(JSON.parse(stdout)).toEqual({ tag: "Network", retryable: true })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it.effect("sends Gemini requests to the global Vertex endpoint", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(

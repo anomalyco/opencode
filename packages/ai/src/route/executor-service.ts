@@ -144,6 +144,8 @@ const NETWORK_CODES = new Set([
   "ECONNRESET",
   "ECONNREFUSED",
   "ETIMEDOUT",
+  // Bun's code for a DNS lookup that timed out.
+  "ETIMEOUT",
   "EPIPE",
   "ENOTFOUND",
   "EAI_AGAIN",
