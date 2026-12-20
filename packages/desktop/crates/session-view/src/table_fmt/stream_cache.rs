@@ -8,6 +8,10 @@
 //! optional open-table checkpoint for growing trailing tables, a reusable output buffer, and an
 //! explicit monotonicity epoch for verified-append `StreamSourceKey` reuse.
 
+// `session-view` has no `build.rs` check-cfg for `rune_wasm_split` (passed via `RUSTFLAGS` by
+// `scripts/web.ps1`); keep `Cargo.toml` untouched and scope the allow to this module.
+#![allow(unexpected_cfgs)]
+
 use std::cell::{Cell, RefCell};
 
 use opencode_ui::readability::table_look;
@@ -244,11 +248,31 @@ thread_local! {
     static TRIM_EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn cache_bytes() -> usize {
+    cache_bytes_inner()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn cache_bytes() -> usize {
+    split_bridge::cache_bytes()
+}
+
+fn cache_bytes_inner() -> usize {
     STREAM_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.total_bytes()))
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn rest_trim() {
+    rest_trim_inner();
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn rest_trim() {
+    split_bridge::rest_trim();
+}
+
+fn rest_trim_inner() {
     TRIM_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
     STREAM_CACHE.with(|c| {
         if let Ok(mut cache) = c.try_borrow_mut() {
@@ -469,8 +493,185 @@ pub(crate) fn with_enhanced_tables<R>(
     if !table_look().enhances_markdown() {
         return f(&EnhancedView::borrowed(src));
     }
+    with_enhanced_tables_inner(src, streaming, cache_key, f)
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+fn with_enhanced_tables_inner<R>(
+    src: &str,
+    streaming: bool,
+    cache_key: Option<TableCacheKey>,
+    f: impl FnOnce(&EnhancedView<'_>) -> R,
+) -> R {
     let prepared = prepare_enhanced_stream(src, streaming, cache_key);
     let res = f(&prepared.view(src));
     prepared.finish();
     res
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn with_enhanced_tables_inner<R>(
+    src: &str,
+    streaming: bool,
+    cache_key: Option<TableCacheKey>,
+    f: impl FnOnce(&EnhancedView<'_>) -> R,
+) -> R {
+    split_bridge::with_enhanced(src, streaming, cache_key, f)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::cell::Cell;
+
+    use rune::Tracked;
+
+    use super::{
+        EnhancedView, TableCacheKey, cache_bytes_inner, first_double_dash_end,
+        prepare_enhanced_stream, rest_trim_inner,
+    };
+    use crate::diagram::DetailsSplitBridge;
+
+    const STATE_IDLE: u8 = 0;
+    const STATE_LOADING: u8 = 1;
+    const STATE_READY: u8 = 2;
+    const STATE_FAILED: u8 = 3;
+
+    #[derive(Clone, Copy)]
+    struct TableFmtHooks {
+        #[allow(clippy::type_complexity)]
+        with_enhanced: fn(&str, bool, Option<TableCacheKey>, &mut dyn FnMut(&EnhancedView<'_>)),
+        cache_bytes: fn() -> usize,
+        rest_trim: fn(),
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<TableFmtHooks>> = const { Cell::new(None) };
+        static STATE: Cell<u8> = const { Cell::new(STATE_IDLE) };
+        static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
+        static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
+        static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+        static TABLE_FMT_GEN: Tracked<()> = Tracked::new(());
+    }
+
+    fn with_enhanced_trampoline(
+        src: &str,
+        streaming: bool,
+        cache_key: Option<TableCacheKey>,
+        cb: &mut dyn FnMut(&EnhancedView<'_>),
+    ) {
+        let prepared = prepare_enhanced_stream(src, streaming, cache_key);
+        cb(&prepared.view(src));
+        prepared.finish();
+    }
+
+    // Hook-registration and readiness bridge anchored on `DetailsSplitBridge` so `table_fmt`
+    // stays private without modifying `session-view/src/lib.rs`.
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn install_table_fmt_hooks() {
+            HOOKS.set(Some(TableFmtHooks {
+                with_enhanced: with_enhanced_trampoline,
+                cache_bytes: cache_bytes_inner,
+                rest_trim: rest_trim_inner,
+            }));
+            LOAD_REQ.set(false);
+            HOST_WAKE.set(None);
+            if STATE.replace(STATE_READY) != STATE_READY {
+                TABLE_FMT_GEN.with(Tracked::touch);
+            }
+        }
+
+        #[doc(hidden)]
+        pub fn register_table_fmt_wake(wake: fn()) {
+            if matches!(STATE.get(), STATE_IDLE | STATE_LOADING) {
+                HOST_WAKE.set(Some(wake));
+            }
+        }
+
+        #[doc(hidden)]
+        pub fn mark_table_fmt_loading() {
+            if STATE.get() == STATE_IDLE {
+                STATE.set(STATE_LOADING);
+            }
+        }
+
+        #[doc(hidden)]
+        pub fn mark_table_fmt_failed() {
+            if STATE.get() != STATE_READY {
+                STATE.set(STATE_FAILED);
+                LOAD_REQ.set(false);
+                HOST_WAKE.set(None);
+            }
+        }
+
+        #[doc(hidden)]
+        #[inline]
+        pub fn has_table_fmt_request() -> bool {
+            LOAD_REQ.get()
+        }
+
+        #[doc(hidden)]
+        #[inline]
+        pub fn take_table_fmt_request() -> bool {
+            LOAD_REQ.replace(false)
+        }
+
+        #[doc(hidden)]
+        #[inline]
+        pub fn take_table_fmt_deferred() -> bool {
+            DEFERRED_RENDERED.replace(false)
+        }
+    }
+
+    #[inline]
+    pub(super) fn cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.cache_bytes)())
+    }
+
+    #[inline]
+    pub(super) fn rest_trim() {
+        if let Some(h) = HOOKS.get() {
+            (h.rest_trim)();
+        }
+    }
+
+    pub(super) fn with_enhanced<R>(
+        src: &str,
+        streaming: bool,
+        cache_key: Option<TableCacheKey>,
+        f: impl FnOnce(&EnhancedView<'_>) -> R,
+    ) -> R {
+        if let Some(hooks) = HOOKS.get() {
+            let mut f = Some(f);
+            let mut out = None;
+            (hooks.with_enhanced)(src, streaming, cache_key, &mut |view: &EnhancedView<'_>| {
+                if let Some(call) = f.take() {
+                    out = Some(call(view));
+                }
+            });
+            return if let Some(res) = out {
+                res
+            } else if let Some(call) = f {
+                call(&EnhancedView::borrowed(src))
+            } else {
+                unreachable!("table_fmt split hook invokes callback before returning")
+            };
+        }
+        let bytes = src.as_bytes();
+        if memchr::memchr(b'|', bytes).is_none() || first_double_dash_end(bytes).is_none() {
+            return f(&EnhancedView::borrowed(src));
+        }
+        let state = STATE.get();
+        if state == STATE_FAILED {
+            return f(&EnhancedView::borrowed(src));
+        }
+        TABLE_FMT_GEN.with(|cell| Tracked::token(cell).record());
+        DEFERRED_RENDERED.set(true);
+        if state == STATE_IDLE && !LOAD_REQ.replace(true) && let Some(wake) = HOST_WAKE.get() {
+            wake();
+        }
+        f(&EnhancedView::borrowed(src))
+    }
 }
