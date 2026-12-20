@@ -221,9 +221,39 @@ fn build_model_row<H: ConnectHost + 'static>(p: &Pal, model: &Model, lit: bool, 
         .child(name_el.key("label").font(UI).color(p.text).shrink().min_w(0.0).truncate())
 }
 
+trait ModelsViewOps {
+    fn host_type_id(&self) -> TypeId;
+    fn wire_field(&self, field: El) -> El;
+    fn model_row(&self, p: &Pal, model: &Model, lit: bool, span: Option<Range<usize>>) -> El;
+}
+
+const _: Option<&dyn ModelsViewOps> = None;
+
+impl<H: ConnectHost + 'static> ModelsViewOps for H {
+    fn host_type_id(&self) -> TypeId {
+        TypeId::of::<H>()
+    }
+
+    fn wire_field(&self, field: El) -> El {
+        field
+            .on_edit_opt(|s: &mut H| s.connect_mut().search_mut())
+            .on_input_change(|s: &mut H, tx: &mut Tx| clear_active(s, tx))
+            .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx))
+    }
+
+    fn model_row(&self, p: &Pal, model: &Model, lit: bool, span: Option<Range<usize>>) -> El {
+        build_model_row::<H>(p, model, lit, span)
+    }
+}
+
 /// Renders the searchable ConnectedModelPicker inside connect-dialog (no DialogHeader, matching
 /// connected-models.tsx + dialog.tsx:130-145).
 pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, provider_name: &str, remote: Option<El>) -> El {
+    view_inner(s, open, p, (id, provider_name), remote, s)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn ConnectHost, open: &Open, p: &Pal, (id, provider_name): (&str, &str), remote: Option<El>, ops: &dyn ModelsViewOps) -> El {
     let query = SearchQuery::new(open.search.text.as_str());
     let (group_count, groups) = filtered_groups(s, id, &query);
     let active_key = open
@@ -234,18 +264,17 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
 
     let placeholder = opencode_i18n::t!("provider.connect.models.search", provider = provider_name);
     let list_label = opencode_i18n::t!("provider.connect.models.list", provider = provider_name);
-    let field = pop::search_field(p, "connect-models-search", &open.search, &placeholder)
-        .label(list_label)
-        .active_descendant(active_key.map(|k| format!("connected-model-{k}")).unwrap_or_default())
-        .on_edit_opt(|s: &mut H| s.connect_mut().search_mut())
-        .on_input_change(|s: &mut H, tx: &mut Tx| clear_active(s, tx))
-        .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
+    let field = ops.wire_field(
+        pop::search_field(p, "connect-models-search", &open.search, &placeholder)
+            .label(list_label)
+            .active_descendant(active_key.map(|k| format!("connected-model-{k}")).unwrap_or_default()),
+    );
 
     let trailing: Vec<El> = remote.into_iter().collect();
     let mut list = pop::List::new("connect-models-list", LIST).stuck_headers(p);
     let multi = group_count > 1;
     let row_env = (
-        TypeId::of::<H>(),
+        ops.host_type_id(),
         p.theme,
         p.generation,
         p.dark,
@@ -274,7 +303,7 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
             row_key.push_str("connected-model-");
             row_key.push_str(key);
             let version = (row_env, key, name, lit, span_key);
-            let item = rune::memo(row_key.as_str(), version, || build_model_row::<H>(p, model, lit, span));
+            let item = rune::memo(row_key.as_str(), version, || ops.model_row(p, model, lit, span));
             list.option(item, lit);
         }
     }

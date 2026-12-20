@@ -573,10 +573,22 @@ pub fn scroll_to_message(
     seek_in_active_session(app, SeekQuery { server, session: sid, message_id, highlight }, tx);
 }
 
+fn is_projection_partial(app: &App, sid: &str) -> bool {
+    app.transcripts.get(sid).is_some_and(|t| session_view::timeline::rows(app, t).is_partial())
+}
+
 fn seek_in_active_session(app: &mut App, target: SeekQuery, tx: &mut Tx) {
     if scroll_loaded(app, &target, tx) {
         return;
     }
+    if is_projection_partial(app, &target.session) {
+        step_nav_tx(app, TimelineNavEvent::BeginOpening { target, now: tx.clock() }, tx);
+        return;
+    }
+    seek_after_miss(app, target, tx);
+}
+
+fn seek_after_miss(app: &mut App, target: SeekQuery, tx: &mut Tx) {
     if app.live() && session_view::TimelineHost::more_above(app, &target.session) {
         let sid = target.session.clone();
         let first_msg_id = first_message_id(app, &sid);
@@ -731,7 +743,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             if current_server_session(app, &target.server, &target.session)
                 && app.transcripts.contains_key(&target.session)
             {
-                seek_in_active_session(app, target, tx);
+                if scroll_loaded(app, &target, tx) {
+                    return true;
+                }
+                if is_projection_partial(app, &target.session) {
+                    tx.wake_after(Duration::ZERO);
+                    return changed;
+                }
+                seek_after_miss(app, target, tx);
                 return true;
             }
             tx.wake_at(deadline);
@@ -746,6 +765,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
             if scroll_loaded(app, &target, tx) {
                 return true;
+            }
+            if is_projection_partial(app, &target.session) {
+                tx.wake_after(Duration::ZERO);
+                return changed;
             }
             let cur_first = first_message_id(app, &target.session);
             if cur_first != first_msg_id {

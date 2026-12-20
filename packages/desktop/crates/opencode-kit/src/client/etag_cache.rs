@@ -7,15 +7,17 @@
 //! revalidation instead so payloads are not stored twice in memory.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::flight::RequestKey;
+use super::http::AnswerBody;
 
 const MAX_ENTRIES: usize = 64;
 const MAX_TOTAL_BYTES: usize = 4 << 20;
 const MAX_ENTRY_BYTES: usize = 1 << 20;
 const MAX_HEADER_BYTES: usize = 512;
 const SHRINK_CAPACITY: usize = 128;
+const MAX_BODY_SLACK_BYTES: usize = 4 << 10;
 
 const SENSITIVE_PREFIXES: &[&str] = &[
     "/api/experimental/env-secret",
@@ -49,7 +51,7 @@ pub(crate) fn has_no_store(cache_control: &str) -> bool {
 struct CachedEntry {
     etag: String,
     content_type: String,
-    body: Vec<u8>,
+    body: Arc<Vec<u8>>,
     key_bytes: usize,
     last_used: u64,
 }
@@ -132,7 +134,7 @@ impl EtagCache {
         sent_etag: &str,
         limit: u64,
         new_etag: Option<&str>,
-    ) -> Option<(String, Vec<u8>)> {
+    ) -> Option<(String, Arc<Vec<u8>>)> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let next_clock = inner.clock.wrapping_add(1);
         let (result, action) = {
@@ -162,7 +164,7 @@ impl EtagCache {
                 }
             }
             entry.last_used = next_clock;
-            ((entry.content_type.clone(), entry.body.clone()), action)
+            ((entry.content_type.clone(), Arc::clone(&entry.body)), action)
         };
         inner.clock = next_clock;
         match action {
@@ -187,8 +189,15 @@ impl EtagCache {
     }
 
     /// Stores a decoded `200` JSON body and `ETag` when the combined key, header, and body bytes
-    /// fit within per-entry and total bounds; removes any stale entry for `key` otherwise.
-    pub(crate) fn insert(&self, key: RequestKey, etag: &str, content_type: &str, body: &[u8]) {
+    /// fit within per-entry and total bounds, returning a shared handle to the cached buffer (or
+    /// the original owned buffer after removing any stale entry for `key` otherwise).
+    pub(crate) fn insert(
+        &self,
+        key: RequestKey,
+        etag: &str,
+        content_type: &str,
+        mut body: Vec<u8>,
+    ) -> AnswerBody {
         let etag = etag.trim();
         let content_type = content_type.trim();
         let key_bytes = key.estimated_bytes();
@@ -196,27 +205,38 @@ impl EtagCache {
             .saturating_add(etag.len())
             .saturating_add(content_type.len())
             .saturating_add(body.len());
+        let cap_limit = MAX_ENTRY_BYTES.min(MAX_TOTAL_BYTES);
         if etag.is_empty()
             || etag.len() > MAX_HEADER_BYTES
             || content_type.len() > MAX_HEADER_BYTES
-            || min_bytes > MAX_ENTRY_BYTES
-            || min_bytes > MAX_TOTAL_BYTES
+            || min_bytes > cap_limit
         {
             self.remove(&key);
-            return;
+            return AnswerBody::Owned(body);
         }
+        let etag = etag.to_owned();
+        let content_type = content_type.to_owned();
+        let overhead = key_bytes
+            .saturating_add(etag.capacity())
+            .saturating_add(content_type.capacity());
+        if body.capacity() > body.len().saturating_add(MAX_BODY_SLACK_BYTES)
+            || overhead.saturating_add(body.capacity()) > cap_limit
+        {
+            body.shrink_to_fit();
+        }
+        let entry_bytes = overhead.saturating_add(body.capacity());
+        if entry_bytes > cap_limit {
+            self.remove(&key);
+            return AnswerBody::Owned(body);
+        }
+        let shared = Arc::new(body);
         let mut entry = CachedEntry {
-            etag: etag.to_owned(),
-            content_type: content_type.to_owned(),
-            body: body.to_vec(),
+            etag,
+            content_type,
+            body: Arc::clone(&shared),
             key_bytes,
             last_used: 0,
         };
-        let entry_bytes = entry.size();
-        if entry_bytes > MAX_ENTRY_BYTES || entry_bytes > MAX_TOTAL_BYTES {
-            self.remove(&key);
-            return;
-        }
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(prev) = inner.entries.remove(&key) {
             inner.total_bytes = inner.total_bytes.saturating_sub(prev.size());
@@ -227,6 +247,7 @@ impl EtagCache {
         entry.last_used = next_clock;
         inner.entries.insert(key, entry);
         inner.total_bytes = inner.total_bytes.saturating_add(entry_bytes);
+        AnswerBody::Shared(shared)
     }
 
     /// Removes any cached entry for `key` (e.g. on `Cache-Control: no-store`).

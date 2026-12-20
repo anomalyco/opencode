@@ -116,6 +116,10 @@ impl ServerQueues {
         found.cloned()
     }
 
+    pub(crate) fn has_edit(&self, session: &str) -> bool {
+        self.by_server.values().any(|m| m.get(session).is_some_and(|q| q.editing().is_some()))
+    }
+
     pub(super) fn servers_with_edits(&self) -> Vec<ServerKey> {
         self.by_server
             .iter()

@@ -60,7 +60,6 @@ pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm, Trust, TrustEffect,
 pub use plugin::{Half, Plugin};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use runtime::sidecar::{
     on_plugins_updated as on_sidecar_plugins_updated,
     retry_if_failed as retry_sidecar_plugins_if_failed,
@@ -386,9 +385,12 @@ impl PluginHost {
         self.records_known
     }
 
-    /// Whether the user explicitly disabled plugin `id`.
+    pub fn record_key<'a>(&self, id: &'a str) -> std::borrow::Cow<'a, str> {
+        opencode_plugin_runtime::sources::record_key(id, self.list.iter().find(|p| p.manifest.id == id).and_then(|p| p.half.server.as_deref()))
+    }
+    /// Whether the user explicitly disabled plugin id.
     pub fn is_disabled(&self, id: &str) -> bool {
-        self.disabled.contains(id)
+        self.disabled.contains(self.record_key(id).as_ref())
     }
 
     /// Whether plugin `id` is still queued in deferred post-first-frame boot (`boot.later`).

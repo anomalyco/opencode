@@ -389,6 +389,12 @@ pub struct Preedit {
 pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime, ctrl_latched: bool) -> ImeOutcome {
     match ime {
         Ime::Preedit(text, cursor, ..) => {
+            if !text.is_empty() {
+                if tab.preedit.is_none() {
+                    tab.session.interact();
+                }
+                reset_view(&tab.session);
+            }
             let next = (!text.is_empty()).then(|| Preedit { text: text.clone(), cursor: *cursor });
             let changed = tab.preedit != next;
             tab.preedit = next;

@@ -274,70 +274,103 @@ fn drag(s: &mut dyn ops::LightboxOps, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-/// The open diagram over the whole window: the scrim, and the card over it.
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
-    let Some(o) = &s.diagrams().open else { return Vec::new() };
-    let shell = cx.layout("zoomed").or_else(|| cx.layout("window")).unwrap_or([0.0, 0.0, 1280.0, 820.0]);
+#[inline(never)]
+fn lightbox_body(
+    diagrams: &super::Diagrams,
+    shell: [f32; 4],
+    file_target: &dyn Fn(&str) -> Option<[f32; 4]>,
+    spring_of: &dyn Fn() -> Spring,
+) -> Option<El> {
+    let o = diagrams.open.as_ref()?;
     let win = [shell[2], shell[3]];
-    let Some(drawing) = rune_kit::mermaid::drawing(&o.drawing.source, &o.drawing.style, room(win)[0]) else { return Vec::new() };
+    let drawing = rune_kit::mermaid::drawing(&o.drawing.source, &o.drawing.style, room(win)[0])?;
     let fit = Fit { k: fit_scale(win, drawing.size), win, size: drawing.size };
-    s.diagrams().fit.set(fit);
+    diagrams.fit.set(fit);
     // Read the card at both ends of the flight. Rune keeps its layout across
     // rebuilds but doesn't fire layout callbacks again for an unchanged rect.
     let target = match (o.phase, o.origin) {
         (Phase::Open, _) => None,
-        (_, Origin::Reply(id)) => s.diagrams().seen.get(&id).map(|v| v.rect),
-        (_, Origin::File(id)) => cx.window_layout(&file_diagram_key(id)),
+        (_, Origin::Reply(id)) => diagrams.seen.get(&id).map(|v| v.rect),
+        (_, Origin::File(id)) => file_target(&file_diagram_key(id)),
     };
     let (card, k) = match target {
         Some([x, y, w, h]) => ([x - shell[0], y - shell[1], w, h], contain([w, h], drawing.size)),
         None => (fit.card(o.zoom, o.pan), fit.place(o.zoom, o.pan).0),
     };
     let inset = |i: usize| (card[2 + i] - k * drawing.size[i]) / 2.0;
-    let spring = flight(s);
-    let body = el()
-        .key("diagram-lightbox")
-        .role("dialog")
-        .label_static(opencode_i18n::t!("rune.diagram.title"))
-        .absolute(card[0], card[1])
-        .size(card[2], card[3])
-        .radius(6.0)
-        .fill(drawing.surface)
-        .border(0.5, drawing.surface_border)
-        .clip_rounded(6.0)
-        .motion(spring)
-        .transition(Transition::none())
-        .on_layout_tx(|s: &mut S, _, tx| {
-            if !s.diagrams().open.as_ref().is_some_and(|o| o.phase == Phase::Opening) {
-                tx.live_only();
-                return;
-            }
-            if let Some(Open { phase, .. }) = &mut s.diagrams_mut().open {
-                *phase = Phase::Open;
-            }
-            tx.animated();
-        })
-        .child(
-            el().key("diagram-lightbox-drawing")
-                .absolute(inset(0), inset(1))
-                .size(drawing.size[0], drawing.size[1])
-                .origin(0.0, 0.0)
-                .scale(k)
-                .scale_motion(spring)
-                .child(drawing.el),
-        );
-    let fade = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0));
-    let interactive = !matches!(o.phase, Phase::Closing { .. });
-    let mut stage = el()
-        .key("diagram-stage")
+    let spring = spring_of();
+    Some(
+        el().key("diagram-lightbox")
+            .role("dialog")
+            .label_static(opencode_i18n::t!("rune.diagram.title"))
+            .absolute(card[0], card[1])
+            .size(card[2], card[3])
+            .radius(6.0)
+            .fill(drawing.surface)
+            .border(0.5, drawing.surface_border)
+            .clip_rounded(6.0)
+            .motion(spring)
+            .transition(Transition::none())
+            .child(
+                el().key("diagram-lightbox-drawing")
+                    .absolute(inset(0), inset(1))
+                    .size(drawing.size[0], drawing.size[1])
+                    .origin(0.0, 0.0)
+                    .scale(k)
+                    .scale_motion(spring)
+                    .child(drawing.el),
+            ),
+    )
+}
+
+#[inline(never)]
+fn lightbox_stage_base() -> El {
+    el().key("diagram-stage")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .transition(Transition::none())
-        .modal_tx(false, |s: &mut S, tx: &mut Tx| {
-            super::close(s, tx);
-        });
-    if interactive {
+}
+
+#[inline(never)]
+fn finish_lightbox_stage(p: &Pal, mut stage: El, body: El, open: bool) -> Vec<El> {
+    if open {
+        let fade = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0));
+        stage = stage.child(
+            el().key("diagram-scrim")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(p.scrim)
+                .transition(Transition::opacity().springs(fade)),
+        );
+    }
+    vec![stage.child(body)]
+}
+
+/// The open diagram over the whole window: the scrim, and the card over it.
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
+    let Some(phase) = s.diagrams().open.as_ref().map(|o| o.phase) else {
+        return Vec::new();
+    };
+    let shell = cx.layout("zoomed").or_else(|| cx.layout("window")).unwrap_or([0.0, 0.0, 1280.0, 820.0]);
+    let Some(body) = lightbox_body(s.diagrams(), shell, &|key| cx.window_layout(key), &|| flight(s)) else {
+        return Vec::new();
+    };
+    let body = body.on_layout_tx(|s: &mut S, _, tx| {
+        if !s.diagrams().open.as_ref().is_some_and(|o| o.phase == Phase::Opening) {
+            tx.live_only();
+            return;
+        }
+        if let Some(Open { phase, .. }) = &mut s.diagrams_mut().open {
+            *phase = Phase::Open;
+        }
+        tx.animated();
+    });
+    let mut stage = lightbox_stage_base().modal_tx(false, |s: &mut S, tx: &mut Tx| {
+        super::close(s, tx);
+    });
+    if !matches!(phase, Phase::Closing { .. }) {
         stage = stage
             // Desktop's `diagram-preview.tsx`: Cmd or Ctrl + wheel scales by `wheelZoomFactor` of
             // the browser's `deltaY`, which a macOS pinch is `-100 ln(1 + delta)` of.
@@ -357,15 +390,5 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
             .on_wheel(|s: &mut S, e, tx| wheel(s, e, tx))
             .on_drag(|s: &mut S, d, tx| drag(s, d, tx));
     }
-    if o.phase == Phase::Open {
-        stage = stage.child(
-            el().key("diagram-scrim")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .fill(p.scrim)
-                .transition(Transition::opacity().springs(fade)),
-        );
-    }
-    vec![stage.child(body)]
+    finish_lightbox_stage(p, stage, body, phase == Phase::Open)
 }

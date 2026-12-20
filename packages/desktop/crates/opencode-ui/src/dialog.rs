@@ -20,7 +20,7 @@ use rune_theme_opencode::icons as ic;
 
 use crate::palette::{Elevate as _, Pal};
 use crate::scroller::{Bar, scroller};
-use crate::style::{INSTANT, UI, field};
+use crate::style::{UI, field};
 use crate::widgets::{DIALOG_CLOSE, DialogKind, dialog_card};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,7 +200,7 @@ pub fn compact_icon_button(p: &Pal, key: &'static str, label: &'static str, glyp
 
 /// Compact search-input clear button (`common.clear`, instant hover transition).
 pub fn compact_clear_button(p: &Pal, key: &'static str, glyph: &'static Icon) -> El {
-    compact_icon_button(p, key, opencode_i18n::t!("common.clear"), icon(glyph, 16.0).color(p.icon_muted)).hover_motion(INSTANT, INSTANT)
+    compact_icon_button(p, key, opencode_i18n::t!("common.clear"), icon(glyph, 16.0).color(p.icon_muted))
 }
 
 /// Shared 20×20 dialog close button (`common.close`, `DIALOG_CLOSE` glyph).

@@ -10,7 +10,6 @@
 use std::time::Duration;
 
 use opencode_ui::palette::Pal;
-use opencode_ui::style::INSTANT;
 use rune::machine::Effects;
 use rune::time::Instant;
 use rune::{El, TextStyle, Tx, el, row, text};
@@ -393,7 +392,6 @@ fn key_pill_shell(p: &Pal, key: TouchKey) -> El {
         .border(if p.forced { 1.0 } else { 0.5 }, p.border)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .preserve_focus_on_press(true)
         .child(text(key.display()).font(style).color(p.text))
 }
@@ -454,7 +452,6 @@ fn ctrl_pill_shell(p: &Pal, latch: CtrlLatch) -> El {
         .border(border_w, border_c)
         .hover(hover)
         .press(press)
-        .hover_motion(INSTANT, INSTANT)
         .preserve_focus_on_press(true)
         .child(text("Ctrl").font(KEY_LABEL).color(ink))
         .children(lock_dot)

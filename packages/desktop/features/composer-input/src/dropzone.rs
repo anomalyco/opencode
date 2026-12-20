@@ -169,11 +169,12 @@ pub fn label(input: AttachmentInput) -> &'static str {
 
 pub fn overlay(host: &dyn DropzoneHost, p: &Pal, size: (f32, f32)) -> El {
     let zone = host.dropzone();
-    let input = match zone {
-        Dropzone::Leaving { input, .. } => input,
-        _ => host.attachment_input(),
+    let text = match zone {
+        Dropzone::Idle => "",
+        Dropzone::Leaving { input, .. } => label(input),
+        Dropzone::Over | Dropzone::Landed => label(host.attachment_input()),
     };
-    layer(p, size, zone, label(input), host.reduced_motion())
+    layer(p, size, zone, text, host.reduced_motion())
 }
 
 /// The overlay's layer over a `w`x`h` page: always there, inert, and empty while hidden; its

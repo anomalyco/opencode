@@ -240,6 +240,10 @@ pub(crate) struct TabRetained {
     /// Last `(col, row, packed_button_and_mods)` forwarded to the PTY for UI-side same-cell move
     /// deduplication (bypassed when SGR-pixel `?1016` reporting is active).
     pub(crate) last_mouse_cell: Cell<Option<(u16, u16, u8)>>,
+    /// Last visible whole-row count measured for this tab (`0` before the first layout pass).
+    pub(crate) vis_rows: Cell<u16>,
+    /// Last top-row offset applied when windowing a snapshot taller than `vis_rows`.
+    pub(crate) row_offset: Cell<u16>,
 }
 
 impl TabRetained {
@@ -274,6 +278,8 @@ impl TabRetained {
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
         self.last_mouse_cell.set(None);
+        self.vis_rows.set(0);
+        self.row_offset.set(0);
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
@@ -322,21 +328,53 @@ impl TabRetained {
     }
 }
 
+/// Effective visible row count, falling back to `snap.rows` before the first layout pass.
 #[inline]
-pub(crate) fn cursor_ime_cell(snap: &TerminalSnapshot) -> (u16, u16) {
-    if snap.cursor.in_viewport {
-        (snap.cursor.col, snap.cursor.row)
+pub(crate) fn effective_vis_rows(snap: &TerminalSnapshot, vis_rows: u16) -> u16 {
+    if vis_rows == 0 {
+        snap.rows.max(1)
     } else {
-        (0, snap.rows.saturating_sub(1))
+        vis_rows
+    }
+}
+
+/// First snapshot row shown at the top of a viewport fitting `vis_rows` rows. Only shifts down
+/// when the live cursor is in the viewport past `vis_rows`, keeping top prompts anchored at row 0.
+#[inline]
+pub(crate) fn visible_row_offset(snap: &TerminalSnapshot, vis_rows: u16) -> u16 {
+    let vis = vis_rows.max(1);
+    if snap.cursor.in_viewport && snap.cursor.row >= vis {
+        let max_off = (snap.screen_rows.len().min(u16::MAX as usize) as u16).saturating_sub(vis);
+        (snap.cursor.row - vis + 1).min(max_off)
+    } else {
+        0
     }
 }
 
 #[inline]
-pub(crate) fn hash_marks(snap: &TerminalSnapshot) -> u64 {
+pub(crate) fn tab_row_offset(tab: &TerminalTab, snap: &TerminalSnapshot) -> u16 {
+    visible_row_offset(snap, effective_vis_rows(snap, tab.retained.vis_rows.get()))
+}
+
+#[inline]
+pub(crate) fn cursor_ime_cell(snap: &TerminalSnapshot, vis_rows: u16) -> (u16, u16) {
+    let vis = effective_vis_rows(snap, vis_rows);
+    let max_row = vis.saturating_sub(1);
+    let off = visible_row_offset(snap, vis);
+    if snap.cursor.in_viewport {
+        (snap.cursor.col, snap.cursor.row.saturating_sub(off).min(max_row))
+    } else {
+        (0, snap.rows.saturating_sub(1).saturating_sub(off).min(max_row))
+    }
+}
+
+#[inline]
+pub(crate) fn hash_marks(snap: &TerminalSnapshot, row_offset: u16) -> u64 {
     if snap.marks.is_empty() {
         return 0;
     }
     let mut h = DefaultHasher::new();
+    row_offset.hash(&mut h);
     snap.marks.len().hash(&mut h);
     for &(row, mark) in &snap.marks {
         (row, mark.exit, mark.ms).hash(&mut h);
@@ -345,12 +383,16 @@ pub(crate) fn hash_marks(snap: &TerminalSnapshot) -> u64 {
 }
 
 #[inline]
-fn hash_preedit(tab: &TerminalTab) -> u64 {
+fn hash_preedit(tab: &TerminalTab, snap: Option<&TerminalSnapshot>) -> u64 {
     let Some(pre) = &tab.preedit else {
         return 0;
     };
     let mut h = DefaultHasher::new();
     (&pre.text, pre.cursor).hash(&mut h);
+    match snap {
+        Some(snap) => cursor_ime_cell(snap, tab.retained.vis_rows.get()).hash(&mut h),
+        None => tab.retained.vis_rows.get().hash(&mut h),
+    }
     h.finish()
 }
 
@@ -378,8 +420,10 @@ pub(crate) fn compute_outer_stamp(
     let find_counts = find_open
         .then(|| snap.find.as_ref().map(|f| (f.total, f.selected)))
         .flatten();
+    let row_offset = tab_row_offset(tab, snap);
     let quote_corner = if !tab.drag.get().is_selecting() {
         crate::grid::selection_corner(snap)
+            .and_then(|(left, last)| last.checked_sub(row_offset).map(|row| (left, row)))
     } else {
         None
     };
@@ -424,8 +468,8 @@ pub(crate) fn compute_outer_stamp(
     };
     OuterShellStamp {
         failure_hash,
-        marks_hash: if a11y_active { hash_marks(snap) } else { 0 },
-        preedit_hash: hash_preedit(tab),
+        marks_hash: if a11y_active { hash_marks(snap, row_offset) } else { 0 },
+        preedit_hash: hash_preedit(tab, Some(snap)),
         quote_source: tab.quote_source.get().filter(|s| s.matches_snap(snap)),
         mount: tab.mount,
         find_total,
@@ -457,10 +501,10 @@ pub fn outer_shell_stamp(tab: &TerminalTab) -> OuterShellStamp {
         tab.mount,
         a11y_hover,
         tab.find.is_some(),
-        hash_preedit(tab),
+        hash_preedit(tab, None),
         tab.quote_source.get(),
         ime_pos,
-        a11y,
+        (a11y, tab.retained.vis_rows.get()),
     );
     *tab.retained.outer_selector.get_or_compute_eq(key, || {
         let snap = tab.session.peek();

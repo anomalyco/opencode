@@ -134,6 +134,9 @@ impl binding::Service for NotificationsHost {
             None
         };
         let s = req.data;
+        let Some(scoped_srv) = super::session_peer::scoped_server_key(self.vmx.half.server.as_deref(), s.server.as_deref().filter(|sv| !sv.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
         let vm = self.vmx.vm.get();
         cx::ask(
             &self.vmx.half.id,
@@ -142,7 +145,7 @@ impl binding::Service for NotificationsHost {
                 title: s.title,
                 body: s.body.unwrap_or_default(),
                 session: s.session_id.filter(|id| !id.is_empty()),
-                server: s.server.filter(|sv| !sv.is_empty()),
+                server: scoped_srv.map(|k| k.as_str().to_owned()),
                 variant: s.variant.unwrap_or_default(),
                 sound: s.sound == Some(true),
                 on_click,

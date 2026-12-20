@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::host::EmbedsHost;
+#[cfg(not(target_arch = "wasm32"))]
+use super::machine::{BridgeWait, PendingInbound};
 use super::machine::{MAX_EMBEDS_PER_PLUGIN, validate_embed_url, validate_inline_html};
 use super::{
     EmbedDocMeta, EmbedEntry, EmbedPhase, EmbedTarget, HtmlInjection, UNAVAILABLE_MSG, bridge,
@@ -125,6 +127,8 @@ fn new_entry(
         #[cfg(not(target_arch = "wasm32"))]
         synced_ready: false,
         #[cfg(not(target_arch = "wasm32"))]
-        next_msg_poll: None,
+        bridge_wait: BridgeWait::AwaitingSync,
+        #[cfg(not(target_arch = "wasm32"))]
+        pending_inbound: PendingInbound::default(),
     }
 }

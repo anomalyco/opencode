@@ -18,7 +18,71 @@ pub(super) const HINT: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0);
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(18.0);
 const MONO: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).mono();
 
+struct EditSectionArgs<'a> {
+    form: &'a Form,
+    f: &'a Fields,
+    now: i64,
+    saving: bool,
+}
+
+trait EditDialogOps {
+    fn wire_name(&self, input: TextInput) -> TextInput;
+    fn schedule(&self, p: &Pal, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El;
+    fn ends(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El;
+    fn body(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El;
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El;
+    fn wire_modal(&self, card: El) -> El;
+    fn footer(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El;
+    fn window(&self, zoom: f32) -> [f32; 2];
+}
+
+const _: Option<&dyn EditDialogOps> = None;
+
+struct HostEditDialog<'a, H>(&'a Cx<H>);
+
+impl<H: AutomationsHost + 'static> EditDialogOps for HostEditDialog<'_, H> {
+    fn wire_name(&self, input: TextInput) -> TextInput {
+        input
+            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.name)
+            .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
+            .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
+    }
+
+    fn schedule(&self, p: &Pal, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El {
+        super::schedule_view::view::<H>(p, args.form, args.f, args.now, args.saving, layer)
+    }
+
+    fn ends(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El {
+        ends::<H>(p, k, args.form, args.f, args.now, args.saving, layer)
+    }
+
+    fn body(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El {
+        body::<H>(p, k, args.form, args.f, args.saving)
+    }
+
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller("auto-edit-scroll").build::<H>(p, viewport, content)
+    }
+
+    fn wire_modal(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx: &mut Tx| super::dismiss(s, tx))
+    }
+
+    fn footer(&self, p: &Pal, k: &Kit, args: &EditSectionArgs<'_>) -> El {
+        footer::<H>(p, k, args.form, args.f, args.now)
+    }
+
+    fn window(&self, zoom: f32) -> [f32; 2] {
+        dialog_window(self.0, zoom)
+    }
+}
+
 pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    view_inner(s, p, &HostEditDialog(cx))
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn EditDialogOps) -> Vec<El> {
     let st = s.automations();
     let Edit::Open(form) = &st.edit else {
         return Vec::new();
@@ -29,20 +93,21 @@ pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
     // The calendar popovers, drawn over the dialog.
     let mut layer = Vec::new();
 
-    let name = TextInput::new(&f.name)
-        .large()
-        .width(None)
-        .label(t!("rune.automations.edit.name"))
-        .selection_style(p.field_selection)
-        .disabled(saving)
-        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.name)
-        .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
-        .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
+    let args = EditSectionArgs { form, f, now, saving };
+    let name = ops
+        .wire_name(
+            TextInput::new(&f.name)
+                .large()
+                .width(None)
+                .label(t!("rune.automations.edit.name"))
+                .selection_style(p.field_selection)
+                .disabled(saving),
+        )
         .build(k)
         .key("auto-edit-name");
     let name_problem = f.name.text.trim().is_empty().then_some(Problem::NoName);
-    let schedule = super::schedule_view::view::<H>(p, form, f, now, saving, &mut layer);
-    let ends = ends::<H>(p, k, form, f, now, saving, &mut layer);
+    let schedule = ops.schedule(p, &args, &mut layer);
+    let ends = ops.ends(p, k, &args, &mut layer);
 
     let fields = col()
         .key("auto-edit-form")
@@ -53,24 +118,26 @@ pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
         .gap(20.0)
         .child(group("auto-edit-name-group", vec![label(p, t!("rune.automations.edit.name")), name]).children(problem_line(p, name_problem)))
         .child(schedule)
-        .child(body::<H>(p, k, form, f, saving))
+        .child(ops.body(p, k, &args))
         .child(ends);
     // Its content's height until the card reaches its most, then it scrolls.
     let viewport = col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::strength(16.0));
-    let scroll = session_view::scroller::scroller("auto-edit-scroll").build::<H>(p, viewport, fields);
+    let scroll = ops.scroll(p, viewport, fields);
 
-    let card = dialog_card(p, DialogKind::Form)
-        .key("auto-edit-card")
-        .role("dialog")
-        .label_static(title)
-        .clip_soft(0.0)
-        .modal_tx(true, |s: &mut H, tx: &mut Tx| super::dismiss(s, tx))
+    let card = ops
+        .wire_modal(
+            dialog_card(p, DialogKind::Form)
+                .key("auto-edit-card")
+                .role("dialog")
+                .label_static(title)
+                .clip_soft(0.0),
+        )
         .child(row().key("auto-edit-header").w_full().padding(16.0).child(text(title).font(TITLE).color(p.text)))
         .child(rune::hairline(p.border).w_full())
         .child(scroll)
         .child(rune::hairline(p.border).w_full())
-        .child(footer::<H>(p, k, form, f, now));
-    let mut out = sized_modal("auto-edit-dialog", p, DialogSize::Large, Fit::Content, dialog_window(cx, s.zoom()), card);
+        .child(ops.footer(p, k, &args));
+    let mut out = sized_modal("auto-edit-dialog", p, DialogSize::Large, Fit::Content, ops.window(s.zoom()), card);
     out.extend(layer);
     out
 }

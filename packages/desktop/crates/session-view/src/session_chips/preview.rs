@@ -380,29 +380,12 @@ fn status_row(p: &Pal, info: &SessionRef, now_ms: i64) -> Option<El> {
     )
 }
 
-/// Renders the V2 session hover card anchored to the hovered chip, when open.
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
-    let State::Shown(target) = &s.chip_preview()?.state else {
-        return None;
-    };
-    if target.session.as_deref() != s.active_session_id() {
-        return None;
-    }
-    let info = s.session_ref(&target.id).or_else(|| {
-        s.session_title(&target.id).map(|title| SessionRef {
-            title,
-            parent: None,
-            busy: false,
-            updated: 0,
-        })
-    })?;
-    let title = info.label(&target.id).replace('\n', " ");
-    let eyebrow = eyebrow_text(&info);
-    let status = status_row(p, &info, s.now_minute_ms());
-    let short_id = abbreviate_id(&target.id).into_owned();
-    let max_w = cx
-        .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
-        .unwrap_or(CARD_W);
+#[inline(never)]
+fn view_card(p: &Pal, id: &str, info: &SessionRef, now_minute_ms: i64, rect: [f32; 4], max_w: f32) -> El {
+    let title = info.label(id).replace('\n', " ");
+    let eyebrow = eyebrow_text(info);
+    let status = status_row(p, info, now_minute_ms);
+    let short_id = abbreviate_id(id).into_owned();
 
     let mut footer = row()
         .key("meta")
@@ -417,7 +400,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
     }
     footer = footer.child(text(short_id).key("sid").font(SID).color(p.faint));
 
-    let card = col()
+    col()
         .key("session-chip-preview")
         .a11y_hidden()
         .inert()
@@ -450,10 +433,31 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
         )
         .child(el().key("rule").mt(2.0).h(1.0).w_full().fill(p.border_muted))
         .child(footer)
-        .anchored_rect(target.rect, Side::Bottom, Align::Start, ANCHOR_GAP)
+        .anchored_rect(rect, Side::Bottom, Align::Start, ANCHOR_GAP)
         .anchored_round()
         .w(CARD_W)
         .max_w(max_w)
-        .elevate(p.floating);
-    Some(card)
+        .elevate(p.floating)
+}
+
+/// Renders the V2 session hover card anchored to the hovered chip, when open.
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
+    let State::Shown(target) = &s.chip_preview()?.state else {
+        return None;
+    };
+    if target.session.as_deref() != s.active_session_id() {
+        return None;
+    }
+    let info = s.session_ref(&target.id).or_else(|| {
+        s.session_title(&target.id).map(|title| SessionRef {
+            title,
+            parent: None,
+            busy: false,
+            updated: 0,
+        })
+    })?;
+    let max_w = cx
+        .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
+        .unwrap_or(CARD_W);
+    Some(view_card(p, &target.id, &info, s.now_minute_ms(), target.rect, max_w))
 }

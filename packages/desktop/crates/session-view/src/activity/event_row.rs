@@ -14,7 +14,7 @@ use super::tiles::{self, RightWord, SubagentStage, SubagentTimer, TileKind, Tile
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, ROW_GAP, TOOL_CODE, UI, UI_MED, arrow, readable};
+use crate::style::{ROW_GAP, TOOL_CODE, UI, UI_MED, arrow, readable};
 
 const GLYPH_IN: f32 = 0.12;
 const GLYPH_OUT: f32 = 0.07;
@@ -90,7 +90,7 @@ pub fn view<S: TimelineHost>(
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     if s.timeline_tiles() {
-        return view_tiles(s, p, session, key, events, open, press, collapse);
+        return view_tiles(s, p, (session, key), events, open, (press, collapse));
     }
     grouped_view(s, p, session, key, events, open, press, collapse)
 }
@@ -320,7 +320,6 @@ fn mark_frame(word: &str) -> El {
 /// each side with a 4 radius, and the shared ring 2 outside it while the keyboard has it. No underline.
 pub(super) fn hoverable(p: &Pal, row: El) -> El {
     row.ml(-6.0).mr(-6.0).px(6.0).radius(4.0).hover(p.hover).hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .focus_default(p)
 }
 
@@ -423,22 +422,36 @@ fn shell_tile_state(s: &dyn ops::ShellOps, p: &Pal, session: &str, e: &Event) ->
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn view_tiles<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    events: &[Event],
-    open: bool,
-    press: impl Fn(&mut S, &mut Tx) + 'static,
-    collapse: impl Fn(&mut S, &mut Tx) + 'static,
-) -> El {
+enum TilesBuilt<'a> { Done(El), Group(El, Vec<&'a Event>) }
+
+#[inline]
+fn view_tiles<S: TimelineHost, P, C>(
+    s: &S, p: &Pal, (session, key): (&str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
+) -> El
+where
+    P: Fn(&mut S, &mut Tx) + 'static,
+    C: Fn(&mut S, &mut Tx) + 'static,
+{
+    let tile_opts = || TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced());
+    match build_view_tiles(s, p, session, events, open, &tile_opts) {
+        TilesBuilt::Done(out) => out,
+        TilesBuilt::Group(trigger, items) => {
+            let trigger = if items.is_empty() { trigger } else { trigger.on_press(press) };
+            append_event_items(s, p, key, open, col().w_full().child(trigger), items, collapse, |k, e| item_tile(p, k, e))
+        }
+    }
+}
+
+#[inline(never)]
+fn build_view_tiles<'a>(
+    s: &dyn ops::ShellOps, p: &Pal, session: &str, events: &'a [Event], open: bool,
+    tile_opts: &dyn Fn() -> TileOpts,
+) -> TilesBuilt<'a> {
     let (buckets, failed) = events::summarize_shells(events);
     if buckets.is_empty() {
-        return col();
+        return TilesBuilt::Done(col());
     }
-    let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced());
+    let opts = tile_opts();
     if let [e] = events && e.kind == events::Kind::Shell && let Some(command) = &e.title {
         let (st, word) = shell_tile_state(s, p, session, e);
         let (shell, verb) = (opencode_i18n::t!("ui.tool.shell"), events::verb_word(e.verb));
@@ -446,10 +459,10 @@ fn view_tiles<S: TimelineHost>(
         let left = row().key("left").gap(6.0).center_y().shrink().min_w(0.0)
             .child(shell_command_line(p, command, tiles::CODE_LINE))
             .children(crate::tools::codemode::repeat_badge(p, e.count));
-        return col().w_full().child(
+        return TilesBuilt::Done(col().w_full().child(
             tiles::row_line("trigger", tiles::slot(p, opts, TileKind::Shell, st), left, tiles::right_meta(p, word, None, None))
                 .role("group").label(said).help(command.clone()),
-        );
+        ));
     }
     let st = if failed > 0 { TileState::Failed }
         else if events.iter().any(|e| shell_activity(s, session, e).live()) { TileState::Running }
@@ -480,9 +493,9 @@ fn view_tiles<S: TimelineHost>(
         tiles::row_line("trigger", slot_el, left, None).role("group").label(label)
     } else {
         let left = left.child(super::script_notice::disclosure_arrow(p, open, 24.0));
-        tiles::hoverable_row_line(p, "trigger", slot_el, left, None).role("button").label(label).expanded(open).on_press(press)
+        tiles::hoverable_row_line(p, "trigger", slot_el, left, None).role("button").label(label).expanded(open)
     };
-    append_event_items(s, p, key, open, col().w_full().child(trigger), items, collapse, |k, e| item_tile(p, k, e))
+    TilesBuilt::Group(trigger, items)
 }
 
 fn item_tile(p: &Pal, k: usize, e: &Event) -> El {
@@ -560,54 +573,61 @@ pub(crate) fn subagent_timer_live(
     running || waiting
 }
 
-fn subagent_tile<S: TimelineHost>(
-    s: &S,
+enum SubagentCall<'a> {
+    Call { id: &'a str, run: crate::subagent_card::Run, child_waiting: bool },
+    Event { run: Option<crate::subagent_card::Run> },
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn subagent_tile_inner(
     p: &Pal,
     session: &str,
     e: &Event,
-    call: Option<(&str, &opencode_kit::model::ToolStatus)>,
-    stagger: usize,
-) -> El {
+    call: SubagentCall<'_>,
+    opts: TileOpts,
+    model: Option<&opencode_kit::model::ModelRef>,
+    resolved: Option<String>,
+    can_open: bool,
+) -> (El, Option<(String, String)>) {
     let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
     let title = e.title.clone().unwrap_or_default();
-    let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
-    let (stage, raw_time, run_err) = if let Some((call_id, tool_status)) = call {
-        let run = s.subagent_run(session, call_id, resolved.as_deref(), tool_status);
-        let child_waiting = resolved.as_deref().is_some_and(|c| s.subagent_waiting(c));
-        let (waiting, failed, running) = subagent_call_flags(e, run.state, child_waiting);
-        let settled = matches!(e.verb, Verb::Ran | Verb::Finished)
-            || run.state == crate::subagent_card::State::Steered
-            || run.ms.is_some()
-            || run.result.is_some()
-            || !run.steps.is_empty();
-        let stage = match (waiting, failed, running, e.verb, settled) {
-            (true, ..) => SubagentStage::Waiting,
-            (_, true, ..) => SubagentStage::Failed,
-            (_, _, true, Verb::Updated, _) => SubagentStage::RunningUpdated,
-            (_, _, true, ..) => SubagentStage::Running,
-            _ if run.state == crate::subagent_card::State::Stopped => SubagentStage::Stopped,
-            (_, _, _, Verb::Stopped, _) => SubagentStage::Stopped,
-            (_, _, _, Verb::Updated, _) => SubagentStage::Updated,
-            (_, _, _, _, true) => SubagentStage::Done,
-            _ => SubagentStage::Started,
-        };
-        let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
-        let live = run.live_time.filter(|_| running || waiting);
-        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting, live)), err)
-    } else {
-        let stage = if e.failed { SubagentStage::Failed }
-            else if e.verb == Verb::Stopped { SubagentStage::Stopped }
-            else if e.verb == Verb::Updated { SubagentStage::Updated }
-            else { SubagentStage::Done };
-        let time = resolved.as_deref()
-            .map(|c| s.subagent_run(session, "", Some(c), &opencode_kit::model::ToolStatus::Completed))
-            .filter(|run| run.state != crate::subagent_card::State::Running)
-            .and_then(|run| run.ms)
-            .filter(|&ms| ms > 0)
-            .map(|ms| (ms, false, None));
-        (stage, time, None)
+    let (call_id, stage, raw_time, run_err) = match call {
+        SubagentCall::Call { id, run, child_waiting } => {
+            let (waiting, failed, running) = subagent_call_flags(e, run.state, child_waiting);
+            let settled = matches!(e.verb, Verb::Ran | Verb::Finished)
+                || run.state == crate::subagent_card::State::Steered
+                || run.ms.is_some()
+                || run.result.is_some()
+                || !run.steps.is_empty();
+            let stage = match (waiting, failed, running, e.verb, settled) {
+                (true, ..) => SubagentStage::Waiting,
+                (_, true, ..) => SubagentStage::Failed,
+                (_, _, true, Verb::Updated, _) => SubagentStage::RunningUpdated,
+                (_, _, true, ..) => SubagentStage::Running,
+                _ if run.state == crate::subagent_card::State::Stopped => SubagentStage::Stopped,
+                (_, _, _, Verb::Stopped, _) => SubagentStage::Stopped,
+                (_, _, _, Verb::Updated, _) => SubagentStage::Updated,
+                (_, _, _, _, true) => SubagentStage::Done,
+                _ => SubagentStage::Started,
+            };
+            let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
+            let live = run.live_time.filter(|_| running || waiting);
+            (Some(id), stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting, live)), err)
+        }
+        SubagentCall::Event { run } => {
+            let stage = if e.failed { SubagentStage::Failed }
+                else if e.verb == Verb::Stopped { SubagentStage::Stopped }
+                else if e.verb == Verb::Updated { SubagentStage::Updated }
+                else { SubagentStage::Done };
+            let time = run
+                .filter(|run| run.state != crate::subagent_card::State::Running)
+                .and_then(|run| run.ms)
+                .filter(|&ms| ms > 0)
+                .map(|ms| (ms, false, None));
+            (None, stage, time, None)
+        }
     };
-    let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
     let pres = tiles::present_subagent(p, stage, opts.status, events::subagent_status(e));
     let shown_title = crate::tools::plain::one_line(&title);
     let (title_el, rhs_agent) = if !shown_title.is_empty() {
@@ -620,8 +640,8 @@ fn subagent_tile<S: TimelineHost>(
         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
         .child(title_el)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
-    let odo_key = match (call, raw_time.as_ref()) {
-        (Some((id, _)), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
+    let odo_key = match (call_id, raw_time.as_ref()) {
+        (Some(id), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
             Some(format!("tile-time-{session}-{id}"))
         }
         _ => None,
@@ -635,21 +655,47 @@ fn subagent_tile<S: TimelineHost>(
         live: live.as_ref(),
     });
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
-    let glyph = resolved.as_deref()
-        .and_then(|child| s.subagent_model_ref(child))
+    let glyph = model
         .and_then(|m| opencode_ui::provider_mark::icon_for(&m.provider, None, Some(&m.id)))
         .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
     let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
     let err = e.error.clone().or(run_err);
     let said = subagent_said(pres.a11y_word, &name, &title, err.as_deref());
-    let mut line = match resolved.filter(|_| s.can_open_subagent()) {
-        Some(child) => tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
-            .label(said).role("link").on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref())),
-        None => tiles::row_line("subagent-tile", slot_el, left, right)
-            .label(said).role("group").hover_group().hover_motion(INSTANT, INSTANT),
+    let (mut line, press) = match resolved.filter(|_| can_open) {
+        Some(child) => (tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right).label(said).role("link"), Some((child, title))),
+        None => (tiles::row_line("subagent-tile", slot_el, left, right).label(said).role("group").hover_group(), None),
     };
     if let Some(err) = err {
         line = line.help(err);
+    }
+    (line, press)
+}
+
+fn subagent_tile<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    session: &str,
+    e: &Event,
+    call: Option<(&str, &opencode_kit::model::ToolStatus)>,
+    stagger: usize,
+) -> El {
+    let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
+    let call_data = match call {
+        Some((id, tool_status)) => SubagentCall::Call {
+            id,
+            run: s.subagent_run(session, id, resolved.as_deref(), tool_status),
+            child_waiting: resolved.as_deref().is_some_and(|c| s.subagent_waiting(c)),
+        },
+        None => SubagentCall::Event {
+            run: resolved.as_deref().map(|c| s.subagent_run(session, "", Some(c), &opencode_kit::model::ToolStatus::Completed)),
+        },
+    };
+    let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
+    let model = resolved.as_deref().and_then(|c| s.subagent_model_ref(c));
+    let can_open = resolved.is_some() && s.can_open_subagent();
+    let (mut line, press) = subagent_tile_inner(p, session, e, call_data, opts, model, resolved, can_open);
+    if let Some((child, title)) = press {
+        line = line.on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref()));
     }
     col().w_full().child(line)
 }
@@ -678,32 +724,39 @@ fn open_subagent_press<S: TimelineHost>(parent: &str, child: String, title: Stri
     }
 }
 
+#[inline]
 fn subagent_classic<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    e: &Event,
-    call: Option<(&str, &opencode_kit::model::ToolStatus)>,
+    s: &S, p: &Pal, session: &str, e: &Event, call: Option<(&str, &opencode_kit::model::ToolStatus)>,
 ) -> El {
     let animate = s.smooth_timeline() && !s.reduced_motion();
+    let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
+    let run = if e.error.is_none() && e.verb != Verb::Stopped {
+        call.map(|(id, st)| s.subagent_run(session, id, resolved.as_deref(), st))
+    } else { None };
+    let child = resolved.filter(|_| s.can_open_subagent());
+    let (mut line, press) = subagent_classic_inner(p, e, animate, run, child);
+    if let Some((child, title)) = press {
+        line = line.on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref()));
+    }
+    row().w_full().child(line)
+}
+
+#[inline(never)]
+fn subagent_classic_inner(
+    p: &Pal, e: &Event, animate: bool, run: Option<crate::subagent_card::Run>, child: Option<String>,
+) -> (El, Option<(String, String)>) {
     let m = Mark::of(e);
     let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
     let status = events::subagent_status(e);
     let ink = state_ink(p, m);
     let title = e.title.clone().unwrap_or_default();
-    let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
     let err = e.error.clone().or_else(|| {
-        let (call_id, tool_status) = call?;
-        if e.verb == Verb::Stopped {
-            return None;
-        }
-        let run = s.subagent_run(session, call_id, resolved.as_deref(), tool_status);
+        let run = run?;
         (e.failed || run.state == crate::subagent_card::State::Failed)
             .then_some(run.error)
             .flatten()
             .and_then(|err| events::clean_error(Some(&err)))
     });
-    let child = resolved.filter(|_| s.can_open_subagent());
     let said = subagent_said(status, &name, &title, err.as_deref());
     let word = text(status).key(m.word_key()).font(UI_MED).color(ink);
     let word = if animate { word.transition_motion(Spring::new(WORD_IN, 0.0), Spring::new(GLYPH_OUT, 0.0)) } else { word.transition(Transition::none()) };
@@ -719,9 +772,8 @@ fn subagent_classic<S: TimelineHost>(
         .children((!name.is_empty()).then(|| text(name.clone()).key("subagent-agent").font(UI).color(p.muted)))
         .children((!shown_title.is_empty()).then(|| subagent_title_el(shown_title, p.text)))
         .children(crate::tools::codemode::repeat_badge(p, e.count));
-    let line = match child {
-        Some(child) => line.role("link").radius(4.0).focus_default(p).on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref())),
-        None => line.role("group"),
-    };
-    row().w_full().child(line)
+    match child {
+        Some(child) => (line.role("link").radius(4.0).focus_default(p), Some((child, title))),
+        None => (line.role("group"), None),
+    }
 }

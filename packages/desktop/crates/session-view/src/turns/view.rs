@@ -308,245 +308,91 @@ fn prepare_open_group(
     }
 }
 
+#[inline]
 #[allow(clippy::too_many_arguments)]
 fn draw_group<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    heading: &Heading,
-    plan: Option<&Rc<GroupPlan>>,
-    turn: std::ops::Range<usize>,
-    start_id: Option<&str>,
-    live: bool,
-    fade: f32,
+    s: &S, p: &Pal, session: &str, key: &str, heading: &Heading, plan: Option<&Rc<GroupPlan>>,
+    turn: std::ops::Range<usize>, start_id: Option<&str>, live: bool, fade: f32,
 ) -> El {
-    let open = s.expanded().contains(key);
-    let shutting = !open && chrome::is_shutting_in(s.expanded(), key);
-    let animate = (live || super::label_settle::is_settling(s, key))
-        && s.smooth_timeline()
-        && !s.reduced_motion();
-    let press_key = key.to_owned();
-    let press_session = session.to_owned();
-    let trigger = chrome::group_trigger_face(p, heading.text(), open, animate).on_press(
-        move |s: &mut S, tx: &mut rune::Tx| {
-            super::heights::press_group(s, tx, &press_session, &press_key);
-        },
-    );
-    let (trigger_anchor, trigger) =
-        build_group_header(p, key, trigger, open, shutting, plan, &|hk, sticky, el| {
-            let spring =
-                crate::disclosure::springing(s).then(|| crate::disclosure::fold(s.knobs()));
-            s.ends()
-                .recall
-                .marks(session)
-                .group_header(hk, sticky, el, p.bg_base, spring)
-        });
-    let words = match heading {
-        Heading::Activity {
-            activity,
-            script_failed,
-        } => activity_words(s, p, session, key, activity, live, *script_failed),
-        Heading::Notice(n) => n.words(s, p),
-        Heading::Used(l) => used_words(s, p, key, l, live),
-    };
-    let trigger = chrome::finish_group_trigger(p, trigger, words, open);
-    let mut c = wrap_group_root(trigger_anchor, trigger);
-    if let Some(plan) = plan.filter(|_| open || shutting) {
-        let top = crate::style::sticky_top();
-        let script_diffs = s.full_codemode(session);
-        let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);
-        let (skip, end) = (win.skip, win.end);
-        let count = end - skip;
-        // Keep `virtual_rows` only while rising a staged tail (which needs `on_visible_rows_detail`
-        // and avoids mounting the withheld prefix mid-rise) or above `VIRTUAL_STEPS`. Small groups
-        // switch to plain keyed children on `SettlingTail` too, so withheld rows materialize under
-        // its `instant_changes()` + `keep_on_screen` commit rather than jumping on the next frame.
-        let use_virtual = win.rising_tail || count > VIRTUAL_STEPS;
-        let start_id = start_id.filter(|id| !id.is_empty());
-        let list = if use_virtual {
-            let flatten = s.flatten_code_mode();
-            let stamps = OpenGroupStamps {
-                diagram: plan.deps.diagram.then(|| {
-                    (
-                        s.diagrams().open_id(),
-                        crate::diagram::shown_id(),
-                        rune_kit::mermaid::web_ready_generation(),
-                        crate::genui::diagram_width_for(s, Some(session)).to_bits(),
-                    )
-                }),
-                media: plan.deps.media_stamp(s, session),
-                script_file: plan.deps.fallback.then(|| s.script_file_version(session)),
-                text: plan.deps.text_stamp(s, session),
-            };
-            let prep = prepare_open_group(
-                s.expanded(),
-                s.knobs(),
-                s.ends(),
-                session,
-                key,
-                plan,
-                &win,
-                open,
-                script_diffs,
-                flatten,
-                stamps,
-            );
-            let (session, p, group_key, group_marks) =
-                (prep.session, *p, prep.group_key, prep.group_marks);
-            let start_id = start_id.map(str::to_owned);
-            let (row_keys, span, items) = (Rc::clone(plan), turn, Rc::clone(plan));
-            let list = finish_group_list(
-                prep.list_base.virtual_rows_key_with(
-                    count,
-                    36.0,
-                    move |_: &S, j, emit| emit(row_keys.keys[skip + j].as_str()),
-                    move |s: &S, j| {
-                        crate::style::set_sticky_top(top);
-                        let _marks = crate::recall::enter(Rc::clone(&group_marks));
-                        let gap = chrome::planned_step_gap(&items, skip, j);
-                        let (built, closing, placeholder) = s
-                            .with_transcript(&session, |t| {
-                                let span =
-                                    chrome::resolve_group_span(t, &span, start_id.as_deref())?;
-                                chrome::build_planned_step_in_transcript(
-                                    s.expanded(),
-                                    &t.messages,
-                                    &items,
-                                    span,
-                                    &session,
-                                    &group_key,
-                                    (skip, count, j),
-                                    (top, live, fade, script_diffs),
-                                    &|cx, steps, step_fade| {
-                                        step_item(
-                                            s,
-                                            &p,
-                                            cx,
-                                            &group_key,
-                                            &items.keys[skip + j],
-                                            steps,
-                                            live,
-                                            step_fade,
-                                            &items.after,
-                                            &items.output,
-                                        )
-                                    },
-                                )
-                            })
-                            .flatten()
-                            .unwrap_or_else(|| (col(), false, false));
-                        chrome::group_step_row_wrap(
-                            s.knobs(),
-                            gap,
-                            built,
-                            closing,
-                            placeholder,
-                            s.reduced_motion(),
-                        )
-                    },
-                ),
-                prep.version,
-            );
-            if let Some((sight_session, sight_group, sight_keys)) = prep.sight {
-                list.on_visible_rows_detail(move |s: &mut S, visible: rune::VisibleRows| {
-                    s.ends().recall.marks(&sight_session).set_tail_visible(
-                        &sight_session,
-                        &sight_group,
-                        &sight_keys.keys[skip..end],
-                        &visible,
-                    );
-                    false
+    chrome::draw_group_inner(
+        p,
+        chrome::DrawGroupArgs { session, key, heading, plan, turn, start_id, live, fade },
+        &chrome::DrawGroupHooks {
+            expanded: &|| s.expanded(),
+            knobs: &|| s.knobs(),
+            ends: &|| s.ends(),
+            is_settling: &|| super::label_settle::is_settling(s, key),
+            smooth_timeline: &|| s.smooth_timeline(),
+            reduced_motion: &|| s.reduced_motion(),
+            springing: &|| crate::disclosure::springing(s),
+            full_codemode: &|| s.full_codemode(session),
+            flatten_code_mode: &|| s.flatten_code_mode(),
+            diagram_open_id: &|| s.diagrams().open_id(),
+            diagram_width: &|| crate::genui::diagram_width_for(s, Some(session)),
+            media_stamp: &|pl| pl.deps.media_stamp(s, session),
+            script_file_version: &|| s.script_file_version(session),
+            text_stamp: &|pl| pl.deps.text_stamp(s, session),
+            attach_trigger_press: &|trigger| {
+                let (press_key, press_session) = (key.to_owned(), session.to_owned());
+                trigger.on_press(move |s: &mut S, tx: &mut rune::Tx| {
+                    super::heights::press_group(s, tx, &press_session, &press_key);
                 })
-            } else {
-                list
-            }
-        } else {
-            let list_base = chrome::group_rows_list_base(s.knobs(), win.settling_tail);
-            if count == 0 {
-                list_base
-            } else {
-                crate::style::set_sticky_top(top);
-                let _marks = crate::recall::enter(s.ends().recall.marks(session));
-                let knobs = s.knobs();
-                let expanded = s.expanded();
-                let reduced_motion = s.reduced_motion();
-                let rows: Vec<El> = s
-                    .with_transcript(session, |t| {
-                        let span = chrome::resolve_group_span(t, &turn, start_id)?;
-                        let mut rows = Vec::with_capacity(count);
-                        for j in 0..count {
-                            let gap = chrome::planned_step_gap(plan, skip, j);
-                            let row_key = plan.keys[skip + j].as_str();
-                            let (built, closing, placeholder) =
-                                chrome::build_planned_step_in_transcript(
-                                    expanded,
-                                    &t.messages,
-                                    plan,
-                                    span.clone(),
-                                    session,
-                                    key,
-                                    (skip, count, j),
-                                    (top, live, fade, script_diffs),
-                                    &|cx, steps, step_fade| {
-                                        step_item(
-                                            s,
-                                            p,
-                                            cx,
-                                            key,
-                                            row_key,
-                                            steps,
-                                            live,
-                                            step_fade,
-                                            &plan.after,
-                                            &plan.output,
-                                        )
-                                    },
-                                )
-                                .unwrap_or_else(|| (col(), false, false));
-                            rows.push(
-                                chrome::group_step_row_wrap(
-                                    knobs,
-                                    gap,
-                                    built,
-                                    closing,
-                                    placeholder,
-                                    reduced_motion,
-                                )
-                                .key(row_key),
-                            );
-                        }
-                        Some(rows)
+            },
+            build_words: &|| match heading {
+                Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
+                Heading::Notice(n) => n.words(s, p),
+                Heading::Used(l) => used_words(s, p, key, l, live),
+            },
+            build_virtual_list: &|v| {
+                let (session, pal, group_key, group_marks) = (v.prep.session, *p, v.prep.group_key, v.prep.group_marks);
+                let start_id = v.start_id.map(str::to_owned);
+                let (row_keys, span, items) = (Rc::clone(v.plan), v.turn, Rc::clone(v.plan));
+                let (skip, end, count, top, script_diffs) = (v.skip, v.end, v.count, v.top, v.script_diffs);
+                let list = finish_group_list(
+                    v.prep.list_base.virtual_rows_key_with(
+                        count,
+                        36.0,
+                        move |_: &S, j, emit| emit(row_keys.keys[skip + j].as_str()),
+                        move |s: &S, j| {
+                            chrome::build_virtual_group_row(
+                                chrome::VirtualGroupRowArgs {
+                                    expanded: &|| s.expanded(), knobs: &|| s.knobs(), reduced_motion: &|| s.reduced_motion(),
+                                    group_marks: &group_marks, items: &items, span: &span,
+                                    start_id: start_id.as_deref(), session: &session, group_key: &group_key,
+                                    skip, count, j, top, live, fade, script_diffs,
+                                },
+                                &|f| s.with_transcript(&session, f).is_some(),
+                                &|cx, steps, step_fade| {
+                                    step_item(s, &pal, cx, &group_key, &items.keys[skip + j], steps, live, step_fade, &items.after, &items.output)
+                                },
+                            )
+                        },
+                    ),
+                    v.prep.version,
+                );
+                if let Some((sight_session, sight_group, sight_keys)) = v.prep.sight {
+                    list.on_visible_rows_detail(move |s: &mut S, visible: rune::VisibleRows| {
+                        s.ends().recall.marks(&sight_session).set_tail_visible(&sight_session, &sight_group, &sight_keys.keys[skip..end], &visible);
+                        false
                     })
-                    .flatten()
-                    .unwrap_or_else(|| {
-                        (0..count)
-                            .map(|j| {
-                                let gap = chrome::planned_step_gap(plan, skip, j);
-                                chrome::group_step_row_wrap(
-                                    knobs,
-                                    gap,
-                                    col(),
-                                    false,
-                                    false,
-                                    reduced_motion,
-                                )
-                                .key(plan.keys[skip + j].as_str())
-                            })
-                            .collect()
-                    });
-                list_base.children(rows)
-            }
-        };
-        let collapse = crate::disclosure::collapse_group::<S>(key.to_owned());
-        let rail = if open && !win.rising_tail && !win.settling_tail {
-            crate::style::growing_rail(p, win.rail_top, win.rail_bottom, collapse)
-        } else {
-            crate::style::nested_rail(p, win.rail_top, win.rail_bottom, collapse)
-        };
-        c = c.child(chrome::group_steps_shell(s.knobs(), list, rail, &win, open));
-    }
-    c
+                } else {
+                    list
+                }
+            },
+            visit_transcript: &|f| s.with_transcript(session, f).is_some(),
+            build_step: &|cx, row_key, steps, step_fade, pl| {
+                step_item(s, p, cx, key, row_key, steps, live, step_fade, &pl.after, &pl.output)
+            },
+            build_rail: &|growing, rail_top, rail_bottom| {
+                let collapse = crate::disclosure::collapse_group::<S>(key.to_owned());
+                if growing {
+                    crate::style::growing_rail(p, rail_top, rail_bottom, collapse)
+                } else {
+                    crate::style::nested_rail(p, rail_top, rail_bottom, collapse)
+                }
+            },
+        },
+    )
 }
 
 /// Keyed selector path to step `step` inside tool group `group` (`steps-box -> tail-clip -> steps -> rows`).

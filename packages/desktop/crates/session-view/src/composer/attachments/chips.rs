@@ -13,23 +13,93 @@ use crate::user_parts::{CARD_SUBTITLE, CARD_TITLE};
 /// Image and loading footprint (OpenCode 26f2522e60, `packages/app/src/composer/editor/editor.tsx`).
 const THUMB: (f32, f32) = (78.0, 52.0);
 
+mod ops {
+    use opencode_kit::model::Attachment;
+    use opencode_kit::prompt::PathAttachment;
+    use rune::{El, Image};
+    use rune_knobs::Knobs;
+
+    use super::{ComposerHost, Strip, opens, remove_button, with_alt_mention};
+    use crate::TimelineHost;
+    use crate::images::MediaStore;
+    use crate::palette::Pal;
+
+    pub(super) enum RemoveKind {
+        Attachment(String),
+        Path(String),
+        Upload(String),
+    }
+
+    pub(super) trait ChipsOps: 'static {
+        fn quote_chips(&self, p: &Pal) -> Vec<El>;
+        fn secret_chips(&self, p: &Pal) -> Vec<El>;
+        fn attachments(&self) -> &[Attachment];
+        fn path_attachments(&self) -> &[PathAttachment];
+        fn uploading(&self) -> Vec<(String, String, u32)>;
+        fn active_attachment(&self) -> Option<String>;
+        fn alt_held(&self) -> bool;
+        fn attachment_epoch(&self) -> u64;
+        fn queue_card_key(&self, file: &str) -> Option<String>;
+        fn knobs(&self) -> &Knobs;
+        fn media_store(&self) -> &MediaStore;
+        fn smooth_timeline(&self) -> bool;
+        fn reduced_motion(&self) -> bool;
+        fn with_alt_mention(&self, target: El, alt_held: bool, att_key: &str) -> El;
+        fn open_image(&self, thumb: El, held: El, strip: Strip, img: Image) -> El;
+        fn remove_btn(&self, p: &Pal, name: &str, w: f32, kind: RemoveKind) -> El;
+    }
+
+    const _: Option<&dyn ChipsOps> = None;
+
+    impl<S: ComposerHost> ChipsOps for S {
+        fn quote_chips(&self, p: &Pal) -> Vec<El> { <S as ComposerHost>::composer_quote_chips(self, p) }
+        fn secret_chips(&self, p: &Pal) -> Vec<El> { <S as ComposerHost>::composer_secret_chips(self, p) }
+        fn attachments(&self) -> &[Attachment] { <S as ComposerHost>::composer_attachments(self) }
+        fn path_attachments(&self) -> &[PathAttachment] { <S as ComposerHost>::composer_path_attachments(self) }
+        fn uploading(&self) -> Vec<(String, String, u32)> { <S as ComposerHost>::composer_uploading(self) }
+        fn active_attachment(&self) -> Option<String> { <S as ComposerHost>::composer_active_attachment(self) }
+        fn alt_held(&self) -> bool { <S as ComposerHost>::composer_alt_held(self) }
+        fn attachment_epoch(&self) -> u64 { <S as TimelineHost>::working_state(self).fades.attachment_epoch() }
+        fn queue_card_key(&self, file: &str) -> Option<String> { <S as ComposerHost>::composer_queue_card_key(self, file) }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn smooth_timeline(&self) -> bool { <S as TimelineHost>::smooth_timeline(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn with_alt_mention(&self, target: El, alt_held: bool, att_key: &str) -> El { with_alt_mention::<S>(target, alt_held, att_key) }
+        fn open_image(&self, thumb: El, held: El, strip: Strip, img: Image) -> El { opens(self, thumb, held, strip, img, None) }
+        fn remove_btn(&self, p: &Pal, name: &str, w: f32, kind: RemoveKind) -> El {
+            remove_button(p, name, w, move |s: &mut S| match &kind {
+                RemoveKind::Attachment(id) => s.composer_remove_attachment(id),
+                RemoveKind::Path(path) => s.composer_remove_path_attachment(path),
+                RemoveKind::Upload(id) => s.composer_cancel_upload(id),
+            })
+        }
+    }
+}
+
 /// Renders the composer's attachment chips: quote cards, image thumbnails, `160px` file
 /// cards, and in-progress uploads, each with a round hover remove button.
+#[inline]
 pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
-    let quotes = s.composer_quote_chips(p);
-    let secrets = s.composer_secret_chips(p);
-    let files = s.composer_attachments();
-    let paths = s.composer_path_attachments();
-    let uploading = s.composer_uploading();
+    chips_inner(s, p)
+}
+
+#[inline(never)]
+fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
+    let quotes = s.quote_chips(p);
+    let secrets = s.secret_chips(p);
+    let files = s.attachments();
+    let paths = s.path_attachments();
+    let uploading = s.uploading();
     if quotes.is_empty() && secrets.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
         FADE_LEFT.with(|o| o.set(0.0));
         FADE_RIGHT.with(|o| o.set(0.0));
         return None;
     }
-    let active_att = s.composer_active_attachment();
-    let alt_held = s.composer_alt_held();
-    let att_epoch = s.working_state().fades.attachment_epoch();
-    let queue_card = |card: El, file: &str| match s.composer_queue_card_key(file) {
+    let active_att = s.active_attachment();
+    let alt_held = s.alt_held();
+    let att_epoch = s.attachment_epoch();
+    let queue_card = |card: El, file: &str| match s.queue_card_key(file) {
         Some(key) => card.matched(key),
         None => card,
     };
@@ -58,10 +128,10 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                     thumb = thumb.child(el().key("thumb-ring").absolute(0.0, 0.0).size(THUMB.0, THUMB.1).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert().a11y_hidden());
                 }
                 let inner = if alt_held {
-                    with_alt_mention::<S>(thumb, true, &att_key)
+                    s.with_alt_mention(thumb, true, &att_key)
                 } else {
                     let held = el().key("held").size(THUMB.0, THUMB.1);
-                    opens(s, thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img, None)
+                    s.open_image(thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img)
                 };
                 (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
             }
@@ -69,33 +139,30 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
             _ => {
                 let face = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
                 let face = if f.is_image() { face } else { queue_card(face, &att_key) };
-                (160.0, with_alt_mention::<S>(face, alt_held, &att_key))
+                (160.0, s.with_alt_mention(face, alt_held, &att_key))
             }
         };
-        let gone = id.clone();
-        let remove = remove_button(p, &f.name, w, move |s: &mut S| s.composer_remove_attachment(&gone));
+        let remove = s.remove_btn(p, &f.name, w, ops::RemoveKind::Attachment(id.clone()));
         r = r.child(attachment_chip(format!("chip-{id}"), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
     }
     for f in paths {
-        let gone = f.path.clone();
         let att_key = opencode_kit::prompt::path_attachment_key(&f.path);
         let active = active_att.as_deref() == Some(att_key.as_str());
-        let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
+        let remove = s.remove_btn(p, &f.name, 160.0, ops::RemoveKind::Path(f.path.clone()));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-        let body = with_alt_mention::<S>(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key);
+        let body = s.with_alt_mention(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key);
         r = r.child(attachment_chip(format!("path-{}", f.path), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
     for (id, name, percent) in uploading {
-        let gone = id.clone();
-        let cancel = remove_button(p, "", 160.0, move |s: &mut S| s.composer_cancel_upload(&gone));
+        let cancel = s.remove_btn(p, "", 160.0, ops::RemoveKind::Upload(id.clone()));
         let trimmed = name.trim();
         let cancel = if trimmed.is_empty() {
             cancel.label_static(opencode_i18n::t!("ui.promptInput.cancelUpload"))
         } else {
             cancel.label(opencode_i18n::t!("prompt.toast.uploading.cancelFile", filename = trimmed))
         };
-        r = r.child(with_prefixed_key("uploading-", &id, |k| el().key(k)).hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(upload_card(p, &name, percent)).child(cancel));
+        r = r.child(with_prefixed_key("uploading-", &id, |k| el().key(k)).hover_group_focus().child(upload_card(p, &name, percent)).child(cancel));
     }
     r = r.children(secrets);
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
@@ -211,8 +278,7 @@ fn attachment_chip(
         .radius(6.0)
         .opacity(if dimmed { 0.55 } else { 1.0 })
         .opacity_motion(chip_fade)
-        .hover_group_focus()
-        .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
+        .hover_group_focus();
     if active {
         chip = chip.box_shadow(focus_ring);
     }

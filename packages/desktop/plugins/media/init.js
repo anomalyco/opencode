@@ -10,9 +10,19 @@ module.exports = plugin.defineWindow((ctx) => {
     const Sessions = ctx.GetService("Sessions");
     const Diagnostics = ctx.GetService("Diagnostics");
     const changed = ctx.CreateSignal();
-    const state = { server: "", session: "", turn: null, filter: "all", pages: 1, scroll: 0, shown: null, files: new Map(), group: false, revision: 0 };
+    const state = {
+        server: "", session: "", turn: null, filter: "all", pages: 1, scroll: 0,
+        shown: null, collected: null, collectSeq: 0, prompts: null, view: null,
+        files: new Map(), group: false, revision: 0,
+    };
     const enabled = () => Diagnostics.Get("media.enabled") === "on";
     const kinds = ["image", "video", "audio", "document"];
+
+    function clearCache() {
+        state.collected = null;
+        state.prompts = null;
+        state.view = null;
+    }
 
     function select(session) {
         const server = Servers.Current() || "local";
@@ -24,6 +34,7 @@ module.exports = plugin.defineWindow((ctx) => {
         state.pages = 1;
         state.scroll = 0;
         state.shown = null;
+        clearCache();
         state.files.clear();
         state.revision++;
     }
@@ -31,6 +42,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // Refetches the loaded pages in place; the list keeps its scroll position.
     function reset() {
         state.revision++;
+        clearCache();
         changed.Fire();
     }
 
@@ -77,10 +89,12 @@ module.exports = plugin.defineWindow((ctx) => {
         const items = [];
         const seen = new Set();
         const counts = { image: 0, video: 0, audio: 0, document: 0 };
+        const stamp = [];
         let next = "";
         for (let n = 0; n < 8; n++) {
             const res = Server.Resource(base + (next ? `&cursor=${Server.EncodeUri(next)}` : ""), state.revision);
-            if (!res.json || res.status === "error") return res;
+            stamp.push(`${res.status || ""}:${res.generation === undefined ? "" : res.generation}`);
+            if (!res.json || res.status === "error") return { status: res.status, generation: stamp.join(",") };
             next = res.json.cursor.next;
             for (const item of res.json.data) {
                 if (!turn.messages.has(item.messageID)) {
@@ -95,8 +109,9 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             if (!next) break;
         }
-        if (next) return { status: "error" };
-        return { json: { data: items, counts, cursor: { next: null } } };
+        const generation = stamp.join(",");
+        if (next) return { status: "error", generation };
+        return { status: "ready", generation, json: { data: items, counts, cursor: { next: null } } };
     }
 
     function total(counts) {
@@ -104,7 +119,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     const env = {
-        state, Server, I18n, changed, reset, restart, page, total, kinds,
+        state, Server, Sessions, I18n, changed, reset, restart, page, total, kinds,
         Dialog: ctx.GetService("Dialog"),
         Workspace: ctx.GetService("Workspace"),
         Timeline: ctx.GetService("Timeline"),
@@ -153,6 +168,7 @@ module.exports = plugin.defineWindow((ctx) => {
             state.pages = 1;
             state.scroll = 0;
             state.turn = null;
+            clearCache();
         },
         render(view, props) {
             select(props.sessionId);

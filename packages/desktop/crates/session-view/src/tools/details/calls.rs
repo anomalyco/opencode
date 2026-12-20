@@ -11,7 +11,7 @@ use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::scroller::{Bar, native_bar, scroller};
-use crate::style::{INSTANT, TOOL_CODE, UI, readable};
+use crate::style::{TOOL_CODE, UI, readable};
 
 pub(super) const ROW_H: f32 = 28.0;
 /// Lines up with the fold rows' labels: their padding, chevron and gap.
@@ -143,7 +143,7 @@ fn call_face(p: &Pal, n: usize, c: &NamedCall, open: bool) -> El {
         line = line.child(if opens { args.group_color(p.text) } else { args });
     }
     if opens {
-        line = line.role("button").expanded(open).radius(4.0).focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT);
+        line = line.role("button").expanded(open).radius(4.0).focus_default(p).hover_group_focus();
     }
     line
 }

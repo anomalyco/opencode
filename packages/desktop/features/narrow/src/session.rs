@@ -7,7 +7,6 @@ use opencode_i18n::t;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
-use opencode_ui::style::INSTANT;
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 use crate::host::{NarrowChrome, NarrowHost};
@@ -295,7 +294,29 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     more_for_height(s, p, if h > 0.0 { h } else { 800.0 / s.zoom().max(0.5) })
 }
 
+trait MoreOps {
+    fn wire_back(&self, el: El) -> El;
+    fn wire_row(&self, el: El, view: String, drawer: bool) -> El;
+}
+
+const _: Option<&dyn MoreOps> = None;
+
+impl<H: NarrowHost + 'static> MoreOps for H {
+    fn wire_back(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| more_back(s, tx))
+    }
+
+    fn wire_row(&self, el: El, view: String, drawer: bool) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
+    }
+}
+
 pub(crate) fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f32) -> El {
+    more_for_height_inner(s, p, win_h, s)
+}
+
+#[inline(never)]
+fn more_for_height_inner(s: &dyn NarrowHost, p: &Pal, win_h: f32, ops: &dyn MoreOps) -> El {
     let all = views(s);
     if let Some(view) = s.narrow_state().more.drawn_view() {
         let Some(id) = s.active_session_id() else {
@@ -312,10 +333,7 @@ pub(crate) fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f3
                 button = button.h(BACK_H_TOUCH);
             }
             row().key("narrow-more-back").w_full().mb(BACK_MB).child(
-                button
-                    .key("narrow-more-back-button")
-                    .label_static(t!("common.goBack"))
-                    .on_press(|s: &mut H, tx: &mut Tx| more_back(s, tx)),
+                ops.wire_back(button.key("narrow-more-back-button").label_static(t!("common.goBack"))),
             )
         });
         let back_h = if touch { BACK_H_TOUCH } else { BACK_H_POINTER } + BACK_MB;
@@ -368,7 +386,7 @@ pub(crate) fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f3
     for v in rows {
         let current = shown == v.id;
         let (view, drawer) = (v.id.clone(), v.kind == Kind::Drawer);
-        let mut r = with_prefixed_key("narrow-more-", &v.id, |k| row().key(k))
+        let base = with_prefixed_key("narrow-more-", &v.id, |k| row().key(k))
             .role("button")
             .label(v.title.clone())
             .w_full()
@@ -379,9 +397,8 @@ pub(crate) fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f3
             .gap(8.0)
             .center_y()
             .radius(4.0)
-            .hover(if current && !drawer { rune::Color::TRANSPARENT } else { p.hover })
-            .hover_motion(INSTANT, INSTANT)
-            .on_press(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
+            .hover(if current && !drawer { rune::Color::TRANSPARENT } else { p.hover });
+        let mut r = ops.wire_row(base, view, drawer)
             .child(icon(&v.icon, 16.0).color(p.icon_muted))
             .child(text(v.title.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0));
         if current && !drawer {

@@ -516,10 +516,7 @@ fn end_poll(s: &mut App, tx: &mut Tx) {
     incoming::flush_resync_sound(s);
     s.finish_tail_change(tx);
     crate::panels::state::flight::end_poll(s, tx);
-    // A same-frame instant poll must not snap the dock's dim or toggle glyphs.
-    if crate::view::sidebar::dock_arming(s) {
-        tx.animated();
-    }
+    crate::view::sidebar::end_poll(s, tx);
 }
 
 fn run_poll_tail(s: &mut App, tx: &mut Tx, app_changed: bool) -> bool {
@@ -772,6 +769,7 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) { tf.fast_exit.set(FastExitState::Uncertified); }
     incoming::on_visibility(s, shown, tx);
+    crate::servers::health::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
     if shown {

@@ -183,8 +183,17 @@ impl Server {
         &self,
         dir: Option<&str>,
         id: &str,
+        include_files: bool,
+        known_revision: Option<&str>,
     ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
-        let base = format!("/api/plugin/gui?id={}", encode_component(id));
+        let mut base = format!("/api/plugin/gui?id={}", encode_component(id));
+        if include_files {
+            base.push_str("&include=files");
+            if let Some(rev) = known_revision.filter(|r| !r.is_empty()) {
+                base.push_str("&revision=");
+                base.push_str(&encode_component(rev));
+            }
+        }
         let path = with_location_query(&base, dir);
         match self.get_ready(&path).await {
             Ok(v) => match parse_plugin_gui(&v) {

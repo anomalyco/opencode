@@ -29,7 +29,7 @@ use session_view::inline::InlineSwap;
 use session_view::odometer::odometer;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::roll::SLIDE;
-use session_view::style::{INSTANT, UI, activity_ring_sized, activity_ring_static};
+use session_view::style::{UI, activity_ring_sized, activity_ring_static};
 
 pub use session_view::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING};
 pub use session_view::subagent_card::{elapsed, run_time};
@@ -561,8 +561,7 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
         .box_shadow(thin(far))
         .box_shadow(thin(near))
         .box_shadow(ring)
-        .box_shadow(thin(edge))
-        .hover_motion(INSTANT, INSTANT);
+        .box_shadow(thin(edge));
     if open { chip } else { chip.hover(p.hover).press(p.pressed) }
 }
 
@@ -699,7 +698,6 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
         .radius(ROW_RADIUS)
         .focus_default(p)
         .hover(p.row_active)
-        .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
         .child(leading)
         // A `general` row's task sits right after the leading glyph; a named agent's compact badge

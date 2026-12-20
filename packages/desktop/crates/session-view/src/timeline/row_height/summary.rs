@@ -2,8 +2,8 @@
 //!
 //! Stores the exact structural facts scanned by [`super::estimate_markdown`] (prose block/heading
 //! widths in tenths of a point, wrappable fenced-code line widths, fixed code line count, table
-//! row count, and bailout) once per settled `Assistant::part_gen` inside a bounded, direct-mapped
-//! cache. Crossing 4 pt width buckets during divider drags or toggling code wrapping re-evaluates
+//! row count, and bailout) once per settled `Assistant::part_gen` inside a bounded, 4-way
+//! set-associative cache. Crossing 4 pt width buckets during divider drags or toggling code wrapping re-evaluates
 //! [`super::wrapped_lines`] directly from the cached summary without rescanning UTF-8 or Markdown
 //! syntax, producing bit-identical `Option<f32>` heights while preserving unversioned/streaming
 //! fallback and rest-trim reclamation.
@@ -24,17 +24,33 @@ use super::{
 /// Direct-mapped slot count for unmeasured `User` prompt height estimates (`(msg_id, len, width_px)`).
 const USER_EST_SLOTS: usize = 1024;
 
-/// Direct-mapped slot count for settled `TurnText` height estimates and summaries.
-const EST_CACHE_SLOTS: usize = 2048;
+/// 4-way set-associative slot count (`2048` sets × `4` ways) for settled `TurnText` height
+/// estimates and summaries so multi-tab working sets avoid direct-mapped stride thrashing.
+const EST_CACHE_WAYS: usize = 4;
+const EST_CACHE_SLOTS: usize = 8192;
+const EST_CACHE_SETS: usize = EST_CACHE_SLOTS / EST_CACHE_WAYS;
+const EST_CACHE_SHIFT: u32 = u64::BITS - EST_CACHE_SETS.trailing_zeros();
 /// Hard ceiling on total heap payload bytes retained across cached [`MarkdownSummary`] slices.
 const EST_SUMMARY_MAX_BYTES: usize = 128 * 1024;
 /// Retained summary payload ceiling after an active-session maintenance trim.
 const EST_SUMMARY_MAINT_BYTES: usize = 64 * 1024;
 
 const _: () = {
+    assert!(EST_CACHE_WAYS.is_power_of_two());
     assert!(EST_CACHE_SLOTS.is_power_of_two());
+    assert!(EST_CACHE_SLOTS >= EST_CACHE_WAYS);
+    assert!(EST_CACHE_SETS * EST_CACHE_WAYS == EST_CACHE_SLOTS);
+    assert!(EST_CACHE_SETS > 1);
+    assert!(EST_CACHE_SETS.is_power_of_two());
     assert!(ESTIMATE_MAX_BYTES + 1 <= u16::MAX as usize);
 };
+
+/// Golden-ratio multiplicative set index for trusted monotonic `Assistant::part_gen` IDs so
+/// power-of-two strides (e.g. alternating tool and text parts) spread evenly across sets.
+#[inline]
+fn est_set_base(raw_gen: u64) -> usize {
+    (raw_gen.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> EST_CACHE_SHIFT) as usize * EST_CACHE_WAYS
+}
 
 /// Width- and wrap-independent structural summary scanned once per settled Markdown part.
 struct MarkdownSummary {
@@ -205,6 +221,9 @@ struct EstSlot {
     summary: SummaryState,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<EstSlot>() <= 56);
+
 impl EstSlot {
     #[inline]
     fn payload_bytes(&self) -> usize {
@@ -232,27 +251,33 @@ impl EstCache {
 
     fn lookup(
         &mut self,
-        idx: usize,
+        base: usize,
         raw_gen: u64,
         cfg: u32,
         col_w_tenths: usize,
         wrap_code: bool,
     ) -> Option<Option<f32>> {
-        let slot = self.slots.get_mut(idx)?;
-        if slot.part_gen != raw_gen {
-            return None;
-        }
-        if slot.cfg == cfg {
-            return Some((slot.height >= MIN_ROW_ESTIMATE).then_some(slot.height));
-        }
-        let est = match &slot.summary {
-            SummaryState::Present(s) => s.eval(col_w_tenths, wrap_code),
-            SummaryState::Bailout => None,
-            SummaryState::Evicted => return None,
+        let set = self.slots.get_mut(base..base + EST_CACHE_WAYS)?;
+        let way = set.iter().position(|slot| slot.part_gen == raw_gen)?;
+        let hit = {
+            let slot = &mut set[way];
+            if slot.cfg == cfg {
+                (slot.height >= MIN_ROW_ESTIMATE).then_some(slot.height)
+            } else {
+                let est = match &slot.summary {
+                    SummaryState::Present(s) => s.eval(col_w_tenths, wrap_code),
+                    SummaryState::Bailout => None,
+                    SummaryState::Evicted => return None,
+                };
+                slot.cfg = cfg;
+                slot.height = est.unwrap_or(0.0);
+                est
+            }
         };
-        slot.cfg = cfg;
-        slot.height = est.unwrap_or(0.0);
-        Some(est)
+        if way != 0 {
+            set[..=way].rotate_right(1);
+        }
+        Some(hit)
     }
 
     fn evict_payload_to(&mut self, target_bytes: usize, skip_idx: usize) {
@@ -278,7 +303,7 @@ impl EstCache {
 
     fn insert(
         &mut self,
-        idx: usize,
+        base: usize,
         part_gen: u64,
         cfg: u32,
         height: f32,
@@ -288,6 +313,12 @@ impl EstCache {
         if need_hook {
             self.slots.resize_with(EST_CACHE_SLOTS, EstSlot::default);
         }
+        // Occupied entries stay packed at the front of each set, so an empty slot never precedes a duplicate.
+        let victim = self.slots[base..base + EST_CACHE_WAYS]
+            .iter()
+            .position(|slot| slot.part_gen == part_gen || slot.part_gen == 0)
+            .unwrap_or(EST_CACHE_WAYS - 1);
+        let idx = base + victim;
         let old_bytes = self.slots[idx].payload_bytes();
         self.payload_bytes = self.payload_bytes.saturating_sub(old_bytes);
         self.slots[idx] = EstSlot::default();
@@ -312,6 +343,9 @@ impl EstCache {
             summary,
         };
         self.payload_bytes = self.payload_bytes.saturating_add(new_bytes);
+        if victim != 0 {
+            self.slots[base..=idx].rotate_right(1);
+        }
         need_hook
     }
 
@@ -344,19 +378,24 @@ pub(super) fn cached_markdown_estimate(
         return lines.and_then(|n| finalize_estimate((n as f32) * PROSE_LINE_H));
     }
     let Some(g) = part_gen else {
-        return body.with_str(|s| estimate_markdown(s, col_w_tenths, wrap_code));
+        return body.with_prefix_str(ESTIMATE_MAX_BYTES, |s| {
+            estimate_markdown(s, col_w_tenths, wrap_code)
+        });
     };
     let (raw_gen, cfg) = (
         g.get(),
         ((col_w_tenths.min(0x7fff_ffff) as u32) << 1) | u32::from(wrap_code),
     );
-    let idx = (raw_gen as usize) & (EST_CACHE_SLOTS - 1);
-    if let Some(hit) = EST_CACHE.with_borrow_mut(|c| c.lookup(idx, raw_gen, cfg, col_w_tenths, wrap_code)) {
+    let base = est_set_base(raw_gen);
+    if let Some(hit) =
+        EST_CACHE.with_borrow_mut(|c| c.lookup(base, raw_gen, cfg, col_w_tenths, wrap_code))
+    {
         return hit;
     }
-    let summary = body.with_str(scan_markdown_summary);
+    let summary = body.with_prefix_str(ESTIMATE_MAX_BYTES, scan_markdown_summary);
     let est = summary.as_ref().and_then(|s| s.eval(col_w_tenths, wrap_code));
-    let need_hook = EST_CACHE.with_borrow_mut(|c| c.insert(idx, raw_gen, cfg, est.unwrap_or(0.0), summary));
+    let need_hook =
+        EST_CACHE.with_borrow_mut(|c| c.insert(base, raw_gen, cfg, est.unwrap_or(0.0), summary));
     if need_hook {
         ensure_rest_hook();
     }
@@ -521,25 +560,27 @@ pub(super) fn cached_user_estimate(
     let est = if cached_scan.is_some_and(crate::user_markdown::UserMarkdownScan::has_markdown) {
         None
     } else {
-        // Decode `ColdStr` at most once on cold misses, sharing `&str` across scan + estimate.
-        let text_cow = text.as_cow();
-        let is_md = user_md
-            && cached_scan.map_or_else(
-                || {
-                    let hash = if text.is_settled() {
-                        key.content_sig
-                    } else {
-                        crate::user_markdown::content_hash(&text_cow)
-                    };
-                    crate::user_markdown::scan_str_with_hash(&text_cow, hash).has_markdown()
-                },
-                crate::user_markdown::UserMarkdownScan::has_markdown,
-            );
-        if is_md {
-            None
-        } else {
-            estimate_user(id, &text_cow, col_w, fold_user)
-        }
+        // Decode `ColdStr` at most once (bounded to `ESTIMATE_MAX_BYTES`) into TLS scratch on cold
+        // misses; `user_md` already returned `None` above when `len > ESTIMATE_MAX_BYTES`.
+        text.with_prefix_str(ESTIMATE_MAX_BYTES, |text_slice| {
+            let is_md = user_md
+                && cached_scan.map_or_else(
+                    || {
+                        let hash = if text.is_settled() {
+                            key.content_sig
+                        } else {
+                            crate::user_markdown::content_hash(text_slice)
+                        };
+                        crate::user_markdown::scan_str_with_hash(text_slice, hash).has_markdown()
+                    },
+                    crate::user_markdown::UserMarkdownScan::has_markdown,
+                );
+            if is_md {
+                None
+            } else {
+                estimate_user(id, text_slice, col_w, fold_user)
+            }
+        })
     };
     let need_hook = USER_EST_CACHE.with_borrow_mut(|c| c.insert(idx, id, key, est.unwrap_or(0.0)));
     if need_hook {

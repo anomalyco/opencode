@@ -9,7 +9,7 @@ use opencode_ui::popover::{self, MENU, Opt};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
-use rune::{Align, Anim, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune::{Align, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use rune_knobs::Knobs;
 
 use crate::host::PanelsHost;
@@ -19,8 +19,6 @@ use crate::state::{
 };
 use crate::tabs::{SessionTabs, split_panel_key};
 use crate::{Launch, PanelLauncherDesc, SessionPane};
-
-const INSTANT: Anim = Anim::INSTANT;
 
 /// Maximum populated content height (logical points) admitted onto the retained pose-scroll
 /// fast path so off-screen paint un-culling stays strictly bounded (`<= 4,096 pt`, ~75 cards).
@@ -225,6 +223,17 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
     pane_w: f32,
     pose: LauncherPoseInput,
 ) -> El {
+    new_tab_view_in_pane_inner(host, p, reg, pane, pane_w, pose, &|card, launch, id| {
+        card.on_press(move |s: &mut H, tx: &mut Tx| on_launch_card_press(s, launch, id, pane, tx))
+            .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_launch_hover(s, launch, id, inside, tx))
+    })
+}
+
+#[inline(never)]
+fn new_tab_view_in_pane_inner(
+    host: &dyn PanelsHost, p: &Pal, reg: &ResolvedRegion, pane: SessionPane, pane_w: f32,
+    pose: LauncherPoseInput, wire_card: &dyn Fn(El, Launch, &'static str) -> El,
+) -> El {
     let top_slots = host.panel_new_slots(p, &reg.session_id, pane, pane_w);
     let bottom_slots = host.panel_new_list_slots(p, &reg.session_id, pane, pane_w);
     let has_plugin_slots = !top_slots.is_empty() || !bottom_slots.is_empty();
@@ -251,9 +260,7 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
             continue;
         }
         let id = desc.id;
-        let card = launcher_card_shell(host, p, plugin, desc, retain_pose)
-            .on_press(move |s: &mut H, tx: &mut Tx| on_launch_card_press(s, launch, id, pane, tx))
-            .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_launch_hover(s, launch, id, inside, tx));
+        let card = wire_card(launcher_card_shell(host, p, plugin, desc, retain_pose), launch, id);
         list = list.child(card);
     }
     if !bottom_slots.is_empty() {
@@ -443,7 +450,6 @@ fn launcher_card_shell(
         .border(0.5, p.border)
         .border_layout()
         .hover(p.layer2)
-        .hover_motion(INSTANT, INSTANT)
         .child(left);
     // Its shortcut as Desktop's neutral `Keybind` chips.
     let caps = desc.keycaps(host);
@@ -453,10 +459,71 @@ fn launcher_card_shell(
     card
 }
 
+enum TabMenuAction { OpenOut(u64), CopyUrl(Option<String>), Close(String), CloseList(Vec<String>) }
+
+#[derive(Clone, Copy)]
+struct AddRowMeta { pane: SessionPane, idx: usize, launch: Launch, id: &'static str }
+
+trait ContextMenuOps {
+    fn tab_row(&self, p: &Pal, key: &str, label: &str, enabled: bool, action: TabMenuAction) -> El;
+    fn add_row(&self, p: &Pal, opt: Opt, meta: AddRowMeta) -> El;
+    fn surface(&self, p: &Pal, key: &'static str, label: &'static str) -> El;
+    fn finish_tab(&self, menu: El, rows: El, pos: (f32, f32)) -> Vec<El>;
+    fn finish_add(&self, menu: El, rows: El, pane: SessionPane) -> Vec<El>;
+}
+
+impl<H: PanelsHost + 'static> ContextMenuOps for H {
+    fn tab_row(&self, p: &Pal, key: &str, label: &str, enabled: bool, action: TabMenuAction) -> El {
+        menu_row::<H>(p, key, None, label, &[], enabled, move |s: &mut H, tx: &mut Tx| on_tab_menu_action(s, &action, tx))
+    }
+    fn add_row(&self, p: &Pal, opt: Opt, meta: AddRowMeta) -> El {
+        popover::option_tx::<H>(
+            p, MENU, opt,
+            move |s: &mut H, tx: &mut Tx| on_add_menu_hover(s, meta.pane, meta.idx, meta.launch, meta.id, tx),
+            move |s: &mut H, tx: &mut Tx| on_add_menu_pick(s, meta.launch, meta.id, meta.pane, tx),
+        )
+    }
+    fn surface(&self, p: &Pal, key: &'static str, label: &'static str) -> El { popover::surface::<H>(p, MENU, key, label) }
+    fn finish_tab(&self, menu: El, rows: El, pos: (f32, f32)) -> Vec<El> {
+        layer(self, pos, menu.on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| note_menu_drawn(s, r, tx)).child(rows), clear_menu)
+    }
+    fn finish_add(&self, menu: El, rows: El, pane: SessionPane) -> Vec<El> {
+        let menu = menu
+            .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| note_menu_drawn(s, r, tx))
+            .on_key(|s: &mut H, ev, tx: &mut Tx| add_menu_key(s, ev, tx))
+            .child(rows);
+        anchored_layer(self, pane_add_key(pane), menu, clear_menu)
+    }
+}
+
+fn on_tab_menu_action(host: &mut dyn PanelsHost, action: &TabMenuAction, tx: &mut Tx) {
+    match action {
+        TabMenuAction::OpenOut(id) => on_tab_menu_open_out(host, *id, tx),
+        TabMenuAction::CopyUrl(url) => on_tab_menu_copy_url(host, url.as_deref(), tx),
+        TabMenuAction::Close(key) => on_tab_menu_close(host, key, tx),
+        TabMenuAction::CloseList(keys) => on_tab_menu_close_list(host, keys, tx),
+    }
+}
+
+fn on_add_menu_hover(host: &mut dyn PanelsHost, pane: SessionPane, idx: usize, launch: Launch, id: &str, tx: &mut Tx) {
+    host.side_mut().menu = SideMenu::Add { pane, active: Some(idx) };
+    on_launch_hover(host, launch, id, true, tx);
+}
+
+fn note_menu_drawn(host: &mut dyn PanelsHost, r: [f32; 4], tx: &mut Tx) {
+    host.side_untracked().drawn_rects.menu.set(Some(r));
+    tx.live_only();
+}
+
 /// The side panel's tab and `+` menus, drawn on every platform with the one popover every menu
 /// is built from (`popover::MENU`). Returns scrim and menu as siblings so the anchored menu keeps
 /// its overlay paint and hit-test rank above underlying panels.
 pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
+    context_menus_inner(host, host, p)
+}
+
+#[inline(never)]
+fn context_menus_inner(host: &dyn PanelsHost, ops: &dyn ContextMenuOps, p: &Pal) -> Vec<El> {
     // Desktop's strip menu (`side-region.tsx:375-401`): Close tab, Close other tabs and Close tabs
     // to the right, each disabled when there's nothing it closes; tabs move between panes by
     // dragging.
@@ -465,125 +532,48 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
         SideMenu::Tab { key: target_key, x, y } => {
             let (tk, x, y) = (target_key.clone(), *x, *y);
             let meta = tab_menu_meta(host, target_key);
-            let has_others = !meta.others.is_empty();
-            let has_after = !meta.after.is_empty();
-            let others = meta.others;
-            let after = meta.after;
-
+            let (has_others, has_after) = (!meta.others.is_empty(), !meta.after.is_empty());
             let mut rows = col().key("side-tab-menu-rows").w_full().padding(MENU.inset);
             // A browser tab's page: open it in the default browser, or copy its address.
             if let Some((id, url)) = meta.browser {
-                let copy = url.clone();
+                let has_url = url.is_some();
                 rows = rows
-                    .child(menu_row::<H>(
-                        p,
-                        "side-tab-menu-open-out",
-                        None,
-                        opencode_i18n::t!("plugin.browser.menu.openPage"),
-                        &[],
-                        url.is_some(),
-                        move |s: &mut H, tx: &mut Tx| on_tab_menu_open_out(s, id, tx),
-                    ))
-                    .child(menu_row::<H>(
-                        p,
-                        "side-tab-menu-copy-url",
-                        None,
-                        opencode_i18n::t!("plugin.browser.link.copy"),
-                        &[],
-                        copy.is_some(),
-                        move |s: &mut H, tx: &mut Tx| on_tab_menu_copy_url(s, copy.as_deref(), tx),
-                    ))
+                    .child(ops.tab_row(p, "side-tab-menu-open-out", opencode_i18n::t!("plugin.browser.menu.openPage"), has_url, TabMenuAction::OpenOut(id)))
+                    .child(ops.tab_row(p, "side-tab-menu-copy-url", opencode_i18n::t!("plugin.browser.link.copy"), has_url, TabMenuAction::CopyUrl(url)))
                     .child(col().w_full().py(4.0).child(popover::divider(p, "side-tab-menu-divider")));
             }
             let rows = rows
-                .child(menu_row::<H>(
-                    p,
-                    "side-tab-menu-close",
-                    None,
-                    opencode_i18n::t!("common.closeTab"),
-                    &[],
-                    meta.can_close,
-                    move |s: &mut H, tx: &mut Tx| on_tab_menu_close(s, &tk, tx),
-                ))
-                .child(menu_row::<H>(
-                    p,
-                    "side-tab-menu-close-others",
-                    None,
-                    opencode_i18n::t!("session.tab.closeOthers"),
-                    &[],
-                    has_others,
-                    move |s: &mut H, tx: &mut Tx| on_tab_menu_close_list(s, &others, tx),
-                ))
-                .child(menu_row::<H>(
-                    p,
-                    "side-tab-menu-close-after",
-                    None,
-                    meta.after_label,
-                    &[],
-                    has_after,
-                    move |s: &mut H, tx: &mut Tx| on_tab_menu_close_list(s, &after, tx),
-                ));
-            let menu = popover::surface::<H>(p, MENU, "side-tab-menu", opencode_i18n::t!("common.key.tab"))
-                .min_w(160.0)
-                .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
-                    s.side_untracked().drawn_rects.menu.set(Some(r));
-                    tx.live_only();
-                })
-                .child(rows);
-            layer(host, (x, y), menu, clear_menu)
+                .child(ops.tab_row(p, "side-tab-menu-close", opencode_i18n::t!("common.closeTab"), meta.can_close, TabMenuAction::Close(tk)))
+                .child(ops.tab_row(p, "side-tab-menu-close-others", opencode_i18n::t!("session.tab.closeOthers"), has_others, TabMenuAction::CloseList(meta.others)))
+                .child(ops.tab_row(p, "side-tab-menu-close-after", meta.after_label, has_after, TabMenuAction::CloseList(meta.after)));
+            let menu = ops.surface(p, "side-tab-menu", opencode_i18n::t!("common.key.tab")).min_w(160.0);
+            ops.finish_tab(menu, rows, (x, y))
         }
         SideMenu::Add { pane, active } => {
             let pane = *pane;
             let Some(reg) = resolve_side_region(host) else { return Vec::new() };
             let entries = add_menu_entries(&reg);
-            if entries.is_empty() {
-                return Vec::new();
-            }
+            if entries.is_empty() { return Vec::new(); }
             let active = active.filter(|&i| i < entries.len());
             let mut rows = col().key("side-add-menu-rows").w_full().padding(MENU.inset);
             let mut active_key = None;
             for (idx, (pl, desc, launch)) in entries.into_iter().enumerate() {
                 let key = format!("side-add-menu-{pl}-{}", desc.id);
-                let id = desc.id;
                 let caps = desc.keycaps(host);
                 let lit = active == Some(idx);
-                if lit {
-                    active_key = Some(key.clone());
-                }
-                let mut o = Opt::new(key, desc.title.clone()).role("menuitem").active(lit);
-                o = o.lead(icon(&desc.icon, popover::SLOT).color(p.icon_muted));
+                if lit { active_key = Some(key.clone()); }
+                let mut o = Opt::new(key, desc.title.clone()).role("menuitem").active(lit)
+                    .lead(icon(&desc.icon, popover::SLOT).color(p.icon_muted));
                 if !caps.is_empty() {
                     let tone = if lit { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
                     o = o.trailing(opencode_ui::keycap::chord(p, &caps, opencode_ui::keycap::Size::Md, tone).key("hint"));
                 }
-                let row = popover::option_tx::<H>(
-                    p,
-                    MENU,
-                    o,
-                    move |s: &mut H, tx: &mut Tx| {
-                        s.side_mut().menu = SideMenu::Add { pane, active: Some(idx) };
-                        on_launch_hover(s, launch, id, true, tx);
-                    },
-                    move |s: &mut H, tx: &mut Tx| on_add_menu_pick(s, launch, id, pane, tx),
-                );
-                rows = rows.child(row);
+                rows = rows.child(ops.add_row(p, o, AddRowMeta { pane, idx, launch, id: desc.id }));
             }
-            let mut menu = popover::surface::<H>(p, MENU, "side-add-menu", opencode_i18n::t!("session.tab.add"))
-                .min_w(220.0)
-                .focusable(true)
-                .tab_index(-1)
-                .no_focus_ring();
-            if let Some(key) = active_key {
-                menu = menu.active_descendant(key);
-            }
-            let menu = menu
-                .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
-                    s.side_untracked().drawn_rects.menu.set(Some(r));
-                    tx.live_only();
-                })
-                .on_key(|s: &mut H, ev, tx: &mut Tx| add_menu_key(s, ev, tx))
-                .child(rows);
-            anchored_layer(host, pane_add_key(pane), menu, clear_menu)
+            let mut menu = ops.surface(p, "side-add-menu", opencode_i18n::t!("session.tab.add"))
+                .min_w(220.0).focusable(true).tab_index(-1).no_focus_ring();
+            if let Some(key) = active_key { menu = menu.active_descendant(key); }
+            ops.finish_add(menu, rows, pane)
         }
     }
 }
@@ -690,7 +680,6 @@ fn menu_row<H: PanelsHost + 'static>(
     }
     popover::option::<H>(p, MENU, o, |_| {}, pick)
         .hover(p.row_active)
-        .hover_motion(INSTANT, INSTANT)
 }
 
 fn on_launch_card_press(host: &mut dyn PanelsHost, launch: Launch, id: &str, pane: SessionPane, tx: &mut Tx) {

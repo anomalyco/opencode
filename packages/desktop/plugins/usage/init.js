@@ -49,6 +49,20 @@ module.exports = plugin.defineWindow((ctx) => {
     // Compact per-catalog set of Console-served provider IDs (never retains `Models.List()`).
     let servedProviders = null;
     let lastPublished = null;
+    // Write-through caches kept fresh by `Server.Connected` and `I18n.Changed` (both sort ahead of
+    // `Sessions.RoutedChanged` in `fire_watched`) so `RoutedChanged` skips redundant bridge reads.
+    let currentServer = null;
+    let currentLocale = null;
+
+    function readServer() {
+        currentServer = Servers.Current() || "";
+        return currentServer;
+    }
+
+    function readLocale() {
+        currentLocale = I18n.Locale().id;
+        return currentLocale;
+    }
 
     function computeWorkspaceSig(models) {
         const map = {};
@@ -76,7 +90,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         }
         const ids = Object.keys(map).sort();
-        let out = `${Servers.Current() || ""}`;
+        let out = `${readServer()}`;
         for (const id of ids) {
             const c = map[id];
             out += `\n${id}=${c.name}|${c.integration}|${c.free ? "f" : ""}${c.paid ? "p" : ""}`;
@@ -100,7 +114,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function cacheKey(directory) {
-        return `${Servers.Current() || ""}\n${directory}`;
+        return `${readServer()}\n${directory}`;
     }
 
     function isServedEntry(m) {
@@ -112,36 +126,47 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function recordServedProviders(models, server, epoch) {
         const set = {};
+        let any = false;
         for (const m of models) {
             if (isServedEntry(m)) {
                 set[m.providerId] = true;
+                any = true;
             }
         }
-        servedProviders = { server, epoch, set };
+        servedProviders = { server, epoch, set, any };
         return set;
     }
 
-    function isServedProvider(providerId) {
+    function hasNoServedModels(server) {
+        return (
+            servedProviders != null &&
+            servedProviders.server === server &&
+            servedProviders.epoch === catalogEpoch &&
+            !servedProviders.any
+        );
+    }
+
+    function isServedProvider(providerId, server) {
         if (providerId === "opencode-go") {
             return false;
         }
         if (providerId === "opencode") {
             return true;
         }
-        const server = Servers.Current() || "";
+        const srv = server != null ? server : readServer();
         if (
             servedProviders != null &&
-            servedProviders.server === server &&
+            servedProviders.server === srv &&
             servedProviders.epoch === catalogEpoch
         ) {
             return servedProviders.set[providerId] === true;
         }
-        const set = recordServedProviders(Models.List(), server, catalogEpoch);
+        const set = recordServedProviders(Models.List(), srv, catalogEpoch);
         return set[providerId] === true;
     }
 
-    function publishBadges() {
-        const key = cacheKey(Composer.Directory());
+    function publishBadgesFor(directory, server, locale) {
+        const key = `${server}\n${directory}`;
         const info = cache[key];
         if (info == null) {
             if (!resolvedAny) {
@@ -158,25 +183,26 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             return;
         }
-        const locale = I18n.Locale().id;
+        const resolvedLocale = locale != null ? locale : readLocale();
         if (
             lastPublished != null &&
             lastPublished.key === key &&
             lastPublished.info === info &&
             lastPublished.epoch === catalogEpoch &&
-            lastPublished.locale === locale
+            lastPublished.locale === resolvedLocale
         ) {
             return;
         }
         const badges = [];
         if (info.budgets.length > 0) {
-            const server = Servers.Current() || "";
             const models = Models.List();
             const servedSet = {};
+            let anyServed = false;
             for (const m of models) {
                 const served = isServedEntry(m);
                 if (served) {
                     servedSet[m.providerId] = true;
+                    anyServed = true;
                 }
                 if (!m.free) {
                     const left = limits.modelLeft(info, m.providerId, m.modelId, served);
@@ -195,7 +221,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     }
                 }
             }
-            servedProviders = { server, epoch: catalogEpoch, set: servedSet };
+            servedProviders = { server, epoch: catalogEpoch, set: servedSet, any: anyServed };
         }
         if (badges.length > 0 || badgesPublished) {
             badgesPublished = badges.length > 0;
@@ -206,7 +232,11 @@ module.exports = plugin.defineWindow((ctx) => {
             goPublished = go != null;
             Models.SetGoUsage(go);
         }
-        lastPublished = { key, info, epoch: catalogEpoch, locale };
+        lastPublished = { key, info, epoch: catalogEpoch, locale: resolvedLocale };
+    }
+
+    function publishBadges() {
+        publishBadgesFor(Composer.Directory(), readServer(), null);
     }
 
     function refreshForPicker() {
@@ -240,20 +270,25 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Match `createUsageLimits` (`packages/app/src/usage/model.tsx`, `opencode#66845`): only
     // OpenCode Console limits models, so load limits automatically once a Console model is active.
-    function ensureLimitsForActiveModel() {
-        if (!Server.IsLive()) {
+    function ensureLimitsForActiveModel(directory, server) {
+        const hasTarget = directory != null && server != null;
+        if (!hasTarget && !Server.IsLive()) {
             return;
         }
-        const directory = Composer.Directory();
-        const key = cacheKey(directory);
-        if (cache[key] != null || syncedKeys[key]) {
+        const dir = hasTarget ? directory : Composer.Directory();
+        const srv = hasTarget ? server : readServer();
+        const key = `${srv}\n${dir}`;
+        if (cache[key] != null || syncedKeys[key] || hasNoServedModels(srv)) {
+            return;
+        }
+        if (hasTarget && !Server.IsLive()) {
             return;
         }
         const cm = Composer.Model();
         if (cm == null) {
             return;
         }
-        if (isServedProvider(cm.providerId)) {
+        if (isServedProvider(cm.providerId, srv)) {
             refreshForPicker();
         }
     }
@@ -546,7 +581,8 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     register();
-    I18n.Changed.Connect(() => {
+    I18n.Changed.Connect((localeId) => {
+        currentLocale = typeof localeId === "string" ? localeId : I18n.Locale().id;
         register();
         publishBadges();
     });
@@ -603,11 +639,17 @@ module.exports = plugin.defineWindow((ctx) => {
             ensureLimitsForActiveModel();
         }
     });
-    Sessions.RoutedChanged.Connect(() => {
-        publishBadges();
-        ensureLimitsForActiveModel();
+    Sessions.RoutedChanged.Connect((s) => {
+        const dir =
+            s != null && typeof s.directory === "string" && s.directory !== ""
+                ? s.directory
+                : Composer.Directory();
+        const server = currentServer != null ? currentServer : readServer();
+        publishBadgesFor(dir, server, currentLocale);
+        ensureLimitsForActiveModel(dir, server);
     });
     Server.Connected.Connect(() => {
+        readServer();
         catalogEpoch++;
         servedProviders = null;
         workspaceSig = null;

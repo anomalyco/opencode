@@ -51,6 +51,7 @@ fn caller(half: &Half) -> Caller<'_> {
         id: &half.id,
         tier: half.tier,
         capabilities: half.capabilities.get(),
+        server: half.server.as_deref(),
     }
 }
 
@@ -475,11 +476,13 @@ pub(super) fn attach_server_asyncs(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Va
     let half = vmx.half.clone();
     let app_half = half.kind == Kind::App;
     let is_builtin_goal = !app_half && half.is_builtin_or_override("goal");
+    let origin_server = half.server.clone();
     super::net::attach_server_asyncs_host(
         ctx,
         obj,
         app_half,
         is_builtin_goal,
+        origin_server,
         Box::new(move |cap, api| half.require(cap, api)),
     )
 }

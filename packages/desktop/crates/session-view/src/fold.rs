@@ -524,35 +524,29 @@ impl Footer {
     }
 }
 
-/// A prompt's words and whether they have a toggle (past [`OVER`] lines).
-/// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
-#[allow(clippy::too_many_arguments)]
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> (El, bool) {
-    if !s.fold_user_messages() {
-        return (words, false);
-    }
-    let wrap_w = text_width(fold.viewport, quotes);
+#[inline(never)]
+fn should_fold(shown: &str, viewport: f32, quotes: bool, wrap_code_blocks: &dyn Fn() -> bool) -> bool {
+    let wrap_w = text_width(viewport, quotes);
     let lh = crate::style::bubble_font(true).line_px().max(1.0);
-    // Split the toggle's 2 pt gap across the clip and band. The backing then
-    // covers their antialiased seam without painting over the last open line.
-    const OVERLAP: f32 = 1.0;
-    let folded_h = SHOW as f32 * crate::style::bubble_font(p.dark).line_px() + OVERLAP;
     let max_h = (OVER + 1) as f32 * lh;
     let scan = crate::user_markdown::scan_str(shown);
     let (count, _) = if scan.is_active() {
-        let wrap_code = scan.has_code_block() && s.wrap_code_blocks();
+        let wrap_code = scan.has_code_block() && wrap_code_blocks();
         let h = crate::user_markdown::visual_height_capped(shown, wrap_w, wrap_code, max_h);
         ((h / lh).round() as usize, h)
     } else {
         plain_fold_check(shown, wrap_w, max_h)
     };
-    if count <= OVER {
-        return (words, false);
-    }
-    let fold_key = key(id);
-    let open = s.expanded().contains(&fold_key);
-    let shutting = !open && crate::disclosure::is_shutting(s, &fold_key);
-    let mask = s.expanded().fold_mask(&fold_key, !open);
+    count > OVER
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn view_inner(p: &Pal, words: El, scrim: El, toggle_btn: El, open: bool, shutting: bool, footer: Option<Footer>, surface: Color, bottom_pad: f32) -> El {
+    // Split the toggle's 2 pt gap across the clip and band. The backing then
+    // covers their antialiased seam without painting over the last open line.
+    const OVERLAP: f32 = 1.0;
+    let folded_h = SHOW as f32 * crate::style::bubble_font(p.dark).line_px() + OVERLAP;
     // A newly sent prompt already travels as one surface. Its row grows from
     // zero behind it; riding that height would pull Read more across line one.
     let edge = |part: El| if open || shutting {
@@ -564,7 +558,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
         .key("fold")
         .pb(OVERLAP)
         .child(words)
-        .child(edge(fade_scrim(s, &mask, surface)));
+        .child(edge(scrim));
     if open || shutting {
         // Clip the words at the same edge the toggle rides, including when
         // layout has already switched back to eight lines during collapse.
@@ -583,10 +577,9 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
         .pb(bottom_pad)
         .wheel_passes_below()
         .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(-OVERLAP), Some(0.0), Some(0.0)))
-        .child(toggle::<S>(p, session, id, open));
+        .child(toggle_btn);
     let mut body = col();
-    if open || shutting {
-        let footer = crate::jump::footer(s, session);
+    if let Some(footer) = footer {
         let slide = rune::Spring::new(0.12, 0.0);
         body = body.live_offset(footer.down.smooth(slide));
         clip = clip.live_offset(footer.up.smooth(slide));
@@ -611,7 +604,24 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     // While shutting, the growth row clips at its presented height (the layout box
     // is already eight lines tall and would cut off the riding band).
     let body = col().child(body.child(clip).child(band));
-    (if shutting { body } else { body.clip_y() }, true)
+    if shutting { body } else { body.clip_y() }
+}
+
+/// A prompt's words and whether they have a toggle (past [`OVER`] lines).
+/// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
+#[allow(clippy::too_many_arguments)]
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> (El, bool) {
+    if !s.fold_user_messages() || !should_fold(shown, fold.viewport, quotes, &|| s.wrap_code_blocks()) {
+        return (words, false);
+    }
+    let fold_key = key(id);
+    let open = s.expanded().contains(&fold_key);
+    let shutting = !open && crate::disclosure::is_shutting(s, &fold_key);
+    let mask = s.expanded().fold_mask(&fold_key, !open);
+    let scrim = fade_scrim(s, &mask, surface);
+    let toggle_btn = toggle::<S>(p, session, id, open);
+    let footer = (open || shutting).then(|| crate::jump::footer(s, session));
+    (view_inner(p, words, scrim, toggle_btn, open, shutting, footer, surface, bottom_pad), true)
 }
 
 /// A hit target behind the toggle, above covered links and inline quote buttons.
@@ -660,7 +670,6 @@ fn toggle<S: TimelineHost>(p: &Pal, session: &str, id: &str, open: bool) -> El {
         .wheel_passes_below()
         .focus_default(p)
         .hover_group_focus()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         // The label and the chevron flip in the press's frame.
         .instant_changes()
         .on_press(move |s: &mut S, tx: &mut Tx| press(s, &session, &id, tx))

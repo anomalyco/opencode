@@ -475,10 +475,6 @@ fn split_yaml_frontmatter(src: &str) -> Frontmatter<'_> {
     }
 }
 
-fn has_heading_hint(src: &str) -> bool {
-    src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-'))
-}
-
 fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
     use rune_kit::markdown::Block;
     let mut min_level = u8::MAX;
@@ -510,25 +506,94 @@ fn offset_for_min_level(min_level: u8) -> u8 {
 }
 
 fn min_heading_level_cached(src: &str) -> u8 {
-    if !has_heading_hint(src) {
-        return u8::MAX;
+    match super::heading::scan_min_heading_level(src) {
+        super::heading::HeadingScan::Exact(level) => level,
+        super::heading::HeadingScan::Fallback => {
+            let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
+            min_heading_level_blocks(&blocks)
+        }
     }
-    let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
-    min_heading_level_blocks(&blocks)
 }
 
 fn min_heading_level_uncached(src: &str) -> u8 {
-    if !has_heading_hint(src) {
-        return u8::MAX;
+    match super::heading::scan_min_heading_level(src) {
+        super::heading::HeadingScan::Exact(level) => level,
+        super::heading::HeadingScan::Fallback => {
+            let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
+            min_heading_level_blocks(&blocks)
+        }
     }
-    let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
-    min_heading_level_blocks(&blocks)
+}
+
+const SETTLED_HEADING_SLOTS: usize = 4;
+
+#[derive(Clone, Copy)]
+enum SettledHeading {
+    Done(u8),
+    Unclosed(u8),
+}
+
+#[derive(Clone, Copy)]
+struct SettledHeadingEntry {
+    source_id: u64,
+    epoch: u64,
+    len: usize,
+    value: SettledHeading,
+}
+
+struct SettledHeadingCache {
+    slots: [Option<SettledHeadingEntry>; SETTLED_HEADING_SLOTS],
+    next: usize,
+}
+
+impl SettledHeadingCache {
+    fn get(&self, key: rune_kit::markdown::StreamSourceKey) -> Option<SettledHeading> {
+        self.slots.iter().flatten().find_map(|entry| {
+            (entry.source_id == key.source_id && entry.epoch == key.epoch && entry.len == key.len)
+                .then_some(entry.value)
+        })
+    }
+
+    fn insert(&mut self, key: rune_kit::markdown::StreamSourceKey, value: SettledHeading) {
+        let entry = SettledHeadingEntry {
+            source_id: key.source_id,
+            epoch: key.epoch,
+            len: key.len,
+            value,
+        };
+        if let Some(slot) = self.slots.iter_mut().find(|slot| {
+            slot.is_some_and(|e| e.source_id == key.source_id && e.epoch == key.epoch)
+        }) {
+            *slot = Some(entry);
+            return;
+        }
+        let idx = self.next;
+        self.slots[idx] = Some(entry);
+        self.next = (idx + 1) % SETTLED_HEADING_SLOTS;
+    }
+}
+
+thread_local! {
+    static SETTLED_HEADINGS: std::cell::RefCell<SettledHeadingCache> = const {
+        std::cell::RefCell::new(SettledHeadingCache {
+            slots: [None; SETTLED_HEADING_SLOTS],
+            next: 0,
+        })
+    };
+}
+
+fn compute_settled_heading(settled: &str) -> SettledHeading {
+    match split_yaml_frontmatter(settled) {
+        Frontmatter::Done(body) => SettledHeading::Done(min_heading_level_cached(body)),
+        Frontmatter::Unclosed(body) => SettledHeading::Unclosed(min_heading_level_cached(body)),
+    }
 }
 
 /// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
 /// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
 /// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
-/// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
+/// Scans in a single zero-allocation pass and falls back to `rune_kit::markdown` (shared parse
+/// cache for settled replies, uncached while streaming) only on ambiguous block constructs.
 pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
     let (Frontmatter::Done(body) | Frontmatter::Unclosed(body)) = split_yaml_frontmatter(src);
     let min_level = if streaming {
@@ -539,21 +604,176 @@ pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
     offset_for_min_level(min_level)
 }
 
-/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), reading the
-/// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
-/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`). Also
-/// handles YAML frontmatter opened in `settled` and closed inside `tail`.
+/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), skipping `tail`
+/// when `settled` already contains an `h1` and handling YAML frontmatter opened in `settled` and
+/// closed inside `tail`.
 pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
-    let (settled_body, tail_body) = match split_yaml_frontmatter(settled) {
-        Frontmatter::Done(body) => (body, tail),
-        Frontmatter::Unclosed(body) => match find_frontmatter_close(tail) {
-            Some(after) => ("", after),
-            None => (body, tail),
-        },
+    reply_heading_offset_split_keyed(settled, tail, None)
+}
+
+/// Like [`reply_heading_offset_split`], caching the `settled` prefix outcome in a fixed 4-slot
+/// thread-local table keyed by a verified `StreamSourceKey` so steady prefixes are not rescanned
+/// on every streamed frame.
+pub(crate) fn reply_heading_offset_split_keyed(
+    settled: &str,
+    tail: &str,
+    settled_key: Option<rune_kit::markdown::StreamSourceKey>,
+) -> u8 {
+    let key = settled_key.filter(|k| k.len == settled.len());
+    let settled_state = key
+        .and_then(|k| SETTLED_HEADINGS.with_borrow(|cache| cache.get(k)))
+        .unwrap_or_else(|| {
+            let value = compute_settled_heading(settled);
+            if let Some(k) = key {
+                SETTLED_HEADINGS.with_borrow_mut(|cache| cache.insert(k, value));
+            }
+            value
+        });
+    let settled_min = match settled_state {
+        SettledHeading::Done(min) => min,
+        SettledHeading::Unclosed(min) => {
+            if let Some(after) = find_frontmatter_close(tail) {
+                return offset_for_min_level(min_heading_level_uncached(after));
+            }
+            min
+        }
     };
-    let settled_min = min_heading_level_cached(settled_body);
-    if settled_min == 1 {
+    if settled_min <= 1 {
         return 2;
     }
-    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail_body)))
+    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail)))
+}
+
+pub(super) struct WrapSplitArgs<'a> {
+    pub(super) src: &'a str,
+    pub(super) rewritten: Option<String>,
+    pub(super) fade: f32,
+    pub(super) streaming: bool,
+    pub(super) animate: bool,
+    pub(super) style: rune_kit::MarkdownStyle,
+    pub(super) highlights: &'a [(&'a [std::ops::Range<usize>], rune_kit::Highlight)],
+    pub(super) copied: Rc<[String]>,
+    pub(super) make_message: &'a mut dyn FnMut() -> Option<Rc<str>>,
+    pub(super) make_media: &'a mut dyn FnMut() -> Option<super::MdMedia>,
+    pub(super) chips: &'a [(String, String)],
+    pub(super) tentative: Option<rune::Direction>,
+    pub(super) code_links: Option<CodeLinks>,
+    pub(super) code_wrap: super::CodeWrap,
+    pub(super) hints: Option<super::MarkdownHints>,
+    pub(super) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    pub(super) split_opts: super::SplitMarkdownOpts,
+    pub(super) configure: &'a dyn Fn(&Pal, Markdown, super::MarkdownExtras<'_>, usize) -> Markdown,
+    pub(super) pictures: &'a dyn Fn(&Pal, Markdown, super::MdMedia) -> Markdown,
+}
+
+#[inline(never)]
+pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) -> El {
+    let WrapSplitArgs {
+        src, rewritten, fade, streaming, animate, style, highlights, copied,
+        make_message, make_media, chips, tentative, code_links, code_wrap, hints,
+        stream_key, split_opts, configure, pictures,
+    } = a;
+    let is_rewritten = rewritten.is_some();
+    let raw_src = rewritten.as_deref().unwrap_or(src);
+    let hints = if is_rewritten { None } else { hints };
+    let table_key = if is_rewritten { None } else { split_opts.table_key };
+    let build = |enhanced: &crate::table_fmt::EnhancedView<'_>| -> El {
+        let md_src = enhanced.text;
+        let has_session_refs = !chips.is_empty()
+            || hints.map_or_else(|| md_src.contains("session-raw:"), |h| h.has_ses_raw);
+        let remapped_ranges: Vec<Vec<std::ops::Range<usize>>> =
+            if !highlights.is_empty() && enhanced.is_edited() {
+                highlights
+                    .iter()
+                    .map(|(rs, _)| {
+                        super::normalize_highlight_ranges(rs)
+                            .into_iter()
+                            .map(|r| enhanced.remap_range(r))
+                            .collect()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let remapped_highlights: Vec<(&[std::ops::Range<usize>], rune_kit::Highlight)> =
+            if remapped_ranges.is_empty() {
+                Vec::new()
+            } else {
+                remapped_ranges
+                    .iter()
+                    .zip(highlights)
+                    .map(|(rs, (_, hl))| (rs.as_slice(), hl.clone()))
+                    .collect()
+            };
+        let highlights = if remapped_highlights.is_empty() { highlights } else { remapped_highlights.as_slice() };
+        let (has_img, has_link) = hints.map_or((true, true), |h| (h.has_img, h.has_link));
+        let media = if has_img || has_link { make_media() } else { None };
+        let may_have_any_link = has_img
+            || has_link
+            || code_links.is_some()
+            || md_src.contains("](")
+            || md_src.contains('<')
+            || md_src.contains("]:");
+        let link_opts = super::MarkdownLinkOpts {
+            check_can_open_session: false,
+            instant_external: false,
+            session: None,
+            message: if may_have_any_link {
+                make_message().or_else(|| media.as_ref().and_then(|m| m.message.clone()))
+            } else {
+                None
+            },
+        };
+        let has_fence = hints.map_or_else(
+            || md_src.contains("```") || md_src.contains("~~~"),
+            |h| h.has_fence,
+        ) && super::wrap::may_have_mermaid_diagram(md_src);
+        let role = split_opts.table_key.map(|key| key.role);
+        let split = matches!(
+            role,
+            Some(crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail)
+        );
+        let base = build_markdown_base(MarkdownBaseSpec {
+            raw_src_len: raw_src.len(),
+            md_src_len: md_src.len(),
+            streaming,
+            animate,
+            rewritten: is_rewritten,
+            stream_key,
+            edit_state: enhanced.stream_edit_state(),
+            split,
+            windowed: split_opts.windowed,
+            scope: &code_wrap.scope,
+        });
+        let code_ok = streaming && !is_rewritten && !enhanced.is_edited();
+        let md = configure(
+            p,
+            base.heading_level_offset(split_opts.heading_level_offset),
+            super::MarkdownExtras {
+                style,
+                highlights,
+                copied,
+                tips: super::shared_tips(chips),
+                has_session_refs,
+                may_have_links: may_have_any_link || has_session_refs,
+                has_fence,
+                code_links,
+                code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
+                link_opts,
+                selectable: true,
+            },
+            split_opts.code_index_offset,
+        );
+        let (md, favicons_only) = match media {
+            Some(m) if has_img => (pictures(p, md, m), None),
+            Some(m) if has_link => (md, Some(m.store)),
+            _ => (md, None),
+        };
+        finish_markdown_el(p, md, md_src, animate, fade, tentative, favicons_only)
+    };
+    if hints.is_some_and(|h| !h.has_pipe) {
+        build(&crate::table_fmt::EnhancedView::borrowed(raw_src))
+    } else {
+        crate::table_fmt::with_enhanced_tables(raw_src, streaming, table_key, build)
+    }
 }

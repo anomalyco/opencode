@@ -606,6 +606,23 @@
               "$ref": "#/components/schemas/Plugin.ID"
             },
             "required": true
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["files"]
+            },
+            "required": false
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "security": [],
@@ -668,7 +685,7 @@
             }
           }
         },
-        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Pass `include=files` to also return the folder's UTF-8 source and asset files for web and remote clients. Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
         "summary": "Read plugin GUI manifest"
       }
     },
@@ -27870,9 +27887,31 @@
           },
           "options": {
             "type": "object"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Plugin.GuiFile"
+            }
+          },
+          "filesError": {
+            "type": "string"
           }
         },
         "required": ["directory", "manifest", "revision", "options"],
+        "additionalProperties": false
+      },
+      "Plugin.GuiFile": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": ["path", "content"],
         "additionalProperties": false
       },
       "Plugin.ID": {

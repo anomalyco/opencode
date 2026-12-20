@@ -2,28 +2,40 @@
 //!
 //! Keeps up to four `(doc_key, role)` slots (`Full`, `Prefix`, `Tail`, `Unkeyed`) via an explicit
 //! LRU state machine so `stream_prefix`'s `prefix_el`, `tail_el`, and concurrent split-pane
-//! streaming replies never evict and rebuild each other's table scan buffer. Each slot retains the
-//! exact source prefix up to the last immutable newline/closed table, its sorted edits, a reusable
-//! output buffer (`OutBuf::Unedited` allocates zero bytes until an edit lands), and an explicit
-//! [`OutputLineage`] classifying whether the enhanced output is strictly prefix-monotonic for
-//! verified-append `StreamSourceKey` reuse.
+//! streaming replies never evict and rebuild each other's table scan buffer. Each slot delegates
+//! per-stream state to [`ActiveStream`]: either a zero-copy verified append-only epoch
+//! ([`PrefixCheck::Verified`]) or exact retained prefix bytes ([`PrefixCheck::Unverified`]), an
+//! optional open-table checkpoint for growing trailing tables, a reusable output buffer, and an
+//! explicit monotonicity epoch for verified-append `StreamSourceKey` reuse.
 
 use std::cell::{Cell, RefCell};
 
 use opencode_ui::readability::table_look;
 
+use super::active_stream::{ActiveStream, MAX_SLOT_BYTES, PrefixCheck};
 use super::{
-    Edit, EnhancedView, FenceState, ScanStep, StreamEditState, append_edited_slice, extra_bytes,
-    scan_from,
+    Edit, EnhancedView, ScanArgs, StreamEditState, append_edited_slice, extra_bytes, scan_from,
 };
 
 /// Maximum concurrent streaming table scan buffers retained in TLS (`prefix_el` + `tail_el`
 /// across two concurrent split-pane streams without thrashing).
 const MAX_STREAM_SLOTS: usize = 4;
-/// Hard ceiling on heap bytes retained by a single streaming table cache slot.
-const MAX_SLOT_BYTES: usize = 128 * 1024;
 /// Hard ceiling on total heap bytes retained across all streaming table cache slots in TLS.
 const MAX_STREAM_CACHE_BYTES: usize = 256 * 1024;
+
+/// Returns the exclusive byte end offset (`pos + 2`) of the first `"--"` in `bytes`.
+#[inline]
+fn first_double_dash_end(bytes: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while let Some(rel) = memchr::memchr(b'-', &bytes[i..]) {
+        let pos = i + rel;
+        if bytes.get(pos + 1) == Some(&b'-') {
+            return Some(pos + 2);
+        }
+        i = pos + 1;
+    }
+    None
+}
 
 /// Logical role of a cached table-format stream within one document/view (`doc_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,173 +50,51 @@ pub(crate) enum StreamRole {
     Unkeyed,
 }
 
+/// Slot-lookup identity ignoring per-call `verified_epoch` so epoch advances replace the same slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SlotKey {
+    doc_key: u64,
+    role: StreamRole,
+}
+
 /// Cache slot identity separating `prefix_el`, `tail_el`, and concurrent panes/views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TableCacheKey {
     pub(crate) doc_key: u64,
     pub(crate) role: StreamRole,
+    verified_epoch: Option<u64>,
 }
 
 impl TableCacheKey {
     pub(crate) const fn new(doc_key: u64, role: StreamRole) -> Self {
-        Self { doc_key, role }
+        Self { doc_key, role, verified_epoch: None }
+    }
+
+    /// Attaches a verified append-only `StreamSourceKey::epoch` matching `src.len()`.
+    pub(crate) const fn with_epoch(mut self, epoch: u64) -> Self {
+        self.verified_epoch = Some(epoch);
+        self
     }
 
     const fn unkeyed() -> Self {
-        Self { doc_key: 0, role: StreamRole::Unkeyed }
-    }
-}
-
-/// Explicit output buffer state for a cached streaming prefix.
-enum OutBuf {
-    /// No edits have been applied yet; zero bytes allocated.
-    Unedited,
-    /// Reusable output buffer holding the enhanced (or verbatim, while an open table is
-    /// unsettled) settled prefix in `buf[..settled_len]`.
-    Buffered { buf: String, settled_len: usize },
-}
-
-/// Explicit monotonicity state of a cached streaming output buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OutputLineage {
-    /// Zero edits (`edit_epoch == 0`), or all edits reside inside the immutable settled prefix
-    /// (`edit_epoch > 0`) and no new edits landed since `edit_epoch` was allocated.
-    PrefixMonotonic { edit_epoch: u64 },
-    /// At least one edit resides in the unsettled tail (an open streaming table is still mutating
-    /// earlier header/separator/cell bytes in place).
-    MutatingTail,
-}
-
-fn next_edit_epoch() -> u64 {
-    NEXT_EDIT_EPOCH.with(|e| {
-        let cur = e.get().max(1);
-        e.set(cur.wrapping_add(1).max(1));
-        cur
-    })
-}
-
-fn step_lineage(
-    prev: OutputLineage,
-    old_settled_edits: usize,
-    step: &ScanStep,
-    total_edits: usize,
-) -> OutputLineage {
-    if step.has_unsettled_edits(total_edits) {
-        return OutputLineage::MutatingTail;
-    }
-    if total_edits == 0 {
-        return match prev {
-            OutputLineage::PrefixMonotonic { edit_epoch: 0 } => {
-                OutputLineage::PrefixMonotonic { edit_epoch: 0 }
-            }
-            _ => OutputLineage::PrefixMonotonic { edit_epoch: next_edit_epoch() },
-        };
-    }
-    if step.settled_edits_len > old_settled_edits {
-        return OutputLineage::PrefixMonotonic { edit_epoch: next_edit_epoch() };
-    }
-    match prev {
-        OutputLineage::PrefixMonotonic { edit_epoch } if edit_epoch > 0 => {
-            OutputLineage::PrefixMonotonic { edit_epoch }
-        }
-        _ => OutputLineage::PrefixMonotonic { edit_epoch: next_edit_epoch() },
-    }
-}
-
-struct ActiveStream {
-    settled_src: String,
-    settled_fence: FenceState,
-    edits: Vec<Edit>,
-    settled_edits_len: usize,
-    out: OutBuf,
-    lineage: OutputLineage,
-}
-
-impl ActiveStream {
-    fn heap_bytes(&self) -> usize {
-        let out_bytes = match &self.out {
-            OutBuf::Unedited => 0,
-            OutBuf::Buffered { buf, .. } => buf.capacity(),
-        };
-        std::mem::size_of::<Self>()
-            .saturating_add(self.settled_src.capacity())
-            .saturating_add(self.edits.capacity().saturating_mul(std::mem::size_of::<Edit>()))
-            .saturating_add(out_bytes)
+        Self { doc_key: 0, role: StreamRole::Unkeyed, verified_epoch: None }
     }
 
-    fn matches_prefix(&self, src: &str) -> bool {
-        !self.settled_src.is_empty()
-            && src.len() >= self.settled_src.len()
-            && src.as_bytes().starts_with(self.settled_src.as_bytes())
-    }
-
-    fn advance_settled(&mut self, src: &str, step: ScanStep) {
-        let old_settled = self.settled_src.len();
-        if step.settled_cursor <= old_settled {
-            return;
-        }
-        self.settled_src.push_str(&src[old_settled..step.settled_cursor]);
-        self.settled_fence = step.settled_fence;
-        let new_edits = &self.edits[self.settled_edits_len..step.settled_edits_len];
-        match &mut self.out {
-            OutBuf::Unedited if step.settled_edits_len > 0 => {
-                let mut buf = String::with_capacity(step.settled_cursor + extra_bytes(new_edits));
-                buf.push_str(&src[..old_settled]);
-                append_edited_slice(&mut buf, src, old_settled, step.settled_cursor, new_edits);
-                let settled_len = buf.len();
-                self.out = OutBuf::Buffered { buf, settled_len };
-            }
-            OutBuf::Buffered { buf, settled_len } => {
-                buf.truncate(*settled_len);
-                append_edited_slice(buf, src, old_settled, step.settled_cursor, new_edits);
-                *settled_len = buf.len();
-            }
-            OutBuf::Unedited => {}
-        }
-        self.settled_edits_len = step.settled_edits_len;
-    }
-
-    fn prepare_view(&mut self, src: &str) -> Option<EnhancedView<'_>> {
-        if self.edits.is_empty() {
-            return None;
-        }
-        let settled_src_len = self.settled_src.len();
-        let tail_edits = &self.edits[self.settled_edits_len..];
-        match &mut self.out {
-            OutBuf::Buffered { buf, settled_len } => {
-                buf.truncate(*settled_len);
-                append_edited_slice(buf, src, settled_src_len, src.len(), tail_edits);
-            }
-            OutBuf::Unedited => {
-                let mut buf = String::with_capacity(src.len() + extra_bytes(tail_edits));
-                buf.push_str(&src[..settled_src_len]);
-                append_edited_slice(&mut buf, src, settled_src_len, src.len(), tail_edits);
-                self.out = OutBuf::Buffered { buf, settled_len: settled_src_len };
-            }
-        }
-        let state = match self.lineage {
-            OutputLineage::PrefixMonotonic { edit_epoch } if edit_epoch > 0 => {
-                StreamEditState::SettledPrefixOnly { edit_epoch }
-            }
-            _ => StreamEditState::UnsettledOrUncached,
-        };
-        match &self.out {
-            OutBuf::Buffered { buf, .. } => Some(EnhancedView::edited(buf.as_str(), &self.edits, state)),
-            OutBuf::Unedited => unreachable!(),
-        }
+    const fn slot_key(self) -> SlotKey {
+        SlotKey { doc_key: self.doc_key, role: self.role }
     }
 }
 
 enum SlotState {
     Empty,
-    Occupied { key: TableCacheKey, last_used: u64, stream: Box<ActiveStream> },
+    Occupied { key: SlotKey, last_used: u64, stream: Box<ActiveStream> },
 }
 
 enum CacheEvent<'a> {
-    TakeForStream { key: TableCacheKey, src: &'a str },
+    TakeForStream { key: SlotKey, src: &'a str },
     TakeForSettle { src: &'a str },
-    Reinstall { key: TableCacheKey, stream: Box<ActiveStream> },
-    DropKey { key: TableCacheKey },
+    Reinstall { key: SlotKey, stream: Box<ActiveStream> },
+    DropKey { key: SlotKey },
     Clear,
 }
 
@@ -260,9 +150,10 @@ impl StreamCache {
                         .enumerate()
                         .filter_map(|(i, slot)| match slot {
                             SlotState::Occupied { key: k, stream, .. }
-                                if k.role == StreamRole::Unkeyed && stream.matches_prefix(src) =>
+                                if k.role == StreamRole::Unkeyed
+                                    && stream.matches_unverified_prefix(src) =>
                             {
-                                Some((i, stream.settled_src.len()))
+                                Some((i, stream.prefix_match_len()))
                             }
                             _ => None,
                         })
@@ -283,8 +174,10 @@ impl StreamCache {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, slot)| match slot {
-                        SlotState::Occupied { stream, .. } if stream.matches_prefix(src) => {
-                            Some((i, stream.settled_src.len()))
+                        SlotState::Occupied { stream, .. }
+                            if stream.matches_unverified_prefix(src) =>
+                        {
+                            Some((i, stream.prefix_match_len()))
                         }
                         _ => None,
                     })
@@ -349,7 +242,6 @@ impl StreamCache {
 thread_local! {
     static STREAM_CACHE: RefCell<StreamCache> = const { RefCell::new(StreamCache::new()) };
     static TRIM_EPOCH: Cell<u64> = const { Cell::new(0) };
-    static NEXT_EDIT_EPOCH: Cell<u64> = const { Cell::new(1) };
 }
 
 pub(crate) fn cache_bytes() -> usize {
@@ -382,11 +274,11 @@ fn ensure_rest_hook() {
 enum PreparedStream {
     Borrowed,
     Uncached { out: String, edits: Vec<Edit> },
-    Cached { st: Box<ActiveStream>, reinstall: Option<(TableCacheKey, u64)> },
+    Cached { st: Box<ActiveStream>, reinstall: Option<(SlotKey, u64)> },
 }
 
 impl PreparedStream {
-    fn view<'a>(&'a mut self, src: &'a str) -> EnhancedView<'a> {
+    fn view<'a>(&'a self, src: &'a str) -> EnhancedView<'a> {
         match self {
             Self::Borrowed => EnhancedView::borrowed(src),
             Self::Uncached { out, edits } => EnhancedView::edited(
@@ -394,9 +286,7 @@ impl PreparedStream {
                 edits.as_slice(),
                 StreamEditState::UnsettledOrUncached,
             ),
-            Self::Cached { st, .. } => {
-                st.prepare_view(src).unwrap_or_else(|| EnhancedView::borrowed(src))
-            }
+            Self::Cached { st, .. } => st.view(src),
         }
     }
 
@@ -408,7 +298,8 @@ impl PreparedStream {
 }
 
 fn enhance_uncached(src: &str, streaming: bool) -> PreparedStream {
-    if !src.contains('|') || !src.contains("--") {
+    let bytes = src.as_bytes();
+    if memchr::memchr(b'|', bytes).is_none() || first_double_dash_end(bytes).is_none() {
         return PreparedStream::Borrowed;
     }
     enhance_uncached_cold(src, streaming)
@@ -418,7 +309,7 @@ fn enhance_uncached(src: &str, streaming: bool) -> PreparedStream {
 #[inline(never)]
 fn enhance_uncached_cold(src: &str, streaming: bool) -> PreparedStream {
     let mut edits = Vec::new();
-    scan_from(src, streaming, 0, FenceState::Open, &mut edits);
+    scan_from(src, ScanArgs::fresh(streaming, false, false), &mut edits);
     if edits.is_empty() {
         return PreparedStream::Borrowed;
     }
@@ -429,7 +320,7 @@ fn enhance_uncached_cold(src: &str, streaming: bool) -> PreparedStream {
 
 #[cold]
 #[inline(never)]
-fn oversized_stream_cold(src: &str, streaming: bool, key: TableCacheKey) -> PreparedStream {
+fn oversized_stream_cold(src: &str, streaming: bool, key: SlotKey) -> PreparedStream {
     STREAM_CACHE.with(|c| {
         if let Ok(mut cache) = c.try_borrow_mut() {
             cache.step(CacheEvent::DropKey { key });
@@ -440,24 +331,24 @@ fn oversized_stream_cold(src: &str, streaming: bool, key: TableCacheKey) -> Prep
 
 #[cold]
 #[inline(never)]
-fn init_active_stream_cold(src: &str, streaming: bool) -> Box<ActiveStream> {
+fn init_waiting_stream_cold(epoch: u64, src_len: usize, streaming: bool) -> Box<ActiveStream> {
     ensure_rest_hook();
-    let mut st = Box::new(ActiveStream {
-        settled_src: String::new(),
-        settled_fence: FenceState::Open,
-        edits: Vec::new(),
-        settled_edits_len: 0,
-        out: OutBuf::Unedited,
-        lineage: OutputLineage::PrefixMonotonic { edit_epoch: 0 },
-    });
-    let step = scan_from(src, streaming, 0, FenceState::Open, &mut st.edits);
-    let total_edits = st.edits.len();
-    st.lineage = step_lineage(st.lineage, 0, &step, total_edits);
-    st.advance_settled(src, step);
-    st
+    ActiveStream::new_waiting(epoch, src_len, streaming)
 }
 
-fn reinstall_stream_cache(st: Box<ActiveStream>, key: TableCacheKey, epoch: u64) {
+#[cold]
+#[inline(never)]
+fn init_active_stream_cold(
+    src: &str,
+    streaming: bool,
+    verified_epoch: Option<u64>,
+    double_dash_end: usize,
+) -> Box<ActiveStream> {
+    ensure_rest_hook();
+    ActiveStream::new_active(src, streaming, verified_epoch, double_dash_end)
+}
+
+fn reinstall_stream_cache(st: Box<ActiveStream>, key: SlotKey, epoch: u64) {
     // Drop rather than reinstall if `rest_trim` ran during `f`, a nested render installed a newer
     // entry for `key`, or retained capacity exceeded `MAX_SLOT_BYTES`.
     if TRIM_EPOCH.with(Cell::get) == epoch && st.heap_bytes() <= MAX_SLOT_BYTES {
@@ -486,51 +377,88 @@ fn prepare_enhanced_stream(
             })
         });
         if let Some(mut st) = taken {
-            st.edits.truncate(st.settled_edits_len);
-            let old_settled = st.settled_src.len();
-            scan_from(src, false, old_settled, st.settled_fence, &mut st.edits);
-            st.lineage = OutputLineage::MutatingTail;
+            st.advance(src, false, false, false, false);
+            st.mark_mutating_tail();
             return PreparedStream::Cached { st, reinstall: None };
         }
         return enhance_uncached(src, false);
     }
 
     let key = cache_key.unwrap_or_else(TableCacheKey::unkeyed);
-    if src.len() > MAX_SLOT_BYTES {
-        return oversized_stream_cold(src, streaming, key);
+    let slot_key = key.slot_key();
+    if key.verified_epoch.is_none() && src.len() > MAX_SLOT_BYTES {
+        return oversized_stream_cold(src, streaming, slot_key);
     }
     let epoch = TRIM_EPOCH.with(Cell::get);
     let prev = STREAM_CACHE.with(|c| {
-        c.try_borrow_mut().ok().map(|mut cache| cache.step(CacheEvent::TakeForStream { key, src }))
+        c.try_borrow_mut()
+            .ok()
+            .map(|mut cache| cache.step(CacheEvent::TakeForStream { key: slot_key, src }))
     });
     let Some(prev) = prev else {
         return enhance_uncached(src, streaming);
     };
-    let st = match prev {
-        CacheEffect::Taken(mut st) if st.matches_prefix(src) => {
-            st.edits.truncate(st.settled_edits_len);
-            let old_settled = st.settled_src.len();
-            let old_settled_edits = st.settled_edits_len;
-            let step = scan_from(src, streaming, old_settled, st.settled_fence, &mut st.edits);
-            let total_edits = st.edits.len();
-            st.lineage = step_lineage(st.lineage, old_settled_edits, &step, total_edits);
-            st.advance_settled(src, step);
-            st
-        }
-        _ => {
-            if !src.contains('|') || !src.contains("--") {
-                return PreparedStream::Borrowed;
+    if let CacheEffect::Taken(mut st) = prev {
+        match (&st.prefix, key.verified_epoch) {
+            (
+                PrefixCheck::Verified { epoch: pe, validated_len, last_src_len, last_streaming },
+                Some(ke),
+            ) if *pe == ke => {
+                let (validated_len, last_src_len, last_streaming) =
+                    (*validated_len, *last_src_len, *last_streaming);
+                if src.len() == last_src_len && streaming == last_streaming {
+                    return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
+                }
+                match st.double_dash_end {
+                    None if src.len() >= validated_len => {
+                        let start = validated_len.saturating_sub(1);
+                        let Some(rel_end) = first_double_dash_end(&src.as_bytes()[start..]) else {
+                            st.set_verified_bounds(src.len(), src.len(), streaming);
+                            return PreparedStream::Cached {
+                                st,
+                                reinstall: Some((slot_key, epoch)),
+                            };
+                        };
+                        st.double_dash_end = Some(start + rel_end);
+                        st.advance(src, streaming, true, false, true);
+                        return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
+                    }
+                    Some(_) if src.len() >= st.verified_min_len(validated_len) => {
+                        st.advance(src, streaming, true, src.len() >= last_src_len, true);
+                        return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
+                    }
+                    _ => {}
+                }
             }
-            init_active_stream_cold(src, streaming)
+            (PrefixCheck::Unverified { .. }, None) if st.matches_unverified_prefix(src) => {
+                st.advance(src, streaming, false, false, true);
+                st.sync_unverified_prefix(src);
+                return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
+            }
+            _ => {}
         }
+    }
+
+    let bytes = src.as_bytes();
+    if memchr::memchr(b'|', bytes).is_none() {
+        return PreparedStream::Borrowed;
+    }
+    let Some(dd_end) = first_double_dash_end(bytes) else {
+        let Some(verified_epoch) = key.verified_epoch else {
+            return PreparedStream::Borrowed;
+        };
+        let st = init_waiting_stream_cold(verified_epoch, src.len(), streaming);
+        return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
     };
-    PreparedStream::Cached { st, reinstall: Some((key, epoch)) }
+    let st = init_active_stream_cold(src, streaming, key.verified_epoch, dd_end);
+    PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) }
 }
 
 /// Enhances GFM tables in `src` when [`TableLook::ConsoleV2`] is active, passing a borrowed
 /// [`EnhancedView`] to `f`. While `streaming` is true (or `cache_key` carries [`StreamRole::Prefix`]),
-/// caches the settled prefix in a bounded 4-slot `(doc_key, role)` TLS LRU so subsequent tokens and
-/// concurrent split/pane renders avoid re-parsing earlier tables and reuse output buffers in place.
+/// caches the settled prefix and any open trailing table checkpoint in a bounded 4-slot
+/// `(doc_key, role)` TLS LRU so subsequent tokens and concurrent split/pane renders avoid
+/// re-parsing earlier tables or committed rows and reuse output buffers in place.
 #[inline]
 pub(crate) fn with_enhanced_tables<R>(
     src: &str,
@@ -541,7 +469,7 @@ pub(crate) fn with_enhanced_tables<R>(
     if !table_look().enhances_markdown() {
         return f(&EnhancedView::borrowed(src));
     }
-    let mut prepared = prepare_enhanced_stream(src, streaming, cache_key);
+    let prepared = prepare_enhanced_stream(src, streaming, cache_key);
     let res = f(&prepared.view(src));
     prepared.finish();
     res

@@ -110,6 +110,8 @@ export type PluginListOperation<E = never> = (input?: PluginListInput) => Effect
 export type PluginGuiInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly id: Plugin.ID
+  readonly include?: "files" | undefined
+  readonly revision?: string | undefined
 }
 export type PluginGuiOutput = { readonly location: Location.PublicRef; readonly data: Plugin.GuiBundle }
 export type PluginGuiOperation<E = never> = (input: PluginGuiInput) => Effect.Effect<PluginGuiOutput, E>

@@ -476,7 +476,6 @@ pub(crate) fn chips(s: &App, p: &Pal) -> Vec<El> {
                 .self_start()
                 .radius(6.0)
                 .hover_group_focus()
-                .hover_motion(session_view::style::INSTANT, session_view::style::INSTANT)
                 .child(card)
                 .child(remove)
         })

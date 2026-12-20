@@ -358,7 +358,7 @@ fn try_route_retained_updates(
                 let mut next_ime = tab.retained.ime_sync.get();
                 let ime_effects = if tab_focused && !snap.cursor.password_input {
                     next_ime.step(ImeSyncEvent::Observed {
-                        pos: retained::cursor_ime_cell(&snap),
+                        pos: retained::cursor_ime_cell(&snap, tab.retained.vis_rows.get()),
                         now,
                     })
                 } else {
@@ -373,7 +373,7 @@ fn try_route_retained_updates(
                     }
                 }
                 let sb_changed = snap.scrollbar != tab.retained.last_scrollbar.get();
-                let marks_changed = retained::hash_marks(&snap) != tab.retained.last_marks_hash.get();
+                let marks_changed = retained::hash_marks(&snap, retained::tab_row_offset(tab, &snap)) != tab.retained.last_marks_hash.get();
                 commits.push(TabCommit::Content {
                     tab,
                     snap_gen: cur_gen,

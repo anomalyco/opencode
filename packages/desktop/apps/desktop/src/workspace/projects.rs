@@ -552,6 +552,7 @@ impl Feature<App> for ProjectsFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(crate::view::home::browse::OVERLAY_ID)
+                .with_is_open(|s| !matches!(s.kernel.slots.get(&HOME_STATE).browser, crate::view::home::browse::Browser::Closed))
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     crate::view::home::browse::view(s, p, cx)
@@ -562,6 +563,7 @@ impl Feature<App> for ProjectsFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.home_projects")
+                .with_is_open(|s| s.route == Route::Home && s.project_state.home_menu_open)
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     crate::view::home::home_projects_popover(s, p).into_iter().flatten().collect()

@@ -86,7 +86,7 @@ fn fast_channels_clean(s: &App) -> bool {
             matches!(
                 side.pane_flight.get(),
                 crate::panels::state::flight::PaneFlight::Idle
-            )
+            ) && !side.any_slot_arming()
         });
     if !side_flight_idle
         || crate::view::sidebar::dock_arming(s)
@@ -182,7 +182,7 @@ fn cert_still_valid(
 }
 
 /// Attempts a pre-`SpanBatch` fast exit when `state` holds a valid quiet certificate covering
-/// `now`, no input or wake arrived, and no timer or unskipped channel is due.
+/// `now`, no immediate input, same-frame follow-up input, or wake arrived, and no timer or unskipped channel is due.
 ///
 /// Requires `now > cert.last_seen_clock` so same-frame follow-up polls (`handler_ran` or
 /// `tx.request_poll()`) always execute normally. Invalidates `state` on any miss, and also clears
@@ -201,8 +201,9 @@ pub(crate) fn try_fast_exit(
     let FastExitState::Certified(cert) = state.get() else {
         return None;
     };
+    let same_frame = now.to_bits() == cert.last_seen_clock.to_bits();
     let cadence_invalid = !now.is_finite()
-        || tx.input_waiting()
+        || (same_frame && tx.input_waiting())
         || tx.pressing()
         || tx.is_app_dragging()
         || !crate::tick::can_throttle(s)

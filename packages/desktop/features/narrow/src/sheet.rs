@@ -73,6 +73,9 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     }
     let n = s.narrow_state();
     let (tabs_presence, more_presence, pull) = (n.tabs_presence, n.more_presence, n.pull);
+    if matches!(tabs_presence, Presence::Gone) && matches!(more_presence, Presence::Gone) {
+        return Vec::new();
+    }
     let win_h = cx.layout_size("zoom").map_or(800.0 / s.zoom(), |[_, h]| h);
     let mut out = Vec::new();
     for (key, presence, content, dismiss_h, dismiss_dyn) in [

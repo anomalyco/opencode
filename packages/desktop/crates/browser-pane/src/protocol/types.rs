@@ -225,7 +225,7 @@ impl std::fmt::Debug for RemoteProxyConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContextKind {
     #[default]
@@ -248,6 +248,48 @@ pub enum ContextKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proxy: Option<RemoteProxyConfig>,
     },
+}
+
+impl<'de> Deserialize<'de> for ContextKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(variant_identifier, rename_all = "snake_case")]
+        enum Tag {
+            Default,
+            Preview,
+            Artifact,
+            Private,
+            RemoteServer,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            kind: Tag,
+            workspace: Option<String>,
+            grant: Option<String>,
+            artifact_id: Option<String>,
+            #[serde(alias = "partition")]
+            server_id: Option<String>,
+            proxy: Option<RemoteProxyConfig>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind {
+            Tag::Default => Ok(Self::Default),
+            Tag::Preview => Ok(Self::Preview {
+                workspace: raw.workspace.ok_or_else(|| serde::de::Error::missing_field("workspace"))?,
+                grant: raw.grant.ok_or_else(|| serde::de::Error::missing_field("grant"))?,
+            }),
+            Tag::Artifact => Ok(Self::Artifact {
+                artifact_id: raw
+                    .artifact_id
+                    .ok_or_else(|| serde::de::Error::missing_field("artifact_id"))?,
+            }),
+            Tag::Private => Ok(Self::Private),
+            Tag::RemoteServer => Ok(Self::RemoteServer {
+                server_id: raw.server_id.ok_or_else(|| serde::de::Error::missing_field("server_id"))?,
+                proxy: raw.proxy,
+            }),
+        }
+    }
 }
 
 impl ContextKind {
@@ -308,7 +350,7 @@ impl ContextKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContextMenuCommand {
     Back,
@@ -331,4 +373,72 @@ pub enum ContextMenuCommand {
     ToggleSpellcheck,
     ToggleLanguage { value: String },
     ExtensionItem { ext_id: String, item_id: String },
+}
+
+impl<'de> Deserialize<'de> for ContextMenuCommand {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(variant_identifier, rename_all = "snake_case")]
+        enum Tag {
+            Back,
+            Forward,
+            Reload,
+            HardReload,
+            Cut,
+            Copy,
+            CutToHost,
+            CopyToHost,
+            Paste,
+            PastePlain,
+            SelectAll,
+            CopyImage,
+            SaveImage,
+            ReplaceMisspelling,
+            AddToDictionary,
+            ToggleSpellcheck,
+            ToggleLanguage,
+            ExtensionItem,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            kind: Tag,
+            url: Option<String>,
+            word: Option<String>,
+            value: Option<String>,
+            ext_id: Option<String>,
+            item_id: Option<String>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind {
+            Tag::Back => Ok(Self::Back),
+            Tag::Forward => Ok(Self::Forward),
+            Tag::Reload => Ok(Self::Reload),
+            Tag::HardReload => Ok(Self::HardReload),
+            Tag::Cut => Ok(Self::Cut),
+            Tag::Copy => Ok(Self::Copy),
+            Tag::CutToHost => Ok(Self::CutToHost),
+            Tag::CopyToHost => Ok(Self::CopyToHost),
+            Tag::Paste => Ok(Self::Paste),
+            Tag::PastePlain => Ok(Self::PastePlain),
+            Tag::SelectAll => Ok(Self::SelectAll),
+            Tag::CopyImage => Ok(Self::CopyImage),
+            Tag::SaveImage => Ok(Self::SaveImage {
+                url: raw.url.ok_or_else(|| serde::de::Error::missing_field("url"))?,
+            }),
+            Tag::ReplaceMisspelling => Ok(Self::ReplaceMisspelling {
+                word: raw.word.ok_or_else(|| serde::de::Error::missing_field("word"))?,
+            }),
+            Tag::AddToDictionary => Ok(Self::AddToDictionary {
+                word: raw.word.ok_or_else(|| serde::de::Error::missing_field("word"))?,
+            }),
+            Tag::ToggleSpellcheck => Ok(Self::ToggleSpellcheck),
+            Tag::ToggleLanguage => Ok(Self::ToggleLanguage {
+                value: raw.value.ok_or_else(|| serde::de::Error::missing_field("value"))?,
+            }),
+            Tag::ExtensionItem => Ok(Self::ExtensionItem {
+                ext_id: raw.ext_id.ok_or_else(|| serde::de::Error::missing_field("ext_id"))?,
+                item_id: raw.item_id.ok_or_else(|| serde::de::Error::missing_field("item_id"))?,
+            }),
+        }
+    }
 }

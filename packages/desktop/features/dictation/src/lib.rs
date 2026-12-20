@@ -17,8 +17,9 @@
 //! Headless runs, scenes, fixtures, and the storybook use a fake Hex unless `SEER_HEX` names an
 //! endpoint file, so they never open the microphone.
 //!
-//! Where Hex is costs the UI thread nothing: the composer's first toolbar starts a watcher on Hex's
-//! folder, whose thread checks once and again only when the folder changes.
+//! The composer's first toolbar checks once whether Hex is installed (or its folder / an env
+//! override is present); when absent, no watcher thread or OS directory watch starts until a later
+//! dictation trigger finds Hex. Once running, the watcher thread checks only on folder changes.
 
 #![forbid(unsafe_code)]
 
@@ -39,7 +40,7 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, 
 
 use machine::{Effect, Event, Notice, Phase, Rec, step};
 pub use view::{overlay, preview, toolbar};
-use watch::Backend;
+use watch::{Backend, WatchGuard};
 
 /// Who Hex says is recording.
 const SOURCE: &str = "OpenCode";
@@ -207,12 +208,20 @@ fn ensure_backend(host: &mut dyn DictationHost) {
     }
 }
 
+fn reprobe(host: &mut dyn DictationHost) {
+    ensure_backend(host);
+    let presence = resolve_backend(&*host).reprobe();
+    if presence != host.dictation().presence {
+        host.dictation_mut().presence = presence;
+    }
+}
+
 pub struct Dictation {
     pub(crate) backend: OnceCell<Backend>,
-    /// Where Hex is, when known (`Backend::watch`).
+    /// Where Hex is, when known (`Backend::presence`).
     pub(crate) presence: Option<Presence>,
-    /// This window's toolbar joined the watcher.
-    pub(crate) watching: Cell<bool>,
+    /// Keeps this window's waker registered until this `Dictation` is dropped or replaced.
+    pub(crate) watching: OnceCell<WatchGuard>,
     pub(crate) phase: Phase,
     /// What Hex's threads heard, tagged with their recording.
     heard: Arc<Mutex<Vec<(Attempt, Heard)>>>,
@@ -233,7 +242,7 @@ impl Default for Dictation {
         Dictation {
             backend: OnceCell::new(),
             presence: None,
-            watching: Cell::new(false),
+            watching: OnceCell::new(),
             phase: Phase::Idle,
             heard: Arc::default(),
             waker: Arc::default(),
@@ -252,7 +261,7 @@ impl Dictation {
         Dictation {
             backend: OnceCell::from(backend),
             presence,
-            watching: Cell::new(false),
+            watching: OnceCell::new(),
             phase: Phase::Idle,
             heard: Arc::default(),
             waker: Arc::default(),
@@ -309,8 +318,8 @@ impl Dictation {
         if self.active() || self.error().is_some() || matches!(self.wake.get(), WakeState::Armed(_)) {
             return true;
         }
-        self.watching.get()
-            && self.backend.get().is_some_and(|b| b.watch(None) != self.presence)
+        self.watching.get().is_some()
+            && self.backend.get().is_some_and(|b| b.presence() != self.presence)
     }
 
     /// The mic shows while Hex is present, a recording is active, or a failure still stands.
@@ -380,6 +389,7 @@ pub fn start(host: &mut dyn DictationHost, tx: &Tx) {
     if host.dictation().active() {
         return;
     }
+    reprobe(host);
     press(host, tx, None);
 }
 
@@ -398,7 +408,10 @@ pub fn cancel(host: &mut dyn DictationHost) {
 /// Toggles dictation from a toolbar press (non-generic handler for the mic/stop button).
 pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
     cancel_stale(host);
-    if !host.dictation().active() && !host.focus_dictation_prompt(tx) { return; }
+    if !host.dictation().active() {
+        if !host.focus_dictation_prompt(tx) { return; }
+        reprobe(host);
+    }
     tx.follow_edge();
     let now = tx.clock();
     press(host, tx, None);
@@ -453,6 +466,7 @@ pub fn apply_fix(host: &mut dyn DictationHost, fix: Fix, tx: &mut Tx) {
                 sync_wake(host.dictation(), tx.clock(), tx);
                 return;
             }
+            reprobe(host);
         }
         Fix::MicSettings => hex_client::open_mic_settings(),
     }
@@ -471,7 +485,7 @@ fn run(host: &mut dyn DictationHost, event: Event) -> bool {
                 drop(host.dictation().waker.set(wake));
             }
             let d = host.dictation_mut();
-            if let Some(Backend::Hex { file, support }) = d.backend.get() {
+            if let Some(Backend::Hex { file, support, .. }) = d.backend.get() {
                 let (cmd, rx) = mpsc::channel();
                 let (file, support, heard, waker) = (
                     file.clone(),
@@ -571,6 +585,9 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if let Some(hold_key) = host.dictate_bind_key(ev, tx) {
+        if !tx.key_repeat() && !host.dictation().active() {
+            reprobe(host);
+        }
         if !host.dictation().shows_mic(resolve_backend(&*host)) {
             return false;
         }
@@ -668,10 +685,10 @@ fn sync_wake(d: &Dictation, now: f64, tx: &mut Tx) {
 /// Each frame: looks for Hex, follows Hex's thread, and puts Hex's words at the caret.
 pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
     let mut presence_changed = false;
-    // The watcher's look, once the toolbar has started it: one atomic load, no file. Written
-    // only when it moved, and nothing else is until a recording runs.
-    if host.dictation().watching.get() {
-        let presence = resolve_backend(&*host).watch(None);
+    // Last observed presence once the toolbar has joined: no filesystem I/O, written only when it
+    // moved. Nothing else runs until a recording starts.
+    if host.dictation().watching.get().is_some() {
+        let presence = resolve_backend(&*host).presence();
         if presence != host.dictation().presence {
             host.dictation_mut().presence = presence;
             presence_changed = true;

@@ -21,7 +21,7 @@ use inner::{
     CodeAreaHooks, Route, code_area_inner, files_crumb, files_main_frame, files_placeholder,
     media_meta,
 };
-use toolbar::{artifact_toolbar, open_in_button, tool};
+use toolbar::{artifact_toolbar, open_in_button, tool_shell};
 
 static WRAP_ICON: Icon = Icon {
     name: "files-wrap-lines",
@@ -72,23 +72,45 @@ fn toggle_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx
     markdown::set_file_wrap(host, sid, path, !wrap);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn files_main<H: FilesHost + PopupHost + 'static>(
-    s: &H,
-    p: &Pal,
-    session_id: &str,
-    proj_title: &str,
-    ws: &SessionFiles,
-    active_path: Option<&str>,
+enum MainAction<'a> {
+    At(&'a str, fn(&mut dyn FilesHost, &str, &str, &mut Tx)),
+    ToggleWidth,
+    CopyPath(&'a str),
+}
+
+fn open_browser_preview(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
+    tx.instant();
+    host.open_workspace_preview(sid, path, tx);
+}
+
+struct FilesMainArgs<'a> {
+    session_id: &'a str,
+    proj_title: &'a str,
+    ws: &'a SessionFiles,
+    active_path: Option<&'a str>,
     placeholder: bool,
     sidebar_open: bool,
-    notes: Option<Rc<dyn LineNotes<H>>>,
+}
+
+struct FilesMainHooks<'a> {
+    tool: &'a dyn Fn(El, MainAction<'_>) -> El,
+    open_in: &'a dyn Fn(&str) -> Option<El>,
+    content: &'a dyn Fn(&SessionFiles, &str) -> El,
+}
+
+#[inline(never)]
+fn files_main_inner(
+    s: &dyn FilesHost,
+    p: &Pal,
+    args: FilesMainArgs<'_>,
+    hooks: &FilesMainHooks<'_>,
 ) -> El {
-    let Some(path) = active_path.filter(|_| !placeholder) else {
+    let Some(path) = args.active_path.filter(|_| !args.placeholder) else {
         return files_placeholder(p);
     };
-    let ws = if session_matches(s, ws, session_id) {
-        ws
+    let session_id = args.session_id;
+    let ws = if session_matches(s, args.ws, session_id) {
+        args.ws
     } else {
         s.files_untracked().empty_session()
     };
@@ -112,109 +134,105 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
         && !ws.pdfs.contains_key(path);
     let wrap_on = doc.is_some_and(|d| d.wrap());
     let find_on = doc.is_some_and(|d| d.find_open());
-    let crumb = files_crumb(p, path, proj_title, sidebar_open, doc, rendered);
+    let crumb = files_crumb(p, path, args.proj_title, args.sidebar_open, doc, rendered);
     let meta = media_meta(s, ws, path);
 
-    let at = |f: fn(&mut dyn FilesHost, &str, &str, &mut Tx)| {
-        let (sid, path) = (session_id.to_owned(), path.to_owned());
-        move |s: &mut H, tx: &mut Tx| f(s, &sid, &path, tx)
-    };
-    let path_copy = path.to_owned();
     let mut actions = Vec::with_capacity(6);
     if s.opens_as_page(path) {
-        let (sid, at_path) = (session_id.to_owned(), path.to_owned());
         let label = opencode_i18n::t!("plugin.file.view.openInBrowser");
-        actions.push(tool::<H>(
-            p,
-            "files-open-browser-btn",
-            &ic::GLOBE,
-            false,
-            label,
-            label,
-            move |s: &mut H, tx: &mut Tx| {
-                tx.instant();
-                s.open_workspace_preview(&sid, &at_path, tx);
-            },
+        actions.push((hooks.tool)(
+            tool_shell(p, "files-open-browser-btn", &ic::GLOBE, false, label, label),
+            MainAction::At(path, open_browser_preview),
         ));
     }
     if previewable {
         let (glyph, label) = if rendered {
-            (
-                &ic::CODE_LINES,
-                opencode_i18n::t!("plugin.file.view.viewSource"),
-            )
+            (&ic::CODE_LINES, opencode_i18n::t!("plugin.file.view.viewSource"))
         } else {
-            (
-                &READ_ICON,
-                opencode_i18n::t!("plugin.file.view.viewPreview"),
-            )
+            (&READ_ICON, opencode_i18n::t!("plugin.file.view.viewPreview"))
         };
-        actions.push(tool::<H>(
-            p,
-            "files-render-btn",
-            glyph,
-            false,
-            label,
-            label,
-            at(markdown::toggle_rendered),
+        actions.push((hooks.tool)(
+            tool_shell(p, "files-render-btn", glyph, false, label, label),
+            MainAction::At(path, markdown::toggle_rendered),
         ));
     }
     if widenable(ws, path, rendered) {
         let lbl = opencode_i18n::t!("rune.files.fullWidth");
-        actions.push(tool::<H>(
-            p,
-            "files-width-btn",
-            &markdown::FULL_WIDTH_ICON,
-            s.files().read_width == markdown::ReadWidth::Full,
-            lbl,
-            lbl,
-            |s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx),
+        actions.push((hooks.tool)(
+            tool_shell(
+                p,
+                "files-width-btn",
+                &markdown::FULL_WIDTH_ICON,
+                s.files().read_width == markdown::ReadWidth::Full,
+                lbl,
+                lbl,
+            ),
+            MainAction::ToggleWidth,
         ));
     }
     if lines {
         let lbl = opencode_i18n::t!("rune.files.find");
         actions.push(
-            tool::<H>(
-                p,
-                "files-find-btn",
-                &ic::MAGNIFYING_GLASS,
-                find_on,
-                lbl,
-                lbl,
-                at(toggle_file_find),
+            (hooks.tool)(
+                tool_shell(p, "files-find-btn", &ic::MAGNIFYING_GLASS, find_on, lbl, lbl),
+                MainAction::At(path, toggle_file_find),
             )
             .help_keys(Bind::Find.keycaps()),
         );
     }
     if !rendered && lines {
         let lbl = opencode_i18n::t!("plugin.review.settings.wrapLines.title");
-        actions.push(tool::<H>(
-            p,
-            "files-wrap-btn",
-            &WRAP_ICON,
-            wrap_on,
-            lbl,
-            lbl,
-            at(toggle_file_wrap),
+        actions.push((hooks.tool)(
+            tool_shell(p, "files-wrap-btn", &WRAP_ICON, wrap_on, lbl, lbl),
+            MainAction::At(path, toggle_file_wrap),
         ));
     }
     let copy_lbl = opencode_i18n::t!("plugin.file.open.copyPath");
-    actions.push(tool::<H>(
-        p,
-        "files-copy-path",
-        &ic::COPY,
-        false,
-        copy_lbl,
-        copy_lbl,
-        move |_s: &mut H, tx: &mut Tx| {
-            tx.copy(path_copy.clone());
-        },
+    actions.push((hooks.tool)(
+        tool_shell(p, "files-copy-path", &ic::COPY, false, copy_lbl, copy_lbl),
+        MainAction::CopyPath(path),
     ));
-    if let Some(open_in) = open_in_button(s, p, "files-open-in", path) {
+    if let Some(open_in) = (hooks.open_in)(path) {
         actions.push(open_in);
     }
-    let content = code_area_on(s, p, session_id, ws, path, false, notes, Route::NarrowFiles);
-    files_main_frame(p, sidebar_open, crumb, meta, actions, content)
+    let content = (hooks.content)(ws, path);
+    files_main_frame(p, args.sidebar_open, crumb, meta, actions, content)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn files_main<H: FilesHost + PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    session_id: &str,
+    proj_title: &str,
+    ws: &SessionFiles,
+    active_path: Option<&str>,
+    placeholder: bool,
+    sidebar_open: bool,
+    notes: Option<Rc<dyn LineNotes<H>>>,
+) -> El {
+    files_main_inner(
+        s,
+        p,
+        FilesMainArgs { session_id, proj_title, ws, active_path, placeholder, sidebar_open },
+        &FilesMainHooks {
+            tool: &|btn, action| match action {
+                MainAction::At(path, f) => {
+                    let (sid, at) = (session_id.to_owned(), path.to_owned());
+                    btn.on_press(move |s: &mut H, tx: &mut Tx| f(s, &sid, &at, tx))
+                }
+                MainAction::ToggleWidth => btn.on_press(|s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx)),
+                MainAction::CopyPath(path) => {
+                    let at = path.to_owned();
+                    btn.on_press(move |_s: &mut H, tx: &mut Tx| tx.copy(at.clone()))
+                }
+            },
+            open_in: &|path| open_in_button(s, p, "files-open-in", path),
+            content: &|ws, path| {
+                code_area_on(s, p, session_id, ws, path, false, notes.clone(), Route::NarrowFiles)
+            },
+        },
+    )
 }
 
 /// Alias for [`code_area`]: renders the open file view with optional line comments `notes`.

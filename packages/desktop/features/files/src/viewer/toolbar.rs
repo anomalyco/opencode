@@ -5,18 +5,16 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{Item, Menu, MenuButton as _, PopupHost};
 use opencode_ui::style::{UI_MED, UI_SMALL};
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Align, Anim, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
 use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 
 use crate::{FilesHost, markdown, view};
 
-const INSTANT: Anim = Anim::INSTANT;
-
 /// `artifact-view.css`'s `@container (max-width: 600px)`.
 pub(super) const META_MIN_W: f32 = 600.0;
 
-fn tool_shell(p: &Pal, key: &'static str, glyph: &'static Icon, on: bool, label: &'static str, help: &str) -> El {
+pub(super) fn tool_shell(p: &Pal, key: &'static str, glyph: &'static Icon, on: bool, label: &'static str, help: &str) -> El {
     el().key(key)
         .size(28.0, 28.0)
         .radius(6.0)
@@ -25,24 +23,10 @@ fn tool_shell(p: &Pal, key: &'static str, glyph: &'static Icon, on: bool, label:
         .fill(if on { p.row_active } else { Color::TRANSPARENT })
         .hover(if on { p.row_active } else { p.hover })
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label(label)
         .help(help.to_owned())
         .child(icon(glyph, 16.0).color(if on { p.icon } else { p.icon_muted }))
-}
-
-/// A toolbar button: `glyph`, filled while `on`, saying `help` on hover.
-pub(super) fn tool<H: 'static>(
-    p: &Pal,
-    key: &'static str,
-    glyph: &'static Icon,
-    on: bool,
-    label: &'static str,
-    help: &str,
-    press: impl Fn(&mut H, &mut Tx) + 'static,
-) -> El {
-    tool_shell(p, key, glyph, on, label, help).on_press(press)
 }
 
 /// A picture's details in the toolbar (`artifact-metadata`): 12 pt `text-faint` tabular figures,
@@ -124,7 +108,6 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
         .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
@@ -144,7 +127,6 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
         .fill(if open { p.hover } else { Color::TRANSPARENT })
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label_static(opencode_i18n::t!("plugin.file.open.menu"))
         .help(opencode_i18n::t!("plugin.file.open.menu"))
@@ -261,79 +243,65 @@ fn artifact_directory<'a>(root: &str, path: &'a str) -> Option<&'a str> {
     (!dir.is_empty()).then_some(dir)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
-    p: &Pal,
-    session_id: &str,
-    root: &str,
-    path: &str,
+struct ArtifactToolbarSpec<'a> {
+    root: &'a str,
+    path: &'a str,
     rendered: bool,
     previewable: bool,
     source: bool,
     menu_open: bool,
     meta: Option<Vec<String>>,
     width: Option<markdown::ReadWidth>,
-) -> El {
+}
+
+struct ArtifactToolbarHooks<'a> {
+    render: &'a dyn Fn(El) -> El,
+    width: &'a dyn Fn(El) -> El,
+    copy: &'a dyn Fn(El) -> El,
+    menu: &'a dyn Fn(El, &str) -> El,
+}
+
+#[inline(never)]
+fn artifact_toolbar_inner(p: &Pal, spec: ArtifactToolbarSpec<'_>, hooks: &ArtifactToolbarHooks<'_>) -> El {
     const NAME: TextStyle = UI_MED;
-    let name = opencode_kit::path::basename(path).to_owned();
-    let dir = artifact_directory(root, path).map(str::to_owned);
-    let mode_label = if rendered {
+    let name = opencode_kit::path::basename(spec.path).to_owned();
+    let dir = artifact_directory(spec.root, spec.path).map(str::to_owned);
+    let mode_label = if spec.rendered {
         opencode_i18n::t!("plugin.file.view.viewSource")
     } else {
         opencode_i18n::t!("plugin.file.view.viewPreview")
     };
     let mut actions = row().key("files-artifact-actions").gap(8.0).center_y();
-    if previewable {
-        let (sid, at) = (session_id.to_owned(), path.to_owned());
-        actions = actions.child(action::<H>(
-            p,
-            "files-render-btn",
-            if rendered { &ic::OUTLINE_CODE_BRACKETS } else { &ic::OUTLINE_EYE },
-            mode_label,
-            move |s: &mut H, tx: &mut Tx| markdown::toggle_rendered(s, &sid, &at, tx),
-        ));
+    if spec.previewable {
+        let glyph = if spec.rendered { &ic::OUTLINE_CODE_BRACKETS } else { &ic::OUTLINE_EYE };
+        actions = actions.child((hooks.render)(tool_shell(p, "files-render-btn", glyph, false, mode_label, mode_label)));
     }
-    if let Some(width) = width {
+    if let Some(width) = spec.width {
         let label = opencode_i18n::t!("rune.files.fullWidth");
-        actions = actions.child(tool::<H>(
+        actions = actions.child((hooks.width)(tool_shell(
             p,
             "files-width-btn",
             &markdown::FULL_WIDTH_ICON,
             width == markdown::ReadWidth::Full,
             label,
             label,
-            |s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx),
-        ));
+        )));
     }
-    if source {
-        let (sid, at) = (session_id.to_owned(), path.to_owned());
-        actions = actions.child(action::<H>(
-            p,
-            "files-copy-content",
-            &ic::OUTLINE_COPY,
-            opencode_i18n::t!("plugin.file.view.copyContent"),
-            move |s: &mut H, tx: &mut Tx| on_copy_content(s, &sid, &at, tx),
-        ));
+    if spec.source {
+        let label = opencode_i18n::t!("plugin.file.view.copyContent");
+        actions = actions.child((hooks.copy)(tool_shell(p, "files-copy-content", &ic::OUTLINE_COPY, false, label, label)));
     }
-    let (sid, at, menu_name) = (session_id.to_owned(), path.to_owned(), name.clone());
+    let menu_label = opencode_i18n::t!("plugin.file.view.actions");
     actions = actions.child(
-        menu_action::<H>(
-            p,
-            "files-artifact-menu",
-            &ic::OUTLINE_DOTS,
-            opencode_i18n::t!("plugin.file.view.actions"),
-            move |s: &mut H, tx: &mut Tx| {
-                open_artifact_menu(s, &sid, &at, &menu_name, source, previewable, rendered, tx);
-            },
-        )
-        .fill(if menu_open { p.pressed } else { Color::TRANSPARENT }),
+        (hooks.menu)(tool_shell(p, "files-artifact-menu", &ic::OUTLINE_DOTS, false, menu_label, menu_label), &name)
+            .fill(if spec.menu_open { p.pressed } else { Color::TRANSPARENT }),
     );
     let trailing = row()
         .key("files-artifact-trailing")
         .gap(12.0)
         .center_y()
         .min_w(0.0)
-        .children(meta.map(|m| picture_meta(p, m)))
+        .children(spec.meta.map(|m| picture_meta(p, m)))
         .child(actions);
     row()
         .w_full()
@@ -344,9 +312,8 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
         .center_y()
         // Plain text and code sit on the code view's ground, not the artifact surface
         // (`artifact-view.css`'s `[data-source-only]`, opencode#65976).
-        .fill(if source && !previewable { p.code_bg } else { p.layer1 })
+        .fill(if spec.source && !spec.previewable { p.code_bg } else { p.layer1 })
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(
             row()
                 .key("files-artifact-filename")
@@ -354,7 +321,7 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
                 .shrink()
                 .min_w(0.0)
                 .center_y()
-                .help(path.to_owned())
+                .help(spec.path.to_owned())
                 .children(dir.map(|d| {
                     // Folder prefix truncates with faint ink while keeping its trailing slash
                     // (`artifact-view.css:41-55`, `opencode#67800`).
@@ -369,6 +336,42 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
                 .child(text(name).key("files-artifact-name").font(NAME).color(p.text).shrink().min_w(0.0).truncate()),
         )
         .child(trailing)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
+    p: &Pal,
+    session_id: &str,
+    root: &str,
+    path: &str,
+    rendered: bool,
+    previewable: bool,
+    source: bool,
+    menu_open: bool,
+    meta: Option<Vec<String>>,
+    width: Option<markdown::ReadWidth>,
+) -> El {
+    artifact_toolbar_inner(
+        p,
+        ArtifactToolbarSpec { root, path, rendered, previewable, source, menu_open, meta, width },
+        &ArtifactToolbarHooks {
+            render: &|el| {
+                let (sid, at) = (session_id.to_owned(), path.to_owned());
+                el.on_press(move |s: &mut H, tx: &mut Tx| markdown::toggle_rendered(s, &sid, &at, tx))
+            },
+            width: &|el| el.on_press(|s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx)),
+            copy: &|el| {
+                let (sid, at) = (session_id.to_owned(), path.to_owned());
+                el.on_press(move |s: &mut H, tx: &mut Tx| on_copy_content(s, &sid, &at, tx))
+            },
+            menu: &|el, menu_name| {
+                let (sid, at, menu_name) = (session_id.to_owned(), path.to_owned(), menu_name.to_owned());
+                el.menu_button("files-artifact-menu", move |s: &mut H, tx: &mut Tx| {
+                    open_artifact_menu(s, &sid, &at, &menu_name, source, previewable, rendered, tx);
+                })
+            },
+        },
+    )
 }
 
 /// The apps alone (`OpenInAppMenuItemsV2` with `copyPath={false}`), the current one checked:
@@ -417,26 +420,4 @@ fn artifact_menu(host: &dyn FilesHost, path: &str, downloadable: bool, previewab
         menu = menu.submenu("open-in", opencode_i18n::t!("plugin.file.open.in"), open_in_apps_menu(host));
     }
     menu
-}
-
-/// An `IconButton` ghost-muted large: 28 square, 6 round, its 16 pt glyph in icon-muted.
-fn action<H: 'static>(
-    p: &Pal,
-    key: &'static str,
-    glyph: &'static Icon,
-    label: &'static str,
-    press: impl Fn(&mut H, &mut Tx) + 'static,
-) -> El {
-    tool_shell(p, key, glyph, false, label, label).on_press(press)
-}
-
-/// [`action`] as a menu button: its menu opens as the mouse button goes down.
-fn menu_action<H: PopupHost + 'static>(
-    p: &Pal,
-    key: &'static str,
-    glyph: &'static Icon,
-    label: &'static str,
-    open: impl Fn(&mut H, &mut Tx) + 'static,
-) -> El {
-    tool_shell(p, key, glyph, false, label, label).menu_button(key, open)
 }

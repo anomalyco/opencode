@@ -418,7 +418,59 @@ struct RoleRowSpec {
     reset_label: String,
 }
 
+struct RoleTriggerArgs {
+    anchor: String,
+    agent_id: String,
+    select_label: String,
+    default_label: String,
+}
+
+trait RoleRowOps {
+    fn menu_open(&self, anchor: &str) -> bool;
+    fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El;
+    fn wire_reset(&self, reset: El, agent_id: String) -> El;
+}
+
+fn on_role_pick(s: &mut dyn SettingsHost, agent_id: &str, picked: Option<&str>, tx: &mut Tx) {
+    if let Some(val) = picked {
+        tx.instant();
+        select(s, agent_id.to_owned(), val.to_owned());
+    }
+}
+
+fn on_role_reset(s: &mut dyn SettingsHost, agent_id: &str, tx: &mut Tx) {
+    tx.instant();
+    select(s, agent_id.to_owned(), String::new());
+}
+
+impl<H: SettingsHost + PopupHost + 'static> RoleRowOps for H {
+    fn menu_open(&self, anchor: &str) -> bool {
+        self.popup().open_at(anchor)
+    }
+
+    fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El {
+        let RoleTriggerArgs { anchor, agent_id, select_label, default_label } = args;
+        let anchor_open = anchor.clone();
+        trigger.menu_button(anchor, move |s: &mut H, tx: &mut Tx| {
+            let menu = build_menu(s, &agent_id, &select_label, &default_label);
+            let agent_id = agent_id.clone();
+            popup::open(s, menu, anchor_open.clone(), tx, move |s: &mut H, picked, tx| {
+                on_role_pick(s, &agent_id, picked, tx);
+            });
+        })
+    }
+
+    fn wire_reset(&self, reset: El, agent_id: String) -> El {
+        reset.on_press(move |s: &mut H, tx: &mut Tx| on_role_reset(s, &agent_id, tx))
+    }
+}
+
 fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: RoleRowSpec) -> El {
+    role_model_row_inner(s, s, p, spec)
+}
+
+#[inline(never)]
+fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spec: RoleRowSpec) -> El {
     let server = &s.settings_pages().server.key;
     let current = s.settings_pages().roles.current(server, &spec.agent_id).to_owned();
     let parsed = parse_agent_model_ref(&current);
@@ -436,7 +488,7 @@ fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: R
     };
 
     let anchor = spec.target.clone();
-    let menu_open = s.popup().open_at(&anchor);
+    let menu_open = ops.menu_open(&anchor);
     let mut trigger_label = row().center_y().gap(4.0).shrink().min_w(0.0);
     if let Some(m) = selected {
         trigger_label = trigger_label
@@ -448,56 +500,51 @@ fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: R
         trigger_label = trigger_label.child(text(capitalize(variant)).font(CTRL).color(p.faint).ml(4.0));
     }
 
-    let anchor_open = anchor.clone();
-    let agent_id_menu = spec.agent_id.clone();
-    let select_label_menu = spec.select_label.clone();
-    let default_label_menu = spec.default_label.clone();
-    let trigger = row()
-        .key(anchor.clone())
-        .role("button")
-        .label(format!("{}: {label_text}", spec.select_label))
-        .expanded(menu_open)
-        .h(28.0)
-        .px(8.0)
-        .gap(6.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .radius(6.0)
-        .focus_default(p)
-        .fill(if menu_open { p.pressed } else { Color::TRANSPARENT })
-        .hover(if menu_open { p.pressed } else { p.layer2 })
-        .press(p.pressed)
-        .menu_button(anchor, move |s: &mut H, tx: &mut Tx| {
-            let menu = build_menu(s, &agent_id_menu, &select_label_menu, &default_label_menu);
-            let agent_id = agent_id_menu.clone();
-            popup::open(s, menu, anchor_open.clone(), tx, move |s: &mut H, picked, tx| {
-                if let Some(val) = picked {
-                    tx.instant();
-                    select(s, agent_id.clone(), val.to_owned());
-                }
-            });
-        })
+    let trigger_args = RoleTriggerArgs {
+        anchor: anchor.clone(),
+        agent_id: spec.agent_id.clone(),
+        select_label: spec.select_label.clone(),
+        default_label: spec.default_label.clone(),
+    };
+    let trigger = ops
+        .wire_trigger(
+            row()
+                .key(anchor)
+                .role("button")
+                .label(format!("{}: {label_text}", spec.select_label))
+                .expanded(menu_open)
+                .h(28.0)
+                .px(8.0)
+                .gap(6.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .radius(6.0)
+                .focus_default(p)
+                .fill(if menu_open { p.pressed } else { Color::TRANSPARENT })
+                .hover(if menu_open { p.pressed } else { p.layer2 })
+                .press(p.pressed),
+            trigger_args,
+        )
         .child(trigger_label)
         .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted));
 
     let agent_id_reset = spec.agent_id.clone();
     let reset = (!current.is_empty()).then(|| {
-        with_prefixed_key(&spec.target, "-reset", |k| row().key(k))
-            .role("button")
-            .label(spec.reset_label)
-            .h(28.0)
-            .px(8.0)
-            .center_y()
-            .radius(6.0)
-            .focus_default(p)
-            .hover(p.layer2)
-            .press(p.pressed)
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                tx.instant();
-                select(s, agent_id_reset.clone(), String::new());
-            })
-            .child(text(t!("common.reset")).font(CTRL).color(p.muted))
+        ops.wire_reset(
+            with_prefixed_key(&spec.target, "-reset", |k| row().key(k))
+                .role("button")
+                .label(spec.reset_label)
+                .h(28.0)
+                .px(8.0)
+                .center_y()
+                .radius(6.0)
+                .focus_default(p)
+                .hover(p.layer2)
+                .press(p.pressed),
+            agent_id_reset,
+        )
+        .child(text(t!("common.reset")).font(CTRL).color(p.muted))
     });
 
     let mut control = with_prefixed_key(&spec.target, "-control", |k| row().key(k))

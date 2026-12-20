@@ -127,6 +127,15 @@ impl SideState {
         )
     }
 
+    /// Whether any width or height slot is waiting for its seeding frame to latch.
+    #[inline]
+    pub fn any_slot_arming(&self) -> bool {
+        let live = &self.live_size;
+        matches!(live.side_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.header_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.bottom_motion.phase.get(), SlotPhase::Arming(_))
+    }
+
     /// Total single-borrow resize-only mutations recorded on this `SideState`.
     /// Subtracting from `slots.version(&SIDE)` yields a structural version unchanged across pure resize drags.
     #[inline]
@@ -158,10 +167,12 @@ pub(crate) struct SlotFlight {
     pub target: f32,
     pub token: u64,
     pub session: u64,
+    pub seeded: bool,
 }
 
 pub(crate) struct SlotMotion {
     pub phase: Cell<SlotPhase>,
+    pub seeded_frame: Cell<u64>,
     pub settled: rune::Tracked<()>,
 }
 
@@ -169,6 +180,7 @@ impl SlotMotion {
     fn new(width: f32) -> std::rc::Rc<Self> {
         std::rc::Rc::new(Self {
             phase: Cell::new(SlotPhase::Resting(width)),
+            seeded_frame: Cell::new(0),
             settled: rune::Tracked::new(()),
         })
     }

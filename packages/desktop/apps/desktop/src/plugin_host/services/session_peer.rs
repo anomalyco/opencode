@@ -7,10 +7,11 @@ use std::rc::Rc;
 
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::bindings::{
-    EncodeVal, Encoded, TypedVal, TypedVec,
+    Encoded, TypedVal, TypedVec,
     services::{models as models_binding, servers as servers_binding, theme as theme_binding},
 };
 use opencode_plugin_spec as spec;
+use opencode_ui::virtual_key::with_stack_key_parts;
 
 use super::session::{other_server_session, server_id, session_value};
 use super::{
@@ -19,6 +20,7 @@ use super::{
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
+use crate::plugin_host::server_id_str;
 use crate::plugin_host::vm::Vmx;
 use crate::servers::runtime::same_peer_key;
 
@@ -35,6 +37,52 @@ pub fn resolve_server_key(key: &str) -> ServerKey {
     } else {
         ServerKey::new(key)
     }
+}
+
+pub(super) fn origin_matches_key(origin: &str, key: &ServerKey) -> bool {
+    let norm = origin.trim_end_matches('/');
+    if key.is_sidecar() {
+        crate::servers::runtime::own_server().is_some_and(|s| s.base.trim_end_matches('/') == norm)
+    } else {
+        key.as_str().trim_end_matches('/') == norm
+    }
+}
+
+pub(super) fn origin_server_key(origin: &str) -> ServerKey {
+    if origin_matches_key(origin, &ServerKey::sidecar()) {
+        ServerKey::sidecar()
+    } else {
+        resolve_server_key(origin.trim_end_matches('/'))
+    }
+}
+
+/// Returns `None` when a remote plugin asks for a server other than its `origin`; otherwise
+/// returns the resolved target key (`Some(None)` means the caller's active server).
+pub(super) fn scoped_server_key(origin: Option<&str>, requested: Option<&str>) -> Option<Option<ServerKey>> {
+    let Some(origin) = origin else { return Some(requested.map(resolve_server_key)); };
+    let norm = origin.trim_end_matches('/');
+    let is_own = origin_matches_key(norm, &ServerKey::sidecar());
+    if requested.is_some_and(|r| r.trim_end_matches('/') != norm && !(is_own && matches!(r, opencode_kit::servers::ServerScope::LOCAL | ServerKey::SIDECAR))) {
+        return None;
+    }
+    Some(Some(if is_own { ServerKey::sidecar() } else { resolve_server_key(norm) }))
+}
+
+pub(super) fn scoped_event_filter(origin: Option<&str>, options: Option<spec::ServerEventOptions>) -> JsResult<Option<String>> {
+    let req = options.and_then(|o| o.server.filter(|s| !s.is_empty()).or_else(|| (o.all_servers == Some(true)).then(|| "*".to_owned())));
+    let Some(origin) = origin else { return Ok(req); };
+    if scoped_server_key(Some(origin), req.as_deref()).is_none() {
+        return Err(super::JsError::runtime("Remote plugin cannot subscribe to events from another server"));
+    }
+    Ok(Some(if origin_matches_key(origin, &ServerKey::sidecar()) { opencode_kit::servers::ServerScope::LOCAL.to_owned() } else { origin.trim_end_matches('/').to_owned() }))
+}
+
+/// Whether `key` refers to `active`, accounting for remote `--server` URLs keyed as `sidecar`.
+pub(super) fn is_active_server(key: &ServerKey, active: &ServerKey) -> bool {
+    same_peer_key(key, active)
+        || (active.is_sidecar()
+            && crate::servers::runtime::own_server()
+                .is_some_and(|s| s.base.trim_end_matches('/') == key.as_str().trim_end_matches('/')))
 }
 
 /// Returns a live `opencode_kit::client::Server` handle for `key` across all connected servers.
@@ -64,6 +112,12 @@ pub(crate) fn live_server(app: &App, key: &ServerKey) -> Option<opencode_kit::cl
     }
     if key.is_sidecar() {
         return crate::servers::runtime::own_server();
+    }
+    if !crate::servers::runtime::signed_out(&ServerKey::sidecar())
+        && let Some(own) = crate::servers::runtime::own_server()
+        && own.base.trim_end_matches('/') == key.as_str().trim_end_matches('/')
+    {
+        return Some(own);
     }
     let listed = crate::servers::runtime::listed();
     listed
@@ -363,9 +417,11 @@ impl servers_binding::Service for ServersHost {
             let own = crate::servers::runtime::own_server().map(|s| s.base);
             type ListedServer =
                 (String, String, Option<String>, &'static str, bool, bool, Option<String>);
+            let origin = self.half.server.as_deref();
             let listed: Vec<ListedServer> = inventory::list(app)
                 .into_iter()
                 .filter(|x| !matches!(&x.kind, Kind::Plugin(rec) if !rec.listed))
+                .filter(|x| origin.is_none_or(|o| origin_matches_key(o, &x.key)))
                 .map(|x| {
                     let state = match &x.kind {
                         Kind::Plugin(rec) => rec.state_name,
@@ -400,27 +456,34 @@ impl servers_binding::Service for ServersHost {
 
     fn current(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Server);
+        let origin = self.half.server.as_deref();
         with_app("Servers.Current", |app| {
-            Ok(self.window.then(|| server_id(crate::servers::runtime::active(app))))
+            let active = crate::servers::runtime::active(app);
+            Ok((self.window && origin.is_none_or(|o| origin_matches_key(o, active))).then(|| server_id(active)))
         })
     }
 
     fn health(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<Encoded<Option<spec::ServerHealth>>> {
         cx::read(Dep::Servers);
-        let key = resolve_server_key(&key);
+        let Some(Some(key)) = scoped_server_key(self.half.server.as_deref(), Some(key.as_str())) else { return Ok(None.into()); };
         Ok(health_record(crate::servers::health::get(&key).as_ref()).into())
     }
 
     fn connect(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<()> {
         self.half.require(spec::Capability::Servers, "Servers.Connect")?;
-        cx::ask(&self.half.id, cx::Request::RunCommand { id: format!("server:{key}"), input: None });
+        let Some(Some(target)) = scoped_server_key(self.half.server.as_deref(), Some(key.as_str())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        cx::ask(&self.half.id, cx::Request::RunCommand { id: format!("server:{}", target.as_str()), input: None });
         Ok(())
     }
 
     fn endpoint(&self, _ctx: &mut HostCtx<'_>, key: Option<String>) -> JsResult<Encoded<Option<spec::ServerEndpointInfo>>> {
         cx::read(Dep::Server);
         cx::read(Dep::Servers);
-        with_app("Servers.Endpoint", |app| Ok(server_endpoint_record(app, self.window, key).into()))
+        let Some(target) = scoped_server_key(self.half.server.as_deref(), key.as_deref().filter(|k| !k.is_empty())) else { return Ok(None.into()); };
+        let scoped = target.map(|k| k.as_str().to_owned());
+        with_app("Servers.Endpoint", |app| Ok(server_endpoint_record(app, self.window, scoped).into()))
     }
 }
 
@@ -442,6 +505,18 @@ impl theme_binding::Service for ThemeHost {
     fn current(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::ThemeInfo>> {
         let dark = with_app("Theme.Current", |app| Ok(app.plugins.dark.get()))?;
         let index = crate::palette::pal(dark).theme;
+        // Skip initializing the bundled themes catalog when painting unmodified default `oc-2`.
+        if index == 0 && session_view::themes::generation() == 0 {
+            let ver = hash_of((index, dark, Some((session_view::themes::DEFAULT, "OpenCode"))));
+            return TypedVal::snapshot(ctx, "theme", ver, || {
+                Ok(spec::ThemeInfo {
+                    id: session_view::themes::DEFAULT.to_owned(),
+                    name: "OpenCode".to_owned(),
+                    scheme: if dark { spec::ColorScheme::Dark } else { spec::ColorScheme::Light },
+                })
+            })
+            .map(Encoded::Ready);
+        }
         let themes = session_view::themes::all();
         let theme = themes.get(index);
         let ver = hash_of((index, dark, theme.map(|t| (&t.id, &t.name))));
@@ -548,32 +623,19 @@ pub fn models_version(app: &App) -> u64 {
     ver
 }
 
-/// What a model's record reads now, as a number.
-pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
+fn model_version_with_key(app: &App, provider: &str, model: &str, key: &str) -> u64 {
     let p = &app.composer_ext.pickers.catalog;
-    let key = format!("{provider}:{model}");
     hash_of((
-        p.models.iter().find(|m| m.provider() == provider && m.id() == model).map(|m| &m.name),
+        p.models.find_first_ref(provider, model).map(|m| &m.name),
         p.providers.get(provider),
-        p.limits.get(&key),
-        p.paid.contains(&key),
+        p.limits.get(key),
+        p.paid.contains(key),
     ))
 }
 
-fn active_server_snapshot<T: EncodeVal>(
-    ctx: &mut HostCtx<'_>,
-    app: &App,
-    prefix: &str,
-    suffix: Option<&str>,
-    version: u64,
-    build: impl FnOnce() -> JsResult<T>,
-) -> JsResult<TypedVal<T>> {
-    let srv = server_id(crate::servers::runtime::active(app));
-    let slot = match suffix {
-        Some(s) => format!("{prefix}:{srv}:{s}"),
-        None => format!("{prefix}:{srv}"),
-    };
-    TypedVal::snapshot(ctx, &slot, version, build)
+/// What a model's record reads now, as a number.
+pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
+    with_stack_key_parts(&[provider, ":", model], |key| model_version_with_key(app, provider, model, key))
 }
 
 struct ModelsHost;
@@ -586,26 +648,30 @@ impl models_binding::Service for ModelsHost {
         model_id: String,
     ) -> JsResult<Encoded<spec::ModelInfo>> {
         let m = with_app("Models.Get", |app| {
-            let key = format!("{provider_id}:{model_id}");
-            let ver = hash_of((
-                model_version(app, &provider_id, &model_id),
-                app.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() == provider_id),
-            ));
+            let p = &app.composer_ext.pickers.catalog;
+            let has_provider = p.models.has_provider(&provider_id);
+            let srv = server_id_str(crate::servers::runtime::active(app));
             // Each server has its own catalog.
-            active_server_snapshot(ctx, app, "model", Some(&key), ver, || {
-                let p = &app.composer_ext.pickers.catalog;
-                let listed = p.models.iter().find(|m| m.provider() == provider_id && m.id() == model_id);
-                let provider_name = p.providers.get(&provider_id).cloned().or_else(|| {
-                    p.models.iter().any(|m| m.provider() == provider_id).then(|| provider_id.clone())
-                });
-                Ok(spec::ModelInfo {
-                    provider_name,
-                    model_name: listed.map(|m| m.name.to_string()),
-                    context_limit: p.limits.get(&key).map(|&l| l as i64),
-                    output_limit: None,
-                    paid: Some(p.paid.contains(&key)),
-                })
-            })
+            with_stack_key_parts(
+                &["model:", srv, ":", provider_id.as_str(), ":", model_id.as_str()],
+                |slot| {
+                    let key = &slot["model:".len() + srv.len() + 1..];
+                    let ver = hash_of((model_version_with_key(app, &provider_id, &model_id, key), has_provider));
+                    TypedVal::snapshot(ctx, slot, ver, || {
+                        let listed = p.models.find_first_ref(&provider_id, &model_id);
+                        let provider_name = p.providers.get(&provider_id).cloned().or_else(|| {
+                            has_provider.then(|| provider_id.clone())
+                        });
+                        Ok(spec::ModelInfo {
+                            provider_name,
+                            model_name: listed.map(|m| m.name.to_string()),
+                            context_limit: p.limits.get(key).map(|&l| l as i64),
+                            output_limit: None,
+                            paid: Some(p.paid.contains(key)),
+                        })
+                    })
+                },
+            )
         })?;
         cx::read(Dep::Model(provider_id, model_id));
         Ok(m.into())

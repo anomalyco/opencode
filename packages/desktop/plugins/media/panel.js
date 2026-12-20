@@ -7,6 +7,37 @@ const overscan = 6;
 const prefetch = 4;
 const gap = 10;
 
+function sameParts(a, b) {
+    if (!a || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function clearView(state) {
+    state.prompts = null;
+    state.view = null;
+}
+
+function firstLineOf(text) {
+    if (!text) return "";
+    const nl = text.indexOf("\n");
+    return nl >= 0 ? text.slice(0, nl) : text;
+}
+
+function rowAt(tops, y) {
+    if (tops.length <= 1) return 0;
+    let lo = 0;
+    let hi = tops.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >>> 1;
+        if (tops[mid] <= y) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
+}
+
 function action(key, text, onPress, selected) {
     return ui.button({ key, text, size: "small", variant: selected ? "neutral" : "ghost-muted", onPress });
 }
@@ -112,16 +143,68 @@ function chunk(rows, items, columns) {
     }
 }
 
+// Project user turns to minimal records so assistant strings release immediately for GC.
+// Keep a strictly increasing frontier of truthy timestamps so binary search matches the
+// backward scan bit-for-bit across missing (0), duplicate, and out-of-order timestamps.
+function loadPrompts(env, sessionId, promptStamp) {
+    const state = env.state;
+    if (state.prompts && sameParts(state.prompts.stamp, promptStamp)) return state.prompts.data;
+    const turns = env.Timeline.Turns(sessionId);
+    const list = [];
+    const firstById = new Map();
+    const lastById = new Map();
+    const timed = [];
+    for (let i = 0; i < turns.length; i++) {
+        const turn = turns[i];
+        if (turn.role !== "user") continue;
+        const index = list.length;
+        const timestamp = turn.timestamp;
+        list.push({ messageId: turn.messageId, timestamp, firstLine: firstLineOf(turn.text) });
+        if (!firstById.has(turn.messageId)) firstById.set(turn.messageId, index);
+        lastById.set(turn.messageId, index);
+        if (timestamp) {
+            while (timed.length && timed[timed.length - 1].timestamp >= timestamp) timed.pop();
+            timed.push({ timestamp, index });
+        }
+    }
+    const data = { list, firstById, lastById, timed };
+    // Defer caching while the transcript is empty/unloaded so `Dep::TimelineTurns` stays
+    // registered until turns arrive; once populated, the next render drops it.
+    state.prompts = turns.length ? { stamp: promptStamp, data } : null;
+    return data;
+}
+
+function findPrompt(prompts, item) {
+    const byId = prompts.lastById.get(item.messageID);
+    const idIndex = byId === undefined ? -1 : byId;
+    const timed = prompts.timed;
+    let tsIndex = -1;
+    if (timed.length) {
+        const created = item.time.created;
+        let lo = 0;
+        let hi = timed.length - 1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >>> 1;
+            if (timed[mid].timestamp > created) {
+                hi = mid - 1;
+            } else {
+                tsIndex = timed[mid].index;
+                lo = mid + 1;
+            }
+        }
+    }
+    return idIndex > tsIndex ? idIndex : tsIndex;
+}
+
 // Earlier messages have no loaded turn to jump to.
-function grouped(env, props, items, columns) {
-    const prompts = env.Timeline.Turns(props.sessionId).filter((turn) => turn.role === "user");
+function grouped(env, props, items, columns, promptStamp) {
+    const prompts = loadPrompts(env, props.sessionId, promptStamp);
     const turn = env.state.turn;
-    const selected = turn ? prompts.findIndex((prompt) => prompt.messageId === turn.id) : -1;
+    const found = turn ? prompts.firstById.get(turn.id) : undefined;
+    const selected = found === undefined ? -1 : found;
     const groups = [];
     for (const item of items) {
-        let index = selected >= 0 ? selected : prompts.length - 1;
-        while (selected < 0 && index >= 0 && prompts[index].messageId !== item.messageID &&
-            (!prompts[index].timestamp || prompts[index].timestamp > item.time.created)) index--;
+        const index = selected >= 0 ? selected : findPrompt(prompts, item);
         let group = groups[groups.length - 1];
         if (!group || group.index !== index) {
             group = { index, items: [] };
@@ -131,7 +214,7 @@ function grouped(env, props, items, columns) {
     }
     const rows = [];
     for (const group of groups) {
-        rows.push({ key: `turn-${group.items[0].id}`, prompt: prompts[group.index], index: group.index, first: !rows.length });
+        rows.push({ key: `turn-${group.items[0].id}`, prompt: prompts.list[group.index], index: group.index, first: !rows.length });
         chunk(rows, group.items, columns);
     }
     return rows;
@@ -140,7 +223,7 @@ function grouped(env, props, items, columns) {
 function heading(env, props, row) {
     const prompt = row.prompt;
     const title = prompt ? env.I18n.T("turn", { number: row.index + 1 }) : env.I18n.T("earlier");
-    const label = prompt && prompt.text ? `${title}  ·  ${prompt.text.split("\n")[0]}` : title;
+    const label = prompt && prompt.firstLine ? `${title}  ·  ${prompt.firstLine}` : title;
     const text = caption(label, "text-muted");
     const header = prompt ? ui.row({
         key: `media-turn-${prompt.messageId}`, role: "button", label, help: env.I18n.T("jump"),
@@ -151,40 +234,97 @@ function heading(env, props, row) {
 }
 
 // Every loaded page, newest first. While a refresh moves a later page's cursor, the list keeps
-// what it showed instead of shrinking back to the first page.
+// what it showed instead of shrinking back to the first page. Still reads each loaded page via
+// `env.page` so `Server.Resource` keeps `Dep::Resource` subscribed across cache hits.
 function collect(env, props) {
     const state = env.state;
-    const key = `${props.sessionId}:${state.turn ? state.turn.id : ""}:${state.filter}`;
-    const items = [];
-    const seen = new Set();
-    let counts = null;
+    const turnKey = state.turn ? state.turn.id : "";
+    const key = `${props.sessionId}:${turnKey}:${state.filter}`;
+    const stamp = [props.sessionId, state.server, turnKey, state.filter, state.revision, state.pages];
+    const fetched = [];
     let cursor = "";
     let status = "ready";
     for (let n = 0; n < state.pages; n++) {
         const res = env.page(props.sessionId, state.filter, cursor, state.turn);
+        stamp.push(res.status, res.generation);
         const page = res.json;
         if (res.status === "error" || !page || !Array.isArray(page.data) || !page.counts) {
             status = res.status === "loading" ? "loading" : "failed";
             break;
         }
+        fetched.push(page);
+        cursor = page.cursor && page.cursor.next;
+        if (!cursor) break;
+    }
+    const cached = state.collected;
+    if (cached && sameParts(cached.stamp, stamp)) return cached;
+    if (cached && (cached.stamp[0] !== props.sessionId || cached.stamp[1] !== state.server || cached.stamp[4] !== state.revision)) {
+        clearView(state);
+    }
+    const items = [];
+    const seen = new Set();
+    let counts = null;
+    for (const page of fetched) {
         counts = counts || page.counts;
         for (const item of page.data) {
             if (seen.has(item.id)) continue;
             seen.add(item.id);
             items.push(item);
         }
-        cursor = page.cursor && page.cursor.next;
-        if (!cursor) break;
     }
     const last = state.shown;
-    if (status === "loading" && last && last.key === key && last.items.length > items.length) return last;
-    state.shown = { key, items, counts, status, pages: state.pages, more: status === "ready" && Boolean(cursor) };
-    return state.shown;
+    let result;
+    if (status === "loading" && last && last.key === key && last.items.length > items.length) {
+        result = last;
+    } else {
+        state.shown = { key, items, counts, status, pages: state.pages, more: status === "ready" && Boolean(cursor) };
+        result = state.shown;
+    }
+    state.collectSeq = (state.collectSeq || 0) + 1;
+    state.collected = { stamp, id: state.collectSeq, result };
+    return state.collected;
+}
+
+function project(env, props, collected, columns, cardHeight) {
+    const state = env.state;
+    const byTurn = Boolean(state.turn || state.group);
+    // Read `Sessions.Get` before the cache check in turn-grouped modes so `Dep::Session` stays
+    // subscribed (invariant across intra-step streaming text deltas, unlike `Dep::TimelineTurns`)
+    // and older history prepends invalidate cached turn grouping and indices.
+    const session = byTurn ? env.Sessions.Get(props.sessionId) : null;
+    const messageCount = session && session.messages !== undefined && session.messages !== null ? session.messages : null;
+    const windowStart = session && session.windowStart !== undefined && session.windowStart !== null ? session.windowStart : null;
+    const turnKey = state.turn ? state.turn.id : "";
+    const directory = props.directory || "";
+    const stamp = [collected.id, messageCount, windowStart, directory, byTurn, turnKey, columns, cardHeight];
+    if (state.view && sameParts(state.view.stamp, stamp)) return state.view.data;
+    if (!byTurn) state.prompts = null;
+    const list = collected.result;
+    const items = list.items.map((item) => ({ ...item, file: file(env, props, item) }));
+    // Keep the loaded image order across turn headings, even if the index refreshes while open.
+    const images = items.filter((item) => item.file.preview).map((item) => item.file);
+    const rows = byTurn ? grouped(env, props, items, columns, [collected.id, messageCount, windowStart]) : [];
+    if (!byTurn) chunk(rows, items, columns);
+    if (list.more || list.status !== "ready") rows.push({ key: "footer", footer: true });
+
+    // Rows have fixed heights, so the column windows itself: only rows near the view are built
+    // (and load thumbnails); spacers stand in for the rest.
+    const tops = [];
+    let total = 0;
+    for (const row of rows) {
+        row.h = row.items ? cardHeight + 44 : row.footer ? 34 : row.first ? 26 : 34;
+        tops.push(total);
+        total += row.h + gap;
+    }
+    const data = { rows, images, tops, total };
+    state.view = !byTurn || state.prompts ? { stamp, data } : null;
+    return data;
 }
 
 function render(env, props) {
     const { I18n, state, kinds } = env;
-    const list = collect(env, props);
+    const collected = collect(env, props);
+    const list = collected.result;
     const counts = list.counts || {};
     const count = state.filter === "all" ? env.total(counts) : counts[state.filter];
     const filters = ["all", ...kinds].map((kind) => ({
@@ -211,6 +351,7 @@ function render(env, props) {
     ]);
     const frame = (children) => ui.col({ key: "media-panel", w: "full", h: "full", fill: "bg-base" }, [toolbar, ...children]);
     if (!list.counts) {
+        clearView(state);
         const body = list.status === "loading" ? [caption(I18n.T("loading"), "text-muted")] : [
             ui.text(I18n.T("failed"), { size: 13, lineHeight: 20, color: "text-muted", wrap: true }),
             action("media-retry", I18n.T("retry"), env.reset, true),
@@ -222,37 +363,19 @@ function render(env, props) {
         ui.row({ grow: 1 }, []),
         ui.iconButton({ key: "media-refresh", icon: "refresh", size: "small", variant: "ghost-muted", label: I18n.T("refresh"), onPress: env.reset }),
     ]);
-    if (!list.items.length) return frame([summary, ui.col({ w: "full", px: 12 }, [caption(I18n.T("empty"), "text-muted")])]);
+    if (!list.items.length) {
+        clearView(state);
+        return frame([summary, ui.col({ w: "full", px: 12 }, [caption(I18n.T("empty"), "text-muted")])]);
+    }
 
     const available = Math.max(96, props.width - 28);
     const columns = Math.max(1, Math.min(4, Math.floor((available + 10) / 206)));
     const width = Math.floor((available - (columns - 1) * 10) / columns);
-    const items = list.items.map((item) => ({ ...item, file: file(env, props, item) }));
-    // Keep the loaded image order across turn headings, even if the index refreshes while open.
-    const images = items.filter((item) => item.file.preview).map((item) => item.file);
-    const rows = [];
-    if (state.turn || state.group) rows.push(...grouped(env, props, items, columns));
-    else chunk(rows, items, columns);
-    if (list.more || list.status !== "ready") rows.push({ key: "footer", footer: true });
-
-    // Rows have fixed heights, so the column windows itself: only rows near the view are built
-    // (and load thumbnails); spacers stand in for the rest.
     const cardHeight = Math.floor(width * 0.68);
-    const tops = [];
-    let total = 0;
-    for (const row of rows) {
-        row.h = row.items ? cardHeight + 44 : row.footer ? 34 : row.first ? 26 : 34;
-        tops.push(total);
-        total += row.h + gap;
-    }
+    const { rows, images, tops, total } = project(env, props, collected, columns, cardHeight);
     const viewport = Math.max(200, props.height);
-    const at = (y) => {
-        let index = 0;
-        while (index < rows.length - 1 && tops[index + 1] <= y) index++;
-        return index;
-    };
-    const first = at(state.scroll);
-    const last = at(state.scroll + viewport);
+    const first = rowAt(tops, state.scroll);
+    const last = rowAt(tops, state.scroll + viewport);
     // Load the next page before the end comes into view.
     if (list.more && last >= rows.length - prefetch && state.pages === list.pages) {
         state.pages++;
@@ -275,8 +398,8 @@ function render(env, props) {
         key: listKey, w: "full", grow: 1, minH: 0, scrollY: true,
         onScroll(event) {
             state.scroll = event.y;
-            const top = at(event.y);
-            const bottom = at(event.y + viewport);
+            const top = rowAt(tops, event.y);
+            const bottom = rowAt(tops, event.y + viewport);
             const escaped = (top < lo + 2 && lo > 0) || (bottom > hi - 3 && hi < rows.length);
             const more = list.more && bottom >= rows.length - prefetch;
             if (escaped || more) env.changed.Fire();

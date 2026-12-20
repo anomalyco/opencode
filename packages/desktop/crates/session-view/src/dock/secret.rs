@@ -299,6 +299,21 @@ pub(crate) struct SecretFormSpec<'a, S: 'static> {
     pub guard: Option<std::rc::Rc<dyn Fn(&S) -> bool>>,
 }
 
+#[inline(never)]
+fn prepare_save_secret(d: &mut Draft, req: &PendingSecretForm, empty_err: &'static str, tx: &mut Tx) -> Option<SaveRequest> {
+    if d.busy { return None; }
+    if d.edit.text.is_empty() {
+        d.error = Some(empty_err.to_owned());
+        d.edit.focused = true;
+        tx.instant();
+        return None;
+    }
+    (d.busy, d.error) = (true, None);
+    let scope = if req.project_id.is_some() { d.scope } else { EnvSecretScope::Global };
+    Some(SaveRequest::from_pending(req, d.edit.text.clone(), scope))
+}
+
+#[inline]
 fn submit_secret<S: 'static>(
     s: &mut S,
     req: &PendingSecretForm,
@@ -308,24 +323,10 @@ fn submit_secret<S: 'static>(
     on_save: fn(&mut S, SaveRequest, &mut Tx),
     tx: &mut Tx,
 ) {
-    if is_busy(s, &req.form_id) {
-        return;
-    }
-    let save_req = {
-        let Some(d) = mut_draft(s, &req.form_id, req.default_scope) else { return };
-        if d.busy {
-            return;
-        }
-        if d.edit.text.is_empty() {
-            d.error = Some(empty_err.to_owned());
-            d.edit.focused = true;
-            tx.instant();
-            return;
-        }
-        (d.busy, d.error) = (true, None);
-        let scope = if req.project_id.is_some() { d.scope } else { EnvSecretScope::Global };
-        SaveRequest::from_pending(req, d.edit.text.clone(), scope)
-    };
+    if is_busy(s, &req.form_id) { return; }
+    let Some(save_req) = mut_draft(s, &req.form_id, req.default_scope)
+        .and_then(|d| prepare_save_secret(d, req, empty_err, tx))
+    else { return };
     tx.instant();
     on_save(s, save_req, tx);
 }
@@ -334,11 +335,28 @@ fn guard_ok<S>(g: &Option<std::rc::Rc<dyn Fn(&S) -> bool>>, s: &S) -> bool {
     g.as_ref().is_none_or(|f| f(s))
 }
 
-pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec<'_, S>) -> (El, El) {
-    let (prefix, req, lbl, guard) = (spec.prefix, spec.req, &spec.labels, spec.guard);
-    let (mut_draft, is_busy, on_dismiss, on_save, empty_err, def_scope) =
-        (spec.mut_draft, spec.is_busy, spec.on_dismiss, spec.on_save, lbl.empty_err, req.default_scope);
+struct SecretFormData<'a> {
+    prefix: &'static str,
+    row_key: &'static str,
+    fixed_row_h: bool,
+    req: &'a PendingSecretForm,
+    draft: Option<&'a Draft>,
+    busy: bool,
+    subtitle: Option<(&'a str, bool)>,
+    labels: &'a SecretLabels,
+}
 
+struct SecretWire<'a> {
+    scope: &'a dyn Fn(El) -> El,
+    input: &'a dyn Fn(TextInput) -> TextInput,
+    eye: &'a dyn Fn(El) -> El,
+    dismiss: &'a dyn Fn(El) -> El,
+    save: &'a dyn Fn(El) -> El,
+}
+
+#[inline(never)]
+fn render_secret_form_parts_inner(p: &Pal, d: SecretFormData<'_>, wire: &SecretWire<'_>) -> (El, El) {
+    let (prefix, req, lbl) = (d.prefix, d.req, d.labels);
     let scope_btn = req.project_id.is_some().then(|| {
         let mut b = with_prefixed_key(prefix, "-scope", |k| scope_pill_box(p, k, lbl.scope))
             .role("button")
@@ -346,62 +364,36 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
         if let Some(tip) = lbl.scope_tip {
             b = b.help(tip.to_owned());
         }
-        if spec.busy {
+        if d.busy {
             b.disabled(true).opacity(0.5)
         } else {
-            let (fid, g_scope) = (req.form_id.clone(), guard.clone());
-            b.focus_default(p).hover(p.hover).press(p.pressed).on_press(move |s: &mut S, tx: &mut Tx| {
-                if !guard_ok(&g_scope, s) { return; }
-                tx.instant();
-                if let Some(d) = mut_draft(s, &fid, def_scope) {
-                    d.scope = if d.scope == EnvSecretScope::Project { EnvSecretScope::Global } else { EnvSecretScope::Project };
-                }
-            })
+            (wire.scope)(b.focus_default(p).hover(p.hover).press(p.pressed))
         }
     });
-    let subtitle = spec.subtitle.map(|(txt, is_err)| {
+    let subtitle = d.subtitle.map(|(txt, is_err)| {
         with_prefixed_key(prefix, "-reason", |k| secret_reason_text(p, k, txt, is_err))
     });
     let header = secret_header_row(p, prefix, &req.name, subtitle, scope_btn);
 
     let empty_edit = TextEdit::new("");
-    let edit = spec.draft.map_or(&empty_edit, |d| &d.edit);
-    let revealed = spec.draft.is_some_and(|d| d.revealed);
-    let err_msg = spec.draft.and_then(|d| d.error.as_deref());
+    let edit = d.draft.map_or(&empty_edit, |dr| &dr.edit);
+    let revealed = d.draft.is_some_and(|dr| dr.revealed);
+    let err_msg = d.draft.and_then(|dr| dr.error.as_deref());
     let has_err = err_msg.is_some();
 
-    let (fid_edit, fid_chg, fid_key, req_sub) = (req.form_id.clone(), req.form_id.clone(), req.form_id.clone(), req.clone());
-    let (g_edit, g_chg, g_key, g_sub) = (guard.clone(), guard.clone(), guard.clone(), guard.clone());
-    let mut input = TextInput::new(edit)
-        .placeholder(lbl.placeholder)
-        .label(req.name.clone())
-        .spellcheck(false)
-        .width(None)
-        .height(30.0)
-        .plain()
-        .text_style(INPUT)
-        .selection_style(p.field_selection)
-        .disabled(spec.busy)
-        .invalid(has_err)
-        .on_edit_opt(move |s: &mut S| guard_ok(&g_edit, s).then(|| mut_draft(s, &fid_edit, def_scope).map(|d| &mut d.edit)).flatten())
-        .on_change(move |s: &mut S, _tx: &mut Tx| {
-            if guard_ok(&g_chg, s) && let Some(d) = mut_draft(s, &fid_chg, def_scope) {
-                d.error = None;
-            }
-        })
-        .on_key(move |s: &mut S, ev, tx| {
-            if ev.key == Key::Escape && guard_ok(&g_key, s) {
-                on_dismiss(s, &fid_key, tx);
-                true
-            } else {
-                false
-            }
-        })
-        .on_submit(move |s: &mut S, tx: &mut Tx| {
-            if guard_ok(&g_sub, s) {
-                submit_secret(s, &req_sub, empty_err, is_busy, mut_draft, on_save, tx);
-            }
-        });
+    let mut input = (wire.input)(
+        TextInput::new(edit)
+            .placeholder(lbl.placeholder)
+            .label(req.name.clone())
+            .spellcheck(false)
+            .width(None)
+            .height(30.0)
+            .plain()
+            .text_style(INPUT)
+            .selection_style(p.field_selection)
+            .disabled(d.busy)
+            .invalid(has_err),
+    );
     if !revealed {
         input = input.secure();
     }
@@ -415,7 +407,7 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
     .shrink()
     .min_w(0.0);
     if has_err {
-        let err_key = if spec.subtitle.is_some_and(|(_, is_err)| is_err) {
+        let err_key = if d.subtitle.is_some_and(|(_, is_err)| is_err) {
             format!("{prefix}-reason")
         } else {
             format!("{prefix}-error")
@@ -423,45 +415,84 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
         input_el = input_el.described_by(err_key);
     }
 
-    let (fid_eye, g_eye) = (req.form_id.clone(), guard.clone());
     let eye_label = if revealed { lbl.hide } else { lbl.show };
-    let eye = with_prefixed_key(prefix, "-eye", |k| row().key(k))
-        .role("button")
-        .label(eye_label.to_owned())
-        .size(22.0, 22.0)
-        .center()
-        .radius(4.0)
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            if !guard_ok(&g_eye, s) { return; }
-            tx.instant();
-            if let Some(d) = mut_draft(s, &fid_eye, def_scope) {
-                d.revealed = !d.revealed;
-            }
-        })
-        .child(icon(if revealed { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE }, 14.0).color(p.icon_muted));
+    let eye = (wire.eye)(
+        with_prefixed_key(prefix, "-eye", |k| row().key(k))
+            .role("button")
+            .label(eye_label.to_owned())
+            .size(22.0, 22.0)
+            .center()
+            .radius(4.0)
+            .focus_default(p)
+            .hover(p.hover)
+            .press(p.pressed),
+    )
+    .child(icon(if revealed { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE }, 14.0).color(p.icon_muted));
 
     let input_box = secret_input_box(p, prefix, has_err, edit.focused, input_el, eye);
-
     let mut dismiss_btn = with_prefixed_key(prefix, "-dismiss", |k| {
-        button(p, k, lbl.dismiss, Variant::Ghost, None, !spec.busy)
+        button(p, k, lbl.dismiss, Variant::Ghost, None, !d.busy)
     });
-    if !spec.busy {
-        let (fid_dis, g_dis) = (req.form_id.clone(), guard.clone());
-        dismiss_btn = dismiss_btn.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g_dis, s) { on_dismiss(s, &fid_dis, tx); });
+    if !d.busy {
+        dismiss_btn = (wire.dismiss)(dismiss_btn);
     }
-    let save_live = !spec.busy && !edit.text.is_empty();
+    let save_live = !d.busy && !edit.text.is_empty();
     let mut save_btn = with_prefixed_key(prefix, "-save", |k| {
         button(p, k, lbl.save, Variant::Submit, None, save_live)
     });
     if save_live {
-        let (req_save, g_save) = (req.clone(), guard);
-        save_btn = save_btn.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g_save, s) { submit_secret(s, &req_save, empty_err, is_busy, mut_draft, on_save, tx); });
+        save_btn = (wire.save)(save_btn);
     }
-    let action_row = row().key(spec.row_key).w_full().center_y().gap(6.0).child(input_box).child(dismiss_btn).child(save_btn);
-    (header, if spec.fixed_row_h { action_row.h(30.0) } else { action_row })
+    let action_row = row().key(d.row_key).w_full().center_y().gap(6.0).child(input_box).child(dismiss_btn).child(save_btn);
+    (header, if d.fixed_row_h { action_row.h(30.0) } else { action_row })
+}
+
+#[inline]
+pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec<'_, S>) -> (El, El) {
+    let (req, guard) = (spec.req, spec.guard);
+    let (mut_draft, is_busy, on_dismiss, on_save, empty_err, def_scope) =
+        (spec.mut_draft, spec.is_busy, spec.on_dismiss, spec.on_save, spec.labels.empty_err, req.default_scope);
+    let data = SecretFormData {
+        prefix: spec.prefix, row_key: spec.row_key, fixed_row_h: spec.fixed_row_h, req,
+        draft: spec.draft, busy: spec.busy, subtitle: spec.subtitle, labels: &spec.labels,
+    };
+    render_secret_form_parts_inner(p, data, &SecretWire {
+        scope: &|b| {
+            let (fid, g) = (req.form_id.clone(), guard.clone());
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
+                if !guard_ok(&g, s) { return; }
+                tx.instant();
+                if let Some(d) = mut_draft(s, &fid, def_scope) {
+                    d.scope = if d.scope == EnvSecretScope::Project { EnvSecretScope::Global } else { EnvSecretScope::Project };
+                }
+            })
+        },
+        input: &|input| {
+            let (fid_e, fid_c, fid_k, req_s) = (req.form_id.clone(), req.form_id.clone(), req.form_id.clone(), req.clone());
+            let (ge, gc, gk, gs) = (guard.clone(), guard.clone(), guard.clone(), guard.clone());
+            input
+                .on_edit_opt(move |s: &mut S| guard_ok(&ge, s).then(|| mut_draft(s, &fid_e, def_scope).map(|d| &mut d.edit)).flatten())
+                .on_change(move |s: &mut S, _tx: &mut Tx| { if guard_ok(&gc, s) && let Some(d) = mut_draft(s, &fid_c, def_scope) { d.error = None; } })
+                .on_key(move |s: &mut S, ev, tx| if ev.key == Key::Escape && guard_ok(&gk, s) { on_dismiss(s, &fid_k, tx); true } else { false })
+                .on_submit(move |s: &mut S, tx: &mut Tx| if guard_ok(&gs, s) { submit_secret(s, &req_s, empty_err, is_busy, mut_draft, on_save, tx); })
+        },
+        eye: &|b| {
+            let (fid, g) = (req.form_id.clone(), guard.clone());
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
+                if !guard_ok(&g, s) { return; }
+                tx.instant();
+                if let Some(d) = mut_draft(s, &fid, def_scope) { d.revealed = !d.revealed; }
+            })
+        },
+        dismiss: &|b| {
+            let (fid, g) = (req.form_id.clone(), guard.clone());
+            b.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g, s) { on_dismiss(s, &fid, tx); })
+        },
+        save: &|b| {
+            let (req_s, g) = (req.clone(), guard.clone());
+            b.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g, s) { submit_secret(s, &req_s, empty_err, is_busy, mut_draft, on_save, tx); })
+        },
+    })
 }
 
 /// The subagent secret dock's face in the composer slot (`SessionSecretDock`).

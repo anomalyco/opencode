@@ -177,7 +177,7 @@ pub struct GpuLaneOffer {
 }
 
 /// Result of `Request::ConfigureGpuLane` (or an asynchronous device-loss fallback notification).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum GpuLaneStatus {
     /// Engine matched `adapter_luid` exactly and enabled shared GPU frame publication for `epoch`.
@@ -196,6 +196,53 @@ pub enum GpuLaneStatus {
         epoch: u64,
         reason: String,
     },
+}
+
+impl<'de> Deserialize<'de> for GpuLaneStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(variant_identifier, rename_all = "snake_case")]
+        enum Tag {
+            Active,
+            FallbackBytes,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            status: Tag,
+            epoch: Option<u64>,
+            transport: Option<GpuTransportKind>,
+            adapter_luid: Option<AdapterLuid>,
+            format: Option<GpuPixelFormat>,
+            color_space: Option<GpuColorSpace>,
+            alpha: Option<GpuAlphaMode>,
+            max_slots: Option<u32>,
+            max_pool_bytes: Option<u64>,
+            reason: Option<String>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.status {
+            Tag::Active => Ok(Self::Active {
+                epoch: raw.epoch.ok_or_else(|| serde::de::Error::missing_field("epoch"))?,
+                transport: raw.transport.ok_or_else(|| serde::de::Error::missing_field("transport"))?,
+                adapter_luid: raw
+                    .adapter_luid
+                    .ok_or_else(|| serde::de::Error::missing_field("adapter_luid"))?,
+                format: raw.format.ok_or_else(|| serde::de::Error::missing_field("format"))?,
+                color_space: raw
+                    .color_space
+                    .ok_or_else(|| serde::de::Error::missing_field("color_space"))?,
+                alpha: raw.alpha.ok_or_else(|| serde::de::Error::missing_field("alpha"))?,
+                max_slots: raw.max_slots.ok_or_else(|| serde::de::Error::missing_field("max_slots"))?,
+                max_pool_bytes: raw
+                    .max_pool_bytes
+                    .ok_or_else(|| serde::de::Error::missing_field("max_pool_bytes"))?,
+            }),
+            Tag::FallbackBytes => Ok(Self::FallbackBytes {
+                epoch: raw.epoch.ok_or_else(|| serde::de::Error::missing_field("epoch"))?,
+                reason: raw.reason.ok_or_else(|| serde::de::Error::missing_field("reason"))?,
+            }),
+        }
+    }
 }
 
 /// Registration record for one bounded shared texture slot in the active pool.
@@ -236,7 +283,7 @@ pub struct GpuFrame {
 }
 
 /// How the host retired a published GPU slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GpuSlotRelease {
     /// Windows D3D12: host submitted a GPU read and queued a release-fence signal to
@@ -250,6 +297,36 @@ pub enum GpuSlotRelease {
     /// Host rejected, superseded, or dropped the frame without scheduling a GPU read. Producer may
     /// recycle the slot immediately without waiting on the release fence.
     Discarded,
+}
+
+impl<'de> Deserialize<'de> for GpuSlotRelease {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(variant_identifier, rename_all = "snake_case")]
+        enum Tag {
+            FenceSignaled,
+            Completed,
+            Discarded,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            kind: Tag,
+            fence_value: Option<u64>,
+            sequence: Option<u64>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind {
+            Tag::FenceSignaled => Ok(Self::FenceSignaled {
+                fence_value: raw
+                    .fence_value
+                    .ok_or_else(|| serde::de::Error::missing_field("fence_value"))?,
+            }),
+            Tag::Completed => Ok(Self::Completed {
+                sequence: raw.sequence.ok_or_else(|| serde::de::Error::missing_field("sequence"))?,
+            }),
+            Tag::Discarded => Ok(Self::Discarded),
+        }
+    }
 }
 
 /// Returns true if `nonce` is a valid 128-bit lowercase ASCII hex session token.
