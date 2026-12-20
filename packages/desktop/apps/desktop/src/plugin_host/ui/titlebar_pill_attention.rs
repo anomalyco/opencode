@@ -17,6 +17,9 @@ use crate::App;
 pub(crate) static PILL_ATTENTION: opencode_kernel::Slot<AttentionRuntime> =
     opencode_kernel::Slot::new();
 
+/// Unique even ASCII `WakeKey` (`b"pill_atp"`, LSB `0`) for titlebar pill attention bursts.
+const PILL_ATTENTION_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7069_6c6c_5f61_7470);
+
 /// Sample cadence for ambient Update pill loops so they never spin at 120 Hz.
 const AMBIENT_FPS: f32 = 30.0;
 /// Number of cycles played per burst ("3× then rest").
@@ -228,6 +231,23 @@ pub(crate) struct AttentionRuntime {
     version: u64,
     known: RefCell<BTreeMap<&'static str, Identity>>,
     observed: RefCell<Vec<(&'static str, Identity, f64)>>,
+    /// Earliest playing-burst deadline currently armed under [`PILL_ATTENTION_WAKE_KEY`].
+    armed_wake: Cell<Option<f64>>,
+}
+
+fn sync_wake(armed: &Cell<Option<f64>>, due: Option<f64>, tx: &mut Tx) {
+    if let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if armed.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        armed.set(Some(at));
+        tx.wake_at_key(PILL_ATTENTION_WAKE_KEY, at);
+        return;
+    }
+    if armed.take().is_some() {
+        tx.cancel_wake(PILL_ATTENTION_WAKE_KEY);
+    }
 }
 
 fn time_scale(app: &App) -> f64 {
@@ -274,6 +294,7 @@ pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) -> bool {
             && rt.pills.is_empty()
             && rt.observed.borrow().is_empty()
         {
+            sync_wake(&rt.armed_wake, None, tx);
             return false;
         }
         fx
@@ -319,9 +340,7 @@ pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) -> bool {
         let rt = app.kernel.slots.get_mut(&PILL_ATTENTION);
         rt.version = rt.version.wrapping_add(1);
     }
-    if let Some(due_clock) = earliest_due {
-        tx.wake_at(due_clock);
-    }
+    sync_wake(&app.kernel.slots.untracked(&PILL_ATTENTION).armed_wake, earliest_due, tx);
     changed
 }
 
@@ -389,6 +408,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let has_obs = !rt.observed.borrow().is_empty();
         let has_playing = rt.pills.values().any(PillState::is_playing);
         if !has_obs && !has_playing {
+            sync_wake(&rt.armed_wake, None, tx);
             return false;
         }
         if has_obs { std::mem::take(&mut *rt.observed.borrow_mut()) } else { Vec::new() }
@@ -408,9 +428,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     _ => None,
                 })
                 .reduce(f64::min);
-            if let Some(due_clock) = earliest {
-                tx.wake_at(due_clock);
-            }
+            sync_wake(&rt.armed_wake, earliest, tx);
             return false;
         }
     }
@@ -439,9 +457,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             rt.version = rt.version.wrapping_add(1);
         }
     }
-    if let Some(due_clock) = earliest_due {
-        tx.wake_at(due_clock);
-    }
+    sync_wake(&app.kernel.slots.untracked(&PILL_ATTENTION).armed_wake, earliest_due, tx);
     changed
 }
 
