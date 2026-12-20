@@ -17,8 +17,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use opencode_kernel::Slot;
 use rune::lazy::{LazyError, LazyState};
@@ -35,8 +34,10 @@ use session_view::diagram::{
 use session_view::palette::Pal;
 
 use crate::App;
-use crate::jobs::Apply;
-use crate::surfaces::split::{LoadPhase, reload_browser_page, toast_load_failure, wake_app};
+use crate::surfaces::split::{
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page, toast_load_failure,
+    wake_app,
+};
 
 const SURFACE_NAME: &str = "media lightbox";
 const RETRY_COOLDOWN_SECS: f64 = 15.0;
@@ -108,101 +109,6 @@ fn build_module() -> MediaLightboxModule {
         viewer_on_ready: session_view::images::viewer::finish_pending_open::<App>,
         chip_preview_on_ready: session_view::session_chips::preview::finish_pending_hover::<App>,
     }
-}
-
-#[derive(Default)]
-struct WakeGate {
-    next_gen: AtomicU64,
-    armed_gen: AtomicU64,
-    bits: AtomicU64,
-    failed: AtomicBool,
-}
-
-impl WakeGate {
-    fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
-        let same = self.bits.load(Ordering::Acquire) == bits;
-        if same
-            && (self.armed_gen.load(Ordering::Acquire) != 0
-                || (self.failed.load(Ordering::Acquire) && !now_past_due))
-        {
-            return None;
-        }
-        let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if id == 0 {
-            id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        }
-        self.bits.store(bits, Ordering::Release);
-        self.failed.store(false, Ordering::Release);
-        self.armed_gen.store(id, Ordering::Release);
-        Some(id)
-    }
-
-    fn mark_failed(&self, id: u64) {
-        if self.take_fired(id) {
-            self.failed.store(true, Ordering::Release);
-        }
-    }
-
-    fn disarm(&self) {
-        self.armed_gen.store(0, Ordering::Release);
-        self.failed.store(false, Ordering::Release);
-    }
-
-    fn take_fired(&self, id: u64) -> bool {
-        self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    }
-}
-
-fn build_poll_waker(s: &App, on_poll: fn(&mut App, &mut Tx) -> bool) -> Waker {
-    let queued = Arc::new(AtomicBool::new(false));
-    let deliver = Mutex::new(s.deliverer());
-    Arc::new(move || {
-        if queued.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let clear = Arc::clone(&queued);
-        let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| {
-            clear.store(false, Ordering::Release);
-            let _polled = on_poll(app, tx);
-        });
-        match deliver.lock() {
-            Ok(send) => send(job),
-            Err(poisoned) => (poisoned.into_inner())(job),
-        }
-    })
-}
-
-fn arm_deadline(gate: &Arc<WakeGate>, schedule: &Waker, due: Option<f64>, now: f64) {
-    let Some(due) = due.filter(|d| d.is_finite()) else {
-        gate.disarm();
-        return;
-    };
-    let Some(window) = web_sys::window() else { return };
-    let Some(id) = gate.arm(due.to_bits(), now >= due) else { return };
-    let gate_clone = Arc::clone(gate);
-    let schedule = Arc::clone(schedule);
-    let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
-    let mut scheduled = false;
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-            && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
-            && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-        {
-            scheduled = true;
-            return;
-        }
-        let _resolved = resolve.call0(&wasm_bindgen::JsValue::UNDEFINED);
-    });
-    if !scheduled {
-        gate.mark_failed(id);
-        return;
-    }
-    wasm_bindgen_futures::spawn_local(async move {
-        let _settled = wasm_bindgen_futures::JsFuture::from(promise).await;
-        if gate_clone.take_fired(id) {
-            schedule();
-        }
-    });
 }
 
 #[inline]

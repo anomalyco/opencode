@@ -25,13 +25,15 @@ use super::super::{
 };
 use super::sync_parked_impl;
 use super::wake::{
-    MAX_PARKED_BUSY, ServerOrigin, WakeGate, active_server_eligible, arm_deadline, build_poll_waker,
+    MAX_PARKED_BUSY, ServerOrigin, active_server_eligible,
     capture_parked_origin, has_active_busy_tab, has_live_parked_busy, has_non_empty_dir,
     has_parked_busy_tab, needs_record_active_busy, record_origin, seed_parked_busy,
     server_signed_out, wants_load_for_eligible,
 };
 use crate::servers::runtime::same_peer_key;
-use crate::surfaces::split::{LoadPhase, slot_failed_stale};
+use crate::surfaces::split::{
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale,
+};
 use crate::{App, Source};
 
 /// Unique even 64-bit ASCII wake key (`"rune_mcp"`), disjoint from `SYNC_DEFER_WAKE_KEY`
