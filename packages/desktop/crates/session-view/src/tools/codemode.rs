@@ -8,10 +8,6 @@
 //! - `codemode_llm_tool`: `Model <label>` row
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
-// `session-view` has no `build.rs` check-cfg for `rune_wasm_split` (passed via `RUSTFLAGS` by
-// `scripts/web.ps1`); keep `Cargo.toml` untouched and scope the allow to this module.
-#![allow(unexpected_cfgs)]
-
 use opencode_kit::model::ToolStatus;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, col, el, row, text};
