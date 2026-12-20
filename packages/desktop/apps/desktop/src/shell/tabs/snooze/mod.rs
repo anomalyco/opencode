@@ -325,13 +325,25 @@ pub(crate) fn has_away(s: &App) -> bool {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
-fn has_pending_work(s: &App) -> bool {
-    lazy::has_pending_snooze_work(s)
+pub(crate) fn find_away_server(s: &App, uid: &str) -> Option<ServerKey> {
+    s.kernel.slots.try_untracked(&SNOOZE)?.away.iter().find(|a| a.tab.uid_eq(uid)).map(|a| a.tab.server.clone())
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn has_away_uid_on(s: &App, uid: &str, server: &ServerKey) -> bool {
+    s.kernel.slots.try_untracked(&SNOOZE).is_some_and(|st| st.away.iter().any(|a| a.tab.server == *server && a.tab.uid_eq(uid)))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn has_pending_demand(s: &App) -> bool {
+    lazy::has_pending_snooze_demand(s)
 }
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 #[inline]
-fn has_pending_work(_s: &App) -> bool {
+fn has_pending_demand(_s: &App) -> bool {
     false
 }
 
@@ -464,8 +476,8 @@ pub fn snooze(s: &mut App, uid: &str, until_ms: i64, tx: &mut Tx) {
             (m.snooze_tab)(s, uid, until_ms, tx);
             return;
         }
-        if s.tab(uid).is_some_and(|t| !t.is_draft()) {
-            lazy::enqueue_snooze(s, lazy::PendingSnooze::Snooze { uid: uid.to_owned(), until_ms }, tx);
+        if let Some(origin) = lazy::TabOrigin::capture(s, uid) {
+            lazy::enqueue_snooze(s, lazy::PendingSnooze::Snooze { origin, until_ms }, tx);
         }
     }
 }
@@ -518,7 +530,7 @@ pub fn forget(s: &mut App, server: &ServerKey, ids: &[String]) {
             (m.snooze_forget)(s, server, ids);
             return;
         }
-        if !ids.is_empty() && (has_match || has_pending_work(s)) {
+        if !ids.is_empty() && (has_match || lazy::has_pending_snooze_work(s)) {
             lazy::enqueue_snooze_forget(s, server.clone(), ids.to_vec());
         }
     }
@@ -533,7 +545,7 @@ pub(crate) fn forget_impl(s: &mut App, server: &ServerKey, ids: &[String]) {
 /// late by as long. Wake the window now: its next frame reads both clocks fresh, brings back a tab
 /// whose time passed, and asks for the next wake again.
 pub fn on_power(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
-    if matches!(event, rune::PowerEvent::DidWake { .. }) && (any(s) || has_pending_work(s)) {
+    if matches!(event, rune::PowerEvent::DidWake { .. }) && (any(s) || has_pending_demand(s)) {
         tx.wake_after(std::time::Duration::ZERO);
     }
 }
@@ -550,8 +562,8 @@ pub fn wake(s: &mut App, uid: &str, how: How, tx: &mut Tx) {
             (m.snooze_wake)(s, uid, how, tx);
             return;
         }
-        if has_away(s) || has_pending_work(s) {
-            lazy::enqueue_snooze(s, lazy::PendingSnooze::Wake { uid: uid.to_owned(), how }, tx);
+        if has_away(s) || lazy::has_pending_snooze_work(s) {
+            lazy::enqueue_snooze_wake(s, uid.to_owned(), how, tx);
         }
     }
 }
@@ -674,8 +686,8 @@ pub fn run_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
         if let Some(m) = lazy::ready_module(s) {
             return (m.snooze_run_menu)(s, uid, dur.id(), tx);
         }
-        if s.tab(uid).is_some_and(|t| !t.is_draft()) {
-            lazy::enqueue_snooze(s, lazy::PendingSnooze::RunMenu { uid: uid.to_owned(), id: dur.id() }, tx);
+        if let Some(origin) = lazy::TabOrigin::capture(s, uid) {
+            lazy::enqueue_snooze(s, lazy::PendingSnooze::RunMenu { origin, id: dur.id() }, tx);
         }
         true
     }
@@ -688,6 +700,6 @@ pub(crate) fn run_menu_impl(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bo
     }
     let Some(f) = For::ALL.into_iter().find(|f| f.id() == id) else { return false };
     let until = f.until(*s.now_ms);
-    snooze_impl(s, uid, until, tx);
+    snooze(s, uid, until, tx);
     true
 }

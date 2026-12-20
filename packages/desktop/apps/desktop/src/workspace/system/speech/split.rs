@@ -22,13 +22,8 @@ const REPLY_MAX: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DockStamp {
-    route: (u64, u64),
-    pending: (u64, u64),
-    sessions_lineage: (u64, u64),
-    checkout: (u64, u64),
-    settings: (u64, u64),
-    question: (u64, u64),
-    language: (u64, u64),
+    route: (u64, u64), pending: (u64, u64), sessions_lineage: (u64, u64), checkout: (u64, u64),
+    settings: (u64, u64), question: (u64, u64), language: (u64, u64),
 }
 
 #[inline]
@@ -150,7 +145,7 @@ pub(super) fn reply_summary(app: &App, sid: &str) -> Option<String> {
 pub(crate) mod lazy {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Weak};
 
     use opencode_kernel::Slot;
     use opencode_kit::servers::ServerKey;
@@ -168,7 +163,47 @@ pub(crate) mod lazy {
     // high byte 0x73 stays disjoint from dynamic 0x0100_/0x0200_ allocators.
     const SHELL_ASSIST_WAKE_KEY: WakeKey = WakeKey::new(0x7368_6c5f_6173_7374);
     const SURFACE_NAME: &str = "snooze tabs";
+    const MAX_FORGET_IDS_PER_SERVER: usize = 256;
+    const SPEECH_RETRY_BASE_SECS: f64 = 5.0;
+    const SPEECH_RETRY_MAX_SECS: f64 = 60.0;
+    fn speech_backoff_secs(attempt: u32) -> f64 { (SPEECH_RETRY_BASE_SECS * f64::from(1u32 << attempt.min(4))).min(SPEECH_RETRY_MAX_SECS) }
     static SHELL_ASSIST_SPLIT: Slot<ShellAssistSplit> = Slot::new_untracked_mut();
+
+    /// Exact server checkout key and live `ServerJobs` token (`Weak::ptr_eq`).
+    #[derive(Clone, Debug)]
+    pub(crate) struct ServerStamp { key: ServerKey, token: Weak<()> }
+    impl ServerStamp {
+        pub(crate) fn capture_active(s: &App) -> Self { Self { key: s.checkout.active_untracked().clone(), token: s.server_jobs_token() } }
+        fn capture_for(s: &mut App, key: &ServerKey) -> Option<Self> {
+            let token = if *s.checkout.active_untracked() == *key { Some(s.server_jobs_token()) }
+                else { crate::servers::runtime::with_server_no_snap(s, key, App::server_jobs_token) }?;
+            token.upgrade()?;
+            Some(Self { key: key.clone(), token })
+        }
+        #[inline] fn matches_active(&self, s: &App) -> bool {
+            *s.checkout.active_untracked() == self.key
+                && self.token.upgrade().is_some()
+                && Weak::ptr_eq(&self.token, &s.server_jobs_token())
+        }
+        pub(crate) fn with_live<R>(&self, s: &mut App, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+            self.token.upgrade()?;
+            if *s.checkout.active_untracked() == self.key { return self.matches_active(s).then(|| f(s)); }
+            crate::servers::runtime::with_server_no_snap(s, &self.key, |app| self.matches_active(app).then(|| f(app))).flatten()
+        }
+    }
+
+    /// Exact tab identity (`uid` + `ServerStamp`) preventing `App::tab_at` cross-server fallback.
+    pub(crate) struct TabOrigin { uid: String, server: ServerStamp }
+    impl TabOrigin {
+        pub(crate) fn capture(s: &mut App, key: &str) -> Option<Self> {
+            let (uid, server_key) = s.tab(key).filter(|t| !t.is_draft()).map(|t| (t.uid(), t.server.clone()))?;
+            Some(Self { uid, server: ServerStamp::capture_for(s, &server_key)? })
+        }
+        fn still_open(&self, s: &mut App) -> bool {
+            let found = Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == self.server.key && t.uid_eq(&self.uid));
+            found && self.server.with_live(s, |_| ()).is_some()
+        }
+    }
 
     /// `Copy` vtable of 11 plain function pointers returned across `#[rune::split("shell_assist")]`.
     #[derive(Clone, Copy)]
@@ -205,13 +240,14 @@ pub(crate) mod lazy {
     #[rune::split("shell_assist")]
     pub(crate) async fn load_shell_assist_module() -> ShellAssistModule { build_module() }
 
-    /// Snooze mutation queued while `shell_assist` is still downloading.
+    /// Interactive snooze action queued while `shell_assist` is still downloading.
     pub(crate) enum PendingSnooze {
-        Snooze { uid: String, until_ms: i64 },
-        RunMenu { uid: String, id: &'static str },
-        Wake { uid: String, how: How },
-        Forget { server: ServerKey, ids: Vec<String> },
+        Snooze { origin: TabOrigin, until_ms: i64 },
+        RunMenu { origin: TabOrigin, id: &'static str },
+        Wake { uid: String, server: Option<ServerStamp>, how: How },
     }
+
+    struct PendingBatch { restore: Option<Arc<str>>, actions: VecDeque<PendingSnooze>, forgets: VecDeque<(ServerKey, Vec<String>)> }
 
     struct ShellAssistSplit { slot: SplitSlot<ShellAssistModule>, lazy: State, phase: LoadPhase }
     impl Default for ShellAssistSplit {
@@ -225,22 +261,45 @@ pub(crate) mod lazy {
         schedule_poll: Option<Waker>,
         wake_gate: Arc<WakeGate>,
         speech_wanted: bool,
-        snooze_wanted: bool,
+        snooze_lab_wanted: bool,
+        restore_attempted: bool,
         explicit_snooze_pending: bool,
         failure_toast_shown: bool,
         stale_toast_shown: bool,
+        needs_cancel_wake: bool,
+        speech_retry_at: Option<f64>,
+        speech_retry_attempt: u32,
         pending_restore: Option<Arc<str>>,
+        pending_forgets: VecDeque<(ServerKey, Vec<String>)>,
         pending_snooze: VecDeque<PendingSnooze>,
     }
     impl State {
         fn has_snooze_work(&self) -> bool { self.pending_restore.is_some() || !self.pending_snooze.is_empty() }
-        fn wanted(&self, is_speech: bool) -> bool { if is_speech { self.speech_wanted } else { self.snooze_wanted } }
+        fn has_restore_demand(&self) -> bool { self.pending_restore.is_some() && !self.restore_attempted }
+        fn has_snooze_demand(&self) -> bool { self.has_restore_demand() || !self.pending_snooze.is_empty() }
+        fn has_demand(&self, snooze_active: bool) -> bool { self.speech_wanted || snooze_active || self.has_snooze_demand() }
+        fn wanted(&self, is_speech: bool) -> bool { if is_speech { self.speech_wanted } else { self.snooze_lab_wanted } }
+        fn clear_flags(&mut self) {
+            (self.failure_toast_shown, self.stale_toast_shown, self.explicit_snooze_pending, self.restore_attempted, self.needs_cancel_wake) = (false, false, false, false, false);
+            (self.speech_retry_at, self.speech_retry_attempt) = (None, 0);
+        }
+        fn push_forget(&mut self, server: ServerKey, ids: Vec<String>) {
+            let append = |dst: &mut Vec<String>, src: Vec<String>| for id in src {
+                if dst.contains(&id) { continue; }
+                if dst.len() >= MAX_FORGET_IDS_PER_SERVER { dst.remove(0); }
+                dst.push(id);
+            };
+            if let Some((_, existing)) = self.pending_forgets.iter_mut().find(|(k, _)| *k == server) { append(existing, ids); return; }
+            let mut dedup = Vec::with_capacity(ids.len().min(MAX_FORGET_IDS_PER_SERVER));
+            append(&mut dedup, ids);
+            if !dedup.is_empty() { let _evicted = push_bounded(&mut self.pending_forgets, (server, dedup)); }
+        }
     }
 
     enum Outcome {
         Pending { loading: bool },
-        Failed { stale: bool, show_toast: bool },
-        Ready { module: ShellAssistModule, became_ready: bool, restore: Option<Arc<str>>, actions: VecDeque<PendingSnooze> },
+        Failed { stale: bool, show_toast: bool, retry_at: Option<f64> },
+        Ready { module: ShellAssistModule, became_ready: bool, pending: PendingBatch },
     }
 
     #[inline] fn slot_ref(s: &App) -> Option<&ShellAssistSplit> { s.kernel.slots.try_untracked(&SHELL_ASSIST_SPLIT) }
@@ -258,7 +317,11 @@ pub(crate) mod lazy {
         matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true)
     }
     #[inline] pub(crate) fn has_pending_snooze_work(s: &App) -> bool { slot_ref(s).is_some_and(|st| st.lazy.has_snooze_work()) }
+    #[inline] pub(crate) fn has_pending_snooze_demand(s: &App) -> bool { slot_ref(s).is_some_and(|st| st.lazy.has_snooze_demand()) }
     #[inline] pub(crate) fn has_pending_snooze_restore(s: &App) -> bool { slot_tracked(s).is_some_and(|st| st.lazy.pending_restore.is_some()) }
+    #[inline] pub(in crate::workspace::system::speech) fn is_speech_loading(s: &App) -> bool {
+        slot_ref(s).is_some_and(|st| st.lazy.speech_wanted && !matches!(st.phase, LoadPhase::Initialized | LoadPhase::Failed { stale: true }))
+    }
 
     #[derive(Default)]
     struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64, failed: AtomicBool }
@@ -279,7 +342,6 @@ pub(crate) mod lazy {
         fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); self.failed.store(false, Ordering::Release); }
         fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
     }
-
     fn build_poll_waker(s: &App, on_poll: fn(&mut App, &mut Tx) -> bool) -> Waker {
         let queued = Arc::new(AtomicBool::new(false));
         let deliver = Mutex::new(s.deliverer());
@@ -293,7 +355,6 @@ pub(crate) mod lazy {
             match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
         })
     }
-
     fn arm_deadline(gate: &Arc<WakeGate>, schedule: &Waker, due: Option<f64>, now: f64) {
         let Some(due) = due.filter(|d| d.is_finite()) else { gate.disarm(); return; };
         if !now.is_finite() { return; }
@@ -318,7 +379,6 @@ pub(crate) mod lazy {
             if gate_clone.take_fired(id) { schedule(); }
         });
     }
-
     fn ensure_waker(s: &mut App) {
         if slot_ref(s).is_some_and(|st| st.lazy.schedule_poll.is_some()) { return; }
         // Defer caching until `s.waker` is attached so early `App::load_live` calls
@@ -330,12 +390,16 @@ pub(crate) mod lazy {
         st.lazy.schedule_poll = Some(Arc::clone(&schedule));
         st.slot.set_waker(schedule);
     }
-
     fn schedule_poll_now(s: &App) {
         if let Some(schedule) = slot_ref(s).and_then(|st| st.lazy.schedule_poll.clone()) { schedule(); return; }
         s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll_slot(app, tx); }));
     }
-
+    fn schedule_cancel_wake(s: &App) { s.later(Box::new(drain_cancel_wake)); }
+    #[inline] fn drain_cancel_wake(s: &mut App, tx: &mut Tx) {
+        if slot_ref(s).is_none_or(|st| !st.lazy.needs_cancel_wake) { return; }
+        if let Some(st) = slot_mut(s) { st.lazy.needs_cancel_wake = false; st.lazy.wake_gate.disarm(); }
+        tx.cancel_wake(SHELL_ASSIST_WAKE_KEY);
+    }
     fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
         let valid = due.filter(|d| d.is_finite());
         if let Some(st) = slot_ref(s) {
@@ -346,7 +410,6 @@ pub(crate) mod lazy {
         }
         if let Some(d) = valid { tx.wake_at_key(SHELL_ASSIST_WAKE_KEY, d); } else { tx.cancel_wake(SHELL_ASSIST_WAKE_KEY); }
     }
-
     fn restore_phase_if_idle(st: &mut ShellAssistSplit, active: bool) {
         if !active { st.lazy.wake_gate.disarm(); }
         if active || st.phase == LoadPhase::Initialized || matches!(st.phase, LoadPhase::Failed { stale: true }) { return; }
@@ -359,18 +422,19 @@ pub(crate) mod lazy {
             st.phase = LoadPhase::Idle;
         }
     }
-
     fn mark_stale(st: &mut ShellAssistSplit) -> bool {
         let was_stale = matches!(st.phase, LoadPhase::Failed { stale: true });
         st.phase = LoadPhase::Failed { stale: true };
         st.lazy.wake_gate.disarm();
         st.lazy.explicit_snooze_pending = false;
+        st.lazy.restore_attempted = false;
+        (st.lazy.speech_retry_at, st.lazy.speech_retry_attempt) = (None, 0);
         let cleared_restore = st.lazy.pending_restore.take().is_some();
-        let cleared_actions = !st.lazy.pending_snooze.is_empty();
+        let cleared_actions = !st.lazy.pending_snooze.is_empty() || !st.lazy.pending_forgets.is_empty();
         st.lazy.pending_snooze.clear();
+        st.lazy.pending_forgets.clear();
         !was_stale || cleared_restore || cleared_actions
     }
-
     fn drive_requested(st: &mut ShellAssistSplit, tx: &mut Tx) -> bool {
         let LoadPhase::Requested { retry } = st.phase else { return false };
         if st.slot.is_idle() { st.phase = LoadPhase::Requested { retry: false }; return st.slot.load(tx); }
@@ -378,23 +442,22 @@ pub(crate) mod lazy {
         false
     }
 
-    fn replay_on_ready(
-        s: &mut App,
-        tx: &mut Tx,
-        module: ShellAssistModule,
-        restore: Option<Arc<str>>,
-        actions: VecDeque<PendingSnooze>,
-    ) -> bool {
-        if let Some(raw) = restore { (module.snooze_restore_raw)(s, &raw); }
+    fn replay_on_ready(s: &mut App, tx: &mut Tx, module: ShellAssistModule, pending: PendingBatch) -> bool {
+        if let Some(raw) = pending.restore { (module.snooze_restore_raw)(s, &raw); }
         let enabled = snooze_enabled(s);
-        for action in actions {
+        for action in pending.actions {
             match action {
-                PendingSnooze::Snooze { uid, until_ms } if enabled => (module.snooze_tab)(s, &uid, until_ms, tx),
-                PendingSnooze::RunMenu { uid, id } if enabled => { let _handled = (module.snooze_run_menu)(s, &uid, id, tx); }
-                PendingSnooze::Wake { uid, how } => (module.snooze_wake)(s, &uid, how, tx),
-                PendingSnooze::Forget { server, ids } => (module.snooze_forget)(s, &server, &ids),
-                PendingSnooze::Snooze { .. } | PendingSnooze::RunMenu { .. } => {}
+                PendingSnooze::Snooze { origin, until_ms } => { if enabled && origin.still_open(s) { (module.snooze_tab)(s, &origin.uid, until_ms, tx); } }
+                PendingSnooze::RunMenu { origin, id } => { if enabled && origin.still_open(s) { let _handled = (module.snooze_run_menu)(s, &origin.uid, id, tx); } }
+                PendingSnooze::Wake { uid, server, how } => {
+                    if server.as_ref().is_none_or(|st| snooze::has_away_uid_on(s, &uid, &st.key) && st.with_live(s, |_| ()).is_some()) {
+                        (module.snooze_wake)(s, &uid, how, tx);
+                    }
+                }
             }
+        }
+        for (server, ids) in pending.forgets {
+            if !ids.is_empty() { (module.snooze_forget)(s, &server, &ids); }
         }
         let snooze_changed = snooze::has_away(s) && (module.snooze_poll)(s, tx);
         if tx.assistive_technology() { (module.speech_poll_active)(s, tx, *s.clock); }
@@ -424,7 +487,7 @@ pub(crate) mod lazy {
                 };
                 if explicit { st.lazy.failure_toast_shown = false; }
                 if let Some(retry) = retry_now {
-                    if retry { st.lazy.wake_gate.disarm(); st.lazy.failure_toast_shown = false; }
+                    if retry { st.lazy.speech_retry_at = None; st.lazy.wake_gate.disarm(); st.lazy.failure_toast_shown = false; }
                     st.phase = LoadPhase::Requested { retry };
                     changed = true;
                 }
@@ -434,12 +497,18 @@ pub(crate) mod lazy {
         };
         if changed { s.kernel.slots.touch(&SHELL_ASSIST_SPLIT); }
         if became_stale {
-            if let Some(tx_ref) = tx { tx_ref.cancel_wake(SHELL_ASSIST_WAKE_KEY); }
+            super::super::clear_loading_events(s);
+            if let Some(tx_ref) = tx {
+                if let Some(st) = slot_mut(s) { st.lazy.needs_cancel_wake = false; }
+                tx_ref.cancel_wake(SHELL_ASSIST_WAKE_KEY);
+            } else if slot_mut(s).is_some_and(|st| !std::mem::replace(&mut st.lazy.needs_cancel_wake, true)) {
+                schedule_cancel_wake(s);
+            }
             if show_stale_toast { toast_load_failure(s, SURFACE_NAME, true); }
             return false;
         }
         let snooze_active = snooze_enabled(s) || snooze::has_away(s);
-        let intent = slot_ref(s).is_some_and(|st| st.lazy.speech_wanted || snooze_active || st.lazy.has_snooze_work());
+        let intent = slot_ref(s).is_some_and(|st| st.lazy.has_demand(snooze_active));
         let stay_idle = slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Idle);
         if let Some(tx_ref) = tx {
             if settled && !stay_idle { return poll_slot(s, tx_ref); }
@@ -454,23 +523,26 @@ pub(crate) mod lazy {
     }
 
     fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
+        drain_cancel_wake(s, tx);
         let (now, snooze_active) = (tx.clock(), snooze_enabled(s) || snooze::has_away(s));
-        let Some((needs_step, needs_waker)) = slot_ref(s).map(|st| {
-            let intent = st.lazy.speech_wanted || snooze_active || st.lazy.has_snooze_work();
+        let Some((needs_step, needs_waker, speech_retry_due)) = slot_ref(s).map(|st| {
+            let intent = st.lazy.has_demand(snooze_active);
             let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
             let backoff_due = st.slot.is_waiting_retry()
                 && st.slot.next_wake_at().is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d));
+            let speech_retry_due = st.lazy.speech_wanted && matches!(st.phase, LoadPhase::Failed { stale: false })
+                && now.is_finite() && st.lazy.speech_retry_at.is_some_and(|d| !d.is_finite() || now >= d);
             let needs_drive = st.phase.is_requested() && (st.slot.is_idle() || st.slot.is_failed());
-            let needs_step = (intent && (needs_drive || active_load || backoff_due))
+            let needs_step = (intent && (needs_drive || active_load || backoff_due)) || speech_retry_due
                 || (st.phase != LoadPhase::Initialized && st.slot.value().is_some());
-            (needs_step, st.lazy.schedule_poll.is_none())
-        }) else {
-            return false;
-        };
+            (needs_step, st.lazy.schedule_poll.is_none(), speech_retry_due)
+        }) else { return false };
         if !needs_step {
-            let rearm = slot_ref(s)
-                .filter(|st| (st.lazy.speech_wanted || snooze_active || st.lazy.has_snooze_work()) && st.slot.is_waiting_retry())
-                .and_then(|st| st.slot.next_wake_at());
+            let rearm = slot_ref(s).filter(|st| st.lazy.has_demand(snooze_active)).and_then(|st| {
+                if st.slot.is_waiting_retry() { st.slot.next_wake_at() }
+                else if st.lazy.speech_wanted && matches!(st.phase, LoadPhase::Failed { stale: false }) { st.lazy.speech_retry_at }
+                else { None }
+            });
             sync_wake(s, tx, rearm, now);
             return false;
         }
@@ -478,6 +550,10 @@ pub(crate) mod lazy {
         let (changed, outcome) = {
             let st = slot_init(s);
             let mut changed = false;
+            if speech_retry_due && st.lazy.speech_wanted && matches!(st.phase, LoadPhase::Failed { stale: false }) {
+                st.lazy.speech_retry_at = None; st.lazy.failure_toast_shown = false; st.lazy.wake_gate.disarm();
+                st.phase = LoadPhase::Requested { retry: true }; changed = true;
+            }
             if st.phase != LoadPhase::Initialized {
                 changed |= drive_requested(st, tx);
                 changed |= st.slot.poll(tx);
@@ -486,33 +562,45 @@ pub(crate) mod lazy {
                 let became_ready = st.phase != LoadPhase::Initialized;
                 if became_ready {
                     st.phase = LoadPhase::Initialized;
-                    st.lazy.failure_toast_shown = false;
-                    st.lazy.stale_toast_shown = false;
-                    st.lazy.explicit_snooze_pending = false;
+                    st.lazy.clear_flags();
                     st.lazy.wake_gate.disarm();
                 }
-                let restore = st.lazy.pending_restore.take();
-                let actions = std::mem::take(&mut st.lazy.pending_snooze);
-                (changed || became_ready || restore.is_some() || !actions.is_empty(), Outcome::Ready { module, became_ready, restore, actions })
+                let pending = PendingBatch {
+                    restore: st.lazy.pending_restore.take(),
+                    actions: std::mem::take(&mut st.lazy.pending_snooze),
+                    forgets: std::mem::take(&mut st.lazy.pending_forgets),
+                };
+                let any = changed || became_ready || pending.restore.is_some() || !pending.actions.is_empty() || !pending.forgets.is_empty();
+                (any, Outcome::Ready { module, became_ready, pending })
             } else if let Some(stale) = slot_failed_stale(&st.slot) {
                 st.lazy.wake_gate.disarm();
+                st.lazy.needs_cancel_wake = false;
                 let transitioned = !matches!(st.phase, LoadPhase::Failed { stale: prev } if prev == stale);
                 let explicit = std::mem::take(&mut st.lazy.explicit_snooze_pending);
-                let (show_toast, cleared) = if stale {
+                let (show_toast, cleared, retry_at) = if stale {
                     let show = explicit && !st.lazy.stale_toast_shown;
                     if show { st.lazy.stale_toast_shown = true; }
-                    (show, mark_stale(st))
+                    (show, mark_stale(st), None)
                 } else {
                     let show = explicit && !st.lazy.failure_toast_shown;
                     if show { st.lazy.failure_toast_shown = true; }
                     st.phase = LoadPhase::Failed { stale: false };
-                    let had = !st.lazy.pending_snooze.is_empty();
+                    if st.lazy.pending_restore.is_some() { st.lazy.restore_attempted = true; }
+                    let had_actions = !st.lazy.pending_snooze.is_empty();
                     st.lazy.pending_snooze.clear();
-                    (show, had)
+                    let had_forgets = st.lazy.pending_restore.is_none() && !st.lazy.pending_forgets.is_empty();
+                    if had_forgets { st.lazy.pending_forgets.clear(); }
+                    let retry_at = if st.lazy.speech_wanted && now.is_finite() {
+                        let due = now + speech_backoff_secs(st.lazy.speech_retry_attempt);
+                        st.lazy.speech_retry_attempt = st.lazy.speech_retry_attempt.saturating_add(1);
+                        due.is_finite().then_some(due)
+                    } else { None };
+                    st.lazy.speech_retry_at = retry_at;
+                    (show, had_actions || had_forgets, retry_at)
                 };
-                (changed || transitioned || cleared, Outcome::Failed { stale, show_toast })
+                (changed || transitioned || cleared, Outcome::Failed { stale, show_toast, retry_at })
             } else {
-                let intent = st.lazy.speech_wanted || snooze_active || st.lazy.has_snooze_work();
+                let intent = st.lazy.has_demand(snooze_active);
                 let loading = intent && (st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.next_wake_at().is_some());
                 (changed, Outcome::Pending { loading })
             }
@@ -522,19 +610,20 @@ pub(crate) mod lazy {
             Outcome::Pending { loading } => {
                 let still_snooze = snooze_enabled(s) || snooze::has_away(s);
                 let due = loading
-                    .then(|| slot_ref(s).filter(|st| st.lazy.speech_wanted || still_snooze || st.lazy.has_snooze_work()).and_then(|st| st.slot.next_wake_at()))
+                    .then(|| slot_ref(s).filter(|st| st.lazy.has_demand(still_snooze)).and_then(|st| st.slot.next_wake_at()))
                     .flatten();
                 sync_wake(s, tx, due, tx.clock());
                 false
             }
-            Outcome::Failed { stale, show_toast } => {
-                sync_wake(s, tx, None, tx.clock());
+            Outcome::Failed { stale, show_toast, retry_at } => {
+                if stale { super::super::clear_loading_events(s); }
+                sync_wake(s, tx, retry_at, tx.clock());
                 if show_toast { toast_load_failure(s, SURFACE_NAME, stale); }
                 false
             }
-            Outcome::Ready { module, became_ready, restore, actions } => {
+            Outcome::Ready { module, became_ready, pending } => {
                 if became_ready { tx.cancel_wake(SHELL_ASSIST_WAKE_KEY); }
-                let snooze_changed = replay_on_ready(s, tx, module, restore, actions);
+                let snooze_changed = replay_on_ready(s, tx, module, pending);
                 if became_ready { wake_app(s); }
                 snooze_changed
             }
@@ -542,15 +631,23 @@ pub(crate) mod lazy {
     }
 
     fn drive_consumer(s: &mut App, tx: &mut Tx, is_speech: bool) -> bool {
-        if let Some(st) = slot_ref(s)
-            && st.phase.is_failed()
-            && (st.lazy.wanted(is_speech) || matches!(st.phase, LoadPhase::Failed { stale: true }))
-        {
-            return false;
+        drain_cancel_wake(s, tx);
+        let now = tx.clock();
+        let failed_skip = slot_ref(s).filter(|st| st.phase.is_failed()).map(|st| {
+            if matches!(st.phase, LoadPhase::Failed { stale: true }) { return true; }
+            if !st.lazy.wanted(is_speech) { return false; }
+            if !is_speech { return true; }
+            !(now.is_finite() && st.lazy.speech_retry_at.is_none_or(|d| !d.is_finite() || now >= d))
+        });
+        if let Some(skip) = failed_skip {
+            if skip { return false; }
+            let st = slot_init(s);
+            if is_speech { st.lazy.speech_wanted = true; st.lazy.speech_retry_at = None; } else { st.lazy.snooze_lab_wanted = true; }
+            return request_load(s, Some(tx), false);
         }
         let needs_req = {
             let st = slot_init(s);
-            let flag = if is_speech { &mut st.lazy.speech_wanted } else { &mut st.lazy.snooze_wanted };
+            let flag = if is_speech { &mut st.lazy.speech_wanted } else { &mut st.lazy.snooze_lab_wanted };
             let was = std::mem::replace(flag, true);
             st.phase == LoadPhase::Idle || (!was && st.phase.is_failed())
         };
@@ -562,91 +659,131 @@ pub(crate) mod lazy {
     pub(crate) fn drive_snooze(s: &mut App, tx: &mut Tx) -> bool { drive_consumer(s, tx, false) }
 
     pub(in crate::workspace::system::speech) fn on_speech_inactive(s: &mut App, tx: &mut Tx) {
+        drain_cancel_wake(s, tx);
         if slot_ref(s).is_none_or(|st| st.phase == LoadPhase::Initialized) { return; }
         let snooze_active = snooze_enabled(s) || snooze::has_away(s);
         let (changed, cancel) = slot_mut(s).map_or((false, false), |st| {
             let prev = st.phase;
             let was_wanted = std::mem::replace(&mut st.lazy.speech_wanted, false);
-            let active = snooze_active || st.lazy.has_snooze_work();
+            let had_retry = st.lazy.speech_retry_at.take().is_some();
+            st.lazy.speech_retry_attempt = 0;
+            let active = snooze_active || st.lazy.has_snooze_demand();
             if !active { restore_phase_if_idle(st, false); }
-            (st.phase != prev, !active && (was_wanted || st.slot.next_wake_at().is_some()))
+            let stop_retry = had_retry && st.phase.is_failed();
+            if stop_retry { st.lazy.wake_gate.disarm(); }
+            let cancel = stop_retry || (!active && (was_wanted || st.slot.next_wake_at().is_some()));
+            if cancel { st.lazy.needs_cancel_wake = false; }
+            (st.phase != prev, cancel)
         });
         if changed { s.kernel.slots.touch(&SHELL_ASSIST_SPLIT); }
         if cancel { tx.cancel_wake(SHELL_ASSIST_WAKE_KEY); }
     }
 
     pub(crate) fn on_snooze_idle(s: &mut App, tx: &mut Tx) -> bool {
+        drain_cancel_wake(s, tx);
         if slot_ref(s).is_none_or(|st| st.phase == LoadPhase::Initialized) { return false; }
-        let (still_work, changed, cancel) = slot_mut(s).map_or((false, false, false), |st| {
+        let (has_bg_work, changed, cancel) = slot_mut(s).map_or((false, false, false), |st| {
             let prev = st.phase;
-            // Drop queued Snooze/RunMenu actions once the lab is turned off while unloaded;
-            // keep Wake, Forget, and pending_restore so restored tabs still come back.
-            st.lazy.pending_snooze.retain(|act| matches!(act, PendingSnooze::Wake { .. } | PendingSnooze::Forget { .. }));
-            if st.lazy.has_snooze_work() { return (true, false, false); }
-            let was_wanted = std::mem::replace(&mut st.lazy.snooze_wanted, false);
-            st.lazy.explicit_snooze_pending = false;
-            if !st.lazy.speech_wanted { restore_phase_if_idle(st, false); }
-            (false, st.phase != prev, !st.lazy.speech_wanted && (was_wanted || st.slot.next_wake_at().is_some()))
+            let was_lab = std::mem::replace(&mut st.lazy.snooze_lab_wanted, false);
+            // Drop queued Snooze/RunMenu actions once the lab turns off while unloaded;
+            // keep Wake, pending_restore, and (while pending_restore remains) pending_forgets.
+            st.lazy.pending_snooze.retain(|act| matches!(act, PendingSnooze::Wake { .. }));
+            if st.lazy.pending_snooze.is_empty() { st.lazy.explicit_snooze_pending = false; }
+            if !st.lazy.has_snooze_work() { st.lazy.pending_forgets.clear(); }
+            let bg_work = st.lazy.has_snooze_demand();
+            let active = st.lazy.speech_wanted || bg_work;
+            if !active { restore_phase_if_idle(st, false); }
+            let cancel = !active && (was_lab || st.slot.next_wake_at().is_some());
+            if cancel { st.lazy.needs_cancel_wake = false; }
+            (bg_work, st.phase != prev, cancel)
         });
         if changed { s.kernel.slots.touch(&SHELL_ASSIST_SPLIT); }
-        if !still_work {
+        if !has_bg_work {
             if cancel { tx.cancel_wake(SHELL_ASSIST_WAKE_KEY); }
             return false;
         }
-        drive_snooze(s, tx)
+        if slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Idle) { return request_load(s, Some(tx), false); }
+        poll_slot(s, tx)
     }
 
-    fn queue_snooze_bg(s: &mut App, restore: Option<Arc<str>>, action: Option<PendingSnooze>) {
-        let (should_load, touch) = {
+    pub(crate) fn request_snooze_restore(s: &mut App, raw: Arc<str>) {
+        let (should_load, touch, cancel_later) = {
             let st = slot_init(s);
             if st.phase != LoadPhase::Initialized && is_slot_stale(st) {
-                (false, mark_stale(st))
+                (false, mark_stale(st), !std::mem::replace(&mut st.lazy.needs_cancel_wake, true))
             } else {
-                if let Some(raw) = restore { st.lazy.pending_restore = Some(raw); }
-                if let Some(act) = action { let _evicted = push_bounded(&mut st.lazy.pending_snooze, act); }
-                st.lazy.snooze_wanted = true;
-                (true, true)
+                st.lazy.pending_restore = Some(raw);
+                st.lazy.restore_attempted = false;
+                (true, true, false)
             }
         };
         if touch { s.kernel.slots.touch(&SHELL_ASSIST_SPLIT); }
+        if cancel_later { super::super::clear_loading_events(s); schedule_cancel_wake(s); return; }
         if should_load { let _polled = request_load(s, None, false); }
     }
-
-    pub(crate) fn request_snooze_restore(s: &mut App, raw: Arc<str>) { queue_snooze_bg(s, Some(raw), None); }
     pub(crate) fn enqueue_snooze_forget(s: &mut App, server: ServerKey, ids: Vec<String>) {
-        queue_snooze_bg(s, None, Some(PendingSnooze::Forget { server, ids }));
+        let has_away = snooze::has_away(s);
+        if slot_ref(s).is_none() && !has_away { return; }
+        let (should_load, touch, cancel_later) = {
+            let st = slot_init(s);
+            if st.phase != LoadPhase::Initialized && is_slot_stale(st) {
+                (false, mark_stale(st), !std::mem::replace(&mut st.lazy.needs_cancel_wake, true))
+            } else if st.lazy.has_snooze_work() || has_away {
+                st.lazy.push_forget(server, ids);
+                let load = st.phase == LoadPhase::Idle && (has_away || st.lazy.has_snooze_demand());
+                (load, true, false)
+            } else {
+                (false, false, false)
+            }
+        };
+        if touch { s.kernel.slots.touch(&SHELL_ASSIST_SPLIT); }
+        if cancel_later { super::super::clear_loading_events(s); schedule_cancel_wake(s); return; }
+        if should_load { let _polled = request_load(s, None, false); }
     }
-
     pub(crate) fn request_snooze_from_view(s: &App) {
         let split = slot_tracked(s);
         if split.is_none_or(|st| st.phase == LoadPhase::Idle && st.slot.is_idle()) {
             s.later(Box::new(|app: &mut App, tx: &mut Tx| {
-                if snooze_enabled(app) || snooze::has_away(app) || has_pending_snooze_work(app) {
-                    let _changed = drive_snooze(app, tx);
-                }
+                if snooze_enabled(app) || snooze::has_away(app) { let _changed = drive_snooze(app, tx); }
             }));
         } else if split.is_some_and(|st| st.phase != LoadPhase::Initialized && st.slot.value().is_some()) {
             schedule_poll_now(s);
         }
     }
-
+    pub(crate) fn enqueue_snooze_wake(s: &mut App, uid: String, how: How, tx: &mut Tx) {
+        let server = if let Some(key) = snooze::find_away_server(s, &uid) {
+            let Some(stamp) = ServerStamp::capture_for(s, &key) else { return };
+            Some(stamp)
+        } else {
+            let queued = slot_ref(s).and_then(|st| {
+                st.lazy.pending_snooze.iter().rev().find_map(|act| match act {
+                    PendingSnooze::Snooze { origin, .. } | PendingSnooze::RunMenu { origin, .. } if origin.uid == uid => {
+                        Some(origin.server.clone())
+                    }
+                    _ => None,
+                })
+            });
+            if queued.is_none() && slot_ref(s).is_none_or(|st| st.lazy.pending_restore.is_none()) { return; }
+            queued
+        };
+        enqueue_snooze(s, PendingSnooze::Wake { uid, server, how }, tx);
+    }
     pub(crate) fn enqueue_snooze(s: &mut App, action: PendingSnooze, tx: &mut Tx) {
         let (stale_toast, touch) = {
             let st = slot_init(s);
             if st.phase != LoadPhase::Initialized && is_slot_stale(st) {
                 let changed = mark_stale(st);
-                let show = !st.lazy.stale_toast_shown;
-                st.lazy.stale_toast_shown = true;
-                (Some(show), changed)
+                st.lazy.needs_cancel_wake = false;
+                (Some(!std::mem::replace(&mut st.lazy.stale_toast_shown, true)), changed)
             } else {
                 let _evicted = push_bounded(&mut st.lazy.pending_snooze, action);
-                st.lazy.snooze_wanted = true;
                 st.lazy.explicit_snooze_pending = true;
                 (None, true)
             }
         };
         if touch { s.kernel.slots.touch(&SHELL_ASSIST_SPLIT); }
         if let Some(show) = stale_toast {
+            super::super::clear_loading_events(s);
             tx.cancel_wake(SHELL_ASSIST_WAKE_KEY);
             if show { toast_load_failure(s, SURFACE_NAME, true); }
             return;
