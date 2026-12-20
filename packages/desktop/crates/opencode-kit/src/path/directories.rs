@@ -39,58 +39,147 @@ enum Bucket {
     Many(Vec<usize>),
 }
 
+/// Returns `true` for a non-Windows path starting with mixed slash/backslash (`/\x` or `\/x`,
+/// where `x` is not a separator). Under [`super::same`], two such paths compare case-sensitively
+/// against each other, yet both match a canonical UNC path (`//x` or `\\x`) with the same folded
+/// spelling because `windows(other)` turns on folding.
+#[inline]
+fn is_mixed_unc(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() > 2
+        && (b[0] == b'/' || b[0] == b'\\')
+        && (b[1] == b'/' || b[1] == b'\\')
+        && b[0] != b[1]
+        && b[2] != b'/'
+        && b[2] != b'\\'
+}
+
+#[inline]
+fn folded_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes().zip(b.bytes()).all(|(x, y)| {
+            let fx = if x == b'\\' { b'/' } else { x.to_ascii_lowercase() };
+            let fy = if y == b'\\' { b'/' } else { y.to_ascii_lowercase() };
+            fx == fy
+        })
+}
+
 /// Deduplicates owned paths by [`super::trim`] + [`super::same`] in insertion order.
-/// Stays allocation-free (linear scan) through 8 entries, then switches to a per-instance
-/// seeded SipHash-1-3 bucket table so large worktree lists parse in `O(N)` time.
+/// Performs no bucket allocation through 8 entries, then promotes to per-instance
+/// `RandomState`-seeded SipHash-1-3 tables (on `wasm32-unknown-unknown`, stdlib derives
+/// `RandomState` from allocation addresses rather than OS entropy).
+///
+/// To avoid `O(N²)` chains from distinct POSIX paths that share a folded ASCII spelling
+/// (e.g. `/a/b` vs `/A/B`), non-Windows paths are indexed by exact bytes, while Windows/UNC
+/// paths are indexed by folded bytes and mixed-slash UNC prefixes (`/\x`, `\/x`) also record
+/// one representative per distinct folded spelling so later `//x`/`\\x` entries match in `O(1)`.
 #[derive(Default)]
 pub(crate) struct PathDedup {
     entries: Vec<String>,
-    buckets: rune_core::HashMap<u64, Bucket>,
+    /// Exact-byte index for non-Windows paths (including `is_mixed_unc`).
+    exact: rune_core::HashMap<u64, Bucket>,
+    /// Folded-byte index for `windows(path)` entries (drive and canonical UNC).
+    windows: rune_core::HashMap<u64, Bucket>,
+    /// Folded-byte representative index for `is_mixed_unc(path)` entries (at most one stored
+    /// entry per distinct folded spelling, since any matches a later canonical UNC entry).
+    mixed_folded: rune_core::HashMap<u64, Bucket>,
+    indexed: bool,
     state: RandomState,
 }
 
 impl PathDedup {
     const LINEAR_LIMIT: usize = 8;
 
-    fn hash_key(&self, trimmed: &str) -> u64 {
+    fn hash_exact(&self, trimmed: &str) -> u64 {
+        let mut hash = self.state.build_hasher();
+        hash.write(trimmed.as_bytes());
+        hash.finish()
+    }
+
+    fn hash_folded(&self, trimmed: &str) -> u64 {
         let mut hash = self.state.build_hasher();
         write_folded(&mut hash, trimmed);
         hash.finish()
     }
 
-    fn insert_bucket(buckets: &mut rune_core::HashMap<u64, Bucket>, key: u64, idx: usize) {
-        if let Some(slot) = buckets.get_mut(&key) {
+    fn push_bucket(map: &mut rune_core::HashMap<u64, Bucket>, key: u64, idx: usize) {
+        if let Some(slot) = map.get_mut(&key) {
             match slot {
                 Bucket::One(first) => *slot = Bucket::Many(vec![*first, idx]),
                 Bucket::Many(list) => list.push(idx),
             }
             return;
         }
-        buckets.insert(key, Bucket::One(idx));
+        map.insert(key, Bucket::One(idx));
     }
 
-    fn ensure_indexed(&mut self) {
-        if !self.buckets.is_empty() {
-            return;
-        }
-        for (i, entry) in self.entries.iter().enumerate() {
-            let key = self.hash_key(super::trim(entry));
-            Self::insert_bucket(&mut self.buckets, key, i);
-        }
-    }
-
-    fn contains_key(&self, key: u64, trimmed: &str) -> bool {
-        let Some(slot) = self.buckets.get(&key) else {
+    fn bucket_any(
+        entries: &[String],
+        map: &rune_core::HashMap<u64, Bucket>,
+        key: u64,
+        mut pred: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let Some(slot) = map.get(&key) else {
             return false;
         };
         match slot {
-            Bucket::One(i) => super::same(super::trim(&self.entries[*i]), trimmed),
-            Bucket::Many(list) => list.iter().any(|&i| super::same(super::trim(&self.entries[i]), trimmed)),
+            Bucket::One(i) => pred(super::trim(&entries[*i])),
+            Bucket::Many(list) => list.iter().any(|&i| pred(super::trim(&entries[i]))),
+        }
+    }
+
+    fn index_entry(&mut self, idx: usize) {
+        let (is_win, is_mixed, k_exact, k_fold) = {
+            let trimmed = super::trim(&self.entries[idx]);
+            if super::windows(trimmed) {
+                (true, false, 0, self.hash_folded(trimmed))
+            } else if is_mixed_unc(trimmed) {
+                (false, true, self.hash_exact(trimmed), self.hash_folded(trimmed))
+            } else {
+                (false, false, self.hash_exact(trimmed), 0)
+            }
+        };
+        if is_win {
+            Self::push_bucket(&mut self.windows, k_fold, idx);
+        } else {
+            Self::push_bucket(&mut self.exact, k_exact, idx);
+            if is_mixed {
+                let trimmed = super::trim(&self.entries[idx]);
+                if !Self::bucket_any(&self.entries, &self.mixed_folded, k_fold, |e| folded_eq(e, trimmed)) {
+                    Self::push_bucket(&mut self.mixed_folded, k_fold, idx);
+                }
+            }
+        }
+    }
+
+    fn ensure_indexed(&mut self) {
+        if self.indexed {
+            return;
+        }
+        self.indexed = true;
+        for i in 0..self.entries.len() {
+            self.index_entry(i);
+        }
+    }
+
+    fn contains_indexed(&self, trimmed: &str) -> bool {
+        if super::windows(trimmed) {
+            let kf = self.hash_folded(trimmed);
+            Self::bucket_any(&self.entries, &self.windows, kf, |e| super::same(e, trimmed))
+                || Self::bucket_any(&self.entries, &self.mixed_folded, kf, |e| super::same(e, trimmed))
+        } else if is_mixed_unc(trimmed) {
+            let kf = self.hash_folded(trimmed);
+            let ke = self.hash_exact(trimmed);
+            Self::bucket_any(&self.entries, &self.windows, kf, |e| super::same(e, trimmed))
+                || Self::bucket_any(&self.entries, &self.exact, ke, |e| e.as_bytes() == trimmed.as_bytes())
+        } else {
+            let ke = self.hash_exact(trimmed);
+            Self::bucket_any(&self.entries, &self.exact, ke, |e| e.as_bytes() == trimmed.as_bytes())
         }
     }
 
     pub(crate) fn insert_with(&mut self, trimmed: &str, make: impl FnOnce() -> String) -> bool {
-        if self.buckets.is_empty() && self.entries.len() < Self::LINEAR_LIMIT {
+        if !self.indexed && self.entries.len() < Self::LINEAR_LIMIT {
             if self.entries.iter().any(|x| super::same(super::trim(x), trimmed)) {
                 return false;
             }
@@ -98,51 +187,38 @@ impl PathDedup {
             return true;
         }
         self.ensure_indexed();
-        let key = self.hash_key(trimmed);
-        if self.contains_key(key, trimmed) {
+        if self.contains_indexed(trimmed) {
             return false;
         }
         let idx = self.entries.len();
         self.entries.push(make());
-        Self::insert_bucket(&mut self.buckets, key, idx);
+        self.index_entry(idx);
         true
     }
 
     pub(crate) fn insert_owned(&mut self, value: String) -> bool {
-        let is_dup_or_key = {
+        if !self.indexed && self.entries.len() < Self::LINEAR_LIMIT {
             let trimmed = super::trim(&value);
-            if self.buckets.is_empty() && self.entries.len() < Self::LINEAR_LIMIT {
-                if self.entries.iter().any(|x| super::same(super::trim(x), trimmed)) {
-                    return false;
-                }
-                None
-            } else {
-                Some(self.hash_key(trimmed))
+            if self.entries.iter().any(|x| super::same(super::trim(x), trimmed)) {
+                return false;
             }
-        };
-        match is_dup_or_key {
-            None => {
-                self.entries.push(value);
-                true
-            }
-            Some(key) => {
-                self.ensure_indexed();
-                if self.contains_key(key, super::trim(&value)) {
-                    return false;
-                }
-                let idx = self.entries.len();
-                self.entries.push(value);
-                Self::insert_bucket(&mut self.buckets, key, idx);
-                true
-            }
+            self.entries.push(value);
+            return true;
         }
+        self.ensure_indexed();
+        if self.contains_indexed(super::trim(&value)) {
+            return false;
+        }
+        let idx = self.entries.len();
+        self.entries.push(value);
+        self.index_entry(idx);
+        true
     }
 
     pub(crate) fn into_vec(self) -> Vec<String> {
         self.entries
     }
 }
-
 impl From<Vec<String>> for Directories {
     fn from(paths: Vec<String>) -> Self {
         let mut list = Self { paths, buckets: rune_core::HashMap::default() };
