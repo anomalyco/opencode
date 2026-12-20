@@ -536,6 +536,7 @@ impl App {
                 &Value::Null,
                 is_running,
                 |t| {
+                    let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
                     let dirty = t.apply_tool_progress_prepared(
                         &session_id,
                         &assistant_message_id,
@@ -543,10 +544,15 @@ impl App {
                         raw_metadata.as_deref(),
                         &mut prepared,
                     );
-                    (dirty, dirty.is_some())
+                    // `session.tool.progress` only updates a running tool's metadata; parent
+                    // subagent cards read only message headers, tool status, and `summary.input`,
+                    // so only structural edits (such as unpacking a cold chunk) can change them.
+                    let structural =
+                        t.messages.len() != len_before || t.cold_chunks().len() != cold_before;
+                    (dirty, (dirty.is_some(), structural))
                 },
             )
-            .unwrap_or((false, false));
+            .map_or((false, false), |((dirty, structural), cs)| (dirty, cs && structural));
         if let Some(leftover) = prepared
             && (raw_metadata.as_ref().is_some_and(|r| r.len() >= LARGE_RAW_META_DROP_BYTES)
                 || leftover.heap_bytes() >= LARGE_RAW_META_DROP_BYTES)
