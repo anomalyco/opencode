@@ -3,10 +3,6 @@
 //! notifications from `apps/web/boot.js` and rendering the native `oc-2` **Update ready**
 //! toast + **Update** titlebar pill in place of any standalone HTML banner.
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-#[path = "web_updater/md_images_split.rs"]
-mod md_images_split;
-
 use std::cell::{Cell, RefCell};
 
 use opencode_i18n::t;
@@ -271,12 +267,6 @@ impl Feature<App> for UpdaterFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&WEB_UPDATER);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            // Hosted here because `UpdaterFeature` is registered unconditionally on `wasm32` in `kernel.rs:232` with no new poll system.
-            builder.add_setup("markdown_images.waker", md_images_split::setup_waker);
-            builder.add_close("markdown_images.close", md_images_split::on_close);
-        }
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "web_updater.poll", |s, _, _| {
             if !s.kernel.slots.untracked(&WEB_UPDATER).listener_attached {
                 ensure_js_listener((*s.waker).clone());

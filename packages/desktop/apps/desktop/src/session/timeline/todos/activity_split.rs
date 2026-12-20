@@ -1,14 +1,14 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("file_tools")]`) for `session_view`'s
-//! file, fallback, and script tool-card renderers (`tools/files{,/render,/caches}.rs`,
-//! `tools/fallback.rs`, and `tools/script.rs::changes`).
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("activity_rows")]`) for
+//! `session_view`'s timeline activity event rows (`activity/event_row.rs` rendering bodies and
+//! `activity/shell_event.rs`).
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
-//! unsplit web builds bypass this module completely. `BackgroundNoticeFeature::register` installs
-//! the `setup_waker` and `on_close` hooks before Frame 0 so the first mounted file, script-change,
-//! `shut_files`, or patchless-fallback card queues a single coalesced `jobs.poll` pass via
-//! `App::deliverer()`, downloads `file_tools`, installs the `Copy` function-pointer hook table
-//! inside `session_view`, advances the readiness tokens, and invalidates cached memos once if any
-//! unloaded placeholder rendered.
+//! unsplit web builds bypass this module completely. `TimelineExtrasFeature::register` (registered
+//! unconditionally on `wasm32`) installs the `setup_waker` and `on_close`
+//! hooks before Frame 0 with no new scheduled poll system. The first visible shell-event or
+//! subagent row queues a single coalesced `jobs.poll` pass via `App::deliverer()`, downloads
+//! `activity_rows`, installs the `Copy` function-pointer hook table inside `session_view`,
+//! advances the readiness tokens, and invalidates cached memos once if any placeholder rendered.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -23,6 +23,7 @@ use opencode_kernel::Slot;
 use rune::split::{SplitSlot, slot};
 use rune::tracked::Paused;
 use rune::{Tracked, Tx, WakeKey, Waker};
+use session_view::activity::event_row::ActivityRowsLoadState;
 use session_view::diagram::DetailsSplitBridge;
 
 use crate::App;
@@ -31,62 +32,61 @@ use crate::surfaces::split::{
     LoadPhase, reload_browser_page, slot_failed_stale, toast_load_failure, wake_app,
 };
 
-/// Unique even ASCII `WakeKey` (`b"file_top"`, LSB `0`, disjoint from `cold_pack`'s odd `| 1`
-/// hashed keys, dynamic `0x0100_...`/`0x0200_...`/`0xD100_...` allocators, and all other split
+/// Unique even ASCII `WakeKey` (`b"act_rowp"`, LSB `0`, disjoint from `cold_pack`'s odd `| 1`
+/// hashed keys, dynamic `0x0100_...`/`0x0200_...`/`0xD1..=0xD3` allocators, and all other split
 /// wake keys).
-const FILE_TOOLS_WAKE_KEY: WakeKey = WakeKey::new(0x6669_6c65_5f74_6f70);
-const SURFACE_NAME: &str = "file changes";
+const ACTIVITY_ROWS_WAKE_KEY: WakeKey = WakeKey::new(0x6163_745f_726f_7770);
+const SURFACE_NAME: &str = "activity rows";
 
-/// Per-window split slot (`0` new `App` fields; populated lazily on first file-tool card request).
-static FILE_TOOLS_SPLIT: Slot<FileToolsSplit> = Slot::new_untracked_mut();
+/// Per-window split slot (`0` new `App` fields; populated lazily on first activity-row request).
+static ACTIVITY_ROWS_SPLIT: Slot<ActivityRowsSplit> = Slot::new_untracked_mut();
 
 thread_local! {
     static HOST_WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) };
     static CLOSED: Cell<bool> = const { Cell::new(false) };
+    static WAKE_ARMED: Cell<bool> = const { Cell::new(false) };
     static NEEDS_CANCEL_WAKE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// `Copy` vtable containing the hook installer returned across `#[rune::split("file_tools")]`.
+/// `Copy` vtable containing the hook installer returned across `#[rune::split("activity_rows")]`.
 #[derive(Clone, Copy)]
-pub(super) struct FileToolsModule {
+pub(super) struct ActivityRowsModule {
     install_hooks: fn() -> bool,
 }
 
 fn install_hooks_impl() -> bool {
-    DetailsSplitBridge::install_file_tools_hooks::<App>()
+    DetailsSplitBridge::activity_rows_install::<App>()
 }
 
-fn build_module() -> FileToolsModule {
-    FileToolsModule { install_hooks: install_hooks_impl }
+fn build_module() -> ActivityRowsModule {
+    ActivityRowsModule { install_hooks: install_hooks_impl }
 }
 
 mod loader {
-    use super::{FileToolsModule, build_module};
+    use super::{ActivityRowsModule, build_module};
 
-    #[rune::split("file_tools")]
-    pub(super) async fn load_file_tools_module() -> FileToolsModule {
+    #[rune::split("activity_rows")]
+    pub(super) async fn load_activity_rows_module() -> ActivityRowsModule {
         build_module()
     }
 }
 
-struct FileToolsSplit {
-    slot: SplitSlot<FileToolsModule>,
+struct ActivityRowsSplit {
+    slot: SplitSlot<ActivityRowsModule>,
     phase: LoadPhase,
     schedule_poll: Option<Waker>,
     wake_gate: Arc<WakeGate>,
-    wake_armed: Cell<bool>,
     stale_waker_set: bool,
     failure_toast_shown: bool,
 }
 
-impl Default for FileToolsSplit {
+impl Default for ActivityRowsSplit {
     fn default() -> Self {
         Self {
-            slot: slot(loader::load_file_tools_module).with_wake_key(FILE_TOOLS_WAKE_KEY),
+            slot: slot(loader::load_activity_rows_module).with_wake_key(ACTIVITY_ROWS_WAKE_KEY),
             phase: LoadPhase::Idle,
             schedule_poll: None,
             wake_gate: Arc::default(),
-            wake_armed: Cell::new(false),
             stale_waker_set: false,
             failure_toast_shown: false,
         }
@@ -97,25 +97,25 @@ impl Default for FileToolsSplit {
 enum Outcome {
     Pending,
     Failed { stale: bool, show_toast: bool },
-    Ready,
+    Ready(ActivityRowsModule),
 }
 
-fn slot_ref(s: &App) -> Option<&FileToolsSplit> {
-    s.kernel.slots.try_untracked(&FILE_TOOLS_SPLIT)
+fn slot_ref(s: &App) -> Option<&ActivityRowsSplit> {
+    s.kernel.slots.try_untracked(&ACTIVITY_ROWS_SPLIT)
 }
 
-fn slot_mut(s: &mut App) -> Option<&mut FileToolsSplit> {
-    s.kernel.slots.try_get_mut_untracked(&FILE_TOOLS_SPLIT)
+fn slot_mut(s: &mut App) -> Option<&mut ActivityRowsSplit> {
+    s.kernel.slots.try_get_mut_untracked(&ACTIVITY_ROWS_SPLIT)
 }
 
-fn slot_init(s: &mut App) -> &mut FileToolsSplit {
-    s.kernel.slots.get_or_default_mut_untracked(&FILE_TOOLS_SPLIT)
+fn slot_init(s: &mut App) -> &mut ActivityRowsSplit {
+    s.kernel.slots.get_or_default_mut_untracked(&ACTIVITY_ROWS_SPLIT)
 }
 
 #[derive(Default)]
 struct WakeGate {
-    next_gen: AtomicU64,
-    armed_gen: AtomicU64,
+    next_id: AtomicU64,
+    armed_id: AtomicU64,
     bits: AtomicU64,
     failed: AtomicBool,
 }
@@ -124,18 +124,18 @@ impl WakeGate {
     fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
         let same = self.bits.load(Ordering::Acquire) == bits;
         if same
-            && (self.armed_gen.load(Ordering::Acquire) != 0
+            && (self.armed_id.load(Ordering::Acquire) != 0
                 || (self.failed.load(Ordering::Acquire) && !now_past_due))
         {
             return None;
         }
-        let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let mut id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         if id == 0 {
-            id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         }
         self.bits.store(bits, Ordering::Release);
         self.failed.store(false, Ordering::Release);
-        self.armed_gen.store(id, Ordering::Release);
+        self.armed_id.store(id, Ordering::Release);
         Some(id)
     }
 
@@ -146,12 +146,12 @@ impl WakeGate {
     }
 
     fn disarm(&self) {
-        self.armed_gen.store(0, Ordering::Release);
+        self.armed_id.store(0, Ordering::Release);
         self.failed.store(false, Ordering::Release);
     }
 
     fn take_fired(&self, id: u64) -> bool {
-        self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.armed_id.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 }
 
@@ -216,27 +216,25 @@ fn wake_from_session_view() {
     }
 }
 
-fn reload_file_tools(host: &mut dyn Any) {
+fn reload_activity_rows(host: &mut dyn Any) {
     if !reload_browser_page() && let Some(s) = host.downcast_mut::<App>() {
         toast_load_failure(s, SURFACE_NAME, true);
     }
 }
 
-fn cancel_wake_only(s: &mut App, tx: &mut Tx) {
-    if !CLOSED.get() {
+fn drain_cancel_wake(s: &mut App, tx: &mut Tx) {
+    if !CLOSED.get() || !NEEDS_CANCEL_WAKE.replace(false) {
         return;
     }
-    if NEEDS_CANCEL_WAKE.replace(false) {
-        if let Some(st) = slot_ref(s) {
-            st.wake_armed.set(false);
-            st.wake_gate.disarm();
-        }
-        tx.cancel_wake(FILE_TOOLS_WAKE_KEY);
+    if let Some(st) = slot_ref(s) {
+        st.wake_gate.disarm();
     }
+    WAKE_ARMED.set(false);
+    tx.cancel_wake(ACTIVITY_ROWS_WAKE_KEY);
 }
 
-/// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 so cold-start file,
-/// script-change, and fallback card renders trigger loading without a new scheduled poll system.
+/// Wires the `jobs.poll`-backed `App::deliverer()` waker and `wire_recovery_for::<App>` before
+/// Frame 0 so cold-start activity rows trigger loading without a new scheduled poll system.
 pub(super) fn setup_waker(s: &mut App, waker: Waker) {
     CLOSED.set(false);
     NEEDS_CANCEL_WAKE.set(false);
@@ -250,49 +248,48 @@ pub(super) fn setup_waker(s: &mut App, waker: Waker) {
         st.schedule_poll = Some(Arc::clone(&schedule));
         st.stale_waker_set = true;
         st.slot.set_waker(Arc::clone(&schedule));
-        if let LoadPhase::Failed { stale } = st.phase {
-            DetailsSplitBridge::set_file_tools_failed(stale);
-        }
-        let waiting_retry = st.slot.is_waiting_retry();
-        let active_or_requested = (st.phase.is_requested() || st.slot.is_loading()) && !waiting_retry;
         st.phase != LoadPhase::Initialized
-            && (active_or_requested
-                || waiting_retry
+            && (st.phase.is_requested()
+                || st.slot.is_loading()
+                || st.slot.is_waiting_retry()
                 || st.slot.value().is_some()
                 || slot_failed_stale(&st.slot).is_some())
     } else {
         false
     };
-    DetailsSplitBridge::register_file_tools_host::<App>(wake_from_session_view, reload_file_tools);
-    if pending_slot || DetailsSplitBridge::has_file_tools_request() {
+    DetailsSplitBridge::activity_rows_register_host::<App>(
+        wake_from_session_view,
+        reload_activity_rows,
+    );
+    if pending_slot || DetailsSplitBridge::activity_rows_has_request() {
         schedule();
     }
 }
 
 pub(super) fn on_close(s: &mut App) {
     HOST_WAKE.with(|cell| *cell.borrow_mut() = None);
-    let _discarded = DetailsSplitBridge::take_file_tools_requests();
-    let _discarded_deferred = DetailsSplitBridge::take_file_tools_deferred();
+    let _discarded = DetailsSplitBridge::activity_rows_take_requests();
     CLOSED.set(true);
-    let needs_cancel = if let Some(st) = slot_mut(s) {
-        let armed = st.wake_armed.replace(false);
-        let has_next = st.slot.next_wake_at().is_some();
+    let had_slot_wake = if let Some(st) = slot_mut(s) {
         st.wake_gate.disarm();
         st.slot.clear_waker();
         st.schedule_poll = None;
-        armed || has_next
+        st.slot.next_wake_at().is_some()
     } else {
         false
     };
-    NEEDS_CANCEL_WAKE.set(needs_cancel);
-    if needs_cancel {
+    let had_wake = WAKE_ARMED.get() || had_slot_wake;
+    if had_wake && !NEEDS_CANCEL_WAKE.replace(true) {
         let _paused = Paused::new();
-        s.later(Box::new(cancel_wake_only));
+        s.later(Box::new(drain_cancel_wake));
     }
 }
 
 fn ensure_waker(s: &mut App) {
-    DetailsSplitBridge::register_file_tools_host::<App>(wake_from_session_view, reload_file_tools);
+    DetailsSplitBridge::activity_rows_register_host::<App>(
+        wake_from_session_view,
+        reload_activity_rows,
+    );
     let (needs_poll, needs_stale) = slot_ref(s)
         .map_or((true, true), |st| (st.schedule_poll.is_none(), !st.stale_waker_set));
     if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() {
@@ -317,20 +314,21 @@ fn ensure_waker(s: &mut App) {
 fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
     let valid = due.filter(|d| d.is_finite());
     if let Some(st) = slot_ref(s) {
-        st.wake_armed.set(valid.is_some());
         match st.schedule_poll.as_ref() {
             Some(schedule) => arm_deadline(&st.wake_gate, schedule, valid, now),
             None => st.wake_gate.disarm(),
         }
     }
     if let Some(d) = valid {
-        tx.wake_at_key(FILE_TOOLS_WAKE_KEY, d);
+        WAKE_ARMED.set(true);
+        tx.wake_at_key(ACTIVITY_ROWS_WAKE_KEY, d);
     } else {
-        tx.cancel_wake(FILE_TOOLS_WAKE_KEY);
+        WAKE_ARMED.set(false);
+        tx.cancel_wake(ACTIVITY_ROWS_WAKE_KEY);
     }
 }
 
-fn drive_requested(st: &mut FileToolsSplit, tx: &mut Tx) -> bool {
+fn drive_requested(st: &mut ActivityRowsSplit, tx: &mut Tx) -> bool {
     let LoadPhase::Requested { retry } = st.phase else { return false };
     if st.slot.is_waiting_retry() {
         return false;
@@ -346,40 +344,33 @@ fn drive_requested(st: &mut FileToolsSplit, tx: &mut Tx) -> bool {
     false
 }
 
-fn record_failure(
-    st: &mut FileToolsSplit,
-    stale: bool,
-    changed: bool,
-) -> (bool, Outcome, Option<FileToolsModule>) {
+fn record_failure(st: &mut ActivityRowsSplit, stale: bool, changed: bool) -> (bool, Outcome) {
     let transitioned = st.phase != LoadPhase::Failed { stale };
     st.phase = LoadPhase::Failed { stale };
     st.wake_gate.disarm();
-    DetailsSplitBridge::set_file_tools_failed(stale);
+    DetailsSplitBridge::activity_rows_set_state(ActivityRowsLoadState::Failed { stale });
     let show_toast = transitioned && !st.failure_toast_shown;
     st.failure_toast_shown |= show_toast;
-    (changed || transitioned, Outcome::Failed { stale, show_toast }, None)
+    (changed || transitioned, Outcome::Failed { stale, show_toast })
 }
 
-fn step_slot(
-    s: &mut App,
-    load_req: bool,
-    retry_req: bool,
-    tx: &mut Tx,
-) -> (bool, Outcome, Option<FileToolsModule>) {
+fn step_slot(s: &mut App, load_req: bool, retry_req: bool, tx: &mut Tx) -> (bool, Outcome) {
     let st = slot_init(s);
-    if matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true) {
+    if matches!(st.phase, LoadPhase::Failed { stale: true })
+        || slot_failed_stale(&st.slot) == Some(true)
+    {
         return record_failure(st, true, false);
     }
     let mut changed = false;
     if st.phase == LoadPhase::Idle && load_req {
         st.phase = LoadPhase::Requested { retry: false };
-        DetailsSplitBridge::set_file_tools_loading();
+        DetailsSplitBridge::activity_rows_set_state(ActivityRowsLoadState::Loading);
         changed = true;
     } else if retry_req && matches!(st.phase, LoadPhase::Failed { stale: false }) {
         st.failure_toast_shown = false;
         st.wake_gate.disarm();
         st.phase = LoadPhase::Requested { retry: true };
-        DetailsSplitBridge::set_file_tools_loading();
+        DetailsSplitBridge::activity_rows_set_state(ActivityRowsLoadState::Loading);
         changed = true;
     }
     let drove = drive_requested(st, tx);
@@ -387,22 +378,19 @@ fn step_slot(
     if !drove && (st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.value().is_some()) {
         changed |= st.slot.poll(tx);
     }
-    if st.slot.next_wake_at().is_some() {
-        st.wake_armed.set(true);
-    }
     if let Some(module) = st.slot.value().copied() {
         st.phase = LoadPhase::Initialized;
         st.failure_toast_shown = false;
         st.wake_gate.disarm();
-        return (true, Outcome::Ready, Some(module));
+        return (true, Outcome::Ready(module));
     }
     if let Some(stale) = slot_failed_stale(&st.slot) {
         return record_failure(st, stale, changed);
     }
-    (changed, Outcome::Pending, None)
+    (changed, Outcome::Pending)
 }
 
-fn needs_poll_step(st: Option<&FileToolsSplit>, load_req: bool, retry_req: bool, now: f64) -> bool {
+fn needs_poll_step(st: Option<&ActivityRowsSplit>, load_req: bool, retry_req: bool, now: f64) -> bool {
     let Some(st) = st else { return load_req || retry_req };
     if st.phase == LoadPhase::Initialized {
         return false;
@@ -427,18 +415,11 @@ fn needs_poll_step(st: Option<&FileToolsSplit>, load_req: bool, retry_req: bool,
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if CLOSED.get() {
-        let _discarded = DetailsSplitBridge::take_file_tools_requests();
-        let _discarded_deferred = DetailsSplitBridge::take_file_tools_deferred();
-        if NEEDS_CANCEL_WAKE.replace(false) {
-            if let Some(st) = slot_ref(s) {
-                st.wake_armed.set(false);
-                st.wake_gate.disarm();
-            }
-            tx.cancel_wake(FILE_TOOLS_WAKE_KEY);
-        }
+        let _discarded = DetailsSplitBridge::activity_rows_take_requests();
+        drain_cancel_wake(s, tx);
         return false;
     }
-    let (load_req, retry_req) = DetailsSplitBridge::take_file_tools_requests();
+    let (load_req, retry_req) = DetailsSplitBridge::activity_rows_take_requests();
     let now = tx.clock();
     if !needs_poll_step(slot_ref(s), load_req, retry_req, now) {
         let rearm = slot_ref(s)
@@ -448,15 +429,13 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     ensure_waker(s);
-    let (changed, outcome, module) = step_slot(s, load_req, retry_req, tx);
+    let (changed, outcome) = step_slot(s, load_req, retry_req, tx);
     match outcome {
-        Outcome::Ready => {
-            if let Some(module) = module {
-                let deferred = (module.install_hooks)();
-                DetailsSplitBridge::set_file_tools_ready();
-                if deferred {
-                    tx.invalidate_memos_by_prefix("");
-                }
+        Outcome::Ready(module) => {
+            let deferred = (module.install_hooks)();
+            DetailsSplitBridge::activity_rows_set_state(ActivityRowsLoadState::Ready);
+            if deferred {
+                tx.invalidate_memos_by_prefix("");
             }
             sync_wake(s, tx, None, tx.clock());
             tx.instant();
@@ -469,10 +448,6 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 toast_load_failure(s, SURFACE_NAME, stale);
             }
             if changed {
-                if DetailsSplitBridge::has_file_tools_deferred() {
-                    tx.invalidate_memos_by_prefix("");
-                    tx.instant();
-                }
                 wake_app(s);
             }
             changed

@@ -3,7 +3,7 @@
 //! cache (`tools/diff_cache{,/chunks,/key,/plans}.rs`), and turn-diff card view (`turn_diff.rs`).
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
-//! unsplit web builds bypass this module completely. `StripMotionFeature::register` installs the
+//! unsplit web builds bypass this module completely. `TimelineExtrasFeature::register` installs the
 //! `setup_waker` hook before Frame 0 so the first expanded inline diff or visible turn-diff card
 //! queues a single coalesced `jobs.poll` pass via `App::deliverer()`, downloads `diff_render`,
 //! installs the `Copy` function-pointer hook tables inside `session_view`, advances the readiness

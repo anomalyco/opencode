@@ -1,8 +1,5 @@
 //! Desktop host adapter for `opencode-feature-mcp` (`features/mcp`).
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod activity_split;
-
 #[cfg(feature = "perf-monitor")]
 pub use opencode_feature_mcp::Detail;
 pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, view};
@@ -205,12 +202,6 @@ impl Feature<App> for McpFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&MCP);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            // Hosted here because `McpFeature` is registered unconditionally on `wasm32` in `kernel.rs:249` with no new poll system.
-            builder.add_setup("activity_rows.waker", activity_split::setup_waker);
-            builder.add_close("activity_rows.close", activity_split::on_close);
-        }
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "mcp.toggle",
