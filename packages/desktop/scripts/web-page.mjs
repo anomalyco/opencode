@@ -701,6 +701,8 @@ for (const asset of [
   "fonts/OpenMono-Bold.woff2",
   "fonts/OpenMono-Italic.woff2",
   "fonts/OpenMono-Icons.woff2",
+  "fonts/CommitMono-400-Regular.woff2", "fonts/CommitMono-700-Regular.woff2",
+  "fonts/CommitMono-400-Italic.woff2", "fonts/CommitMono-700-Italic.woff2",
 ]) {
   const file = join(out, asset)
   if (existsSync(file)) hasher.update(`\0${asset}\0`).update(readFileSync(file))
