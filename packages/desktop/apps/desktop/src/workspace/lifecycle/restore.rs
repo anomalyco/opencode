@@ -148,7 +148,7 @@ struct CleanPersistTick { tracked_epoch: (u64, u64), checkout_ver: u64, async_ou
 struct SidePersistCache {
     hot: SideWriteTrack, rest: SideWriteTrack, preview_liveness: Cell<Option<[u64; 9]>>, clean_tick: Cell<Option<CleanPersistTick>>,
     scroll_defer: Cell<ScrollDefer>, last_urgent: Cell<Option<UrgentPersistVer>>, prev_focused: Cell<bool>,
-    async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>,
+    async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>, place_wait_wake: Cell<Option<f64>>,
 }
 
 impl SidePersistCache {
@@ -445,8 +445,9 @@ impl RestoreHost for App {
     fn reopen_place(&mut self, id: &str) { self.timeline_fx.ends.reopen(id); }
     fn place_due(&self, id: &str) -> bool { self.timeline_fx.ends.due(id) }
     fn place_due_row(&self, id: &str) -> Option<&str> { self.timeline_fx.ends.due_row(id) }
-    fn land_place(&mut self, id: &str, tx: &mut Tx) { self.timeline_fx.ends.land(id, tx); }
-    fn wait_place(&mut self, id: &str, now: f64) -> bool { self.timeline_fx.ends.wait(id, now) }
+    fn land_place(&mut self, id: &str, tx: &mut Tx) { if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) { self.timeline_fx.ends.land(id, tx); host::cancel_place_wait_wake(self, tx); } }
+    fn wait_place(&mut self, id: &str, now: f64) -> Option<f64> { rune::Tracked::untracked(&self.timeline_fx.ends).peek_wait(id, now).unwrap_or_else(|| self.timeline_fx.ends.wait_deadline(id, now)) }
+    fn place_wait_wake(&self) -> Option<&Cell<Option<f64>>> { self.kernel.slots.try_untracked(&SIDE_PERSIST).map(|c| &c.place_wait_wake) }
     fn timeline_place(&self, id: &str) -> Option<(String, f32)> { self.timeline_fx.ends.place(id) }
     fn timeline_places(&self, sessions: &[&str]) -> Vec<Place> { self.timeline_fx.ends.places(sessions.iter().copied()) }
 
