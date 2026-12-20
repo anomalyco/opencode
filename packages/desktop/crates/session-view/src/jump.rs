@@ -311,13 +311,26 @@ impl Ends {
     /// The row session `id`'s coming place waits for.
     pub fn due_row(&self, id: &str) -> Option<&str> { self.returning.due().filter(|(due, _)| *due == id).map(|(_, row)| row) }
 
+    /// Read-only probe for [`Self::wait_deadline`]: returns `Some(Some(deadline))` while session
+    /// `id` is already waiting strictly before its finite give-up deadline, `Some(None)` when `id`
+    /// has no pending place (no mutation needed), and `None` when [`Self::wait_deadline`] must run
+    /// to transition `returning` (`Due -> Waiting`/`GiveUp` or expired `Waiting -> GiveUp`).
+    pub fn peek_wait(&self, id: &str, now: f64) -> Option<Option<f64>> {
+        self.returning.peek_wait(id, now)
+    }
+
     /// A poll at `now` found session `id`'s row missing: true while its place waits on (read the
-    /// page above, and poll again soon), false once it's given up and the timeline follows its end.
-    pub fn wait(&mut self, id: &str, now: f64) -> bool {
+    /// page above, and wake at the exact give-up deadline), false once it's given up and the
+    /// timeline follows its end.
+    pub fn wait(&mut self, id: &str, now: f64) -> bool { self.wait_deadline(id, now).is_some() }
+
+    /// A poll at `now` found session `id`'s row missing: returns the exact finite give-up deadline
+    /// (`> now`) while its place waits on, or `None` once it is given up or not due.
+    pub fn wait_deadline(&mut self, id: &str, now: f64) -> Option<f64> {
         match returning::step(&mut self.returning, returning::Event::Missing { session: id, now }) {
-            Some(returning::Effect::ReadOn) => true,
-            Some(returning::Effect::GiveUp) => { self.forget(id); false }
-            _ => false,
+            Some(returning::Effect::ReadOn) => self.returning.deadline(),
+            Some(returning::Effect::GiveUp) => { self.forget(id); None }
+            _ => None,
         }
     }
 
