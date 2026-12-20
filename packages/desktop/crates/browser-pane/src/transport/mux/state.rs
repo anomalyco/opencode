@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -64,7 +64,7 @@ pub(super) struct ClientEntry {
     pub(super) waker: Option<Waker>,
     pub(super) profile: Option<PathBuf>,
     pub(super) preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
-    pub(super) cpu_pixels_mode: Arc<AtomicBool>,
+    pub(super) cpu_pixels_mode: Arc<AtomicU8>,
     #[cfg(target_os = "linux")]
     pub(super) dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
     pub(super) cpu_slots: Arc<Mutex<Option<Arc<SharedCpuSlots>>>>,
@@ -315,7 +315,7 @@ pub(super) struct MuxEffects {
     pub(super) remove_shared_surfaces: Vec<u64>,
     pub(super) clear_all_shared_surfaces: bool,
     pub(super) sync_tab_surfaces: bool,
-    pub(super) ensure_tab_list_surfaces: Vec<(Surfaces, Arc<AtomicBool>, Vec<u64>)>,
+    pub(super) ensure_tab_list_surfaces: Vec<(Surfaces, Arc<AtomicU8>, Vec<u64>)>,
     pub(super) release_tabs: Vec<u64>,
     pub(super) detached_clients: Vec<DetachedClientCleanup>,
     pub(super) teardown_last: Option<LastClientTeardown>,
