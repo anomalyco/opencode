@@ -42,6 +42,27 @@ pub fn try_block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
 /// waker (zero per-call heap allocation on the non-reentrant fast path).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut out = None;
+    {
+        let poll = std::pin::pin!(std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
+            Poll::Ready(value) => {
+                out = Some(value);
+                Poll::Ready(())
+            }
+            Poll::Pending => Poll::Pending,
+        }));
+        block_on_dyn(poll);
+    }
+    let Some(value) = out else {
+        unreachable!("block_on_dyn completed without output");
+    };
+    value
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn block_on_dyn(mut fut: Pin<&mut dyn Future<Output = ()>>) {
     use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,10 +120,9 @@ pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
     // Clear any stale notification once with Acquire ordering before entering the poll loop.
     let _ = signal.notified.swap(false, Ordering::Acquire);
     let mut cx = Context::from_waker(waker);
-    let mut fut = std::pin::pin!(fut);
     loop {
         match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(out) => return out,
+            Poll::Ready(()) => return,
             Poll::Pending => {
                 while !signal.notified.swap(false, Ordering::Acquire) {
                     std::thread::park();
