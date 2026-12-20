@@ -255,8 +255,76 @@ fn ordered_selection(selection: Range) -> ((u32, u32), Option<DiffSide>, Option<
     ((start, end), side, end_side.filter(|&s| Some(s) != side))
 }
 
+enum CardSync<'a> {
+    Update { id: &'a str, comment: &'a str },
+    Remove(&'a str),
+    Clear,
+}
+
+fn composer_holds_for_server(s: &App, server: &ServerKey, sid: &str) -> bool {
+    let same = crate::servers::runtime::same_peer_key;
+    if let Some(r) = s.kernel.slots.try_untracked(&crate::restore::RESTORE)
+        && let Some(shown) = r.shown.as_deref()
+    {
+        return shown == sid
+            && r.shown_server().map_or_else(|| s.is_active_comment_server(server), |ss| same(ss, server));
+    }
+    s.active_session_id() == Some(sid) && s.is_active_comment_server(server)
+}
+
+fn sync_parked_quote_cards(s: &mut App, server: &ServerKey, sid: &str, op: CardSync<'_>) {
+    let same = crate::servers::runtime::same_peer_key;
+    if s.checkout.resolve_server(server).is_none() { return; }
+    let needs_write = s.kernel.slots.try_untracked(&crate::restore::RESTORE).is_some_and(|r| {
+        let Some(parked) = r.parked.get(sid) else { return false };
+        let owner_ok = r.draft_owner(sid).map_or_else(|| same(s.checkout.active_untracked(), server), |o| same(o, server));
+        if !owner_ok { return false; }
+        match op {
+            CardSync::Update { id, .. } | CardSync::Remove(id) => {
+                parked.quotes.iter().any(|c| c.file().is_some_and(|f| f.id.as_deref() == Some(id)))
+            }
+            CardSync::Clear => parked.quotes.iter().any(|c| c.file().is_some_and(|f| f.id.is_some())),
+        }
+    });
+    if !needs_write { return; }
+    let drop_parked = {
+        let r = s.kernel.slots.get_mut(&crate::restore::RESTORE);
+        let Some(parked) = r.parked.get_mut(sid) else { return };
+        let mut changed = false;
+        match op {
+            CardSync::Update { id, comment } => {
+                for q in &mut parked.quotes {
+                    if let PromptComment::File(f) = q && f.id.as_deref() == Some(id) {
+                        comment.clone_into(&mut f.comment);
+                        changed = true;
+                    }
+                }
+            }
+            CardSync::Remove(id) => {
+                let before = parked.quotes.len();
+                parked.quotes.retain(|c| c.file().is_none_or(|f| f.id.as_deref() != Some(id)));
+                changed = parked.quotes.len() != before;
+            }
+            CardSync::Clear => {
+                let before = parked.quotes.len();
+                parked.quotes.retain(|c| c.file().is_none_or(|f| f.id.is_none()));
+                changed = parked.quotes.len() != before;
+            }
+        }
+        if !changed { return; }
+        let is_empty = parked.is_empty();
+        if is_empty {
+            let text = r.draft_text_owned(sid).unwrap_or_default();
+            if r.parked.get(sid).is_some_and(|p| !p.worth_keeping(&text)) {
+                Some((text, r.parked.remove(sid).unwrap_or_default()))
+            } else { r.note_parked_drafts_changed(); None }
+        } else { r.note_parked_drafts_changed(); None }
+    };
+    if let Some((text, remaining)) = drop_parked { s.park_draft(sid.to_owned(), text, remaining); }
+}
+
 fn upsert_pending_quote_card(s: &mut App, args: &AddCommentArgs) {
-    if s.active_session_id() != Some(args.sid.as_str()) || !s.is_active_comment_server(&args.server) { return; }
+    if !composer_holds_for_server(s, &args.server, &args.sid) { return; }
     let (lines, side, end_side) = ordered_selection(args.selection);
     let q = s.kernel.slots.get_mut(&crate::quote::QUOTE);
     for item in &mut q.items {
@@ -273,8 +341,11 @@ fn upsert_pending_quote_card(s: &mut App, args: &AddCommentArgs) {
     });
 }
 
-fn remove_active_quote_card(s: &mut App, server: &ServerKey, sid: &str, id: &str) {
-    if s.active_session_id() != Some(sid) || !s.is_active_comment_server(server) { return; }
+fn remove_quote_card(s: &mut App, server: &ServerKey, sid: &str, id: &str) {
+    if !composer_holds_for_server(s, server, sid) {
+        sync_parked_quote_cards(s, server, sid, CardSync::Remove(id));
+        return;
+    }
     let removed_key = s.kernel.slots.get(&crate::quote::QUOTE).items.iter()
         .find(|q| q.comment.file().is_some_and(|f| f.id.as_deref() == Some(id))).map(|q| q.key);
     if let Some(key) = removed_key {
@@ -317,7 +388,7 @@ pub(super) fn add_comment_unloaded(s: &mut App, args: AddCommentArgs, tx: &mut T
         entry.focused.retain(|(esid, _)| *esid != sid);
         (evicted_out, st.phase == LoadPhase::Idle && st.slot.is_idle())
     };
-    if let Some((esrv, esid, eid)) = evicted { remove_active_quote_card(s, &esrv, &esid, &eid); }
+    if let Some((esrv, esid, eid)) = evicted { remove_quote_card(s, &esrv, &esid, &eid); }
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     if should_load { request_load(s, false, false, Some(tx)); }
 }
@@ -335,12 +406,14 @@ pub(super) fn update_comment_unloaded(s: &mut App, server: &ServerKey, sid: &str
         }
     };
     if updated {
-        if s.active_session_id() == Some(sid) && s.is_active_comment_server(server) {
+        if composer_holds_for_server(s, server, sid) {
             for item in &mut s.kernel.slots.get_mut(&crate::quote::QUOTE).items {
                 if let PromptComment::File(f) = &mut item.comment && f.id.as_deref() == Some(id) {
                     f.comment.clone_from(&comment);
                 }
             }
+        } else {
+            sync_parked_quote_cards(s, server, sid, CardSync::Update { id, comment: &comment });
         }
         s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     }
@@ -414,13 +487,16 @@ pub(super) fn remove_comment_unloaded(s: &mut App, server: &ServerKey, sid: &str
         st.lazy.saved_load_requested = true;
         need_load = st.phase == LoadPhase::Idle && st.slot.is_idle();
     }
-    remove_active_quote_card(s, server, sid, id);
+    remove_quote_card(s, server, sid, id);
     if need_load { request_load(s, false, false, None); }
 }
 
 pub(super) fn clear_comments_unloaded(s: &mut App, server: &ServerKey, sid: &str) {
     if prune_lc_ops(s, server, sid, None) {
         s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
+    }
+    if !composer_holds_for_server(s, server, sid) {
+        sync_parked_quote_cards(s, server, sid, CardSync::Clear);
     }
     if maybe_has_saved_rows(s) {
         s.kernel.slots.get_mut(&LINE_COMMENTS).record_cleared_session(
