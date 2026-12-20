@@ -1,6 +1,14 @@
 //! Desktop host adapter for `opencode-feature-mcp` (`features/mcp`).
 
-pub use opencode_feature_mcp::*;
+#[cfg(feature = "perf-monitor")]
+pub use opencode_feature_mcp::Detail;
+pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, view};
+
+use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_mcp::sign_in;
+use opencode_feature_mcp::{Mcp, McpHost, McpJob, McpRequest};
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::McpServer;
@@ -119,20 +127,33 @@ impl McpHost for App {
     }
 }
 
+/// Reads `dir`'s MCP servers again on `server` without coercing `s` to `&mut dyn McpHost`.
+pub fn sync_on(s: &mut App, server: &ServerKey, dir: &str) {
+    crate::connect::split::spawn_mcp_job_on(
+        s,
+        server,
+        McpJob::Server {
+            delay: Duration::ZERO,
+            request: McpRequest::ListServers { dir: dir.to_owned() },
+        },
+    );
+}
+
 impl App {
-    /// `dir`'s servers by name, once read.
+    /// `dir`'s servers by name, once read, reading `MCP` directly without coercing to `dyn McpHost`.
     pub(crate) fn mcp_servers(&self, dir: &str) -> Option<&[McpServer]> {
-        servers(self, dir)
+        self.kernel.slots.get(&MCP).servers_on(crate::servers::runtime::active(self), dir)
     }
 
-    /// Reads `dir`'s servers again.
+    /// Reads `dir`'s servers again without coercing to `dyn McpHost`.
     pub(crate) fn sync_mcp(&mut self, dir: &str) {
-        sync(self, dir);
+        let server = crate::servers::runtime::active(self).clone();
+        sync_on(self, &server, dir);
     }
 
     /// The toggles in flight in `dir`, which a new session there waits for (`toggling`).
     pub(crate) fn mcp_toggling_in(&self, dir: &str) -> Vec<Attempt> {
-        toggling_in(self, dir)
+        self.kernel.slots.get(&MCP).toggling_in_on(crate::servers::runtime::active(self), dir)
     }
 
     /// Opens the MCPs dialog on the open session's or draft's folder, or closes it.
