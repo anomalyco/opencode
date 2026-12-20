@@ -1,6 +1,8 @@
 //! Desktop host adapter for `opencode-feature-mcp` (`features/mcp`).
 
-pub use opencode_feature_mcp::{Detail, OVERLAY_ID, SIGN_IN_OVERLAY_ID, view};
+#[cfg(feature = "perf-monitor")]
+pub use opencode_feature_mcp::Detail;
+pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, view};
 
 use std::time::Duration;
 

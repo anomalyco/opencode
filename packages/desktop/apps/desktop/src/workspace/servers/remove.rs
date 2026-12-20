@@ -24,6 +24,7 @@ pub enum State {
 
 pub enum Event {
     Asked { url: String, label: String },
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     Cancelled,
     Confirmed,
 }
@@ -94,11 +95,13 @@ fn step(state: &mut State, event: Event) -> Vec<Effect> {
             *state = State::Confirming { url, label };
             vec![]
         }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (State::Confirming { .. }, Event::Cancelled) => vec![Effect::Closed],
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        (State::Loading, Event::Cancelled) => vec![Effect::Closed],
         (State::Confirming { url, .. }, Event::Confirmed) => vec![Effect::Closed, Effect::Remove(url)],
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (State::Closed, Event::Cancelled | Event::Confirmed) => vec![],
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        (State::Closed, Event::Confirmed) => vec![],
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         (State::Loading, Event::Confirmed) => {
             *state = State::Loading;
@@ -114,7 +117,6 @@ pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
             let key = super::key_for_url(&url);
             crate::connect::split::servers::ask_remove(s, url, label, key, tx);
         }
-        Event::Cancelled => cancel(s, tx),
         Event::Confirmed => {
             if is_confirming_untracked(s) {
                 crate::connect::split::servers::confirm_remove(s, tx);

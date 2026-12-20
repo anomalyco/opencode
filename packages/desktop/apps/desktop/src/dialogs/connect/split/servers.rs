@@ -12,6 +12,7 @@ use rune::{Cx, El, Tracked, Tx};
 
 use super::{CONNECT_SPLIT, ConnectDialogsModule};
 use crate::palette::Pal;
+use crate::servers::runtime::{same_peer_key, signed_out, with_server_no_snap};
 use crate::servers::{connect_screen, dialog, remove};
 use crate::{App, Route, Source};
 
@@ -124,27 +125,103 @@ impl UiOrigin {
     }
 }
 
-/// Target server identity snapshot for destructive Remove Server confirmation replay.
+/// Route-independent target server identity and checkout generation snapshot for destructive
+/// Remove Server confirmation replay (mirroring `session/menu/split/pending.rs`). Preserves both
+/// the original requested key and resolved checkout key without rewriting aliases, and rejects
+/// signed-out servers, missing checkouts, or expired/replaced checkout tokens.
 #[derive(Clone)]
 struct ServerOrigin {
     url: String,
     label: String,
-    key: ServerKey,
-    token: Option<Weak<()>>,
+    requested: ServerKey,
+    resolved: ServerKey,
+    base: Option<String>,
+    token: Weak<()>,
 }
 
 impl ServerOrigin {
-    fn capture(s: &mut App, url: String, label: String, key: ServerKey) -> Self {
-        let token = crate::servers::runtime::with_server_no_snap(s, &key, |app| app.server_jobs_token());
-        Self { url, label, key, token }
+    fn capture_checked_out(
+        s: &App,
+        url: String,
+        label: String,
+        requested: ServerKey,
+        resolved: ServerKey,
+    ) -> Self {
+        let base = match Tracked::untracked(&s.source) {
+            Source::Live { server, .. } => Some(server.base.clone()),
+            Source::Fixture => None,
+        };
+        Self { url, label, requested, resolved, base, token: s.server_jobs_token() }
+    }
+
+    fn capture(s: &mut App, url: String, label: String, server: &ServerKey) -> Option<Self> {
+        // Check sign-out on the original requested key before resolving aliases.
+        if signed_out(server) {
+            return None;
+        }
+        let resolved = s.checkout.resolve_server(server)?;
+        if signed_out(&resolved) || !same_peer_key(server, &resolved) || *server != resolved {
+            return None;
+        }
+        let requested = server.clone();
+        if *s.checkout.active_untracked() == resolved {
+            return Some(Self::capture_checked_out(s, url, label, requested, resolved));
+        }
+        let resolved_copy = resolved.clone();
+        with_server_no_snap(s, &resolved, move |app| {
+            Self::capture_checked_out(app, url, label, requested, resolved_copy)
+        })
     }
 
     fn token_alive(&self) -> bool {
-        self.token.as_ref().is_none_or(|weak| weak.strong_count() > 0)
+        self.token.upgrade().is_some()
     }
 
-    fn matches(&self) -> bool {
-        self.token_alive() && remove::saved_server_matches(&self.url, &self.key, &self.label)
+    fn is_live_and_signed_in(&self) -> bool {
+        self.token_alive()
+            && !signed_out(&self.requested)
+            && !signed_out(&self.resolved)
+            && self.requested == self.resolved
+            && same_peer_key(&self.requested, &self.resolved)
+    }
+
+    fn matches_checked_out(&self, s: &App) -> bool {
+        let active = s.checkout.active_untracked();
+        if !self.is_live_and_signed_in() || signed_out(active) {
+            return false;
+        }
+        let cur_base = match Tracked::untracked(&s.source) {
+            Source::Live { server, .. } => Some(server.base.as_str()),
+            Source::Fixture => None,
+        };
+        cur_base.map(|b| b.trim_end_matches('/')) == self.base.as_deref().map(|b| b.trim_end_matches('/'))
+            && *active == self.requested
+            && *active == self.resolved
+            && same_peer_key(&self.resolved, active)
+            && Weak::ptr_eq(&self.token, &s.server_jobs_token())
+    }
+
+    fn matches(&self, s: &mut App) -> bool {
+        if !self.is_live_and_signed_in()
+            || !remove::saved_server_matches(&self.url, &self.requested, &self.label)
+        {
+            return false;
+        }
+        let Some(current) = s.checkout.resolve_server(&self.requested) else {
+            return false;
+        };
+        if signed_out(&current)
+            || current != self.requested
+            || current != self.resolved
+            || !same_peer_key(&self.requested, &current)
+        {
+            return false;
+        }
+        if *s.checkout.active_untracked() == current {
+            self.matches_checked_out(s)
+        } else {
+            with_server_no_snap(s, &current, |app| self.matches_checked_out(app)) == Some(true)
+        }
     }
 }
 
@@ -189,14 +266,11 @@ struct PendingRemove {
 }
 
 impl PendingRemove {
-    fn is_valid(&self, s: &App) -> bool {
-        self.ui.matches(s) && self.origin.matches()
-    }
-
     fn targets_server(&self, server: &ServerKey) -> bool {
         !self.ui.token_alive()
-            || !self.origin.token_alive()
-            || self.origin.key == *server
+            || !self.origin.is_live_and_signed_in()
+            || self.origin.requested == *server
+            || self.origin.resolved == *server
             || self.ui.active_server == *server
     }
 }
@@ -272,6 +346,16 @@ fn surface_is_clear_for(s: &App, overlay_id: &'static str) -> bool {
             || s.kernel.overlays.top().is_some_and(|entry| entry.id == overlay_id))
 }
 
+/// Keeps `remove::OVERLAY_ID` directly above `dialog::OVERLAY_ID` in `OverlayStack` (matching
+/// `kernel.rs`'s `.above(dialog::OVERLAY_ID)` visual stacking) while preserving `return_focus`.
+fn keep_remove_above_dialog(s: &mut App) {
+    if s.kernel.overlays.contains(remove::OVERLAY_ID)
+        && s.kernel.overlays.top().is_some_and(|entry| entry.id == dialog::OVERLAY_ID)
+    {
+        AppOverlays::on_overlay_opened(s, remove::OVERLAY_ID, None);
+    }
+}
+
 fn take_if<T>(s: &mut App, pick: impl FnOnce(&mut PendingServers) -> Option<T>) -> Option<T> {
     let item = {
         let st = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT)?;
@@ -305,14 +389,21 @@ fn finish_cancelled(s: &mut App, closed_dialog: bool, closed_remove: bool) -> bo
     true
 }
 
-fn check_invalidations(s: &App) -> Invalidated {
-    let Some(st) = s.kernel.slots.try_untracked(&CONNECT_SPLIT) else {
-        return Invalidated { dialog: false, remove: false };
+fn check_invalidations(s: &mut App) -> Invalidated {
+    let (dialog, remove_origin, remove_ui_invalid) = match s.kernel.slots.try_untracked(&CONNECT_SPLIT) {
+        Some(st) => {
+            let dialog = st.servers.dialog.as_ref().is_some_and(|p| !p.is_valid(s));
+            let (remove_origin, remove_ui_invalid) = match st.servers.remove.as_ref() {
+                Some(p) if !p.ui.matches(s) => (None, true),
+                Some(p) => (Some(p.origin.clone()), false),
+                None => (None, false),
+            };
+            (dialog, remove_origin, remove_ui_invalid)
+        }
+        None => return Invalidated { dialog: false, remove: false },
     };
-    Invalidated {
-        dialog: st.servers.dialog.as_ref().is_some_and(|p| !p.is_valid(s)),
-        remove: st.servers.remove.as_ref().is_some_and(|p| !p.is_valid(s)),
-    }
+    let remove = remove_ui_invalid || remove_origin.is_some_and(|origin| !origin.matches(s));
+    Invalidated { dialog, remove }
 }
 
 pub(super) fn any_direct_open_untracked(s: &App) -> bool {
@@ -371,6 +462,7 @@ pub(super) fn drain_ready(s: &mut App, m: ConnectDialogsModule, tx: &mut Tx) -> 
         schedule_more_if_pending(s, tx);
         return true;
     }
+    keep_remove_above_dialog(s);
     if has_pending_remove(s)
         && surface_is_clear_for(s, remove::OVERLAY_ID)
         && let Some(pending) = take_if(s, |srv| srv.remove.take())
@@ -392,6 +484,7 @@ pub(super) fn drain_ready(s: &mut App, m: ConnectDialogsModule, tx: &mut Tx) -> 
             ServerDialogKind::Open { edit, .. } => (m.servers.dialog_open)(s, edit.as_deref(), tx),
             ServerDialogKind::PageServer => (m.servers.dialog_open_page_server)(s, tx),
         }
+        keep_remove_above_dialog(s);
         schedule_more_if_pending(s, tx);
         return true;
     }
@@ -422,6 +515,7 @@ fn enqueue_dialog(s: &mut App, kind: ServerDialogKind, tx: &mut Tx) {
     }
     s.kernel.slots.touch(&CONNECT_SPLIT);
     AppOverlays::on_overlay_opened(s, dialog::OVERLAY_ID, return_focus);
+    keep_remove_above_dialog(s);
     super::start_or_enqueue(s, None, Some(tx));
 }
 
@@ -430,6 +524,7 @@ pub(crate) fn open_dialog(s: &mut App, edit: Option<&str>, edit_key: Option<Serv
         && !has_pending_work(s)
     {
         (m.servers.dialog_open)(s, edit, tx);
+        keep_remove_above_dialog(s);
         return;
     }
     enqueue_dialog(s, ServerDialogKind::Open { edit: edit.map(str::to_owned), edit_key }, tx);
@@ -440,6 +535,7 @@ pub(crate) fn open_page_server(s: &mut App, tx: &mut Tx) {
         && !has_pending_work(s)
     {
         (m.servers.dialog_open_page_server)(s, tx);
+        keep_remove_above_dialog(s);
         return;
     }
     enqueue_dialog(s, ServerDialogKind::PageServer, tx);
@@ -480,10 +576,14 @@ pub(crate) fn ask_remove(s: &mut App, url: String, label: String, key: ServerKey
         (m.servers.remove_dispatch)(s, remove::Event::Asked { url, label }, tx);
         return;
     }
+    let Some(origin) = ServerOrigin::capture(s, url, label, &key)
+        .filter(ServerOrigin::is_live_and_signed_in)
+    else {
+        return;
+    };
     tx.instant();
     let return_focus = tx.focused().map(str::to_owned);
     let ui = UiOrigin::capture(s);
-    let origin = ServerOrigin::capture(s, url, label, key);
     remove::set_loading(s);
     {
         let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
