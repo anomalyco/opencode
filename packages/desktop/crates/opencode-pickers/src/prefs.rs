@@ -3,11 +3,43 @@
 //! Recent holds the last five picks; `user` holds each model Manage models showed or hid. The
 //! host keeps them (Desktop's `model` key); fixtures and tests keep them in memory.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
 const RECENT_LIMIT: usize = 5;
+const INDEX_THRESHOLD: usize = 16;
+
+type VecStamp = (usize, usize, usize);
+
+fn vec_stamp<T>(v: &Vec<T>) -> VecStamp {
+    (v.as_ptr().addr(), v.len(), v.capacity())
+}
+
+fn build_user_index(user: &[(String, bool)]) -> HashMap<String, usize> {
+    let mut map = HashMap::with_capacity(user.len());
+    for (i, (k, _)) in user.iter().enumerate() {
+        map.entry(k.clone()).or_insert(i);
+    }
+    map
+}
+
+struct FavoriteIndex {
+    stamp: VecStamp,
+    set: HashSet<String>,
+}
+
+struct UserIndex {
+    stamp: VecStamp,
+    map: HashMap<String, usize>,
+}
+
+#[derive(Default)]
+struct PrefsIndex {
+    favorites: Option<FavoriteIndex>,
+    user: Option<UserIndex>,
+}
 
 /// How a host keeps the prefs: their JSON body, after each change.
 pub type Write = fn(String);
@@ -26,6 +58,11 @@ pub struct ModelPrefs {
     /// `provider/model` there; absent means standard speed).
     speeds: BTreeMap<String, String>,
     write: Option<Write>,
+    /// Lazy SipHash lookup indices built when `favorites` or `user` exceeds `INDEX_THRESHOLD`.
+    /// Validated in O(1) via `(ptr, len, cap)` so whole-`Vec` replacements and length changes on
+    /// the `pub` fields rebuild cleanly; in-place element overwrites at `len > 16` must use
+    /// `ModelPrefs` methods.
+    index: RefCell<PrefsIndex>,
 }
 
 fn keys(v: &Value) -> Vec<String> {
@@ -52,35 +89,91 @@ impl ModelPrefs {
         let speeds = v["speed"].as_object().into_iter().flatten()
             .filter_map(|(k, speed)| Some((k.split_once('/').map(|(p, m)| [p, ":", m].concat())?, speed.as_str()?.to_owned())))
             .collect();
-        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, variants, speeds, write }
+        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, variants, speeds, write, index: RefCell::default() }
     }
 
     pub fn is_favorite(&self, key: &str) -> bool {
-        self.favorites.iter().any(|k| k == key)
+        if self.favorites.len() <= INDEX_THRESHOLD {
+            return self.favorites.iter().any(|k| k == key);
+        }
+        let stamp = vec_stamp(&self.favorites);
+        let mut idx = self.index.borrow_mut();
+        if idx.favorites.as_ref().is_none_or(|e| e.stamp != stamp) {
+            let set = self.favorites.iter().cloned().collect();
+            idx.favorites = Some(FavoriteIndex { stamp, set });
+        }
+        idx.favorites.as_ref().is_some_and(|e| e.set.contains(key))
     }
 
     /// Whether Manage models showed (`Some(true)`) or hid the model; none when it never did.
     pub fn visibility(&self, key: &str) -> Option<bool> {
-        self.user.iter().find(|(k, _)| k == key).map(|(_, shown)| *shown)
+        if self.user.len() <= INDEX_THRESHOLD {
+            return self.user.iter().find(|(k, _)| k == key).map(|(_, shown)| *shown);
+        }
+        let stamp = vec_stamp(&self.user);
+        let mut idx = self.index.borrow_mut();
+        if idx.user.as_ref().is_none_or(|e| e.stamp != stamp) {
+            idx.user = Some(UserIndex { stamp, map: build_user_index(&self.user) });
+        }
+        idx.user
+            .as_ref()
+            .and_then(|e| e.map.get(key))
+            .and_then(|&i| self.user.get(i))
+            .map(|(_, shown)| *shown)
     }
 
     /// Shows or hides models in the list, as Manage models' switches do.
     pub fn set_visibility<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>, shown: bool) {
+        let idx = self.index.get_mut();
+        let stamp = vec_stamp(&self.user);
+        if idx.user.as_ref().is_some_and(|e| e.stamp != stamp) {
+            idx.user = None;
+        }
         for key in keys {
-            match self.user.iter_mut().find(|(k, _)| k == key) {
-                Some(entry) => entry.1 = shown,
-                None => self.user.push((key.to_owned(), shown)),
+            if idx.user.is_none() && self.user.len() > INDEX_THRESHOLD {
+                let map = build_user_index(&self.user);
+                idx.user = Some(UserIndex { stamp: vec_stamp(&self.user), map });
             }
+            if let Some(cache) = idx.user.as_mut() {
+                if let Some(&i) = cache.map.get(key) {
+                    self.user[i].1 = shown;
+                } else {
+                    let i = self.user.len();
+                    self.user.push((key.to_owned(), shown));
+                    cache.map.insert(key.to_owned(), i);
+                }
+            } else if let Some(entry) = self.user.iter_mut().find(|(k, _)| k == key) {
+                entry.1 = shown;
+            } else {
+                self.user.push((key.to_owned(), shown));
+            }
+        }
+        if let Some(cache) = idx.user.as_mut() {
+            cache.stamp = vec_stamp(&self.user);
         }
         self.save();
     }
 
     /// Stars or unstars a model; a new favourite goes first.
     pub fn toggle_favorite(&mut self, key: &str) {
-        if self.is_favorite(key) {
+        let had = self.is_favorite(key);
+        let before_stamp = vec_stamp(&self.favorites);
+        if had {
             self.favorites.retain(|k| k != key);
         } else {
             self.favorites.insert(0, key.to_owned());
+        }
+        let idx = self.index.get_mut();
+        let stale = idx.favorites.as_ref().is_some_and(|c| c.stamp != before_stamp);
+        if self.favorites.len() <= INDEX_THRESHOLD || stale {
+            idx.favorites = None;
+        } else if let Some(cache) = idx.favorites.as_mut() {
+            if had {
+                cache.set.remove(key);
+            } else {
+                cache.set.insert(key.to_owned());
+            }
+            cache.stamp = vec_stamp(&self.favorites);
         }
         self.save();
     }
@@ -165,6 +258,7 @@ impl ModelPrefs {
         if !had {
             self.favorites.insert(0, standard_key.to_owned());
         }
+        self.index.get_mut().favorites = None;
         self.save();
     }
 
@@ -218,6 +312,20 @@ impl ModelPrefs {
         }
         for (k, v) in &self.speeds {
             total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+        }
+        if let Ok(idx) = self.index.try_borrow() {
+            if let Some(fav) = &idx.favorites {
+                total = total.saturating_add(fav.set.capacity().saturating_mul(size_of::<String>() + 1));
+                for s in &fav.set {
+                    total = total.saturating_add(s.capacity());
+                }
+            }
+            if let Some(user) = &idx.user {
+                total = total.saturating_add(user.map.capacity().saturating_mul(size_of::<(String, usize)>() + 1));
+                for k in user.map.keys() {
+                    total = total.saturating_add(k.capacity());
+                }
+            }
         }
         total
     }

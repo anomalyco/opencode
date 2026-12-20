@@ -5,7 +5,7 @@
 //! cloning their rows.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 #[path = "chunks.rs"]
@@ -298,6 +298,18 @@ pub(super) fn rows(
     });
 }
 
+const INDEX_THRESHOLD: usize = 16;
+
+fn retain_kept_in(m: &mut SessionLru<OwnedTurnKey, Turn, KEPT>, kept: &[(u64, String)]) {
+    let kept_set: Option<HashSet<(u64, &str)>> =
+        (kept.len() > INDEX_THRESHOLD && m.iter().nth(1).is_some())
+            .then(|| kept.iter().map(|(src, id)| (*src, id.as_str())).collect());
+    m.retain_and_shrink(|k, _| match &kept_set {
+        Some(set) => set.contains(&(k.0, k.1.as_str())),
+        None => kept.iter().any(|(src, id)| *src == k.0 && id == &k.1),
+    });
+}
+
 pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     TURNS.with(|cell| {
         let Ok(mut m) = cell.try_borrow_mut() else {
@@ -307,7 +319,7 @@ pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
             m.trim_to(0);
             return;
         }
-        m.retain_and_shrink(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        retain_kept_in(&mut m, kept);
         let per_session = if full_rest { REST_KEPT } else { REST_KEPT * 2 };
         m.trim_to(per_session.saturating_mul(kept.len().max(1)));
     });
@@ -321,16 +333,23 @@ pub(super) fn retain_kept(kept: &[(u64, String)]) {
         if kept.is_empty() {
             m.trim_to(0);
         } else {
-            m.retain_and_shrink(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+            retain_kept_in(&mut m, kept);
         }
     });
 }
 
 pub(super) fn forget_sessions(ids: &[String]) {
     TURNS.with(|cell| {
-        if let Ok(mut m) = cell.try_borrow_mut() {
-            m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
-        }
+        let Ok(mut m) = cell.try_borrow_mut() else {
+            return;
+        };
+        let id_set: Option<HashSet<&str>> =
+            (ids.len() > INDEX_THRESHOLD && m.iter().nth(1).is_some())
+                .then(|| ids.iter().map(String::as_str).collect());
+        m.retain_and_shrink(|k, _| match &id_set {
+            Some(set) => !set.contains(k.1.as_str()),
+            None => !ids.iter().any(|id| id == &k.1),
+        });
     });
 }
 
