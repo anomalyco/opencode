@@ -213,13 +213,6 @@ fn compaction(index: Messages<'_>, key: MessageKey) -> bool {
     matches!(index.get(key), Some(SessionMessageInfo::Compaction(_)))
 }
 
-fn plural(count: usize, noun: &str) -> String {
-    match count {
-        1 => format!("1 {noun}"),
-        _ => format!("{count} {noun}s"),
-    }
-}
-
 /// `clauses` joined by ` · ` in `room` cells. Those that do not fit go, the last first, except the ones to `keep`.
 fn join(mut clauses: Vec<(Cow<'static, str>, bool)>, room: usize) -> String {
     let total = |clauses: &[(Cow<'static, str>, bool)]| {
@@ -399,17 +392,12 @@ impl Tail {
 /// names it, `Running command · 9 agents`; while it rests and only its background works, `Waiting for 2 agents` or
 /// `1 script running`.
 fn live(action: Option<(Cow<'static, str>, ActivityState)>, busy: Busy) -> Say {
-    let (count, tab) = match busy {
-        Busy { agents: 1.., .. } => (plural(busy.agents, "agent"), "subagents"),
-        Busy { scripts: 1.., .. } => (plural(busy.scripts, "script"), "scripts"),
-        Busy { shells: 1.., .. } => (plural(busy.shells, "shell"), "shell"),
-        _ => {
-            return action.map_or(Say::Nothing, |(label, state)| Say::Live {
-                clauses: vec![(label, true)],
-                state,
-                tab: None,
-            });
-        }
+    let Some((count, tab)) = busy.pill() else {
+        return action.map_or(Say::Nothing, |(label, state)| Say::Live {
+            clauses: vec![(label, true)],
+            state,
+            tab: None,
+        });
     };
     let (clauses, state) = match action {
         Some((label, ActivityState::Agents { .. })) if busy.agents > 0 => {
@@ -796,19 +784,16 @@ impl Pill {
     ) -> bool {
         let colors = ActivityColors::new(theme, background);
         let restyled = self.colors.replace(colors) != colors;
-        let wanted = away.then_some(()).and_then(|()| match busy {
-            Busy { agents: 1.., .. } => Some((
-                plural(busy.agents, "agent"),
-                ActivityState::Agents { agent_count: busy.agents },
-                PillAction::Popup("subagents"),
-            )),
-            Busy { scripts: 1.., .. } => {
-                Some((plural(busy.scripts, "script"), ActivityState::Running, PillAction::Popup("scripts")))
+        let wanted = away.then_some(()).and_then(|()| match busy.pill() {
+            Some((label, tab)) => {
+                let state = if busy.agents > 0 {
+                    ActivityState::Agents { agent_count: busy.agents }
+                } else {
+                    ActivityState::Running
+                };
+                Some((label, state, PillAction::Popup(tab)))
             }
-            Busy { shells: 1.., .. } => {
-                Some((plural(busy.shells, "shell"), ActivityState::Running, PillAction::Popup("shell")))
-            }
-            _ => working.map(|(label, state)| (label, state, PillAction::Bottom)),
+            None => working.map(|(label, state)| (label, state, PillAction::Bottom)),
         });
         match wanted {
             Some((label, state, action)) => {
@@ -1133,7 +1118,7 @@ mod tests {
             }
             Say::Nothing => (Vec::new(), None, None),
         };
-        let busy = |agents, scripts, shells| Busy { agents, scripts, shells };
+        let busy = |agents, scripts, shells| Busy { agents, scripts, shells, ..Busy::default() };
         assert_eq!(
             said(Some(("Thinking", ActivityState::Thinking)), busy(0, 0, 0)),
             (vec!["Thinking".to_owned()], Some(ActivityState::Thinking), None)
@@ -1156,7 +1141,11 @@ mod tests {
         );
         assert_eq!(
             said(None, busy(0, 2, 1)),
-            (vec!["2 scripts running".to_owned()], Some(ActivityState::Running), Some("scripts"))
+            (vec!["2 scripts running".to_owned()], Some(ActivityState::Running), Some("jobs"))
+        );
+        assert_eq!(
+            said(None, Busy { images: 1, videos: 1, ..Busy::default() }),
+            (vec!["2 jobs running".to_owned()], Some(ActivityState::Running), Some("jobs"))
         );
         assert_eq!(
             said(None, busy(0, 0, 1)),

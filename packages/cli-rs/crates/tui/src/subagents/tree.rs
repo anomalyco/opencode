@@ -34,7 +34,13 @@ pub(super) struct Row {
     /// `Some(open)` when the row has children to fold. The indent shows them; folded, the badge counts them.
     pub fold: Option<bool>,
     pub glyph: Option<Glyph>,
+    /// A job's kind (`Script`, `Image`, `Video`), shown padded on the left while the Jobs tab mixes kinds.
+    pub kind: Option<&'static str>,
     pub title: String,
+    /// Inline detail right after the title (an image job's model), muted and truncated with it.
+    pub detail: Option<String>,
+    /// Live progress text (percent, message, or phase), shown muted before the elapsed clock.
+    pub progress: Option<String>,
     /// The model and variant, shown muted on the right where the row is wide.
     pub model: Option<String>,
     /// A live clock's start, in milliseconds; the badge counts from it.
@@ -227,7 +233,10 @@ fn session_row(
         depth,
         fold,
         glyph: Some(shown),
+        kind: None,
         title: super::title(info),
+        detail: None,
+        progress: None,
         // The model's display name, and its variant as the prompt shows it, apart: `GPT 6 Astra · medium`.
         model: info.model.as_ref().map(|model| {
             let key = (model.provider_id.to_string(), model.id.clone());
