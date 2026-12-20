@@ -529,9 +529,7 @@ impl RowSpec {
         } else if self.key.starts_with("th-") {
             !self.get_disclosure(expanded).map_or(detail.expanded(Category::Thinking), Disclosure::is_open)
         } else if self.key.starts_with("c-") {
-            let solo_open = |p: &str, r: &str| {
-                expanded.iter().any(|k| k.strip_prefix(p).and_then(|s| s.strip_prefix(r)).is_some_and(|s| s.starts_with(":solo:")))
-            };
+            let solo_open = |p: &str, r: &str| expanded.has_open_prefix_parts(p, r, ":solo:");
             let ev_open = self.key.strip_prefix("c-ev-").is_some_and(|id| {
                 expanded.get_prefixed("ev-", id).is_some_and(Disclosure::is_open) || solo_open("ev-", id)
             });
@@ -544,7 +542,7 @@ impl RowSpec {
         } else if is_notice_or_quiet() {
             let parts = self.disclosure_parts();
             !self.get_disclosure(expanded).is_some_and(Disclosure::is_open)
-                && !expanded.iter().any(|k| k.strip_prefix(parts.0).and_then(|s| s.strip_prefix(parts.1)).is_some_and(|s| s.starts_with(":solo:")))
+                && !expanded.has_open_prefix_parts(parts.0, parts.1, ":solo:")
         } else {
             // `e-` (`RowContent::Error`) and any unmatched disclosure stay at `0.0` feather (#1362).
             false
@@ -573,13 +571,7 @@ impl RowSpec {
         if is_shutting(prompt_state) || expanded.any_shutting_parts("quote-open:", id, ":") {
             return Some(true);
         }
-        (prompt_present
-            || expanded.iter().any(|k| {
-                k.strip_prefix("quote-open:")
-                    .and_then(|r| r.strip_prefix(id))
-                    .is_some_and(|r| r.starts_with(':'))
-            }))
-        .then_some(false)
+        (prompt_present || expanded.has_open_prefix_parts("quote-open:", id, ":")).then_some(false)
     }
 
     #[inline]

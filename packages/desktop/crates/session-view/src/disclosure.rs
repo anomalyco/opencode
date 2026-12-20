@@ -120,8 +120,13 @@ pub enum Effect {
     ClearTail { session: Arc<str>, group: String, drop_contact: bool },
 }
 
-fn key_matches_parts(k: &str, a: &str, b: &str, c: &str) -> bool {
-    k.strip_prefix(a).and_then(|r| r.strip_prefix(b)).is_some_and(|r| r.starts_with(c))
+/// Order-independent per-entry stamp contribution matching `(key, discriminant(state))`.
+#[inline]
+pub(super) fn entry_hash(key: &str, state: &Disclosure) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (key, std::mem::discriminant(state)).hash(&mut h);
+    h.finish()
 }
 
 /// Every disclosure the reader toggled, by key; one not listed follows its default.
@@ -223,15 +228,8 @@ impl Disclosures {
     }
 
     /// True when any script-file accordion (`tool:…-file-…/file:…`) is open or springing shut.
-    pub fn any_script_file_active(&self) -> bool {
-        !self.0.is_empty()
-            && self.0.iter().any(|(k, d)| {
-                (d.open() || matches!(d, Disclosure::Shutting { .. }))
-                    && !k.starts_with(DIFF_GAP_PREFIX)
-                    && k.contains("-file-")
-                    && k.contains("/file:")
-            })
-    }
+    #[inline]
+    pub fn any_script_file_active(&self) -> bool { self.2.index.active_script_files > 0 }
 
     /// Stamp of toggled keys starting with `prefix`.
     pub fn stamp(&self, prefix: &str) -> u64 { self.stamp_parts(prefix, "", "") }
@@ -239,29 +237,33 @@ impl Disclosures {
     /// Order-independent stamp of touched disclosures whose key satisfies `pred`.
     pub(crate) fn stamp_matching(&self, mut pred: impl FnMut(&str) -> bool) -> u64 {
         if self.0.is_empty() { return 0; }
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        self.0.iter().filter(|(k, _)| pred(k)).fold(0, |sum, (key, state)| {
-            let mut h = DefaultHasher::new();
-            (key, std::mem::discriminant(state)).hash(&mut h);
-            sum.wrapping_add(h.finish())
-        })
+        self.0.iter().filter(|(k, _)| pred(k)).fold(0, |sum, (key, state)| sum.wrapping_add(entry_hash(key, state)))
     }
 
     /// Like [`Self::stamp`] for concatenated `a + b + c` without allocating a temporary `String`.
-    pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 { self.stamp_matching(|k| key_matches_parts(k, a, b, c)) }
+    pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 { self.2.index.stamp_parts(a, b, c) }
 
     /// Stamp of touched file-diff accordion disclosures (`*/file:*`, excluding diff gaps).
-    pub(crate) fn file_diff_stamp(&self) -> u64 { self.stamp_matching(|k| !k.starts_with(DIFF_GAP_PREFIX) && k.contains("/file:")) }
+    #[inline]
+    pub(crate) fn file_diff_stamp(&self) -> u64 { self.2.index.file_diff_stamp }
 
     /// True when any touched disclosure matching `pred` is currently springing shut.
     pub(crate) fn any_shutting_matching(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
-        self.3.has_timed() && self.0.iter().any(|(k, st)| matches!(st, Disclosure::Shutting { .. }) && pred(k))
+        self.3.has_timed() && self.2.index.shutting_count > 0 && self.0.iter().any(|(k, st)| matches!(st, Disclosure::Shutting { .. }) && pred(k))
     }
 
     /// True when any key starting with `a + b + c` is currently springing shut.
     pub fn any_shutting_parts(&self, a: &str, b: &str, c: &str) -> bool {
-        self.any_shutting_matching(|k| key_matches_parts(k, a, b, c))
+        self.3.has_timed() && self.2.index.any_shutting_parts(a, b, c)
     }
+
+    /// True when any currently open disclosure key starts with `a + b + c`.
+    #[inline]
+    pub(crate) fn has_open_prefix_parts(&self, a: &str, b: &str, c: &str) -> bool { self.2.index.has_open_prefix_parts(a, b, c) }
+
+    /// True when any currently open disclosure key ending with `:sh:{shell_id}` satisfies `pred`.
+    #[inline]
+    pub(crate) fn any_open_shell_key(&self, shell_id: &str, pred: impl FnMut(&str) -> bool) -> bool { self.2.index.any_open_shell_key(shell_id, pred) }
 
     /// Live progress (`0.0` open, `1.0` folded shut)
     /// for a user prompt's bottom fade mask. Bounded to `FOLD_MASK_CAP` settled entries (active
@@ -299,7 +301,8 @@ impl Disclosures {
     }
 
     /// How many the reader opened.
-    pub fn len(&self) -> usize { self.iter().count() }
+    #[inline]
+    pub fn len(&self) -> usize { self.2.index.open_count }
 
     pub fn is_empty(&self) -> bool { self.len() == 0 }
 
@@ -315,7 +318,9 @@ impl Disclosures {
         for (k, open) in touched {
             if let std::collections::hash_map::Entry::Vacant(v) = self.0.entry(k) {
                 let key = v.key().clone();
-                v.insert(if open { Disclosure::Open } else { Disclosure::Shut });
+                let state = if open { Disclosure::Open } else { Disclosure::Shut };
+                self.2.index.set_state(&key, &state);
+                v.insert(state);
                 self.set_fold_mask(&key, !open, false);
                 any = true;
             }

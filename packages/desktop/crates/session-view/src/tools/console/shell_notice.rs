@@ -292,10 +292,8 @@ pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
         return false;
     };
     let tiles = s.timeline_tiles();
-    exp.iter().any(|k| {
-        if !k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
-            || !item_key_visible(exp, k)
-        {
+    exp.any_open_shell_key(shell_id, |k| {
+        if !item_key_visible(exp, k) {
             return false;
         }
         if let Some((parent, _)) = k.split_once(":solo:sh:") {
