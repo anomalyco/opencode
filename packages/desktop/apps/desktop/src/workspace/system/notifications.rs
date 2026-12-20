@@ -527,15 +527,20 @@ impl App {
             .slots
             .get(&crate::permission::PERMISSION_SENT)
             .for_server(self.checkout.active_untracked());
+        let (mut pending_slice, mut by_id, mut hits) = (None, None, 0usize);
         self.requests.iter().any(|(session, req_id)| {
             if session.as_str() != session_id {
                 return false;
             }
-            let (form, required) = match self.pending.iter().find(|p| p.id() == req_id.as_str()) {
-                Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
-                Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
-                None => (!req_id.starts_with("per"), false),
-            };
+            let pending = *pending_slice.get_or_insert_with(|| self.pending.as_slice());
+            let (form, required) = crate::session::meta::status::lookup_pending_indexed(
+                pending,
+                req_id,
+                &mut hits,
+                &mut by_id,
+                crate::session::meta::status::pending_kind_of,
+            )
+            .unwrap_or_else(|| (!req_id.starts_with("per"), false));
             form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required))
         })
     }
