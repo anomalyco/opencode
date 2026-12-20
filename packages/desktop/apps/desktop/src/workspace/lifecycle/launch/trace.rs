@@ -10,7 +10,7 @@
 //! each step's `.begin` and `.end` marks and summarises them across launches.
 //!
 //! `pixels.stable` is the last frame after `content.live` that changed what the window shows, once
-//! nothing has changed for [`STILL`]: a fade still running keeps it back. "What it shows" is every
+//! nothing has changed for `STILL`: a fade still running keeps it back. "What it shows" is every
 //! element's place, opacity, scale, text and loop phase, hashed per frame (a frame drawn again
 //! with the same picture doesn't count), and the GPU taking the window over from the CPU's first
 //! frame counts as a change (it re-renders). A launch whose window keeps moving (a spinner waiting
@@ -25,7 +25,7 @@
 //!
 //! `--launch-trace-quit <ms>` quits the app as its Quit command does, `ms` after the window
 //! shows live content (or after the first frame, when no server answers within
-//! [`CONTENT_WAIT`]), so a bench times the quit of a launch that settled.
+//! `CONTENT_WAIT`), so a bench times the quit of a launch that settled.
 
 #[cfg(target_arch = "wasm32")]
 pub fn poll(_tx: &mut rune::Tx) {}
@@ -35,7 +35,7 @@ pub fn held() -> Option<std::time::Duration> { None }
 pub fn renderer(_name: &'static str) {}
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{begin, drawn, finish, held, on, poll, renderer};
+pub use native::{begin, drawn, finish, held, poll, renderer};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -187,7 +187,7 @@ mod native {
     }
 
     /// Whether this run writes a trace or prints its milestones.
-    pub fn on() -> bool {
+    fn on() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         // A traced quit needs `content.live` too: without it, it waits for the fallback.
         *ON.get_or_init(|| crate::arg("--launch-trace").is_some() || echoes() || quit_after().is_some())
