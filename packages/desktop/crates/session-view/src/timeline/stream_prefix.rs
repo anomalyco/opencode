@@ -37,6 +37,8 @@ use crate::table_fmt::{StreamRole, TableCacheKey};
 const MIN_PREFIX_BYTES: usize = 64;
 /// Inline language-tag cap for `StreamSplit`, matching `Cursor::find`'s 8-language checkpoint cap.
 const MAX_SETTLED_LANGS: usize = 8;
+/// Inline nesting cap for tracked CommonMark list-item content indents.
+const MAX_LIST_DEPTH: usize = 8;
 /// Non-zero mask XORed into `StreamSourceKey::source_id` for the settled split prefix so it stays
 /// disjoint from the full stream and tail `source_id` (and preserves distinctness across parts).
 const PREFIX_TAG: u64 = 0xa076_1d64_78bd_642f;
@@ -123,7 +125,9 @@ pub(in crate::timeline) struct Cursor {
     para_last_header: Option<(usize, u16)>,
     root_list_indent: usize,
     root_list_kind: u8,
-    list_indent: usize,
+    list_indents: [u16; MAX_LIST_DEPTH],
+    list_depth: u8,
+    list_empty: bool,
     fences_closed: usize,
     source_fences_closed: usize,
     langs: Vec<Option<(usize, usize)>>,
@@ -227,7 +231,52 @@ impl Cursor {
             table_header_cols(rest, continuation).map(|cols| (line_start, cols));
     }
 
+    fn list_indent(&self) -> usize {
+        self.list_depth.checked_sub(1).map_or(0, |i| usize::from(self.list_indents[usize::from(i)]))
+    }
+
+    fn active_list_indent(&self, indent: usize) -> usize {
+        self.list_indents[..usize::from(self.list_depth)]
+            .iter()
+            .rev()
+            .map(|&c| usize::from(c))
+            .find(|&c| indent >= c)
+            .unwrap_or(0)
+    }
+
+    fn clear_lists(&mut self) {
+        self.root_list_indent = 0;
+        self.list_depth = 0;
+        self.list_empty = false;
+    }
+
+    fn unwind_lists(&mut self, indent: usize) {
+        while self.list_depth > 0
+            && indent < usize::from(self.list_indents[usize::from(self.list_depth - 1)])
+        {
+            self.list_depth -= 1;
+        }
+    }
+
+    fn push_list(&mut self, indent: usize, col: usize, kind: u8, empty: bool) -> Option<()> {
+        let col_u16 = u16::try_from(col).ok()?;
+        if self.prev_block != Some(BlockKind::List) || self.list_depth == 0 || indent < self.root_list_indent {
+            self.root_list_indent = col;
+            self.root_list_kind = kind;
+            self.list_depth = 0;
+        } else {
+            self.unwind_lists(indent);
+        }
+        let depth = usize::from(self.list_depth);
+        if depth >= MAX_LIST_DEPTH { return None; }
+        self.list_indents[depth] = col_u16;
+        self.list_depth += 1;
+        self.list_empty = empty;
+        Some(())
+    }
+
     fn set_top(&mut self, kind: BlockKind, line_start: usize) {
+        self.clear_lists();
         self.prev_block = Some(kind);
         self.prev_bottom = Some(kind);
         self.block_start = line_start;
@@ -265,10 +314,11 @@ impl Cursor {
         if self.prev_block == Some(BlockKind::List)
             && self.root_list_indent > 0
             && indent >= self.root_list_indent
-            && indent <= self.list_indent + 3
             && let Some(fence) = fence_open(rest)
         {
-            let min_indent = if indent >= self.list_indent { self.list_indent } else { self.root_list_indent };
+            let min_indent = self.active_list_indent(indent);
+            if indent > min_indent + 3 { return Some(false); }
+            self.unwind_lists(indent);
             self.open_fence(line_start, line, fence, FenceOwner::List { min_indent }, guard)?;
             return Some(true);
         }
@@ -285,8 +335,8 @@ impl Cursor {
         self.clear_para();
         self.prev_bottom = Some(BlockKind::Code);
         match owner {
-            FenceOwner::TopLevel => { self.prev_block = Some(BlockKind::Code); self.block_start = line_start; }
-            FenceOwner::Quote { .. } => { self.prev_block = Some(BlockKind::Quote); self.block_start = line_start; }
+            FenceOwner::TopLevel => { self.clear_lists(); self.prev_block = Some(BlockKind::Code); self.block_start = line_start; }
+            FenceOwner::Quote { .. } => { self.clear_lists(); self.prev_block = Some(BlockKind::Quote); self.block_start = line_start; }
             FenceOwner::List { .. } => { self.prev_block = Some(BlockKind::List); }
         }
         Some(())
@@ -335,10 +385,12 @@ impl Cursor {
         }
 
         if is_blank {
+            if self.list_empty { return None; }
             self.saw_blank = true;
             self.clear_para();
             return Some(());
         }
+        self.list_empty = false;
 
         // CommonMark §4.7 link reference definitions anywhere outside fences (top-level, multi-line,
         // or container-nested) can resolve links across the whole document.
@@ -354,8 +406,8 @@ impl Cursor {
         if indent >= 4 {
             if self.prev_block == Some(BlockKind::List) {
                 if let Some(m) = list_marker(indent, rest) {
-                    if m.indented_code || !self.accepts_list_marker(indent, m) { return None; }
-                    self.list_indent = m.col;
+                    if m.indented_code || indent > self.active_list_indent(indent) + 3 || !self.accepts_list_marker(indent, m) { return None; }
+                    self.push_list(indent, m.col, m.kind, m.after.is_empty())?;
                     if let Some(fence) = fence_open(m.after) {
                         self.open_fence(line_start, line, fence, FenceOwner::List { min_indent: m.col }, guard)?;
                         return Some(());
@@ -400,11 +452,9 @@ impl Cursor {
             if m.indented_code { return None; }
             if let Some(fence) = fence_open(m.after) {
                 if self.prev_block != Some(BlockKind::List) || indent < self.root_list_indent {
-                    self.root_list_indent = m.col;
-                    self.root_list_kind = m.kind;
                     self.block_start = line_start;
                 }
-                self.list_indent = m.col;
+                self.push_list(indent, m.col, m.kind, false)?;
                 self.open_fence(line_start, line, fence, FenceOwner::List { min_indent: m.col }, guard)?;
                 return Some(());
             }
@@ -430,14 +480,18 @@ impl Cursor {
             self.saw_blank = false;
             if inside_list {
                 if let Some(m) = list_match {
-                    self.list_indent = m.col;
+                    self.push_list(indent, m.col, m.kind, m.after.is_empty())?;
                     self.prev_bottom = list_child_bottom(m.after, next);
-                } else if is_quote {
-                    self.prev_bottom = Some(nested_quote_bottom(rest, next, None));
                 } else {
-                    self.prev_bottom = Some(if rest.starts_with("![") { BlockKind::Image } else { cur_kind });
+                    self.unwind_lists(indent);
+                    if is_quote {
+                        self.prev_bottom = Some(nested_quote_bottom(rest, next, None));
+                    } else {
+                        self.prev_bottom = Some(if rest.starts_with("![") { BlockKind::Image } else { cur_kind });
+                    }
                 }
             } else {
+                self.clear_lists();
                 self.prev_block = Some(cur_kind);
                 self.block_start = line_start;
                 if cur_kind == BlockKind::Para {
@@ -448,9 +502,7 @@ impl Cursor {
                 self.prev_bottom = Some(match cur_kind {
                     BlockKind::List => match list_match {
                         Some(m) => {
-                            self.root_list_indent = m.col;
-                            self.root_list_kind = m.kind;
-                            self.list_indent = m.col;
+                            self.push_list(indent, m.col, m.kind, m.after.is_empty())?;
                             list_child_bottom(m.after, next).unwrap_or(BlockKind::Para)
                         }
                         None => BlockKind::Para,
@@ -461,7 +513,7 @@ impl Cursor {
                 });
             }
         } else if let Some(lvl) = atx {
-            if inside_list { self.prev_bottom = Some(BlockKind::Heading(lvl)); } else { self.set_top(BlockKind::Heading(lvl), line_start); }
+            if inside_list { self.unwind_lists(indent); self.prev_bottom = Some(BlockKind::Heading(lvl)); } else { self.set_top(BlockKind::Heading(lvl), line_start); }
         } else if self.prev_block == Some(BlockKind::Para) && let Some(lvl) = setext_level(rest) {
             self.set_top(BlockKind::Heading(lvl), self.block_start);
             if let Some(cand) = self.candidate.as_mut() && cand.split == self.block_start { cand.next_block = BlockKind::Heading(lvl); }
@@ -484,53 +536,58 @@ impl Cursor {
             {
                 cand.next_block = BlockKind::Table;
             }
+        } else if inside_list && self.prev_bottom == Some(BlockKind::Para) && indent >= self.list_indent() && let Some(lvl) = setext_level(rest) {
+            self.prev_bottom = Some(BlockKind::Heading(lvl));
         } else if is_rule {
             if inside_list {
-                let kind = if setext_level(rest).is_some() && self.prev_bottom == Some(BlockKind::Para) { BlockKind::Heading(2) } else { BlockKind::Rule };
-                self.prev_bottom = Some(kind);
+                self.unwind_lists(indent);
+                self.prev_bottom = Some(BlockKind::Rule);
             } else {
                 self.set_top(BlockKind::Rule, line_start);
             }
         } else if is_quote {
             if inside_list {
+                self.unwind_lists(indent);
                 self.prev_bottom = Some(nested_quote_bottom(rest, next, self.prev_bottom));
             } else {
                 let carry = (self.prev_block == Some(BlockKind::Quote)).then_some(self.prev_bottom).flatten();
                 if self.prev_block != Some(BlockKind::Quote) { self.block_start = line_start; }
+                self.clear_lists();
                 self.clear_para();
                 self.prev_block = Some(BlockKind::Quote);
                 self.prev_bottom = Some(quote_child_bottom(rest, next, carry));
             }
         } else if let Some(m) = list_match {
-            if self.prev_block != Some(BlockKind::List) || indent < self.root_list_indent {
-                self.root_list_indent = m.col;
-                self.root_list_kind = m.kind;
-            }
             if self.prev_block != Some(BlockKind::List) { self.block_start = line_start; }
+            self.push_list(indent, m.col, m.kind, m.after.is_empty())?;
             self.clear_para();
-            self.list_indent = m.col;
             self.prev_block = Some(BlockKind::List);
             self.prev_bottom = list_child_bottom(m.after, next);
         } else {
             match self.prev_block {
                 Some(BlockKind::Table) if rest.contains('|') => {}
-                Some(BlockKind::List) if matches!(self.prev_bottom, Some(BlockKind::Code | BlockKind::Rule)) && indent < self.root_list_indent => {
+                Some(BlockKind::List) if matches!(self.prev_bottom, Some(BlockKind::Code | BlockKind::Rule | BlockKind::Heading(_))) && indent < self.root_list_indent => {
                     self.set_top(BlockKind::Para, line_start);
                     self.note_para_line(line_start, rest, false);
                 }
                 Some(BlockKind::List | BlockKind::Quote) => {
+                    if self.prev_block == Some(BlockKind::List) && !self.para_open() && indent < self.list_indent() {
+                        if !matches!(self.prev_bottom, Some(BlockKind::Code | BlockKind::Rule | BlockKind::Heading(_))) {
+                            return None;
+                        }
+                        self.unwind_lists(indent);
+                    }
                     if rest.starts_with("![") { self.prev_bottom = Some(BlockKind::Image); }
                     else if is_table_delimiter(rest) { self.prev_bottom = Some(BlockKind::Table); }
-                    else if matches!(self.prev_bottom, Some(BlockKind::Code | BlockKind::Rule | BlockKind::Image)) { self.prev_bottom = Some(BlockKind::Para); }
+                    else if matches!(self.prev_bottom, Some(BlockKind::Code | BlockKind::Rule | BlockKind::Image | BlockKind::Heading(_))) { self.prev_bottom = Some(BlockKind::Para); }
                 }
                 Some(BlockKind::Para) => {
                     if self.prev_bottom == Some(BlockKind::Image) { self.prev_bottom = Some(BlockKind::Para); }
                     self.note_para_line(line_start, rest, true);
                 }
                 _ => {
-                    self.prev_block = Some(BlockKind::Para);
-                    self.prev_bottom = Some(if rest.starts_with("![") { BlockKind::Image } else { BlockKind::Para });
-                    self.block_start = line_start;
+                    self.set_top(BlockKind::Para, line_start);
+                    if rest.starts_with("![") { self.prev_bottom = Some(BlockKind::Image); }
                     self.note_para_line(line_start, rest, false);
                 }
             }
