@@ -345,7 +345,10 @@ fn commit_adopted(app: &mut App, adopted: AdoptedPlugin) {
         app.plugins.dormant.catch_up.remove(&id);
     }
     match (first, record) {
-        (LifeEvent::Load, Some(record)) => dormant::doze(app, i, record, background(&id)),
+        (LifeEvent::Load, Some(record)) => {
+            let bg = id == "updater" && crate::updater::settle_whats_new();
+            dormant::doze(app, i, record, bg);
+        }
         (first, _) => drive(app, i, first),
     }
 }

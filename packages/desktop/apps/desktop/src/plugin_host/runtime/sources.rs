@@ -453,8 +453,18 @@ pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The compiled `HASHES` digest of built-in `id` on `wasm32`, used to verify pre-baked records.
-#[cfg(target_arch = "wasm32")]
+/// Manifest ids of built-ins resolved from `repo_root()` in debug builds with `embed-plugins`,
+/// so `prebaked::seed` skips directory-backed built-ins and preserves their SHA-256 records.
+#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+pub(super) fn repo_builtin_ids() -> rustc_hash::FxHashSet<String> {
+    opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root())
+        .into_iter()
+        .map(|f| f.manifest.id)
+        .collect()
+}
+
+/// The compiled `HASHES` digest of built-in `id`, used to verify pre-baked records.
+#[cfg(any(target_arch = "wasm32", not(disk_builtins)))]
 pub(super) fn embedded_hash(id: &str) -> Option<&'static str> {
     #[cfg(disk_builtins)]
     {
