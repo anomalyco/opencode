@@ -328,7 +328,7 @@ mod split_bridge {
     use super::super::ROW;
     use super::super::band::DiffEntry;
     use super::super::ops::DiffOps;
-    use super::super::super::diff_cache::{Item, PreparedDiff};
+    use super::super::super::diff_cache::{Item, PreparedDiff, file_gaps};
     use super::{
         GapElFn, VirtualRowCtx, VirtualViewArgs, build_virtual_row_impl, emit_virtual_key_impl,
         view_inner_impl,
@@ -440,7 +440,13 @@ mod split_bridge {
             return out;
         }
         let lines: usize = fd.hunks.iter().map(|h| h.lines.len()).sum();
-        let est_rows = lines.saturating_add(fd.hunks.len().saturating_sub(1)).max(1);
+        let gaps = file_gaps(fd);
+        let separators = if gaps.is_empty() {
+            fd.hunks.len().saturating_sub(1)
+        } else {
+            gaps.iter().filter(|g| g.len > 0).count()
+        };
+        let est_rows = lines.saturating_add(separators).max(1);
         mark_deferred();
         request_load();
         let state = load_state();
