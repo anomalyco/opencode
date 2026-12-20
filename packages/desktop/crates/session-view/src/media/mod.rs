@@ -365,8 +365,7 @@ impl<C: 'static> ClipSlots<C> {
             &mut |player| {
                 let make = build.take()?;
                 let rc = Rc::new(make(player));
-                let any: Rc<dyn Any> = Rc::clone(&rc);
-                let weak = Rc::downgrade(&any);
+                let weak: Weak<dyn Any> = Rc::<C>::downgrade(&rc);
                 built = Some(rc);
                 Some(weak)
             },
