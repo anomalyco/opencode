@@ -370,6 +370,7 @@ impl Cursor {
                     FenceOwner::List { min_indent } if !is_blank => {
                         if indent < min_indent { return None; }
                         if indent - min_indent <= 3 && fence_close(rest, ch, len) { self.close_fence(src, lang, owner); }
+                        else if guard == MathGuard::Any && has_math_marker(line) { return None; }
                     }
                     FenceOwner::Quote { depth } => {
                         let (got, inner_indent, inner_rest) = strip_blockquote_cols(line, depth);
@@ -397,7 +398,7 @@ impl Cursor {
         if line.contains("]:") { return None; }
         // Display math delimiters and CommonMark §4.6 HTML blocks fall back cleanly to single-pass.
         if line.contains("$$") || line.contains("\\[") || rest.trim_end_matches([' ', '\t']) == "$"
-            || (guard == MathGuard::Any && (line.contains("\\(") || line.as_bytes().contains(&b'$')))
+            || (guard == MathGuard::Any && has_math_marker(line))
             || (indent <= 3 && starts_with_html_block(rest))
         { return None; }
 
@@ -600,6 +601,11 @@ impl Cursor {
         }
         Some(())
     }
+}
+
+#[inline]
+fn has_math_marker(line: &str) -> bool {
+    line.as_bytes().contains(&b'$') || line.contains("\\(") || line.contains("\\[")
 }
 
 /// Incremental settled-prefix split lookup for streaming reasoning Markdown (`style::reasoning`).
