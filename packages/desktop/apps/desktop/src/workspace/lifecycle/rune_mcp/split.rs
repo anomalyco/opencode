@@ -118,6 +118,12 @@ impl RuneMcpHost for App {
     }
 
     fn route(&self) -> McpRoute<'_> {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if SEEDING_PARKED.get() {
+                return McpRoute::Home;
+            }
+        }
         match &*self.route {
             Route::Home | Route::Automations => McpRoute::Home,
             Route::Draft(id) => McpRoute::Draft(id.as_str()),
@@ -240,6 +246,30 @@ impl RuneMcpHost for App {
     fn expire_plugin_calls(&mut self, tx: &mut Tx) -> bool {
         crate::plugin_host::commands::expire_calls(self, tx)
     }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+thread_local! {
+    static SEEDING_PARKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+struct ResetSeedingParked;
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+impl Drop for ResetSeedingParked {
+    fn drop(&mut self) {
+        SEEDING_PARKED.set(false);
+    }
+}
+
+/// Syncs a temporarily checked-out parked server into `WindowMcp` without attributing the active
+/// server's current draft/session route to it. Called only inside `#[rune::split("rune_mcp")]`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn sync_parked_impl(s: &mut App) {
+    SEEDING_PARKED.set(true);
+    let _guard = ResetSeedingParked;
+    opencode_feature_workspace_tools::rune_mcp::sync_window(s);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

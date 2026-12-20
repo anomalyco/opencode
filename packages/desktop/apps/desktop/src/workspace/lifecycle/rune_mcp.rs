@@ -14,10 +14,6 @@ mod split;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub use opencode_feature_workspace_tools::rune_mcp::*;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub use opencode_feature_workspace_tools::rune_mcp::{
-    REMOTE_BROWSER_MCP_ERROR, RPC_ATTACHED_BROWSER_MCP_ERROR,
-};
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_feature_workspace_tools::rune_mcp::{RoutedCall, WindowMcp};
 
 use rune::{Tx, Waker};
@@ -375,6 +371,8 @@ pub(crate) struct PollStamp {
     inner: SyncStamp,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pending_waker: std::cell::RefCell<Option<Waker>>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    closed: std::cell::Cell<bool>,
 }
 
 pub(crate) static RUNE_MCP_STAMP: opencode_kernel::Slot<PollStamp> = opencode_kernel::Slot::new();

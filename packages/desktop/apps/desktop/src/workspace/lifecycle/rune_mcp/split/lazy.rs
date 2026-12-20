@@ -1,5 +1,6 @@
 //! Async loader coordination, `SplitSlot` vtable, keyed wake cancellation, and stale/transient
-//! failure handling for `#[rune::split("rune_mcp")]` (`all(target_arch = "wasm32", rune_wasm_split)`).
+//! failure handling for `#[rune::split("rune_mcp")]`
+//! (`all(target_arch = "wasm32", rune_wasm_split)`).
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -11,21 +12,27 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use opencode_kernel::Slot;
-use opencode_kit::client::DEFAULT_SERVER;
 #[cfg(feature = "perf-monitor")]
 use opencode_kit::client_mcp::McpTool;
-use opencode_kit::path;
+use opencode_kit::servers::ServerKey;
 use rune::split::{SplitSlot, slot};
 use rune::{Tracked, Tx, WakeKey, Waker};
 
 use super::super::{
-    RUNE_MCP_STAMP, background_busy_ready, close_rune_mcp_impl, has_idle_grace_impl,
-    has_pending_mail_impl, is_deferring_route_sync, is_quiet_settled_impl, next_defer_due_impl,
-    on_active_impl, on_rest_impl, poll_impl, reset_mcp_wake, setup_rune_mcp_impl,
+    RUNE_MCP_STAMP, close_rune_mcp_impl, has_idle_grace_impl, has_pending_mail_impl,
+    is_deferring_route_sync, is_quiet_settled_impl, next_defer_due_impl, on_active_impl,
+    on_rest_impl, poll_impl, reset_mcp_wake, setup_rune_mcp_impl,
 };
-use super::wake::{WakeGate, arm_deadline, build_poll_waker};
+use super::sync_parked_impl;
+use super::wake::{
+    MAX_PARKED_BUSY, ServerOrigin, WakeGate, active_server_eligible, arm_deadline, build_poll_waker,
+    capture_parked_origin, has_active_busy_tab, has_live_parked_busy, has_non_empty_dir,
+    has_parked_busy_tab, needs_record_active_busy, record_origin, seed_parked_busy,
+    server_signed_out, wants_load_for_eligible,
+};
+use crate::servers::runtime::same_peer_key;
 use crate::surfaces::split::{LoadPhase, slot_failed_stale};
-use crate::{App, Route, Source};
+use crate::{App, Source};
 
 /// Unique even 64-bit ASCII wake key (`"rune_mcp"`), disjoint from `SYNC_DEFER_WAKE_KEY`
 /// (`"runemcp1"`), `GRACE_SWEEP_WAKE_KEY` (`"runemcp2"`), and odd hashed `cold_pack` keys.
@@ -44,6 +51,7 @@ struct RuneMcpModule {
     setup: fn(&mut App, Waker),
     close: fn(&mut App),
     poll: fn(&mut App, &mut Tx) -> bool,
+    sync_parked: fn(&mut App),
     is_quiet_settled: fn(&App, f64, bool, bool) -> bool,
     has_pending_mail: fn(&App) -> bool,
     has_idle_grace: fn(&App) -> bool,
@@ -59,6 +67,7 @@ fn build_module() -> RuneMcpModule {
         setup: setup_rune_mcp_impl,
         close: close_rune_mcp_impl,
         poll: poll_impl,
+        sync_parked: sync_parked_impl,
         is_quiet_settled: is_quiet_settled_impl,
         has_pending_mail: has_pending_mail_impl,
         has_idle_grace: has_idle_grace_impl,
@@ -86,6 +95,7 @@ struct RuneMcpSplit {
     stale_waker_set: bool,
     wake_gate: Arc<WakeGate>,
     wake_armed: Cell<bool>,
+    parked_busy: Vec<ServerOrigin>,
 }
 
 impl Default for RuneMcpSplit {
@@ -97,6 +107,7 @@ impl Default for RuneMcpSplit {
             stale_waker_set: false,
             wake_gate: Arc::default(),
             wake_armed: Cell::new(false),
+            parked_busy: Vec::new(),
         }
     }
 }
@@ -122,6 +133,11 @@ fn slot_mut(s: &mut App) -> Option<&mut RuneMcpSplit> {
 #[inline]
 fn slot_init(s: &mut App) -> &mut RuneMcpSplit {
     s.kernel.slots.get_or_default_mut_untracked(&RUNE_MCP_SPLIT)
+}
+
+#[inline]
+fn is_closed(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).is_some_and(|cell| cell.closed.get())
 }
 
 #[inline]
@@ -168,6 +184,7 @@ fn mark_stale(st: &mut RuneMcpSplit) -> bool {
     let was_stale = matches!(st.phase, LoadPhase::Failed { stale: true });
     st.phase = LoadPhase::Failed { stale: true };
     st.wake_gate.disarm();
+    st.parked_busy.clear();
     !was_stale
 }
 
@@ -199,77 +216,96 @@ fn drive_requested(st: &mut RuneMcpSplit, tx: &mut Tx) -> bool {
     false
 }
 
-fn has_non_empty_dir(raw: &str) -> bool {
-    !path::trim(raw.trim()).is_empty()
-}
-
-/// Mirrors `sync::mcp_active` + folder discovery: true only when a live server (past initial
-/// launch wait, outside fixture stages, writable or headless `--client-mcp` against a non-default
-/// server) has at least one non-empty folder on the active route or an actively busy tab on the
-/// active server. Parked servers have no `WindowEntry` until first load.
-fn wants_load(s: &App) -> bool {
-    if crate::launch::waiting(s) || s.fixture_run.stage.is_some() {
-        return false;
-    }
-    let Source::Live { server, allow_send, .. } = Tracked::untracked(&s.source) else {
-        return false;
-    };
-    let active_ok = if crate::headless() {
-        crate::flag("--client-mcp") && server.base != DEFAULT_SERVER
-    } else {
-        *allow_send
-    };
-    if !active_ok {
-        return false;
-    }
-    let active = s.checkout.active_untracked();
-    let tabs = Tracked::untracked(&s.tabs);
-    match Tracked::untracked(&s.route) {
-        Route::Session { server: route_srv, id }
-            if route_srv == active
-                && s.session_untracked(id.as_str())
-                    .is_some_and(|info| has_non_empty_dir(info.directory.as_str())) =>
-        {
-            return true;
+fn refresh_parked_busy(s: &mut App, eligible: bool) {
+    let active_origin = (eligible && has_active_busy_tab(s, s.checkout.active_untracked()))
+        .then(|| ServerOrigin::capture_active(s))
+        .flatten();
+    let keep_mask: Vec<bool> = slot_ref(s).map_or_else(Vec::new, |st| {
+        let active = s.checkout.active_untracked();
+        st.parked_busy
+            .iter()
+            .map(|o| {
+                if !o.matches_shallow(s) {
+                    return false;
+                }
+                if o.requested == *active {
+                    eligible && has_active_busy_tab(s, active)
+                } else {
+                    has_parked_busy_tab(s, &o.requested)
+                }
+            })
+            .collect()
+    });
+    if let Some(st) = slot_mut(s) {
+        let mut idx = 0;
+        st.parked_busy.retain(|_| {
+            let keep = keep_mask.get(idx).copied().unwrap_or(false);
+            idx += 1;
+            keep
+        });
+        if let Some(origin) = active_origin {
+            record_origin(&mut st.parked_busy, origin);
         }
-        Route::Draft(id) => {
-            let default_dir = Tracked::untracked(&s.default_dir);
-            let dir = tabs
-                .iter()
-                .find(|t| t.id == *id)
-                .map_or(default_dir.as_str(), |t| t.directory.as_str());
-            if has_non_empty_dir(dir) {
-                return true;
+    }
+    let candidates: Vec<ServerKey> = {
+        let active = s.checkout.active_untracked();
+        let tracked = slot_ref(s).map_or(&[][..], |st| st.parked_busy.as_slice());
+        let mut out: Vec<ServerKey> = Vec::new();
+        for t in Tracked::untracked(&s.tabs) {
+            if t.is_draft()
+                || t.server == *active
+                || same_peer_key(&t.server, active)
+                || server_signed_out(&t.server)
+                || !s.checkout.snap_busy(&t.server, &t.id)
+                || !has_non_empty_dir(t.directory.as_str())
+                || tracked.iter().any(|o| o.requested == t.server || same_peer_key(&o.resolved, &t.server))
+                || out.iter().any(|k| *k == t.server || same_peer_key(k, &t.server))
+            {
+                continue;
+            }
+            out.push(t.server.clone());
+            if out.len() >= MAX_PARKED_BUSY {
+                break;
             }
         }
-        Route::Session { .. } | Route::Home | Route::Automations => {}
-    }
-    if tabs.is_empty() || !background_busy_ready(s) {
-        return false;
-    }
-    let busy_roots = s.busy_roots_untracked();
-    tabs.iter().any(|t| {
-        if t.is_draft() || t.server != *active || !busy_roots.contains(t.id.as_str()) {
-            return false;
+        out
+    };
+    for key in candidates {
+        if let Some(origin) = capture_parked_origin(s, &key)
+            && let Some(st) = slot_mut(s)
+        {
+            record_origin(&mut st.parked_busy, origin);
         }
-        let dir = s
-            .session_untracked(t.id.as_str())
-            .map_or(t.directory.as_str(), |info| info.directory.as_str());
-        has_non_empty_dir(dir)
-    })
-}
-
-fn effective_wants(s: &App) -> bool {
-    if is_deferring_route_sync(s) {
-        slot_ref(s).is_some_and(|st| st.phase.is_requested())
-    } else {
-        wants_load(s)
     }
 }
 
-fn needs_poll_step(st: &RuneMcpSplit, wants: bool, now: f64) -> bool {
+fn needs_poll_step(
+    s: &App,
+    st: &RuneMcpSplit,
+    deferring: bool,
+    eligible: bool,
+    wants: bool,
+    now: f64,
+) -> bool {
     if matches!(st.phase, LoadPhase::Failed { stale: true }) {
         return st.wake_armed.get();
+    }
+    let track_busy = (st.phase.is_requested() || st.slot.value().is_some())
+        && eligible
+        && needs_record_active_busy(s, &st.parked_busy);
+    if st.slot.value().is_some() {
+        if !deferring && wants {
+            return true;
+        }
+        return st.phase.is_requested() || st.wake_armed.get() || track_busy;
+    }
+    if deferring {
+        if !st.phase.is_requested() {
+            return st.wake_armed.get();
+        }
+        let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
+        let backoff_due = st.slot.is_waiting_retry() && is_due(st.slot.next_wake_at(), now);
+        return st.slot.is_idle() || st.slot.is_failed() || active_load || backoff_due || track_busy;
     }
     if !wants {
         return st.phase.is_requested()
@@ -286,11 +322,7 @@ fn needs_poll_step(st: &RuneMcpSplit, wants: bool, now: f64) -> bool {
     }
     let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
     let backoff_due = st.slot.is_waiting_retry() && is_due(st.slot.next_wake_at(), now);
-    st.slot.value().is_some()
-        || st.slot.is_idle()
-        || st.slot.is_failed()
-        || active_load
-        || backoff_due
+    st.slot.is_idle() || st.slot.is_failed() || active_load || backoff_due || track_busy
 }
 
 fn on_wake_poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -316,16 +348,6 @@ fn ensure_waker(s: &mut App) {
     st.slot.set_waker(schedule);
 }
 
-fn schedule_poll_now(s: &App) {
-    if let Some(schedule) = slot_ref(s).and_then(|st| st.schedule_poll.clone()) {
-        schedule();
-    } else {
-        s.later(Box::new(|app: &mut App, tx: &mut Tx| {
-            let _polled = on_wake_poll(app, tx);
-        }));
-    }
-}
-
 fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
     let valid = due.filter(|d| d.is_finite());
     if let Some(st) = slot_ref(s) {
@@ -339,6 +361,13 @@ fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
         tx.wake_at_key(RUNE_MCP_WAKE_KEY, d);
     } else {
         tx.cancel_wake(RUNE_MCP_WAKE_KEY);
+    }
+}
+
+fn cancel_wake_only(s: &mut App, tx: &mut Tx) {
+    let allow = is_closed(s) || slot_ref(s).is_none_or(|st| !st.phase.is_requested());
+    if allow {
+        sync_wake(s, tx, None, tx.clock());
     }
 }
 
@@ -360,6 +389,9 @@ fn expire_unloaded_plugin_calls(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn setup(s: &mut App, waker: Waker) {
+    if let Some(cell) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        cell.closed.set(false);
+    }
     if let Some(m) = ready_module(s) {
         (m.setup)(s, waker);
         return;
@@ -376,16 +408,21 @@ pub(super) fn close(s: &mut App) {
         return;
     }
     reset_mcp_wake(s);
+    if let Some(cell) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        cell.closed.set(true);
+    }
     let (changed, needs_cancel) = slot_mut(s).map_or((false, false), |st| {
         let prev = st.phase;
+        let had_parked = !st.parked_busy.is_empty();
+        st.parked_busy.clear();
         restore_phase_if_idle(st);
-        (st.phase != prev, st.wake_armed.get())
+        (st.phase != prev || had_parked, st.wake_armed.get() || st.slot.next_wake_at().is_some())
     });
     if changed {
         s.kernel.slots.touch(&RUNE_MCP_SPLIT);
     }
     if needs_cancel {
-        schedule_poll_now(s);
+        s.later(Box::new(cancel_wake_only));
     }
 }
 
@@ -394,9 +431,13 @@ pub(super) fn on_rest(s: &App, tx: &mut Tx) {
         (m.on_rest)(s, tx);
         return;
     }
-    if let Some(st) = slot_ref(s)
-        && (!st.phase.is_requested() || !effective_wants(s))
-    {
+    let Some(st) = slot_ref(s) else { return };
+    let keep = !is_closed(s)
+        && st.phase.is_requested()
+        && (is_deferring_route_sync(s)
+            || (active_server_eligible(s)
+                && (wants_load_for_eligible(s) || has_live_parked_busy(s, &st.parked_busy))));
+    if !keep {
         sync_wake(s, tx, None, tx.clock());
     }
 }
@@ -419,6 +460,9 @@ pub(super) fn next_defer_due(s: &App) -> Option<f64> {
     if let Some(m) = ready_module(s) {
         return (m.next_defer_due)(s);
     }
+    if is_closed(s) {
+        return None;
+    }
     let st = slot_ref(s)?;
     (st.phase.is_requested() && st.slot.is_waiting_retry() && st.wake_armed.get())
         .then(|| st.slot.next_wake_at().filter(|d| d.is_finite()))
@@ -434,8 +478,19 @@ pub(super) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
     } else {
         return false;
     }
-    let wants = effective_wants(s);
-    slot_ref(s).map_or(!wants, |st| !needs_poll_step(st, wants, now))
+    if is_closed(s) {
+        return slot_ref(s).is_none_or(|st| {
+            !st.wake_armed.get() && !st.phase.is_requested() && st.parked_busy.is_empty()
+        });
+    }
+    let deferring = is_deferring_route_sync(s);
+    let eligible = active_server_eligible(s);
+    let raw_wants = !deferring && eligible && wants_load_for_eligible(s);
+    slot_ref(s).map_or(!raw_wants, |st| {
+        let wants = raw_wants
+            || (!deferring && eligible && has_live_parked_busy(s, &st.parked_busy));
+        !needs_poll_step(s, st, deferring, eligible, wants, now)
+    })
 }
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -445,18 +500,34 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     poll_unloaded(s, tx)
 }
 
-fn step_slot(st: &mut RuneMcpSplit, wants: bool, now: f64, tx: &mut Tx) -> (bool, Outcome) {
-    if !wants {
-        let prev = st.phase;
-        restore_phase_if_idle(st);
-        return (st.phase != prev, Outcome::Idle);
-    }
+fn step_slot(
+    st: &mut RuneMcpSplit,
+    deferring: bool,
+    wants: bool,
+    now: f64,
+    tx: &mut Tx,
+) -> (bool, Outcome) {
     if is_slot_stale(st) {
         let became_stale = mark_stale(st);
         return (became_stale, Outcome::Failed { stale: true, logged: became_stale });
     }
+    if let Some(m) = st.slot.value().copied() {
+        st.wake_gate.disarm();
+        if deferring || !wants {
+            let prev = st.phase;
+            st.phase = LoadPhase::Idle;
+            return (prev != LoadPhase::Idle, Outcome::Idle);
+        }
+        return (true, Outcome::Ready(m));
+    }
+    let drive = wants || (deferring && st.phase.is_requested());
+    if !drive {
+        let prev = st.phase;
+        restore_phase_if_idle(st);
+        return (st.phase != prev, Outcome::Idle);
+    }
     let mut changed = false;
-    if st.phase == LoadPhase::Idle {
+    if wants && !deferring && st.phase == LoadPhase::Idle {
         let retry = slot_failed_stale(&st.slot) == Some(false);
         if retry {
             st.wake_gate.disarm();
@@ -479,6 +550,11 @@ fn step_slot(st: &mut RuneMcpSplit, wants: bool, now: f64, tx: &mut Tx) -> (bool
     }
     if let Some(m) = st.slot.value().copied() {
         st.wake_gate.disarm();
+        if deferring || !wants {
+            let prev = st.phase;
+            st.phase = LoadPhase::Idle;
+            return (changed || prev != LoadPhase::Idle, Outcome::Idle);
+        }
         return (true, Outcome::Ready(m));
     }
     if let Some(stale) = slot_failed_stale(&st.slot) {
@@ -495,12 +571,36 @@ fn step_slot(st: &mut RuneMcpSplit, wants: bool, now: f64, tx: &mut Tx) -> (bool
     (changed, Outcome::Pending)
 }
 
+fn poll_closed(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let had_state = slot_ref(s).is_some_and(|st| {
+        st.wake_armed.get() || st.phase.is_requested() || !st.parked_busy.is_empty()
+    });
+    if had_state {
+        if let Some(st) = slot_mut(s) {
+            st.parked_busy.clear();
+            restore_phase_if_idle(st);
+        }
+        sync_wake(s, tx, None, now);
+        s.kernel.slots.touch(&RUNE_MCP_SPLIT);
+    } else {
+        tx.cancel_wake(RUNE_MCP_WAKE_KEY);
+    }
+    expire_unloaded_plugin_calls(s, tx)
+}
+
 fn poll_unloaded(s: &mut App, tx: &mut Tx) -> bool {
     let now = tx.clock();
-    let wants = effective_wants(s);
+    if is_closed(s) {
+        return poll_closed(s, now, tx);
+    }
+    let deferring = is_deferring_route_sync(s);
+    let eligible = active_server_eligible(s);
+    let raw_wants = !deferring && eligible && wants_load_for_eligible(s);
     if let Some(st) = slot_ref(s) {
-        if !needs_poll_step(st, wants, now) {
-            let rearm = (wants && st.phase.is_requested() && st.slot.is_waiting_retry())
+        let wants = raw_wants
+            || (!deferring && eligible && has_live_parked_busy(s, &st.parked_busy));
+        if !needs_poll_step(s, st, deferring, eligible, wants, now) {
+            let rearm = ((wants || deferring) && st.phase.is_requested() && st.slot.is_waiting_retry())
                 .then(|| st.slot.next_wake_at())
                 .flatten();
             if rearm.is_some() || st.wake_armed.get() {
@@ -508,16 +608,39 @@ fn poll_unloaded(s: &mut App, tx: &mut Tx) -> bool {
             }
             return expire_unloaded_plugin_calls(s, tx);
         }
-    } else if !wants {
+    } else if !raw_wants {
         tx.cancel_wake(RUNE_MCP_WAKE_KEY);
         return expire_unloaded_plugin_calls(s, tx);
     }
-    if wants {
+    let is_stale = slot_ref(s).is_some_and(is_slot_stale);
+    let keep_alive = !is_stale
+        && (raw_wants
+            || slot_ref(s).is_some_and(|st| {
+                st.phase.is_requested()
+                    || st.slot.value().is_some()
+                    || (!deferring && eligible && has_live_parked_busy(s, &st.parked_busy))
+            }));
+    if keep_alive {
         ensure_waker(s);
     }
-    let (changed, outcome) = step_slot(slot_init(s), wants, now, tx);
+    let track_origins = !is_stale
+        && (keep_alive || slot_ref(s).is_some_and(|st| !st.parked_busy.is_empty()));
+    if track_origins {
+        refresh_parked_busy(s, eligible);
+    }
+    let eligible = active_server_eligible(s);
+    let wants = !deferring
+        && eligible
+        && (wants_load_for_eligible(s)
+            || slot_ref(s).is_some_and(|st| has_live_parked_busy(s, &st.parked_busy)));
+    let (changed, outcome) = step_slot(slot_init(s), deferring, wants, now, tx);
     match outcome {
         Outcome::Idle => {
+            if !matches!(Tracked::untracked(&s.source), Source::Live { .. })
+                && let Some(st) = slot_mut(s)
+            {
+                st.parked_busy.clear();
+            }
             if changed {
                 s.kernel.slots.touch(&RUNE_MCP_SPLIT);
             }
@@ -530,7 +653,7 @@ fn poll_unloaded(s: &mut App, tx: &mut Tx) -> bool {
                 s.kernel.slots.touch(&RUNE_MCP_SPLIT);
             }
             let due = slot_ref(s)
-                .filter(|st| st.phase.is_requested())
+                .filter(|st| st.phase.is_requested() && (wants || deferring))
                 .and_then(|st| st.slot.next_wake_at());
             sync_wake(s, tx, due, tx.clock());
             let expired = expire_unloaded_plugin_calls(s, tx);
@@ -554,8 +677,10 @@ fn poll_unloaded(s: &mut App, tx: &mut Tx) -> bool {
         }
         Outcome::Ready(m) => {
             sync_wake(s, tx, None, tx.clock());
+            let origins = slot_mut(s).map_or_else(Vec::new, |st| std::mem::take(&mut st.parked_busy));
             let waker = take_setup_waker(s);
             (m.setup)(s, waker);
+            seed_parked_busy(s, origins, m.sync_parked);
             if let Some(st) = slot_mut(s) {
                 st.phase = LoadPhase::Initialized;
             }
