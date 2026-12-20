@@ -3,7 +3,7 @@
 //! is a row of its own; background shells are counted by verb in one events row, which lists
 //! their commands once opened.
 
-use opencode_kit::model::{Notice, NoticeKind, Outcome, ToolStatus};
+use opencode_kit::model::{Notice, NoticeKind, Outcome, ShellFinished, ToolStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -66,6 +66,7 @@ pub struct Event {
     pub error: Option<String>,
     pub shell: Option<String>,
     pub count: Option<u64>,
+    pub(crate) shell_result: Option<Box<ShellFinished>>,
 }
 
 impl Event {
@@ -166,6 +167,7 @@ pub fn tool_event_summary(
         error: failed.then(|| clean_error(summary.error())).flatten(),
         shell: if subagent { None } else { non_empty(summary.shell_id()) },
         count: summary.repeat_count(),
+        shell_result: None,
     };
     if !subagent && matches!(summary.meta_status(), Some("exited" | "completed" | "killed" | "timeout" | "cancelled")) && !errored {
         return Some(item(Verb::Ran, false));
@@ -206,11 +208,12 @@ pub fn notice_event(n: &Notice) -> Option<Event> {
         running: false,
         shell_call: None,
         title: f.data.clone().filter(|t| !t.is_empty()),
-        agent: f.agent.clone(),
+        agent: f.agent.as_deref().map(str::to_owned),
         session: f.child.as_deref().filter(|id| !id.is_empty()).map(|id| EventSession::Confirmed(id.to_owned())),
         error: None,
         shell: f.shell.clone(),
         count: None,
+        shell_result: f.shell_result.clone(),
     })
 }
 

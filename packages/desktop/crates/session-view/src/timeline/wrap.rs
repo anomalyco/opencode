@@ -460,8 +460,13 @@ impl RowSpec {
         if is_shutting(self.get_disclosure(expanded)) {
             return true;
         }
+        let (prefix, rest) = self.disclosure_parts();
+        if expanded.any_shutting_parts(prefix, rest, ":item-") {
+            return true;
+        }
         if let Some(id) = self.key.strip_prefix("c-ev-")
-            && is_shutting(expanded.get_prefixed("ev-", id))
+            && (is_shutting(expanded.get_prefixed("ev-", id))
+                || expanded.any_shutting_parts("ev-", id, ":item-"))
         {
             return true;
         }

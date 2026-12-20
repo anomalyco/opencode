@@ -17,6 +17,7 @@ use super::{
 use crate::TimelineHost;
 use crate::activity::events::SubagentTarget;
 use crate::detail::{Category, Detail, Placement};
+use crate::disclosure::Disclosures;
 use crate::images::MediaStore;
 use crate::subagent_card;
 use crate::turns::{self, Step};
@@ -51,6 +52,9 @@ pub(super) trait Host {
     fn subagent_model_ref(&self, child: &str) -> Option<&ModelRef>;
     fn subagent_waiting(&self, child: &str) -> bool;
     fn knobs(&self) -> &Knobs;
+    fn expanded(&self) -> &Disclosures;
+    fn copied_stamp(&self) -> u64;
+    fn has_finished_shell(&self, session: &str, shell: &str) -> bool;
 }
 
 impl<S: TimelineHost> Host for S {
@@ -125,6 +129,15 @@ impl<S: TimelineHost> Host for S {
     }
     fn knobs(&self) -> &Knobs {
         <S as TimelineHost>::knobs(self)
+    }
+    fn expanded(&self) -> &Disclosures {
+        <S as TimelineHost>::expanded(self)
+    }
+    fn copied_stamp(&self) -> u64 {
+        crate::copied::stamp(self)
+    }
+    fn has_finished_shell(&self, session: &str, shell: &str) -> bool {
+        crate::tools::with_finished_shell(self, session, shell, |_| ()).is_some()
     }
 }
 
@@ -495,23 +508,49 @@ pub(super) fn calls_aux_stamp(s: &dyn Host, steps: &[Step<'_>]) -> u64 {
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn events_tile_stamp(
     s: &dyn Host,
+    session: &str,
+    row_key: &str,
+    open: bool,
     locs: &[turns::Loc],
     messages: &[Message],
     script_diffs: bool,
 ) -> Option<u64> {
-    if !s.timeline_tiles() {
-        return None;
-    }
     let mut h = DefaultHasher::new();
+    let expanded = s.expanded();
+    let sub_stamp = expanded.stamp_parts(row_key, ":", "");
+    let any_sub = sub_stamp != 0 || expanded.any_shutting_parts(row_key, ":item-", "");
+    (sub_stamp, any_sub).hash(&mut h);
+    if open || any_sub {
+        s.copied_stamp().hash(&mut h);
+    }
     if let Some(steps) = steps_from_locs(locs, messages, script_diffs) {
         for st in &steps {
             if let Some(e) = crate::activity::label::step_event(st)
-                && e.verb == crate::activity::events::Verb::Started
+                && e.kind == crate::activity::events::Kind::Shell
                 && let Some(id) = e.shell.as_deref()
             {
-                (s.shell_running(id), s.shell_job_running(id)).hash(&mut h);
+                if e.verb == crate::activity::events::Verb::Started {
+                    (
+                        1u8,
+                        s.shell_running(id),
+                        s.shell_job_running(id),
+                        s.shell_output_version(),
+                        s.shell_output(id).map(str::len),
+                        s.has_finished_shell(session, id),
+                    )
+                        .hash(&mut h);
+                } else if open || any_sub {
+                    (
+                        2u8,
+                        s.shell_output_version(),
+                        s.shell_output(id).map(str::len),
+                        s.has_finished_shell(session, id),
+                    )
+                        .hash(&mut h);
+                }
             }
         }
     }

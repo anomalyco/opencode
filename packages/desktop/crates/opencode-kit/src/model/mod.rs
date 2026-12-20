@@ -54,7 +54,7 @@ pub use intern::{
     intern_project, intern_tool_name, interner_table_bytes, prune_interners,
 };
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobListScope, JobLoadPhase, JobProgress, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, in_session_tree, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
-pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
+pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, ShellFinished, StepError, is_notice_event, parse_inbox_notice};
 pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_fixture_reader, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use parse::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
