@@ -1,5 +1,5 @@
-//! Minifies `apps/desktop/assets/theme.json` and pre-merges the bundled default `oc-2` theme
-//! overrides at build time with zero build dependencies.
+//! Minifies `apps/desktop/assets/{theme,themes}.json` and pre-merges the bundled default `oc-2`
+//! theme overrides at build time with zero build dependencies.
 
 #![forbid(unsafe_code)]
 
@@ -436,9 +436,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let theme_raw = fs::read_to_string(THEME_SRC)?;
     let themes_raw = fs::read_to_string(THEMES_SRC)?;
     let minified = strip_json_whitespace(theme_raw.as_bytes());
+    let themes_min = strip_json_whitespace(themes_raw.as_bytes());
     let merged = merge_theme(theme_raw.as_bytes(), themes_raw.as_bytes())?;
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?);
     fs::write(out_dir.join("theme.min.json"), minified)?;
+    fs::write(out_dir.join("themes.min.json"), themes_min)?;
     fs::write(out_dir.join("theme_oc2.min.json"), merged)?;
     Ok(())
 }

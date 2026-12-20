@@ -26,8 +26,17 @@ const COMPACT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 const META: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 const PRE: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).mono();
 
+// Packaged macOS builds (`build-app.sh`, `OPENCODE_RUNE_BUNDLE_ASSETS=1`) already ship
+// `Contents/Resources/THIRD_PARTY_NOTICES.md`; read it on open instead of embedding ~81 KiB.
 #[cfg(not(target_arch = "wasm32"))]
-const RAW_NOTICES: &str = include_str!("../../../../../THIRD_PARTY_NOTICES.md");
+const BUNDLE_NOTICES: bool = cfg!(target_os = "macos")
+    && matches!(
+        option_env!("OPENCODE_RUNE_BUNDLE_ASSETS"),
+        Some(v) if matches!(v.as_bytes(), b"1")
+    );
+
+#[cfg(not(target_arch = "wasm32"))]
+const RAW_NOTICES: &str = if BUNDLE_NOTICES { "" } else { include_str!("../../../../../THIRD_PARTY_NOTICES.md") };
 
 /// Whether the Third-party notices dialog is open and which license disclosures are expanded.
 #[derive(Default)]
@@ -119,9 +128,20 @@ enum Block {
 const _: () = assert!(std::mem::size_of::<Block>() == 32);
 
 #[cfg(not(target_arch = "wasm32"))]
+fn load_bundled_notices() -> Vec<Section> {
+    let Some(path) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/THIRD_PARTY_NOTICES.md")))
+    else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path).map(|raw| parse_notices(&raw)).unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sections() -> &'static [Section] {
     static PARSED: OnceLock<Vec<Section>> = OnceLock::new();
-    PARSED.get_or_init(|| parse_notices(RAW_NOTICES))
+    PARSED.get_or_init(|| if BUNDLE_NOTICES { load_bundled_notices() } else { parse_notices(RAW_NOTICES) })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -265,11 +285,18 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
     }
     let mut list = col().key("settings-notices").w_full().px(20.0).pb(20.0).gap(20.0);
     #[cfg(not(target_arch = "wasm32"))]
-    for (idx, sec) in sections().iter().enumerate() {
-        if idx > 0 {
-            list = list.child(rule(0.5, p.border));
+    {
+        let secs = sections();
+        if secs.is_empty() {
+            list = list.child(text(t!("settings.about.notices.loadFailed")).font(BODY).color(p.muted).wrap().w_full());
+        } else {
+            for (idx, sec) in secs.iter().enumerate() {
+                if idx > 0 {
+                    list = list.child(rule(0.5, p.border));
+                }
+                list = list.child(render_section::<H>(p, idx, sec, &st.expanded));
+            }
         }
-        list = list.child(render_section::<H>(p, idx, sec, &st.expanded));
     }
     #[cfg(target_arch = "wasm32")]
     match web::snapshot(s.waker()) {
