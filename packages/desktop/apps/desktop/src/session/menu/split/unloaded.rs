@@ -1,16 +1,15 @@
 //! Lightweight Frame-0 / unloaded `session_menu` helpers compiled strictly under
 //! `all(target_arch = "wasm32", rune_wasm_split)`.
 //!
-//! Keeps eager hydration (`unread` / `preferences`), `session_write_replied` handling for
-//! archive/unarchive, synchronous menu-line builders used by `row_actions` / `pinned_area` /
-//! `sections::menu`, and gesture-sensitive immediate menu actions (`copy:*`, `read`/`unread`,
-//! `mute-toggle`, `audio-toggle`, `open`, `open-background`, `unarchive`) working without
-//! unsizing `App` into `dyn SessionMenuHost` or fetching the `session_menu` chunk.
+//! Keeps manual-unread lookups, `session_write_replied` handling for archive/unarchive,
+//! synchronous menu-line builders used by `row_actions` / `pinned_area` / `sections::menu`, and
+//! gesture-sensitive immediate menu actions (`copy:*`, `read`/`unread`, `mute-toggle`,
+//! `audio-toggle`, `open`, `open-background`, `unarchive`) working without forming a
+//! `SessionMenuHost` trait object or fetching the `session_menu` chunk.
 
 #![deny(unsafe_code)]
 
-use opencode_feature_session_menu::{Item, Line, Menus, SessionMenuHost, Spot, Target, copy};
-use opencode_kernel::{AppEnv, AppOverlays};
+use opencode_feature_session_menu::{Item, Line, Spot, Target, copy};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::{self, Menu};
@@ -19,61 +18,6 @@ use serde_json::Value;
 
 use super::super::MENUS;
 use crate::App;
-
-/// Minimal `SessionMenuHost` adapter supplying only the storage, slot, and `root_of` hooks read
-/// by `opencode_feature_session_menu::{unread, preferences}` so Frame-0 hydration never constructs
-/// `<App as SessionMenuHost>`'s full vtable in `app_bg.wasm`.
-struct PrefsHost<'a>(&'a mut App);
-
-impl AppEnv for PrefsHost<'_> {}
-impl AppOverlays for PrefsHost<'_> {}
-
-impl SessionMenuHost for PrefsHost<'_> {
-    fn menus(&self) -> &Menus {
-        self.0.kernel.slots.get(&MENUS)
-    }
-
-    fn menus_mut(&mut self) -> &mut Menus {
-        self.0.kernel.slots.get_mut(&MENUS)
-    }
-
-    fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
-        App::root_of(self.0, id)
-    }
-
-    fn active_server(&self) -> ServerKey {
-        crate::servers::runtime::active(self.0).clone()
-    }
-
-    fn storage_ready(&self) -> bool {
-        crate::storage::is_ready()
-    }
-
-    fn storage_boot_readable(&self) -> bool {
-        crate::storage::is_ready() || crate::storage::boot_packet().is_some()
-    }
-
-    fn storage_read_json(&self, namespace: &str, key: &str) -> Option<Value> {
-        crate::storage::json(namespace, key)
-    }
-
-    fn storage_write_json(&mut self, namespace: &str, key: &str, value: &Value) {
-        crate::storage::set_json(namespace, key, value);
-    }
-
-    fn mark_viewed(&mut self, root: &str) {
-        crate::session_viewed::mark(self.0, root);
-    }
-
-    fn touch_peers(&mut self) {
-        crate::windows::peer::touch(self.0);
-    }
-}
-
-pub(super) fn with_prefs_host<R>(s: &mut App, f: impl FnOnce(&mut dyn SessionMenuHost) -> R) -> R {
-    let mut host = PrefsHost(s);
-    f(&mut host)
-}
 
 pub(super) fn manual_unread(s: &App, server: &ServerKey, id: &str) -> bool {
     s.kernel.slots.get(&MENUS).unread_generation() != 0
