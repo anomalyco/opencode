@@ -119,7 +119,7 @@ impl RowSpec {
         let final_target = !live && shown_body.len() == full_len;
         let row = if facts.release_floor || final_target { row.streaming(false) } else { row };
         match reply_hover(t, mi, part, live, footer) {
-            Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
+            Some(group) => row.hover_group_shared(group),
             None => row,
         }
     }

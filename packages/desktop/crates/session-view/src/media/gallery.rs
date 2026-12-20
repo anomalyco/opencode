@@ -21,7 +21,7 @@ use crate::focus::FocusExt as _;
 use crate::images::markdown::MdStore;
 use crate::images::{Dragged, MediaStore, draggable, menu, viewer};
 use crate::palette::Pal;
-use crate::style::{INSTANT, UI_SMALL, arrow};
+use crate::style::{UI_SMALL, arrow};
 
 /// Resolution state of an inline-code media image with fallback lookup (`opencode#68464`).
 pub(crate) enum MediaImageState {
@@ -231,7 +231,6 @@ fn toggle_button_face(p: &Pal, paths: &[String], folded: bool) -> El {
         .center_y()
         .radius(4.0)
         .hover(p.layer2)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .expanded(!folded)
         .label(toggle_label)
@@ -295,7 +294,6 @@ fn more_badge_face(p: &Pal, last: &Frame, hidden_count: usize) -> El {
         .radius(height / 2.0)
         .fill(Color::BLACK.alpha(0.76))
         .hover(Color::BLACK.alpha(0.90))
-        .hover_motion(INSTANT, INSTANT)
         .center()
         .role("button")
         .label(more_label)

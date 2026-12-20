@@ -6,7 +6,7 @@
 //! scrolled into view. Here it opens at once, focus stays in the timeline, and the same click
 //! or Esc puts the side region back how it was.
 
-use rune::{Anim, El, Tx};
+use rune::{El, Tx};
 use rune_kit::diff::{FileDiff, LineKind, Side, parse};
 use serde_json::Value;
 
@@ -216,7 +216,6 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
         .radius(6.0)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         // It shows while the pointer is anywhere over its tool's row and hides at once as it
         // leaves (`basic-tool.css:200-213`, no transition); hidden, it stays pressable, as
         // Desktop's tool actions do. On the button rather than its glyph, so the row's hover

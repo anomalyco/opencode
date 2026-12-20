@@ -563,6 +563,7 @@ impl Feature<App> for SubagentsFeature {
         builder.register_slot(&POLL_STAMP);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.subagents")
+                .with_is_open(|s| matches!(*s.route, crate::Route::Session { .. }) && s.kernel.slots.get(&SHELLS).activity.is_open())
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     if let crate::Route::Session { id, server } = &*s.route

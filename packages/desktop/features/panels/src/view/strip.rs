@@ -10,7 +10,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Anim, Color, Drag, El, Live, PointerPress, Tx, WheelEvent, el, icon, row, text};
+use rune::{Color, Drag, El, Live, PointerPress, Tx, WheelEvent, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use crate::SessionPane;
@@ -25,7 +25,6 @@ use trigger::{CloseSpec, new_tab_trigger, tab_trigger};
 pub use widths::TAB_UI;
 use widths::{TAB_MIN_W, TAB_SMALL, new_tab_natural, strip_widths, tab_natural};
 
-const INSTANT: Anim = Anim::INSTANT;
 /// Inline-start/end scroll-fade width (`tab-strip-scroll.ts`).
 const FADE: f32 = 24.0;
 
@@ -551,8 +550,7 @@ fn compact_grip_face(
         .radius(5.0)
         .center()
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT);
+        .press(p.pressed);
     if let Some(glyph) = &entry.tab.icon {
         grip = grip.child(icon(glyph, 13.0).color(if focused { p.text } else { p.muted }));
     } else {
@@ -638,7 +636,6 @@ fn strip_icon_btn(p: &Pal, key: &str, label: &'static str, size: f32, radius: f3
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
 }
 
 fn on_strip_layout(

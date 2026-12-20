@@ -356,7 +356,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     let footer = settled::footer(s, p, t, reply, sources.as_ref(), interrupted, state.copy, true, tracks, state.mask, y);
     let lane = el().w_full().h(lane_h).frame_motion(INSTANT).opacity_motion(INSTANT)
-        .hover_group_shared(settled_hover(copy_id)).hover_group_focus().hover_motion(INSTANT, INSTANT)
+        .hover_group_shared(settled_hover(copy_id)).hover_group_focus()
         .child(status).child(footer);
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), !live).map_or_else(Vec::new, |info| s.message_footer(p, &info))

@@ -9,7 +9,7 @@ use opencode_ui::popover::{self, MENU, Opt};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
-use rune::{Align, Anim, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune::{Align, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use rune_knobs::Knobs;
 
 use crate::host::PanelsHost;
@@ -19,8 +19,6 @@ use crate::state::{
 };
 use crate::tabs::{SessionTabs, split_panel_key};
 use crate::{Launch, PanelLauncherDesc, SessionPane};
-
-const INSTANT: Anim = Anim::INSTANT;
 
 /// Maximum populated content height (logical points) admitted onto the retained pose-scroll
 /// fast path so off-screen paint un-culling stays strictly bounded (`<= 4,096 pt`, ~75 cards).
@@ -443,7 +441,6 @@ fn launcher_card_shell(
         .border(0.5, p.border)
         .border_layout()
         .hover(p.layer2)
-        .hover_motion(INSTANT, INSTANT)
         .child(left);
     // Its shortcut as Desktop's neutral `Keybind` chips.
     let caps = desc.keycaps(host);
@@ -690,7 +687,6 @@ fn menu_row<H: PanelsHost + 'static>(
     }
     popover::option::<H>(p, MENU, o, |_| {}, pick)
         .hover(p.row_active)
-        .hover_motion(INSTANT, INSTANT)
 }
 
 fn on_launch_card_press(host: &mut dyn PanelsHost, launch: Launch, id: &str, pane: SessionPane, tx: &mut Tx) {

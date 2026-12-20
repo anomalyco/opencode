@@ -92,7 +92,6 @@ pub(crate) fn label(name: String, color: Color, lead: bool) -> El {
 /// `GLIDE`, fades in and out, and lights at once under the pointer.
 pub(crate) fn motion(head: El) -> El {
     head.hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .motion(super::row_motion::GLIDE)
         .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::row_motion::GLIDE, Spring::new(0.16, 0.0))))
 }

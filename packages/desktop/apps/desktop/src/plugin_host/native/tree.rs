@@ -751,7 +751,6 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .radius(5.0)
                 .fill(if on { pal.row_active } else { Color::TRANSPARENT })
                 .hover(pal.hover)
-                .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
                 .role("option")
                 .checked(is_highlighted)
                 .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))

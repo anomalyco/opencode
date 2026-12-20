@@ -7,7 +7,6 @@ use opencode_i18n::t;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
-use opencode_ui::style::INSTANT;
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 use crate::host::{NarrowChrome, NarrowHost};
@@ -380,7 +379,6 @@ pub(crate) fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f3
             .center_y()
             .radius(4.0)
             .hover(if current && !drawer { rune::Color::TRANSPARENT } else { p.hover })
-            .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut H, tx: &mut Tx| pick_more_row(s, &view, drawer, tx))
             .child(icon(&v.icon, 16.0).color(p.icon_muted))
             .child(text(v.title.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0));

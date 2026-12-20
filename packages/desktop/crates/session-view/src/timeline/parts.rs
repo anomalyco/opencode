@@ -15,7 +15,6 @@ use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::fold::Fold;
 use crate::palette::Pal;
-use crate::style::INSTANT;
 use crate::working::{COPY, COPY_GLYPH};
 pub use crate::style::{
     BUBBLE_MAX, markdown_style, markdown_tinted, markdown_with_highlights, readable,
@@ -74,7 +73,6 @@ pub fn user_action_button(p: &Pal, key: String, label: &str) -> El {
         .focus_inset(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
 }
 
 /// A prompt's Copy in its hover footer, with the same copied tick as a reply's.

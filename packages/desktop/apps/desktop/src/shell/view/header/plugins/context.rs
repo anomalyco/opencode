@@ -15,7 +15,6 @@ use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::session::{UsageLookup, usage_lookup_for};
 use crate::plugin_host::{Overlay, dormant, requests};
-use crate::view::INSTANT;
 
 use super::{native_enabled, plugin_message, scoped, with_colon_key};
 
@@ -194,7 +193,6 @@ pub(super) fn context_button(
                     .radius(6.0)
                     .hover(p.hover)
                     .press(p.pressed)
-                    .hover_motion(INSTANT, INSTANT)
                     .label(label.as_ref())
                     .help(label.as_ref())
                     .on_press(move |s: &mut App, tx: &mut Tx| toggle_context_popover(s, &anchor_key, tx))
@@ -226,7 +224,6 @@ pub(super) fn context_button(
                 .radius(6.0)
                 .hover(p.hover)
                 .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .label(label.as_ref())
                 .help(label.as_ref())
                 .on_press(toggle_context_panel)

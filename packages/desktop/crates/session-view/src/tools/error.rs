@@ -8,7 +8,7 @@ use super::{Call, file_name, files_count, relative};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, TOOL_CODE, UI, arrow, readable};
+use crate::style::{TOOL_CODE, UI, arrow, readable};
 
 /// The card of failed call `c` in session `session`, among a turn's rows: its 24 pt trigger
 /// (`tool-error-card.css`) in a 28 pt line, the rest of the 12 pt between Desktop's tool rows
@@ -73,7 +73,6 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
         .expanded(open)
         .radius(4.0)
         .focus_default(p)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(crate::disclosure::set::<S>(k.clone(), default_open, id.clone()))
         .child(words)
         .child(el().key("arrow").size(14.0, 14.0).ml(6.0).center().child(arrow(p, open).color(p.faint)));

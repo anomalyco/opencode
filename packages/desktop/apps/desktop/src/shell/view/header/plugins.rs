@@ -20,7 +20,6 @@ use rune::{El, Tx, icon, row};
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::{Life, Tier, commands, sources};
-use crate::view::INSTANT;
 
 use super::scoped;
 use context::context_button;
@@ -292,7 +291,6 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
             .radius(6.0)
             .hover(p.hover)
             .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
             .on_press(|s: &mut App, tx: &mut Tx| {
                 commands::run_command(s, "details.toggle", tx);
             })

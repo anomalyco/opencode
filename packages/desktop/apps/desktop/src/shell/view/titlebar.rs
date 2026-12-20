@@ -226,7 +226,6 @@ fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bo
         // `ghost-muted`'s `:active` brightens the icon to `icon-base`; its pressed wash loses to the
         // hover rule, whose `:not([data-expanded])` makes it the more specific, so the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if pressed { p.icon } else { p.icon_muted }));
     if pressed { b.fill(p.pressed) } else { b }
 }
@@ -272,7 +271,6 @@ fn new_button(p: &Pal) -> El {
         .hover(p.hover)
         // As `nav_button`: pressed, the icon brightens and the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .help(t!("command.session.new")).help_keys(crate::keymap::Bind::TabNew.keycaps())
         .matched(NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)

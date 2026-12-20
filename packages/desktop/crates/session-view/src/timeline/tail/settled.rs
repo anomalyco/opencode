@@ -75,7 +75,7 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
     let (y, height) = super::geometry(t, reply, sources.is_some(), interrupted, extra);
     let h = if reply.is_none() { height } else { y + COPY };
     let mut lane = rune::el().w_full().h(h).frame_motion(INSTANT).opacity_motion(INSTANT)
-        .hover_group_shared(settled_hover(hover_id)).hover_group_focus().hover_motion(INSTANT, INSTANT);
+        .hover_group_shared(settled_hover(hover_id)).hover_group_focus();
     if let Some((f, key, _)) = sealing {
         let activity = f.activity.borrow();
         let drawn = f.working.is_visible_for(key);
@@ -138,7 +138,7 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
         None => button.label_static(label),
     };
     button.help(label).help_above().help_open(done)
-        .focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
+        .focus_inset(p).hover(p.hover).press(p.pressed)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if s.line_hold().is_draining(&session, &id) || s.working_state().waiting_for_reply(&session, &id) { return; }
             let copied = s

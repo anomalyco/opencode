@@ -660,7 +660,6 @@ fn toggle<S: TimelineHost>(p: &Pal, session: &str, id: &str, open: bool) -> El {
         .wheel_passes_below()
         .focus_default(p)
         .hover_group_focus()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         // The label and the chevron flip in the press's frame.
         .instant_changes()
         .on_press(move |s: &mut S, tx: &mut Tx| press(s, &session, &id, tx))

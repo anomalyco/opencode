@@ -699,8 +699,7 @@ fn scrollbar_shell(p: &Pal, track_h: f32, thumb_y: f32, thumb_h: f32) -> El {
                 .size(4.0, thumb_h)
                 .radius(2.0)
                 .fill(p.icon_muted.alpha(0.55))
-                .hover(p.icon.alpha(0.8))
-                .hover_motion(INSTANT, INSTANT),
+                .hover(p.icon.alpha(0.8)),
         )
 }
 

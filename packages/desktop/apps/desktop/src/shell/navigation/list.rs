@@ -18,7 +18,7 @@ use rune_theme_opencode::icons as ic;
 use super::row::{Design, LINE_GAP, ROW_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
-use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
+use crate::view::{UI, UI_MED, UI_SMALL};
 use crate::view::sidebar::{GAP_ROOM, INSET_END, INSET_START, section_head};
 use crate::{App, Route};
 use section::render_section_header;
@@ -763,7 +763,6 @@ fn action_btn(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &'s
         .fill(if pressed { p.pressed } else { Color::TRANSPARENT })
         .hover(if pressed { Color::TRANSPARENT } else { p.hover })
         .press(if pressed { Color::TRANSPARENT } else { p.pressed })
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(ink).group_color(p.text))
         .child(section_head::fade(text(label).font(UI).color(ink).group_color(p.text), UI))
 }

@@ -8,7 +8,7 @@ use rune_theme_opencode::icons as ic;
 use crate::focus::FocusExt;
 use crate::keymap::Bind;
 use crate::palette::{Elevate as _, Pal, kit};
-use crate::style::{INSTANT, UI};
+use crate::style::UI;
 use crate::virtual_key::with_prefixed_key;
 
 /// Tabular 11 pt match counter text style shared by Find bars and match previews.
@@ -53,7 +53,7 @@ pub fn step_button_shell(p: &Pal, prefix: &str, up: bool, enabled: bool) -> El {
         .preserve_focus_on_press(true)
         .child(glyph);
     if enabled {
-        b.focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
+        b.focus_inset(p).hover(p.hover).press(p.pressed)
     } else {
         b.disabled(true).focusable(false)
     }
@@ -73,7 +73,6 @@ pub fn close_button_shell(p: &Pal, prefix: &str) -> El {
         .focus_inset(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
 }
 

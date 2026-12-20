@@ -344,7 +344,6 @@ pub(crate) fn icon_button_lazy<S: TimelineHost>(
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(copied) = copy(s) {
                 let key = copy_key(&copied);

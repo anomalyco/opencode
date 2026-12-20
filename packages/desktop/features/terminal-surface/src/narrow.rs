@@ -7,7 +7,7 @@ use opencode_ui::keymap::TERMINAL_NEW;
 use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{INSTANT, UI};
+use opencode_ui::style::UI;
 use opencode_ui::tab::TabExt;
 use opencode_ui::virtual_key::with_prefixed_key;
 
@@ -103,7 +103,6 @@ fn tab_shell(p: &Pal, id: &str, title: String, on: bool, close_btn: El) -> El {
         .radius(6.0)
         .fill(if on { p.layer2 } else { Color::TRANSPARENT })
         .hover(if on { p.layer2 } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         .child(text(title).font(UI).color(if on { p.text } else { p.muted }).truncate().max_w(160.0))
         .child(close_btn)
 }
@@ -134,7 +133,6 @@ fn add_button_shell(p: &Pal) -> El {
         .radius(6.0)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&ic::PLUS_SMALL, 20.0).color(p.icon))
 }
 

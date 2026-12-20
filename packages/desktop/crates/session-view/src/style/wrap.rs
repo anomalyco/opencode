@@ -11,7 +11,7 @@ use rune::{El, Tx, col, el, icon, row};
 use rune_kit::MarkdownStyle;
 use rune_theme_opencode::icons as ic;
 
-use super::{CODE, HOVER_FADE, INSTANT, content_w, hover_none, sides};
+use super::{CODE, HOVER_FADE, content_w, hover_none, sides};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -640,7 +640,6 @@ fn wrap_button<S: TimelineHost>(p: &Pal, key: String, wrapped: bool, wrap_defaul
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut S, _tx: &mut Tx| {
             let next = !wrapped;
             // Choosing the default again follows Settings › Timeline › Wrap code blocks from then on.

@@ -350,7 +350,6 @@ pub(super) fn disclosure_wrap(
     let c = col()
         .w_full()
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(line);
     let Some(content) = content else {
         return c;

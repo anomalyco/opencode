@@ -693,7 +693,6 @@ fn build_tab_row(
     r = r
         .hover(if m.active || hidden_by_preview || m.marked || is_editing { Color::TRANSPARENT } else { p.hover })
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();
             s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);

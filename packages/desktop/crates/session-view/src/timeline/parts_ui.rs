@@ -34,10 +34,9 @@ pub(super) fn user_bubble_shell(
         .pt(8.0)
         .corners([10.0, top, end, 10.0])
         .fill(fill)
-        .hover_group_focus()
+        .hover_group_focus();
         // The bubble stays in the timeline's direction, so its tightened corners always face the
         // timeline's outer wall; its lines read their own way inside it (`dir_by_paragraph`).
-        .hover_motion(INSTANT, INSTANT);
     if glow > 0.0 {
         // A quiet surface lift under the text, with no glow rim.
         let lift = p.lift;
@@ -231,7 +230,6 @@ pub(super) fn prompt_footer(
             .clip_y()
             .center_y()
             .hover_group_shared(hover)
-            .hover_motion(INSTANT, INSTANT)
             .child(items),
     )
 }

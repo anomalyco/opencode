@@ -21,7 +21,7 @@ use rune::{Direction, El, Icon, Player, PlayerState, Tx, el, icon, row, text};
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::palette::Pal;
-use crate::style::{INSTANT, UI, UI_SMALL};
+use crate::style::{UI, UI_SMALL};
 
 pub use knobs::{Config, Dedupe, Placement, Strip};
 
@@ -360,7 +360,6 @@ pub(crate) fn inline_play_pill(
         .fill(p.layer2)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .border(1.0, p.border_muted)
         .center_y()
         .role("button")

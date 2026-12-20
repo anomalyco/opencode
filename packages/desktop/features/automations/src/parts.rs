@@ -8,7 +8,7 @@ use std::rc::Rc;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
-use rune::{Anim, Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
@@ -72,7 +72,6 @@ pub(super) fn session_link<H: AutomationsHost + 'static>(p: &Pal, key: &str, ser
         .hover_group()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(move |s: &mut H, tx: &mut Tx| super::open_session(s, &server, &session, tx))
         .child(name.truncate().dir(Direction::Auto))
         .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon))
@@ -107,7 +106,6 @@ pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id:
         .focus_inset(p)
         .hover_group()
         .hover(p.hover)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(path_copy.clone());
             s.mark_copied(copy_key.clone(), tx);
@@ -325,7 +323,6 @@ fn fold_toggle<H: AutomationsHost + 'static>(p: &Pal, fold_key: String, open: bo
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .instant_changes()
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.instant();
@@ -356,7 +353,6 @@ fn copy_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, copy_key: String, b
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(&*body);
             s.mark_copied(copy_key.clone(), tx);

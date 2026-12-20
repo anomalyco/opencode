@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{INSTANT, UI};
+use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Drag, El, Icon, Key, Phase, SelectedText, TextStyle, Tx, col, el, icon, memo, rich, row, text};
 use rune_kit::diff::{
@@ -505,7 +505,7 @@ fn build_narrow_line<S: 'static>(
         ));
     }
     if !selected && kind == LineKind::Context {
-        line_el = line_el.hover(l.hover).hover_motion(INSTANT, INSTANT);
+        line_el = line_el.hover(l.hover);
     }
     let row_el = match &r.notes {
         Some(nc) => {

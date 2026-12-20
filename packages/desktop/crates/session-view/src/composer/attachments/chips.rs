@@ -95,7 +95,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         } else {
             cancel.label(opencode_i18n::t!("prompt.toast.uploading.cancelFile", filename = trimmed))
         };
-        r = r.child(with_prefixed_key("uploading-", &id, |k| el().key(k)).hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(upload_card(p, &name, percent)).child(cancel));
+        r = r.child(with_prefixed_key("uploading-", &id, |k| el().key(k)).hover_group_focus().child(upload_card(p, &name, percent)).child(cancel));
     }
     r = r.children(secrets);
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
@@ -211,8 +211,7 @@ fn attachment_chip(
         .radius(6.0)
         .opacity(if dimmed { 0.55 } else { 1.0 })
         .opacity_motion(chip_fade)
-        .hover_group_focus()
-        .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
+        .hover_group_focus();
     if active {
         chip = chip.box_shadow(focus_ring);
     }

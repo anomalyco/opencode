@@ -11,7 +11,6 @@
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
-use opencode_ui::style::INSTANT;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -132,7 +131,6 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
             .focus_default(p)
             .hover(p.hover)
             .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 let pk = s.pickers_mut();
@@ -160,7 +158,6 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
                     .center_y()
                     .corners(corners)
                     .hover(p.hover)
-                    .hover_motion(INSTANT, INSTANT)
                     .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
                     .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                         .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
@@ -202,7 +199,6 @@ fn action<S: PickerHost>(p: &Pal, a: ModelAction) -> El {
         .center_y()
         .radius(6.0)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             s.close_picker(false);
@@ -237,7 +233,6 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .radius(4.0)
                     .fill(if on { p.pressed } else { rune::Color::TRANSPARENT })
                     .hover(if on { rune::Color::TRANSPARENT } else { p.hover })
-                    .hover_motion(INSTANT, INSTANT)
                     .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
                     .child(text(item.label.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
                     .children(on.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted).ml(4.0))),
