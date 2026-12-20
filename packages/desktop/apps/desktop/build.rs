@@ -6,7 +6,7 @@ include!("embed_plugins.rs");
 // Build-time `.psbc` precompilation of wasm32-reachable static host JS chunks.
 #[cfg(feature = "embed-plugins")]
 include!("host_chunks.rs");
-// Build-time `.psbcpack` externalization of wasm32 built-in plugin modules.
+// Build-time `.psbcpack` externalization of built-in plugin modules (wasm32 and packaged macOS).
 #[cfg(feature = "embed-plugins")]
 include!("web_plugins.rs");
 
@@ -31,8 +31,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(pgo_generate)");
     println!("cargo:rustc-check-cfg=cfg(disk_builtins)");
     println!("cargo:rustc-check-cfg=cfg(rune_wasm_split)");
-    // A packaged macOS app carries its fonts, sounds, fixture, plugin types, and built-in plugin
-    // catalogs (English stays embedded) in its bundle (`system::bundle`): `build-app.sh` sets the
+    // A packaged macOS app carries its fonts, sounds, fixture, plugin types, built-in plugin
+    // catalogs (English stays embedded), and built-in plugin `.psbcpack` bytecode bundles in its
+    // bundle (`system::bundle`): `build-app.sh` sets the
     // variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1` only externalizes
     // non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts stay
     // demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor

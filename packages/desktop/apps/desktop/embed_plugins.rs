@@ -177,17 +177,18 @@ fn embed_js_plugins(
     let psbc_root = out.join("plugins_psbc");
     std::fs::create_dir_all(&cache_dir)
         .unwrap_or_else(|e| panic!("create {}: {e}", cache_dir.display()));
-    // Packaged macOS builds (`cfg(bundle_assets)`) stage full multi-language plugin catalogs beside
-    // the exe (`target/[<triple>/]<profile>/plugin-catalogs/<id>.bin`, matching `opencode-i18n`'s
-    // `i18n/` directory) so `build-app.sh` copies them into `Contents/Resources/plugin-catalogs/`.
-    let catalog_beside = (bundle_assets && !wasm).then(|| {
-        let dir = out
-            .ancestors()
-            .nth(3)
-            .unwrap_or_else(|| {
-                panic!("could not derive target profile directory from OUT_DIR={}", out.display())
-            })
-            .join("plugin-catalogs");
+    // Packaged macOS builds (`cfg(bundle_assets)`) stage full multi-language plugin catalogs and
+    // `.psbcpack` bytecode bundles beside the exe (`target/[<triple>/]<profile>/{plugin-catalogs,
+    // plugin-packs}/`, matching `opencode-i18n`'s `i18n/` directory) so `build-app.sh` copies them
+    // into `Contents/Resources/`. Unbundled builds leave `profile_dir` as `None` and never touch
+    // those shared directories so sibling cached bundled builds keep their staged files.
+    let profile_dir = (bundle_assets && !wasm).then(|| {
+        out.ancestors().nth(3).unwrap_or_else(|| {
+            panic!("could not derive target profile directory from OUT_DIR={}", out.display())
+        })
+    });
+    let catalog_beside = profile_dir.map(|root_dir| {
+        let dir = root_dir.join("plugin-catalogs");
         std::fs::create_dir_all(&dir)
             .unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
         dir
@@ -449,9 +450,10 @@ fn embed_js_plugins(
         )
         .ok();
         writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
-        if wasm {
-            // On wasm32, plugin `.psbc` modules are staged in lazy-fetched `plugins/<id>.psbcpack`
-            // files via `write_wasm_psbc_packs` below instead of embedding them in `app_bg.wasm`.
+        if wasm || bundle_assets {
+            // On wasm32 and packaged macOS (`cfg(bundle_assets)`), plugin `.psbc` modules are
+            // staged in external `<id>.psbcpack` files via `write_psbc_packs` below instead of
+            // embedding them directly in the binary.
             code.push_str("    ], &[], include_bytes!(");
             writeln!(code, "{:?})),", bundle.catalog.display().to_string()).ok();
         } else {
@@ -475,14 +477,22 @@ fn embed_js_plugins(
     code.push_str("];\n");
     if wasm {
         emit_wasm_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), &mut code);
+    } else {
+        code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
+    }
+    let packs_dir = if wasm {
+        Some(out.join("web-plugins"))
+    } else {
+        profile_dir.map(|dir| dir.join("plugin-packs"))
+    };
+    if let Some(packs_dir) = packs_dir {
         let pack_entries: Vec<(&str, &[(&str, std::path::PathBuf)])> = bundles
             .iter()
             .zip(&psbc_by_plugin)
             .map(|(b, psbc)| (b.id.as_str(), psbc.as_slice()))
             .collect();
-        write_wasm_psbc_packs(out, &pack_entries, &mut code);
+        write_psbc_packs(&packs_dir, &pack_entries, &mut code);
     } else {
-        code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
         code.push_str("#[allow(dead_code)]\npub static PSBC_PACKS: &[(&str, &str)] = &[];\n");
     }
     write_if_changed(&out.join("js_builtins.rs"), code.as_bytes());
