@@ -41,7 +41,7 @@ pub fn open(s: &mut App, tx: &mut Tx) {
             && let Some(m) = crate::view::move_recovery::split::ready_module(s)
         {
             let _cleared = crate::view::move_recovery::split::cancel_pending_layout(s, Some(tx));
-            (m.layout_open)(s, tx);
+            (m.layout_editor_open)(s, tx);
             return;
         }
         crate::view::move_recovery::split::request_layout_open(s, tx);
@@ -72,7 +72,7 @@ pub fn close(s: &mut App, tx: &mut Tx) {
             return;
         }
         if has && let Some(m) = crate::view::move_recovery::split::ready_module(s) {
-            (m.layout_close)(s, tx);
+            (m.layout_editor_close)(s, tx);
             return;
         }
         if has {
@@ -251,13 +251,14 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         if super::state(s).layout_editor.is_none() {
             return Vec::new();
         }
-        let blocked = crate::view::move_recovery::split::dock_shown(s, true);
+        let blocked = !crate::view::move_recovery::split::is_settings_open(s, true)
+            || crate::view::move_recovery::split::dock_shown(s, true);
         crate::view::move_recovery::split::maybe_sync_layout_escape(s, blocked);
         if blocked {
             return Vec::new();
         }
         match crate::view::move_recovery::split::ready_tracked(s) {
-            Some(m) => (m.layout_view)(s, p, cx),
+            Some(m) => (m.layout_editor_view)(s, p, cx),
             None => Vec::new(),
         }
     }

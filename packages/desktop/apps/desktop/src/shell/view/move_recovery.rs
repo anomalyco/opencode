@@ -3,9 +3,10 @@
 //! What it does follows Desktop's `workspace-move-machine.ts`: every move and delete carries an
 //! attempt, so a late answer can't reach a dialog opened since.
 //!
-//! On split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), the recovery state
-//! machine, wire actions, key handling, and modal UI sit behind `#[rune::split("shell_dialogs")]`
-//! in [`split`] alongside `shell/navigation/layout_editor`.
+//! On split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), `view` and `key`
+//! (and their modal UI helpers) sit behind `#[rune::split("shell_dialogs")]` in [`split`]
+//! alongside `shell/navigation/layout_editor`, while `move_into`, `keep`, and the recovery state
+//! machine stay eager so moving into a new worktree never waits on or drops behind a chunk load.
 
 // `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
 // `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -187,8 +188,12 @@ fn sync_overlay(s: &mut App, was_open: bool) {
     let now_open = s.location.recovery.as_ref().and_then(dialog).is_some();
     if !was_open && now_open {
         opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, None);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split::request_move_load(s);
     } else if was_open && !now_open {
         opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split::on_move_closed(s, None);
     }
 }
 
@@ -204,32 +209,14 @@ fn clear_for(s: &mut App, server: &ServerKey) {
     s.location.recovery = None;
     if was_open {
         opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split::on_move_closed(s, None);
     }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    split::schedule_if_eligible(s);
 }
 
 /// Moves session `sid` on `server` into the new worktree `directory` of `project`, unless it
 /// started running while the worktree was made (`worktree.created`); either failure opens the dialog.
 pub(super) fn move_into(s: &mut App, server: ServerKey, sid: String, project: String, directory: String) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        move_into_impl(s, server, sid, project, directory);
-    }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        if rune::Tracked::untracked(&s.location).recovery.is_none()
-            && !split::has_pending_move_untracked(s)
-            && let Some(m) = split::ready_module(s)
-        {
-            (m.move_into)(s, server, sid, project, directory);
-            return;
-        }
-        split::request_move_into(s, server, sid, project, directory);
-    }
-}
-
-fn move_into_impl(s: &mut App, server: ServerKey, sid: String, project: String, directory: String) {
     let Some(running) = with_server_no_snap(s, &server, |s| s.busy(&sid)) else {
         clear_for(s, &server);
         return;
@@ -256,10 +243,6 @@ fn recovery_step(s: &mut App, event: Event) {
         s.location.recovery = None;
     }
     sync_overlay(s, was_open);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if !live {
-        split::schedule_if_eligible(s);
-    }
     for effect in &effects {
         match effect {
             Effect::Toast { remove, reason } => {
@@ -378,39 +361,19 @@ fn dialog(r: &Recovery) -> Option<Attempt> {
     }
 }
 
-/// Whether the move-recovery dialog is currently open (or awaiting `shell_dialogs` on split web).
+/// Whether the move-recovery dialog is currently open.
 pub(crate) fn is_open(s: &App) -> bool {
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if split::has_pending_move(s) {
-        return true;
-    }
     s.location.recovery.as_ref().and_then(dialog).is_some()
 }
 
 /// Keep worktree, Esc, the close cross or a press outside: the worktree stays, and so does the
 /// session. A retry or delete still running toasts if it fails.
 pub(crate) fn keep(s: &mut App, tx: &mut Tx) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        keep_impl(s, tx);
-    }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_some()
-            && let Some(m) = split::ready_module(s)
-        {
-            (m.move_keep)(s, tx);
-            split::schedule_if_eligible(s);
-            return;
-        }
-        let _dismissed = split::dismiss_pending_move(s, tx);
-    }
-}
-
-fn keep_impl(s: &mut App, tx: &mut Tx) {
     let Some(attempt) = s.location.recovery.as_ref().and_then(dialog) else { return };
     tx.instant();
     recovery_step(s, Event::Dismissed { attempt });
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split::on_move_closed(s, Some(tx));
 }
 
 /// Retry: moves the session into the worktree again, unless it's running or busy.
@@ -447,15 +410,13 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_some()
-            && let Some(m) = split::ready_module(s)
-        {
-            return (m.move_key)(s, ev, tx);
+        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_none() {
+            return false;
         }
-        if split::has_pending_move_modal_untracked(s) {
-            return split::move_pending_key(s, ev, tx);
+        if let Some(m) = split::ready_module(s) {
+            return (m.move_recovery_key)(s, ev, tx);
         }
-        false
+        split::move_pending_key(s, ev, tx)
     }
 }
 
@@ -480,15 +441,13 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        if s.location.recovery.as_ref().and_then(dialog).is_some()
-            && let Some(m) = split::ready_tracked(s)
-        {
-            return (m.move_view)(s, p, cx);
+        if s.location.recovery.as_ref().and_then(dialog).is_none() {
+            return Vec::new();
         }
-        if split::has_pending_move(s) {
-            return split::render_move_recovery(s, p, cx);
+        if let Some(m) = split::ready_tracked(s) {
+            return (m.move_recovery_view)(s, p, cx);
         }
-        Vec::new()
+        split::render_move_recovery(s, p, cx)
     }
 }
 
