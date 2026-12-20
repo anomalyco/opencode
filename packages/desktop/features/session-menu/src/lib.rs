@@ -317,6 +317,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting(host, &t.server, &t.id))])
+            .chain(plugin_lines(host, &t.id))
             .chain([Line::Sep])
             .chain(close)
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), known)])
@@ -330,11 +331,9 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             ]
             .into_iter()
             .chain(host.pin_menu_extra(&t.server, &t.id))
-            .chain([
-                item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
-                Line::Sep,
-                item("delete", asks(opencode_i18n::t!("common.delete")), true),
-            ])
+            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
+            .chain(plugin_lines(host, &t.id))
+            .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
         Spot::Row => {
@@ -352,23 +351,39 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
-            .chain({
-                let extras = (!t.id.is_empty()).then(|| host.session_row_menu_items(&t.id)).unwrap_or_default();
-                let mut rows = Vec::new();
-                if !extras.is_empty() {
-                    rows.push(Line::Sep);
-                    for (k, title, enabled, glyph) in extras {
-                        let mut it = popup::Item::new(format!("plugin:{k}"), title).enabled(enabled);
-                        if let Some(g) = glyph { it = it.icon(g); }
-                        rows.push(Line::Extra(it));
-                    }
-                }
-                rows
-            })
+            .chain(plugin_lines(host, &t.id))
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
     }
+}
+
+/// GUI plugins' `session.row` items for session `id` (`plugin:<key>`, run by [`run`]), as popup
+/// items; none for a session not created yet.
+pub fn plugin_items(host: &dyn SessionMenuHost, id: &str) -> Vec<popup::Item> {
+    if id.is_empty() {
+        return Vec::new();
+    }
+    host.session_row_menu_items(id)
+        .into_iter()
+        .map(|(k, title, enabled, glyph)| {
+            let it = popup::Item::new(format!("plugin:{k}"), title).enabled(enabled);
+            match glyph {
+                Some(g) => it.icon(g),
+                None => it,
+            }
+        })
+        .collect()
+}
+
+/// [`plugin_items`] as menu lines after a separator, for every session menu (Home and sidebar
+/// rows, tabs, and the header) the `session.row` contract covers.
+fn plugin_lines(host: &dyn SessionMenuHost, id: &str) -> Vec<Line> {
+    let items = plugin_items(host, id);
+    if items.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(Line::Sep).chain(items.into_iter().map(Line::Extra)).collect()
 }
 
 /// `lines` as the menu that shows them.

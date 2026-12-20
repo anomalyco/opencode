@@ -299,6 +299,11 @@ pub(super) fn open_session_menu(
     if !archived {
         menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide_menu(t!("rune.navigation.rowAction.hide"), false));
     }
+    // GUI plugins' `session.row` items, as the Home row menu lists them (`session_menu::run` runs them).
+    let plugins = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::plugin_items(s, id)).unwrap_or_default();
+    if !plugins.is_empty() {
+        menu = menu.separator().items(plugins);
+    }
     menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
     let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
     s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
