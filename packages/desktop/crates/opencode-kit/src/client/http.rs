@@ -6,6 +6,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{ErrorKind, Read};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 use std::time::Duration;
 
 use rune_core::time::Instant;
@@ -14,13 +16,49 @@ use serde_json::Value;
 use super::Server;
 use crate::wire_error::{WireError, WireKind, explanation, is_json, parse_retry_after, transport};
 
+/// Response body kept owned until shared by `EtagCache` or a single-flight follower. Uses
+/// `Arc<Vec<u8>>` so promoting a large buffer moves the header without copying its payload.
+#[derive(Clone, Debug)]
+pub(crate) enum AnswerBody {
+    Owned(Vec<u8>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Shared(Arc<Vec<u8>>),
+}
+impl Default for AnswerBody { fn default() -> Self { Self::Owned(Vec::new()) } }
+impl From<Vec<u8>> for AnswerBody { fn from(b: Vec<u8>) -> Self { Self::Owned(b) } }
+#[cfg(not(target_arch = "wasm32"))]
+impl From<Arc<Vec<u8>>> for AnswerBody { fn from(b: Arc<Vec<u8>>) -> Self { Self::Shared(b) } }
+impl AsRef<[u8]> for AnswerBody { fn as_ref(&self) -> &[u8] { self } }
+impl std::ops::Deref for AnswerBody {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { match self { Self::Owned(b) => b, #[cfg(not(target_arch = "wasm32"))] Self::Shared(b) => b } }
+}
+impl AnswerBody {
+    pub(crate) fn len(&self) -> usize { (**self).len() }
+    pub(crate) fn is_empty(&self) -> bool { (**self).is_empty() }
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        match self { Self::Owned(b) => b, #[cfg(not(target_arch = "wasm32"))] Self::Shared(b) => Arc::unwrap_or_clone(b) }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn share(&mut self) -> Arc<Vec<u8>> {
+        match self {
+            Self::Shared(b) => Arc::clone(b),
+            Self::Owned(b) => {
+                let shared = Arc::new(std::mem::take(b));
+                *self = Self::Shared(Arc::clone(&shared));
+                shared
+            }
+        }
+    }
+}
+
 /// A response as it came, its body read.
 #[derive(Clone)]
 pub(crate) struct Answer {
     pub status: u16,
     pub content_type: String,
     pub location: Option<String>,
-    pub body: Vec<u8>,
+    pub body: AnswerBody,
     /// When its headers were in.
     pub first_byte: Instant,
 }
@@ -228,8 +266,8 @@ impl Server {
         let key = super::flight::FlightKey::from_request(req_key, limit);
         match self.transport.flight.enter(key) {
             super::flight::Enter::Lead(guard) => {
-                let result = self.exchange_get_cached(path, url, timeout, headers, limit, cache_key.as_ref()).await;
-                guard.finish(result.as_ref().ok().filter(|a| (200..300).contains(&a.status)));
+                let mut result = self.exchange_get_cached(path, url, timeout, headers, limit, cache_key.as_ref()).await;
+                guard.finish(result.as_mut().ok().filter(|a| (200..300).contains(&a.status)));
                 result
             }
             super::flight::Enter::Wait(slot) => match slot.wait(timeout) {
@@ -316,13 +354,13 @@ impl Server {
             if no_store {
                 self.transport.etag.remove(key);
                 if status == 304 && sent_etag.is_some() {
-                    return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
+                    return Ok(Answer { status: 304, content_type, location, body: AnswerBody::default(), first_byte });
                 }
             } else if status == 304 && let Some(sent_etag) = sent_etag {
                 if let Some((cached_ct, cached_body)) = self.transport.etag.hydrate_if_matching(key, sent_etag, limit, resp_etag.as_deref()) {
-                    return Ok(Answer { status: 200, content_type: cached_ct, location: None, body: cached_body, first_byte });
+                    return Ok(Answer { status: 200, content_type: cached_ct, location: None, body: cached_body.into(), first_byte });
                 }
-                return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
+                return Ok(Answer { status: 304, content_type, location, body: AnswerBody::default(), first_byte });
             }
         }
         // An error's body is only its explanation: a little of it is enough.
@@ -456,18 +494,21 @@ impl Server {
                 status,
                 content_type: "text/plain".to_owned(),
                 location,
-                body: format!("Rate limited; retry after {secs}s").into_bytes(),
+                body: AnswerBody::Owned(format!("Rate limited; retry after {secs}s").into_bytes()),
                 first_byte,
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if status == 200 && !no_store && let Some((key, _)) = cache {
+        let body = if status == 200 && !no_store && let Some((key, _)) = cache {
             if is_json(&content_type) && let Some(ref tag) = resp_etag {
-                self.transport.etag.insert(key.clone(), tag, &content_type, &body);
+                self.transport.etag.insert(key.clone(), tag, &content_type, body)
             } else {
                 self.transport.etag.remove(key);
+                AnswerBody::Owned(body)
             }
-        }
+        } else { AnswerBody::Owned(body) };
+        #[cfg(target_arch = "wasm32")]
+        let body = AnswerBody::Owned(body);
         Ok(Answer { status, content_type, location, body, first_byte })
     }
 
@@ -738,7 +779,7 @@ impl Answer {
         if t.is_empty() || t == "text/html" {
             return Err(WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: kind_of(&self.content_type, self.body.is_empty()) }));
         }
-        Ok(self.body)
+        Ok(self.body.into_vec())
     }
 }
 
