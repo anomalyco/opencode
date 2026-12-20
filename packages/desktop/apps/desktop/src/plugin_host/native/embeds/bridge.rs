@@ -269,11 +269,7 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> (
         }
     }
     for (req_id, tab_id) in to_cancel {
-        eval_fire_and_forget(host, tab_id, BRIDGE_CANCEL_JS.to_owned());
-        if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {
-            pending.kind = PendingEmbedCdpKind::DrainMessages(DrainMode::Cancelling);
-            pending.deadline = now + EVAL_TIMEOUT;
-        }
+        begin_cancel_drain(host, req_id, tab_id, now);
     }
     for (embed_id, tab_id, reinstall) in due {
         if reinstall {
@@ -304,6 +300,18 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> (
         }
     }
     (flushed, next_wake)
+}
+
+/// Sends `BRIDGE_CANCEL_JS` to clear the in-page waiter and transitions `req_id` to
+/// `DrainMode::Cancelling` with an `EVAL_TIMEOUT` grace period so any racing in-flight message
+/// arrives cleanly instead of being discarded by `cancel_cdp`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn begin_cancel_drain(host: &mut dyn EmbedsHost, req_id: u64, tab_id: u64, now: Instant) {
+    eval_fire_and_forget(host, tab_id, BRIDGE_CANCEL_JS.to_owned());
+    if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {
+        pending.kind = PendingEmbedCdpKind::DrainMessages(DrainMode::Cancelling);
+        pending.deadline = now + EVAL_TIMEOUT;
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -304,6 +304,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             changed |= dispatch_html_injection(app, &id, tid, &html);
         }
         let req_ids: Vec<u64> = app.kernel.slots.get(&EMBEDS).pending_cdp.keys().copied().collect();
+        let mut sync_visibility = false;
         for req_id in req_ids {
             let sidecar_live = app.workspace_panes.browser.host.has_live_sidecar();
             let expired = app
@@ -319,6 +320,27 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     (Err(serde_json::json!({ "message": "Embedded web engine disconnected." })), false)
                 }
                 None if expired => {
+                    let grace_tab = {
+                        let embeds = app.kernel.slots.get(&EMBEDS);
+                        embeds.pending_cdp.get(&req_id).and_then(|p| {
+                            if !matches!(
+                                p.kind,
+                                PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting)
+                            ) {
+                                return None;
+                            }
+                            let ready = embeds.entries.get(&p.embed_id).is_some_and(|e| {
+                                e.synced_ready
+                                    && matches!(e.phase, EmbedPhase::Ready { tab_id, .. } if tab_id == p.tab_id)
+                            });
+                            (ready && app.workspace_panes.browser.host.tab(p.tab_id).is_some())
+                                .then_some(p.tab_id)
+                        })
+                    };
+                    if let Some(tab_id) = grace_tab {
+                        super::bridge::begin_cancel_drain(app, req_id, tab_id, now);
+                        continue;
+                    }
                     app.workspace_panes.browser.host.cancel_cdp(req_id);
                     (Err(serde_json::json!({ "message": "Embed script evaluation timed out." })), true)
                 }
@@ -352,35 +374,46 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     super::bridge::finish_capture(app, &plugin_id, vm_id, reply, done);
                     changed = true;
                 }
-                PendingEmbedCdpKind::DrainMessages(mode) => match super::bridge::decode_drained_messages(reply) {
-                    BridgeReply::Messages(msgs) => {
-                        changed |= super::bridge::deliver_or_buffer_messages(
-                            app,
-                            &pending.embed_id,
-                            pending.tab_id,
-                            msgs,
-                        );
-                    }
-                    BridgeReply::Empty { had_raw } if had_raw || mode == DrainMode::Cancelling => {
-                        reset_bridge_wait(app, &pending.embed_id, sidecar_live);
-                    }
-                    BridgeReply::Error
-                        if timed_out
-                            || (mode == DrainMode::Cancelling
-                                && !super::bridge::has_listener_for_embed(app, &pending.embed_id)) =>
-                    {
-                        reset_bridge_wait(app, &pending.embed_id, sidecar_live);
-                    }
-                    BridgeReply::Empty { .. } | BridgeReply::Missing | BridgeReply::Error => {
-                        if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
-                            let still_ready = sidecar_live
-                                && matches!(entry.phase, EmbedPhase::Ready { .. })
-                                && entry.synced_ready;
-                            entry.bridge_wait.step(BridgeWaitEvent::Failed { now, still_ready });
+                PendingEmbedCdpKind::DrainMessages(mode) => {
+                    match super::bridge::decode_drained_messages(reply) {
+                        BridgeReply::Messages(msgs) => {
+                            changed |= super::bridge::deliver_or_buffer_messages(
+                                app,
+                                &pending.embed_id,
+                                pending.tab_id,
+                                msgs,
+                            );
+                        }
+                        BridgeReply::Empty { had_raw } if had_raw || mode == DrainMode::Cancelling => {
+                            reset_bridge_wait(app, &pending.embed_id, sidecar_live);
+                        }
+                        BridgeReply::Error
+                            if timed_out
+                                || (mode == DrainMode::Cancelling
+                                    && !super::bridge::has_listener_for_embed(app, &pending.embed_id)) =>
+                        {
+                            reset_bridge_wait(app, &pending.embed_id, sidecar_live);
+                        }
+                        BridgeReply::Empty { .. } | BridgeReply::Missing | BridgeReply::Error => {
+                            if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
+                                let still_ready = sidecar_live
+                                    && matches!(entry.phase, EmbedPhase::Ready { .. })
+                                    && entry.synced_ready;
+                                entry.bridge_wait.step(BridgeWaitEvent::Failed { now, still_ready });
+                            }
                         }
                     }
-                },
+                    if mode == DrainMode::Cancelling
+                        && sidecar_live
+                        && !active_mounted_tab_ids(app).contains(&pending.tab_id)
+                    {
+                        sync_visibility = true;
+                    }
+                }
             }
+        }
+        if sync_visibility {
+            app.sync_visible_browser_tabs();
         }
         let unsynced: Vec<String> = app
             .kernel

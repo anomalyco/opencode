@@ -478,8 +478,8 @@ pub enum DrainMode {
     /// Passively awaiting the next message from `window.__opencodeBridge.wait()` with a quiet
     /// 60 s safety deadline to recover from silent tab hibernation or renderer crashes.
     Awaiting,
-    /// `BRIDGE_CANCEL_JS` was sent after unsubscribe; draining the final reply (with `EVAL_TIMEOUT`)
-    /// so any racing message is preserved in `pending_inbound` instead of dropped by `cancel_cdp`.
+    /// `BRIDGE_CANCEL_JS` was sent after unsubscribe or the 60 s safety deadline; draining the
+    /// final reply (with `EVAL_TIMEOUT`) so any racing message is preserved instead of dropped.
     Cancelling,
 }
 
