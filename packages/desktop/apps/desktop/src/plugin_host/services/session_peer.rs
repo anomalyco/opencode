@@ -37,21 +37,42 @@ pub fn resolve_server_key(key: &str) -> ServerKey {
     }
 }
 
+pub(super) fn origin_matches_key(origin: &str, key: &ServerKey) -> bool {
+    let norm = origin.trim_end_matches('/');
+    if key.is_sidecar() {
+        crate::servers::runtime::own_server().is_some_and(|s| s.base.trim_end_matches('/') == norm)
+    } else {
+        key.as_str().trim_end_matches('/') == norm
+    }
+}
+
+pub(super) fn origin_server_key(origin: &str) -> ServerKey {
+    if origin_matches_key(origin, &ServerKey::sidecar()) {
+        ServerKey::sidecar()
+    } else {
+        resolve_server_key(origin.trim_end_matches('/'))
+    }
+}
+
 /// Returns `None` when a remote plugin asks for a server other than its `origin`; otherwise
 /// returns the resolved target key (`Some(None)` means the caller's active server).
 pub(super) fn scoped_server_key(origin: Option<&str>, requested: Option<&str>) -> Option<Option<ServerKey>> {
-    let Some(origin) = origin else {
-        return Some(requested.map(resolve_server_key));
-    };
+    let Some(origin) = origin else { return Some(requested.map(resolve_server_key)); };
     let norm = origin.trim_end_matches('/');
-    let is_own = crate::servers::runtime::own_server().is_some_and(|s| s.base.trim_end_matches('/') == norm);
-    if requested.is_some_and(|r| {
-        r.trim_end_matches('/') != norm
-            && !(is_own && matches!(r, opencode_kit::servers::ServerScope::LOCAL | ServerKey::SIDECAR))
-    }) {
+    let is_own = origin_matches_key(norm, &ServerKey::sidecar());
+    if requested.is_some_and(|r| r.trim_end_matches('/') != norm && !(is_own && matches!(r, opencode_kit::servers::ServerScope::LOCAL | ServerKey::SIDECAR))) {
         return None;
     }
-    Some(Some(resolve_server_key(norm)))
+    Some(Some(if is_own { ServerKey::sidecar() } else { resolve_server_key(norm) }))
+}
+
+pub(super) fn scoped_event_filter(origin: Option<&str>, options: Option<spec::ServerEventOptions>) -> JsResult<Option<String>> {
+    let req = options.and_then(|o| o.server.filter(|s| !s.is_empty()).or_else(|| (o.all_servers == Some(true)).then(|| "*".to_owned())));
+    let Some(origin) = origin else { return Ok(req); };
+    if scoped_server_key(Some(origin), req.as_deref()).is_none() {
+        return Err(super::JsError::runtime("Remote plugin cannot subscribe to events from another server"));
+    }
+    Ok(Some(if origin_matches_key(origin, &ServerKey::sidecar()) { opencode_kit::servers::ServerScope::LOCAL.to_owned() } else { origin.trim_end_matches('/').to_owned() }))
 }
 
 /// Whether `key` refers to `active`, accounting for remote `--server` URLs keyed as `sidecar`.
@@ -394,9 +415,11 @@ impl servers_binding::Service for ServersHost {
             let own = crate::servers::runtime::own_server().map(|s| s.base);
             type ListedServer =
                 (String, String, Option<String>, &'static str, bool, bool, Option<String>);
+            let origin = self.half.server.as_deref();
             let listed: Vec<ListedServer> = inventory::list(app)
                 .into_iter()
                 .filter(|x| !matches!(&x.kind, Kind::Plugin(rec) if !rec.listed))
+                .filter(|x| origin.is_none_or(|o| origin_matches_key(o, &x.key)))
                 .map(|x| {
                     let state = match &x.kind {
                         Kind::Plugin(rec) => rec.state_name,
@@ -431,27 +454,34 @@ impl servers_binding::Service for ServersHost {
 
     fn current(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Server);
+        let origin = self.half.server.as_deref();
         with_app("Servers.Current", |app| {
-            Ok(self.window.then(|| server_id(crate::servers::runtime::active(app))))
+            let active = crate::servers::runtime::active(app);
+            Ok((self.window && origin.is_none_or(|o| origin_matches_key(o, active))).then(|| server_id(active)))
         })
     }
 
     fn health(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<Encoded<Option<spec::ServerHealth>>> {
         cx::read(Dep::Servers);
-        let key = resolve_server_key(&key);
+        let Some(Some(key)) = scoped_server_key(self.half.server.as_deref(), Some(key.as_str())) else { return Ok(None.into()); };
         Ok(health_record(crate::servers::health::get(&key).as_ref()).into())
     }
 
     fn connect(&self, _ctx: &mut HostCtx<'_>, key: String) -> JsResult<()> {
         self.half.require(spec::Capability::Servers, "Servers.Connect")?;
-        cx::ask(&self.half.id, cx::Request::RunCommand { id: format!("server:{key}"), input: None });
+        let Some(Some(target)) = scoped_server_key(self.half.server.as_deref(), Some(key.as_str())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        cx::ask(&self.half.id, cx::Request::RunCommand { id: format!("server:{}", target.as_str()), input: None });
         Ok(())
     }
 
     fn endpoint(&self, _ctx: &mut HostCtx<'_>, key: Option<String>) -> JsResult<Encoded<Option<spec::ServerEndpointInfo>>> {
         cx::read(Dep::Server);
         cx::read(Dep::Servers);
-        with_app("Servers.Endpoint", |app| Ok(server_endpoint_record(app, self.window, key).into()))
+        let Some(target) = scoped_server_key(self.half.server.as_deref(), key.as_deref().filter(|k| !k.is_empty())) else { return Ok(None.into()); };
+        let scoped = target.map(|k| k.as_str().to_owned());
+        with_app("Servers.Endpoint", |app| Ok(server_endpoint_record(app, self.window, scoped).into()))
     }
 }
 

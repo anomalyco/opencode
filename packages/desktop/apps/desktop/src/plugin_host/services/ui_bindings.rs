@@ -190,7 +190,7 @@ impl svc_bindings::menu::Service for MenuHost {
     }
 }
 
-struct LayoutHost(Rc<str>);
+struct LayoutHost(Rc<str>, Option<std::sync::Arc<str>>);
 
 impl LayoutHost {
     fn ask(&self, req: Request) -> JsResult<()> {
@@ -319,19 +319,25 @@ impl svc_bindings::layout::Service for LayoutHost {
     }
 
     fn new_draft(&self, _ctx: &mut HostCtx<'_>, directory: String, prompt: Option<String>) -> JsResult<()> {
-        self.ask(Request::NewDraft { directory, prompt: prompt.unwrap_or_default() })
+        let prompt = prompt.unwrap_or_default();
+        if let Some(origin) = self.1.as_deref() {
+            return self.ask(Request::OpenDraft { server: Some(super::session_peer::origin_server_key(origin).as_str().to_owned()), directory, prompt });
+        }
+        self.ask(Request::NewDraft { directory, prompt })
     }
 
     fn open_draft(&self, _ctx: &mut HostCtx<'_>, spec: spec::DraftSpec) -> JsResult<()> {
-        self.ask(Request::OpenDraft {
-            server: spec.server_key,
-            directory: spec.directory,
-            prompt: spec.prompt.unwrap_or_default(),
-        })
+        let Some(target) = super::session_peer::scoped_server_key(self.1.as_deref(), spec.server_key.as_deref().filter(|s| !s.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        self.ask(Request::OpenDraft { server: target.map(|k| k.as_str().to_owned()), directory: spec.directory, prompt: spec.prompt.unwrap_or_default() })
     }
 
     fn open_project(&self, _ctx: &mut HostCtx<'_>, server_key: String, title: Option<String>) -> JsResult<()> {
-        self.ask(Request::OpenProject { server: server_key, title: title.unwrap_or_default() })
+        let Some(target) = super::session_peer::scoped_server_key(self.1.as_deref(), Some(server_key.as_str()).filter(|s| !s.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
+        self.ask(Request::OpenProject { server: target.map_or(server_key, |k| k.as_str().to_owned()), title: title.unwrap_or_default() })
     }
 
     fn narrow(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
@@ -548,8 +554,8 @@ pub(super) fn register_menu(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, p
     svc_bindings::menu::register(ctx, obj, half, Rc::new(MenuHost(plugin)))
 }
 
-pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>) -> JsResult<()> {
-    svc_bindings::layout::register(ctx, obj, half, Rc::new(LayoutHost(plugin)))?;
+pub(super) fn register_layout(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, plugin: Rc<str>, server: Option<std::sync::Arc<str>>) -> JsResult<()> {
+    svc_bindings::layout::register(ctx, obj, half, Rc::new(LayoutHost(plugin, server)))?;
     // Handwritten opt-out (`rust: false`): `PanelSidebar.move` (`packages/plugin/src/gui/solid.ts`)
     // leniently delegates any string to `Side::parse`.
     method(ctx, obj, svc_bindings::layout::KEY_MOVE_PANEL_SIDEBAR.as_str(), |ctx, args| {

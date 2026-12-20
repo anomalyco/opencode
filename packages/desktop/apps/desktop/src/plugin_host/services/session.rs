@@ -93,23 +93,22 @@ impl sessions_binding::Service for SessionsHost {
 
     fn routed(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::Session>>> {
         cx::read(Dep::Routed);
-        with_app("Sessions.Routed", |app| match app.active_session_id().filter(|_| self.window) {
-            Some(id) => {
-                cx::read(Dep::Session(id.to_owned()));
-                session_value(ctx, app, id).map(Encoded::Ready)
-            }
+        let origin = self.vmx.half.server.as_deref();
+        with_app("Sessions.Routed", |app| match app.active_session_id().filter(|_| self.window && origin.is_none_or(|o| super::session_peer::origin_matches_key(o, crate::servers::runtime::active(app)))) {
+            Some(id) => { cx::read(Dep::Session(id.to_owned())); session_value(ctx, app, id).map(Encoded::Ready) }
             None => Ok(Encoded::Ready(TypedVal::null())),
         })
     }
 
     fn open(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::Session>>> {
         cx::read(Dep::Sessions);
+        let origin = self.vmx.half.server.as_deref();
         with_app("Sessions.Open", |app| {
             let mut items = TypedVec::with_capacity(app.tabs.len());
             let active = crate::servers::runtime::active(app).clone();
-            let use_batch = app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session && crate::servers::runtime::same_peer_key(&t.server, &active)).nth(BATCH_THRESHOLD - 1).is_some();
+            let use_batch = app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session && crate::servers::runtime::same_peer_key(&t.server, &active) && origin.is_none_or(|o| super::session_peer::origin_matches_key(o, &t.server))).nth(BATCH_THRESHOLD - 1).is_some();
             let mut index = use_batch.then(|| super::watch::SessionIndex::new(app));
-            for tab in app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session) {
+            for tab in app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session && origin.is_none_or(|o| super::session_peer::origin_matches_key(o, &t.server))) {
                 // A tab of another server is what the window last read of it (its title and folder,
                 // its mark): the window works with one server at a time.
                 if crate::servers::runtime::same_peer_key(&tab.server, &active) {
@@ -637,10 +636,7 @@ impl server_binding::Service for ServerHost {
         prefix: String,
         options: Option<spec::ServerEventOptions>,
     ) -> JsResult<HostHandle<spec::Signal>> {
-        let server_filter = match options {
-            Some(o) => o.server.filter(|s| !s.is_empty()).or_else(|| (o.all_servers == Some(true)).then(|| "*".to_owned())),
-            None => None,
-        };
+        let server_filter = super::session_peer::scoped_event_filter(self.vmx.half.server.as_deref(), options)?;
         let sig_fn = self.vmx.script_signal.val(ctx);
         let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
         let pin = JsVal::pin(ctx, s).ok_or_else(|| JsError::runtime("Server.OnEvent: failed to pin signal"))?;
