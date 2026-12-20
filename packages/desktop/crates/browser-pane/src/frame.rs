@@ -220,8 +220,11 @@ impl TabSurface {
                 if self.cpu_pixels.size() != (0, 0) {
                     promoted = state.backing == CpuBacking::Pixels
                         && self.surface.latest().is_none()
-                        && self.promote_cpu_pixels(&mut state);
-                    self.cpu_pixels.set(0, 0, Vec::new());
+                        && self.cpu_pixels.with_rgba(|w, h, rgba| (w, h, rgba.to_vec()))
+                            .is_some_and(|(w, h, rgba)| self.push_native_rgba(&mut state, w, h, rgba));
+                    if !promoted {
+                        self.cpu_pixels.set(0, 0, Vec::new());
+                    }
                 }
                 if !promoted && state.backing == CpuBacking::Pixels { state.clear_active(); self.downscaled.swap(false, Ordering::AcqRel) } else { false }
             }
@@ -231,25 +234,16 @@ impl TabSurface {
         }
     }
 
-    fn promote_cpu_pixels(&self, state: &mut CpuFrameState) -> bool {
+    /// Swaps straight-alpha RGBA8 to BGRA8 in place and publishes it to `NativeSurface`
+    /// (preserving straight alpha; `native_surface/video.wgsl` premultiplies during sampling).
+    fn push_native_rgba(&self, state: &mut CpuFrameState, width: u32, height: u32, mut rgba: Vec<u8>) -> bool {
         use rune::native_surface::{ByteFrame, ColorInfo, Format};
-        let Some((w, h, bgra)) = self.cpu_pixels.with_rgba(|w, h, rgba| {
-            let mut out = vec![0u8; rgba.len()];
-            for (dst, src) in out.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-                let a = u16::from(src[3]);
-                let (b, g, r) = if a == 255 {
-                    (src[2], src[1], src[0])
-                } else {
-                    (((u16::from(src[2]) * a + 127) / 255) as u8, ((u16::from(src[1]) * a + 127) / 255) as u8, ((u16::from(src[0]) * a + 127) / 255) as u8)
-                };
-                dst.copy_from_slice(&[b, g, r, src[3]]);
-            }
-            (w, h, out)
-        }) else { return false };
-        let (cap, id) = (bgra.capacity(), state.alloc_native_id());
-        let frame = ByteFrame { width: w, height: h, format: Format::Bgra, color: ColorInfo::default(), planes: [bgra, Vec::new()] };
+        for px in rgba.chunks_exact_mut(4) { px.swap(0, 2); }
+        let (cap, id) = (rgba.capacity(), state.alloc_native_id());
+        let frame = ByteFrame { width, height, format: Format::Bgra, color: ColorInfo::default(), planes: [rgba, Vec::new()] };
         if self.surface.push_bytes(frame, id).is_err() { return false; }
-        state.set_native(id, 0, 0, w, h, cap);
+        if self.cpu_pixels.size() != (0, 0) { self.cpu_pixels.set(0, 0, Vec::new()); }
+        state.set_native(id, 0, 0, width, height, cap);
         true
     }
 
@@ -482,22 +476,28 @@ fn publish_cpu_frame(
         let (out_w, out_h, rgba, pixels_downscaled) = prepare_pixels_rgba(width, height, bgra);
         let cap = rgba.capacity();
         let next_downscaled = wire_downscaled || pixels_downscaled;
-        let wake_needed = {
+        let (wake_needed, accepted) = {
             let mut state = surface.backing.lock().unwrap_or_else(PoisonError::into_inner);
             if !surface.is_cpu_pixels_mode() {
-                return false;
+                let can_push = surface.surface.latest().is_none() || state.backing == CpuBacking::Native;
+                if can_push && surface.push_native_rgba(&mut state, out_w, out_h, rgba) {
+                    (surface.downscaled.swap(next_downscaled, Ordering::AcqRel) != next_downscaled, true)
+                } else {
+                    (false, false)
+                }
+            } else {
+                if state.backing != CpuBacking::Pixels {
+                    surface.surface.clear();
+                }
+                surface.cpu_pixels.set(out_w, out_h, rgba);
+                state.set_pixels(frame_id, cap);
+                (surface.downscaled.swap(next_downscaled, Ordering::AcqRel) != next_downscaled, true)
             }
-            if state.backing != CpuBacking::Pixels {
-                surface.surface.clear();
-            }
-            surface.cpu_pixels.set(out_w, out_h, rgba);
-            state.set_pixels(frame_id, cap);
-            surface.downscaled.swap(next_downscaled, Ordering::AcqRel) != next_downscaled
         };
         if wake_needed {
             surface.wake_if_set();
         }
-        return true;
+        return accepted;
     }
     use rune::native_surface::{ByteFrame, ByteFrameDelta, ColorInfo, Format, StridedByteFrame};
     let cap = bgra.capacity();
