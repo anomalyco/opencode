@@ -661,16 +661,14 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let (server, id) = (r.server.clone(), r.session_id.clone());
     let pin = r.clone();
-    let read = crate::servers::runtime::with_server(s, &server, |s| {
-        crate::session_menu::lines(s, &target).into_iter().find(|line| {
-            matches!(line, crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread"))
-        })
+    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, &server, |s| {
+        (
+            crate::session_menu::read_toggle_line(s, &target),
+            crate::session_menu::copy::submenu(s, &server, &id),
+            crate::session_menu::plugin_lines(s, &id),
+        )
     })
-    .flatten();
-    let copy_sub = crate::servers::runtime::with_server(s, &server, |s| {
-        crate::session_menu::copy::submenu(s, &server, &id)
-    })
-    .flatten();
+    .unwrap_or_default();
     let known = copy_sub.is_some();
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
     let mut lines = vec![
@@ -698,6 +696,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     lines.push(crate::session_menu::Line::Extra(
         Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(known && !s.exporting(&server, &id)),
     ));
+    lines.extend(plugins);
     lines.push(crate::session_menu::Line::Sep);
     lines.push(crate::session_menu::Line::Extra(Item::new("close", t!("common.closeTab"))));
     let menu = crate::session_menu::menu(&lines);
@@ -714,7 +713,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             Some("mute") => preferences::update(s, preferences::Kind::Muted, &server, &id, !muted),
             Some("close") => pins::close(s, &pin, tx),
             Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
-            Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
+            Some(action) if action.starts_with("copy:") || action.starts_with("plugin:") => crate::session_menu::run(s, &target, action, tx),
             Some(menu_id) => {
                 pins::run_menu(s, &server, &id, menu_id, tx);
             }
