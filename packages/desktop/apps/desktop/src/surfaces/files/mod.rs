@@ -361,9 +361,10 @@ impl FilesHost for App {
     }
 
     fn unfiltered_files_tree_shown(&self, sid: &str) -> bool {
+        if self.settings_open() { return false; }
         if builtin_files_tree_shown_session(self).as_deref() != Some(sid) { return false; }
         if self.narrow() { return self.files_untracked().filter.text.trim().is_empty(); }
-        !crate::plugin_host::native::files::filter_active(self)
+        !self.new_tab_covers_active() && !crate::plugin_host::native::files::filter_active(self)
     }
 
     fn files_tree_shown_for(&self, sid: &str) -> bool {

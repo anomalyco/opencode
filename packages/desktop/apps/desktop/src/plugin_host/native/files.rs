@@ -22,8 +22,8 @@ const PLUGIN: &str = "file";
 const FILTER_EDITOR: usize = 0;
 
 pub(crate) fn filter_active(app: &App) -> bool {
-    rune::Tracked::untracked(&app.plugins).editors.borrow().get(PLUGIN, FILTER_EDITOR)
-        .is_some_and(|edit| !edit.text.trim().is_empty())
+    let Ok(editors) = rune::Tracked::untracked(&app.plugins).editors.try_borrow() else { return true };
+    editors.get(PLUGIN, FILTER_EDITOR).is_some_and(|edit| !edit.text.trim().is_empty())
 }
 
 fn blur_for_filter(app: &mut App) {
