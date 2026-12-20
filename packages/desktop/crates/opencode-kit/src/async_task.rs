@@ -159,7 +159,7 @@ mod native_signal {
         // Acquire `restore` before `clear` so `task.clear()` drops the pinned future (including on
         // unwind) before `Restore` returns the waker to `SIGNAL`.
         let restore = block_on_enter();
-        let mut clear = Clear(task);
+        let clear = Clear(task);
         let Some((signal, waker)) = restore.0.as_ref() else {
             unreachable!("Restore initialized with Some");
         };
