@@ -213,10 +213,16 @@ impl Copied {
         earliest
     }
 
+    /// Whether zero copy ticks are currently active (O(1)).
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ticks.is_empty()
+    }
+
     /// Whether copy button `key` currently shows its tick.
     #[inline]
     pub fn contains(&self, key: &str) -> bool {
-        self.ticks.contains_key(key)
+        !self.ticks.is_empty() && self.ticks.contains_key(key)
     }
 
     /// Order-independent hash stamp of active copy ticks owned by `session` (or unattributed).
@@ -225,6 +231,13 @@ impl Copied {
         if self.ticks.is_empty() {
             return 0;
         }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { crate::jump::split_bridge::copied_session_stamp(self, session) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.session_stamp_impl(session) }
+    }
+
+    pub(crate) fn session_stamp_impl(&self, session: &str) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         self.ticks
             .keys()
@@ -248,12 +261,25 @@ pub fn observe_zone_press<S: TimelineHost>(
     copy: &str,
     tx: &mut Tx,
 ) {
-    ops::observe_zone_press(s, key, btn, point, copy, tx);
+    if btn != rune::PointerButton::Primary {
+        ops::reset_zone_clicks(s.copied_state());
+        tx.live_only();
+        return;
+    }
+    if ops::observe_zone_primary(s.copied_state(), key, s.clock(), point) {
+        tx.copy(copy.to_owned());
+        mark_copied(s, key, tx);
+        return;
+    }
+    tx.live_only();
 }
 
 /// Shows the tick on copy button `key`.
 #[inline]
 pub fn mark_copied<S: TimelineHost>(s: &mut S, key: impl Into<String>, tx: &mut Tx) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    crate::jump::split_bridge::copied_mark(s, &key.into(), tx);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     ops::mark_copied(s, &key.into(), tx);
 }
 
@@ -410,7 +436,62 @@ pub(crate) fn icon_button<S: TimelineHost>(
 /// Drops the ticks whose time is up, and wakes for the next.
 #[inline]
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    if s.copied_state().is_empty() {
+        return false;
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::jump::split_bridge::copied_poll(s, now, tx) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { ops::poll(s, now, tx) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn mark_copied_split<S: TimelineHost>(s: &mut S, key: &str, tx: &mut Tx) {
+    ops::mark_copied(s, key, tx);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn apply_pending_copy<S: TimelineHost>(
+    s: &mut S,
+    key: &str,
+    session: Option<&str>,
+    until: f64,
+    tx: &mut Tx,
+) -> bool {
+    let now = s.clock();
+    let secs = until - now;
+    if !secs.is_finite() || secs <= 0.0 {
+        return false;
+    }
+    for Effect::WakeAt(due) in s.copied_state_mut().step_for(session, key, Event::Copied { now, secs }) {
+        tx.wake_at(due);
+    }
+    true
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn poll_split<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     ops::poll(s, now, tx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn tick_glyph_split(size: f32, color: rune::Color) -> El {
+    ops::tick_glyph(size, color)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn stamp_containing_split(copied: &Copied, needle: &str) -> u64 {
+    ops::stamp_containing_impl(copied, needle)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn is_copied_prefixed_split(copied: &Copied, prefix: &str, suffix: &str) -> bool {
+    ops::is_copied_prefixed_impl(copied, prefix, suffix)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn current_split(copied: &Copied) -> Vec<String> {
+    ops::current_impl(copied)
 }
 
 mod ops {
@@ -449,34 +530,21 @@ mod ops {
     }
 
     #[inline(never)]
-    pub(super) fn observe_zone_press(
-        s: &mut dyn CopiedOps,
-        key: &str,
-        btn: rune::PointerButton,
-        point: [f32; 2],
-        copy: &str,
-        tx: &mut Tx,
-    ) {
-        if btn != rune::PointerButton::Primary {
-            let _ = s.copied_state().clicks.borrow_mut().step(ClickEvent::Reset);
-            tx.live_only();
-            return;
-        }
-        let now = s.clock();
-        let effects = s
-            .copied_state()
+    pub(super) fn reset_zone_clicks(copied: &Copied) {
+        let _effects = copied.clicks.borrow_mut().step(ClickEvent::Reset);
+    }
+
+    #[inline(never)]
+    pub(super) fn observe_zone_primary(copied: &Copied, key: &str, now: f64, point: [f32; 2]) -> bool {
+        let effects = copied
             .clicks
             .borrow_mut()
             .step(ClickEvent::PrimaryDown { key, now, point });
         let mut copied_now = false;
         for ClickEffect::CopySection in effects {
             copied_now = true;
-            tx.copy(copy.to_owned());
-            mark_copied(s, key, tx);
         }
-        if !copied_now {
-            tx.live_only();
-        }
+        copied_now
     }
 
     #[inline(never)]
@@ -491,17 +559,24 @@ mod ops {
 
     #[inline(never)]
     pub(super) fn is_copied(copied: &Copied, key: &str) -> bool {
-        copied.ticks.contains_key(key)
+        copied.contains(key)
     }
 
     #[inline(never)]
     pub(super) fn is_copied_prefixed(copied: &Copied, prefix: &str, suffix: &str) -> bool {
-        let ticks = &copied.ticks;
-        if ticks.is_empty() {
+        if copied.is_empty() {
             return false;
         }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { crate::jump::split_bridge::copied_is_copied_prefixed(copied, prefix, suffix) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { is_copied_prefixed_impl(copied, prefix, suffix) }
+    }
+
+    #[inline(never)]
+    pub(super) fn is_copied_prefixed_impl(copied: &Copied, prefix: &str, suffix: &str) -> bool {
         let len = prefix.len() + suffix.len();
-        ticks.keys().any(|k| k.len() == len && k.starts_with(prefix) && k.ends_with(suffix))
+        copied.ticks.keys().any(|k| k.len() == len && k.starts_with(prefix) && k.ends_with(suffix))
     }
 
     #[inline(never)]
@@ -511,12 +586,19 @@ mod ops {
 
     #[inline(never)]
     pub(super) fn stamp_containing(copied: &Copied, needle: &str) -> u64 {
-        let keys = &copied.keys;
-        if keys.is_empty() {
+        if copied.keys.is_empty() {
             return 0;
         }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { crate::jump::split_bridge::copied_stamp_containing(copied, needle) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { stamp_containing_impl(copied, needle) }
+    }
+
+    #[inline(never)]
+    pub(super) fn stamp_containing_impl(copied: &Copied, needle: &str) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
-        keys.iter().filter(|k| k.contains(needle)).fold(0u64, |sum, key| {
+        copied.keys.iter().filter(|k| k.contains(needle)).fold(0u64, |sum, key| {
             let mut h = DefaultHasher::new();
             key.hash(&mut h);
             sum.wrapping_add(h.finish())
@@ -525,11 +607,18 @@ mod ops {
 
     #[inline(never)]
     pub(super) fn current(copied: &Copied) -> Vec<String> {
-        let keys = &copied.keys;
-        if keys.is_empty() {
+        if copied.keys.is_empty() {
             return Vec::new();
         }
-        keys.to_vec()
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { crate::jump::split_bridge::copied_current(copied) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { current_impl(copied) }
+    }
+
+    #[inline(never)]
+    pub(super) fn current_impl(copied: &Copied) -> Vec<String> {
+        copied.keys.to_vec()
     }
 
     #[inline(never)]
@@ -550,11 +639,22 @@ mod ops {
         color: rune::Color,
         copy: &'static rune::Icon,
     ) -> El {
-        if is_copied(copied, key) {
-            icon(&ic::CHECK, size).key("tick").color(color).transition(grow())
-        } else {
-            icon(copy, size).key("copy-glyph").color(color).transition(Transition::none())
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if is_copied(copied, key)
+            && let Some(tick) = crate::jump::split_bridge::copied_tick_glyph(size, color)
+        {
+            return tick;
         }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        if is_copied(copied, key) {
+            return tick_glyph(size, color);
+        }
+        icon(copy, size).key("copy-glyph").color(color).transition(Transition::none())
+    }
+
+    #[inline(never)]
+    pub(super) fn tick_glyph(size: f32, color: rune::Color) -> El {
+        icon(&ic::CHECK, size).key("tick").color(color).transition(grow())
     }
 
     fn grow() -> Transition {
