@@ -51,7 +51,7 @@ mod win_startup_luid {
         GATE.get_or_init(|| (Mutex::new(WinStartupTier::Untracked), Condvar::new()))
     }
 
-    /// Wakes waiters after `SharedEngine::generation` advances; call with `shared` unlocked.
+    /// Wakes waiters after generation or adapter LUID updates; call with `shared` unlocked.
     pub(crate) fn notify() {
         if let Some((lock, cvar)) = GATE.get() {
             drop(lock.lock().unwrap_or_else(PoisonError::into_inner));
