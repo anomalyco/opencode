@@ -4,8 +4,8 @@
 //! `Data::to_json()` before deserializing plugin host arguments and callback payloads, while
 //! matching `Data::to_json()` followed by `&serde_json::Value` deserialization (mapping
 //! `Data::Nil` and non-finite `Data::Number` to `null`, emitting `Data::Bytes` as a sequence of
-//! unsigned byte values, borrowing `&str` keys and values directly, and enforcing a 128-level
-//! container nesting limit).
+//! unsigned byte values, borrowing `&str` keys and values directly, and rejecting the 128th
+//! nested container to match `serde_json`'s text parser).
 
 #![forbid(unsafe_code)]
 
@@ -15,13 +15,14 @@ use std::slice;
 use rune_psychoscript::Data;
 use serde::de::value::BorrowedStrDeserializer;
 use serde::de::{
-    self, Deserialize, DeserializeOwned, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess,
+    self, Deserialize, DeserializeOwned, DeserializeSeed, EnumAccess, MapAccess,
     SeqAccess, Unexpected, VariantAccess, Visitor,
 };
 use serde::{Deserializer, forward_to_deserialize_any};
 
-/// Maximum container nesting depth before rejecting with `"recursion limit exceeded"`, matching
-/// `serde_json`'s default depth bound (`Data::from_val` already caps live JS values at 64).
+/// Maximum container nesting depth matching `serde_json`'s text parser: the 128th nested
+/// container is rejected with `"recursion limit exceeded"` (allowing up to 127 nested containers;
+/// `Data::from_val` already caps live JS values at 64, while `&serde_json::Value` has no guard).
 const MAX_DEPTH: u8 = 128;
 
 /// Deserializes `data` directly into `T` without materializing an intermediate `serde_json::Value`.
@@ -96,13 +97,20 @@ impl<'de> Deserializer<'de> for DataDeserializer<'de> {
         }
     }
 
+    fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.data {
+            Data::String(s) => visitor.visit_borrowed_str(s.as_str()),
+            other => Err(de::Error::invalid_type(unexpected(other), &visitor)),
+        }
+    }
+
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_unit()
     }
 
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct identifier
+        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
     }
 }
 
@@ -141,13 +149,58 @@ impl<'de> SeqAccess<'de> for DataBytesSeq<'de> {
         seed: T,
     ) -> Result<Option<T::Value>, Self::Error> {
         match self.iter.next() {
-            Some(&byte) => seed.deserialize(u64::from(byte).into_deserializer()).map(Some),
+            Some(&byte) => seed.deserialize(ByteDeserializer(byte)).map(Some),
             None => Ok(None),
         }
     }
 
     fn size_hint(&self) -> Option<usize> {
         Some(self.iter.len())
+    }
+}
+
+struct ByteDeserializer(u8);
+
+impl<'de> Deserializer<'de> for ByteDeserializer {
+    type Error = serde_json::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_u64(u64::from(self.0))
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_some(self)
+    }
+
+    #[inline]
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        _visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        Err(de::Error::invalid_type(Unexpected::Unsigned(u64::from(self.0)), &"string or map"))
+    }
+
+    fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        Err(de::Error::invalid_type(Unexpected::Unsigned(u64::from(self.0)), &visitor))
+    }
+
+    fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_unit()
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
     }
 }
 
@@ -194,7 +247,10 @@ macro_rules! deserialize_numeric_key {
     ($($method:ident),* $(,)?) => {
         $(
             fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-                if !matches!(self.0.as_bytes().first(), Some(b'0'..=b'9' | b'-')) {
+                let bytes = self.0.as_bytes();
+                if !matches!(bytes.first(), Some(b'0'..=b'9' | b'-'))
+                    || bytes.last().is_some_and(u8::is_ascii_whitespace)
+                {
                     return Err(expected_numeric_key_err());
                 }
                 let mut json_de = serde_json::Deserializer::from_str(self.0);
@@ -318,9 +374,15 @@ impl<'de> VariantAccess<'de> for DataVariant<'de> {
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         match self.value {
-            Some(Data::List(items)) if items.is_empty() => visitor.visit_unit(),
+            Some(Data::List(items)) if items.is_empty() => {
+                check_depth(self.depth)?;
+                visitor.visit_unit()
+            }
             Some(Data::List(items)) => visit_list(items, self.depth, visitor),
-            Some(Data::Bytes(bytes)) if bytes.is_empty() => visitor.visit_unit(),
+            Some(Data::Bytes(bytes)) if bytes.is_empty() => {
+                check_depth(self.depth)?;
+                visitor.visit_unit()
+            }
             Some(Data::Bytes(bytes)) => visit_bytes(bytes, self.depth, visitor),
             Some(other) => Err(de::Error::invalid_type(unexpected(other), &"tuple variant")),
             None => Err(de::Error::invalid_type(Unexpected::UnitVariant, &"tuple variant")),
@@ -385,7 +447,7 @@ fn visit_map<'de, V: Visitor<'de>>(
 
 #[inline]
 fn check_depth(depth: u8) -> Result<(), serde_json::Error> {
-    if depth >= MAX_DEPTH { Err(recursion_limit_err()) } else { Ok(()) }
+    if depth + 1 >= MAX_DEPTH { Err(recursion_limit_err()) } else { Ok(()) }
 }
 
 #[inline]
