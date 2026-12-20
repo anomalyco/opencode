@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
 
 use crate::client::{BrowserHost, BrowserTab};
 use crate::frame::TabSurface;
@@ -17,9 +16,6 @@ use crate::protocol::{ContextKind, CursorKind, HostMsg, PreviewKindTag, PreviewS
 const INITIAL_PREVIEW_CREDIT_BYTES: usize = 1024 * 1024;
 /// Upper ceiling on accumulated credit per proxy (defensive against malformed peer messages).
 const MAX_PREVIEW_CREDIT_BYTES: usize = 2 * 1024 * 1024;
-/// Periodic liveness poll interval while waiting for CEF credit on a live paused stream.
-/// Credit replenishment, cancel, tab close, and engine disconnect wake immediately via `Condvar`.
-const CREDIT_LIVENESS_POLL: Duration = Duration::from_millis(250);
 
 type CancelHook = Box<dyn FnOnce() + Send>;
 type ProxyKey = (u64, u64);
@@ -175,13 +171,11 @@ impl PreviewChunkBudget {
                 *credit -= need;
                 return true;
             }
-            // Wait for credit, cancellation, tab close, or engine generation change without a
-            // wall-clock cutoff so long paused or buffered video streams never abort.
-            st = self
-                .ready
-                .wait_timeout(st, CREDIT_LIVENESS_POLL)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            // Wait for credit, cancellation, tab close, or engine disconnect/generation change
+            // without a wall-clock cutoff so long paused or buffered video streams never abort
+            // or poll. Every transition that flips `alive` or `live_engine` false notifies
+            // `ready` under `state` after publishing the change (`state -> shared` order).
+            st = self.ready.wait(st).unwrap_or_else(PoisonError::into_inner);
         }
     }
 

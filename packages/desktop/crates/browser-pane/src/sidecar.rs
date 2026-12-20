@@ -75,6 +75,7 @@ impl BrowserHost {
         // One that stopped answering is ended: its pages open again in a new one.
         let end_hung = self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::EndHung);
         if let EngineEffect::EndHung { kill_sidecar, sock, outbox } = end_hung {
+            self.preview_chunk_budget.reset_all();
             let binding = self.mux_binding.lock().unwrap_or_else(PoisonError::into_inner).take_bound();
             if let Some(binding) = binding {
                 binding.end_hung();
@@ -118,11 +119,12 @@ impl BrowserHost {
         if self.keep_engine {
             return;
         }
-        let (opened, prepared, shared, mux_binding) = (
+        let (opened, prepared, shared, mux_binding, preview_chunk_budget) = (
             self.opened.clone(),
             self.prepared.clone(),
             self.shared.clone(),
             self.mux_binding.clone(),
+            self.preview_chunk_budget.clone(),
         );
         let sock = self.engine_socket().ok();
         let profile = profile::for_spawn(self.profile_dir.as_deref());
@@ -136,6 +138,9 @@ impl BrowserHost {
                         return;
                     }
                     let effect = shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::Unprepare);
+                    if matches!(effect, EngineEffect::Shutdown { .. }) {
+                        preview_chunk_budget.reset_all();
+                    }
                     if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = effect {
                         let (binding, preserved) = {
                             let mut slot = mux_binding.lock().unwrap_or_else(PoisonError::into_inner);
@@ -217,6 +222,7 @@ impl BrowserHost {
         let EngineEffect::Generation(generation) = effect else {
             return;
         };
+        self.preview_chunk_budget.reset_all();
         self.cdp_responses.clear();
         self.cdp_response_order.clear();
         self.cancelled_cdp.clear();
