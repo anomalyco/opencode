@@ -184,7 +184,7 @@ async fn read(srv: &Server) -> Option<Snapshot> {
 }
 
 /// The global config documents (up to the first directory, as Roles reads them) and the
-/// `orchestrator` entry of `/api/agent`.
+/// `orchestrator` entry of `/api/agent`'s `data`.
 fn parse(config: &Value, agents: &Value) -> Snapshot {
     let mut snap = Snapshot::default();
     for entry in config.as_array().into_iter().flatten() {
@@ -212,7 +212,7 @@ fn parse(config: &Value, agents: &Value) -> Snapshot {
             _ => {}
         }
     }
-    snap.agent = agents.as_array().into_iter().flatten().find(|a| a["id"].as_str() == Some(AGENT)).map(|a| Agent {
+    snap.agent = agents["data"].as_array().into_iter().flatten().find(|a| a["id"].as_str() == Some(AGENT)).map(|a| Agent {
         model: model_ref(&a["model"]),
         worker: model_ref(&a["experimental"]["subagent_model"]),
     });
