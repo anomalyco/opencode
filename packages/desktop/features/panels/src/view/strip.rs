@@ -386,6 +386,56 @@ fn assemble_tab_bar(
         .children(controls)
 }
 
+struct TabBarInput<'a> {
+    pane: SessionPane, session_id: &'a str, pane_w: f32,
+    entries: &'a [&'a ResolvedEntry], pane_active: Option<&'a str>, shown_new_id: Option<&'a str>,
+    live_new: &'a [&'a NewTabEntry], reserve_toggle: bool, compact: bool, in_strip: bool, focused: bool,
+}
+
+struct TabItem<'a> {
+    pane: SessionPane, sid: &'a Rc<str>, width: f32, active: bool, focused: bool, close: CloseSpec,
+}
+
+trait TabBarOps {
+    fn wire_list(&self, list: El, at: Rc<[StripScroll; 3]>, slot: usize, sid: Rc<str>, lead: bool, scroll_key: &'static str) -> El;
+    fn tab(&self, p: &Pal, item: TabItem<'_>, entry: &ResolvedEntry, lead: Option<El>, dragging: bool) -> El;
+    fn new_tab(&self, p: &Pal, item: TabItem<'_>, nid: &str) -> El;
+    fn wire_viewport(&self, vp: El, at: Rc<[StripScroll; 3]>, slot: usize, scroll_key: &'static str) -> El;
+    fn wire_strip(&self, strip: El, pane: SessionPane) -> El;
+    fn wire_add(&self, btn: El, pane: SessionPane) -> El;
+    fn wire_trailing(&self, btn: El, bottom: bool) -> El;
+}
+
+impl<H: PanelsHost + 'static> TabBarOps for H {
+    fn wire_list(&self, list: El, at: Rc<[StripScroll; 3]>, slot: usize, sid: Rc<str>, lead: bool, scroll_key: &'static str) -> El {
+        list.on_layout_tx(move |_: &mut H, [_, _, w, _]: [f32; 4], tx: &mut Tx| on_strip_layout(&at, slot, &sid, lead, scroll_key, w, tx))
+    }
+    fn tab(&self, p: &Pal, item: TabItem<'_>, entry: &ResolvedEntry, lead: Option<El>, dragging: bool) -> El {
+        tab_trigger::<H>(p, item.pane, item.sid, entry, lead, item.width, item.active, item.focused, dragging, item.close)
+    }
+    fn new_tab(&self, p: &Pal, item: TabItem<'_>, nid: &str) -> El {
+        new_tab_trigger::<H>(p, item.pane, item.sid, nid, item.width, item.active, item.focused, item.close)
+    }
+    fn wire_viewport(&self, vp: El, at: Rc<[StripScroll; 3]>, slot: usize, scroll_key: &'static str) -> El {
+        vp.on_wheel(move |_: &mut H, e: WheelEvent, tx: &mut Tx| on_strip_wheel(&at, slot, scroll_key, e, tx))
+    }
+    fn wire_strip(&self, strip: El, pane: SessionPane) -> El {
+        strip.on_hover_change(move |s: &mut H, inside: bool, tx: &mut Tx| on_strip_hover(s, pane, inside, tx))
+    }
+    fn wire_add(&self, btn: El, pane: SessionPane) -> El {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| on_toggle_add_menu(s, pane, tx))
+            .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| on_open_add_menu(s, pane, tx))
+    }
+    fn wire_trailing(&self, btn: El, bottom: bool) -> El {
+        if bottom { btn.on_press(|s: &mut H, tx: &mut Tx| toggle_bottom_region(s, tx)) }
+        else { btn.on_press(|s: &mut H, tx: &mut Tx| crate::state::press_side_toggle(s, tx)) }
+    }
+}
+
+fn on_strip_hover(s: &mut dyn PanelsHost, pane: SessionPane, inside: bool, tx: &mut Tx) {
+    if !inside && release_pane_width_hold(s, pane) { tx.instant(); } else { tx.live_only(); }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tab_bar<H: PanelsHost + 'static>(
     host: &H,
@@ -402,128 +452,55 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
     in_strip: bool,
     focused: bool,
 ) -> El {
-    let prep = prepare_tab_bar(
-        host,
-        p,
-        pane,
-        session_id,
-        pane_w,
-        entries,
-        pane_active,
-        shown_new_id,
-        live_new.len(),
-        reserve_toggle,
-        in_strip,
-        focused,
-    );
-    let slot = prep.slot;
-    let lead = prep.lead;
-    let (wheel_at, laid_at) = (prep.at.clone(), prep.at.clone());
-    let scroll_key = prep.scroll_key;
-    let sid: Rc<str> = Rc::from(session_id);
-    let laid_sid = sid.clone();
-    let mut list = tab_list_base(prep.keys)
-        // A strip that grows glides to its end, to show the new tab, or to its start when the
-        // tab opened at its lead (`nextTabStripScrollLeft`); the first layout of a session's
-        // strip only notes where it stands.
-        .on_layout_tx(move |_: &mut H, [_, _, w, _]: [f32; 4], tx: &mut Tx| {
-            on_strip_layout(&laid_at, slot, &laid_sid, lead, scroll_key, w, tx);
-        });
+    let args = TabBarInput { pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new, reserve_toggle, compact, in_strip, focused };
+    tab_bar_inner(host, host, p, args)
+}
 
-    let total_tabs = prep.total_tabs;
-    let overflowing = prep.overflowing;
-    let make_close = |closed_w: f32, idx: usize| CloseSpec {
-        pane_w,
-        closed_w,
-        is_last: idx + 1 == total_tabs,
-        overflowing,
-        remaining: total_tabs.saturating_sub(1),
-    };
+#[inline(never)]
+fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabBarInput<'_>) -> El {
+    let TabBarInput { pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new, reserve_toggle, compact, in_strip, focused } = args;
+    let prep = prepare_tab_bar(host, p, pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new.len(), reserve_toggle, in_strip, focused);
+    let (slot, lead, scroll_key, total_tabs, overflowing) = (prep.slot, prep.lead, prep.scroll_key, prep.total_tabs, prep.overflowing);
+    let (wheel_at, laid_at) = (prep.at.clone(), prep.at.clone());
+    let sid: Rc<str> = Rc::from(session_id);
+    // A strip that grows glides to its end, to show the new tab, or to its start when the
+    // tab opened at its lead (`nextTabStripScrollLeft`); the first layout of a session's
+    // strip only notes where it stands.
+    let mut list = ops.wire_list(tab_list_base(prep.keys), laid_at, slot, sid.clone(), lead, scroll_key);
+    let make_close = |closed_w: f32, idx: usize| CloseSpec { pane_w, closed_w, is_last: idx + 1 == total_tabs, overflowing, remaining: total_tabs.saturating_sub(1) };
     let mut widths = prep.widths.into_iter();
     let mut tab_idx = 0usize;
     for (entry, lead_el) in entries.iter().zip(prep.leads) {
         let dragging = host.side().pane_drag.dragging() == Some(entry.key.as_str());
         let width = widths.next().unwrap_or(TAB_MIN_W);
         let active = shown_new_id.is_none() && pane_active == Some(entry.key.as_str());
-        list = list.child(tab_trigger::<H>(
-            p,
-            pane,
-            &sid,
-            entry,
-            lead_el,
-            width,
-            active,
-            prep.focused,
-            dragging,
-            make_close(width, tab_idx),
-        ));
+        list = list.child(ops.tab(p, TabItem { pane, sid: &sid, width, active, focused: prep.focused, close: make_close(width, tab_idx) }, entry, lead_el, dragging));
         tab_idx += 1;
     }
     for nt in live_new {
         let width = widths.next().unwrap_or(TAB_MIN_W);
         let active = shown_new_id == Some(nt.id.as_str());
-        list = list.child(new_tab_trigger::<H>(
-            p,
-            pane,
-            &sid,
-            &nt.id,
-            width,
-            active,
-            prep.focused,
-            make_close(width, tab_idx),
-        ));
+        list = list.child(ops.new_tab(p, TabItem { pane, sid: &sid, width, active, focused: prep.focused, close: make_close(width, tab_idx) }, &nt.id));
         tab_idx += 1;
     }
-
     let (viewport, fades) = tab_viewport_base(prep.at, slot, scroll_key, overflowing);
     // A notch of an upright wheel moves the strip 50 sideways, down to the right
     // (`tab-strip-scroll.ts`); a sideways one scrolls it as any horizontal viewport.
-    let viewport = viewport
-        .on_wheel(move |_: &mut H, e: WheelEvent, tx: &mut Tx| {
-            on_strip_wheel(&wheel_at, slot, scroll_key, e, tx)
-        })
-        .child(list);
-
+    let viewport = ops.wire_viewport(viewport, wheel_at, slot, scroll_key).child(list);
     // Leaving the strip releases any mouse-close tab width hold (`tab-strip-widths.ts:74`).
-    let strip =
-        tab_strip_base(prep.keys).on_hover_change(move |s: &mut H, inside: bool, tx: &mut Tx| {
-            if !inside && release_pane_width_hold(s, pane) {
-                tx.instant();
-            } else {
-                tx.live_only();
-            }
-        });
-    let add_btn = add_tab_button_face(p, prep.keys, prep.menu_open)
-        .on_press(move |s: &mut H, tx: &mut Tx| on_toggle_add_menu(s, pane, tx))
-        .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| {
-            on_open_add_menu(s, pane, tx)
-        });
-
+    let strip = ops.wire_strip(tab_strip_base(prep.keys), pane);
+    let add_btn = ops.wire_add(add_tab_button_face(p, prep.keys, prep.menu_open), pane);
     let trailing = if pane == SessionPane::Bottom {
-        Some(
-            bottom_hide_button_face(p)
-                .on_press(|s: &mut H, tx: &mut Tx| toggle_bottom_region(s, tx)),
-        )
+        Some(ops.wire_trailing(bottom_hide_button_face(p), true))
     } else if reserve_toggle {
         let slot = side_toggle_slot_face(prep.toggle_in_strip);
-        Some(if prep.toggle_in_strip {
-            slot.on_press(|s: &mut H, tx: &mut Tx| crate::state::press_side_toggle(s, tx))
-        } else {
-            slot
-        })
+        Some(if prep.toggle_in_strip { ops.wire_trailing(slot, false) } else { slot })
     } else {
         None
     };
-
     let end_slots = host.panel_end_slots(p, session_id, pane);
-    let bar = assemble_tab_bar(
-        p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing,
-    );
-    if pane == SessionPane::Side && !compact && host.panel_header_window_drag() {
-        bar.window_drag_thresholded()
-    } else {
-        bar
-    }
+    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing);
+    if pane == SessionPane::Side && !compact && host.panel_header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
 #[inline(never)]
