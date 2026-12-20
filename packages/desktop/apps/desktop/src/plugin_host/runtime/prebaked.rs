@@ -63,11 +63,14 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
             .and_then(|map| map.get(&id))
             .is_none_or(|cur| cur.hash.as_str() != expected_hash.as_ref() || cur.locale != "en");
         if needs_seed {
+            if is_browser {
+                let Some(patched) = apply_browser_patches(rec, engine_configured) else {
+                    continue;
+                };
+                rec = patched;
+            }
             if let Cow::Owned(hash) = expected_hash {
                 rec.hash = hash;
-            }
-            if is_browser {
-                rec = apply_browser_patches(rec, engine_configured);
             }
             #[cfg(target_os = "macos")]
             let rec = apply_platform_binds(&id, rec);
@@ -79,8 +82,24 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
 
 /// Applies deterministic setup-time host patches (`App.Channel` and initial browser engine /
 /// extension availability) over `browser`'s `local`/`dev` engine-enabled base record in
-/// [`PREBAKED_EN`].
-fn apply_browser_patches(mut rec: Record, engine_configured: bool) -> Record {
+/// [`PREBAKED_EN`]. Returns `None` when extensions are available and `plugin.browser/extensions`
+/// is non-empty (or unreadable) so deferred setup still runs `Browser.ExtSync(..., false)` before
+/// the browser engine launches with startup extension flags.
+fn apply_browser_patches(mut rec: Record, engine_configured: bool) -> Option<Record> {
+    // Mirrors `App::browser_unsupported` (`surfaces/browser/mod.rs`) before `fetch_in_background`
+    // runs: an engine-less build still uses the mock browser in headless runs unless live testing
+    // is requested (`BrowserHost::socket_override` is always `None` at launch).
+    let mock_browser = crate::headless()
+        && std::env::var_os("OPENCODE_BROWSER_LIVE_TEST").as_deref() != Some(OsStr::new("1"));
+    let available = engine_configured || mock_browser;
+    // Mirrors `Browser.ExtAvailable` -> `extensions::manager()` without creating directories or
+    // touching disk during startup seeding.
+    let extensions_available = available
+        && (crate::attended() || crate::dirs::rooted())
+        && crate::dirs::data().is_some();
+    if extensions_available && has_stored_browser_extensions() {
+        return None;
+    }
     let device_enabled = matches!(
         super::super::services::app::channel(),
         Channel::Local | Channel::Dev
@@ -90,20 +109,9 @@ fn apply_browser_patches(mut rec: Record, engine_configured: bool) -> Record {
     {
         commands.retain(|entry| entry.key != "browser.toggleToolbar");
     }
-    // Mirrors `App::browser_unsupported` (`surfaces/browser/mod.rs`) before `fetch_in_background`
-    // runs: an engine-less build still uses the mock browser in headless runs unless live testing
-    // is requested (`BrowserHost::socket_override` is always `None` at launch).
-    let mock_browser = crate::headless()
-        && std::env::var_os("OPENCODE_BROWSER_LIVE_TEST").as_deref() != Some(OsStr::new("1"));
-    let available = engine_configured || mock_browser;
     if !available {
         rec.window.remove("mcp_tools");
     }
-    // Mirrors `Browser.ExtAvailable` -> `extensions::manager()` without creating directories or
-    // touching disk during startup seeding.
-    let extensions_available = available
-        && (crate::attended() || crate::dirs::rooted())
-        && crate::dirs::data().is_some();
     if !extensions_available
         && let Some(pages) = rec.window.get_mut("settings_pages")
     {
@@ -119,7 +127,25 @@ fn apply_browser_patches(mut rec: Record, engine_configured: bool) -> Record {
             }
         }
     }
-    rec
+    Some(rec)
+}
+
+/// Whether the already-loaded `plugin.browser` boot namespace holds a non-empty (or unreadable)
+/// `extensions` list, matching `storedExtensions()` in `plugins/browser/init.js` with zero disk
+/// or SQLite I/O (`plugin.browser` is carried whole in `opencode_storage::BOOT_NAMESPACES`).
+fn has_stored_browser_extensions() -> bool {
+    let Some(raw) = crate::storage::text("plugin.browser", "extensions") else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed == "[]" {
+        return false;
+    }
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(Value::Array(items)) => !items.is_empty(),
+        Ok(_) => false,
+        Err(_) => true,
+    }
 }
 
 /// Applies macOS-specific default keybinds (`App.Platform === "macos"` in
