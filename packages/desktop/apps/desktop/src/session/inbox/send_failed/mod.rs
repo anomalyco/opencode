@@ -35,21 +35,32 @@ use crate::{App, Route, Source};
 
 const SIDECAR_URL_NS: &str = "opencode.global.dat";
 const SIDECAR_URL_KEY: &str = "rune.outbox.sidecar_url";
+const SIDECAR_SETTLED_KEY: &str = "rune.outbox.sidecar_settled";
+const SIDECAR_SETTLED_MAX: usize = 64;
 
-fn recorded_sidecar_urls() -> Vec<String> {
-    let Some(val) = crate::storage::json(SIDECAR_URL_NS, SIDECAR_URL_KEY) else { return Vec::new() };
-    match val {
-        serde_json::Value::String(s) if !s.is_empty() => vec![s],
-        serde_json::Value::Array(items) => items
-            .into_iter()
-            .filter_map(|v| match v {
-                serde_json::Value::String(s) if !s.is_empty() => Some(s),
-                _ => None,
-            })
-            .take(2)
-            .collect(),
+fn sidecar_url_list(key: &str, max: usize) -> Vec<String> {
+    match crate::storage::json(SIDECAR_URL_NS, key) {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => vec![s],
+        Some(serde_json::Value::Array(items)) => items.into_iter()
+            .filter_map(|v| match v { serde_json::Value::String(s) if !s.is_empty() => Some(s), _ => None })
+            .take(max).collect(),
         _ => Vec::new(),
     }
+}
+
+fn write_sidecar_url_list(key: &str, list: Vec<String>) {
+    crate::storage::set_json_owned(SIDECAR_URL_NS, key, serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()));
+}
+
+/// Permanently records `url`'s canonical base as settled so legacy sidecar adoption runs at most once.
+pub(crate) fn mark_outbox_sidecar_settled(url: &str) {
+    let base = crate::servers::runtime::canonical_outbox_base(url);
+    if base.is_empty() || base == ServerKey::SIDECAR { return; }
+    let mut list = sidecar_url_list(SIDECAR_SETTLED_KEY, SIDECAR_SETTLED_MAX);
+    if list.iter().any(|u| u == &base) { return; }
+    list.insert(0, base);
+    list.truncate(SIDECAR_SETTLED_MAX);
+    write_sidecar_url_list(SIDECAR_SETTLED_KEY, list);
 }
 
 /// Temporarily lifts unresolved local outbox echoes not yet present in `incoming` out of `t`
@@ -79,18 +90,15 @@ pub fn footer(host: &App, p: &Pal, id: &str) -> Option<El> { crate::queue::split
 
 /// Connection-scoped outbox storage/lease key for `(active, server)`.
 pub(crate) fn outbox_server_for(active: &ServerKey, server: &Server) -> Option<String> {
-    let key = crate::servers::runtime::canonical_outbox_key(active);
+    let (key, canonical_base) = crate::servers::runtime::canonical_outbox_endpoint(active, &server.base);
     if key.is_sidecar() {
-        if crate::servers::local_server_disabled() {
-            None
-        } else if crate::servers::has_local_server_slot() && server.is_local() {
-            Some(ServerKey::SIDECAR.to_owned())
-        } else {
-            Some(format!("sidecar:{}", server.base.trim_end_matches('/')))
-        }
+        if crate::servers::local_server_disabled() { None }
+        else if crate::servers::has_local_server_slot() && server.is_local() { Some(ServerKey::SIDECAR.to_owned()) }
+        else { Some(format!("sidecar:{canonical_base}")) }
+    } else if key.as_str().contains("://") {
+        Some(canonical_base)
     } else {
-        let raw = key.as_str();
-        Some(if raw.contains("://") { raw.trim_end_matches('/') } else { raw }.to_owned())
+        Some(server.base.clone())
     }
 }
 
@@ -142,33 +150,35 @@ impl SendFailedHost for App {
     }
 
     fn outbox_sidecar_adopt(&self) -> (Vec<String>, bool) {
-        let active = crate::servers::runtime::canonical_outbox_key(self.checkout.active_untracked());
-        if !active.is_sidecar() || crate::servers::local_server_disabled() {
-            return (Vec::new(), false);
-        }
-        let is_local_slot = crate::servers::has_local_server_slot()
-            && matches!(&*self.source, Source::Live { server, .. } if server.is_local());
-        if !is_local_slot {
-            let Source::Live { server, .. } = &*self.source else { return (Vec::new(), false) };
-            let clean = server.base.trim_end_matches('/');
-            let dup = crate::servers::list().iter().any(|s| crate::servers::runtime::same_endpoint_base(&s.url, &server.base));
-            return if clean.is_empty() || clean == ServerKey::SIDECAR || dup { (Vec::new(), false) } else { (vec![clean.to_owned()], false) };
+        let Source::Live { server, .. } = &*self.source else { return (Vec::new(), false) };
+        let (active, canonical) = crate::servers::runtime::canonical_outbox_endpoint(self.checkout.active_untracked(), &server.base);
+        if !active.is_sidecar() || crate::servers::local_server_disabled() { return (Vec::new(), false); }
+        if !crate::servers::has_local_server_slot() || !server.is_local() {
+            if canonical.is_empty() || canonical == ServerKey::SIDECAR
+                || sidecar_url_list(SIDECAR_SETTLED_KEY, SIDECAR_SETTLED_MAX).iter().any(|u| u == &canonical)
+            { return (Vec::new(), false); }
+            let Some(saved) = crate::servers::runtime::same_auth_saved_urls(server) else {
+                if self.persists() { mark_outbox_sidecar_settled(&canonical); }
+                return (Vec::new(), false);
+            };
+            let mut urls = Vec::new();
+            for raw in [server.base.as_str(), canonical.as_str()].into_iter().chain(saved.iter().map(String::as_str)) {
+                let clean = raw.trim_end_matches('/');
+                if !clean.is_empty() && clean != ServerKey::SIDECAR && !urls.iter().any(|u| u == clean) { urls.push(clean.to_owned()); }
+            }
+            return (urls, false);
         }
         let excluded: Vec<String> = crate::servers::list().into_iter().map(|s| s.url.trim_end_matches('/').to_owned()).collect();
         let is_excluded = |url: &str| excluded.iter().any(|e| e == url);
         let mut urls = Vec::new();
         let mut push = |raw: &str| {
             let clean = raw.trim_end_matches('/');
-            if !clean.is_empty()
-                && clean != ServerKey::SIDECAR
-                && !is_excluded(clean)
-                && !urls.iter().any(|u: &String| u == clean)
-            {
+            if !clean.is_empty() && clean != ServerKey::SIDECAR && !is_excluded(clean) && !urls.iter().any(|u: &String| u == clean) {
                 urls.push(clean.to_owned());
             }
         };
-        if let Source::Live { server, .. } = &*self.source && server.is_local() { push(&server.base); }
-        for recorded in recorded_sidecar_urls() { push(&recorded); }
+        push(&server.base);
+        for recorded in sidecar_url_list(SIDECAR_URL_KEY, 2) { push(&recorded); }
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(actual) = crate::servers::sidecar::current() && actual.is_local() { push(&actual.base); }
@@ -179,23 +189,15 @@ impl SendFailedHost for App {
 
     fn note_outbox_sidecar_url(&mut self, url: &str) {
         if !self.persists() { return; }
+        if let Some(base) = url.strip_prefix("sidecar:") { mark_outbox_sidecar_settled(base); return; }
         let clean = url.trim_end_matches('/');
-        if clean.is_empty()
-            || clean == ServerKey::SIDECAR
-            || crate::servers::list().iter().any(|s| s.url.trim_end_matches('/') == clean)
-        {
-            return;
-        }
-        let mut list = recorded_sidecar_urls();
+        if clean.is_empty() || clean == ServerKey::SIDECAR || crate::servers::list().iter().any(|s| s.url.trim_end_matches('/') == clean) { return; }
+        let mut list = sidecar_url_list(SIDECAR_URL_KEY, 2);
         if list.first().map(String::as_str) == Some(clean) { return; }
         list.retain(|u| u != clean);
         list.insert(0, clean.to_owned());
         list.truncate(2);
-        crate::storage::set_json_owned(
-            SIDECAR_URL_NS,
-            SIDECAR_URL_KEY,
-            serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()),
-        );
+        write_sidecar_url_list(SIDECAR_URL_KEY, list);
     }
 
     fn is_transcript_cold(&self, session: &str) -> bool { rune::Tracked::untracked(&self.launch).cold_transcripts.contains_key(session) }
@@ -486,17 +488,19 @@ pub(crate) mod fallback {
     }
 
     /// Probes storage metadata in read-only mode so an empty outbox never downloads `inbox`.
-    pub(crate) fn probe_outbox_non_empty(base: String, adopt: Vec<String>, on_hit: impl FnOnce() + Send + 'static) {
+    pub(crate) fn probe_outbox_non_empty(base: String, adopt: Vec<String>, on_done: impl FnOnce(bool) + Send + 'static) {
         crate::storage::with_storage(move |storage| {
             let outbox = storage.outbox();
             if let Some(rows) = outbox.rows(&base) {
-                if !rows.is_empty() || adopt.iter().any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())) { on_hit(); }
+                on_done(!rows.is_empty() || adopt.iter().any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())));
                 return;
             }
             outbox.load(Some(Box::new(move || {
                 crate::storage::with_storage(move |storage| {
                     let outbox = storage.outbox();
-                    if std::iter::once(base.as_str()).chain(adopt.iter().map(String::as_str)).any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())) { on_hit(); }
+                    if let Some(rows) = outbox.rows(&base) {
+                        on_done(!rows.is_empty() || adopt.iter().any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())));
+                    }
                 });
             })));
         });

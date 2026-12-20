@@ -253,22 +253,59 @@ pub(crate) fn visit_parked_user_message_ids(host: &dyn ServerRuntimeHost, visit:
     }
 }
 
-/// Canonical outbox key for `key` (native: unchanged; `wasm32`: aliases sharing a peer via
-/// `same_server_endpoint` collapse onto `"sidecar"` or the earliest listed match, while
-/// auth-differing entries stay distinct).
-pub(crate) fn canonical_outbox_key(key: &ServerKey) -> ServerKey {
+/// Canonical outbox URL base on `wasm32` (`canonical_endpoint_url`, falling back to trimming
+/// trailing `/`); trims trailing `/` on native where endpoints are not case/port-aliased.
+pub(crate) fn canonical_outbox_base(url: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ca) = super::registry::canonical_endpoint_url(url) {
+        return ca;
+    }
+    url.trim_end_matches('/').to_owned()
+}
+
+/// Canonical `(key, base)` for `key`'s outbox (native: `(key, canonical_outbox_base(fallback_base))`;
+/// `wasm32`: aliases sharing a peer via `same_server_endpoint` collapse onto `"sidecar"` or the
+/// earliest listed match, deriving `base` from the canonical connection's URL so mixed-case or
+/// default-port aliases share one key while auth-differing entries stay distinct).
+pub(crate) fn canonical_outbox_endpoint(key: &ServerKey, fallback_base: &str) -> (ServerKey, String) {
     #[cfg(not(target_arch = "wasm32"))]
-    { key.clone() }
+    { (key.clone(), canonical_outbox_base(fallback_base)) }
     #[cfg(target_arch = "wasm32")]
     RUNTIME.with_borrow(|r| {
         let canon = r.canonical_peer_key(key);
-        if canon.is_sidecar() { return canon.clone(); }
-        let Some(t) = r.listed.iter().find(|l| l.key == *canon) else { return canon.clone() };
-        r.listed
-            .iter()
-            .find(|o| super::registry::same_server_endpoint(&o.server, &t.server))
-            .map_or_else(|| canon.clone(), |o| o.key.clone())
+        if canon.is_sidecar() {
+            let url = r.listed.iter().find(|l| l.key.is_sidecar()).map(|l| l.server.base.as_str())
+                .or_else(|| r.sidecar.as_ref().map(|s| s.base.as_str()))
+                .unwrap_or(fallback_base);
+            return (canon.clone(), canonical_outbox_base(url));
+        }
+        let Some(t) = r.listed.iter().find(|l| l.key == *canon) else {
+            let url = if canon.as_str().contains("://") { canon.as_str() } else { fallback_base };
+            return (canon.clone(), canonical_outbox_base(url));
+        };
+        match r.listed.iter().find(|o| super::registry::same_server_endpoint(&o.server, &t.server)) {
+            Some(o) => (o.key.clone(), canonical_outbox_base(&o.server.base)),
+            None => (canon.clone(), canonical_outbox_base(&t.server.base)),
+        }
     })
+}
+
+/// Checks saved `servers.json` entries targeting `server`'s endpoint: returns `None` if any has
+/// different `auth_header()` credentials, else `Some` with their trimmed URLs.
+pub(crate) fn same_auth_saved_urls(server: &Server) -> Option<Vec<String>> {
+    let mut urls = Vec::new();
+    let conflict = super::any(|entry| {
+        if !same_endpoint_base(&entry.url, &server.base) { return false; }
+        let resolved = match entry.password.as_deref().filter(|p| !p.is_empty()) {
+            Some(pw) => Server::anonymous(&entry.url).with_basic_auth(entry.username.as_deref(), pw),
+            None => Server::anonymous(&entry.url),
+        };
+        if resolved.auth_header() != server.auth_header() { return true; }
+        let clean = entry.url.trim_end_matches('/');
+        if !clean.is_empty() && !urls.iter().any(|u| u == clean) { urls.push(clean.to_owned()); }
+        false
+    });
+    (!conflict).then_some(urls)
 }
 
 /// Whether `a` and `b` resolve to the same shared peer (alias-aware on `wasm32`).

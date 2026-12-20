@@ -13,54 +13,73 @@ use super::newest_page;
 use crate::headless;
 use crate::{App, Route, Source, arg, session_pages};
 
-/// Clears `doc.last_active_url` for an explicit `--session` launch unless it already names that
-/// session on `"sidecar"` or a server still present in `doc.tabs` or `servers::list()`.
-pub(crate) fn prepare_explicit_session_doc(
-    doc: &mut opencode_servers::tabs::WindowDoc,
-    explicit_session: Option<&str>,
-) {
-    let Some(raw) = explicit_session else { return };
-    let keep = crate::switcher::parse_session_id(raw).is_some_and(|id| {
-        let Some(opencode_kit::servers::key::Route::Session { server, session_id }) =
-            doc.last_active_url.as_deref().and_then(opencode_kit::servers::key::Route::parse)
-        else {
-            return false;
-        };
-        session_id == id
-            && (server.is_sidecar()
-                || doc.tabs.iter().flatten().any(|t| *t.server() == server)
-                || crate::servers::list().iter().any(|x| x.url == server.as_str()))
-    });
-    if !keep {
-        doc.last_active_url = None;
+fn sidecar_listed() -> bool {
+    if cfg!(target_arch = "wasm32") {
+        crate::servers::has_explicit_server()
+    } else {
+        !crate::servers::local_server_disabled()
     }
 }
 
-/// Applies `--session` after `restore_ui`, keeping a restored route for that session or an
-/// unambiguous non-draft tab's listed server before falling back to `"sidecar"`.
-pub(crate) fn apply_explicit_session_route(s: &mut App, explicit_session: Option<&str>) {
+/// Clears `doc.last_active_url` for an explicit `--session` launch unless it already names that
+/// session on a valid server (enabled `"sidecar"`, or present in `doc.tabs` or `servers::list()`),
+/// returning that validated server so `apply_explicit_session_route` retains it even if
+/// `restore_ui` drops a child/subagent route hosted inside its root tab.
+pub(crate) fn prepare_explicit_session_doc(
+    doc: &mut opencode_servers::tabs::WindowDoc,
+    explicit_session: Option<&str>,
+) -> Option<ServerKey> {
+    let raw = explicit_session?;
+    let saved = crate::switcher::parse_session_id(raw).and_then(|id| {
+        let opencode_kit::servers::key::Route::Session { server, session_id } =
+            doc.last_active_url.as_deref().and_then(opencode_kit::servers::key::Route::parse)?
+        else {
+            return None;
+        };
+        let valid = session_id == id
+            && if server.is_sidecar() {
+                sidecar_listed()
+            } else {
+                doc.tabs.iter().flatten().any(|t| *t.server() == server)
+                    || crate::servers::list().iter().any(|x| x.url == server.as_str())
+            };
+        valid.then_some(server)
+    });
+    if saved.is_none() {
+        doc.last_active_url = None;
+    }
+    saved
+}
+
+/// Applies `--session` after `restore_ui`, keeping a restored route for that session, else a
+/// validated `saved_server` from `doc.last_active_url`, else an unambiguous non-draft tab's listed
+/// server before falling back to `"sidecar"`.
+pub(crate) fn apply_explicit_session_route(
+    s: &mut App,
+    explicit_session: Option<&str>,
+    saved_server: Option<ServerKey>,
+) {
     let Some(id) = explicit_session.and_then(crate::switcher::parse_session_id) else { return };
     if matches!(&*s.route, Route::Session { id: cur, .. } if cur == id) {
         return;
     }
     let listed = crate::servers::list();
-    let sidecar_ok = if cfg!(target_arch = "wasm32") {
-        crate::servers::has_explicit_server()
-    } else {
-        !crate::servers::local_server_disabled()
+    let sidecar_ok = sidecar_listed();
+    let is_listed = |srv: &ServerKey| {
+        if srv.is_sidecar() {
+            sidecar_ok
+        } else {
+            listed.iter().any(|x| x.url == srv.as_str())
+        }
     };
+    if let Some(server) = saved_server && is_listed(&server) {
+        *s.route = Route::Session { id: id.to_owned(), server };
+        return;
+    }
     let mut found = None::<ServerKey>;
     let mut ambiguous = false;
     for tab in s.tabs.iter() {
-        if tab.is_draft() || tab.id != id {
-            continue;
-        }
-        let ok = if tab.server.is_sidecar() {
-            sidecar_ok
-        } else {
-            listed.iter().any(|x| x.url == tab.server.as_str())
-        };
-        if !ok {
+        if tab.is_draft() || tab.id != id || !is_listed(&tab.server) {
             continue;
         }
         match &found {

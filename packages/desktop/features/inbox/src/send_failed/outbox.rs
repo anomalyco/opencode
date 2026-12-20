@@ -229,6 +229,7 @@ fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: Result<Vec<
         }
         unsent.sort_by_seq();
     }
+    if server.starts_with("sidecar:") { host.note_outbox_sidecar_url(server); }
     show_outbox(host);
     pump_outbox(host);
 }

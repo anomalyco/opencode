@@ -287,6 +287,11 @@ pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
     })
 }
 
+/// Whether any saved server matches `f` without cloning stored credentials.
+pub(super) fn any(f: impl FnMut(&Server) -> bool) -> bool {
+    with(|r| r.list.iter().any(f))
+}
+
 /// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
 fn load() -> Vec<Server> {
     let Some(raw) = (adapter::server_env().storage_text)("opencode.global.dat", "server") else { return Vec::new() };
@@ -364,6 +369,7 @@ pub(super) fn add_saved(server: machine::Saved) {
         bump_version();
         save(&r.list);
     });
+    if crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(&url); }
     changed();
 }
 
@@ -376,6 +382,7 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
         save(&r.list);
         Some((server, at))
     });
+    if gone.is_some() && crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(url); }
     changed();
     gone
 }
