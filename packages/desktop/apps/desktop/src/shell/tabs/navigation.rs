@@ -122,7 +122,7 @@ impl App {
         {
             return Some((t.server.clone(), t.id.clone()));
         }
-        if let Some(r) = crate::tabs::pins::visible_refs(self).into_iter().find(|r| r.uid() == uid)
+        if let Some(r) = crate::tabs::pins::visible_refs(self).into_iter().find(|r| tabs::pins::uid_eq(r, uid))
         {
             return Some((r.server, r.session_id));
         }
