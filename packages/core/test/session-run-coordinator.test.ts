@@ -60,18 +60,18 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
-  it.effect("conditionally wakes an idle key with the requested scope", () =>
+  it.effect("conditionally starts fresh while the key is idle", () =>
     Effect.gen(function* () {
-      const scopes: SessionInbox.Promotable[] = []
+      const forced: boolean[] = []
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) => Effect.sync(() => void scopes.push(scope)),
+        drain: (_key, force) => Effect.sync(() => void forced.push(force)),
       })
 
       expect(yield* coordinator.wakeIfIdle("session")).toBeTrue()
       yield* coordinator.awaitIdle("session")
-      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      expect(yield* coordinator.wakeIfIdle("session")).toBeTrue()
       yield* coordinator.awaitIdle("session")
-      expect(scopes).toEqual(["input", "steer"])
+      expect(forced).toEqual([true, true])
     }),
   )
 
@@ -79,24 +79,23 @@ describe("SessionRunCoordinator", () => {
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
+      const forced: boolean[] = []
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) =>
-          Effect.sync(() => void scopes.push(scope)).pipe(
+        drain: (_key, force) =>
+          Effect.sync(() => void forced.push(force)).pipe(
             Effect.andThen(Deferred.succeed(started, undefined)),
             Effect.andThen(Deferred.await(release)),
           ),
       })
 
-      const results = yield* Effect.all(
-        [coordinator.wakeIfIdle("session", "steer"), coordinator.wakeIfIdle("session", "input")],
-        { concurrency: "unbounded" },
-      )
+      const results = yield* Effect.all([coordinator.wakeIfIdle("session"), coordinator.wakeIfIdle("session")], {
+        concurrency: "unbounded",
+      })
       expect(results.filter(Boolean)).toHaveLength(1)
       yield* Deferred.await(started)
       yield* Deferred.succeed(release, undefined)
       yield* coordinator.awaitIdle("session")
-      expect(scopes).toEqual([results[0] ? "steer" : "input"])
+      expect(forced).toEqual([true])
     }),
   )
 
@@ -104,21 +103,21 @@ describe("SessionRunCoordinator", () => {
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
+      const forced: boolean[] = []
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) =>
-          Effect.sync(() => void scopes.push(scope)).pipe(
+        drain: (_key, force) =>
+          Effect.sync(() => void forced.push(force)).pipe(
             Effect.andThen(Deferred.succeed(started, undefined)),
             Effect.andThen(Deferred.await(release)),
           ),
       })
 
-      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      expect(yield* coordinator.wakeIfIdle("session")).toBeTrue()
       yield* Deferred.await(started)
-      expect(yield* coordinator.wakeIfIdle("session", "input")).toBeFalse()
+      expect(yield* coordinator.wakeIfIdle("session")).toBeFalse()
       yield* Deferred.succeed(release, undefined)
       yield* coordinator.awaitIdle("session")
-      expect(scopes).toEqual(["steer"])
+      expect(forced).toEqual([true])
     }),
   )
 
@@ -126,18 +125,18 @@ describe("SessionRunCoordinator", () => {
     Effect.gen(function* () {
       const settling = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
+      const forced: boolean[] = []
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) => Effect.sync(() => void scopes.push(scope)),
+        drain: (_key, force) => Effect.sync(() => void forced.push(force)),
         settled: () => Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(release))),
       })
 
-      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      expect(yield* coordinator.wakeIfIdle("session")).toBeTrue()
       yield* Deferred.await(settling)
-      expect(yield* coordinator.wakeIfIdle("session", "input")).toBeFalse()
+      expect(yield* coordinator.wakeIfIdle("session")).toBeFalse()
       yield* Deferred.succeed(release, undefined)
       yield* coordinator.awaitIdle("session")
-      expect(scopes).toEqual(["steer"])
+      expect(forced).toEqual([true])
     }),
   )
 
@@ -146,10 +145,10 @@ describe("SessionRunCoordinator", () => {
       const started = yield* Deferred.make<void>()
       const cleanupStarted = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const scopes: SessionInbox.Promotable[] = []
+      const forced: boolean[] = []
       const coordinator = yield* SessionRunCoordinator.make({
-        drain: (_key, _force, scope) =>
-          Effect.sync(() => void scopes.push(scope)).pipe(
+        drain: (_key, force) =>
+          Effect.sync(() => void forced.push(force)).pipe(
             Effect.andThen(Deferred.succeed(started, undefined)),
             Effect.andThen(Effect.never),
             Effect.onInterrupt(() =>
@@ -158,14 +157,14 @@ describe("SessionRunCoordinator", () => {
           ),
       })
 
-      expect(yield* coordinator.wakeIfIdle("session", "steer")).toBeTrue()
+      expect(yield* coordinator.wakeIfIdle("session")).toBeTrue()
       yield* Deferred.await(started)
       expect(yield* coordinator.interrupt("session")).toBeTrue()
       yield* Deferred.await(cleanupStarted)
-      expect(yield* coordinator.wakeIfIdle("session", "input")).toBeFalse()
+      expect(yield* coordinator.wakeIfIdle("session")).toBeFalse()
       yield* Deferred.succeed(release, undefined)
       yield* coordinator.awaitIdle("session")
-      expect(scopes).toEqual(["steer"])
+      expect(forced).toEqual([true])
     }),
   )
 

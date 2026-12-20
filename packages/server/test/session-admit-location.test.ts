@@ -43,6 +43,7 @@ it.live("admits synthetic messages and compaction requests without booting or re
       SessionExecution.node.replace(
         Layer.mock(SessionExecution.Service, {
           wake: () => Effect.void,
+          poke: () => Effect.void,
           wakeIfIdle: () => Effect.succeed(true),
           serialized: (_sessionID, effect) => effect,
         }),

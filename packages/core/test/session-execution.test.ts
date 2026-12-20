@@ -2482,6 +2482,34 @@ describe("SessionRestart background recovery", () => {
 })
 
 describe("SessionDoorbell", () => {
+  it.effect("conditionally starts once without ringing a busy Session's durable doorbell", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_doorbell_conditional")
+      yield* seedSessions(database, [sessionID])
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      let drains = 0
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Effect.gen(function* () {
+          drains++
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(gate)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      expect(yield* execution.wakeIfIdle(sessionID)).toBe(true)
+      yield* Deferred.await(started)
+      expect(yield* doorbell(database, sessionID)).toBe(false)
+      expect(yield* execution.wakeIfIdle(sessionID)).toBe(false)
+      expect(yield* doorbell(database, sessionID)).toBe(false)
+      yield* Deferred.succeed(gate, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toBe(1)
+      expect(yield* doorbell(database, sessionID)).toBe(false)
+    }),
+  )
+
   it.effect("drains admitted work and one coalesced wake, then settles idle", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -2566,7 +2594,11 @@ describe("SessionDoorbell", () => {
       yield* execution.awaitIdle(reverted)
       expect(drained).toEqual([ringing])
       expect(yield* doorbell(database, reverted)).toBe(true)
-      yield* database.db.update(SessionTable).set({ revert: null }).where(eq(SessionTable.id, reverted)).run()
+      yield* database.db
+        .update(SessionTable)
+        .set({ revert: null })
+        .where(eq(SessionTable.id, reverted))
+        .run()
         .pipe(Effect.orDie)
       yield* execution.poke(reverted)
       yield* execution.awaitIdle(reverted)

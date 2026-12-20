@@ -7,7 +7,6 @@ import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Global } from "@opencode/util/global"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
-import { Flag } from "@opencode/core/flag"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -471,7 +470,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         Effect.fn(function* (ctx) {
           const info = yield* requireSession(ctx.params.sessionID)
           if (!(yield* Flag.enabled("conditional_wake").pipe(instances.provide(info), locationErrors)))
-            return yield* new ForbiddenError({ message: "Conditional wake is disabled; enable experimental.conditional_wake" })
+            return yield* new ForbiddenError({
+              message: "Conditional wake is disabled; enable experimental.conditional_wake",
+            })
           return yield* session
             .syntheticConditional({
               id: ctx.payload.id,
