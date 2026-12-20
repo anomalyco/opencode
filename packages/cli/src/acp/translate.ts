@@ -95,20 +95,26 @@ export const initial: TurnState = {
   asks: new Set(),
 }
 
-export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Folded {
+export function fold(
+  state: TurnState,
+  event: OpenCodeEvent,
+  ctx: TurnContext,
+  recoveredPermissionChild?: ACPChild.Session,
+): Folded {
   if (event.type === "session.created") return childCreated(state, event, ctx)
 
   const sessionID = sessionIDFromEvent(event)
   const child = sessionID ? state.children.get(sessionID) : undefined
   const openChild = child && state.openChildren.has(child.id) ? child : undefined
 
-  if (event.type === "permission.asked" && (event.data.sessionID === ctx.sessionID || openChild)) {
+  const permissionChild = openChild ?? recoveredPermissionChild
+  if (event.type === "permission.asked" && (event.data.sessionID === ctx.sessionID || permissionChild)) {
     const tool = event.data.source?.id
       ? state.tools.get(toolKey(event.data.sessionID, event.data.source.id))
       : undefined
     return {
       state: { ...state, asks: new Set(state.asks).add(event.data.id) },
-      outputs: [{ _tag: "PermissionAsk", event, tool, child: openChild }],
+      outputs: [{ _tag: "PermissionAsk", event, tool, child: permissionChild }],
     }
   }
   if (event.type === "form.created" && (event.data.form.sessionID === ctx.sessionID || openChild)) {
