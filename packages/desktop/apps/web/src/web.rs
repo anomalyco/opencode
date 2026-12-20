@@ -130,7 +130,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
     let cpu_only = initial_cpu_canvas_only();
     opencode_ui::style::set_permanent_cpu_canvas(cpu_only);
     // The dictionaries beside the page (`spell/`, scripts/web.ps1).
-    rune::spell::set_web_dictionaries(&["en-US"]);
+    rune::spell::set_web_dictionaries(&["en-US", "ru-RU"]);
     CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
     #[cfg_attr(feature = "playground", allow(unused_mut))]
