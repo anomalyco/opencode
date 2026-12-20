@@ -10,6 +10,7 @@
 //! - Per-page and per-sheet `ticket` semantics are preserved on every GPU frame response; there is
 //!   no single sidecar-wide latest-wins mailbox that could drop distinct requested pages.
 
+#[cfg(any(feature = "host", feature = "engine"))]
 use serde::{Deserialize, Serialize};
 
 /// Version of the optional cross-process GPU frame lane contract.
@@ -51,7 +52,8 @@ pub const SESSION_NONCE_HEX_LEN: usize = 32;
 /// same-adapter shared-handle interop; vendor name alone never establishes interop across hybrid
 /// iGPU/dGPU systems. On macOS, `IOSurface` is kernel-managed across same-host Metal devices and
 /// uses [`AdapterLuid::MACOS_ANY`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "host", feature = "engine"), derive(Serialize, Deserialize))]
 pub struct AdapterLuid {
     pub high: i32,
     pub low: u32,
@@ -64,8 +66,9 @@ impl AdapterLuid {
 }
 
 /// Supported cross-process GPU frame transport mechanisms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "host", feature = "engine"), derive(Serialize, Deserialize))]
+#[cfg_attr(any(feature = "host", feature = "engine"), serde(rename_all = "snake_case"))]
 pub enum GpuTransportKind {
     /// Windows same-adapter D3D12 named shared texture with a per-slot named `ID3D12Fence`
     /// consumer release fence, imported via `rune::NativeSurface`.
@@ -81,15 +84,17 @@ pub enum GpuTransportKind {
 ///
 /// `rune::NativeSurface` accepts BGRA8 (not packed RGBA8), so `opencode-office-engine` runs an
 /// explicit lossless producer-side RGBA8 -> BGRA8 render pass instead of reinterpreting channels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "host", feature = "engine"), derive(Serialize, Deserialize))]
+#[cfg_attr(any(feature = "host", feature = "engine"), serde(rename_all = "snake_case"))]
 pub enum GpuPixelFormat {
     Bgra8Unorm,
 }
 
 /// Transfer / color-space encoding of RGB channels inside a shared GPU texture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "host", feature = "engine"), derive(Serialize, Deserialize))]
+#[cfg_attr(any(feature = "host", feature = "engine"), serde(rename_all = "snake_case"))]
 pub enum GpuColorSpace {
     /// sRGB-encoded values stored in a UNORM texture, decoded in `features/office/src/blit.wgsl`
     /// when compositing into a linear-light pass.
@@ -97,20 +102,23 @@ pub enum GpuColorSpace {
 }
 
 /// Alpha premultiplication convention matching Vello's unpremultiplied output and `blit.wgsl`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(any(feature = "host", feature = "engine"), derive(Serialize, Deserialize))]
+#[cfg_attr(any(feature = "host", feature = "engine"), serde(rename_all = "snake_case"))]
 pub enum GpuAlphaMode {
     /// Straight (unpremultiplied) alpha in `[0, 1]`; consumer multiplies `rgb * (a * clip_cover)`.
     Straight,
 }
 
 /// Opt-in GPU frame lane capabilities advertised by `opencode-office-engine` in `Response::Hello`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct GpuLaneCapabilities {
     pub version: u32,
-    #[serde(default)]
+    #[cfg_attr(feature = "host", serde(default))]
     pub transports: Vec<GpuTransportKind>,
-    #[serde(default)]
+    #[cfg_attr(feature = "host", serde(default))]
     pub formats: Vec<GpuPixelFormat>,
     pub max_slots: u32,
     pub max_pool_bytes: u64,
@@ -159,7 +167,9 @@ impl GpuLaneCapabilities {
 }
 
 /// Host-proposed GPU frame lane configuration sent only after `Hello` advertises compatibility.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "host", derive(Serialize))]
+#[cfg_attr(feature = "engine", derive(Deserialize))]
 pub struct GpuLaneOffer {
     /// Monotonic host-assigned connection/device epoch scoping all slots, frames, and releases.
     pub epoch: u64,
@@ -177,8 +187,9 @@ pub struct GpuLaneOffer {
 }
 
 /// Result of `Request::ConfigureGpuLane` (or an asynchronous device-loss fallback notification).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "engine", serde(tag = "status", rename_all = "snake_case"))]
 pub enum GpuLaneStatus {
     /// Engine matched `adapter_luid` exactly and enabled shared GPU frame publication for `epoch`.
     Active {
@@ -198,6 +209,7 @@ pub enum GpuLaneStatus {
     },
 }
 
+#[cfg(feature = "host")]
 impl<'de> Deserialize<'de> for GpuLaneStatus {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -246,7 +258,9 @@ impl<'de> Deserialize<'de> for GpuLaneStatus {
 }
 
 /// Registration record for one bounded shared texture slot in the active pool.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct GpuPoolSlot {
     pub epoch: u64,
     pub slot_id: u32,
@@ -264,7 +278,9 @@ pub struct GpuPoolSlot {
 }
 
 /// Metadata attached to a GPU-backed page or spreadsheet frame referencing a registered slot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct GpuFrame {
     pub epoch: u64,
     pub slot_id: u32,
@@ -283,8 +299,9 @@ pub struct GpuFrame {
 }
 
 /// How the host retired a published GPU slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "host", derive(Serialize))]
+#[cfg_attr(feature = "host", serde(tag = "kind", rename_all = "snake_case"))]
 pub enum GpuSlotRelease {
     /// Windows D3D12: host submitted a GPU read and queued a release-fence signal to
     /// `fence_value`. Producer must observe `release_fence.GetCompletedValue() >= fence_value`
@@ -299,6 +316,7 @@ pub enum GpuSlotRelease {
     Discarded,
 }
 
+#[cfg(feature = "engine")]
 impl<'de> Deserialize<'de> for GpuSlotRelease {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]

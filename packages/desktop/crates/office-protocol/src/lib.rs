@@ -14,10 +14,13 @@ mod links;
 #[cfg(target_os = "macos")]
 pub mod mach;
 
+#[cfg(any(feature = "host", feature = "engine"))]
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
-use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "host", feature = "engine"))]
+use serde::Deserialize;
+use serde::Serialize;
 
 pub use gpu::{
     AdapterLuid, GPU_LANE_VERSION, GpuAlphaMode, GpuColorSpace, GpuFrame, GpuLaneCapabilities,
@@ -41,8 +44,10 @@ pub type Range = [u32; 4];
 pub const LAST_CELL: [u32; 2] = [1_048_575, 16_383];
 
 /// An Office file's format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "host", derive(Serialize))]
+#[cfg_attr(feature = "engine", derive(Deserialize))]
+#[cfg_attr(any(feature = "host", feature = "engine"), serde(rename_all = "snake_case"))]
 pub enum Kind {
     Document,
     Spreadsheet,
@@ -61,8 +66,10 @@ impl Kind {
 }
 
 /// What a read of spreadsheet cells is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "host", derive(Serialize))]
+#[cfg_attr(feature = "engine", derive(Deserialize))]
+#[cfg_attr(any(feature = "host", feature = "engine"), serde(rename_all = "snake_case"))]
 pub enum Purpose {
     /// The block screen readers browse.
     Read,
@@ -71,7 +78,9 @@ pub enum Purpose {
 }
 
 /// A page or slide as laid out: its size in CSS px, and a slide's visibility and speaker notes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct PageInfo {
     pub width: f64,
     pub height: f64,
@@ -80,7 +89,9 @@ pub struct PageInfo {
 }
 
 /// A sheet's extent, frozen panes, used range, merged cells, and hidden tracks. CSS px.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct SheetLayout {
     pub width: f64,
     pub height: f64,
@@ -95,7 +106,9 @@ pub struct SheetLayout {
 }
 
 /// Row and column track offsets for a rendered spreadsheet viewport.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct GridMeta {
     pub start_row: u32,
     pub start_col: u32,
@@ -106,14 +119,18 @@ pub struct GridMeta {
 }
 
 /// One cell as displayed, for clipboard copy or screen readers.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct CellText {
     pub text: String,
     pub literal: bool,
 }
 
 /// Metadata returned once a document has been opened and laid out.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct Opened {
     pub pages: Vec<PageInfo>,
     pub sheets: Vec<String>,
@@ -126,14 +143,22 @@ pub trait FrameDecode: Sized {
     fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error>;
 }
 
+#[cfg(any(feature = "host", feature = "engine"))]
 #[derive(Deserialize)]
 struct TypeTag<'a> {
     #[serde(rename = "type", borrow)]
     ty: Cow<'a, str>,
 }
 
+/// Defines a `"type"`-tagged `snake_case` protocol enum whose `Serialize` derive and
+/// `from_json_slice` / `FrameDecode` decoder are gated on separate Cargo features (`ser` and
+/// `de`). Field-level Serde options use `@serde(...)` after any `///` or `#[...]` attributes so
+/// they attach to the enum only when `ser` is enabled and to the generated `Fields` helper structs
+/// only when `de` is enabled.
 macro_rules! define_type_tagged_enum {
     (
+        ser = $ser:tt,
+        de = $de:tt,
         $(#[$enum_meta:meta])*
         $vis:vis enum $name:ident {
             $(
@@ -141,6 +166,7 @@ macro_rules! define_type_tagged_enum {
                 $tag:literal => $var:ident $({
                     $(
                         $(#[$field_meta:meta])*
+                        $(@serde($($field_serde:tt)*))?
                         $field:ident : $ty:ty
                     ),* $(,)?
                 })?
@@ -148,19 +174,22 @@ macro_rules! define_type_tagged_enum {
         }
     ) => {
         $(#[$enum_meta])*
-        #[serde(tag = "type", rename_all = "snake_case")]
+        #[cfg_attr(feature = $ser, derive(serde::Serialize))]
+        #[cfg_attr(feature = $ser, serde(tag = "type", rename_all = "snake_case"))]
         $vis enum $name {
             $(
                 $(#[$var_meta])*
                 $var $({
                     $(
                         $(#[$field_meta])*
+                        $(#[cfg_attr(feature = $ser, serde($($field_serde)*))])?
                         $field: $ty,
                     )*
                 })?,
             )*
         }
 
+        #[cfg(feature = $de)]
         impl $name {
             /// Decodes a `"type"`-tagged JSON object directly into its variant without
             /// buffering through Serde's internal `ContentDeserializer`.
@@ -173,7 +202,7 @@ macro_rules! define_type_tagged_enum {
                     $(
                         $tag => define_type_tagged_enum!(
                             @decode $name, $var, text,
-                            $({ $($(#[$field_meta])* $field: $ty),* })?
+                            $({ $($(#[serde($($field_serde)*)])? $field: $ty),* })?
                         ),
                     )*
                     other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
@@ -181,6 +210,7 @@ macro_rules! define_type_tagged_enum {
             }
         }
 
+        #[cfg(feature = $de)]
         impl FrameDecode for $name {
             fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error> {
                 Self::from_json_slice(bytes)
@@ -204,8 +234,10 @@ macro_rules! define_type_tagged_enum {
 }
 
 define_type_tagged_enum! {
+    ser = "host",
+    de = "engine",
     /// Requests sent from desktop (`features/office`) to `opencode-office-engine`.
-    #[derive(Clone, Debug, Serialize)]
+    #[derive(Clone, Debug)]
     pub enum Request {
         /// Open a document. Its raw OOXML bytes follow in the frame's binary payload.
         "open" => Open { doc_id: u64, kind: Kind, cjk_dir: Option<String>, now_serial: Option<f64> },
@@ -240,15 +272,17 @@ define_type_tagged_enum! {
 }
 
 define_type_tagged_enum! {
+    ser = "engine",
+    de = "host",
     /// Responses sent from `opencode-office-engine` to desktop (`features/office`).
-    #[derive(Clone, Debug, Serialize)]
+    #[derive(Clone, Debug)]
     pub enum Response {
         /// Sent once immediately after startup so the host verifies protocol compatibility.
         /// Older engines omit `gpu_lane`; older hosts ignore unknown fields.
         "hello" => Hello {
             protocol: u32,
             engine_version: String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             gpu_lane: Option<GpuLaneCapabilities>,
         },
         /// Reply to `Request::ConfigureGpuLane` or asynchronous fallback notification on device loss.
@@ -302,6 +336,11 @@ define_type_tagged_enum! {
 /// Writes one framed message: `[json_len: u32 LE][bin_len: u32 LE][json][bin]`.
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, msg: &T, payload: &[u8]) -> io::Result<()> {
     let json = serde_json::to_vec(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_frame_dyn(writer, &json, payload)
+}
+
+#[inline(never)]
+fn write_frame_dyn(writer: &mut dyn Write, json: &[u8], payload: &[u8]) -> io::Result<()> {
     if json.len() > MAX_JSON_BYTES || payload.len() > MAX_BIN_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "office protocol frame exceeds size limit"));
     }
@@ -309,7 +348,7 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, msg: &T, payload: &[u
     header[0..4].copy_from_slice(&(json.len() as u32).to_le_bytes());
     header[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     writer.write_all(&header)?;
-    writer.write_all(&json)?;
+    writer.write_all(json)?;
     if !payload.is_empty() {
         writer.write_all(payload)?;
     }
@@ -318,6 +357,15 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, msg: &T, payload: &[u
 
 /// Reads one framed message. Returns `Ok(None)` on clean EOF before the header.
 pub fn read_frame<R: Read, T: FrameDecode>(reader: &mut R) -> io::Result<Option<(T, Vec<u8>)>> {
+    let Some((json, payload)) = read_frame_dyn(reader)? else {
+        return Ok(None);
+    };
+    let msg = T::from_json_slice(&json).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(Some((msg, payload)))
+}
+
+#[inline(never)]
+fn read_frame_dyn(reader: &mut dyn Read) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
     let mut header = [0u8; 8];
     let mut filled = 0;
     while filled < header.len() {
@@ -340,6 +388,5 @@ pub fn read_frame<R: Read, T: FrameDecode>(reader: &mut R) -> io::Result<Option<
     if bin_len > 0 {
         reader.read_exact(&mut payload)?;
     }
-    let msg = T::from_json_slice(&json).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok(Some((msg, payload)))
+    Ok(Some((json, payload)))
 }
