@@ -9,7 +9,7 @@ use opencode_feature_connect::{
     USAGE_LIMIT_OVERLAY_ID, WELCOME_OVERLAY_ID,
 };
 use opencode_feature_mcp::{
-    McpHost, McpJob, McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
+    McpJob, McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
     SIGN_IN_OVERLAY_ID as MCP_SIGN_IN_OVERLAY_ID, Toggle,
 };
 use opencode_kernel::AppOverlays;
@@ -19,7 +19,7 @@ use session_view::dialog::DialogSize;
 
 use super::jobs::{spawn_connect_job_on, spawn_mcp_job_on};
 use super::split::ConnectDialogsModule;
-use crate::mcp::MCP;
+use crate::mcp::{MCP, active_mcp_directory, active_mcp_server};
 use crate::{App, Route};
 
 /// Overlays hosted inside the `connect` split chunk.
@@ -86,7 +86,7 @@ impl ActionContext {
     pub(super) fn capture(s: &mut App, server: ServerKey) -> Self {
         let agent_dir = ConnectHost::agent_directory(s).filter(|d| !d.is_empty());
         let active_dir = ConnectHost::active_directory(s);
-        let mcp_dir = McpHost::active_directory(s);
+        let mcp_dir = active_mcp_directory(s);
         let route = rune::Tracked::untracked(&s.route).clone();
         let settings_open = s.settings_open();
         let server_token = capture_server_token(s, &server);
@@ -123,9 +123,9 @@ impl ActionContext {
                         && ConnectHost::active_directory(s) == self.active_dir)
             }
             SplitOverlay::Mcp | SplitOverlay::McpSignIn => {
-                let cur_server = McpHost::active_server(s);
+                let cur_server = active_mcp_server(s);
                 crate::servers::runtime::same_peer_key(&self.server, &cur_server)
-                    && McpHost::active_directory(s) == self.mcp_dir
+                    && active_mcp_directory(s) == self.mcp_dir
             }
             SplitOverlay::Welcome | SplitOverlay::UsageLimit | SplitOverlay::Unpaid => {
                 let cur_server = ConnectHost::server_key(s);
