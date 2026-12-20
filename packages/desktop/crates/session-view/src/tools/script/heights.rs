@@ -250,7 +250,7 @@ impl<'a> PathSet<'a> {
     #[inline]
     fn contains(&self, path: &str) -> bool {
         match self {
-            Self::Linear(paths) => paths.iter().any(|&p| p == path),
+            Self::Linear(paths) => paths.contains(&path),
             Self::Hashed(paths) => paths.contains(path),
         }
     }
@@ -259,7 +259,7 @@ impl<'a> PathSet<'a> {
     fn insert(&mut self, path: &'a str) {
         match self {
             Self::Linear(paths) => {
-                if !paths.iter().any(|&p| p == path) {
+                if !paths.contains(&path) {
                     paths.push(path);
                 }
             }
