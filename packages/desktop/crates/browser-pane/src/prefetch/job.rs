@@ -277,6 +277,28 @@ fn network_fault(fault: &Fault) -> bool {
 }
 
 const WARM_TIMEOUT_MSG: &str = "ended: it didn't exit";
+const WARM_REAP_WAIT: Duration = Duration::from_millis(500);
+
+/// Terminates `child` and polls `try_wait` in 10 ms slices up to `WARM_REAP_WAIT` so the install
+/// thread cannot stall indefinitely (matching `transport::proc::reap_killed`).
+fn kill_and_reap_bounded(child: &mut std::process::Child) {
+    child.kill().ok();
+    let deadline = Instant::now() + WARM_REAP_WAIT;
+    loop {
+        let interrupted = match child.try_wait() {
+            Ok(None) => false,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => true,
+            Ok(Some(_)) | Err(_) => break,
+        };
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        if !interrupted {
+            std::thread::sleep(rem.min(Duration::from_millis(10)));
+        }
+    }
+}
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -287,7 +309,10 @@ fn wait_warm_child(mut child: std::process::Child, timeout: Duration) -> (String
 
     let ran = match child.try_wait() {
         Ok(Some(status)) => status.to_string(),
-        Err(err) => err.to_string(),
+        Err(err) => {
+            kill_and_reap_bounded(&mut child);
+            err.to_string()
+        }
         Ok(None) => {
             let signaled = if timeout.is_zero() {
                 false
@@ -299,10 +324,12 @@ fn wait_warm_child(mut child: std::process::Child, timeout: Duration) -> (String
             let after = if signaled { child.try_wait() } else { Ok(None) };
             match after {
                 Ok(Some(status)) => status.to_string(),
-                Err(err) => err.to_string(),
+                Err(err) => {
+                    kill_and_reap_bounded(&mut child);
+                    err.to_string()
+                }
                 Ok(None) => {
-                    child.kill().ok();
-                    child.wait().ok();
+                    kill_and_reap_bounded(&mut child);
                     WARM_TIMEOUT_MSG.to_owned()
                 }
             }
@@ -334,17 +361,23 @@ fn wait_unreaped(pid: u32) {
 #[cfg(unix)]
 fn wait_warm_child(mut child: std::process::Child, timeout: Duration) -> (String, Option<u64>) {
     use std::sync::{Mutex, PoisonError, mpsc};
-    const REAP_WAIT: Duration = Duration::from_millis(500);
 
-    match child.try_wait() {
-        Ok(Some(status)) => return (status.to_string(), background::peak_memory(&child)),
-        Err(err) => return (err.to_string(), background::peak_memory(&child)),
-        Ok(None) if timeout.is_zero() => {
-            child.kill().ok();
-            child.wait().ok();
-            return (WARM_TIMEOUT_MSG.to_owned(), background::peak_memory(&child));
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return (status.to_string(), background::peak_memory(&child)),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                if err.raw_os_error() != Some(libc::ECHILD) {
+                    kill_and_reap_bounded(&mut child);
+                }
+                return (err.to_string(), background::peak_memory(&child));
+            }
+            Ok(None) if timeout.is_zero() => {
+                kill_and_reap_bounded(&mut child);
+                return (WARM_TIMEOUT_MSG.to_owned(), background::peak_memory(&child));
+            }
+            Ok(None) => break,
         }
-        Ok(None) => {}
     }
     let pid = child.id();
     let slot = Arc::new(Mutex::new(Some(child)));
@@ -384,9 +417,9 @@ fn wait_warm_child(mut child: std::process::Child, timeout: Duration) -> (String
         tx.send(result).ok();
     });
     if spawned.is_err() {
-        if let Some(mut child) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            child.kill().ok();
-            child.wait().ok();
+        let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut child) = taken {
+            kill_and_reap_bounded(&mut child);
         }
         return (WARM_TIMEOUT_MSG.to_owned(), None);
     }
@@ -397,7 +430,7 @@ fn wait_warm_child(mut child: std::process::Child, timeout: Duration) -> (String
         c.kill().ok();
         true
     });
-    let result = rx.recv_timeout(REAP_WAIT).ok().flatten();
+    let result = rx.recv_timeout(WARM_REAP_WAIT).ok().flatten();
     result.filter(|_| !killed).unwrap_or_else(|| (WARM_TIMEOUT_MSG.to_owned(), None))
 }
 
