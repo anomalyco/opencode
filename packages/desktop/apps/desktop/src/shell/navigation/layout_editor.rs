@@ -33,6 +33,10 @@ pub fn open(s: &mut App, tx: &mut Tx) {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
+        if !crate::view::move_recovery::split::is_settings_open(s, false) {
+            close(s, tx);
+            return;
+        }
         if let Some(m) = crate::view::move_recovery::split::ready_module(s) {
             let _cleared = crate::view::move_recovery::split::cancel_pending_layout(s);
             (m.layout_open)(s, tx);

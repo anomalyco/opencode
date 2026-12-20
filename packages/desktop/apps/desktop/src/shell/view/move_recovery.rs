@@ -216,8 +216,9 @@ pub(super) fn move_into(s: &mut App, server: ServerKey, sid: String, project: St
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        if let Some(m) = split::ready_module(s) {
-            split::clear_pending_move(s);
+        if !split::has_pending_move_untracked(s)
+            && let Some(m) = split::ready_module(s)
+        {
             (m.move_into)(s, server, sid, project, directory);
             return;
         }
@@ -388,15 +389,13 @@ pub(crate) fn keep(s: &mut App, tx: &mut Tx) {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        if split::dismiss_pending_move(s, tx) {
-            return;
-        }
-        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_none() {
-            return;
-        }
-        if let Some(m) = split::ready_module(s) {
+        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_some()
+            && let Some(m) = split::ready_module(s)
+        {
             (m.move_keep)(s, tx);
+            return;
         }
+        let _dismissed = split::dismiss_pending_move(s, tx);
     }
 }
 
@@ -440,16 +439,15 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
+        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_some()
+            && let Some(m) = split::ready_module(s)
+        {
+            return (m.move_key)(s, ev, tx);
+        }
         if split::has_pending_move_modal_untracked(s) {
             return split::move_pending_key(s, ev, tx);
         }
-        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_none() {
-            return false;
-        }
-        match split::ready_module(s) {
-            Some(m) => (m.move_key)(s, ev, tx),
-            None => false,
-        }
+        false
     }
 }
 
@@ -474,16 +472,15 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
+        if s.location.recovery.as_ref().and_then(dialog).is_some()
+            && let Some(m) = split::ready_tracked(s)
+        {
+            return (m.move_view)(s, p, cx);
+        }
         if split::has_pending_move(s) {
             return split::render_move_recovery(s, p, cx);
         }
-        if s.location.recovery.as_ref().and_then(dialog).is_none() {
-            return Vec::new();
-        }
-        match split::ready_tracked(s) {
-            Some(m) => (m.move_view)(s, p, cx),
-            None => Vec::new(),
-        }
+        Vec::new()
     }
 }
 
