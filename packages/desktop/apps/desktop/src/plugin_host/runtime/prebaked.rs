@@ -82,10 +82,14 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
 
 /// Applies deterministic setup-time host patches (`App.Channel` and initial browser engine /
 /// extension availability) over `browser`'s `local`/`dev` engine-enabled base record in
-/// [`PREBAKED_EN`]. Returns `None` when extensions are available and `plugin.browser/extensions`
-/// is non-empty (or unreadable) so deferred setup still runs `Browser.ExtSync(..., false)` before
-/// the browser engine launches with startup extension flags.
+/// [`PREBAKED_EN`]. Returns `None` when `plugin.browser/preferences` enables `remoteSignIns` (or
+/// is unreadable) or when extensions are available and `plugin.browser/extensions` is non-empty
+/// (or unreadable), so deferred setup still runs `Browser.SetShareSignIns(true)` /
+/// `Browser.ExtSync(..., false)` before the browser engine connects or opens a remote tab.
 fn apply_browser_patches(mut rec: Record, engine_configured: bool) -> Option<Record> {
+    if has_remote_sign_ins_enabled() {
+        return None;
+    }
     // Mirrors `App::browser_unsupported` (`surfaces/browser/mod.rs`) before `fetch_in_background`
     // runs: an engine-less build still uses the mock browser in headless runs unless live testing
     // is requested (`BrowserHost::socket_override` is always `None` at launch).
@@ -144,6 +148,19 @@ fn has_stored_browser_extensions() -> bool {
     match serde_json::from_str::<Value>(trimmed) {
         Ok(Value::Array(items)) => !items.is_empty(),
         Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
+/// Whether the already-loaded `plugin.browser` boot namespace enables `remoteSignIns` (or holds
+/// an unreadable `preferences` payload), matching `normalizePreferences` (`raw.remoteSignIns
+/// === true`, default `false`) in `plugins/browser/init.js` with zero disk or SQLite I/O.
+fn has_remote_sign_ins_enabled() -> bool {
+    let Some(raw) = crate::storage::text("plugin.browser", "preferences") else {
+        return false;
+    };
+    match serde_json::from_str::<Value>(raw.trim()) {
+        Ok(val) => val.get("remoteSignIns").and_then(Value::as_bool) == Some(true),
         Err(_) => true,
     }
 }
