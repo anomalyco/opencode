@@ -15,7 +15,7 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row::{ROW_GAP, Shown, render_row, render_section_rows};
+use super::row::{Design, LINE_GAP, ROW_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -316,6 +316,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         // renaming, dragged, or deferred-focus entry stay mounted.
         let band = (lines.len() > rune_kit::shell::BAND_PAST)
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
+        group_drag::set_banded(s, band.is_some());
         // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
         // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
         // session list via `App::nav_order`.
@@ -374,10 +375,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         while i < lines.len() {
             let sec_idx = lines[i].sec();
             let section = &list_view.sections[sec_idx as usize];
-            let mut sec_end = i + 1;
-            while sec_end < lines.len() && lines[sec_end].sec() == sec_idx {
-                sec_end += 1;
-            }
+            let sec_end = section_end(lines, i, sec_idx);
             if section.kind == SectionKind::Pinned {
                 i = sec_end;
                 continue;
@@ -387,8 +385,8 @@ pub fn view(s: &App, p: &Pal) -> El {
             first_block = false;
             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
             let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
-            let session_h = super::row::Design::of(shown, under_project, under_server).height();
-            let header_h = if matches!(section.heading, Some(SectionHeading::Running)) { 32.0 } else { section_head::H };
+            let design = Design::of(shown, under_project, under_server);
+            let header_h = section_header_height(section);
             if let Some((lo, hi)) = band
                 && !is_first
                 && last_block_line != Some(sec_end - 1)
@@ -411,11 +409,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                             let r = &section.rows[row as usize];
                             let gap = row_gap(scan_first_row, has_header, under_project);
                             scan_first_row = false;
-                            let h = match r {
-                                Row::Session(_) => session_h,
-                                Row::Draft(_) => 28.0,
-                            };
-                            sec_h += gap + h;
+                            sec_h += gap + row_height(r, design);
                             if keep_row(r, selected_key == Some(r.selection_key())) {
                                 keep_section = true;
                                 break;
@@ -460,10 +454,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                         let r = &section.rows[row_idx];
                         let gap = row_gap(first_row, header.is_some(), under_project);
                         first_row = false;
-                        let h = match r {
-                            Row::Session(_) => session_h,
-                            Row::Draft(_) => 28.0,
-                        };
+                        let h = row_height(r, design);
                         let selected = selected_key == Some(r.selection_key());
                         let row_y = y;
                         y += gap + h;
@@ -553,6 +544,20 @@ pub fn view(s: &App, p: &Pal) -> El {
 }
 
 #[inline]
+fn section_end(lines: &[NavLine], start: usize, sec_idx: u32) -> usize {
+    let mut end = start + 1;
+    while end < lines.len() && lines[end].sec() == sec_idx {
+        end += 1;
+    }
+    end
+}
+
+#[inline]
+fn section_header_height(section: &Section) -> f32 {
+    if matches!(section.heading, Some(SectionHeading::Running)) { 32.0 } else { section_head::H }
+}
+
+#[inline]
 fn row_gap(first_row: bool, has_header: bool, under_project: bool) -> f32 {
     if first_row && !has_header {
         0.0
@@ -561,6 +566,75 @@ fn row_gap(first_row: bool, has_header: bool, under_project: bool) -> f32 {
     } else {
         ROW_GAP
     }
+}
+
+/// Matches `render_row`'s vertical height: `Design::height()` (or `TWO_LINE_H` /
+/// `TWO_LINE_H + LINE_GAP + 16.0` when `sr.hidden_until_reply` adds a 16 pt `SUB_META` line),
+/// plus `ROW_GAP + 28.0` for each `sr.more` subagent-toggle button.
+#[inline]
+fn row_height(r: &Row, design: Design) -> f32 {
+    match r {
+        Row::Draft(_) => 28.0,
+        Row::Session(sr) => {
+            let base = if sr.hidden_until_reply {
+                if design.two_line() { TWO_LINE_H + LINE_GAP + 16.0 } else { TWO_LINE_H }
+            } else {
+                design.height()
+            };
+            base + sr.more.len() as f32 * (ROW_GAP + 28.0)
+        }
+    }
+}
+
+/// List-local `(section_id, [top, height])` spans for every project group in rendered order,
+/// including band-culled sections. Called by `group_drag` only when lifting a drag so culled
+/// groups stay in the saved order and previously visited offscreen rects cannot go stale.
+fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
+    let (input, list_view) = super::cached_view(s);
+    let settings = &s.settings.new_navigation;
+    let shown = Shown::of(settings, input.servers.len());
+    let lines = if settings.running_tray() { &list_view.lines_shelf.0 } else { &list_view.lines_inline.0 };
+    let mut out = Vec::new();
+    let mut y = 0.0_f32;
+    let mut first_block = true;
+    let mut i = 0;
+    while i < lines.len() {
+        let sec_idx = lines[i].sec();
+        let section = &list_view.sections[sec_idx as usize];
+        let sec_end = section_end(lines, i, sec_idx);
+        if section.kind == SectionKind::Pinned {
+            i = sec_end;
+            continue;
+        }
+        let above = if first_block { 0.0 } else { section_head::GROUP_GAP };
+        first_block = false;
+        let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
+        let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+        let design = Design::of(shown, under_project, under_server);
+        let header_h = section_header_height(section);
+        let sec_top = y + above;
+        let mut sec_h = 0.0_f32;
+        let mut has_header = false;
+        let mut first_row = true;
+        for &line in &lines[i..sec_end] {
+            match line {
+                NavLine::Header { .. } => {
+                    has_header = true;
+                    sec_h += header_h;
+                }
+                NavLine::Row { row, .. } => {
+                    sec_h += row_gap(first_row, has_header, under_project) + row_height(&section.rows[row as usize], design);
+                    first_row = false;
+                }
+            }
+        }
+        if under_project {
+            out.push((section.id.clone(), [sec_top, sec_h]));
+        }
+        y = sec_top + sec_h;
+        i = sec_end;
+    }
+    out
 }
 
 fn section_dragged(drag: &group_drag::GroupDrag, section_id: &str) -> bool {
