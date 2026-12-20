@@ -211,31 +211,36 @@ fn may_need_custom_themes(id: &str) -> bool {
     !id.is_empty() && !themes::is_bundled(id)
 }
 
-/// Warms the process-wide `Pal` and `Kit` caches on the background `theme-warm` thread for this
-/// launch's actual saved theme, readability flag, and polarity first (also populating
-/// `SETTINGS_CACHE` off the main thread). Explicit light/dark schemes warm only the active
-/// polarity; `Scheme::System` warms the predicted polarity first, skipping the opposite for the
-/// default `oc-2` theme and warming it second for other themes.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn warm_launch_theme() {
+fn is_default_theme(id: &str) -> bool {
+    id.is_empty() || id == themes::DEFAULT
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_launch_theme(cli_theme: Option<String>) -> (String, Scheme, bool) {
     let env = adapter::launch_env();
     let use_saved = cli_arg("--fixture").is_none()
         && !(env.demo_requested)()
         && (!rune::is_headless() || cli_flag("--live") || (env.harness_writes_realtime)());
     let saved = use_saved.then(load_cached_settings);
-    let theme_id = cli_arg("--color-theme")
+    let theme_id = cli_theme
         .or_else(|| saved.as_ref().map(|s| s.theme.clone()))
         .unwrap_or_else(|| themes::DEFAULT.to_owned());
-    if may_need_custom_themes(&theme_id) {
-        custom_themes::warm_initial();
-    }
     let scheme = cli_arg("--scheme")
         .map(|name| Scheme::parse(&name))
         .or_else(|| saved.as_ref().map(|s| s.scheme))
         .unwrap_or_default();
     let readable = saved.as_ref().is_some_and(Settings::readability);
+    (theme_id, scheme, readable)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn warm_resolved_theme(theme_id: &str, scheme: Scheme, readable: bool) {
+    if may_need_custom_themes(theme_id) {
+        custom_themes::warm_initial();
+    }
     opencode_ui::readability::set_frame(readable, false);
-    themes::set_active(&theme_id);
+    themes::set_active(theme_id);
     match scheme {
         Scheme::Dark => {
             session_view::palette::kit(&session_view::palette::pal(true));
@@ -245,15 +250,49 @@ pub(crate) fn warm_launch_theme() {
         }
         Scheme::System => {
             #[cfg(target_os = "linux")]
-            let primary_dark = (env.saved_appearance_dark)().unwrap_or(true);
+            let primary_dark = (adapter::launch_env().saved_appearance_dark)().unwrap_or(true);
             #[cfg(not(target_os = "linux"))]
             let primary_dark = true;
             session_view::palette::kit(&session_view::palette::pal(primary_dark));
-            if !theme_id.is_empty() && theme_id != themes::DEFAULT {
+            if !is_default_theme(theme_id) {
                 session_view::palette::kit(&session_view::palette::pal(!primary_dark));
             }
         }
     }
+}
+
+/// Warms the launch theme inline when it resolves to the prebaked default [`themes::DEFAULT`]
+/// (`oc-2`), avoiding a dedicated `theme-warm` OS thread; otherwise spawns `theme-warm` so
+/// custom-theme directory scans and full `themes.min.json` parsing stay off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_or_warm_launch_theme() {
+    let cli_theme = cli_arg("--color-theme");
+    if cli_theme.as_deref().is_some_and(|id| !is_default_theme(id)) {
+        std::thread::Builder::new().name("theme-warm".into()).spawn(warm_launch_theme).ok();
+        return;
+    }
+    let (theme_id, scheme, readable) = resolve_launch_theme(cli_theme);
+    if is_default_theme(&theme_id) {
+        let prev_active = opencode_ui::readability::active();
+        let prev_dilated = opencode_ui::readability::dilated();
+        warm_resolved_theme(&theme_id, scheme, readable);
+        opencode_ui::readability::set_frame(prev_active, prev_dilated);
+        return;
+    }
+    std::thread::Builder::new()
+        .name("theme-warm".into())
+        .spawn(move || warm_resolved_theme(&theme_id, scheme, readable))
+        .ok();
+}
+
+/// Warms the process-wide `Pal` and `Kit` caches for this launch's actual saved theme, readability
+/// flag, and polarity first (also populating `SETTINGS_CACHE`). Explicit light/dark schemes warm
+/// only the active polarity; `Scheme::System` warms the predicted polarity first, skipping the
+/// opposite for the default `oc-2` theme and warming it second for other themes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn warm_launch_theme() {
+    let (theme_id, scheme, readable) = resolve_launch_theme(cli_arg("--color-theme"));
+    warm_resolved_theme(&theme_id, scheme, readable);
 }
 
 /// The families a window opens with: the saved settings (a fixture run's are the defaults),
