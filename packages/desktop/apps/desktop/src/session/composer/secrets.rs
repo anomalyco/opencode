@@ -309,7 +309,16 @@ pub(crate) fn hash_payload(s: &App, h: &mut std::hash::DefaultHasher) -> bool {
     for chip in chips {
         (&chip.name, chip.scope.as_str(), &chip.project_id).hash(h);
     }
-    draft.is_some() || !chips.is_empty()
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let pending = if s.kernel.slots.version(&COMPOSER_SECRETS) == 0 {
+        0u8.hash(h);
+        false
+    } else {
+        crate::location_missing::split::lazy::hash_pending_secret(s, &key, h)
+    };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let pending = false;
+    draft.is_some() || pending || !chips.is_empty()
 }
 
 pub(crate) fn has_open_draft(s: &App) -> bool {
@@ -562,7 +571,7 @@ pub(crate) fn chips_ready(s: &App, p: &Pal) -> Vec<El> {
                 .focusable(true)
                 .help(t!("ui.secret.card.tooltip"))
                 .help_above()
-                .on_press(move |s: &mut App, tx: &mut Tx| open_rotate_ready(s, click_secret.clone(), tx));
+                .on_press(move |s: &mut App, tx: &mut Tx| open_rotate(s, click_secret.clone(), tx));
             let remove = remove_button(p, &sec.name, 160.0, move |s: &mut App| {
                 s.kernel.slots.get_mut(&COMPOSER_SECRETS).detach(&scope_for_remove, &remove_name);
             });

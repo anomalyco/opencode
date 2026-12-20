@@ -11,7 +11,7 @@ use opencode_kit::servers::ServerKey;
 use rune::machine::Attempt;
 use rune::{Tracked, Waker};
 
-use super::super::location_matches_active_page;
+use super::super::{is_missing_ignoring_dock, location_matches_active_page};
 use super::super::sync::Location;
 use crate::go_limit::GoFailureInput;
 use crate::project_switcher::WorktreePick;
@@ -27,6 +27,9 @@ pub(super) const SURFACE_NAME: &str = "composer recovery";
 pub(super) struct GuardOrigin {
     origin: ActionOrigin,
     exact_server: Option<ServerKey>,
+    route: Route,
+    session_dir: Option<(String, String)>,
+    nav_index: usize,
     draft_dir: Option<String>,
 }
 
@@ -42,11 +45,26 @@ impl GuardOrigin {
             .server
             .as_ref()
             .map(|fallback| explicit_server.unwrap_or_else(|| fallback.clone()));
-        let draft_dir = {
+        let (route, session_dir, draft_dir) = {
             let _paused = rune::tracked::Paused::new();
-            matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir().to_owned())
+            let route = (*s.route).clone();
+            let session_dir = match &route {
+                Route::Session { id, .. } => s
+                    .session_untracked(id)
+                    .map(|i| i.directory.as_str().to_owned())
+                    .filter(|d| !d.is_empty())
+                    .map(|d| (id.clone(), d)),
+                Route::Draft(_) | Route::Home | Route::Automations => None,
+            };
+            let draft_dir = matches!(&route, Route::Draft(_)).then(|| s.draft_dir().to_owned());
+            (route, session_dir, draft_dir)
         };
-        Self { origin, exact_server, draft_dir }
+        Self { origin, exact_server, route, session_dir, nav_index: s.nav.index(), draft_dir }
+    }
+
+    #[inline]
+    pub(super) fn token_alive(&self) -> bool {
+        self.origin.token_alive()
     }
 
     pub(super) fn is_server_valid(&self, s: &App) -> bool {
@@ -62,16 +80,32 @@ impl GuardOrigin {
             .is_none_or(|orig| server_available(orig, crate::servers::runtime::active(s)))
     }
 
-    pub(super) fn is_foreground_valid(&self, s: &App, tracked: bool) -> bool {
+    /// Permanent target identity (server, live token, source, sign-out, route, navigation index,
+    /// session directory, and draft folder). Excludes temporary visibility states such as Settings
+    /// or permission/question docks, which only gate replay eligibility.
+    pub(super) fn is_target_valid(&self, s: &App, tracked: bool) -> bool {
         let check = || {
-            self.origin.token_alive()
-                && self.origin.matches_foreground(s)
-                && source_matches_origin(s, &self.origin)
-                && self
+            if !self.origin.token_alive()
+                || !self.origin.matches_server(s)
+                || !source_matches_origin(s, &self.origin)
+                || !self
                     .exact_server
                     .as_ref()
                     .is_none_or(|orig| server_available(orig, crate::servers::runtime::active(s)))
-                && draft_dir_matches(s, self.draft_dir.as_deref())
+                || s.nav.index() != self.nav_index
+            {
+                return false;
+            }
+            let cur_route = if tracked { &*s.route } else { Tracked::untracked(&s.route) };
+            if cur_route != &self.route {
+                return false;
+            }
+            if let Some((sid, orig_dir)) = &self.session_dir
+                && !s.session_untracked(sid).is_some_and(|i| i.directory.as_str() == orig_dir)
+            {
+                return false;
+            }
+            draft_dir_matches(s, self.draft_dir.as_deref())
         };
         if tracked {
             check()
@@ -117,8 +151,7 @@ impl PendingLocationAction {
 
     pub(super) fn is_valid(&self, s: &App) -> bool {
         let _paused = rune::tracked::Paused::new();
-        self.origin().is_foreground_valid(s, false)
-            && crate::location_missing::replaces_composer(s)
+        self.origin().is_target_valid(s, false) && is_missing_ignoring_dock(s)
     }
 
     pub(super) fn belongs_to_server(&self, key: &ServerKey) -> bool {
@@ -233,6 +266,11 @@ impl PendingSecret {
         }
     }
 
+    #[inline]
+    pub(super) fn origin_token_alive(&self) -> bool {
+        self.origin().token_alive()
+    }
+
     pub(super) fn scope(&self) -> &str {
         match self {
             Self::Add { scope, .. } | Self::Rotate { scope, .. } => scope,
@@ -306,22 +344,10 @@ fn draft_dir_matches(s: &App, expected: Option<&str>) -> bool {
     matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir()) == expected
 }
 
-pub(super) fn composer_visible(s: &App, tracked: bool) -> bool {
-    let check = || {
-        !s.window.is_settings()
-            && !s.settings_open()
-            && s.composer_mounted()
-            && !s.dock_shown()
-            && !crate::location_missing::replaces_composer(s)
-            && match &*s.route {
-                Route::Session { id, .. } => {
-                    (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
-                        && s.displayed_session(id) == Some(id.as_str())
-                }
-                Route::Draft(_) => true,
-                Route::Home | Route::Automations => false,
-            }
-    };
+/// Permanent composer target check (ignores temporary Settings overlays, permission/question
+/// docks, narrow non-conversation panes, and held opening-session transcripts).
+fn composer_target_valid(s: &App, tracked: bool) -> bool {
+    let check = || !s.window.is_settings() && !is_missing_ignoring_dock(s) && s.composer_mounted();
     if tracked {
         check()
     } else {
@@ -331,7 +357,7 @@ pub(super) fn composer_visible(s: &App, tracked: bool) -> bool {
 }
 
 fn secret_origin_valid(origin: &GuardOrigin, scope: &str, s: &App, tracked: bool) -> bool {
-    if !origin.is_foreground_valid(s, tracked) || !composer_visible(s, tracked) {
+    if !origin.is_target_valid(s, tracked) || !composer_target_valid(s, tracked) {
         return false;
     }
     let check = || {
@@ -347,25 +373,46 @@ fn secret_origin_valid(origin: &GuardOrigin, scope: &str, s: &App, tracked: bool
 }
 
 /// Eligibility gate (not permanent invalidation): returns `true` when no transient popup, picker,
-/// menu, narrow drawer, or modal overlay currently blocks interactive replay.
+/// menu, narrow drawer, Settings overlay, permission/question dock, or modal overlay blocks replay.
 pub(super) fn surface_is_clear(s: &App) -> bool {
     let _paused = rune::tracked::Paused::new();
-    !s.popup.is_open()
+    !s.window.is_settings()
+        && !s.popup.is_open()
         && !s.plugins.overlay.is_open()
         && !s.settings_open()
+        && !s.dock_shown()
         && s.kernel.overlays.is_empty()
         && s.composer_ext.pickers.open().is_none()
         && !s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU).is_some_and(|m| m.open())
         && !(s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
 }
 
+/// Like [`surface_is_clear`], also requiring the conversation composer pane to be active on narrow
+/// viewports and the target session's own transcript (not a held previous session) to be displayed.
+pub(super) fn secret_surface_is_clear(s: &App) -> bool {
+    if !surface_is_clear(s) {
+        return false;
+    }
+    let _paused = rune::tracked::Paused::new();
+    match &*s.route {
+        Route::Session { id, .. } => {
+            (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+                && s.displayed_session(id) == Some(id.as_str())
+        }
+        Route::Draft(_) => true,
+        Route::Home | Route::Automations => false,
+    }
+}
+
 /// Like [`surface_is_clear`], permitting the deep-link confirmation overlay itself so accepted
 /// deep links can drain while a subsequent queued folder prompt awaits confirmation.
 pub(super) fn deep_link_surface_is_clear(s: &App) -> bool {
     let _paused = rune::tracked::Paused::new();
-    !s.popup.is_open()
+    !s.window.is_settings()
+        && !s.popup.is_open()
         && !s.plugins.overlay.is_open()
         && !s.settings_open()
+        && !s.dock_shown()
         && s.kernel
             .overlays
             .entries()

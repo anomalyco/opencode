@@ -162,6 +162,17 @@ fn location_matches_active_page(s: &App, loc: &sync::Location) -> bool {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn is_missing_ignoring_dock(s: &App) -> bool {
+    let Some((kind, id, server, directory)) = folder(s) else { return false };
+    s.kernel
+        .slots
+        .get(&LOCATION_MISSING)
+        .sync
+        .as_ref()
+        .is_some_and(|check| same_location(&check.location, kind, id, server, directory) && check.missing())
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn has_card_or_running(s: &App) -> bool {
     s.kernel
         .slots
@@ -444,7 +455,7 @@ pub(crate) fn picker_settled(s: &mut App, attempt: Attempt, directory: Option<St
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = split::ready_module(s) {
         (m.location_picker_settled)(s, attempt, directory, tx);
-    } else if replaces_composer(s) || has_card_or_running(s) {
+    } else if is_missing_ignoring_dock(s) || has_card_or_running(s) {
         split::lazy::enqueue_picker_settled(s, attempt, directory, tx);
     }
 }
@@ -457,7 +468,7 @@ pub(crate) fn worktree_picked(s: &mut App, pick: crate::project_switcher::Worktr
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = split::ready_module(s) {
         (m.location_worktree_picked)(s, pick, tx);
-    } else if replaces_composer(s) || has_card_or_running(s) {
+    } else if is_missing_ignoring_dock(s) || has_card_or_running(s) {
         split::lazy::enqueue_worktree_picked(s, pick, tx);
     }
 }

@@ -110,7 +110,8 @@ pub(crate) mod lazy {
         cancel_for_server, cancel_go_for_session, cancel_secret, enqueue_go_failure,
         enqueue_location_recover, enqueue_picker_settled, enqueue_secret_add,
         enqueue_secret_rotate, enqueue_worktree_picked, ensure_free_limit_loading,
-        has_pending_deep_link, has_pending_secret, on_go_model_changed, pending_go_tray_version,
+        has_pending_deep_link, has_pending_secret, hash_pending_secret, on_go_model_changed,
+        pending_go_tray_version,
         render_deep_link_dialog,
         render_free_limit_panel, render_go_limit_tray, render_location_panel, render_secrets_bar,
         render_secrets_chips, request_deep_links_drain,
@@ -120,7 +121,7 @@ pub(crate) mod lazy {
     use super::pending::{
         PendingDeepLinkDrain, PendingGoFailure, PendingLocationAction, PendingRecover,
         PendingSecret, ReplayBatch, SURFACE_NAME, StaleGoTray, StaleSecret, WakeGate,
-        arm_wake_timer, deep_link_surface_is_clear, surface_is_clear,
+        arm_wake_timer, deep_link_surface_is_clear, secret_surface_is_clear, surface_is_clear,
     };
     use super::ui::{FreeLimitUi, free_limit_ui_from_slot, set_free_limit_ui};
     use super::{COMPOSER_GUARDS_SPLIT, ComposerGuardsModule, ComposerGuardsSplit, ready_module};
@@ -333,34 +334,48 @@ pub(crate) mod lazy {
         (changed, touches)
     }
 
+    #[derive(Clone, Copy, Default)]
+    struct Eligibility {
+        location: bool,
+        secret: bool,
+        deep_link: bool,
+    }
+
+    impl Eligibility {
+        fn capture(s: &App) -> Self {
+            Self {
+                location: surface_is_clear(s),
+                secret: secret_surface_is_clear(s),
+                deep_link: deep_link_surface_is_clear(s),
+            }
+        }
+    }
+
     /// Pops only the single highest-priority eligible replay item; lower-priority items and items
-    /// temporarily gated by an open popup/overlay stay queued.
-    fn pop_next_eligible(lazy: &mut State, clear: bool, dl_clear: bool, touches: &mut TouchMask) -> Option<ReplayBatch> {
+    /// temporarily gated by Settings, a permission/question dock, or a popup/overlay stay queued.
+    fn pop_next_eligible(lazy: &mut State, elig: Eligibility, touches: &mut TouchMask) -> Option<ReplayBatch> {
         if let Some(item) = lazy.pending_recover.pop_front() { return Some(ReplayBatch::LocationRecover(item)); }
-        if clear && let Some(item) = lazy.pending_location.pop_front() { return Some(ReplayBatch::LocationAction(item)); }
-        if dl_clear && let Some(item) = lazy.pending_deep_link.take() { return Some(ReplayBatch::DeepLinkDrain(item)); }
+        if elig.location && let Some(item) = lazy.pending_location.pop_front() { return Some(ReplayBatch::LocationAction(item)); }
+        if elig.deep_link && let Some(item) = lazy.pending_deep_link.take() { return Some(ReplayBatch::DeepLinkDrain(item)); }
         if let Some(item) = lazy.pending_go.take() { touches.go = true; return Some(ReplayBatch::GoFailure(item)); }
-        if clear && let Some(item) = lazy.pending_secret.take() { touches.secrets = true; return Some(ReplayBatch::Secret(item)); }
+        if elig.secret && let Some(item) = lazy.pending_secret.take() { touches.secrets = true; return Some(ReplayBatch::Secret(item)); }
         None
     }
 
-    fn has_eligible_pending(s: &App, st: &ComposerGuardsSplit) -> bool {
-        if st.lazy.pending_recover.iter().any(|i| i.is_valid(s))
+    fn has_eligible_pending(s: &App, st: &ComposerGuardsSplit, elig: Eligibility) -> bool {
+        st.lazy.pending_recover.iter().any(|i| i.is_valid(s))
             || st.lazy.pending_go.as_ref().is_some_and(|i| i.is_valid(s, false))
-        {
-            return true;
-        }
-        if st.lazy.pending_deep_link.as_ref().is_some_and(|i| i.is_valid(s)) && deep_link_surface_is_clear(s) {
-            return true;
-        }
-        let has_ui = st.lazy.pending_location.iter().any(|i| i.is_valid(s))
-            || st.lazy.pending_secret.as_ref().is_some_and(|i| i.is_valid(s, false));
-        has_ui && surface_is_clear(s)
+            || (elig.deep_link && st.lazy.pending_deep_link.as_ref().is_some_and(|i| i.is_valid(s)))
+            || (elig.location && st.lazy.pending_location.iter().any(|i| i.is_valid(s)))
+            || (elig.secret && st.lazy.pending_secret.as_ref().is_some_and(|i| i.is_valid(s, false)))
     }
 
     fn schedule_if_eligible(s: &App) {
         let eligible = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
-            st.phase == LoadPhase::Initialized && st.slot.value().is_some() && has_eligible_pending(s, st)
+            st.phase == LoadPhase::Initialized
+                && st.slot.value().is_some()
+                && st.lazy.has_replayable_pending()
+                && has_eligible_pending(s, st, Eligibility::capture(s))
         });
         if eligible { schedule_poll_now(s); }
     }
@@ -481,7 +496,7 @@ pub(crate) mod lazy {
         request_load(s, true, Some(tx));
     }
 
-    fn step_slot(s: &mut App, plan: &PrunePlan, clear: bool, dl_clear: bool, tx: &mut Tx) -> PollStep {
+    fn step_slot(s: &mut App, plan: &PrunePlan, elig: Eligibility, tx: &mut Tx) -> PollStep {
         let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
         let (mut changed, mut touches) = apply_prune(st, plan);
         changed |= drive_requested(st, tx);
@@ -498,7 +513,7 @@ pub(crate) mod lazy {
                 if st.lazy.stale_go.take().is_some() { touches.go = true; }
                 if st.lazy.stale_secret.take().is_some() { touches.secrets = true; }
             }
-            let batch = pop_next_eligible(&mut st.lazy, clear, dl_clear, &mut touches);
+            let batch = pop_next_eligible(&mut st.lazy, elig, &mut touches);
             changed |= became_ready || batch.is_some();
             return PollStep { changed, touches, outcome: Outcome::Ready { became_ready }, module: Some(module), batch, free_ui: free_limit_ui_from_slot(st) };
         }
@@ -513,16 +528,11 @@ pub(crate) mod lazy {
                 touches.secrets |= stale_touches.secrets;
                 stale_changed
             } else {
+                // Keep queued recovery, picker/worktree actions, and conditional Go refusals across
+                // transient failures so Retry replays them (stale builds, Dismiss/Cancel, and
+                // permanent origin invalidation still clear them).
                 st.phase = LoadPhase::Failed { stale: false };
-                let mut dropped = !st.lazy.pending_recover.is_empty();
-                st.lazy.pending_recover.clear();
-                dropped |= !st.lazy.pending_location.is_empty();
-                st.lazy.pending_location.clear();
-                if st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray) {
-                    st.lazy.pending_go = None;
-                    dropped = true;
-                }
-                dropped
+                false
             };
             st.lazy.explicit_request = false;
             if transitioned { st.lazy.failure_toast_shown |= show_toast; }
@@ -533,14 +543,16 @@ pub(crate) mod lazy {
     }
 
     pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-        let Some((needs_step, plan)) = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).map(|st| {
+        let Some((needs_step, plan, elig)) = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).map(|st| {
+            let has_pending = st.lazy.has_any_pending();
+            let plan = if has_pending { compute_prune(s, st) } else { PrunePlan::default() };
+            let elig = if has_pending { Eligibility::capture(s) } else { Eligibility::default() };
             let needs_step = st.phase.is_requested()
                 || st.slot.is_loading()
                 || st.slot.is_waiting_retry()
                 || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
-                || (st.phase == LoadPhase::Initialized && st.lazy.has_any_pending());
-            let plan = if st.lazy.has_any_pending() { compute_prune(s, st) } else { PrunePlan::default() };
-            (needs_step, plan)
+                || (st.phase == LoadPhase::Initialized && has_eligible_pending(s, st, elig));
+            (needs_step, plan, elig)
         }) else { return false };
         if !needs_step {
             if !plan.any() { return false; }
@@ -552,8 +564,7 @@ pub(crate) mod lazy {
             }
             return false;
         }
-        let (clear, dl_clear) = (surface_is_clear(s), deep_link_surface_is_clear(s));
-        let step = step_slot(s, &plan, clear, dl_clear, tx);
+        let step = step_slot(s, &plan, elig, tx);
         set_free_limit_ui(step.free_ui);
         if step.changed {
             s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT);

@@ -3,6 +3,8 @@
 
 #![deny(unsafe_code)]
 
+use std::hash::{DefaultHasher, Hash};
+
 use opencode_kit::model::AttachedSecret;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
@@ -17,7 +19,8 @@ use super::lazy::{
 };
 use super::pending::{
     GuardOrigin, PendingDeepLinkDrain, PendingGoFailure, PendingLocationAction, PendingRecover,
-    PendingSecret, ReplayBatch, SURFACE_NAME, deep_link_surface_is_clear, surface_is_clear,
+    PendingSecret, ReplayBatch, SURFACE_NAME, deep_link_surface_is_clear, secret_surface_is_clear,
+    surface_is_clear,
 };
 use super::ui::{self, FreeLimitUi, free_limit_ui_from_slot, set_free_limit_ui};
 use super::{COMPOSER_GUARDS_SPLIT, ComposerGuardsModule, ready_module};
@@ -36,7 +39,7 @@ fn update_model_key(slot: &mut Option<String>, next: &str) -> bool {
     }
 }
 
-pub(super) fn ensure_free_limit_loading(s: &App) {
+pub(crate) fn ensure_free_limit_loading(s: &App) {
     if let Some(m) = ready_module(s) {
         set_free_limit_ui(FreeLimitUi::Ready(m.free_limit_panel));
         return;
@@ -44,7 +47,7 @@ pub(super) fn ensure_free_limit_loading(s: &App) {
     maybe_schedule_background_load(s);
 }
 
-pub(super) fn enqueue_location_recover(s: &mut App, location: Location) {
+pub(crate) fn enqueue_location_recover(s: &mut App, location: Location) {
     let target_sid = (location.kind == Kind::Session).then(|| location.id.clone());
     let origin = Box::new(GuardOrigin::capture(
         s,
@@ -91,15 +94,15 @@ fn enqueue_location_action(
     if stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, true, Some(tx)); }
 }
 
-pub(super) fn enqueue_picker_settled(s: &mut App, attempt: Attempt, directory: Option<String>, tx: &mut Tx) {
+pub(crate) fn enqueue_picker_settled(s: &mut App, attempt: Attempt, directory: Option<String>, tx: &mut Tx) {
     enqueue_location_action(s, |origin| PendingLocationAction::PickerSettled { origin, attempt, directory }, tx);
 }
 
-pub(super) fn enqueue_worktree_picked(s: &mut App, pick: WorktreePick, tx: &mut Tx) {
+pub(crate) fn enqueue_worktree_picked(s: &mut App, pick: WorktreePick, tx: &mut Tx) {
     enqueue_location_action(s, |origin| PendingLocationAction::WorktreePicked { origin, pick }, tx);
 }
 
-pub(super) fn enqueue_go_failure(s: &mut App, input: GoFailureInput, model_key: Option<String>) -> bool {
+pub(crate) fn enqueue_go_failure(s: &mut App, input: GoFailureInput, model_key: Option<String>) -> bool {
     let dup = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
         st.lazy.pending_go.as_ref().is_some_and(|p| {
             p.same_dedup_key(&input.server, &input.session_id, &input.assistant_id, input.created_ms)
@@ -133,7 +136,7 @@ pub(super) fn enqueue_go_failure(s: &mut App, input: GoFailureInput, model_key: 
     always_shows_tray
 }
 
-pub(super) fn pending_go_tray_version(s: &App, server: &ServerKey, session_id: &str) -> Option<u64> {
+pub(crate) fn pending_go_tray_version(s: &App, server: &ServerKey, session_id: &str) -> Option<u64> {
     let st = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT)?;
     let has_raw = st
         .lazy
@@ -156,7 +159,7 @@ fn has_go_for_session(s: &App, server: &ServerKey, session_id: &str) -> bool {
     })
 }
 
-pub(super) fn cancel_go_for_session(s: &mut App, server: &ServerKey, session_id: &str) -> bool {
+pub(crate) fn cancel_go_for_session(s: &mut App, server: &ServerKey, session_id: &str) -> bool {
     if !has_go_for_session(s, server, session_id) { return false; }
     let changed = s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
         let mut dropped = false;
@@ -178,7 +181,7 @@ pub(super) fn cancel_go_for_session(s: &mut App, server: &ServerKey, session_id:
     changed
 }
 
-pub(super) fn on_go_model_changed(s: &mut App, server: &ServerKey, session_id: &str, next_model: &str) -> bool {
+pub(crate) fn on_go_model_changed(s: &mut App, server: &ServerKey, session_id: &str, next_model: &str) -> bool {
     if !has_go_for_session(s, server, session_id) { return false; }
     let changed = s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
         let mut dropped = false;
@@ -245,20 +248,54 @@ fn enqueue_secret(
     if stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, true, Some(tx)); }
 }
 
-pub(super) fn enqueue_secret_add(s: &mut App, scope: String, initial_name: &str, tx: &mut Tx) {
+pub(crate) fn enqueue_secret_add(s: &mut App, scope: String, initial_name: &str, tx: &mut Tx) {
     let name = initial_name.to_owned();
     enqueue_secret(s, scope, |origin, scope| PendingSecret::Add { origin, scope, initial_name: name }, tx);
 }
 
-pub(super) fn enqueue_secret_rotate(s: &mut App, scope: String, secret: AttachedSecret, tx: &mut Tx) {
+pub(crate) fn enqueue_secret_rotate(s: &mut App, scope: String, secret: AttachedSecret, tx: &mut Tx) {
     enqueue_secret(s, scope, |origin, scope| PendingSecret::Rotate { origin, scope, secret }, tx);
 }
 
-pub(super) fn has_pending_secret(s: &App, scope: &str) -> bool {
+pub(crate) fn has_pending_secret(s: &App, scope: &str) -> bool {
     s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| st.lazy.has_valid_secret_for(s, scope, false))
 }
 
-pub(super) fn cancel_secret(s: &mut App, scope: &str) {
+/// Hashes any pending or stale secret-editor open/rotate request for `scope` (never a secret
+/// value) into `ComposerStamp` synchronously without allocating or loading `composer_guards`.
+pub(crate) fn hash_pending_secret(s: &App, scope: &str, h: &mut DefaultHasher) -> bool {
+    let Some(st) = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT) else {
+        0u8.hash(h);
+        return false;
+    };
+    if let Some(pending) = st.lazy.pending_secret.as_ref()
+        && pending.scope() == scope
+        && pending.origin_token_alive()
+    {
+        match pending {
+            PendingSecret::Add { initial_name, .. } => {
+                1u8.hash(h);
+                initial_name.hash(h);
+            }
+            PendingSecret::Rotate { secret, .. } => {
+                2u8.hash(h);
+                (&secret.name, secret.scope.as_str(), &secret.project_id).hash(h);
+            }
+        }
+        return true;
+    }
+    if let Some(stale) = st.lazy.stale_secret.as_ref()
+        && stale.scope == scope
+        && stale.origin.token_alive()
+    {
+        3u8.hash(h);
+        return true;
+    }
+    0u8.hash(h);
+    false
+}
+
+pub(crate) fn cancel_secret(s: &mut App, scope: &str) {
     let changed = s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
         let mut dropped = false;
         if st.lazy.pending_secret.as_ref().is_some_and(|p| p.scope() == scope) {
@@ -275,11 +312,11 @@ pub(super) fn cancel_secret(s: &mut App, scope: &str) {
     if changed { s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT); }
 }
 
-pub(super) fn has_pending_deep_link(s: &App) -> bool {
+pub(crate) fn has_pending_deep_link(s: &App) -> bool {
     s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| st.lazy.pending_deep_link.is_some())
 }
 
-pub(super) fn request_deep_links_drain(s: &mut App, tx: &mut Tx) {
+pub(crate) fn request_deep_links_drain(s: &mut App, tx: &mut Tx) {
     let has = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| st.lazy.pending_deep_link.is_some());
     if !has {
         let origin = Box::new(GuardOrigin::capture(s, None, None));
@@ -298,7 +335,7 @@ pub(super) fn request_deep_links_drain(s: &mut App, tx: &mut Tx) {
 }
 
 /// Drops queued guard actions tied to a forgotten or torn-down server (or peer alias).
-pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
+pub(crate) fn cancel_for_server(s: &mut App, server: &ServerKey) {
     let result = s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).map(|st| {
         let (mut changed, mut touches) = (false, TouchMask::default());
         let before_rec = st.lazy.pending_recover.len();
@@ -340,7 +377,7 @@ pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
     }
 }
 
-pub(super) fn render_location_panel(s: &App, p: &Pal) -> El {
+pub(crate) fn render_location_panel(s: &App, p: &Pal) -> El {
     let Some((kind, ..)) = gone(s) else { return el() };
     let split = s.kernel.slots.get(&COMPOSER_GUARDS_SPLIT);
     maybe_schedule_background_load(s);
@@ -348,7 +385,7 @@ pub(super) fn render_location_panel(s: &App, p: &Pal) -> El {
     ui::location_panel(split, p, kind == Kind::Draft)
 }
 
-pub(super) fn render_go_limit_tray(s: &App, p: &Pal) -> Option<El> {
+pub(crate) fn render_go_limit_tray(s: &App, p: &Pal) -> Option<El> {
     let split = s.kernel.slots.get(&COMPOSER_GUARDS_SPLIT);
     if split.phase != LoadPhase::Initialized {
         maybe_schedule_background_load(s);
@@ -357,17 +394,20 @@ pub(super) fn render_go_limit_tray(s: &App, p: &Pal) -> Option<El> {
     Some(ui::go_limit_tray(split, p))
 }
 
-pub(super) fn render_free_limit_panel(p: &Pal) -> El {
+pub(crate) fn render_free_limit_panel(p: &Pal) -> El {
     ui::free_limit_panel(p)
 }
 
-pub(super) fn render_secrets_bar(s: &App, p: &Pal, scope: &str, has_draft: bool) -> Option<El> {
+pub(crate) fn render_secrets_bar(s: &App, p: &Pal, scope: &str, has_draft: bool) -> Option<El> {
     let split = s.kernel.slots.get(&COMPOSER_GUARDS_SPLIT);
     let has_any = split.lazy.pending_secret.as_ref().is_some_and(|i| i.scope() == scope)
         || split.lazy.stale_secret.as_ref().is_some_and(|i| i.scope == scope);
     if !has_draft && !has_any { return None; }
     if !has_draft && !split.lazy.has_valid_secret_for(s, scope, true) {
         schedule_poll_now(s);
+        return None;
+    }
+    if !has_draft && (s.dock_shown() || s.settings_open()) {
         return None;
     }
     if split.phase != LoadPhase::Initialized {
@@ -377,14 +417,14 @@ pub(super) fn render_secrets_bar(s: &App, p: &Pal, scope: &str, has_draft: bool)
     Some(ui::secrets_bar(split, p))
 }
 
-pub(super) fn render_secrets_chips(s: &App, p: &Pal, count: usize) -> Vec<El> {
+pub(crate) fn render_secrets_chips(s: &App, p: &Pal, count: usize) -> Vec<El> {
     let split = s.kernel.slots.get(&COMPOSER_GUARDS_SPLIT);
     maybe_schedule_background_load(s);
     if split.slot.value().is_some() { schedule_poll_now(s); }
     ui::secrets_chips(split, p, count)
 }
 
-pub(super) fn render_deep_link_dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+pub(crate) fn render_deep_link_dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let split = s.kernel.slots.get(&COMPOSER_GUARDS_SPLIT);
     maybe_schedule_background_load(s);
     if split.slot.value().is_some() { schedule_poll_now(s); }
@@ -432,7 +472,7 @@ pub(super) fn execute_batch(s: &mut App, module: ComposerGuardsModule, batch: Re
         }
         ReplayBatch::Secret(item) => {
             if !item.is_valid(s, false) { return false; }
-            if !surface_is_clear(s) {
+            if !secret_surface_is_clear(s) {
                 s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT).lazy.pending_secret = Some(item);
                 return false;
             }
