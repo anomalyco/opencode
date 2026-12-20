@@ -392,8 +392,20 @@ mod imp {
         };
         let mut guard = FinishOnDrop(Some(finish));
         let embedded = matches!(origin, Origin::Embedded { .. });
+        #[cfg(all(bundle_assets, not(disk_builtins)))]
+        let id_work = id.to_owned();
         let work = move || {
-            let sources = origin.own_scripts(&folder, &entry);
+            #[cfg(all(bundle_assets, not(disk_builtins)))]
+            let resolved_origin = if matches!(origin, Origin::Embedded { psbc, .. } if psbc.is_empty()) {
+                super::super::sources::resolve_bundled_origin(&id_work, &origin).ok()
+            } else {
+                None
+            };
+            #[cfg(all(bundle_assets, not(disk_builtins)))]
+            let script_origin = resolved_origin.as_ref().unwrap_or(&origin);
+            #[cfg(not(all(bundle_assets, not(disk_builtins))))]
+            let script_origin = &origin;
+            let sources = script_origin.own_scripts(&folder, &entry);
             let catalogs = origin.own_catalogs();
             // Warm active locale + English fallback off-thread so `Origin::Dir` plugins never
             // parse locale JSON maps synchronously on the UI thread during wake.
@@ -406,7 +418,7 @@ mod imp {
                 .map(|bundle| {
                     #[cfg(feature = "perf-monitor")]
                     {
-                        let bytes = estimate_compiled_bytes(&origin, &bundle, &locale);
+                        let bytes = estimate_compiled_bytes(script_origin, &bundle, &locale);
                         (Prepared { bundle, sources, catalogs }, bytes)
                     }
                     #[cfg(not(feature = "perf-monitor"))]
@@ -518,16 +530,29 @@ pub(super) fn resolve_app_half(
 }
 
 /// Assembles `Sources` for `id` from `origin`, attaching any lazily fetched `.psbcpack` modules
-/// on `wasm32`.
-pub(super) fn origin_scripts(id: &str, origin: &Origin, folder: &str, entry: &str) -> Sources {
+/// on `wasm32` or lazily mapped `.psbcpack` modules on packaged macOS (`cfg(bundle_assets)`).
+pub(super) fn origin_scripts(
+    #[cfg_attr(
+        not(any(target_arch = "wasm32", all(bundle_assets, not(disk_builtins)))),
+        allow(unused_variables)
+    )]
+    id: &str,
+    origin: &Origin,
+    folder: &str,
+    entry: &str,
+) -> Sources {
     #[cfg(target_arch = "wasm32")]
     if matches!(origin, Origin::Embedded { psbc, .. } if psbc.is_empty())
         && let Some(pack) = super::psbc_web::get_loaded(id)
     {
         return origin.own_scripts_with_psbc(folder, entry, &pack);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = id;
+    #[cfg(all(bundle_assets, not(disk_builtins)))]
+    if matches!(origin, Origin::Embedded { psbc, .. } if psbc.is_empty())
+        && let Ok(resolved) = super::sources::resolve_bundled_origin(id, origin)
+    {
+        return resolved.own_scripts(folder, entry);
+    }
     origin.own_scripts(folder, entry)
 }
 

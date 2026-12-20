@@ -117,7 +117,7 @@ PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
 # (release-thin), so a change can be sized and timed as that channel ships it.
 case "${GITHUB_HEAD_REF:-}" in *thin-build*) PROFILE=release-thin ;; esac
-# Fonts, sounds, plugin catalogs, fixture.json, and plugin-types live in the bundle (apps/desktop/build.rs:
+# Fonts, sounds, plugin catalogs/packs, fixture.json, and plugin-types live in the bundle (apps/desktop/build.rs:
 # cfg(bundle_assets); src/workspace/system/bundle.rs): macOS reads a new exe whole before its
 # first run, and a file in Resources only when the app opens it.
 : "${OPENCODE_RUNE_BUNDLE_ASSETS:=1}"
@@ -727,6 +727,9 @@ if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ]; then
     [ -f "$f" ] && { found=1; break; }
   done
   [ "$found" -eq 1 ] || { echo "no plugin catalogs in $(dirname "$BIN")/plugin-catalogs" >&2; exit 1; }
+  # Built-in plugin bytecode packs (apps/desktop/web_plugins.rs; verified against index.json).
+  rm -rf "$APP/Contents/Resources/plugin-packs"
+  python3 "$ROOT/apps/desktop/scripts/stage-plugin-packs.py" "$(dirname "$BIN")/plugin-packs" "$APP/Contents/Resources/plugin-packs"
   cp "$ROOT/apps/desktop/assets/fixture.json" "$APP/Contents/Resources/fixture.json"
   [ -s "$APP/Contents/Resources/fixture.json" ] || { echo "missing fixture.json" >&2; exit 1; }
   mkdir -p "$APP/Contents/Resources/plugin-types/types"

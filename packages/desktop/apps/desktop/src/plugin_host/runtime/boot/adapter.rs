@@ -280,7 +280,7 @@ fn loading_plugin_is_quiet(app: &App, id: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_compile_job(id: &str, origin: &Origin, entry: &str) -> CompileJob {
     let folder = lifecycle::plugin_folder(origin, id);
-    let sources = origin.own_scripts(&folder, entry);
+    let sources = super::super::precompile::origin_scripts(id, origin, &folder, entry);
     let prev = app_half::compiled_for(id, origin);
     let embedded = matches!(origin, Origin::Embedded { .. });
     CompileJob {

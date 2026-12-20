@@ -207,6 +207,147 @@ fn mapped_catalog(id: &str, fallback: &'static [u8]) -> &'static [u8] {
     })
 }
 
+#[cfg(all(not(disk_builtins), bundle_assets))]
+mod psbc_pack {
+    use std::sync::OnceLock;
+
+    use super::embedded;
+
+    const PSBP_MAGIC: &[u8; 4] = b"PSBP";
+    const PSBP_VERSION: u32 = 1;
+    /// Must stay in sync with `apps/desktop/web_plugins.rs` (`MAX_PACK_BYTES`, `MAX_PACK_MODULES`).
+    const MAX_PLUGIN_PACK_BYTES: usize = 4 * 1024 * 1024;
+    const MAX_PACK_ENTRIES: usize = 1024;
+    const FNV1A_64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV1A_64_PRIME: u64 = 0x0100_0000_01b3;
+
+    type PackSlice = &'static [(&'static str, &'static [u8])];
+
+    pub(super) enum Pack {
+        NotExternalized,
+        Loaded(PackSlice),
+        Failed,
+    }
+
+    pub(super) fn load(id: &str) -> Pack {
+        static SLOTS: OnceLock<Box<[OnceLock<Option<PackSlice>>]>> = OnceLock::new();
+        let Some(idx) = embedded::PSBC_PACKS.iter().position(|(name, _)| *name == id) else {
+            return Pack::NotExternalized;
+        };
+        let expected_hash = embedded::PSBC_PACKS[idx].1;
+        let slots = SLOTS.get_or_init(|| {
+            (0..embedded::PSBC_PACKS.len()).map(|_| OnceLock::new()).collect()
+        });
+        let cached = *slots[idx].get_or_init(|| match map_and_decode(id, expected_hash) {
+            Ok(modules) => Some(modules),
+            Err(err) => {
+                eprintln!("plugin-packs/{id}.psbcpack: {err}");
+                None
+            }
+        });
+        cached.map_or(Pack::Failed, Pack::Loaded)
+    }
+
+    fn map_and_decode(id: &str, expected_hash: &str) -> Result<PackSlice, String> {
+        if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\']) {
+            return Err("invalid plugin id".to_owned());
+        }
+        let bytes = crate::bundle::map(&format!("plugin-packs/{id}.psbcpack"))
+            .ok_or_else(|| "missing, empty, or unreadable in app bundle".to_owned())?;
+        decode(bytes, expected_hash)
+    }
+
+    fn fnv1a_64_hex(bytes: &[u8]) -> String {
+        let mut h = FNV1A_64_OFFSET;
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(FNV1A_64_PRIME);
+        }
+        format!("{h:016x}")
+    }
+
+    fn take_slice<'a>(bytes: &'a [u8], pos: &mut usize, len: usize) -> Result<&'a [u8], String> {
+        let end = pos.checked_add(len).ok_or_else(|| "length overflow".to_owned())?;
+        let slice = bytes.get(*pos..end).ok_or_else(|| "truncated pack".to_owned())?;
+        *pos = end;
+        Ok(slice)
+    }
+
+    fn take_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, String> {
+        let raw = take_slice(bytes, pos, 4)?;
+        let arr: [u8; 4] = raw.try_into().map_err(|_| "truncated pack".to_owned())?;
+        Ok(u32::from_le_bytes(arr))
+    }
+
+    fn decode(bytes: &'static [u8], expected_hash: &str) -> Result<PackSlice, String> {
+        if bytes.len() > MAX_PLUGIN_PACK_BYTES {
+            return Err(format!("exceeds {MAX_PLUGIN_PACK_BYTES} bytes"));
+        }
+        let actual_hash = fnv1a_64_hex(bytes);
+        if actual_hash != expected_hash {
+            return Err(format!("hash mismatch (expected {expected_hash}, got {actual_hash})"));
+        }
+        let mut pos = 0usize;
+        let magic = take_slice(bytes, &mut pos, 4)?;
+        if magic != PSBP_MAGIC {
+            return Err("invalid header magic".to_owned());
+        }
+        let version = take_u32(bytes, &mut pos)?;
+        if version != PSBP_VERSION {
+            return Err(format!("unsupported version {version}"));
+        }
+        let count = usize::try_from(take_u32(bytes, &mut pos)?)
+            .map_err(|_| "module count overflow".to_owned())?;
+        if count > MAX_PACK_ENTRIES {
+            return Err(format!("too many modules ({count})"));
+        }
+        let mut modules: Vec<(&'static str, &'static [u8])> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let path_len = usize::try_from(take_u32(bytes, &mut pos)?)
+                .map_err(|_| "module path length overflow".to_owned())?;
+            let path_raw = take_slice(bytes, &mut pos, path_len)?;
+            let path = std::str::from_utf8(path_raw)
+                .map_err(|_| "module path is not valid UTF-8".to_owned())?;
+            if path.is_empty() || path.starts_with('/') || path.contains(['\\', '\0']) || path.contains("..") {
+                return Err(format!("invalid module path `{path}`"));
+            }
+            let psbc_len = usize::try_from(take_u32(bytes, &mut pos)?)
+                .map_err(|_| "module bytecode length overflow".to_owned())?;
+            let psbc_raw = take_slice(bytes, &mut pos, psbc_len)?;
+            modules.push((path, psbc_raw));
+        }
+        if pos != bytes.len() {
+            return Err("unexpected trailing bytes".to_owned());
+        }
+        let leaked: PackSlice = Box::leak(modules.into_boxed_slice());
+        Ok(leaked)
+    }
+}
+
+/// Returns `origin` with built-in `id`'s lazily mapped, hash-verified `.psbcpack` slice attached
+/// when `cfg(bundle_assets)` externalized its bytecode; leaves all other origins unchanged.
+/// Never called during `builtins()` enumeration, so dormant plugins stay unmapped until started.
+#[cfg(all(not(disk_builtins), bundle_assets))]
+pub(super) fn resolve_bundled_origin(id: &str, origin: &Origin) -> Result<Origin, String> {
+    let Origin::Embedded { files, psbc, catalogs, lazy_catalog } = origin else {
+        return Ok(origin.clone());
+    };
+    if !psbc.is_empty() {
+        return Ok(origin.clone());
+    }
+    match psbc_pack::load(id) {
+        psbc_pack::Pack::NotExternalized => Ok(origin.clone()),
+        psbc_pack::Pack::Loaded(loaded) => Ok(Origin::Embedded {
+            files,
+            psbc: loaded,
+            catalogs,
+            lazy_catalog: *lazy_catalog,
+        }),
+        psbc_pack::Pack::Failed => {
+            Err(format!("plugin `{id}` bytecode pack failed to load from app bundle"))
+        }
+    }
+}
+
 #[cfg(not(disk_builtins))]
 struct EmbeddedBuiltin {
     manifest: opencode_plugin_spec::Manifest,
