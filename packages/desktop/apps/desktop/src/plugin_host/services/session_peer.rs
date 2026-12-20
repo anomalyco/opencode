@@ -7,10 +7,11 @@ use std::rc::Rc;
 
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::bindings::{
-    EncodeVal, Encoded, TypedVal, TypedVec,
+    Encoded, TypedVal, TypedVec,
     services::{models as models_binding, servers as servers_binding, theme as theme_binding},
 };
 use opencode_plugin_spec as spec;
+use opencode_ui::virtual_key::with_stack_key_parts;
 
 use super::session::{other_server_session, server_id, session_value};
 use super::{
@@ -19,6 +20,7 @@ use super::{
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
+use crate::plugin_host::server_id_str;
 use crate::plugin_host::vm::Vmx;
 use crate::servers::runtime::same_peer_key;
 
@@ -621,32 +623,19 @@ pub fn models_version(app: &App) -> u64 {
     ver
 }
 
-/// What a model's record reads now, as a number.
-pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
+fn model_version_with_key(app: &App, provider: &str, model: &str, key: &str) -> u64 {
     let p = &app.composer_ext.pickers.catalog;
-    let key = format!("{provider}:{model}");
     hash_of((
-        p.models.iter().find(|m| m.provider() == provider && m.id() == model).map(|m| &m.name),
+        p.models.find_first_ref(provider, model).map(|m| &m.name),
         p.providers.get(provider),
-        p.limits.get(&key),
-        p.paid.contains(&key),
+        p.limits.get(key),
+        p.paid.contains(key),
     ))
 }
 
-fn active_server_snapshot<T: EncodeVal>(
-    ctx: &mut HostCtx<'_>,
-    app: &App,
-    prefix: &str,
-    suffix: Option<&str>,
-    version: u64,
-    build: impl FnOnce() -> JsResult<T>,
-) -> JsResult<TypedVal<T>> {
-    let srv = server_id(crate::servers::runtime::active(app));
-    let slot = match suffix {
-        Some(s) => format!("{prefix}:{srv}:{s}"),
-        None => format!("{prefix}:{srv}"),
-    };
-    TypedVal::snapshot(ctx, &slot, version, build)
+/// What a model's record reads now, as a number.
+pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
+    with_stack_key_parts(&[provider, ":", model], |key| model_version_with_key(app, provider, model, key))
 }
 
 struct ModelsHost;
@@ -659,26 +648,30 @@ impl models_binding::Service for ModelsHost {
         model_id: String,
     ) -> JsResult<Encoded<spec::ModelInfo>> {
         let m = with_app("Models.Get", |app| {
-            let key = format!("{provider_id}:{model_id}");
-            let ver = hash_of((
-                model_version(app, &provider_id, &model_id),
-                app.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() == provider_id),
-            ));
+            let p = &app.composer_ext.pickers.catalog;
+            let has_provider = p.models.has_provider(&provider_id);
+            let srv = server_id_str(crate::servers::runtime::active(app));
             // Each server has its own catalog.
-            active_server_snapshot(ctx, app, "model", Some(&key), ver, || {
-                let p = &app.composer_ext.pickers.catalog;
-                let listed = p.models.iter().find(|m| m.provider() == provider_id && m.id() == model_id);
-                let provider_name = p.providers.get(&provider_id).cloned().or_else(|| {
-                    p.models.iter().any(|m| m.provider() == provider_id).then(|| provider_id.clone())
-                });
-                Ok(spec::ModelInfo {
-                    provider_name,
-                    model_name: listed.map(|m| m.name.to_string()),
-                    context_limit: p.limits.get(&key).map(|&l| l as i64),
-                    output_limit: None,
-                    paid: Some(p.paid.contains(&key)),
-                })
-            })
+            with_stack_key_parts(
+                &["model:", srv, ":", provider_id.as_str(), ":", model_id.as_str()],
+                |slot| {
+                    let key = &slot["model:".len() + srv.len() + 1..];
+                    let ver = hash_of((model_version_with_key(app, &provider_id, &model_id, key), has_provider));
+                    TypedVal::snapshot(ctx, slot, ver, || {
+                        let listed = p.models.find_first_ref(&provider_id, &model_id);
+                        let provider_name = p.providers.get(&provider_id).cloned().or_else(|| {
+                            has_provider.then(|| provider_id.clone())
+                        });
+                        Ok(spec::ModelInfo {
+                            provider_name,
+                            model_name: listed.map(|m| m.name.to_string()),
+                            context_limit: p.limits.get(key).map(|&l| l as i64),
+                            output_limit: None,
+                            paid: Some(p.paid.contains(key)),
+                        })
+                    })
+                },
+            )
         })?;
         cx::read(Dep::Model(provider_id, model_id));
         Ok(m.into())
