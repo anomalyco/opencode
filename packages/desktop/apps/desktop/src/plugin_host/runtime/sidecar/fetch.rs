@@ -3,7 +3,7 @@
 //! ID collision resolution over the complete fetched set.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -12,6 +12,7 @@ use opencode_kit::async_task::sleep_async;
 use opencode_kit::client::{PluginEndpoint, Server};
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
 use opencode_kit::path::same_directory_key;
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_plugin_runtime::sidecar_gui::{
     PackageReloadRequest, SidecarGuiContent, SidecarGuiEffect, SidecarGuiEntry, SidecarGuiEvent,
@@ -24,11 +25,25 @@ use rune_psychoscript::LogLevel;
 use super::super::sources_host::PluginSourcesEnv;
 use crate::plugin_host::{Origin, Tier, tasks};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct FetchTag {
+    pub(super) server_key: ServerKey,
     pub(super) attempt: u64,
     pub(super) sidecar_gen: u64,
     pub(super) scope_gen: u64,
+}
+
+pub(super) struct FetchRequest {
+    pub(super) server: Server,
+    pub(super) server_key: ServerKey,
+    pub(super) server_label: String,
+    pub(super) is_local: bool,
+    pub(super) include_files: bool,
+    pub(super) home_dir: Option<String>,
+    pub(super) project_dirs: Vec<String>,
+    pub(super) managed: bool,
+    pub(super) cached: BTreeMap<String, (String, Origin, Manifest, Option<String>)>,
+    pub(super) tag: FetchTag,
 }
 
 #[derive(Clone)]
@@ -56,8 +71,8 @@ pub(super) enum FetchOutcome {
 }
 
 impl FetchOutcome {
-    pub(super) fn tag(&self) -> FetchTag {
-        match *self {
+    pub(super) fn tag(&self) -> &FetchTag {
+        match self {
             Self::Fetched { tag, .. } | Self::Unsupported { tag } | Self::Failed { tag, .. } => tag,
         }
     }
@@ -68,7 +83,7 @@ impl FetchOutcome {
 /// (emits `FetchSuperseded` to start the latest fetch without touching the current inventory).
 pub(super) fn step_stale_or_superseded(
     machine: &mut SidecarGuiMachine,
-    tag: FetchTag,
+    tag: &FetchTag,
     current_scope_gen: u64,
 ) -> Option<Vec<SidecarGuiEffect>> {
     let active = match machine.state() {
@@ -117,6 +132,7 @@ pub(super) struct PackageSnapshot {
     pub(super) hash: Option<String>,
     pub(super) options: Arc<serde_json::Value>,
     pub(super) provenance: String,
+    pub(super) server: Option<String>,
 }
 
 impl PackageSnapshot {
@@ -129,11 +145,13 @@ impl PackageSnapshot {
             hash: self.hash.clone(),
             options: Some((*self.options).clone()),
             provenance: Some(self.provenance.clone()),
+            server: self.server.clone(),
         }
     }
 
     pub(super) fn same_content(&self, other: &Self) -> bool {
-        self.server_id == other.server_id
+        self.server == other.server
+            && self.server_id == other.server_id
             && self.provenance == other.provenance
             && self.error == other.error
             && self.hash == other.hash
@@ -147,7 +165,8 @@ impl PackageSnapshot {
     }
 
     pub(super) fn only_options_changed(&self, other: &Self) -> bool {
-        self.server_id == other.server_id
+        self.server == other.server
+            && self.server_id == other.server_id
             && self.error == other.error
             && self.error.is_none()
             && self.hash == other.hash
@@ -213,7 +232,6 @@ pub(super) fn require_home_dir(env: PluginSourcesEnv) -> Option<String> {
 /// ping-ponging `SidecarGuiMachine`).
 #[derive(Default)]
 pub(super) struct ScopeTracker {
-    next_window_id: u64,
     scope_gen: u64,
     last_sidecar_stamp: Option<u64>,
     window_dirs: BTreeMap<u64, Vec<String>>,
@@ -222,11 +240,6 @@ pub(super) struct ScopeTracker {
 }
 
 impl ScopeTracker {
-    pub(super) fn alloc_window_id(&mut self) -> u64 {
-        self.next_window_id = self.next_window_id.wrapping_add(1).max(1);
-        self.next_window_id
-    }
-
     pub(super) fn set_window_dirs(&mut self, window_id: u64, dirs: Vec<String>) {
         let changed = if dirs.is_empty() {
             self.window_dirs.remove(&window_id).is_some()
@@ -318,10 +331,10 @@ const EMPTY_INVENTORY_DELAYS_MS: [u64; 5] = [100, 200, 400, 800, 1_600];
 
 async fn list_plugins_ready(
     server: &Server,
-    dir: &str,
+    dir: Option<&str>,
     retry_idx: &mut usize,
 ) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
-    let mut res = server.list_plugins(Some(dir)).await;
+    let mut res = server.list_plugins(dir).await;
     while *retry_idx < EMPTY_INVENTORY_DELAYS_MS.len() {
         if !matches!(&res, Ok(PluginEndpoint::Supported(list)) if list.is_empty()) {
             return res;
@@ -329,35 +342,22 @@ async fn list_plugins_ready(
         let delay_ms = EMPTY_INVENTORY_DELAYS_MS[*retry_idx];
         *retry_idx += 1;
         sleep_async(Duration::from_millis(delay_ms)).await;
-        res = server.list_plugins(Some(dir)).await;
+        res = server.list_plugins(dir).await;
     }
     res
 }
 
-pub(super) fn spawn_fetch(
-    server: Server,
-    home_dir: String,
-    project_dirs: Vec<String>,
-    managed: bool,
-    tag: FetchTag,
-    waker: Option<rune::Waker>,
-    wake_all_windows: fn(),
-) {
+pub(super) fn spawn_fetch(req: FetchRequest, waker: Option<rune::Waker>, wake_all_windows: fn()) {
     tasks::run_async(async move {
-        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, managed, tag).await;
+        let outcome = fetch_on_worker(req).await;
         push_outcome(outcome, waker.as_ref(), wake_all_windows);
     });
 }
 
-async fn fetch_on_worker(
-    server: &Server,
-    home_dir: &str,
-    project_dirs: &[String],
-    managed: bool,
-    tag: FetchTag,
-) -> FetchOutcome {
+async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
+    let FetchRequest { server, server_key, server_label, is_local, include_files, home_dir, project_dirs, managed, cached, tag } = req;
     let mut retry_idx = if managed { 0 } else { EMPTY_INVENTORY_DELAYS_MS.len() };
-    let plugins = match list_plugins_ready(server, home_dir, &mut retry_idx).await {
+    let plugins = match list_plugins_ready(&server, home_dir.as_deref(), &mut retry_idx).await {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
             return FetchOutcome::Unsupported { tag };
@@ -373,18 +373,18 @@ async fn fetch_on_worker(
     // directories (routed session/draft and busy tabs, always absolute and never `None`).
     // Deduplicate by `server_id` first (home wins over duplicate) and by canonical `desc.directory`
     // once fetched.
-    let mut candidates: Vec<(String, String, String)> = plugins
+    let mut candidates: Vec<(String, Option<String>, String)> = plugins
         .iter()
         .filter(|p| p.features.gui && matches!(p.state, PluginState::Active))
         .filter_map(|p| {
             let id = p.id.as_deref().filter(|s| !s.is_empty())?;
-            Some((id.to_owned(), home_dir.to_owned(), format_provenance(p, id)))
+            Some((id.to_owned(), home_dir.clone(), format_provenance(p, id)))
         })
         .collect();
     let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
     let mut first_error: Option<String> = None;
     for dir in project_dirs.iter().take(64) {
-        let list = match list_plugins_ready(server, dir.as_str(), &mut retry_idx).await {
+        let list = match list_plugins_ready(&server, Some(dir.as_str()), &mut retry_idx).await {
             Ok(PluginEndpoint::Supported(list)) => list,
             Ok(PluginEndpoint::Unsupported) => continue,
             Err(err) => {
@@ -400,7 +400,7 @@ async fn fetch_on_worker(
             }
             candidates.push((
                 id.to_owned(),
-                dir.clone(),
+                Some(dir.clone()),
                 format!("{} · project ({dir})", format_provenance(p, id)),
             ));
         }
@@ -408,11 +408,13 @@ async fn fetch_on_worker(
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
     candidates.dedup_by(|a, b| a.0 == b.0);
 
-    let mut seen_dirs: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+    let mut seen_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     let mut packages = Vec::with_capacity(candidates.len());
-    for (server_id, scope_dir, provenance) in candidates {
+    for (server_id, scope_dir, base_prov) in candidates {
         let is_home = scope_dir == home_dir;
-        match server.plugin_gui(Some(scope_dir.as_str()), &server_id).await {
+        let provenance = if is_local { base_prov } else { format!("{base_prov} · {server_label}") };
+        let known_rev = include_files.then(|| cached.get(&server_id).map(|(r, ..)| r.as_str())).flatten();
+        match server.plugin_gui(scope_dir.as_deref(), &server_id, include_files, known_rev).await {
             Ok(PluginEndpoint::Unsupported) => {
                 if is_home {
                     return FetchOutcome::Unsupported { tag };
@@ -424,17 +426,11 @@ async fn fetch_on_worker(
                 continue;
             }
             Ok(PluginEndpoint::Supported(Some(desc))) => {
-                let canon = std::fs::canonicalize(&desc.directory)
-                    .unwrap_or_else(|_| std::path::PathBuf::from(&desc.directory));
+                let prev_hit = cached.get(&server_id).filter(|(r, ..)| *r == desc.revision);
+                let (canon, found) = load_descriptor(&server_id, &provenance, &server_key, &server.base, include_files, &desc.directory, desc.files, desc.files_error, prev_hit, &desc.options);
                 if !seen_dirs.insert(canon) {
                     continue;
                 }
-                let found = read_package_folder(
-                    &server_id,
-                    &provenance,
-                    Path::new(&desc.directory),
-                    &desc.options,
-                );
                 let content = match &found.error {
                     Some(err) => SidecarGuiContent::Unreadable { error: err.clone() },
                     None => SidecarGuiContent::Ready {
@@ -456,14 +452,15 @@ async fn fetch_on_worker(
                         content,
                     },
                     found,
-                    project_scope_key: (!is_home).then(|| same_directory_key(&scope_dir)),
+                    project_scope_key: (!is_home).then(|| scope_dir.as_deref().map(same_directory_key)).flatten(),
                 });
             }
             Err(err) => {
                 if !is_home {
-                    failed_dirs.insert(same_directory_key(&scope_dir));
+                    let label = scope_dir.as_deref().unwrap_or_default();
+                    failed_dirs.insert(same_directory_key(label));
                     first_error.get_or_insert_with(|| {
-                        format!("GET /api/plugin/gui ({server_id}, {scope_dir}): {err}")
+                        format!("GET /api/plugin/gui ({server_id}, {label}): {err}")
                     });
                     continue;
                 }
@@ -506,6 +503,56 @@ fn format_provenance(info: &PluginInfo, server_id: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn load_descriptor(
+    server_id: &str,
+    provenance: &str,
+    server_key: &ServerKey,
+    server_base: &str,
+    include_files: bool,
+    directory: &str,
+    files: Vec<(String, String)>,
+    files_error: Option<String>,
+    prev_hit: Option<&(String, Origin, Manifest, Option<String>)>,
+    options: &serde_json::Value,
+) -> (PathBuf, Found) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !include_files {
+        let canon = std::fs::canonicalize(directory).unwrap_or_else(|_| PathBuf::from(directory));
+        return (canon, read_package_folder(server_id, provenance, Path::new(directory), options));
+    }
+    let _ = include_files;
+    // Key remote `--server` / web host targets by their URL rather than `"sidecar"` so trust
+    // records never collide across different `--server` hosts sharing one SQLite store.
+    let origin_id = if server_key.is_sidecar() { server_base } else { server_key.as_str() }.trim_end_matches('/');
+    let dir = PathBuf::from(format!("{origin_id}/{}", directory.trim_start_matches(['/', '\\'])));
+    let err = files_error.or_else(|| (files.is_empty() && prev_hit.is_none()).then(|| {
+        "Server did not return GUI plugin files (upgrade server to support web/remote GUI plugins)".to_owned()
+    }));
+    let mut found = if let Some(error) = err {
+        Found {
+            manifest: opencode_plugin_runtime::sources::placeholder_manifest(&sanitize_id(server_id), server_id),
+            origin: Origin::Dir { dir: dir.clone(), files: Arc::from([]) },
+            tier: Tier::Package, error: Some(error), hash: None, options: None, provenance: None, server: None,
+        }
+    } else if files.is_empty() && let Some((_, origin, manifest, hash)) = prev_hit {
+        Found {
+            manifest: manifest.clone(), origin: origin.clone(), tier: Tier::Package,
+            error: None, hash: hash.clone(), options: None, provenance: None, server: None,
+        }
+    } else {
+        opencode_plugin_runtime::sources::from_files(Tier::Package, dir.clone(), files, &sanitize_id(server_id))
+    };
+    if found.error.is_none() && found.tier.needs_trust() {
+        found.hash = Some(found.origin.content_hash());
+    }
+    found.options = Some(options.clone());
+    found.provenance = Some(provenance.to_owned());
+    found.server = Some(origin_id.to_owned());
+    (dir, found)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_package_folder(
     server_id: &str,
     provenance: &str,
@@ -534,6 +581,7 @@ fn read_package_folder(
         hash: None,
         options: Some(options.clone()),
         provenance: Some(provenance.to_owned()),
+        server: None,
     }
 }
 
@@ -717,6 +765,7 @@ pub(super) fn resolve_packages(
                 hash,
                 options,
                 provenance,
+                server: found.server.clone(),
             },
         );
     }

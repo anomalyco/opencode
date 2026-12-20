@@ -207,7 +207,7 @@ pub(super) fn on_async_ready(
         cancel_loading(app, id, "plugin stopped loading");
         return;
     };
-    if app.plugins.disabled.contains(id) || super::lifecycle::sync::has_pending_teardown(id) {
+    if app.plugins.is_disabled(id) || super::lifecycle::sync::has_pending_teardown(id) {
         cancel_loading(app, id, "plugin disabled");
         app.plugins.list[i].life = Life::Disabled;
         crate::plugin_host::contrib::bump();

@@ -587,8 +587,9 @@ pub fn adopt_one(
     if existing.is_some() && replaces.is_none() && !shadows {
         return;
     }
+    let rec_key = opencode_plugin_runtime::sources::record_key(&id, found.server.as_deref());
     let saved = host
-        .text(TextQuery::TrustedHash { id: &id, mode: ReadMode::Tracked })
+        .text(TextQuery::TrustedHash { id: &rec_key, mode: ReadMode::Tracked })
         .map(str::to_owned);
     let mut trust = Trust::at_launch(
         found.tier.needs_trust(),
@@ -614,7 +615,7 @@ pub fn adopt_one(
         LifeEvent::Refuse("A built-in plugin already has this id".to_owned())
     } else if !runs_here(host, &found.manifest) {
         LifeEvent::Refuse("Not for this operating system".to_owned())
-    } else if host.query(HostQuery::IsDisabled { id: &id, mode: ReadMode::Tracked }) {
+    } else if host.query(HostQuery::IsDisabled { id: &rec_key, mode: ReadMode::Tracked }) {
         LifeEvent::Disable
     } else if !trust.allows() {
         LifeEvent::NeedTrust

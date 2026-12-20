@@ -86,11 +86,12 @@ pub(in crate::plugin_host::runtime) fn save_record(
     id: &str,
     then: Option<SaveRecordCallback>,
 ) {
+    let key = app.plugins.record_key(id).into_owned();
     let record = opencode_storage::PluginRecord {
-        enabled: app.plugins.disabled.contains(id).then_some(false),
-        trusted: app.plugins.trusted.get(id).cloned(),
+        enabled: app.plugins.disabled.contains(key.as_str()).then_some(false),
+        trusted: app.plugins.trusted.get(key.as_str()).cloned(),
     };
-    let (deliver, who) = (app.deliverer(), id.to_owned());
+    let (deliver, who) = (app.deliverer(), key.clone());
     let line = format!(
         "{} enabled={} trusted={}",
         who,
@@ -102,7 +103,7 @@ pub(in crate::plugin_host::runtime) fn save_record(
     );
     eprintln!("plugins: record saving: {line}");
     crate::storage::plugin_record(
-        id,
+        &key,
         record,
         Box::new(move |result| {
             let result = result.map_err(|e| e.0);
@@ -321,6 +322,7 @@ fn commit_adopted(app: &mut App, adopted: AdoptedPlugin) {
             caps,
             opts,
             found.provenance,
+            found.server.map(Arc::from),
         ),
         precompiled,
     };
@@ -464,7 +466,7 @@ impl PluginBootHost for App {
                 opencode_storage::is_lazy_plugin_namespace(&opencode_storage::plugin_namespace(id))
             }
             HostQuery::AppHalfRuns(id) => app_half::runs(id),
-            HostQuery::StoreAnswersFor(id) => stores::answers_for(id),
+            HostQuery::StoreAnswersFor(id) => stores::answers_for(&self.plugins.record_key(id)),
             HostQuery::ShowsLaunchers(session) => dormant::shows_launchers(self, session),
             HostQuery::IsSleptQuiet(id) => slept_plugin_is_quiet(self, id),
             #[cfg(target_arch = "wasm32")]
@@ -657,7 +659,8 @@ impl PluginBootHost for App {
             }
             BootAction::CommitAdopted(adopted) => commit_adopted(self, *adopted),
             BootAction::LoadStoresForLater(ids) => {
-                stores::load(self, ids, true, |app, tx| core::finish_start_later(app, tx));
+                let keys = ids.into_iter().map(|id| self.plugins.record_key(&id).into_owned()).collect();
+                stores::load(self, keys, true, |app, tx| core::finish_start_later(app, tx));
             }
             BootAction::EnsureEngineReady(tx) => {
                 let _ = engine::ensure_ready(self, Some(tx));

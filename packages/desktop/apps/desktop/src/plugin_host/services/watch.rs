@@ -344,9 +344,9 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Some(super::super::editors::text_hash_in(app, plugin, index))
             } else if let Some(store) = n.strip_prefix("Store.").and_then(|s| s.strip_suffix(".Changed")) {
-                Some(store_version(plugin, store))
+                Some(store_version(&app.plugins.record_key(plugin), store))
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
-                Some(super::store::memory_version(plugin, store))
+                Some(super::store::memory_version(&app.plugins.record_key(plugin), store))
             } else if let Some(id) = n.strip_prefix("Diff.custom.").and_then(|s| s.strip_suffix(".Changed")).and_then(|s| s.parse::<u64>().ok()) {
                 Some(super::super::native::custom_diff::version(app, id))
             } else if let Some(session) = n.strip_prefix("Diff.").and_then(|s| s.strip_suffix(".Changed")) {
@@ -413,7 +413,7 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Data::String(super::super::editors::text_in(app, plugin, index))
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
-                let payload = super::store::memory_value(plugin, store).unwrap_or(Data::Nil);
+                let payload = super::store::memory_value(&app.plugins.record_key(plugin), store).unwrap_or(Data::Nil);
                 Data::List(vec![payload])
             } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
                 Data::String(reg.to_owned())
