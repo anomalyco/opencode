@@ -34,6 +34,8 @@ done
 out=
 previous=
 apple_ld=1
+is_dylib=0
+has_export_flag=0
 objects=()
 for arg in "${args[@]}"; do
   [ "$previous" = -o ] && out=$arg
@@ -48,14 +50,24 @@ for arg in "${args[@]}"; do
     -fuse-ld=*) apple_ld=0 ;;
     --ld-path=ld | --ld-path=ld64 | --ld-path=ld_prime | --ld-path=*/ld | --ld-path=*/ld64 | --ld-path=*/ld_prime) apple_ld=1 ;;
     --ld-path=*) apple_ld=0 ;;
+    -dynamiclib | -bundle | -r | -Wl,-dylib | -Wl,-dylib,* | -Wl,*,-dylib | -Wl,*,-dylib,* | -Wl,-r | -Wl,-r,* | -Wl,*,-r | -Wl,*,-r,*)
+      is_dylib=1
+      ;;
+    -exported_symbol | -exported_symbols_list | -no_exported_symbols | \
+    -Wl,-exported_symbol | -Wl,-exported_symbol,* | -Wl,*,-exported_symbol | -Wl,*,-exported_symbol,* | \
+    -Wl,-exported_symbols_list | -Wl,-exported_symbols_list,* | -Wl,*,-exported_symbols_list | -Wl,*,-exported_symbols_list,* | \
+    -Wl,-no_exported_symbols | -Wl,-no_exported_symbols,* | -Wl,*,-no_exported_symbols | -Wl,*,-no_exported_symbols,*)
+      has_export_flag=1
+      ;;
     *.o | *.rlib | *.a) [ -f "$arg" ] && objects+=("$arg") ;;
   esac
   previous=$arg
 done
 link=("$@")
 keep=
+is_exe=0
 case "$(basename "${out:-none}")" in
-  opencode-desktop | opencode_desktop-*) ;;
+  opencode-desktop | opencode_desktop-*) is_exe=1 ;;
   libopencode_layer_*.dylib)
     # One of the app's code libraries (build-app.sh, OPENCODE_RUNE_LAYERS). rustc exports a
     # library's Rust names only, but a higher library also calls the C code linked into this one
@@ -109,6 +121,15 @@ dedup=()
 if [ "${OPENCODE_RUNE_DEDUPLICATE:-1}" = 1 ] && [ "$apple_ld" = 1 ]; then
   dedup=(-Wl,-deduplicate)
 fi
+# Keep only __mh_execute_header in the main executable's export trie so -Zshare-generics=yes
+# does not leave default-visibility Rust generics in LC_DYLD_EXPORTS_TRIE (Apple's strip leaves
+# unreferenced trie bytes behind). Skipped for layered builds, non-Apple linkers, non-executables,
+# and explicit export flags; set OPENCODE_RUNE_EXPORT_ALL=1 to opt out.
+exp=()
+if [ "$is_exe" = 1 ] && [ "$is_dylib" = 0 ] && [ "${OPENCODE_RUNE_LAYERS:-0}" != 1 ] && [ "$apple_ld" = 1 ] && [ "$has_export_flag" = 0 ] && [ "${OPENCODE_RUNE_EXPORT_ALL:-0}" != 1 ]; then
+  exp=(-Wl,-exported_symbol,__mh_execute_header)
+fi
+[ "${#exp[@]}" -eq 0 ] || link+=("${exp[@]}")
 run_cc() {
   if [ "${#dedup[@]}" -gt 0 ]; then
     cc "$@" "${dedup[@]}" && exit 0
