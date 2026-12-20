@@ -3,7 +3,7 @@
 //! and Markdown height estimation) and inline user quote renderers (`user_quotes.rs`).
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
-//! unsplit web builds bypass this module completely. `FreeLimitFeature::register` installs the
+//! unsplit web builds bypass this module completely. `TimelineExtrasFeature::register` installs the
 //! `setup_waker` hook before Frame 0 so the first `> 12`-line prompt or non-empty inline quote
 //! queues a single coalesced `jobs.poll` pass via `App::deliverer()`, downloads `prompt_folds`,
 //! installs the `Copy` function-pointer hook table inside `session_view::fold::split_bridge`,
