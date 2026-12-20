@@ -7,6 +7,7 @@
 //! reading-anchor restoration.
 
 mod copy;
+mod row;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -16,7 +17,7 @@ use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
-use rune::{El, GrowthSpec, Tx, col, el, memo};
+use rune::{El, GrowthSpec, Tx, col, memo};
 use rustc_hash::FxHashSet;
 
 pub(super) use self::copy::format_plain_range;
@@ -25,7 +26,7 @@ use super::cache::{self, HeightTable, PreparedDoc, VirtualSlot};
 use super::index::fences::FenceSyntaxCache;
 use super::index::{RowEntry, VirtualDoc};
 use super::tables::TablePlanCache;
-use super::{MdSliceOpts, MdView, PropertiesShown, ReadFrame, ReadWidth, build_markdown_slice, heading_key, scroll_key};
+use super::{MdView, PropertiesShown, ReadFrame, ReadWidth, build_markdown_slice, heading_key, scroll_key};
 use crate::FilesHost;
 
 /// Default uniform fallback row height before per-row lower-bound estimates are queried.
@@ -523,106 +524,26 @@ fn render_virtual_row<H: FilesHost + 'static>(
     fences: &Rc<RefCell<FenceSyntaxCache>>,
     row_idx: usize,
 ) -> El {
-    let Some(prep) = prepare_virtual_row(host, ctx, vdoc, fences, row_idx) else {
-        return el();
-    };
-    let row_yh = recall.row_yh(row_idx as u32);
-    let row_key = RowKeyBuf::new(vdoc, row_idx);
-    let inner = memo(
-        row_key.inner(),
-        prep.memo_stamp,
-        || {
-            let Some(ws) = host.files().sessions.get(&ctx.sid) else {
-                return el();
-            };
-            let Some(doc) = ws.docs.get(&ctx.path) else {
-                return el();
-            };
-            let Some(body) = vdoc.body_str(doc.text()) else {
-                return el();
-            };
-            let find_view = ws.md.get(&ctx.path).filter(|_| doc.find_open());
-            if let Some((table_idx, ordinal)) = prep.row_meta.table_piece() {
-                return super::tables::render_piece::<H>(
-                    &ctx.pal,
-                    ctx.read_w,
-                    &ctx.sid,
-                    &ctx.path,
-                    &ctx.base,
-                    &ctx.found,
-                    ctx.table_layout_stamp,
-                    vdoc,
-                    body,
-                    find_view,
-                    tables,
-                    table_idx,
-                    ordinal,
-                );
-            }
-            if let Some((fence_idx, ordinal)) = prep.row_meta.fence_piece() {
-                return super::index::fences::render_piece::<H>(
-                    &ctx.pal,
-                    &ctx.sid,
-                    &ctx.path,
-                    vdoc,
-                    body,
-                    prep.row_meta,
-                    find_view,
-                    prep.match_range,
-                    prep.active_in_row,
-                    fences,
-                    host.files().waker.as_ref(),
-                    fence_idx,
-                    ordinal,
-                );
-            }
-            let Some(slice) = prepare_slice_inputs(
-                ctx,
-                vdoc,
-                body,
-                row_idx,
-                prep.row_meta,
-                find_view,
-                &prep.match_range,
-                prep.active_in_row,
-            ) else {
-                return el();
-            };
-            let build = || {
-                build_markdown_slice::<H>(
-                    &ctx.pal,
-                    ctx.read_w,
-                    &ctx.sid,
-                    &ctx.path,
-                    &ctx.base,
-                    &ctx.found,
-                    slice.render_src.as_ref(),
-                    MdSliceOpts {
-                        highlights: slice.highlights,
-                        block_keys: slice.block_keys,
-                        inherited_dir: prep.row_meta.inherited_dir(),
-                        join_outer_selection: true,
-                        pictures: prep.row_pictures,
-                        row: row_idx,
-                        diagram_shown: prep.diagram_shown,
-                        full_width: ctx.width == ReadWidth::Full,
-                    },
+    row::render_virtual_row_inner(
+        host,
+        row::RowArgs { ctx, vdoc, heights, recall, fences, row_idx },
+        &row::RowHooks {
+            table_piece: &|body, find_view, table_idx, ordinal| {
+                super::tables::render_piece::<H>(
+                    &ctx.pal, ctx.read_w, &ctx.sid, &ctx.path, &ctx.base, &ctx.found,
+                    ctx.table_layout_stamp, vdoc, body, find_view, tables, table_idx, ordinal,
                 )
-            };
-            if prep.collect_math {
-                rune_kit::math::collect(row_key.as_str(), build)
-            } else {
-                build()
-            }
+            },
+            fence_piece: &|c| {
+                super::index::fences::render_piece::<H>(
+                    &ctx.pal, &ctx.sid, &ctx.path, vdoc, c.body, c.row_meta, c.find_view,
+                    c.match_range, c.active_in_row, fences, c.waker, c.fence_idx, c.ordinal,
+                )
+            },
+            slice: &|src, opts| {
+                build_markdown_slice::<H>(&ctx.pal, ctx.read_w, &ctx.sid, &ctx.path, &ctx.base, &ctx.found, src, opts)
+            },
         },
-    );
-    wrap_virtual_row_shell(
-        inner,
-        prep.row_meta.top_margin,
-        row_yh,
-        Rc::clone(heights),
-        ctx.env_stamp,
-        row_idx,
     )
 }
 

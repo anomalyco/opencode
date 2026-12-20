@@ -100,11 +100,21 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
 }
 
 
-/// `session-mobile-files-header`: All files (`Button` small ghost, `mx-2`), then the open files
-/// as line tabs, under the strip's 1 px `border-base` rule.
-fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selected: Option<&str>) -> El {
-    let all = {
-        let sid = sid.to_owned();
+struct HeaderHooks<'a> {
+    all: &'a dyn Fn(El, &str) -> El,
+    tab: &'a dyn Fn(El, &str, &str) -> El,
+    close: &'a dyn Fn(El, &str, &str) -> El,
+}
+
+#[inline(never)]
+fn header_inner(
+    p: &Pal,
+    sid: &str,
+    opened: &[String],
+    selected: Option<&str>,
+    hooks: &HeaderHooks<'_>,
+) -> El {
+    let all = (hooks.all)(
         row()
             .key("narrow-files-all")
             .role("button")
@@ -114,10 +124,10 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
             .px(9.0)
             .center_y()
             .radius(4.0)
-            .hover(p.hover)
-            .on_press(move |s: &mut H, tx: &mut Tx| on_all_files_press(s, &sid, tx))
-            .child(text(t!("plugin.file.tree.all")).font(BUTTON).color(p.text))
-    };
+            .hover(p.hover),
+        sid,
+    )
+    .child(text(t!("plugin.file.tree.all")).font(BUTTON).color(p.text));
     let tabs = opened.iter().fold(
         row().key("narrow-files-tabs").h_full().gap(6.0).grow(1.0).min_w(0.0).scroll_x(),
         |strip, id| {
@@ -125,41 +135,42 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
             let name = file_tab_path(id)
                 .map(|path| opencode_kit::path::basename(&path).to_owned())
                 .unwrap_or_default();
-            let (pick, close, mid, sid) = (id.clone(), id.clone(), id.clone(), sid.to_owned());
-            let (sid2, sid3) = (sid.clone(), sid.clone());
             strip.child(
-                with_sanitized_key("narrow-files-tab-", id, |k| row().key(k))
-                    .role("tab")
-                    .label(name.clone())
-                    .focus_selected(on)
-                    .h_full()
-                    .max_w(192.0)
-                    .gap(4.0)
-                    .center_y()
-                    .hover_group()
-                    .closable_tab(move |s: &mut H, tx: &mut Tx| on_tab_close(s, &sid3, &mid, tx))
-                    .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &sid, &pick, tx))
-                    .child(
-                        el().key("rule")
-                            .pin(Some(0.0), None, Some(0.0), Some(0.0))
-                            .h(1.0)
-                            .fill(if on { p.faint } else { Color::TRANSPARENT }),
-                    )
-                    .child(
-                        row()
-                            .h_full()
-                            .padding(6.0)
-                            .center_y()
-                            .min_w(0.0)
-                            .child(
-                                text(opencode_ui::one_line::one_line(&name).into_owned())
-                                    .font(TAB)
-                                    .color(if on { p.text } else { p.muted })
-                                    .group_color(p.text)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
+                (hooks.tab)(
+                    with_sanitized_key("narrow-files-tab-", id, |k| row().key(k))
+                        .role("tab")
+                        .label(name.clone())
+                        .focus_selected(on)
+                        .h_full()
+                        .max_w(192.0)
+                        .gap(4.0)
+                        .center_y()
+                        .hover_group(),
+                    sid,
+                    id,
+                )
+                .child(
+                    el().key("rule")
+                        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                        .h(1.0)
+                        .fill(if on { p.faint } else { Color::TRANSPARENT }),
+                )
+                .child(
+                    row()
+                        .h_full()
+                        .padding(6.0)
+                        .center_y()
+                        .min_w(0.0)
+                        .child(
+                            text(opencode_ui::one_line::one_line(&name).into_owned())
+                                .font(TAB)
+                                .color(if on { p.text } else { p.muted })
+                                .group_color(p.text)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    (hooks.close)(
                         row()
                             .key("close")
                             .role("button")
@@ -167,10 +178,12 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
                             .size(20.0, 20.0)
                             .ml(-5.0)
                             .center()
-                            .hover_group()
-                            .on_press(move |s: &mut H, tx: &mut Tx| on_tab_close(s, &sid2, &close, tx))
-                            .child(icon(&ic::XMARK_SMALL, 14.0).color(p.faint)),
-                    ),
+                            .hover_group(),
+                        sid,
+                        id,
+                    )
+                    .child(icon(&ic::XMARK_SMALL, 14.0).color(p.faint)),
+                ),
             )
         },
     );
@@ -190,4 +203,30 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
                 .child(el().key("rule").pin(Some(-8.0), None, Some(-8.0), Some(0.0)).h(1.0).fill(p.border))
                 .child(tabs),
         )
+}
+
+/// `session-mobile-files-header`: All files (`Button` small ghost, `mx-2`), then the open files
+/// as line tabs, under the strip's 1 px `border-base` rule.
+fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selected: Option<&str>) -> El {
+    header_inner(
+        p,
+        sid,
+        opened,
+        selected,
+        &HeaderHooks {
+            all: &|el, sid| {
+                let sid = sid.to_owned();
+                el.on_press(move |s: &mut H, tx: &mut Tx| on_all_files_press(s, &sid, tx))
+            },
+            tab: &|el, sid, id| {
+                let (sid, sid2, pick, mid) = (sid.to_owned(), sid.to_owned(), id.to_owned(), id.to_owned());
+                el.closable_tab(move |s: &mut H, tx: &mut Tx| on_tab_close(s, &sid2, &mid, tx))
+                    .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &sid, &pick, tx))
+            },
+            close: &|el, sid, id| {
+                let (sid, close) = (sid.to_owned(), id.to_owned());
+                el.on_press(move |s: &mut H, tx: &mut Tx| on_tab_close(s, &sid, &close, tx))
+            },
+        },
+    )
 }

@@ -5,12 +5,10 @@
 mod input;
 
 use std::cell::Cell;
-use std::rc::Rc;
 
 use browser_pane::PickedElement;
 use opencode_ui::compact_comment::{
-    CompactAction, Field, FieldAct, FieldEvent, FollowUp, compact_action_shell, compact_field_scroller,
-    compact_input_field, mention_rows, preview_bar,
+    CompactAction, Field, FollowUp, compact_action_shell, compact_input_field, preview_bar,
 };
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use rune::machine::{Attempt, Seq};
@@ -185,8 +183,118 @@ fn mod_enter_keys() -> [String; 2] {
     [mod_key, "⏎".to_owned()]
 }
 
+fn record_editor_layout(app: &mut dyn BrowserSurfaceHost, h: f32, tx: &mut Tx) {
+    if let Overlay::Commenting { editor_h, editor_initial_h, .. } =
+        &app.browser_untracked().overlay.state
+    {
+        let ch = h.ceil();
+        let seed_initial = editor_initial_h.get() == 0.0 && ch > 0.0;
+        if editor_h.get().to_bits() == ch.to_bits() && !seed_initial {
+            tx.live_only();
+            return;
+        }
+        editor_h.set(ch);
+        if seed_initial {
+            editor_initial_h.set(ch);
+        }
+    } else {
+        tx.live_only();
+    }
+}
+
+mod ops {
+    use std::rc::Rc;
+
+    use opencode_ui::compact_comment::{
+        FieldAct, FieldEvent, Mention, compact_field_scroller, mention_rows,
+    };
+    use opencode_ui::palette::Pal;
+    use rune::{El, Tx};
+
+    use super::{
+        BrowserSurfaceHost, close_browser_overlay, on_action_press, on_edit_draft, on_input_change,
+        on_input_key, overlay_backdrop, overlay_card, record_editor_layout, step_field,
+    };
+
+    pub(super) struct CardSpec<'a> {
+        pub p: &'a Pal,
+        pub key: &'static str,
+        pub scroll_key: &'static str,
+        pub width: f32,
+        pub max_h: f32,
+        pub radius: f32,
+        pub elevation: [rune::Shadow; 4],
+        pub shell: El,
+    }
+
+    pub(super) trait CommentOps: 'static {
+        fn wire_input(&self, input: El) -> El;
+        fn field_scroller(&self, p: &Pal, key: &'static str, min_h: f32, stable_gutter: bool, field: El) -> El;
+        fn mentions(&self, p: &Pal, mention: &Mention) -> Option<El>;
+        fn wire_action(&self, el: El) -> El;
+        fn wire_editor_layout(&self, card: El) -> El;
+        fn cancel_btn(&self, k: &rune_kit::Kit, label: &str) -> El;
+        fn submit_btn(&self, k: &rune_kit::Kit, label: &str, disabled: bool) -> El;
+        fn card(&self, spec: CardSpec<'_>) -> El;
+        fn backdrop(&self, key: &'static str, spotlight: Option<El>, card: El) -> El;
+    }
+
+    const _: Option<&dyn CommentOps> = None;
+
+    impl<H: BrowserSurfaceHost + 'static> CommentOps for H {
+        fn wire_input(&self, input: El) -> El {
+            input
+                .on_edit(|app: &mut H| on_edit_draft(app))
+                .on_input_change(|app: &mut H, tx: &mut Tx| on_input_change(app, tx))
+                .on_input_key(|app: &mut H, ev, tx| on_input_key(app, ev, tx))
+        }
+        fn field_scroller(&self, p: &Pal, key: &'static str, min_h: f32, stable_gutter: bool, field: El) -> El {
+            compact_field_scroller::<H>(p, key, min_h, stable_gutter, field)
+        }
+        fn mentions(&self, p: &Pal, mention: &Mention) -> Option<El> {
+            let act: FieldAct<H> = Rc::new(|app: &mut H, ev: FieldEvent, tx: &mut Tx| {
+                step_field(app, ev, tx);
+            });
+            mention_rows::<H>(p, mention, act)
+        }
+        fn wire_action(&self, el: El) -> El {
+            el.on_press(|app: &mut H, tx: &mut Tx| on_action_press(app, tx))
+        }
+        fn wire_editor_layout(&self, card: El) -> El {
+            card.on_layout_tx(|app: &mut H, [_, _, _, h], tx| record_editor_layout(app, h, tx))
+        }
+        #[allow(deprecated)]
+        fn cancel_btn(&self, k: &rune_kit::Kit, label: &str) -> El {
+            opencode_ui::widgets::button(label, rune_kit::ButtonVariant::Ghost)
+                .size(rune_kit::ButtonSize::Small)
+                .on_press(|app: &mut H| close_browser_overlay(app))
+                .build(k)
+        }
+        #[allow(deprecated)]
+        fn submit_btn(&self, k: &rune_kit::Kit, label: &str, disabled: bool) -> El {
+            opencode_ui::widgets::button(label, rune_kit::ButtonVariant::Contrast)
+                .size(rune_kit::ButtonSize::Small)
+                .disabled(disabled)
+                .on_press(|app: &mut H, tx: &mut Tx| on_action_press(app, tx))
+                .build(k)
+        }
+        fn card(&self, spec: CardSpec<'_>) -> El {
+            overlay_card::<H>(spec.p, spec.key, spec.scroll_key, spec.width, spec.max_h, spec.radius, spec.elevation, spec.shell)
+        }
+        fn backdrop(&self, key: &'static str, spotlight: Option<El>, card: El) -> El {
+            overlay_backdrop::<H>(key, spotlight, card)
+        }
+    }
+}
+
 /// Renders the dimmed spotlight and/or floating comment/note editor over `browser-page-stack`.
+#[inline]
 pub fn view<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Option<El> {
+    view_inner(s, s, p, tab_id)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn BrowserSurfaceHost, ops: &dyn ops::CommentOps, p: &Pal, tab_id: u64) -> Option<El> {
     let ov = &s.browser().overlay;
     if !ov.active_for(tab_id) {
         return None;
@@ -195,10 +303,6 @@ pub fn view<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Opt
     let pane_w = if pane_w > 0.0 { pane_w } else { 640.0 };
     let pane_h = if pane_h > 0.0 { pane_h } else { 480.0 };
     let zoom = s.zoom().max(0.01);
-
-    let act: FieldAct<H> = Rc::new(|app: &mut H, ev: FieldEvent, tx: &mut Tx| {
-        step_field(app, ev, tx);
-    });
 
     match &ov.state {
         Overlay::Idle => None,
@@ -267,15 +371,12 @@ pub fn view<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Opt
                     .dir(rune::Direction::Ltr).pl(10.0).grow(1.0).shrink().min_w(0.0)
                     .help(selector).help_above(),
             );
-            let input_field = compact_input_field(
+            let input_field = ops.wire_input(compact_input_field(
                 draft, FIELD, "browser-comment-field", opencode_i18n::t!("rune.browser.comment.label"),
                 opencode_i18n::t!("plugin.browser.comment.placeholder"), 20.0, s.spellcheck(), p,
-            )
-            .on_edit(|app: &mut H| on_edit_draft(app))
-            .on_input_change(|app: &mut H, tx: &mut Tx| on_input_change(app, tx))
-            .on_input_key(|app: &mut H, ev, tx| on_input_key(app, ev, tx));
-            let input = compact_field_scroller::<H>(p, "browser-comment-field-scroll", 20.0, true, input_field);
-            let field_col = col().grow(1.0).shrink().min_w(0.0).gap(8.0).child(input).children(mention_rows::<H>(p, &field.mention, act));
+            ));
+            let input = ops.field_scroller(p, "browser-comment-field-scroll", 20.0, true, input_field);
+            let field_col = col().grow(1.0).shrink().min_w(0.0).gap(8.0).child(input).children(ops.mentions(p, &field.mention));
 
             let empty = draft.text.trim().is_empty();
             let primary_label = if empty { opencode_i18n::t!("rune.browser.comment.attach") } else { opencode_i18n::t!("rune.browser.comment.submit") };
@@ -283,32 +384,19 @@ pub fn view<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Opt
                 key: "browser-comment-submit", empty, alternate: field.alternate, sending: false,
                 available: s.can_send_comment(), primary_label, alt_label: delivery_label(s), alt_keys: mod_enter_keys(),
             });
-            let action = if enabled { action_el.on_press(|app: &mut H, tx: &mut Tx| on_action_press(app, tx)) } else { action_el };
+            let action = if enabled { ops.wire_action(action_el) } else { action_el };
 
             let input_row = row().w_full().gap(12.0).items_end().min_h(20.0).child(field_col).child(action);
             let shell = col().w_full().padding(12.0).gap(10.0).child(preview).child(input_row);
-            let card = overlay_card::<H>(p, "browser-comment-editor", "browser-comment-scroll", width, max_h, 8.0, p.floating, shell)
+            let card = ops.wire_editor_layout(
+                ops.card(ops::CardSpec {
+                    p, key: "browser-comment-editor", scroll_key: "browser-comment-scroll",
+                    width, max_h, radius: 8.0, elevation: p.floating, shell,
+                })
                 .absolute(left, top)
-                .unmirrored()
-                .on_layout_tx(|app: &mut H, [_, _, _, h], tx| {
-                    if let Overlay::Commenting { editor_h, editor_initial_h, .. } =
-                        &app.browser_untracked().overlay.state
-                    {
-                        let ch = h.ceil();
-                        let seed_initial = editor_initial_h.get() == 0.0 && ch > 0.0;
-                        if editor_h.get().to_bits() == ch.to_bits() && !seed_initial {
-                            tx.live_only();
-                            return;
-                        }
-                        editor_h.set(ch);
-                        if seed_initial {
-                            editor_initial_h.set(ch);
-                        }
-                    } else {
-                        tx.live_only();
-                    }
-                });
-            Some(overlay_backdrop::<H>("browser-comment-backdrop", Some(spotlight_layer), card))
+                .unmirrored(),
+            );
+            Some(ops.backdrop("browser-comment-backdrop", Some(spotlight_layer), card))
         }
         Overlay::Noting { url, title, draft, field, .. } => {
             let width = (pane_w - GAP * 2.0).clamp(180.0, PAGE_EDITOR_W);
@@ -320,15 +408,12 @@ pub fn view<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Opt
                 .child(icon(&ic::GLOBE, 14.0).color(p.icon_faint))
                 .child(text(heading).font(META).color(p.faint).truncate().grow(1.0).shrink().min_w(0.0));
 
-            let input_field = compact_input_field(
+            let input_field = ops.wire_input(compact_input_field(
                 draft, NOTE_FIELD, "browser-note-field", opencode_i18n::t!("plugin.browser.page.add"),
                 opencode_i18n::t!("rune.browser.page.placeholder"), 64.0, s.spellcheck(), p,
-            )
-            .on_edit(|app: &mut H| on_edit_draft(app))
-            .on_input_change(|app: &mut H, tx: &mut Tx| on_input_change(app, tx))
-            .on_input_key(|app: &mut H, ev, tx| on_input_key(app, ev, tx));
-            let input = compact_field_scroller::<H>(p, "browser-note-field-scroll", 64.0, false, input_field);
-            let field_col = col().w_full().gap(8.0).child(input).children(mention_rows::<H>(p, &field.mention, act));
+            ));
+            let input = ops.field_scroller(p, "browser-note-field-scroll", 64.0, false, input_field);
+            let field_col = col().w_full().gap(8.0).child(input).children(ops.mentions(p, &field.mention));
 
             let k = &kit(p);
             let empty = draft.text.trim().is_empty();
@@ -337,18 +422,9 @@ pub fn view<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Opt
             let alt_label = delivery_label(s);
             let submit_label = if alternate { alt_label } else { primary_label };
             let submit_disabled = empty || (alternate && !s.can_send_comment());
-            #[allow(deprecated)]
-            let cancel_btn = opencode_ui::widgets::button(opencode_i18n::t!("ui.lineComment.cancel"), rune_kit::ButtonVariant::Ghost)
-                .size(rune_kit::ButtonSize::Small)
-                .on_press(|app: &mut H| close_browser_overlay(app))
-                .build(k)
+            let cancel_btn = ops.cancel_btn(k, opencode_i18n::t!("ui.lineComment.cancel"))
                 .key("browser-note-cancel");
-            #[allow(deprecated)]
-            let submit_btn = opencode_ui::widgets::button(submit_label, rune_kit::ButtonVariant::Contrast)
-                .size(rune_kit::ButtonSize::Small)
-                .disabled(submit_disabled)
-                .on_press(|app: &mut H, tx: &mut Tx| on_action_press(app, tx))
-                .build(k)
+            let submit_btn = ops.submit_btn(k, submit_label, submit_disabled)
                 .key("browser-note-submit")
                 .help(primary_label)
                 .help_keys(["⏎".to_owned()])
@@ -361,10 +437,13 @@ pub fn view<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Opt
                 .child(row().gap(8.0).center_y().child(cancel_btn).child(submit_btn));
 
             let shell = col().w_full().padding(12.0).gap(12.0).child(field_col).child(footer);
-            let card = overlay_card::<H>(p, "browser-note-editor", "browser-note-scroll", width, max_h, 6.0, p.raised, shell)
+            let card = ops.card(ops::CardSpec {
+                p, key: "browser-note-editor", scroll_key: "browser-note-scroll",
+                width, max_h, radius: 6.0, elevation: p.raised, shell,
+            })
                 .pin(None, Some(GAP), Some(GAP), None)
                 .cursor(Cursor::Default);
-            Some(overlay_backdrop::<H>("browser-note-backdrop", None, card))
+            Some(ops.backdrop("browser-note-backdrop", None, card))
         }
     }
 }
