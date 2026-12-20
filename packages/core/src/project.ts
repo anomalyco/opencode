@@ -2,14 +2,16 @@ export * as Project from "./project.js"
 
 import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
-import { AbsolutePath } from "./schema.js"
+import { AbsolutePath, RelativePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
+import { storedAbsolutePath } from "./database/path.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
+import { comparablePath, comparablePathKey, sameDirectory } from "@opencode/util/path"
 import { Git } from "./git.js"
 import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -19,6 +21,7 @@ import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
+import { SessionTable } from "./session/sql.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
 export const ID = ProjectSchema.ID
@@ -39,6 +42,21 @@ export type UpdateInput = ProjectSchema.UpdateInput
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Project.NotFoundError", {
   projectID: ID,
 }) {}
+
+export class InvalidCanonicalError extends Schema.TaggedError<InvalidCanonicalError>()(
+  "Project.InvalidCanonicalError",
+  {
+    canonical: AbsolutePath,
+  },
+) {}
+
+export class CanonicalConflictError extends Schema.TaggedError<CanonicalConflictError>()(
+  "Project.CanonicalConflictError",
+  {
+    canonical: AbsolutePath,
+    projectID: ID,
+  },
+) {}
 
 export interface Resolved {
   readonly previous?: ID
@@ -103,7 +121,9 @@ export interface ActivateOptions {
 
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
-  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
+  readonly update: (
+    input: UpdateInput,
+  ) => Effect.Effect<Info, NotFoundError | InvalidCanonicalError | CanonicalConflictError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
@@ -286,29 +306,164 @@ const layer = Layer.effect(
       return rows.map(fromRow)
     })
 
+    const metadataFields = (input: UpdateInput, canonical?: AbsolutePath) => ({
+      worktree: canonical,
+      name: input.name === undefined ? undefined : input.name || null,
+      icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
+      icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
+      commands:
+        input.commands?.start === undefined ? undefined : input.commands.start ? { start: input.commands.start } : null,
+      time_updated: Date.now(),
+    })
+
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
-      const row = yield* db
-        .update(ProjectTable)
-        .set({
-          worktree: input.canonical,
-          name: input.name === undefined ? undefined : input.name || null,
-          icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
-          icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
-          commands:
-            input.commands?.start === undefined
-              ? undefined
-              : input.commands.start
-                ? { start: input.commands.start }
-                : null,
-          time_updated: Date.now(),
-        })
+      if (input.canonical === undefined) {
+        const row = yield* db
+          .update(ProjectTable)
+          .set(metadataFields(input))
+          .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
+          .returning()
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return yield* new NotFoundError({ projectID: input.projectID })
+        const project = fromRow(row)
+        yield* bus.publish(ProjectSchema.Event.Updated, project)
+        return project
+      }
+
+      const existing = yield* db
+        .select({ id: ProjectTable.id })
+        .from(ProjectTable)
         .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
-        .returning()
         .get()
         .pipe(Effect.orDie)
-      if (!row) return yield* new NotFoundError({ projectID: input.projectID })
-      const project = fromRow(row)
+      if (!existing) return yield* new NotFoundError({ projectID: input.projectID })
+
+      if (storedAbsolutePath(input.canonical) === undefined)
+        return yield* new InvalidCanonicalError({ canonical: input.canonical })
+      const canonical = hostLocal ? AbsolutePath.make(yield* fs.resolve(input.canonical)) : input.canonical
+      if (hostLocal && !(yield* fs.isDir(canonical)))
+        return yield* new InvalidCanonicalError({ canonical: input.canonical })
+
+      const result = yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const current = yield* tx
+              .select({ canonical: ProjectTable.worktree })
+              .from(ProjectTable)
+              .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
+              .get()
+              .pipe(Effect.orDie)
+            if (!current) return yield* new NotFoundError({ projectID: input.projectID })
+
+            const others = yield* tx
+              .select({ id: ProjectTable.id, canonical: ProjectTable.worktree })
+              .from(ProjectTable)
+              .where(and(visibleProject, isNull(ProjectTable.time_archived), ne(ProjectTable.id, input.projectID)))
+              .all()
+              .pipe(Effect.orDie)
+            const conflict = others.find((item) => sameDirectory(item.canonical, canonical))
+            if (conflict) return yield* new CanonicalConflictError({ canonical, projectID: conflict.id })
+
+            const row = yield* tx
+              .update(ProjectTable)
+              .set(metadataFields(input, canonical))
+              .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
+              .returning()
+              .get()
+              .pipe(Effect.orDie)
+            if (!row) return yield* new NotFoundError({ projectID: input.projectID })
+
+            if (sameDirectory(current.canonical, canonical)) return { row, worktreesChanged: false }
+
+            const worktrees = yield* tx
+              .select({
+                directory: WorktreeTable.directory,
+                strategy: WorktreeTable.strategy,
+                timeCreated: WorktreeTable.time_created,
+              })
+              .from(WorktreeTable)
+              .where(eq(WorktreeTable.project_id, input.projectID))
+              .all()
+              .pipe(Effect.orDie)
+            const matchedWorktrees = worktrees.flatMap((item) => {
+              const subpath = relativeSubpath(current.canonical, item.directory)
+              if (subpath === undefined) return []
+              return [{ ...item, nextDirectory: joinSubpath(canonical, subpath) }]
+            })
+            if (matchedWorktrees.length > 0) {
+              yield* tx
+                .delete(WorktreeTable)
+                .where(
+                  and(
+                    eq(WorktreeTable.project_id, input.projectID),
+                    inArray(
+                      WorktreeTable.directory,
+                      matchedWorktrees.map((item) => item.directory),
+                    ),
+                  ),
+                )
+                .run()
+                .pipe(Effect.orDie)
+              yield* tx
+                .insert(WorktreeTable)
+                .values(
+                  matchedWorktrees.map((item) => ({
+                    project_id: input.projectID,
+                    directory: item.nextDirectory,
+                    strategy: item.strategy,
+                    time_created: item.timeCreated,
+                  })),
+                )
+                .onConflictDoNothing()
+                .run()
+                .pipe(Effect.orDie)
+            }
+
+            const nestedRoots = matchedWorktrees
+              .filter((item) => !sameDirectory(current.canonical, item.directory))
+              .map((item) => item.directory)
+              .toSorted((a, b) => comparablePath(b).length - comparablePath(a).length)
+
+            const sessions = yield* tx
+              .select({ id: SessionTable.id, directory: SessionTable.directory })
+              .from(SessionTable)
+              .where(and(eq(SessionTable.project_id, input.projectID), isNull(SessionTable.workspace_id)))
+              .all()
+              .pipe(Effect.orDie)
+            yield* Effect.forEach(
+              sessions,
+              (item) => {
+                if (!item.directory) return Effect.void
+                const subpath = relativeSubpath(current.canonical, item.directory)
+                if (subpath === undefined) return Effect.void
+                const nestedSubpath = nestedRoots.reduce<string | undefined>(
+                  (found, root) => found ?? relativeSubpath(root, item.directory),
+                  undefined,
+                )
+                return tx
+                  .update(SessionTable)
+                  .set({
+                    directory: joinSubpath(canonical, subpath),
+                    path: RelativePath.make(nestedSubpath ?? subpath),
+                    // Self-assignment suppresses the column's $onUpdate: canonical relocation is not chat activity.
+                    time_updated: sql`${SessionTable.time_updated}`,
+                  })
+                  .where(eq(SessionTable.id, item.id))
+                  .run()
+                  .pipe(Effect.orDie)
+              },
+              { discard: true },
+            )
+
+            return { row, worktreesChanged: matchedWorktrees.length > 0 }
+          }),
+        )
+        .pipe(Effect.catchTag("SqlError", Effect.die))
+
+      const project = fromRow(result.row)
       yield* bus.publish(ProjectSchema.Event.Updated, project)
+      if (result.worktreesChanged) yield* bus.publish(Worktree.Event.Updated, { projectID: input.projectID })
       return project
     })
 
@@ -589,3 +744,21 @@ export const sweepNode = makeGlobalNode({
   ),
   deps: [EnvironmentHost.node, FSUtil.node, Database.node, KV.node, Bus.node, node],
 })
+
+function relativeSubpath(root: string, target: string) {
+  const base = comparablePath(root)
+  const full = comparablePath(target)
+  const baseKey = comparablePathKey(base)
+  const fullKey = comparablePathKey(full)
+  if (fullKey === baseKey) return ""
+  const prefix = baseKey.endsWith("/") ? baseKey : `${baseKey}/`
+  if (!fullKey.startsWith(prefix)) return undefined
+  const baseSegments = base === "/" ? [""] : base.endsWith("/") ? base.slice(0, -1).split("/") : base.split("/")
+  return full.split("/").slice(baseSegments.length).join("/")
+}
+
+function joinSubpath(root: AbsolutePath, subpath: string) {
+  if (!subpath) return root
+  const rules = /^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\") ? path.win32 : path.posix
+  return AbsolutePath.make(rules.join(root, ...subpath.split("/")))
+}
