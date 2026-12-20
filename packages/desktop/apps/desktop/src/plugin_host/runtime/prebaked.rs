@@ -21,10 +21,11 @@ const PREBAKED_EN: &str = include_str!("prebaked_en.json");
 /// Seeds missing or stale bundled plugin entries from [`PREBAKED_EN`] when the active UI locale is
 /// English, the built-in resolves to `Origin::Embedded` (skipping repo-folder built-ins in debug
 /// builds so their SHA-256 records stay intact, and skipping `microsoft-office` without the
-/// `office` feature), and each entry's hash matches the compiled build's `HASHES` table. Leaves
-/// `found` `None` if no stored records existed and nothing matched.
+/// `office` feature), and each entry's hash matches the compiled build's `HASHES` table. Returns
+/// `found` without parsing [`PREBAKED_EN`] when every eligible embedded built-in already matches.
+/// Leaves `found` `None` if no stored records existed and nothing matched.
 pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeMap<String, Record>> {
-    if opencode_i18n::locale().id() != "en" {
+    if opencode_i18n::locale().id() != "en" || found.as_ref().is_some_and(all_current) {
         return found;
     }
     let prebaked = parse_records(PREBAKED_EN);
@@ -78,6 +79,33 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
         }
     }
     found
+}
+
+/// Returns `true` when `map` already holds a matching English record for every eligible embedded
+/// built-in, letting warm launches skip parsing [`PREBAKED_EN`] with zero heap allocations.
+fn all_current(map: &BTreeMap<String, Record>) -> bool {
+    super::sources::builtin_ids().all(|id| {
+        #[cfg(not(feature = "office"))]
+        if id == "microsoft-office" {
+            return true;
+        }
+        let Some(embedded) = super::sources::embedded_hash(id) else {
+            return true;
+        };
+        let Some(cur) = map.get(id) else {
+            return false;
+        };
+        if cur.locale != "en" {
+            return false;
+        }
+        let engine_configured =
+            id != "browser" || (super::sources_host::env().browser_engine_configured)();
+        if engine_configured {
+            cur.hash.as_str() == embedded
+        } else {
+            cur.hash.strip_suffix(":no-engine") == Some(embedded)
+        }
+    })
 }
 
 /// Applies deterministic setup-time host patches (`App.Channel` and initial browser engine /
