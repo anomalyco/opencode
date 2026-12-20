@@ -186,11 +186,18 @@ impl AddMenu {
         self.parked.iter().map(|(k, m)| (k.as_str(), *m))
     }
 
+    #[inline]
+    fn bump_pending_gen(&mut self) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            self.pending_gen = self.pending_gen.wrapping_add(1);
+        }
+    }
+
     /// Draft `key` keeps `mode` until it shows: the saved drafts at launch.
     pub fn park(&mut self, key: String, mode: Mode) {
         if mode == Mode::Shell { self.parked.insert(key, mode); } else { self.parked.remove(&key); }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        self.pending_gen = self.pending_gen.wrapping_add(1);
+        self.bump_pending_gen();
     }
 
     /// The composer moves from draft `from` to draft `to`: each keeps its own mode.
@@ -200,8 +207,7 @@ impl AddMenu {
         }
         let next = to.and_then(|k| self.parked.remove(k)).unwrap_or_default();
         mode::step(&mut self.mode, Event::Synced(next));
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        self.pending_gen = self.pending_gen.wrapping_add(1);
+        self.bump_pending_gen();
     }
 
     /// Approximate heap bytes retained by parked draft shell modes, pending command/shell writes,
@@ -304,8 +310,7 @@ impl App {
                     {
                         let slot = self.kernel.slots.get_mut(&ADD_MENU);
                         slot.menu = Menu::Closed;
-                        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-                        slot.pending_gen = slot.pending_gen.wrapping_add(1);
+                        slot.bump_pending_gen();
                     }
                     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                     split::discard_pending_open(self);
