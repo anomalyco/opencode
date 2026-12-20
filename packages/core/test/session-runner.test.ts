@@ -4483,7 +4483,7 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(s.requests[2])).toEqual(["Start working", "Wait until continuation ends"])
   })
 
-  scenario("keeps queued input parked when a steer is cancelled during preparation", function* (s) {
+  scenario("promotes queued input without a step when a steer is cancelled during preparation", function* (s) {
     const runner = yield* SessionRunner.Service
     yield* s.admit("A")
     yield* s.llm.push(TestLLM.stop(), TestLLM.stop(), TestLLM.stop())
@@ -4500,9 +4500,21 @@ describe("SessionRunnerLLM", () => {
     yield* stream.release
     yield* Fiber.join(run)
 
-    expect(s.requests.map(userTexts)).toEqual([["A"], ["A"], ["A", "B"]])
+    expect(s.requests.map(userTexts)).toEqual([["A"], ["A", "B"]])
     expect((yield* s.messages).some((message) => message.id === steer.id)).toBe(false)
     expect(yield* s.inbox).toEqual([])
+  })
+
+  scenario("runs one forced step when the inbox is empty", function* (s) {
+    const runner = yield* SessionRunner.Service
+    yield* s.admit("A")
+    yield* s.llm.push(TestLLM.stop(), TestLLM.stop())
+
+    yield* runner.drain({ sessionID, force: false })
+    expect(yield* s.inbox).toEqual([])
+    yield* runner.drain({ sessionID, force: true })
+
+    expect(s.requests.map(userTexts)).toEqual([["A"], ["A"]])
   })
 
   scenario("dispatches a queued move when a steer is cancelled during preparation", function* (s) {
@@ -4535,7 +4547,7 @@ describe("SessionRunnerLLM", () => {
       result: SessionRunner.DrainResult.Moved({ stepped: true }),
       location,
     })
-    expect(s.requests.map(userTexts)).toEqual([["A"], ["A"]])
+    expect(s.requests.map(userTexts)).toEqual([["A"]])
     expect(s.closedTransports).toEqual([sessionID])
     expect(yield* recordedEventTypes(sessionID)).toContain(Bus.versionedType(SessionEvent.Moved.type, 1))
     expect(yield* s.inbox).toEqual([])
