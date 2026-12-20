@@ -95,19 +95,21 @@ fn can_admit_slot_core(
     saturated_misses: &mut u16,
     map_len_cap: Option<(usize, usize)>,
     needs_map_slot: bool,
-    prune: &mut dyn FnMut() -> (usize, usize),
+    prune: &mut dyn FnMut() -> (usize, usize, usize),
 ) -> Option<MapResize> {
     let mut swept = false;
-    let mut cur_len = map_len_cap.map_or(0, |(len, _)| len);
+    let has_map = map_len_cap.is_some();
+    let (mut cur_len, mut cur_cap) = map_len_cap.unwrap_or_default();
     if *entries >= MAX_LIVE_ENTRIES {
         if *saturated_misses != 0 && *saturated_misses < SATURATED_RESWEEP_STRIDE {
             *saturated_misses = saturated_misses.saturating_add(1);
             return None;
         }
         let before = *entries;
-        let (live, len) = prune();
+        let (live, len, cap) = prune();
         *entries = live;
         cur_len = len;
+        cur_cap = cap;
         swept = true;
         let freed = before.saturating_sub(live);
         if live >= MAX_LIVE_ENTRIES {
@@ -117,24 +119,21 @@ fn can_admit_slot_core(
         *saturated_misses = u16::from(freed < usize::from(SATURATED_RESWEEP_STRIDE));
     }
     let mut resize = MapResize::Keep;
-    if needs_map_slot
-        && let Some((_, cap)) = map_len_cap
-        && cur_len > 0
-        && cur_len >= cap
-    {
+    if needs_map_slot && has_map && cur_len > 0 && cur_len >= cur_cap {
         let before_keys = cur_len;
         let dead = if swept {
             0
         } else {
             let before_entries = *entries;
-            let (live, len) = prune();
+            let (live, len, cap) = prune();
             *entries = live;
             *saturated_misses = 0;
             cur_len = len;
+            cur_cap = cap;
             before_entries.saturating_sub(live)
         };
         if !swept && dead.saturating_mul(4) >= before_keys {
-            if let Some(target) = shrink_target(cur_len, cap, 32) {
+            if let Some(target) = shrink_target(cur_len, cur_cap, 32) {
                 resize = MapResize::ShrinkTo(target);
             }
         } else {
@@ -362,9 +361,9 @@ impl<T> WeakInterner<T> {
         table.entries += 1;
     }
 
-    fn prune_map(map: Option<&mut BucketMap<T>>) -> (usize, usize) {
+    fn prune_map(map: Option<&mut BucketMap<T>>) -> (usize, usize, usize) {
         let Some(map) = map else {
-            return (0, 0);
+            return (0, 0, 0);
         };
         let mut live = 0usize;
         map.retain(|_, bucket| {
@@ -399,7 +398,7 @@ impl<T> WeakInterner<T> {
                 false
             }
         });
-        (live, map.len())
+        (live, map.len(), map.capacity())
     }
 
     /// Checks whether a new weak slot may be admitted, sweeping dead slots at capacity or every
@@ -432,14 +431,14 @@ impl<T> WeakInterner<T> {
             if table.map.is_none() {
                 return;
             }
-            let (live, len) = Self::prune_map(table.map.as_mut());
+            let (live, len, cap) = Self::prune_map(table.map.as_mut());
             table.entries = live;
             table.saturated_misses = 0;
             if len == 0 {
                 table.map.take()
             } else {
                 if let Some(map) = table.map.as_mut()
-                    && let Some(target) = shrink_target(len, map.capacity(), 16)
+                    && let Some(target) = shrink_target(len, cap, 16)
                 {
                     map.shrink_to(target);
                 }

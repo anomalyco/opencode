@@ -230,7 +230,10 @@ pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
 
 fn apply_set<K: Hash + Eq, V>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, key: K, value: V, delay_ms: u64) -> Effects<WriteBehindEffect<K, V>> {
     match state {
-        WriteBehindState::Closed => Effects::one(WriteBehindEffect::RejectClosed),
+        WriteBehindState::Closed => {
+            drop((key, value));
+            Effects::one(WriteBehindEffect::RejectClosed)
+        }
         WriteBehindState::Idle => {
             let attempt = seq.next();
             *state = WriteBehindState::Scheduled(Box::new(Scheduled {
