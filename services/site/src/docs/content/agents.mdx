@@ -293,7 +293,7 @@ Shell resources remain raw command text and do not expand those values.
 steps: 8
 ```
 
-On the final step, OpenCode removes tools and asks the model to summarize in text. New user input resets the allowance.
+On the final step, OpenCode keeps the tool definitions in the request so the prompt cache still matches, but refuses any tool call and asks the model to reply in text with what it did, what's left, and what to do next. An agent that returns structured output can still call that one tool. New user input resets the allowance.
 
 ### Hidden
 
