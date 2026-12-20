@@ -3,7 +3,7 @@
 //!
 //! Layout matches the clean reference card:
 //! - Centered effort label (luminous accent tint on normal levels, warning amber on `xhigh`,
-//!   hot orange-red on `max`).
+//!   hot orange-red on `max` / `persistent`).
 //! - Centered muted model name underneath.
 //! - Thick rounded capsule rail (`30 pt` tall) with evenly spaced stop dots, vibrant solid fill
 //!   stopping cleanly behind the solid white circular thumb (`30 pt` diameter).
@@ -52,7 +52,7 @@ pub(super) enum Burn {
     Normal,
     /// `xhigh` — noticeably higher quota usage than `high`.
     High,
-    /// `max` (and custom `ultra`/`extreme`) — highest quota usage.
+    /// `max` / `persistent` (and custom `ultra`/`extreme`) — highest quota usage.
     Max,
 }
 
@@ -68,7 +68,7 @@ pub(super) fn burn_of(level: &str) -> Burn {
         return Burn::Normal;
     }
     let lower = level.to_ascii_lowercase();
-    if lower.contains("max") || lower.contains("ultra") || lower.contains("extreme") {
+    if lower.contains("max") || lower.contains("persistent") || lower.contains("ultra") || lower.contains("extreme") {
         Burn::Max
     } else if lower.contains("xhigh") || lower.contains("x-high") {
         Burn::High
