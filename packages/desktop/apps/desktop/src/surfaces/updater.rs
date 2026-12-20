@@ -641,6 +641,8 @@ pub fn init() {
         rooted: crate::dirs::rooted,
         harness_writes: crate::harness_writes,
         request_quit: request_update_quit,
+        #[cfg(target_os = "linux")]
+        extra_share_files: crate::plugin_host::sources::bundled_catalog_share_files(),
         #[cfg(windows)]
         product: crate::launch::product,
     });

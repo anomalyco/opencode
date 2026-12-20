@@ -34,17 +34,22 @@ fn main() {
     // A packaged macOS app carries its fonts, sounds, fixture, plugin types, built-in plugin
     // catalogs (English stays embedded), and built-in plugin `.psbcpack` bytecode bundles in its
     // bundle (`system::bundle`): `build-app.sh` sets the
-    // variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1` only externalizes
-    // non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts stay
-    // demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor
-    // holds open file-mapping locks during updates.
+    // variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1` externalizes
+    // non-English locales (`i18n/`) and built-in plugin catalogs (`plugin-catalogs/`, via
+    // `cfg(bundle_plugin_catalogs)`) beside the exe; fonts stay demand-paged inside
+    // `opencode-desktop.dll` so Windows neither grows private heap RAM nor holds open
+    // file-mapping locks during updates.
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
-    let bundle_assets =
-        env("OPENCODE_RUNE_BUNDLE_ASSETS").as_deref() == Some("1") && env("CARGO_CFG_TARGET_OS").as_deref() == Some("macos");
+    let target_os = env("CARGO_CFG_TARGET_OS");
+    let bundle_assets_env = env("OPENCODE_RUNE_BUNDLE_ASSETS").as_deref() == Some("1");
+    let bundle_assets = bundle_assets_env && target_os.as_deref() == Some("macos");
     if bundle_assets {
         println!("cargo:rustc-cfg=bundle_assets");
     }
+    println!("cargo::rustc-check-cfg=cfg(bundle_plugin_catalogs)");
+    println!("cargo::rerun-if-env-changed=OPENCODE_RUNE_EMBED_I18N");
+    let embed_i18n = env("OPENCODE_RUNE_EMBED_I18N").as_deref() == Some("1");
     // A macOS build with its code as several libraries beside a small exe (`build-app.sh`,
     // `OPENCODE_RUNE_LAYERS`; `scripts/layers.py` writes the library crates `main.rs` then names).
     println!("cargo:rustc-check-cfg=cfg(code_layers)");
@@ -73,9 +78,33 @@ fn main() {
     let disk_builtins = env("OPENCODE_RUNE_DISK_BUILTINS").as_deref() == Some("1");
     #[cfg_attr(not(feature = "embed-plugins"), allow(unused_variables))]
     let rune_pin = embed_rune_pin_commit(manifest_path);
-    if packaged || wasm || force_embed || (release_profile && !disk_builtins) {
+    let embed_plugins = packaged || wasm || force_embed || (release_profile && !disk_builtins);
+    // Externalize 64-language built-in plugin catalogs (keeping English embedded as fallback) on
+    // packaged macOS (`bundle_assets`), Windows (`OPENCODE_RUNE_BUNDLE_ASSETS=1`), and Linux
+    // (packaged or `OPENCODE_RUNE_BUNDLE_ASSETS=1`, unless `OPENCODE_RUNE_EMBED_I18N=1` opts out,
+    // matching `crates/opencode-i18n/build.rs`). Windows and Linux leave `bundle_assets` unset so
+    // fonts, sounds, and `.psbc` bytecode stay unchanged.
+    let bundle_plugin_catalogs = embed_plugins
+        && !wasm
+        && (bundle_assets
+            || (target_os.as_deref() == Some("windows") && bundle_assets_env)
+            || (target_os.as_deref() == Some("linux")
+                && (packaged || bundle_assets_env)
+                && !embed_i18n));
+    if bundle_plugin_catalogs {
+        println!("cargo::rustc-cfg=bundle_plugin_catalogs");
+    }
+    if embed_plugins {
         #[cfg(feature = "embed-plugins")]
-        embed_js_plugins(manifest_path, out_path, wasm, office, bundle_assets, rune_pin.as_deref());
+        embed_js_plugins(
+            manifest_path,
+            out_path,
+            wasm,
+            office,
+            bundle_assets,
+            bundle_plugin_catalogs,
+            rune_pin.as_deref(),
+        );
         #[cfg(not(feature = "embed-plugins"))]
         panic!(
             "opencode-desktop requires the `embed-plugins` Cargo feature for packaged, release, \
@@ -152,7 +181,9 @@ pub static HASHES: &[(&str, &str)] = &[];
 #[allow(dead_code)]
 pub static HOST_CHUNKS: &[(&str, &[u8])] = &[];
 #[allow(dead_code)]
-pub static CATALOG_SIZES: &[(&str, usize)] = &[];
+pub static CATALOG_SIZES: &[(&str, usize, u64, u64)] = &[];
+#[allow(dead_code)]
+pub static CATALOG_SHARE_FILES: &[&str] = &[];
 #[allow(dead_code)]
 pub static PSBC_PACKS: &[(&str, &str)] = &[];
 ";
