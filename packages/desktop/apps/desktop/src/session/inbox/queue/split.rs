@@ -230,20 +230,23 @@ pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _ = (s, server);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    lazy::cancel_for_server(s, server);
+    crate::send_failed::ledger::cancel_for_server(s, server);
 }
 
 pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _ = (s, server, ids);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    lazy::cancel_for_sessions(s, server, ids);
+    crate::send_failed::ledger::cancel_for_sessions(s, server, ids);
 }
 
 /// Captures the post-restore composer fingerprint for a deferred `Draft` start once `send.rs` has
 /// returned stripped `paths` and `context` back into the composer (or drops it when disallowed).
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn seal_replay_start(s: &mut App, allow: bool) { lazy::seal_replay_start(s, allow); }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn attach_pending_context(s: &mut App, id: &str, context: Vec<opencode_runtime::ContextFile>) { lazy::attach_pending_context(s, id, context); }
 
 macro_rules! dispatch {
     ($s:expr, $field:ident ( $($arg:expr),* $(,)? )) => {{
@@ -332,17 +335,19 @@ pub(crate) mod lazy {
     use opencode_kit::client::Write;
     use opencode_kit::servers::ServerKey;
     use opencode_kit::wire_error::WireError;
+    use opencode_runtime::ContextFile;
     use opencode_runtime::machines::send_failed::Operation;
     use rune::{Tracked, Tx, Waker};
 
     use super::{INBOX_SPLIT, InboxModule};
     use crate::jobs::Apply;
     use crate::send_failed::fallback::{WakeGate, composer_fingerprint, start_target_fingerprint, sync_wake_timer};
-    use crate::send_failed::split::{
-        CancelledEntry, FailedUnjournaled, InFlightPersist, ServerOrigin, StaleJournaled,
-        fail_pending_stale, on_persist_failed, prune_in_flight_server, prune_in_flight_sessions,
-        remove_in_flight, with_server_or_active,
+    use crate::send_failed::ledger::{
+        CancelledEntry, FailedUnjournaled, PersistLedger, RestoredContext, ServerOrigin,
+        StaleJournaled, attach_in_flight_context, clear_committed_ledger, persist_state,
+        remove_in_flight,
     };
+    use crate::send_failed::split::{fail_pending_stale, on_persist_failed, with_server_or_active};
     use crate::servers::runtime::same_peer_key;
     use crate::surfaces::split::{
         ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, slot_failed_stale,
@@ -357,10 +362,10 @@ pub(crate) mod lazy {
     pub(crate) enum SendOp { Admitted, Accept }
 
     pub(crate) struct PendingSend {
-        pub(crate) origin: ServerOrigin, pub(crate) sent: Sent, pub(crate) write: Write,
-        pub(crate) operation: Operation, pub(crate) why: String, pub(crate) admitted: bool,
-        pub(crate) first: bool, pub(crate) durable_base: Option<String>, pub(crate) seq: i64,
-        pub(crate) persist_failed: Arc<AtomicBool>, pub(crate) committed_once: Arc<AtomicBool>,
+        pub(crate) origin: ServerOrigin, pub(crate) sent: Sent, pub(crate) context: Vec<ContextFile>,
+        pub(crate) write: Write, pub(crate) operation: Operation, pub(crate) why: String,
+        pub(crate) admitted: bool, pub(crate) first: bool, pub(crate) durable_base: Option<String>,
+        pub(crate) seq: i64, pub(crate) persist_failed: Arc<AtomicBool>,
     }
     pub(crate) struct PendingFirst {
         pub(crate) origin: ServerOrigin, pub(crate) session: String, pub(crate) session_known: bool,
@@ -396,7 +401,7 @@ pub(crate) mod lazy {
                 Self::Reorder(x) => x.origin.token_alive(), Self::ReplayStart(x) => x.origin.token_alive(),
             }
         }
-        fn belongs_to_server(&self, key: &ServerKey) -> bool {
+        pub(crate) fn belongs_to_server(&self, key: &ServerKey) -> bool {
             match self {
                 Self::Send(x) => x.origin.belongs_to_server(key), Self::First(x) => x.origin.belongs_to_server(key),
                 Self::Unwithdraw(x) => x.origin.belongs_to_server(key), Self::SendFailed(x) => x.origin.belongs_to_server(key),
@@ -405,7 +410,7 @@ pub(crate) mod lazy {
                 Self::Reorder(x) => x.origin.belongs_to_server(key), Self::ReplayStart(x) => x.origin.belongs_to_server(key),
             }
         }
-        fn session(&self) -> Option<&str> {
+        pub(crate) fn session(&self) -> Option<&str> {
             match self {
                 Self::Send(x) => Some(&x.sent.session), Self::First(x) => Some(&x.session),
                 Self::Item(x) => Some(&x.session), Self::Draft(x) => Some(&x.session),
@@ -423,9 +428,10 @@ pub(crate) mod lazy {
         pub(crate) opened_outbox: Vec<ServerKey>,
         pub(crate) probed_outbox: Vec<(ServerKey, String)>,
         pub(crate) cancelled_outbox: Vec<CancelledEntry>,
-        pub(crate) in_flight: Arc<Mutex<Vec<InFlightPersist>>>,
+        pub(crate) in_flight: Arc<Mutex<PersistLedger>>,
         pub(crate) stale_journaled: Vec<StaleJournaled>,
         pub(crate) failed_unjournaled: Vec<FailedUnjournaled>,
+        pub(crate) restored_context: Vec<RestoredContext>,
         pub(crate) pending: VecDeque<PendingAction>,
         pub(crate) last_sent_id: Option<(ServerKey, String, String)>,
         explicit_request: bool,
@@ -543,10 +549,26 @@ pub(crate) mod lazy {
 
     pub(crate) fn take_failed_unjournaled(s: &mut App, server: &ServerKey, id: &str) -> Option<FailedUnjournaled> {
         let st = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT)?;
+        st.lazy.restored_context.retain(|x| !(same_peer_key(&x.server, server) && x.id == id));
         let pos = st.lazy.failed_unjournaled.iter().position(|x| same_peer_key(&x.origin.server, server) && x.entry.id == id)?;
         let item = st.lazy.failed_unjournaled.swap_remove(pos);
         s.kernel.slots.touch(&INBOX_SPLIT);
         Some(item)
+    }
+
+    pub(crate) fn record_restored_context(s: &mut App, rc: RestoredContext) {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+        st.lazy.restored_context.retain(|x| !(same_peer_key(&x.server, &rc.server) && x.id == rc.id));
+        st.lazy.restored_context.push(rc);
+    }
+
+    pub(super) fn attach_pending_context(s: &mut App, id: &str, context: Vec<ContextFile>) {
+        let server = s.checkout.active_untracked();
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
+        attach_in_flight_context(&st.lazy.in_flight, server, id, context.clone());
+        if let Some(PendingAction::Send(x)) = st.lazy.pending.iter_mut().find(|a| matches!(a, PendingAction::Send(x) if same_peer_key(&x.origin.server, server) && x.sent.id == id)) {
+            x.context = context;
+        }
     }
 
     pub(super) fn seal_replay_start(s: &mut App, allow: bool) {
@@ -598,7 +620,7 @@ pub(crate) mod lazy {
             changed |= polled;
             if let Some(module) = st.slot.value().copied() {
                 let became_ready = st.phase != LoadPhase::Initialized;
-                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); }
+                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); clear_committed_ledger(&st.lazy.in_flight); }
                 st.lazy.explicit_request = false;
                 st.lazy.last_sent_id = None;
                 let pending = std::mem::take(&mut st.lazy.pending);
@@ -679,8 +701,10 @@ pub(crate) mod lazy {
         let mut ran = false;
         match action {
             PendingAction::Send(send) => {
-                let PendingSend { origin, sent, write, admitted, first, persist_failed, committed_once, .. } = *send;
-                if persist_failed.load(Ordering::Acquire) && !committed_once.load(Ordering::Acquire) { return on_persist_failed(s, &origin.server, &sent.id); }
+                let PendingSend { origin, sent, write, admitted, first, .. } = *send;
+                let (pending, committed, any_failed) = s.kernel.slots.try_untracked(&INBOX_SPLIT)
+                    .map_or((0, false, false), |st| persist_state(&st.lazy.in_flight, &origin.server, &sent.id));
+                if any_failed && pending == 0 && !committed { return on_persist_failed(s, &origin.server, &sent.id); }
                 with_server_or_active(s, &origin.server, |s| {
                     if !origin.matches_checkout(s) { return; }
                     let id = sent.id.clone();
@@ -759,30 +783,5 @@ pub(crate) mod lazy {
             }
         }
         ran
-    }
-
-    pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
-        let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
-        st.lazy.opened_outbox.retain(|k| !same_peer_key(k, server));
-        st.lazy.probed_outbox.retain(|(k, _)| !same_peer_key(k, server));
-        st.lazy.cancelled_outbox.retain(|c| !same_peer_key(&c.server, server));
-        let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
-        st.lazy.stale_journaled.retain(|x| !x.origin.belongs_to_server(server));
-        st.lazy.failed_unjournaled.retain(|x| !x.origin.belongs_to_server(server));
-        prune_in_flight_server(&st.lazy.in_flight, server);
-        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, _, _)| same_peer_key(k, server)) { st.lazy.last_sent_id = None; }
-        st.lazy.pending.retain(|a| !a.belongs_to_server(server));
-        if st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
-    }
-
-    pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
-        let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
-        let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
-        st.lazy.stale_journaled.retain(|x| !(x.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &x.session)));
-        st.lazy.failed_unjournaled.retain(|x| !(x.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &x.entry.session)));
-        prune_in_flight_sessions(&st.lazy.in_flight, server, ids);
-        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, ses, _)| same_peer_key(k, server) && ids.iter().any(|sid| sid == ses)) { st.lazy.last_sent_id = None; }
-        st.lazy.pending.retain(|a| !(a.belongs_to_server(server) && a.session().is_some_and(|sid| ids.iter().any(|x| x == sid))));
-        if st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
     }
 }

@@ -8,8 +8,8 @@
 //! loads — all without coercing `&App` to `&dyn QueueHost` or `&dyn SendFailedHost`.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use opencode_feature_inbox::queue::{Removed, machine};
 use opencode_feature_inbox::send_failed::outbox::{allocate_seq_between, record_first_after};
@@ -20,6 +20,7 @@ use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::{self, Delivery, InboxChange, InboxItem, Message};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
+use opencode_runtime::ContextFile;
 use opencode_runtime::machines::send_failed::Operation;
 use opencode_ui::palette::Pal;
 use opencode_ui::prompt_history::Entry;
@@ -30,15 +31,20 @@ use crate::queue::split::lazy::{
     ItemOp, PendingAction, PendingDraft, PendingFirst, PendingItem, PendingOutboxAction,
     PendingReorder, PendingReplayStart, PendingSend, PendingSendFailed, PendingSendId,
     PendingUnwithdraw, SendOp, is_stale, push_non_send, reload_or_toast, request_load, retry_load,
-    record_failed_unjournaled, take_failed_unjournaled, take_pending_send,
-    take_pending_send_entry, take_stale_journaled,
+    record_failed_unjournaled, record_restored_context, take_failed_unjournaled,
+    take_pending_send, take_pending_send_entry, take_stale_journaled,
 };
 use crate::queue::split::{INBOX_SPLIT, ready_module};
 use crate::queue::{QUEUE_OPS, QueueHost};
+use crate::send_failed::ledger::{
+    CancelledEntry, FailedUnjournaled, InFlightPersist, RestoredContext, ServerOrigin,
+    StaleJournaled, begin_persist, persist_state, remove_in_flight, settle_persist_err,
+    settle_persist_ok, take_failed_in_flight,
+};
 use crate::send_failed::fallback::{
-    PersistHandle, composer_fingerprint, delete_outbox_row, finish_inbox_lite, footer_el, panel_el,
-    persist_outbox_row, probe_outbox_non_empty, restore_draft_if_empty, show_failed_bubble,
-    write_to_operation,
+    PersistHandle, composer_fingerprint, delete_outbox_row, finish_inbox_lite,
+    footer_el, panel_el, persist_outbox_row, probe_outbox_non_empty, restore_draft_if_empty,
+    show_failed_bubble, write_to_operation,
 };
 use crate::servers::runtime::same_peer_key;
 use crate::surfaces::split::{
@@ -46,132 +52,38 @@ use crate::surfaces::split::{
 };
 use crate::{App, Route, Source};
 
-/// Server-checkout identity and connection generation, independent of foreground `App::route`,
-/// so temporary `with_server` checkouts while viewing another server's tab still replay cleanly.
-#[derive(Clone)]
-pub(crate) struct ServerOrigin {
-    pub(crate) server: ServerKey,
-    base: Option<String>,
-    token: Weak<()>,
-}
+struct PersistSpec { base: String, seq: i64, op: Operation, clear_documents: Vec<(String, u64)> }
 
-impl ServerOrigin {
-    fn capture(s: &App) -> Self {
-        let base = match Tracked::untracked(&s.source) {
-            Source::Live { server, .. } => Some(server.base.clone()),
-            Source::Fixture => None,
-        };
-        Self { server: s.checkout.active_untracked().clone(), base, token: s.server_jobs_token() }
-    }
-    pub(crate) fn token_alive(&self) -> bool { self.token.upgrade().is_some() }
-    pub(crate) fn belongs_to_server(&self, key: &ServerKey) -> bool { !self.token_alive() || same_peer_key(&self.server, key) }
-    pub(crate) fn matches_checkout(&self, s: &App) -> bool {
-        if !self.token_alive() { return false; }
-        let cur_base = match Tracked::untracked(&s.source) {
-            Source::Live { server, .. } => Some(server.base.as_str()),
-            Source::Fixture => None,
-        };
-        cur_base.map(|b| b.trim_end_matches('/')) == self.base.as_deref().map(|b| b.trim_end_matches('/'))
-            && same_peer_key(&self.server, s.checkout.active_untracked())
-    }
-    pub(crate) fn matches_checkout_session(&self, s: &App, sid: &str, known: bool, orig_dir: Option<&str>) -> bool {
-        if !self.matches_checkout(s) { return false; }
-        if let Some(dir) = orig_dir { return s.session_untracked(sid).is_some_and(|i| i.directory.as_str() == dir); }
-        !known || s.session_untracked(sid).is_some()
-    }
-}
+struct ReputRow { origin: ServerOrigin, base: String, seq: i64, sent: Sent, context: Vec<ContextFile>, op: Operation, why: String }
 
-/// Outbox cancellation recorded while `inbox` is unloaded so `init_loaded` installs it into
-/// `Store::Reading`'s cancellation fence before an in-flight snapshot can resurrect the prompt.
-pub(crate) struct CancelledEntry { pub(crate) server: ServerKey, pub(crate) session: String, pub(crate) id: String }
-
-/// Ownership record for an in-flight outbox `put`, preserved across `init_loaded` and `open_outbox`
-/// until the `put` settles so async failure recovery runs exactly once without losing the payload.
-pub(crate) struct InFlightPersist {
-    pub(crate) origin: ServerOrigin,
-    pub(crate) sent: Sent,
-    generation: u64,
-    committed_once: Arc<AtomicBool>,
-}
-
-/// Persisted outbox row retained after `Failed { stale: true }` so `outbox-delete` still works.
-pub(crate) struct StaleJournaled { pub(crate) origin: ServerOrigin, pub(crate) base: String, pub(crate) session: String, pub(crate) id: String }
-
-/// Unjournaled failed prompt preserved across `open_outbox`'s `Log::default()` reset during init.
-pub(crate) struct FailedUnjournaled { pub(crate) origin: ServerOrigin, pub(crate) entry: Sent }
-
-struct PersistSpec { base: String, seq: i64, op: Operation, clear_documents: Vec<(String, u64)>, committed_once: Arc<AtomicBool> }
-
-struct ReputRow { origin: ServerOrigin, base: String, seq: i64, sent: Sent, op: Operation, why: String, committed_once: Arc<AtomicBool> }
-
-fn lock_flight(list: &Mutex<Vec<InFlightPersist>>) -> std::sync::MutexGuard<'_, Vec<InFlightPersist>> {
-    list.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub(crate) fn remove_in_flight(list: &Mutex<Vec<InFlightPersist>>, server: &ServerKey, id: &str) {
-    lock_flight(list).retain(|e| !(same_peer_key(&e.origin.server, server) && e.sent.id == id));
-}
-
-fn finish_in_flight_ok(list: &Mutex<Vec<InFlightPersist>>, server: &ServerKey, id: &str, generation: u64) {
-    lock_flight(list).retain(|e| !(same_peer_key(&e.origin.server, server) && e.sent.id == id && e.generation == generation));
-}
-
-fn take_in_flight(list: &Mutex<Vec<InFlightPersist>>, server: &ServerKey, id: &str, generation: Option<u64>) -> Option<InFlightPersist> {
-    let mut guard = lock_flight(list);
-    let pos = guard.iter().position(|e| {
-        same_peer_key(&e.origin.server, server) && e.sent.id == id && generation.is_none_or(|g| e.generation == g)
-    })?;
-    Some(guard.swap_remove(pos))
-}
-
-pub(crate) fn prune_in_flight_server(list: &Mutex<Vec<InFlightPersist>>, server: &ServerKey) {
-    lock_flight(list).retain(|e| !e.origin.belongs_to_server(server));
-}
-
-pub(crate) fn prune_in_flight_sessions(list: &Mutex<Vec<InFlightPersist>>, server: &ServerKey, ids: &[String]) {
-    lock_flight(list).retain(|e| !(e.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &e.sent.session)));
-}
-
-fn start_persist(s: &mut App, origin: &ServerOrigin, snapshot: Sent, spec: PersistSpec) -> PersistHandle {
-    static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
-    let generation = NEXT_GEN.fetch_add(1, Ordering::Relaxed);
-    let committed_cb = Arc::clone(&spec.committed_once);
-    let in_flight = Arc::clone(&s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.in_flight);
-    {
-        let mut guard = lock_flight(&in_flight);
-        guard.retain(|e| !(same_peer_key(&e.origin.server, &origin.server) && e.sent.id == snapshot.id));
-        guard.push(InFlightPersist { origin: origin.clone(), sent: snapshot.clone(), generation, committed_once: spec.committed_once });
-    }
+fn start_persist(s: &mut App, origin: &ServerOrigin, snapshot: Sent, context: Vec<ContextFile>, spec: PersistSpec) -> (PersistHandle, Option<InFlightPersist>) {
+    let ledger = Arc::clone(&s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.in_flight);
+    let id_check = snapshot.id.clone();
+    begin_persist(&ledger, origin, snapshot.clone(), context, spec.base.clone());
     let in_call = Arc::new(AtomicBool::new(true));
-    let (in_call_cb, flight_cb) = (Arc::clone(&in_call), Arc::clone(&in_flight));
-    let (server_cb, id_cb) = (origin.server.clone(), snapshot.id.clone());
+    let (in_call_cb, ledger_cb) = (Arc::clone(&in_call), Arc::clone(&ledger));
+    let (server_cb, id_cb) = (origin.server.clone(), id_check.clone());
     let deliver = Mutex::new(s.deliverer());
     let handle = persist_outbox_row(spec.base, spec.seq, snapshot, spec.op, spec.clear_documents, move |ok| {
-        if ok {
-            committed_cb.store(true, Ordering::Release);
-            finish_in_flight_ok(&flight_cb, &server_cb, &id_cb, generation);
-            return;
-        }
-        if in_call_cb.load(Ordering::Acquire) {
-            finish_in_flight_ok(&flight_cb, &server_cb, &id_cb, generation);
-            return;
-        }
-        let job: Apply = Box::new(move |app: &mut App, _tx: &mut Tx| {
-            let _ = on_persist_failed_inner(app, &server_cb, &id_cb, Some(generation));
-        });
+        if ok { settle_persist_ok(&ledger_cb, &server_cb, &id_cb); return; }
+        let exhausted = settle_persist_err(&ledger_cb, &server_cb, &id_cb);
+        if in_call_cb.load(Ordering::Acquire) || !exhausted { return; }
+        let job: Apply = Box::new(move |app: &mut App, _tx: &mut Tx| { let _ = on_persist_failed(app, &server_cb, &id_cb); });
         match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
     });
     in_call.store(false, Ordering::Release);
-    handle
+    let sync_exhausted = if handle.persist_failed.load(Ordering::Acquire) { take_failed_in_flight(&ledger, &origin.server, &id_check) } else { None };
+    (handle, sync_exhausted)
 }
 
-/// Recovers an unjournaled first-write failure once (preserving across `open_outbox` until init).
-fn recover_unjournaled_failure(app: &mut App, origin: ServerOrigin, sent: Sent) {
+/// Recovers an unjournaled failure once all outstanding writes fail with zero prior commits.
+fn recover_unjournaled_failure(app: &mut App, origin: ServerOrigin, sent: Sent, context: Vec<ContextFile>) {
     if !origin.token_alive() { return; }
     let id = sent.id.clone();
     let _ = take_pending_send_entry(app, &origin.server, &id);
     let _ = take_stale_journaled(app, &origin.server, &id);
     let mut saved_entry = None;
+    let mut saved_ctx = None;
     let unloaded = ready_module(app).is_none();
     with_server_or_active(app, &origin.server, |s| {
         if !origin.matches_checkout(s) { return; }
@@ -182,35 +94,90 @@ fn recover_unjournaled_failure(app: &mut App, origin: ServerOrigin, sent: Sent) 
         }
         let mut entry = s.unsent.take(&id).unwrap_or_else(|| sent.clone());
         let session = entry.session.clone();
-        let restored = restore_draft_if_empty(s, &session, sent);
+        let ctx_copy = context.clone();
+        let restored = restore_draft_if_empty(s, &session, sent, context);
+        if restored && !ctx_copy.is_empty() {
+            saved_ctx = Some(RestoredContext { server: origin.server.clone(), session, id: id.clone(), context: ctx_copy });
+        }
         entry.journaled = false;
         entry.phase = Phase::Failed { why: reason::COULD_NOT_SAVE.to_owned(), restored };
         if unloaded { saved_entry = Some(entry.clone()); }
         s.unsent.note(entry);
         crate::status_toast::fail(s, t!("prompt.toast.promptSendFailed.title").to_owned(), t!("rune.sendFailed.reason.couldNotSave").to_owned());
     });
-    if let Some(entry) = saved_entry {
-        record_failed_unjournaled(app, FailedUnjournaled { origin, entry });
-    }
+    if let Some(rc) = saved_ctx { record_restored_context(app, rc); }
+    if let Some(entry) = saved_entry { record_failed_unjournaled(app, FailedUnjournaled { origin, entry }); }
     app.kernel.slots.touch(&INBOX_SPLIT);
 }
 
-/// Atomically recovers an async persistence failure exactly once (even after `init_loaded`).
-/// When an earlier row already committed (`committed_once`), keeps the pending entry durable so a
-/// failed queue-first rewrite never drops or duplicates the committed prompt into the composer.
+/// Atomically recovers an exhausted persistence failure (`pending == 0 && !committed`) once, even
+/// after `init_loaded`.
 pub(crate) fn on_persist_failed(app: &mut App, server: &ServerKey, id: &str) -> bool {
-    on_persist_failed_inner(app, server, id, None)
+    let Some(ledger) = app.kernel.slots.try_untracked(&INBOX_SPLIT).map(|st| Arc::clone(&st.lazy.in_flight)) else { return false };
+    let Some(failed) = take_failed_in_flight(&ledger, server, id) else { return false };
+    recover_unjournaled_failure(app, failed.origin, failed.sent, failed.context);
+    true
 }
 
-fn on_persist_failed_inner(app: &mut App, server: &ServerKey, id: &str, generation: Option<u64>) -> bool {
-    let Some(in_flight) = app.kernel.slots.try_untracked(&INBOX_SPLIT).map(|st| Arc::clone(&st.lazy.in_flight)) else { return false };
-    let Some(failed) = take_in_flight(&in_flight, server, id, generation) else { return false };
-    if failed.committed_once.load(Ordering::Acquire) {
-        opencode_kernel::diag_eprintln!("opencode-rune: outbox rewrite for {id} failed; keeping earlier committed row");
-        return false;
+/// Deletes a restored unjournaled failed placeholder + echo when Enter is pressed on its untouched
+/// draft (including exact `ContextFile` parity), returning `true` so `App::retry_restored` returns
+/// `false` and `send.rs` submits the restored composer draft cleanly.
+pub(crate) fn consume_restored_unjournaled(s: &mut App) -> bool {
+    let server = s.checkout.active_untracked().clone();
+    let Route::Session { server: r_srv, id: sid } = Tracked::untracked(&s.route) else { return false };
+    if !same_peer_key(r_srv, &server) { return false; }
+    let sid = sid.clone();
+    let draft_key = crate::restore::draft_key(&s.route);
+    let attach = &s.composer_ext.attach;
+    if attach.has_pending_uploads_for(&server, draft_key.as_deref()) || attach.has_pending_reads_for(&server, draft_key.as_deref()) { return false; }
+    let cur_entry = Entry::of(&s.composer);
+    let cur_quotes = s.kernel.slots.get(&crate::quote::QUOTE).quotes();
+    let cur_secrets = crate::session::composer::secrets::capture(s);
+    let picked = crate::pickers::PickerHost::picked_choice(s);
+    let (matched_id, clear_restored_id) = {
+        let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) else { return false };
+        let candidates = st.lazy.restored_context.iter().filter(|rc| same_peer_key(&rc.server, &server) && rc.session == sid);
+        let mut hit = None;
+        let mut ctx_changed = None;
+        for rc in candidates.rev() {
+            let sent = Tracked::untracked(&s.unsent).get(&rc.id)
+                .or_else(|| st.lazy.failed_unjournaled.iter().find(|f| same_peer_key(&f.origin.server, &server) && f.entry.id == rc.id).map(|f| &f.entry));
+            let Some(sent) = sent else { continue };
+            if sent.journaled || !matches!(sent.phase, Phase::Failed { restored: true, .. }) { continue; }
+            let core_ok = cur_entry == sent.draft && attach.files == sent.files.as_slice() && attach.paths == sent.paths.as_slice()
+                && sent.prompt.as_ref().is_some_and(|p| p.comments == cur_quotes && p.secrets == cur_secrets && (p.agent.clone(), p.model.clone()) == picked);
+            if !core_ok { continue; }
+            if attach.context == rc.context { hit = Some(rc.id.clone()); break; }
+            ctx_changed = Some(rc.id.clone());
+        }
+        (hit, ctx_changed)
+    };
+    if let Some(id) = matched_id {
+        if let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) {
+            st.lazy.restored_context.retain(|rc| !(same_peer_key(&rc.server, &server) && rc.id == id));
+            st.lazy.failed_unjournaled.retain(|f| !(same_peer_key(&f.origin.server, &server) && f.entry.id == id));
+        }
+        let _ = s.unsent.take(&id);
+        SendFailedHost::remove_transcript_echo(s, &sid, &id);
+        return true;
     }
-    recover_unjournaled_failure(app, failed.origin, failed.sent);
-    true
+    if let Some(id) = clear_restored_id {
+        if let Some(mut sent) = s.unsent.take(&id) {
+            if let Phase::Failed { restored, .. } = &mut sent.phase { *restored = false; }
+            s.unsent.note(sent);
+        }
+        if let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) {
+            st.lazy.restored_context.retain(|rc| !(same_peer_key(&rc.server, &server) && rc.id == id));
+            for f in &mut st.lazy.failed_unjournaled {
+                if same_peer_key(&f.origin.server, &server) && f.entry.id == id
+                    && let Phase::Failed { restored, .. } = &mut f.entry.phase
+                {
+                    *restored = false;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn session_meta(s: &App, sid: &str) -> (bool, Option<String>) {
@@ -224,27 +191,33 @@ pub(crate) fn with_server_or_active(s: &mut App, key: &ServerKey, f: impl FnOnce
     if same_peer_key(s.checkout.active_untracked(), key) { f(s); } else { let _ = crate::servers::runtime::with_server(s, key, f); }
 }
 
-fn record_cancelled(s: &mut App, sid: &str, id: &str) {
+pub(crate) fn delete_and_fence_cancelled(s: &mut App, server: &ServerKey, base: String, sid: &str, id: &str) {
     if id.is_empty() { return; }
-    let live_send = matches!(Tracked::untracked(&s.source), Source::Live { allow_send: true, .. });
-    let Some(base) = (if s.persists() && live_send { SendFailedHost::outbox_server(s) } else { None }) else { return };
     delete_outbox_row(base, id.to_owned());
-    let server = s.checkout.active_untracked().clone();
     let need_load = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
-        if !st.lazy.cancelled_outbox.iter().any(|c| same_peer_key(&c.server, &server) && c.id == id) {
-            st.lazy.cancelled_outbox.push(CancelledEntry { server, session: sid.to_owned(), id: id.to_owned() });
+        if st.phase == LoadPhase::Initialized { return; }
+        if !st.lazy.cancelled_outbox.iter().any(|c| same_peer_key(&c.server, server) && c.id == id) {
+            st.lazy.cancelled_outbox.push(CancelledEntry { server: server.clone(), session: sid.to_owned(), id: id.to_owned() });
         }
         st.lazy.cancelled_outbox.len() >= 256
     };
     if need_load { request_load(s, false, false, None); }
 }
 
+fn record_cancelled(s: &mut App, sid: &str, id: &str) {
+    if id.is_empty() { return; }
+    let live_send = matches!(Tracked::untracked(&s.source), Source::Live { allow_send: true, .. });
+    let Some(base) = (if s.persists() && live_send { SendFailedHost::outbox_server(s) } else { None }) else { return };
+    let server = s.checkout.active_untracked().clone();
+    delete_and_fence_cancelled(s, &server, base, sid, id);
+}
+
 fn place_pending_send(s: &mut App, server: &ServerKey, session: &str, new_id: &str, first: bool) -> (i64, Vec<ReputRow>) {
     if !first { return (next_seq(), Vec::new()); }
     let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
     let mut sorted: Vec<(i64, usize)> = st.lazy.pending.iter().enumerate().filter_map(|(idx, a)| match a {
-        PendingAction::Send(x) if same_peer_key(&x.origin.server, server) && (x.committed_once.load(Ordering::Acquire) || !x.persist_failed.load(Ordering::Acquire)) => Some((x.seq, idx)),
+        PendingAction::Send(x) if same_peer_key(&x.origin.server, server) && { let (p, c, af) = persist_state(&st.lazy.in_flight, &x.origin.server, &x.sent.id); c || p > 0 || !af } => Some((x.seq, idx)),
         _ => None,
     }).collect();
     sorted.sort_unstable();
@@ -270,7 +243,7 @@ fn place_pending_send(s: &mut App, server: &ServerKey, session: &str, new_id: &s
     }
     let reput = dirty.into_iter().filter_map(|idx| match &st.lazy.pending[idx] {
         PendingAction::Send(x) => x.durable_base.clone().map(|base| ReputRow {
-            origin: x.origin.clone(), base, seq: x.seq, sent: x.sent.clone(), op: x.operation.clone(), why: x.why.clone(), committed_once: Arc::clone(&x.committed_once),
+            origin: x.origin.clone(), base, seq: x.seq, sent: x.sent.clone(), context: x.context.clone(), op: x.operation.clone(), why: x.why.clone(),
         }),
         _ => None,
     }).collect();
@@ -336,20 +309,19 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
     let why = if offline { reason::WAITING_FOR_CONNECTION.to_owned() } else { String::new() };
     let (seq, reput) = place_pending_send(s, &origin.server, &sent.session, &sent.id, admitted && first);
     for row in reput {
-        let ReputRow { origin: row_origin, base, seq: rseq, sent: rsent, op, why: rwhy, committed_once } = row;
+        let ReputRow { origin: row_origin, base, seq: rseq, sent: rsent, context: rctx, op, why: rwhy } = row;
         let row_id = rsent.id.clone();
-        let mut snap = rsent.clone();
+        let mut snap = rsent;
         snap.phase = Phase::Waiting { why: rwhy };
-        let handle = start_persist(s, &row_origin, snap, PersistSpec { base, seq: rseq, op, clear_documents: Vec::new(), committed_once: Arc::clone(&committed_once) });
-        if handle.persist_failed.load(Ordering::Acquire) && !committed_once.load(Ordering::Acquire) {
-            recover_unjournaled_failure(s, row_origin, rsent);
+        let (handle, sync_exhausted) = start_persist(s, &row_origin, snap, rctx, PersistSpec { base, seq: rseq, op, clear_documents: Vec::new() });
+        if let Some(failed) = sync_exhausted {
+            recover_unjournaled_failure(s, failed.origin, failed.sent, failed.context);
         } else if let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT)
             && let Some(PendingAction::Send(x)) = st.lazy.pending.iter_mut().find(|a| matches!(a, PendingAction::Send(x) if same_peer_key(&x.origin.server, &row_origin.server) && x.sent.id == row_id))
         {
             x.persist_failed = handle.persist_failed;
         }
     }
-    let committed_once = Arc::new(AtomicBool::new(false));
     let mut placeholder = sent.clone();
     placeholder.phase = Phase::Waiting { why: why.clone() };
     let base = if s.persists() { SendFailedHost::outbox_server(s) } else { None };
@@ -364,7 +336,7 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
         } else {
             Vec::new()
         };
-        let handle = start_persist(s, &origin, placeholder.clone(), PersistSpec { base, seq, op: operation.clone(), clear_documents, committed_once: Arc::clone(&committed_once) });
+        let (handle, _) = start_persist(s, &origin, placeholder.clone(), Vec::new(), PersistSpec { base, seq, op: operation.clone(), clear_documents });
         if handle.persist_failed.load(Ordering::Acquire) {
             request_load(s, true, true, None);
             crate::status_toast::fail(s, t!("prompt.toast.promptSendFailed.title").to_owned(), t!("rune.sendFailed.reason.couldNotSave").to_owned());
@@ -379,7 +351,7 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
     let (id, session_key) = (sent.id.clone(), sent.session.clone());
     let server_key = origin.server.clone();
     s.unsent.note(placeholder);
-    let entry = PendingSend { origin, sent, write, operation, why, admitted, first, durable_base, seq, persist_failed, committed_once };
+    let entry = PendingSend { origin, sent, context: Vec::new(), write, operation, why, admitted, first, durable_base, seq, persist_failed };
     {
         let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
         if !st.lazy.opened_outbox.iter().any(|k| same_peer_key(k, &server_key)) { st.lazy.opened_outbox.push(server_key.clone()); }
@@ -736,21 +708,25 @@ pub(crate) fn fail_pending_stale(s: &mut App, pending: VecDeque<PendingAction>) 
     // restored into an empty composer.
     for action in pending.into_iter().rev() {
         let PendingAction::Send(send) = action else { continue };
-        let PendingSend { origin, sent, operation, why, mut durable_base, seq, persist_failed, committed_once, .. } = *send;
+        let PendingSend { origin, sent, context, operation, why, mut durable_base, seq, persist_failed, .. } = *send;
         if !origin.token_alive() { continue; }
         let mut did_restore = false;
         let mut keep_stale = None;
+        let mut saved_ctx = None;
         with_server_or_active(s, &origin.server, |s| {
             if !origin.matches_checkout(s) { return; }
-            let needs_put = durable_base.is_none() || persist_failed.load(Ordering::Acquire);
-            let mut is_durable = durable_base.is_some() && (committed_once.load(Ordering::Acquire) || !needs_put);
+            let ledger = Arc::clone(&s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.in_flight);
+            let (pending_cnt, committed, any_failed) = persist_state(&ledger, &origin.server, &sent.id);
+            let needs_put = durable_base.is_none() || persist_failed.load(Ordering::Acquire) || any_failed;
+            let mut is_durable = durable_base.is_some() && (committed || pending_cnt > 0 || !needs_put);
             if needs_put && s.persists() && let Some(base) = SendFailedHost::outbox_server(s) {
                 let mut snap = sent.clone();
                 snap.phase = Phase::Waiting { why };
-                let handle = start_persist(s, &origin, snap, PersistSpec { base, seq, op: operation, clear_documents: Vec::new(), committed_once: Arc::clone(&committed_once) });
-                if !handle.persist_failed.load(Ordering::Acquire) {
+                let (handle, _) = start_persist(s, &origin, snap, context.clone(), PersistSpec { base, seq, op: operation, clear_documents: Vec::new() });
+                let (p2, c2, _) = persist_state(&ledger, &origin.server, &sent.id);
+                if !handle.persist_failed.load(Ordering::Acquire) || c2 || p2 > 0 {
                     is_durable = true;
-                    durable_base = Some(handle.base);
+                    if durable_base.is_none() { durable_base = Some(handle.base); }
                 }
             }
             let session = sent.session.clone();
@@ -761,12 +737,15 @@ pub(crate) fn fail_pending_stale(s: &mut App, pending: VecDeque<PendingAction>) 
                 keep_stale = Some(StaleJournaled { origin: origin.clone(), base, session, id: entry.id.clone() });
                 entry.phase = Phase::Failed { why: t!("plugin.browser.failed.generic.description").to_owned(), restored: false };
             } else {
-                if let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) { remove_in_flight(&st.lazy.in_flight, &origin.server, &entry.id); }
-                if !restored_any { did_restore = restore_draft_if_empty(s, &session, sent); }
+                remove_in_flight(&ledger, &origin.server, &entry.id);
+                let ctx_copy = context.clone();
+                if !restored_any { did_restore = restore_draft_if_empty(s, &session, sent, context); }
+                if did_restore && !ctx_copy.is_empty() { saved_ctx = Some(RestoredContext { server: origin.server.clone(), session, id: entry.id.clone(), context: ctx_copy }); }
                 entry.phase = Phase::Failed { why: reason::COULD_NOT_SAVE.to_owned(), restored: did_restore };
             }
             s.unsent.note(entry);
         });
+        if let Some(rc) = saved_ctx { record_restored_context(s, rc); }
         if let Some(item) = keep_stale {
             let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
             if !st.lazy.stale_journaled.iter().any(|x| same_peer_key(&x.origin.server, &item.origin.server) && x.id == item.id) {

@@ -453,6 +453,8 @@ impl App {
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                 crate::plugin_host::composer_submitted(self, Some(id.clone()), sub_dir.clone(), sub_mode);
             } else if !saved_context.is_empty() {
                 self.composer_ext.attach.context.extend(saved_context);
@@ -532,6 +534,8 @@ impl App {
                         let paths=sent.paths.clone();
                         rune::marks::mark("send.enqueue");
                         if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                        if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                         rune::marks::mark("send.enqueued");
                     } else {
                         if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);return;}

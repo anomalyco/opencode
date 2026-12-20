@@ -7,6 +7,8 @@
 #![deny(unsafe_code)]
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod ledger;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod split;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod stories;
@@ -366,7 +368,11 @@ impl App {
     pub(crate) fn tick_outbox(&mut self, tx: &mut Tx) -> bool { let c = crate::queue::split::tick_outbox(self, tx); if c { crate::windows::peer::touch(self); } c }
     pub(crate) fn pump_outbox(&mut self) -> bool { crate::queue::split::pump_outbox(self) }
     pub(crate) fn restore_draft(&mut self, sent: Sent) { crate::queue::split::restore_draft(self, sent); }
-    pub(crate) fn retry_restored(&mut self) -> bool { crate::queue::split::retry_restored(self) }
+    pub(crate) fn retry_restored(&mut self) -> bool {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if split::consume_restored_unjournaled(self) { return false; }
+        crate::queue::split::retry_restored(self)
+    }
     pub(crate) fn outbox_action(&mut self, id: &str, action: &str) { crate::queue::split::outbox_action(self, id, action); }
 }
 
@@ -569,12 +575,15 @@ pub(crate) mod fallback {
     fn composer_empty(s: &App) -> bool {
         s.composer.text.is_empty()
             && !s.composer_ext.attach.any()
+            && s.composer_ext.attach.context.is_empty()
             && !s.has_any_draft_blobs()
             && !s.kernel.slots.get(&crate::quote::QUOTE).any()
             && crate::session::composer::secrets::capture(s).is_empty()
     }
 
-    pub(crate) fn restore_draft_lite(s: &mut App, sent: Sent) {
+    pub(crate) fn restore_draft_lite(s: &mut App, sent: Sent) { restore_draft_with_context(s, sent, Vec::new()); }
+
+    fn restore_draft_with_context(s: &mut App, sent: Sent, context: Vec<ContextFile>) {
         s.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
         s.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
         if !composer_empty(s) { return; }
@@ -582,6 +591,7 @@ pub(crate) mod fallback {
         sent.draft.put(&mut s.composer, caret);
         for f in sent.files { s.composer_ext.attach.add(f); }
         for p in sent.paths { s.composer_ext.attach.add_path(p); }
+        s.composer_ext.attach.context.extend(context);
         if let Some(prompt) = sent.prompt {
             for quote in prompt.comments { s.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
             if !prompt.secrets.is_empty() {
@@ -591,10 +601,10 @@ pub(crate) mod fallback {
         }
     }
 
-    pub(crate) fn restore_draft_if_empty(s: &mut App, session: &str, sent: Sent) -> bool {
+    pub(crate) fn restore_draft_if_empty(s: &mut App, session: &str, sent: Sent, context: Vec<ContextFile>) -> bool {
         let here = matches!(Tracked::untracked(&s.route), Route::Session { server, id } if id == session && same_peer_key(server, s.checkout.active_untracked()));
         if !here || !composer_empty(s) { return false; }
-        restore_draft_lite(s, sent);
+        restore_draft_with_context(s, sent, context);
         true
     }
 
@@ -753,4 +763,5 @@ pub(crate) mod fallback {
             if gate.take_fired(id) { schedule(); }
         });
     }
+
 }
