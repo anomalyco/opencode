@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Message, SystemPart } from "@opencode/ai/effect"
+import { CacheHint, Message, SystemPart } from "@opencode/ai/effect"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -8,13 +8,16 @@ import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginHost } from "@opencode/core/plugin/host"
+import { PluginInternal } from "@opencode/core/plugin/internal"
 import { OrchestratorPlugin } from "@opencode/core/plugin/orchestrator"
+import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { Model } from "@opencode/schema/model"
-import { Provider } from "@opencode/schema/provider"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -22,6 +25,7 @@ import { Effect, Layer, Schema } from "effect"
 import { location } from "../fixture/location"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { PluginTestLayer } from "./fixture"
 import { agentHost, host } from "./host"
 
 const testLocation = location({ directory: AbsolutePath.make("/project") })
@@ -40,6 +44,7 @@ const it = testEffect(
     Config.testLayer(),
   ),
 )
+const realIt = testEffect(PluginTestLayer)
 
 const decode = Schema.decodeUnknownSync(Info)
 const orchestrator = Agent.ID.make("orchestrator")
@@ -54,7 +59,14 @@ const paid = [
 const modelInfo = (
   providerID: string,
   id: string,
-  input?: { enabled?: boolean; free?: boolean; package?: string; family?: string; canonical?: string },
+  input?: {
+    enabled?: boolean
+    free?: boolean
+    package?: string
+    family?: string
+    canonical?: string
+    settings?: Model.Info["settings"]
+  },
 ) =>
   ({
     ...Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)),
@@ -63,6 +75,7 @@ const modelInfo = (
     ...(input?.package === undefined ? {} : { package: input.package }),
     ...(input?.family === undefined ? {} : { family: Model.Family.make(input.family) }),
     ...(input?.canonical === undefined ? {} : { canonical: Provider.ID.make(input.canonical) }),
+    ...(input?.settings === undefined ? {} : { settings: input.settings }),
   }) satisfies Model.Info
 
 const goKimi = () => modelInfo("opencode-go", "kimi-k3.1-pro")
@@ -71,6 +84,44 @@ const zenWorker = () => modelInfo("opencode", "deepseek-v4.1-flash")
 const zenFree = () => modelInfo("opencode", "deepseek-v4.1-flash-free", { free: true })
 
 const configDocument = (info: unknown) => new Document({ type: "document", info: decode(info) })
+
+const anthropicClaude = (settings?: Model.Info["settings"]) =>
+  modelInfo("anthropic", "claude-sonnet-5", {
+    package: "@opencode/ai/providers/anthropic",
+    family: "claude",
+    ...(settings === undefined ? {} : { settings }),
+  })
+
+const cacheContext = (agent: Agent.ID, model: Model.Ref): SessionHooks["context"] => ({
+  sessionID: Session.ID.make("ses_orchestrator_cache"),
+  agent,
+  model,
+  system: [
+    SystemPart.make("system one"),
+    SystemPart.make("system two"),
+    SystemPart.make("system three"),
+    SystemPart.make("system four"),
+  ],
+  messages: [
+    Message.user("one"),
+    Message.assistant("two"),
+    Message.tool({
+      id: "call_1",
+      name: "read",
+      result: { type: "content", value: [{ type: "text", text: "three" }] },
+    }),
+  ],
+  tools: {},
+  options: {},
+})
+
+const cacheHints = (event: SessionHooks["context"]) =>
+  event.system.flatMap((part) => (part.cache === undefined ? [] : [part.cache])).length +
+  event.messages.reduce(
+    (count, message) =>
+      count + message.content.filter((part) => "cache" in part && part.cache !== undefined).length,
+    0,
+  )
 
 const run = Effect.fnUntraced(function* (input: {
   models: () => readonly Model.Info[]
@@ -252,7 +303,103 @@ describe("OrchestratorPlugin", () => {
       if (agent === undefined) return yield* Effect.die("expected Orchestrator agent")
       expect(agent.model).toEqual(Model.Ref.parse("anthropic/claude-sonnet-5"))
       expect(agent.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/glm-5.4"))
-      expect(typeof agent.instructions === "string" || agent.instructions === undefined).toBe(true)
+      if (typeof agent.instructions !== "string") return yield* Effect.die("expected built-in instructions")
+      expect(agent.instructions).toContain("You are Orchestrator: you coordinate work")
+    }),
+  )
+
+  it.effect("does not create a disabled agent from experimental-only config", () =>
+    Effect.gen(function* () {
+      const config = [
+        configDocument({
+          experimental: { orchestrator: false },
+          agents: { orchestrator: { experimental: { subagent_model: "opencode-go/glm-5.4" } } },
+        }),
+      ]
+      const { agents } = yield* run({ models: () => [goKimi(), goWorker()], config, withConfigAgent: true })
+      expect(yield* agents.get(orchestrator)).toBeUndefined()
+    }),
+  )
+
+  it.effect("does not create an auto-disabled agent from experimental-only config without Go", () =>
+    Effect.gen(function* () {
+      const config = [
+        configDocument({
+          agents: { orchestrator: { experimental: { subagent_model: "opencode-go/glm-5.4" } } },
+        }),
+      ]
+      const { agents } = yield* run({ models: () => [zenWorker()], config, withConfigAgent: true })
+      expect(yield* agents.get(orchestrator)).toBeUndefined()
+    }),
+  )
+
+  it.effect("lets experimental-only config adjust an existing built-in Orchestrator", () =>
+    Effect.gen(function* () {
+      const config = [
+        configDocument({
+          agents: { orchestrator: { experimental: { subagent_model: "opencode-go/glm-5.4" } } },
+        }),
+      ]
+      const { agents } = yield* run({ models: () => [goKimi(), goWorker()], config, withConfigAgent: true })
+      const agent = yield* agents.get(orchestrator)
+      if (agent === undefined) return yield* Effect.die("expected Orchestrator agent")
+      expect(agent.model).toEqual(Model.Ref.parse("opencode-go/kimi-k3.1-pro"))
+      expect(agent.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/glm-5.4"))
+    }),
+  )
+
+  it.effect("applies experimental-only config defined before real fields in another document", () =>
+    Effect.gen(function* () {
+      const config = [
+        configDocument({
+          experimental: { orchestrator: false },
+          agents: { orchestrator: { experimental: { subagent_model: "opencode-go/glm-5.4" } } },
+        }),
+        configDocument({
+          agents: {
+            orchestrator: {
+              system: "Custom orchestrator prompt",
+              model: "anthropic/claude-sonnet-5",
+            },
+          },
+        }),
+      ]
+      const { agents } = yield* run({
+        models: () => [goKimi(), goWorker(), modelInfo("anthropic", "claude-sonnet-5")],
+        config,
+        withConfigAgent: true,
+      })
+      const agent = yield* agents.get(orchestrator)
+      if (agent === undefined) return yield* Effect.die("expected configured Orchestrator agent")
+      expect(agent.system).toBe("Custom orchestrator prompt")
+      expect(agent.model).toEqual(Model.Ref.parse("anthropic/claude-sonnet-5"))
+      expect(agent.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/glm-5.4"))
+    }),
+  )
+
+  it.effect("keeps real config fields for a disabled Orchestrator agent", () =>
+    Effect.gen(function* () {
+      const config = [
+        configDocument({
+          experimental: { orchestrator: false },
+          agents: {
+            orchestrator: {
+              system: "Custom orchestrator prompt",
+              model: "anthropic/claude-sonnet-5",
+            },
+          },
+        }),
+      ]
+      const { agents } = yield* run({
+        models: () => [goKimi(), goWorker(), modelInfo("anthropic", "claude-sonnet-5")],
+        config,
+        withConfigAgent: true,
+      })
+      const agent = yield* agents.get(orchestrator)
+      if (agent === undefined) return yield* Effect.die("expected configured Orchestrator agent")
+      expect(agent.system).toBe("Custom orchestrator prompt")
+      expect(agent.model).toEqual(Model.Ref.parse("anthropic/claude-sonnet-5"))
+      expect(agent.experimental?.subagent_model).toBeUndefined()
     }),
   )
 
@@ -326,6 +473,113 @@ describe("OrchestratorPlugin", () => {
       expect(
         short.messages.some((message) => message.content.some((part) => "cache" in part && part.cache !== undefined)),
       ).toBe(false)
+    }),
+  )
+
+  it.effect("leaves a custom orchestrator agent untouched when the built-in is disabled", () =>
+    Effect.gen(function* () {
+      const config = [
+        configDocument({
+          experimental: { orchestrator: false },
+          agents: { orchestrator: { model: "anthropic/claude-sonnet-5" } },
+        }),
+      ]
+      const { agents, sessionHooks } = yield* run({
+        models: () => [anthropicClaude()],
+        config,
+        withConfigAgent: true,
+      })
+      expect(yield* agents.get(orchestrator)).toBeDefined()
+      const hook = sessionHooks.get("context")
+      if (hook === undefined) return yield* Effect.die("expected context hook registered")
+      const event = cacheContext(orchestrator, Model.Ref.parse("anthropic/claude-sonnet-5"))
+      const system = event.system
+      const messages = event.messages
+      yield* hook(event)
+      expect(event.system).toBe(system)
+      expect(event.messages).toBe(messages)
+      expect(cacheHints(event)).toBe(0)
+    }),
+  )
+
+  it.effect("leaves non-Anthropic models and other agents untouched", () =>
+    Effect.gen(function* () {
+      const { sessionHooks } = yield* run({
+        models: () => [
+          goKimi(),
+          goWorker(),
+          modelInfo("openrouter", "anthropic/claude-sonnet-5", { family: "claude" }),
+        ],
+      })
+      const hook = sessionHooks.get("context")
+      if (hook === undefined) return yield* Effect.die("expected context hook registered")
+      for (const [agent, model] of [
+        [orchestrator, Model.Ref.parse("openrouter/anthropic/claude-sonnet-5")],
+        [Agent.defaultID, Model.Ref.parse("anthropic/claude-sonnet-5")],
+      ] as const) {
+        const event = cacheContext(agent, model)
+        const system = event.system
+        const messages = event.messages
+        yield* hook(event)
+        expect(event.system).toBe(system)
+        expect(event.messages).toBe(messages)
+        expect(cacheHints(event)).toBe(0)
+      }
+    }),
+  )
+
+  it.effect("leaves the request untouched when the model configures a prompt-cache TTL", () =>
+    Effect.gen(function* () {
+      const { sessionHooks } = yield* run({ models: () => [goKimi(), anthropicClaude({ cache: { ttl: "5m" } })] })
+      const hook = sessionHooks.get("context")
+      if (hook === undefined) return yield* Effect.die("expected context hook registered")
+      const event = cacheContext(orchestrator, Model.Ref.parse("anthropic/claude-sonnet-5"))
+      const system = event.system
+      const messages = event.messages
+      yield* hook(event)
+      expect(event.system).toBe(system)
+      expect(event.messages).toBe(messages)
+      expect(cacheHints(event)).toBe(0)
+    }),
+  )
+
+  it.effect("is not guarded from plugin removal", () =>
+    Effect.sync(() => expect(PluginInternal.guarded.has(OrchestratorPlugin.Plugin.id)).toBe(false)),
+  )
+
+  realIt.effect("reads Go coverage from real Provider and Model services through the plugin host", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const plugins = yield* Plugin.Service
+      const agents = yield* Agent.Service
+      const go = Provider.ID.make("opencode-go")
+      yield* catalog.transform((editor) => {
+        editor.add({
+          info: { ...Provider.Info.empty(go), activation: "enabled", package: "@opencode/ai/providers/openai-compatible" },
+          models: [
+            { ...Model.Info.default(go, Model.ID.make("kimi-k3.1-pro")), cost: paid },
+            { ...Model.Info.default(go, Model.ID.make("deepseek-v4.1-flash")), cost: paid },
+          ],
+        })
+      })
+      const pluginHost = yield* PluginHost.make(plugins, "test")
+      yield* OrchestratorPlugin.Plugin.effect(pluginHost)
+      const agent = yield* agents.get(orchestrator)
+      expect(agent?.model).toEqual(Model.Ref.parse("opencode-go/kimi-k3.1-pro"))
+      expect(agent?.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/deepseek-v4.1-flash"))
+    }),
+  )
+
+  it.effect("leaves a request with an existing cache hint untouched", () =>
+    Effect.gen(function* () {
+      const { sessionHooks } = yield* run({ models: () => [goKimi(), anthropicClaude()] })
+      const hook = sessionHooks.get("context")
+      if (hook === undefined) return yield* Effect.die("expected context hook registered")
+      const event = cacheContext(orchestrator, Model.Ref.parse("anthropic/claude-sonnet-5"))
+      const existing = new CacheHint({ type: "ephemeral", ttl: "5m" })
+      event.system[0] = { ...event.system[0]!, cache: existing }
+      yield* hook(event)
+      expect(cacheHints(event)).toBe(1)
     }),
   )
 })

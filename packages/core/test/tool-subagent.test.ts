@@ -908,6 +908,9 @@ describe("SubagentTool", () => {
                 agent.mode = "primary"
                 agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
               })
+              editor.update(Agent.ID.make("orchestrator"), (agent) => {
+                agent.mode = "primary"
+              })
             }),
           ).pipe(Effect.provide(locations.get(parent.location)))
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
@@ -923,6 +926,11 @@ describe("SubagentTool", () => {
                 input: { agent: "fallback", description: "review", prompt: "review this", ...input },
               },
             })
+
+          expect(yield* call("call-orchestrator", { agent: "orchestrator" })).toEqual({
+            status: "error",
+            error: { type: "tool.execution", message: "Agent orchestrator cannot run as a subagent" },
+          })
 
           const workerChild = yield* call("call-worker", {})
           const workerID = outputSessionID(workerChild.metadata)

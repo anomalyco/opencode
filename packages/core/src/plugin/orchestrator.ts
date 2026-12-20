@@ -5,7 +5,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Document } from "@opencode/schema/config"
 import { Model } from "@opencode/schema/model"
-import { Effect, Stream } from "effect"
+import { Effect, Semaphore, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Config } from "../config.js"
 import { Provider } from "../provider.js"
@@ -92,12 +92,15 @@ export const Plugin = define({
       })
     })
 
-    const refresh = Effect.gen(function* () {
-      const next = yield* readState()
-      if (sameState(state, next)) return
-      state = next
-      yield* ctx.agent.reload()
-    })
+    const refreshLock = Semaphore.makeUnsafe(1)
+    const refresh = refreshLock.withPermit(
+      Effect.gen(function* () {
+        const next = yield* readState()
+        if (sameState(state, next)) return
+        state = next
+        yield* ctx.agent.reload()
+      }),
+    )
     // Subscribing before the catch-up read keeps a change between them from being missed.
     yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "model.updated"] }).pipe(
       Stream.runForEach(() => refresh),
@@ -107,7 +110,7 @@ export const Plugin = define({
 
     const extendCache = (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
-        if (event.agent !== orchestratorID) return
+        if (!state.enabled || event.agent !== orchestratorID) return
         if (event.system.some(marked) || event.messages.some((message) => message.content.some(marked))) return
         const listed = yield* ctx.model.list().pipe(
           Effect.map((result) => result.data),
@@ -115,6 +118,8 @@ export const Plugin = define({
         )
         const model = listed?.find((item) => item.providerID === event.model.providerID && item.id === event.model.id)
         if (model === undefined) return
+        // A configured cache TTL is Core's prompt-cache policy; let its automatic placement apply it.
+        if (model.settings?.cache?.ttl !== undefined) return
         // The OpenCode gateway selects the Anthropic transport by package, without a canonical provider ID.
         const anthropic =
           model.package === "@opencode/ai/providers/anthropic" || (model.canonical ?? model.providerID) === "anthropic"

@@ -1,6 +1,7 @@
 export * as ConfigAgentV1 from "./agent.js"
 
 import { Schema, SchemaGetter } from "effect"
+import { ConfigAgent } from "@opencode/schema/config/agent"
 import { PositiveInt } from "../../schema.js"
 import { ConfigPermissionV1 } from "./permission.js"
 
@@ -36,6 +37,7 @@ const AgentSchema = Schema.StructWithRest(
     }),
     maxSteps: Schema.optional(PositiveInt).annotate({ description: "@deprecated Use 'steps' field instead." }),
     permission: Schema.optional(ConfigPermissionV1.Info),
+    experimental: ConfigAgent.Info.fields.experimental,
   }),
   [Schema.Record(Schema.String, Schema.Any)],
 )

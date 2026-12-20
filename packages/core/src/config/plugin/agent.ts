@@ -71,6 +71,13 @@ export const Plugin = define({
         editor.update(current.id, (agent) => agent.permissions.push(...permissions))
       }
 
+      const realAgents = new Set(
+        loaded.documents.flatMap((document) =>
+          Object.entries(document.info.agents ?? {}).flatMap(([id, item]) =>
+            item.disabled === true || onlyExperimental(item) ? [] : [id],
+          ),
+        ),
+      )
       for (const document of loaded.documents) {
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
@@ -80,6 +87,8 @@ export const Plugin = define({
           }
 
           const exists = editor.get(agentID) !== undefined
+          // Experimental settings only adjust an existing agent; they do not define one on their own.
+          if (!exists && onlyExperimental(item) && !realAgents.has(id)) continue
           editor.update(agentID, (agent) => {
             if (!exists) agent.permissions.push(...permissions)
             if (item.model !== undefined)
@@ -118,6 +127,10 @@ export const Plugin = define({
     })
   }),
 })
+
+function onlyExperimental(item: ConfigAgent.Info) {
+  return Object.entries(item).every(([key, value]) => key === "experimental" || value === undefined)
+}
 
 function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
   // Expand only resources tools resolve as filesystem paths. Bash resources are raw shell text:

@@ -672,9 +672,43 @@ function applyPatch(text: string, patch: Patch) {
 }
 
 function applyAgentSubagentModelPatch(text: string, id: string, model: string | null) {
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  if (!isRecord(parsed))
+    return model !== null ? editConfigJson(text, ["agents", id, "experimental", "subagent_model"], model) : text
+  const nativeAgent = ownRecord(parsed.agents, id)
+  const legacyRoots = legacyAgentRoots(parsed, id)
+
+  // Edit legacy V1 `agent.<id>` / `mode.<id>` entries in place when no native `agents.<id>` exists,
+  // avoiding a duplicate native block that would silently shadow the legacy model, prompt and permissions.
+  if (!nativeAgent && legacyRoots.length > 0) {
+    if (model !== null)
+      return editConfigJson(text, [legacyRoots[0]!, id, "experimental", "subagent_model"], model)
+    return legacyRoots.reduce((current, root) => {
+      const entry = ownRecord(parsed[root], id)
+      const experimental = entry && ownRecord(entry, "experimental")
+      if (!experimental || !Object.hasOwn(experimental, "subagent_model")) return current
+      const withoutModel = editConfigJson(current, [root, id, "experimental", "subagent_model"], undefined)
+      return pruneEmptyObjectPath(withoutModel, [root, id, "experimental"])
+    }, text)
+  }
+
+  // Legacy `small_model` supplies `title`'s model, so keep it when creating the native entry for this setting.
+  if (!nativeAgent && id === "title" && typeof parsed.small_model === "string") {
+    if (model === null) return text
+    return editConfigJson(text, ["agents", "title"], {
+      model: parsed.small_model,
+      experimental: { subagent_model: model },
+    })
+  }
+
   if (model !== null) return editConfigJson(text, ["agents", id, "experimental", "subagent_model"], model)
   const withoutModel = editConfigJson(text, ["agents", id, "experimental", "subagent_model"], undefined)
-  return pruneEmptyObjectPath(withoutModel, ["agents", id, "experimental"])
+  const pruned = pruneEmptyObjectPath(withoutModel, ["agents", id, "experimental"])
+  if (id !== "title" || typeof parsed.small_model !== "string") return pruned
+  const title = ownRecord(ownRecord(parse(pruned, [], { allowTrailingComma: true }), "agents"), "title")
+  if (title && Object.keys(title).length === 1 && title.model === parsed.small_model)
+    return pruneEmptyObjectPath(editConfigJson(pruned, ["agents", "title", "model"], undefined), ["agents", "title"])
+  return pruned
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {
