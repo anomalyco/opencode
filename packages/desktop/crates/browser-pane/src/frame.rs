@@ -21,15 +21,11 @@ pub(crate) const MODE_NATIVE: u8 = 0;
 pub(crate) const MODE_UNSETTLED_CPU: u8 = 1;
 pub(crate) const MODE_SETTLED_CPU: u8 = 2;
 
-/// Maps settled `RenderTier` and whether the current frame renders on CPU to a `MODE_*` state:
-/// `MODE_UNSETTLED_CPU` draws via `Pixels` while still buffering incoming GPU frames until settle.
+/// Maps settled `RenderTier` and current-frame CPU status to `MODE_*` (`MODE_UNSETTLED_CPU`
+/// draws via `Pixels` while buffering incoming GPU frames until the tier settles).
 #[inline]
 pub(crate) fn surface_mode(tier: Option<rune::RenderTier>, cpu_frame: bool) -> u8 {
-    match tier {
-        Some(t) if t.is_cpu() => MODE_SETTLED_CPU,
-        None if cpu_frame => MODE_UNSETTLED_CPU,
-        _ => MODE_NATIVE,
-    }
+    match tier { Some(t) if t.is_cpu() => MODE_SETTLED_CPU, None if cpu_frame => MODE_UNSETTLED_CPU, _ => MODE_NATIVE }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +59,11 @@ impl CpuFrameState {
     fn clear_active(&mut self) {
         let next_native_id = self.next_native_id;
         *self = Self { next_native_id, ..Self::default() };
+    }
+
+    #[inline]
+    fn set_native(&mut self, frame_id: u64, shm_generation: u64, shm_seq: u64, width: u32, height: u32, bytes: usize) {
+        *self = Self { frame_id, next_native_id: self.next_native_id, shm_generation, shm_seq, width, height, bytes, backing: CpuBacking::Native };
     }
 
     #[inline]
@@ -204,35 +205,52 @@ impl TabSurface {
         released
     }
 
-    /// Releases whichever frame backing became inactive when the window's settled `RenderTier`
-    /// switched between pure CPU (`Pixels`) and GPU (`NativeSurface`) presentation, updating
-    /// backing storage and `cpu_frame_bytes` atomically under the same lock.
+    /// Releases (or promotes) the inactive frame backing when switching between `Pixels` and
+    /// `NativeSurface`, updating backing storage and `cpu_frame_bytes` atomically. Leaving
+    /// `Pixels` with an empty `NativeSurface` promotes the retained frame to `ByteFrame` so a
+    /// static CPU-delivered page stays visible without waiting on a memo rebuild or new frame.
     pub(crate) fn clear_inactive_backing(&self, cpu_pixels_active: bool) {
         let wake_needed = {
             let mut state = self.backing.lock().unwrap_or_else(PoisonError::into_inner);
             if cpu_pixels_active {
                 self.surface.clear();
-                if state.backing == CpuBacking::Native {
-                    state.clear_active();
-                    self.downscaled.swap(false, Ordering::AcqRel)
-                } else {
-                    false
-                }
+                if state.backing == CpuBacking::Native { state.clear_active(); self.downscaled.swap(false, Ordering::AcqRel) } else { false }
             } else {
+                let mut promoted = false;
                 if self.cpu_pixels.size() != (0, 0) {
+                    promoted = state.backing == CpuBacking::Pixels
+                        && self.surface.latest().is_none()
+                        && self.promote_cpu_pixels(&mut state);
                     self.cpu_pixels.set(0, 0, Vec::new());
                 }
-                if state.backing == CpuBacking::Pixels {
-                    state.clear_active();
-                    self.downscaled.swap(false, Ordering::AcqRel)
-                } else {
-                    false
-                }
+                if !promoted && state.backing == CpuBacking::Pixels { state.clear_active(); self.downscaled.swap(false, Ordering::AcqRel) } else { false }
             }
         };
         if wake_needed {
             self.wake_if_set();
         }
+    }
+
+    fn promote_cpu_pixels(&self, state: &mut CpuFrameState) -> bool {
+        use rune::native_surface::{ByteFrame, ColorInfo, Format};
+        let Some((w, h, bgra)) = self.cpu_pixels.with_rgba(|w, h, rgba| {
+            let mut out = vec![0u8; rgba.len()];
+            for (dst, src) in out.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+                let a = u16::from(src[3]);
+                let (b, g, r) = if a == 255 {
+                    (src[2], src[1], src[0])
+                } else {
+                    (((u16::from(src[2]) * a + 127) / 255) as u8, ((u16::from(src[1]) * a + 127) / 255) as u8, ((u16::from(src[0]) * a + 127) / 255) as u8)
+                };
+                dst.copy_from_slice(&[b, g, r, src[3]]);
+            }
+            (w, h, out)
+        }) else { return false };
+        let (cap, id) = (bgra.capacity(), state.alloc_native_id());
+        let frame = ByteFrame { width: w, height: h, format: Format::Bgra, color: ColorInfo::default(), planes: [bgra, Vec::new()] };
+        if self.surface.push_bytes(frame, id).is_err() { return false; }
+        state.set_native(id, 0, 0, w, h, cap);
+        true
     }
 
     /// Returns `true` unless settled on `RenderTier::SoftwareCpu`, allowing callers to buffer
@@ -529,16 +547,7 @@ fn publish_cpu_frame(
                     surface.cpu_pixels.set(0, 0, Vec::new());
                 }
                 let (shm_generation, shm_seq) = shm_delta.map_or((0, 0), |d| (d.generation, d.seq));
-                *state = CpuFrameState {
-                    frame_id: native_id,
-                    next_native_id: state.next_native_id,
-                    shm_generation,
-                    shm_seq,
-                    width,
-                    height,
-                    bytes: cap,
-                    backing: CpuBacking::Native,
-                };
+                state.set_native(native_id, shm_generation, shm_seq, width, height, cap);
                 (surface.downscaled.swap(wire_downscaled, Ordering::AcqRel) != wire_downscaled, true)
             } else {
                 (false, false)
@@ -574,16 +583,7 @@ pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicU8>) -> TabSurface {
         let mut state = surface.backing.lock().unwrap_or_else(PoisonError::into_inner);
         let native_id = state.alloc_native_id();
         if surface.surface.push_bytes(frame, native_id).is_ok() {
-            *state = CpuFrameState {
-                frame_id: native_id,
-                next_native_id: state.next_native_id,
-                shm_generation: 0,
-                shm_seq: 0,
-                width: 640,
-                height: 360,
-                bytes: cap,
-                backing: CpuBacking::Native,
-            };
+            state.set_native(native_id, 0, 0, 640, 360, cap);
         }
     }
     surface
