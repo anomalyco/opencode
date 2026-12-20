@@ -189,6 +189,26 @@ pub(crate) fn open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
             }
         }
         None if has_own_scheme_arg(&launch) => {}
-        None => rune_notify::bring_to_front(),
+        None => {
+            // Several windows: keep `bring_to_front`'s frontmost-window rule. The launch goes to
+            // the first listener, not necessarily the window in front, so revealing `s` here
+            // could unhide the wrong one.
+            if crate::windows::any_other_live_window(&s.window.id) {
+                rune_notify::bring_to_front();
+            } else {
+                // One window: `reveal` opens a window the app knows is hidden (tray), then the
+                // handle restores and focuses it. `bring_to_front` stays after that for its
+                // foreground recovery (AttachThreadInput, topmost pulse) when the window is
+                // already visible but the second instance's activation grant fails.
+                let revealed = s.reveal();
+                if let Some(handle) = crate::windows::handle(&s.window.id) {
+                    if !revealed {
+                        handle.open();
+                    }
+                    handle.focus();
+                }
+                rune_notify::bring_to_front();
+            }
+        }
     }
 }
