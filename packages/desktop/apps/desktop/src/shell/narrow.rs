@@ -393,6 +393,10 @@ impl NarrowHost for App {
         App::open_home(self, tx);
     }
 
+    fn search_label(&self) -> &'static str {
+        App::search_label(self)
+    }
+
     fn open_session_search(&mut self, tx: &mut Tx) {
         App::open_session_search(self, tx);
     }

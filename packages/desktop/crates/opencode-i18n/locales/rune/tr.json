@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Burada gösterilemeyecek kadar büyük ({{size}})",
   "rune.search.draft": "Taslak",
   "rune.search.partial": "Geçmiş dizine eklenirken kısmi sonuçlar gösterilir",
+  "rune.search.type": "Tür",
   "rune.send.disconnected": "Bir OpenCode sunucusuna bağlı değil",
   "rune.send.failed": "Gönderilemedi",
   "rune.send.nothingSent": "Hiçbir şey gönderilmedi",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Otomasyonu düzenle",
   "rune.automations.edit.tooOften": "En fazla dakikada bir kez çalıştırın",
   "rune.automations.edit.tooOftenCode": "En fazla 15 saniyede bir çalıştırın",
-  "rune.automations.edit.yourZone": "saat diliminiz ({{zone}})"
+  "rune.automations.edit.yourZone": "saat diliminiz ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Oturumları, projeleri ve komutları sekmeli tek bir pencereden arayın ve oturumları bir projeyle sınırlayın.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Birleşik arama"
 }

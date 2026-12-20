@@ -231,6 +231,10 @@ impl SwitcherHost for App {
         }
     }
 
+    fn unified_search(&self) -> bool {
+        self.settings.unified_search()
+    }
+
     fn home_search_active(&self) -> bool {
         matches!(*self.route, Route::Home) && (self.search.focused || !self.search.text.is_empty())
     }
@@ -512,6 +516,12 @@ impl App {
     pub fn open_switcher(&mut self) { open(self); }
 
     pub fn open_session_search(&mut self, tx: &mut Tx) { open_session_search(self, tx); }
+
+    /// What the sidebar's and titlebar's search entry says: "Search" when it opens the unified
+    /// Search dialog (Experimental › Unified search), "Search sessions" otherwise.
+    pub fn search_label(&self) -> &'static str {
+        if self.settings.unified_search() { opencode_i18n::t!("common.search.placeholder") } else { opencode_i18n::t!("command.session.search") }
+    }
 
     pub fn open_command_search(&mut self, tx: &mut Tx) { open_command_search(self, tx); }
 

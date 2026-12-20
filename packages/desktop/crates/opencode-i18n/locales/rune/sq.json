@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Tepër e madhe për t’u shfaqur këtu ({{size}})",
   "rune.search.draft": "Draft",
   "rune.search.partial": "Rezultate të pjesshme gjatë indeksimit të historikut",
+  "rune.search.type": "Lloji",
   "rune.send.disconnected": "Nuk je lidhur me një server OpenCode",
   "rune.send.failed": "Dërgimi dështoi",
   "rune.send.nothingSent": "Nuk u dërgua asgjë",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Redakto automatizimin",
   "rune.automations.edit.tooOften": "Ekzekutojeni jo më shpesh se një herë në minutë",
   "rune.automations.edit.tooOftenCode": "Ekzekutojeni jo më shpesh se çdo 15 sekonda",
-  "rune.automations.edit.yourZone": "zona juaj kohore ({{zone}})"
+  "rune.automations.edit.yourZone": "zona juaj kohore ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Kërkoni sesione, projekte dhe komanda nga një dritare e vetme dialogu me skeda dhe kufizoni sesionet në një projekt.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Kërkim i unifikuar"
 }

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "මෙහි පෙන්වීමට විශාල වැඩියි ({{size}})",
   "rune.search.draft": "කෙටුම්පත",
   "rune.search.partial": "ඉතිහාසය සුචිගත කරන අතරතුර අර්ධ ප්‍රතිඵල",
+  "rune.search.type": "වර්ගය",
   "rune.send.disconnected": "OpenCode සේවාදායකයකට සම්බන්ධ නැත",
   "rune.send.failed": "යැවීම අසාර්ථක විය",
   "rune.send.nothingSent": "කිසිවක් යවා නැත",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "ස්වයංක්‍රීයකරණය සංස්කරණය කරන්න",
   "rune.automations.edit.tooOften": "එය උපරිම වශයෙන් මිනිත්තුවකට වරක් ක්‍රියාත්මක කරන්න",
   "rune.automations.edit.tooOftenCode": "එය උපරිම වශයෙන් තත්පර 15කට වරක් ක්‍රියාත්මක කරන්න",
-  "rune.automations.edit.yourZone": "ඔබගේ වේලා කලාපය ({{zone}})"
+  "rune.automations.edit.yourZone": "ඔබගේ වේලා කලාපය ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ටැබ් සහිත එකම සංවාද කොටුවකින් සැසි, ව්‍යාපෘති සහ විධාන සොයන්න, සහ සැසි එක් ව්‍යාපෘතියකට පමණක් සීමා කරන්න.",
+  "rune.settings.experimental.row.unifiedSearch.title": "ඒකාබද්ධ සෙවීම"
 }

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Quá lớn để hiển thị ở đây ({{size}})",
   "rune.search.draft": "Bản nháp",
   "rune.search.partial": "Kết quả chưa đầy đủ trong khi lập chỉ mục lịch sử",
+  "rune.search.type": "Loại",
   "rune.send.disconnected": "Chưa kết nối với máy chủ OpenCode",
   "rune.send.failed": "Gửi thất bại",
   "rune.send.nothingSent": "Chưa gửi gì",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Chỉnh sửa tự động hóa",
   "rune.automations.edit.tooOften": "Chỉ chạy tối đa mỗi phút một lần",
   "rune.automations.edit.tooOftenCode": "Chỉ chạy tối đa 15 giây một lần",
-  "rune.automations.edit.yourZone": "múi giờ của bạn ({{zone}})"
+  "rune.automations.edit.yourZone": "múi giờ của bạn ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Tìm kiếm phiên, dự án và lệnh trong một hộp thoại duy nhất có các tab, đồng thời lọc phiên theo dự án.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Tìm kiếm hợp nhất"
 }

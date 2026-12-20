@@ -13,7 +13,9 @@ use rune::{Cx, Direction, El, RetainedRegion, Span, TextStyle, Tx, col, el, row,
 mod entry_row;
 mod memo;
 mod parts;
+mod scope;
 mod snippet;
+mod tabs;
 
 use memo::memo_row;
 use snippet::{SNIPPET_H, SnippetQuery, snippet};
@@ -86,6 +88,11 @@ trait SwitcherDialogOps {
     fn section_rows(&self, p: &Pal, spec: SectionSpec) -> El;
     fn scroll(&self, p: &Pal, viewport: El, content: El) -> El;
     fn wire_modal(&self, card: El) -> El;
+    /// The project chip before the query and the project the query names after it (`scope.rs`).
+    fn scope_chip(&self, p: &Pal) -> Option<El>;
+    fn scope_hint(&self, p: &Pal) -> Option<El>;
+    /// The type tabs under the field (`tabs.rs`).
+    fn type_tabs(&self, p: &Pal) -> El;
 }
 
 const _: Option<&dyn SwitcherDialogOps> = None;
@@ -116,6 +123,18 @@ impl<H: SwitcherPalette> SwitcherDialogOps for H {
 
     fn wire_modal(&self, card: El) -> El {
         card.modal_tx(true, |s: &mut H, tx: &mut Tx| crate::close_with_tx(s, true, tx))
+    }
+
+    fn scope_chip(&self, p: &Pal) -> Option<El> {
+        scope::chip(self, p)
+    }
+
+    fn scope_hint(&self, p: &Pal) -> Option<El> {
+        scope::hint(self, p)
+    }
+
+    fn type_tabs(&self, p: &Pal) -> El {
+        tabs::strip(self, p)
     }
 }
 
@@ -159,7 +178,8 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
     if let Some(Action::Session(id)) = lit_key.as_deref().and_then(|key| rows.iter().find(|e| e.key == key)).map(|e| &e.action) {
         crate::prefetch(host, id);
     }
-    let placeholder = dialog_placeholder(host);
+    // One field for every tab of the unified dialog: the tab under it says what it searches.
+    let placeholder = if host.unified_search() { t!("common.search.placeholder") } else { dialog_placeholder(host) };
     // The highlighted row is the field's active descendant (`SearchList`'s `aria-activedescendant`).
     let input =
         dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder)
@@ -174,11 +194,17 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
         None => input,
     });
     let search_metrics = dlg::SearchRowMetrics { h: entry_height(false) - 4.0, ..dlg::COMPACT_SEARCH_ROW };
-    let search = dlg::compact_search_row("switcher-field", search_metrics, dlg::compact_search_icon(p), input, None);
+    // The project a session tab is narrowed to leads the query; the one it names ends it.
+    let leading = match ops.scope_chip(p) {
+        Some(chip) => row().key("switcher-lead").gap(search_metrics.gap).center_y().child(dlg::compact_search_icon(p)).child(chip),
+        None => dlg::compact_search_icon(p),
+    };
+    let field = dlg::compact_search_row("switcher-field", search_metrics, leading, input, ops.scope_hint(p));
+    let search = col().key("switcher-head").w_full().child(field).children(host.unified_search().then(|| ops.type_tabs(p)));
 
     let mut results = col().key("switcher-results").w_full().px(6.0).pb(6.0);
     let mut content_h = 0.0_f32;
-    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
+    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H - tabs::height(host));
     let mode = host.switcher().mode;
     let rows_w = (w - 12.0).max(0.0);
     let mut i = 0;
@@ -187,7 +213,7 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
         let group = rows[i].group;
         let end = rows[i..].iter().position(|e| e.group != group).map_or(rows.len(), |n| i + n);
         let last = end == rows.len();
-        let bare = i == 0 && last && matches!(mode, SwitcherMode::Commands | SwitcherMode::Sessions | SwitcherMode::Archived);
+        let bare = i == 0 && last && matches!(mode, SwitcherMode::Commands | SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen);
         // Keep sticky section headings outside `RetainedRegion` so Rune's retained splicer never
         // rejects section row splices with `UnsupportedSubtree`.
         let mut section = section_shell(p, group, bare, last);
@@ -215,7 +241,7 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
     }
     host.switcher().band.built(&window);
     let (results, content_h) = finish_results(host, p, results, rows.is_empty(), content_h);
-    let header = dlg::COMPACT_HEAD_H + entry_height(false) - dlg::COMPACT_ROW_H;
+    let header = dlg::COMPACT_HEAD_H + entry_height(false) - dlg::COMPACT_ROW_H + tabs::height(host);
     let scroll_h = content_h.min(max_h - header).max(0.0);
     // `MenuScroll`: the thumb shows while the list scrolls (`search-list.tsx:311`).
     let scroll = ops.scroll(p, scroll_box(host, scroll_h, placeholder), results);
@@ -241,7 +267,7 @@ fn build_section_rows<H: SwitcherHost + 'static>(
 fn build_section_rows_inner(host: &dyn SwitcherHost, p: &Pal, spec: SectionSpec, ops: &dyn SectionRowsOps) -> El {
     let SectionSpec { group: target_group, sec_top, w, max_h } = spec;
     let rows = entries_cached(host);
-    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
+    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H - tabs::height(host));
     let mut out = with_prefixed_key("sw-rows-", target_group, |k| col().key(k)).w_full().gap(dlg::COMPACT_ROW_GAP);
     let Some(i) = rows.iter().position(|e| e.group == target_group) else {
         host.switcher().band.built(&window);

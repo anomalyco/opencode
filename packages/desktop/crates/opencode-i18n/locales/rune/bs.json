@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Preveliko za prikaz ovdje ({{size}})",
   "rune.search.draft": "Nacrt",
   "rune.search.partial": "Djelimični rezultati dok se historija indeksira",
+  "rune.search.type": "Vrsta",
   "rune.send.disconnected": "Nema veze s OpenCode serverem",
   "rune.send.failed": "Slanje nije uspjelo",
   "rune.send.nothingSent": "Ništa nije poslano",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Uredi automatizaciju",
   "rune.automations.edit.tooOften": "Može se pokretati najviše jednom u minuti",
   "rune.automations.edit.tooOftenCode": "Može se pokretati najviše svakih 15 sekundi",
-  "rune.automations.edit.yourZone": "vaša vremenska zona ({{zone}})"
+  "rune.automations.edit.yourZone": "vaša vremenska zona ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Pretražujte sesije, projekte i komande iz jednog dijaloga s karticama i suzite prikaz sesija na određeni projekat.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Objedinjena pretraga"
 }

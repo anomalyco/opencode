@@ -73,6 +73,7 @@
   "rune.scale.tooLarge": "މިތަނުގައި ދައްކާލަން ވަރަށް ބޮޑު ({{size}})",
   "rune.search.draft": "ޑްރާފްޓް",
   "rune.search.partial": "ހިސްޓްރީ އިންޑެކްސް ކުރަނީ؛ މިއީ ބައެއް ނަތީޖާތައް",
+  "rune.search.type": "ބާވަތް",
   "rune.send.disconnected": "OpenCode ސަރވަރަކާ ގުޅިފައެއް ނުވޭ",
   "rune.send.failed": "ފޮނުވުން ނާކާމިޔާބުވެއްޖެ",
   "rune.send.nothingSent": "އެއްވެސް އެއްޗެއް ނުފޮނުވޭ",
@@ -224,5 +225,7 @@
   "rune.automations.edit.title": "އޮޓޮމޭޝަނަށް ބަދަލު ގެނައުން",
   "rune.automations.edit.tooOften": "އެންމެ ގިނަވެގެން މިނެޓަކަށް އެއްފަހަރު ހިންގާ",
   "rune.automations.edit.tooOftenCode": "އެންމެ ގިނަވެގެން 15 ސިކުންތަށް އެއްފަހަރު ހިންގާ",
-  "rune.automations.edit.yourZone": "ތިބާގެ ޓައިމްޒޯން ({{zone}})"
+  "rune.automations.edit.yourZone": "ތިބާގެ ޓައިމްޒޯން ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ޓެބްތައް ހިމެނޭ އެއް ޑައިލޮގަކުން ސެޝަންތަކާއި ޕްރޮޖެކްޓްތަކާއި ކޮމާންޑްތައް ހޯދާ، އަދި ސެޝަންތައް ޕްރޮޖެކްޓަކަށް ހަނިކުރޭ.",
+  "rune.settings.experimental.row.unifiedSearch.title": "އެއްކުރެވިފައިވާ ހޯދުން"
 }

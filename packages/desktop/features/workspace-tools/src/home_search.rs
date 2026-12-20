@@ -353,15 +353,18 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
             }
         }
     }
-    // Then the sessions only their messages match (full text), each with its line of context.
+    // Then the sessions full text found, each with its line of context: any whose title holds the
+    // query ahead of those only their messages match.
+    let mut text_only: Vec<&'a SessionInfo> = Vec::new();
     for r in host.fulltext_home_rows() {
-        if !records.iter().any(|s| s.id == r.session)
+        if !records.iter().chain(&text_only).any(|s| s.id == r.session)
             && let Some(s) = host.search_session(&r.session).or(r.fallback.as_ref())
             && selected.is_none_or(|proj| host.session_in_project(s, proj))
         {
-            records.push(s);
+            if fold.fold(&s.title).contains(&needle) { records.push(s) } else { text_only.push(s) }
         }
     }
+    records.extend(text_only);
     match host
         .home_search()
         .search

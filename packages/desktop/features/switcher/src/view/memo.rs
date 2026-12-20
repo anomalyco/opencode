@@ -72,7 +72,7 @@ fn memo_hash(
         (Action::RemoteSession { server, id }, _) => Some((server, id, sw.remotes.iter().find(|r| r.server == *server))),
         _ => None,
     };
-    if let Action::Project { server, .. } = &e.action {
+    if let Action::Project { server, .. } | Action::NewSession { server, .. } = &e.action {
         s.avatar_memo_version().hash(&mut v);
         if let Some(proj) = project_of(s, server, &e.project) {
             (&proj.name, &proj.directory, &proj.icon.color, proj.icon.source(&proj.id)).hash(&mut v);

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Prea mare pentru a fi afișat aici ({{size}})",
   "rune.search.draft": "Ciornă",
   "rune.search.partial": "Rezultate parțiale în timpul indexării istoricului",
+  "rune.search.type": "Tip",
   "rune.send.disconnected": "Nu ești conectat la un server OpenCode",
   "rune.send.failed": "Trimiterea a eșuat",
   "rune.send.nothingSent": "Nu s-a trimis nimic",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Editează automatizarea",
   "rune.automations.edit.tooOften": "Poate rula cel mult o dată pe minut",
   "rune.automations.edit.tooOftenCode": "Poate rula cel mult o dată la 15 secunde",
-  "rune.automations.edit.yourZone": "fusul tău orar ({{zone}})"
+  "rune.automations.edit.yourZone": "fusul tău orar ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Caută sesiuni, proiecte și comenzi dintr-un singur dialog cu file și filtrează sesiunile după proiect.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Căutare unificată"
 }
