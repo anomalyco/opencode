@@ -41,17 +41,28 @@ const orchestrator = (worker?: { providerID: string; id: string }): AgentInfo =>
 
 const document = (info: Extract<ConfigEntry, { type: "document" }>["info"]): ConfigEntry => ({ type: "document", info })
 
-async function render(input: { agents?: AgentInfo[]; config?: ConfigEntry[]; tuiConfig?: Record<string, boolean> }) {
+type Server = { agents: AgentInfo[]; config: ConfigEntry[] }
+
+async function render(input: {
+  agents?: AgentInfo[]
+  config?: ConfigEntry[]
+  tuiConfig?: Record<string, boolean>
+  /** Applies a config PATCH to what the server returns next, as Core would. */
+  apply?: (patch: unknown, server: Server) => void
+}) {
   const patches: unknown[] = []
+  const server: Server = { agents: input.agents ?? [agent("build")], config: input.config ?? [] }
   const setup = await renderLocal({
     models,
-    agents: input.agents ?? [agent("build")],
     config: { experimental: { "new-designs": true, ...input.tuiConfig } },
     fetch: async (url, request) => {
       if (url.pathname === "/api/provider") return json({ location: { directory }, data: providers })
-      if (url.pathname === "/api/config") return json(input.config ?? [])
+      if (url.pathname === "/api/agent") return json({ location: { directory }, data: server.agents })
+      if (url.pathname === "/api/config") return json(server.config)
       if (url.pathname === "/api/experimental/config" && request.method === "PATCH") {
-        patches.push(await request.json())
+        const patch = await request.json()
+        patches.push(patch)
+        input.apply?.(patch, server)
         return new Response(null, { status: 204 })
       }
     },
@@ -204,4 +215,39 @@ test("picking Same as main model writes inherit", async () => {
   setup.mockInput.pressEnter()
   await until(() => setup.patches.length > 0)
   expect(setup.patches).toEqual([{ agents: { orchestrator: { experimental: { subagent_model: "inherit" } } } }])
+})
+
+test("Same as main model round-trips through inherit", async () => {
+  await using setup = await render({
+    agents: [agent("build"), orchestrator({ providerID: "opencode-go", id: "deepseek-v4.1-flash" })],
+    // Core keeps "inherit" in config and drops the built-in worker from the agent.
+    apply: (_patch, server) => {
+      server.config = [document({ agents: { orchestrator: { experimental: { subagent_model: "inherit" } } } })]
+      server.agents = [agent("build"), orchestrator()]
+    },
+  })
+  setup.dialog.replace(() => <DialogOrchestratorWorker />)
+  await until(async () => {
+    await setup.renderOnce()
+    return setup.captureCharFrame().includes("▪ DeepSeek V4.1 Flash · OpenCode Go")
+  })
+  setup.mockInput.pressArrow("up")
+  await setup.renderOnce()
+  setup.mockInput.pressEnter()
+  await until(async () => {
+    await setup.renderOnce()
+    return /Worker model\s+Same as main model/.test(setup.captureCharFrame())
+  })
+  expect(setup.patches).toEqual([{ agents: { orchestrator: { experimental: { subagent_model: "inherit" } } } }])
+  setup.mockInput.pressEnter()
+  await until(async () => {
+    await setup.renderOnce()
+    return setup.captureCharFrame().includes("Recommended")
+  })
+  // Move off the row so the marker shows the current value rather than the selection.
+  setup.mockInput.pressArrow("down")
+  await setup.renderOnce()
+  const frame = setup.captureCharFrame()
+  expect(frame).toContain("▪ Same as main model")
+  expect(frame).not.toContain("▪ DeepSeek")
 })
