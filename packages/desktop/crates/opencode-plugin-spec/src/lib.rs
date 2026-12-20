@@ -40,14 +40,14 @@ struct StringEnumVisitor {
 }
 
 impl Visitor<'_> for StringEnumVisitor {
-    type Value = usize;
+    type Value = Result<usize, String>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a string")
     }
 
     fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> {
-        (self.parse)(v).ok_or_else(|| E::custom(unknown_enum_variant(self.name, v, self.expected)))
+        Ok((self.parse)(v).ok_or_else(|| unknown_enum_variant(self.name, v, self.expected)))
     }
 
     fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Self::Value, E> {
@@ -74,7 +74,7 @@ pub fn deserialize_string_enum<'de, D: Deserializer<'de>>(
     expected: &'static [&'static str],
     parse: fn(&str) -> Option<usize>,
 ) -> Result<usize, D::Error> {
-    deserializer.deserialize_str(StringEnumVisitor { name, expected, parse })
+    deserializer.deserialize_str(StringEnumVisitor { name, expected, parse })?.map_err(D::Error::custom)
 }
 
 /// The files an author's editor needs, by path relative to a plugins folder, for
