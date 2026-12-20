@@ -12,6 +12,7 @@
 // split-boundary stubs under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -239,8 +240,16 @@ fn wake_from_session_view() {
     }
 }
 
+fn reload_media_lightbox(host: &mut dyn Any, surface: &str) {
+    if !reload_browser_page()
+        && let Some(s) = host.downcast_mut::<App>()
+    {
+        toast_load_failure(s, surface, true);
+    }
+}
+
 fn ensure_waker(s: &mut App) {
-    register_lightbox_host(wake_from_session_view, reload_browser_page);
+    register_lightbox_host(wake_from_session_view, reload_media_lightbox);
     let needs_waker = s
         .kernel
         .slots
