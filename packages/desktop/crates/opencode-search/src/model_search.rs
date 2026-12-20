@@ -15,19 +15,9 @@ pub struct Query {
 impl Query {
     pub fn new(query: &str) -> Self {
         let mut tight = normalize(query);
-        let mut terms: Vec<String> = Vec::new();
+        let mut terms = Vec::new();
         tokenize_borrowed(&tight, Mode::Query, |_, range, _| {
-            let word = &tight[range];
-            // Keep the digits of a dotted version together: `sol6.3` and `sol63`
-            // should agree, and neither should find version 3.6.
-            if word.starts_with(|c: char| c.is_ascii_digit())
-                && let Some(last) = terms.last_mut()
-                && last.ends_with(|c: char| c.is_ascii_digit())
-            {
-                last.push_str(word);
-            } else {
-                terms.push(word.to_owned());
-            }
+            terms.push(tight[range].to_owned());
         });
         tight.retain(|c| c != ' ');
         Self { tight, terms }
@@ -60,7 +50,7 @@ const FIELD: i64 = 100;
 /// overtaking an earlier field (`EXACT < FIELD`).
 const EXACT: i64 = 50;
 
-/// `normalizeModelSearch`: lowercased, with every run of punctuation or spaces as one space.
+/// Lowercase and separate words, keeping the digits of a version together.
 pub fn normalize(value: &str) -> String {
     // ASCII needs no Unicode case mapping (or its whole-string copy): fold each char as it is
     // pushed. Anything else lowercases once up front, keeping `str::to_lowercase`'s final-sigma rule.
@@ -73,7 +63,17 @@ pub fn normalize(value: &str) -> String {
     };
     let mut out = String::with_capacity(text.len());
     let mut gap = false;
-    for c in text.chars() {
+    let bytes = text.as_bytes();
+    for (i, c) in text.char_indices() {
+        // A single-digit minor also appears in IDs like claude-opus-4-6.
+        // Keep sizes separate in "Llama 3.1 405B" and "Qwen2.5-7B".
+        if (c == '.' || (c == '-' && !bytes.get(i + 2).is_some_and(u8::is_ascii_alphanumeric)))
+            && i > 0
+            && bytes[i - 1].is_ascii_digit()
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+        {
+            continue;
+        }
         if c.is_alphanumeric() {
             if gap && !out.is_empty() {
                 out.push(' ');
@@ -114,6 +114,9 @@ fn score_fields(tight: &str, terms: &[String], fields: &[&str]) -> Option<i64> {
             Some(PREFIX + EXACT + near)
         } else if packed.starts_with(tight) {
             Some(PREFIX + near)
+        } else if terms.len() > 1 && !versions_match(terms, &text) {
+            // "6sol" is a substring of "gpt56sol", but 6 is the minor version.
+            None
         } else if packed.contains(tight) {
             Some(CONTAINS + near)
         } else {
@@ -126,22 +129,24 @@ fn score_fields(tight: &str, terms: &[String], fields: &[&str]) -> Option<i64> {
     best
 }
 
-/// Reordered terms must still refer to the same field. Match a version
-/// from its first digit so `sol6` doesn't pick up `GPT-5.6 Sol`.
+fn versions_match(terms: &[String], text: &str) -> bool {
+    terms
+        .iter()
+        .filter(|term| term.starts_with(|c: char| c.is_ascii_digit()))
+        .all(|term| {
+            text.split(|c: char| !c.is_ascii_digit())
+                .any(|v| v.starts_with(term))
+        })
+}
+
+/// Reordered terms must still refer to the same field.
 fn reordered(terms: &[String], text: &str, packed: &str) -> Option<i64> {
     if terms.len() < 2 {
         return None;
     }
     let mut score = TERMS;
     for term in terms {
-        if term.starts_with(|c: char| c.is_ascii_digit()) {
-            if !packed
-                .split(|c: char| !c.is_ascii_digit())
-                .any(|v| v.starts_with(term))
-            {
-                return None;
-            }
-        } else if !packed.contains(term) {
+        if !packed.contains(term) {
             score = score.min(scattered(term, text)?.clamp(1, SCATTERED - 1));
         }
     }
