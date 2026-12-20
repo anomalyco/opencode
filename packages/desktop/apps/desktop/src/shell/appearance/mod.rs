@@ -214,7 +214,8 @@ fn may_need_custom_themes(id: &str) -> bool {
 /// Warms the process-wide `Pal` and `Kit` caches on the background `theme-warm` thread for this
 /// launch's actual saved theme, readability flag, and polarity first (also populating
 /// `SETTINGS_CACHE` off the main thread). Explicit light/dark schemes warm only the active
-/// polarity; `Scheme::System` warms the predicted polarity first and the opposite second.
+/// polarity; `Scheme::System` warms the predicted polarity first, skipping the opposite for the
+/// default `oc-2` theme and warming it second for other themes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn warm_launch_theme() {
     let env = adapter::launch_env();
@@ -247,8 +248,9 @@ pub(crate) fn warm_launch_theme() {
             let primary_dark = (env.saved_appearance_dark)().unwrap_or(true);
             #[cfg(not(target_os = "linux"))]
             let primary_dark = true;
-            for dark in [primary_dark, !primary_dark] {
-                session_view::palette::kit(&session_view::palette::pal(dark));
+            session_view::palette::kit(&session_view::palette::pal(primary_dark));
+            if !theme_id.is_empty() && theme_id != themes::DEFAULT {
+                session_view::palette::kit(&session_view::palette::pal(!primary_dark));
             }
         }
     }

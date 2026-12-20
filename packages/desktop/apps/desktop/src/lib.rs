@@ -638,8 +638,8 @@ pub fn run_native() {
     deep_links::take_startup(rune::extra_args());
     glyph_masks::start();
     // Warm the launch's actual saved theme and active polarity first on a background thread
-    // (skipping the unused polarity for explicit light/dark schemes and non-window `drive` runs).
-    if !drive {
+    // (skipping the unused polarity for explicit light/dark schemes, `drive`, and headless runs).
+    if !drive && !headless() {
         std::thread::Builder::new().name("theme-warm".into()).spawn(appearance::warm_launch_theme).ok();
     }
     opencode_kit::client::set_download_dir(dirs::downloads());
