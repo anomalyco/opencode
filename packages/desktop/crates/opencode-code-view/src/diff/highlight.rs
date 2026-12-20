@@ -2,7 +2,7 @@
 //! [`DiffHighlightProvider`] and byte-budgeted `Arc<str>` attached full-text LRU for [`DiffDocState`].
 
 use std::cell::RefCell;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,6 +37,41 @@ pub const ACTIVE_FULL_TEXT_BYTES: usize = MAX_FULL_TEXT_BYTES;
 /// diffs pass `MAX_FULL_TEXT_BYTES` to preserve revision-exact snapshots.
 pub const MAX_DEFERRED_FULL_TEXT_BYTES: usize = 256 * 1024;
 const MAX_SPARSE_DIFF_LINES: u32 = 16_384;
+const SMALL_SET_MAX: usize = 16;
+type ChunkKey = (u32, Side, u32);
+
+/// Small-size linear set (0 B heap for `<= SMALL_SET_MAX` entries) promoting to a `HashSet` above it.
+enum SeenChunks {
+    Inline { buf: [ChunkKey; SMALL_SET_MAX], len: usize },
+    Heap(HashSet<ChunkKey>),
+}
+
+impl SeenChunks {
+    fn new() -> Self {
+        Self::Inline { buf: [(0, Side::Old, 0); SMALL_SET_MAX], len: 0 }
+    }
+
+    fn insert(&mut self, key: ChunkKey) -> bool {
+        match self {
+            Self::Inline { buf, len } => {
+                if buf[..*len].contains(&key) {
+                    return false;
+                }
+                if *len < SMALL_SET_MAX {
+                    buf[*len] = key;
+                    *len += 1;
+                    return true;
+                }
+                let mut set = HashSet::with_capacity(SMALL_SET_MAX * 2);
+                set.extend(buf.iter().copied());
+                let inserted = set.insert(key);
+                *self = Self::Heap(set);
+                inserted
+            }
+            Self::Heap(set) => set.insert(key),
+        }
+    }
+}
 
 fn source_fingerprint(text: &str) -> (u64, usize) {
     let mut h = DefaultHasher::new();
@@ -199,7 +234,7 @@ impl DiffSyntaxData {
     pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) {
         self.recent = [None, None];
         let (doc_id, cid, epoch) = (self.doc.id(), self.content_id, settled_epoch());
-        let (mut seen, mut pending, mut budget) = (Vec::new(), Vec::new(), 96usize);
+        let (mut seen, mut pending, mut budget) = (SeenChunks::new(), Vec::new(), 96usize);
         for f in only.map_or(0..files.len(), |f| f..f.saturating_add(1).min(files.len())) {
             let Some(lang) = lang_for_path(files[f].path()) else { continue };
             for l in files[f].hunks.iter().flat_map(|h| &h.lines) {
@@ -208,8 +243,7 @@ impl DiffSyntaxData {
                 for side in [Side::Old, Side::New] {
                     let Some(n) = l.number(side) else { continue };
                     let (c, key) = (n.saturating_sub(1) / CHUNK_LINES, (f as u32, side, n.saturating_sub(1) / CHUNK_LINES));
-                    if seen.contains(&key) { continue; }
-                    seen.push(key);
+                    if !seen.insert(key) { continue; }
                     let src = self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s);
                     let (ch, pend) = fetch_chunk(doc_id, cid, f, &files[f], src, lang, side, c, None, true);
                     if let Some((base, cap)) = pend {
@@ -268,9 +302,16 @@ impl DiffSyntax {
         remove_diff_doc(d.doc.id());
         d.content_id = next_content_id();
         d.recent = [None, None];
+        let evicted_set = (!d.chunks.is_empty() && evicted.len() > SMALL_SET_MAX)
+            .then(|| evicted.iter().copied().collect::<HashSet<usize>>());
         let mut any = false;
         for (&(f, _, _), ch) in d.chunks.iter_mut() {
-            if f as usize == changed || evicted.contains(&(f as usize)) {
+            let fi = f as usize;
+            let hit = fi == changed
+                || evicted_set
+                    .as_ref()
+                    .map_or_else(|| evicted.contains(&fi), |set| set.contains(&fi));
+            if hit {
                 if !ch.is_pending() { *ch = ch.as_pending(); }
                 any = true;
             } else { any |= ch.is_pending(); }
