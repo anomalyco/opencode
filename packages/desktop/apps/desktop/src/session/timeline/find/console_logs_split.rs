@@ -1,11 +1,12 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("console_logs")]`) for `session_view`'s
-//! virtualized console log chunker (`tools/log.rs`), retained background-shell index and console
-//! view (`tools/console/shell_notice.rs`), and folded shell-command slot metrics
-//! (`tools/console/slot.rs`).
+//! virtualized console log chunker (`tools/log.rs`), background-shell `event_open` check and
+//! `shell_console` view (`tools/console/shell_notice.rs`; `FINISHED_INDEX` stays eager for exact
+//! `O(1)` `resolve_output`, `finished_stamp`, and `shell_event` tags), and folded shell-command
+//! slot metrics (`tools/console/slot.rs`).
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
 //! unsplit web builds bypass this module completely. `FindFeature::register` installs the
-//! `setup_waker` hook before Frame 0 so the first mounted log chunk, background-shell lookup,
+//! `setup_waker` hook before Frame 0 so the first mounted log chunk, open background-shell event check,
 //! shell-event console card, or decorated folded shell slot queues a single coalesced `jobs.poll`
 //! pass via `App::deliverer()`, downloads `console_logs`, installs the three `Copy` hook tables,
 //! advances the readiness tokens, touches `timeline_fx.expanded` if an `event_open` check was
@@ -376,6 +377,14 @@ fn needs_poll_step(st: Option<&ConsoleLogsSplit>, load_req: bool, retry_req: boo
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let (load_req, retry_req) = DetailsSplitBridge::console_logs_take_requests();
+    let stale_toast_req = DetailsSplitBridge::console_logs_take_stale_toast();
+    if stale_toast_req
+        && slot_ref(s).is_some_and(|st| matches!(st.phase, LoadPhase::Failed { stale: true }))
+    {
+        toast_load_failure(s, SURFACE_NAME, true);
+        wake_app(s);
+        return true;
+    }
     let now = tx.clock();
     if !needs_poll_step(slot_ref(s), load_req, retry_req, now) {
         if let Some(st) = slot_ref(s) && st.phase != LoadPhase::Initialized {

@@ -50,13 +50,6 @@ thread_local! {
 }
 
 pub(super) fn clear_on_rest() {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { clear_on_rest_impl() }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::clear_on_rest() }
-}
-
-fn clear_on_rest_impl() {
     let _ = FINISHED_INDEX.try_with(|cell| {
         if let Ok(mut list) = cell.try_borrow_mut() {
             list.clear();
@@ -68,13 +61,6 @@ fn clear_on_rest_impl() {
 /// Approximate index-owned heap bytes (excluding `Arc<ShellFinished>` payloads owned by the
 /// transcript and already accounted for by `Finished::heap_bytes`).
 pub(super) fn cache_bytes() -> usize {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { cache_bytes_impl() }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::cache_bytes() }
-}
-
-fn cache_bytes_impl() -> usize {
     FINISHED_INDEX
         .try_with(|cell| {
             let Ok(list) = cell.try_borrow() else { return 0 };
@@ -102,7 +88,7 @@ fn ensure_rest_hook() {
     INDEX_REST_HOOK.with(|done| {
         if !done.get() {
             done.set(true);
-            rune::register_thread_rest_hook(clear_on_rest_impl);
+            rune::register_thread_rest_hook(clear_on_rest);
         }
     });
 }
@@ -140,17 +126,6 @@ pub(crate) fn lookup_finished<S: TimelineHost>(
     if shell_id.is_empty() || session.is_empty() {
         return None;
     }
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { lookup_finished_impl(s, session, shell_id) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::lookup_finished(s, session, shell_id) }
-}
-
-fn lookup_finished_impl<S: TimelineHost>(
-    s: &S,
-    session: &str,
-    shell_id: &str,
-) -> Option<Arc<ShellFinished>> {
     // Keyed on `transcript_version` because `TimelineHost` exposes no notice-only version
     // guaranteed to advance across append, cold-chunk hydrate, merge_listed, and truncate.
     let from_transcript = match s.transcript_version(session) {
@@ -321,6 +296,7 @@ pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         if !exp.any_open_shell_key(shell_id, |k| item_key_visible(exp, k)) {
+            split_bridge::forget_event_keys(session, shell_id);
             return false;
         }
         split_bridge::event_open(s, session, shell_id)
@@ -374,6 +350,19 @@ pub(super) fn current_output_shared<'a, S: TimelineHost>(
     session: Option<&str>,
     c: &Call<'a>,
 ) -> SharedOutput<'a> {
+    let out = current_output_shared_inner(s, session, c);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !out.as_str().is_empty() && out.as_str() != "\n" {
+        split_bridge::note_open_call(s, session, c);
+    }
+    out
+}
+
+fn current_output_shared_inner<'a, S: TimelineHost>(
+    s: &'a S,
+    session: Option<&str>,
+    c: &Call<'a>,
+) -> SharedOutput<'a> {
     if let Some((id, _)) = follow(c, |_| false) {
         match resolve_output(s, session, Some(id), None) {
             ResolvedShellOutput::Live(live) => return SharedOutput::Borrowed(Cow::Borrowed(live), None),
@@ -395,6 +384,8 @@ pub(super) fn current_output_len<S: TimelineHost>(
     session: Option<&str>,
     c: &Call<'_>,
 ) -> usize {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split_bridge::sync_call_state(s, session, c);
     if let Some((id, _)) = follow(c, |_| false) {
         match resolve_output(s, session, Some(id), None) {
             ResolvedShellOutput::Live(live) => return live.len(),
@@ -487,18 +478,14 @@ mod split_bridge {
     use std::any::Any;
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::Arc;
 
-    use opencode_kit::model::ShellFinished;
     use rune::{El, col};
 
     use super::super::{ConsoleFold, console_shell};
-    use super::{
-        ShellConsoleSpec, cache_bytes_impl, clear_on_rest_impl, event_open_impl,
-        lookup_finished_impl, shell_console_impl,
-    };
+    use super::{Call, ShellConsoleSpec, event_open_impl, shell_console_impl};
     use crate::TimelineHost;
     use crate::diagram::DetailsSplitBridge;
+    use crate::disclosure::Disclosure;
     use crate::palette::Pal;
     use crate::tools::log;
 
@@ -506,9 +493,6 @@ mod split_bridge {
 
     #[derive(Clone, Copy)]
     struct ShellNoticeHooks {
-        clear_on_rest: fn(),
-        cache_bytes: fn() -> usize,
-        lookup_finished: fn(&dyn Any, &str, &str) -> Option<Arc<ShellFinished>>,
         event_open: fn(&dyn Any, &str, &str) -> bool,
         shell_console: fn(&dyn Any, &Pal, ShellConsoleSpec<'_>, CopyAction, CopyAction) -> El,
     }
@@ -517,19 +501,21 @@ mod split_bridge {
         static HOOKS: Cell<Option<ShellNoticeHooks>> = const { Cell::new(None) };
     }
 
+    fn call_is_open<S: TimelineHost>(s: &S, c: &Call<'_>) -> bool {
+        s.expanded()
+            .get_prefixed("tool:", c.id)
+            .map_or_else(|| crate::tools::default_open(s, c), Disclosure::is_open)
+    }
+
+    fn shell_key_id(card_id: &str) -> &str {
+        card_id.rsplit_once(":sh:").map_or(card_id, |(_, id)| id)
+    }
+
     fn wrap_copy<S: TimelineHost>(f: impl Fn(&mut S) -> Option<String> + 'static) -> CopyAction {
         Rc::new(move |host: &mut dyn Any| {
             let s = host.downcast_mut::<S>()?;
             f(s)
         })
-    }
-
-    fn lookup_finished_hook<S: TimelineHost>(
-        h: &dyn Any,
-        session: &str,
-        shell_id: &str,
-    ) -> Option<Arc<ShellFinished>> {
-        h.downcast_ref::<S>().and_then(|s| lookup_finished_impl(s, session, shell_id))
     }
 
     fn event_open_hook<S: TimelineHost>(h: &dyn Any, session: &str, shell_id: &str) -> bool {
@@ -557,45 +543,52 @@ mod split_bridge {
         #[doc(hidden)]
         pub fn console_logs_install_shell_notice<S: TimelineHost>() {
             HOOKS.set(Some(ShellNoticeHooks {
-                clear_on_rest: clear_on_rest_impl,
-                cache_bytes: cache_bytes_impl,
-                lookup_finished: lookup_finished_hook::<S>,
                 event_open: event_open_hook::<S>,
                 shell_console: shell_console_hook::<S>,
             }));
         }
     }
 
-    #[inline]
-    pub(super) fn clear_on_rest() {
-        if let Some(h) = HOOKS.get() {
-            (h.clear_on_rest)();
+    pub(super) fn sync_call_state<S: TimelineHost>(s: &S, session: Option<&str>, c: &Call<'_>) {
+        if HOOKS.get().is_some() || !log::split_bridge::has_seen() {
+            return;
+        }
+        if call_is_open(s, c) {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'm', "", c.id));
+        } else {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(
+                b'l',
+                session.unwrap_or(""),
+                c.id,
+            ));
         }
     }
 
-    #[inline]
-    pub(super) fn cache_bytes() -> usize {
-        HOOKS.get().map_or(0, |h| (h.cache_bytes)())
-    }
-
-    pub(super) fn lookup_finished<S: TimelineHost>(
-        s: &S,
-        session: &str,
-        shell_id: &str,
-    ) -> Option<Arc<ShellFinished>> {
-        if let Some(h) = HOOKS.get() {
-            return (h.lookup_finished)(s, session, shell_id);
+    pub(super) fn note_open_call<S: TimelineHost>(s: &S, session: Option<&str>, c: &Call<'_>) {
+        if HOOKS.get().is_none() && call_is_open(s, c) {
+            log::split_bridge::request_load_for_key(log::split_bridge::hash_key(
+                b'l',
+                session.unwrap_or(""),
+                c.id,
+            ));
         }
-        log::split_bridge::defer_load();
-        None
     }
 
     pub(super) fn event_open<S: TimelineHost>(s: &S, session: &str, shell_id: &str) -> bool {
         if let Some(h) = HOOKS.get() {
             return (h.event_open)(s, session, shell_id);
         }
-        log::split_bridge::defer_event_open();
+        log::split_bridge::defer_event_open_for_key(log::split_bridge::hash_key(
+            b'e', session, shell_id,
+        ));
         false
+    }
+
+    pub(super) fn forget_event_keys(session: &str, shell_id: &str) {
+        if HOOKS.get().is_none() && log::split_bridge::has_seen() {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'e', session, shell_id));
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'c', session, shell_id));
+        }
     }
 
     pub(super) fn shell_console<S: TimelineHost>(
@@ -608,11 +601,22 @@ mod split_bridge {
         if let Some(h) = HOOKS.get() {
             return (h.shell_console)(s, p, spec, wrap_copy(copy_command), wrap_copy(copy_output));
         }
+        let key = log::split_bridge::hash_key(b'c', spec.session, shell_key_id(spec.card_id));
+        let open = s.expanded().contains(spec.card_id);
+        if !open {
+            log::split_bridge::forget_seen(key);
+        }
         let has_content = spec.command.is_some_and(|c| !c.is_empty())
             || spec.body.is_some_and(|b| !b.is_empty())
             || spec.empty_label.is_some_and(|n| !n.is_empty());
         let stack = if has_content {
-            log::split_bridge::unloaded_shell_body(p, spec.command, spec.body, spec.empty_label)
+            log::split_bridge::unloaded_shell_body(
+                p,
+                spec.command,
+                spec.body,
+                spec.empty_label,
+                open.then_some(key),
+            )
         } else {
             col().key("bash-body").w_full()
         };

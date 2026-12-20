@@ -1,14 +1,18 @@
 //! Safe function-pointer hook table, load-state tracking, and unloaded placeholders for the
 //! `#[rune::split("console_logs")]` WebAssembly chunk (`tools/log.rs`, `tools/console/slot.rs`,
-//! and `tools/console/shell_notice.rs`'s finished-shell index, event-open check, and console view).
+//! and `tools/console/shell_notice.rs`'s `event_open` check and `shell_console` view; the small
+//! `FINISHED_INDEX` lookup stays eager so `resolve_output`, `finished_stamp`, and `shell_event`
+//! status tags remain exact and `O(1)` before load or after failure).
 //!
 //! Inherits `#![forbid(unsafe_code)]` from `session_view`'s crate root. Installed once from
 //! `apps/desktop` via `DetailsSplitBridge::console_logs_install_*` after `console_logs` loads so
-//! unloaded Frame-0 builds retain zero static edges into `LOG_CACHE`, `FINISHED_INDEX`, `LAST_SLOT`,
-//! chunk scanning, `tools::plain::linked`, or `timeline::shell_event_row_shape`.
+//! unloaded Frame-0 builds retain zero static edges into `LOG_CACHE`, `LAST_SLOT`, chunk scanning,
+//! `tools::plain::linked`, or `timeline::shell_event_row_shape`.
 
-use std::any::Any;
-use std::cell::Cell;
+use std::any::{Any, TypeId};
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -25,6 +29,7 @@ const SAMPLE_BYTES: usize = 4096;
 const DEFAULT_LINE_H: f32 = 20.0;
 const SHELL_PAD_Y: f32 = 10.0;
 const SHELL_MIN_H: f32 = 40.0;
+const MAX_FAILED_SEEN: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum ConsoleLogsLoadState {
@@ -46,6 +51,7 @@ struct LogRowsArgs<'a> {
 
 #[derive(Clone, Copy)]
 struct LogHooks {
+    host: TypeId,
     cache_bytes: fn() -> usize,
     rest_trim: fn(bool),
     rows_shared: fn(&Pal, LogRowsArgs<'_>) -> El,
@@ -62,11 +68,28 @@ thread_local! {
     static HOST_WIRE_RECOVERY: Cell<Option<fn(El, bool) -> El>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
+    static STALE_TOAST_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_EVENT_OPEN: Cell<bool> = const { Cell::new(false) };
+    static HAS_SEEN: Cell<bool> = const { Cell::new(false) };
+    static SEEN_KEYS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+fn clear_seen() {
+    HAS_SEEN.set(false);
+    SEEN_KEYS.with(|cell| {
+        if let Ok(mut keys) = cell.try_borrow_mut() {
+            keys.clear();
+            keys.shrink_to_fit();
+        }
+    });
 }
 
 fn set_load_state(next: ConsoleLogsLoadState) {
+    if next == ConsoleLogsLoadState::Ready {
+        clear_seen();
+        STALE_TOAST_REQ.set(false);
+    }
     if LOAD_STATE.replace(next) != next {
         MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
         READY_GEN.with(Tracked::touch);
@@ -123,12 +146,18 @@ impl DetailsSplitBridge {
     #[doc(hidden)]
     #[inline]
     pub fn console_logs_has_request() -> bool {
-        LOAD_REQ.get() || RETRY_REQ.get()
+        LOAD_REQ.get() || RETRY_REQ.get() || STALE_TOAST_REQ.get()
     }
 
     #[doc(hidden)]
     pub fn console_logs_take_requests() -> (bool, bool) {
         (LOAD_REQ.replace(false), RETRY_REQ.replace(false))
+    }
+
+    #[doc(hidden)]
+    #[inline]
+    pub fn console_logs_take_stale_toast() -> bool {
+        STALE_TOAST_REQ.replace(false)
     }
 
     #[doc(hidden)]
@@ -139,7 +168,10 @@ impl DetailsSplitBridge {
 
     #[doc(hidden)]
     pub fn console_logs_install_log<S: TimelineHost>() -> (bool, bool) {
+        clear_seen();
+        STALE_TOAST_REQ.set(false);
         HOOKS.set(Some(LogHooks {
+            host: TypeId::of::<S>(),
             cache_bytes: super::cache_bytes_impl,
             rest_trim: super::rest_trim_impl,
             rows_shared: rows_shared_hook::<S>,
@@ -155,12 +187,88 @@ fn subscribe_ready() {
     MEMO_GEN.with(rune::memo::track_generation);
 }
 
-fn request_load() {
-    if LOAD_STATE.get() == ConsoleLogsLoadState::Idle
-        && !LOAD_REQ.replace(true)
-        && let Some(wake) = HOST_WAKE.get()
-    {
+pub(in crate::tools) fn hash_key(tag: u8, a: &str, b: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    tag.hash(&mut h);
+    a.hash(&mut h);
+    b.hash(&mut h);
+    h.finish()
+}
+
+#[inline]
+pub(in crate::tools) fn has_seen() -> bool {
+    HAS_SEEN.get()
+}
+
+fn remember_seen(key: u64) -> bool {
+    SEEN_KEYS.with(|cell| {
+        let Ok(mut keys) = cell.try_borrow_mut() else { return false };
+        if keys.contains(&key) || keys.len() >= MAX_FAILED_SEEN {
+            return false;
+        }
+        keys.push(key);
+        HAS_SEEN.set(true);
+        true
+    })
+}
+
+pub(in crate::tools) fn forget_seen(key: u64) {
+    if !HAS_SEEN.get() {
+        return;
+    }
+    SEEN_KEYS.with(|cell| {
+        if let Ok(mut keys) = cell.try_borrow_mut()
+            && let Some(pos) = keys.iter().position(|&k| k == key)
+        {
+            keys.swap_remove(pos);
+            if keys.is_empty() {
+                HAS_SEEN.set(false);
+            }
+        }
+    });
+}
+
+fn wake_host() {
+    if let Some(wake) = HOST_WAKE.get() {
         wake();
+    }
+}
+
+fn request_load_idle() {
+    if LOAD_STATE.get() == ConsoleLogsLoadState::Idle && !LOAD_REQ.replace(true) {
+        wake_host();
+    }
+}
+
+pub(in crate::tools) fn request_load_for_key(key: u64) {
+    let state = LOAD_STATE.get();
+    if state == ConsoleLogsLoadState::Ready {
+        return;
+    }
+    let is_new = remember_seen(key);
+    match state {
+        ConsoleLogsLoadState::Idle => {
+            if !LOAD_REQ.replace(true) {
+                wake_host();
+            }
+        }
+        ConsoleLogsLoadState::Failed { stale: false } if is_new => {
+            // View-safe retry: leave `LOAD_STATE` / `Tracked` untouched during `view()`;
+            // `console_logs_split::poll` transitions to `Loading` and invokes `slot.retry(tx)`.
+            let had_retry = RETRY_REQ.replace(true);
+            LOAD_REQ.set(true);
+            if !had_retry {
+                wake_host();
+            }
+        }
+        ConsoleLogsLoadState::Failed { stale: true } if is_new => {
+            if !STALE_TOAST_REQ.replace(true) {
+                wake_host();
+            }
+        }
+        ConsoleLogsLoadState::Loading
+        | ConsoleLogsLoadState::Ready
+        | ConsoleLogsLoadState::Failed { .. } => {}
     }
 }
 
@@ -171,20 +279,24 @@ fn request_retry() {
     RETRY_REQ.set(true);
     LOAD_REQ.set(true);
     set_load_state(ConsoleLogsLoadState::Loading);
-    if let Some(wake) = HOST_WAKE.get() {
-        wake();
-    }
+    wake_host();
 }
 
-pub(in crate::tools) fn defer_load() {
+fn defer_load() {
     subscribe_ready();
     DEFERRED_RENDERED.set(true);
-    request_load();
+    request_load_idle();
 }
 
-pub(in crate::tools) fn defer_event_open() {
+pub(in crate::tools) fn defer_load_for_key(key: u64) {
+    subscribe_ready();
+    DEFERRED_RENDERED.set(true);
+    request_load_for_key(key);
+}
+
+pub(in crate::tools) fn defer_event_open_for_key(key: u64) {
     DEFERRED_EVENT_OPEN.set(true);
-    defer_load();
+    defer_load_for_key(key);
 }
 
 #[inline]
@@ -199,7 +311,7 @@ pub(super) fn rest_trim(full_rest: bool) {
     }
 }
 
-pub(super) fn rows_shared(
+pub(super) fn rows_shared<S: TimelineHost>(
     p: &Pal,
     raw: &str,
     shared: Option<Arc<str>>,
@@ -208,7 +320,9 @@ pub(super) fn rows_shared(
     linked: bool,
     height: f32,
 ) -> El {
-    if let Some(h) = HOOKS.get() {
+    if let Some(h) = HOOKS.get()
+        && h.host == TypeId::of::<S>()
+    {
         let args = LogRowsArgs { raw, shared, font, ink, linked, height };
         return (h.rows_shared)(p, args);
     }
@@ -220,8 +334,10 @@ pub(super) fn rows_shared(
     unloaded_log_box(p, "log-rows", lines, est_h, height)
 }
 
-pub(super) fn error(p: &Pal, raw: &str) -> El {
-    if let Some(h) = HOOKS.get() {
+pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    if let Some(h) = HOOKS.get()
+        && h.host == TypeId::of::<S>()
+    {
         return (h.error)(p, raw);
     }
     if raw.strip_suffix('\n').unwrap_or(raw).is_empty() {
@@ -239,6 +355,7 @@ pub(in crate::tools) fn unloaded_shell_body(
     command: Option<&str>,
     body: Option<&str>,
     empty_label: Option<&str>,
+    retry_key: Option<u64>,
 ) -> El {
     let cmd_h = if command.is_some_and(|c| !c.is_empty()) { SHELL_MIN_H } else { 0.0 };
     let (body_lines, body_h) = match body.filter(|b| !b.is_empty()) {
@@ -251,7 +368,10 @@ pub(in crate::tools) fn unloaded_shell_body(
     };
     let total_h = (cmd_h + body_h).clamp(SHELL_MIN_H, MAX_LOG_H);
     let lines = (body_lines + usize::from(cmd_h > 0.0)).max(1);
-    defer_load();
+    match retry_key {
+        Some(key) => defer_load_for_key(key),
+        None => defer_load(),
+    }
     let failed = matches!(LOAD_STATE.get(), ConsoleLogsLoadState::Failed { .. });
     let min_h = if failed { SHELL_MIN_H } else { total_h };
     let inner_h = (total_h - 2.0 * SHELL_PAD_Y).max(DEFAULT_LINE_H);

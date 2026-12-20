@@ -346,7 +346,7 @@ fn rows_shared<S: TimelineHost>(
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { rows_shared_impl::<S>(p, raw, shared, font, ink, linked, height) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::rows_shared(p, raw, shared, font, ink, linked, height) }
+    { split_bridge::rows_shared::<S>(p, raw, shared, font, ink, linked, height) }
 }
 
 fn rows_shared_impl<S: TimelineHost>(
@@ -380,7 +380,7 @@ pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { error_impl::<S>(p, raw) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::error(p, raw) }
+    { split_bridge::error::<S>(p, raw) }
 }
 
 fn error_impl<S: TimelineHost>(p: &Pal, raw: &str) -> El {

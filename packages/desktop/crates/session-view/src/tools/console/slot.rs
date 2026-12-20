@@ -283,7 +283,7 @@ mod split_bridge {
         if let Some(h) = HOOKS.get() {
             return (h.measure)(id, area_key, exact_when_held);
         }
-        log::split_bridge::defer_load();
+        log::split_bridge::defer_load_for_key(log::split_bridge::hash_key(b'm', "", id));
         None
     }
 }
