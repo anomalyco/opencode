@@ -8,8 +8,11 @@ use rune::{El, TextEdit, Tx, Waker};
 use crate::slash::{CommandRead, SlashHost};
 use crate::{App, Route};
 
-use super::host::{AutomationsHost, ListedServer, PollInputs, SharedCommand};
-use super::{DELETE_OVERLAY_ID, State, cancel_delete, delete_dialog, edit, source, toggle};
+use opencode_feature_automations::edit;
+use opencode_feature_automations::host::{AutomationsHost, ListedServer, PollInputs, SharedCommand};
+use opencode_feature_automations::{DELETE_OVERLAY_ID, State};
+
+use super::split::{self, AUTOMATIONS_SPLIT};
 
 pub(crate) static AUTOMATIONS: Slot<State> = Slot::new();
 
@@ -263,40 +266,45 @@ impl Feature<App> for AutomationsFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&AUTOMATIONS_SPLIT);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&AUTOMATIONS);
+        builder.add_setup("automations.split_waker", |s, w| {
+            rune::split::set_stale_build_waker(w.clone());
+            s.kernel
+                .slots
+                .get_or_default_mut_untracked(&AUTOMATIONS_SPLIT)
+                .set_waker(w);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            split::init_eager(s);
+        });
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "automations.open",
                 opencode_i18n::key!("automations.title"),
                 crate::commands::order::AUTOMATIONS,
-                |s, tx| toggle(s, tx),
+                super::toggle,
             )
             .section("view"),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(DELETE_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    delete_dialog::view(s, p, cx)
+                    split::render_delete_overlay(s, cx)
                 })
-                .with_dismiss(|s, tx| {
-                    cancel_delete(s, tx);
-                }),
+                .with_dismiss(split::dismiss_delete_overlay),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(edit::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    edit::view(s, p, cx)
+                    split::render_edit_overlay(s, cx)
                 })
-                .with_dismiss(|s, tx| {
-                    edit::close(s, tx);
-                }),
+                .with_dismiss(split::dismiss_edit_overlay),
         );
         builder.schedule(
             crate::tick::stage::REACT_SHELL,
             "automations.poll",
-            |s, now, tx| source::poll(s, now, tx),
+            split::poll_system,
         );
     }
 }
