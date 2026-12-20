@@ -1,0 +1,245 @@
+//! Post-render memo-version rekeying and payload hashing for [`super::render_opt_lazy_impl`].
+//!
+//! A surface's recorded `half.reads` vector starts empty on first mount (and after VM adopt or
+//! cache prune) and changes whenever a render branch starts or stops reading a `cx::Dep`. Hashing
+//! the pre-render `dep_stamp` directly into `rune::memo::memo_with_hash` guaranteed a redundant
+//! second render on the very next pass even when zero inputs changed. Instead, each active
+//! `(plugins_id, vm_id, scope_hash, virtual_row, surface)` slot maps `(base_version, dep_stamp)`
+//! to a monotonic `u64` memo version and rekeys that entry in place to the post-render `dep_stamp`
+//! once a successful render finishes.
+
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use rune_psychoscript::Data;
+use rustc_hash::FxHashMap;
+
+/// Maximum cached surface slots on the UI thread before evicting the oldest half by touch clock.
+const MAX_ENTRIES: usize = 1024;
+/// Maximum distinct `(plugins_id, vm_id, scope_hash, virtual_row)` buckets before pruning.
+const MAX_BUCKETS: usize = 256;
+
+/// `(Tracked::id(&app.plugins), vm_id, scope_hash, virtual_row)` identifying one `MemoCache` scope.
+type Bucket = (u64, u64, u64, u64);
+/// `(stamp_surface_deps, optional settings-page updater progress revision)`.
+pub(super) type DepStamp = (u64, Option<u64>);
+
+#[derive(Clone, Copy)]
+struct Slot {
+    bucket: Bucket,
+    pass: u64,
+}
+
+enum Lookup {
+    SamePass,
+    Hit(u64),
+    Miss(u64),
+}
+
+/// Active surface memo lookup bound to a single `render_opt_lazy_impl` call.
+#[derive(Clone, Copy)]
+pub(super) struct Lease {
+    slot: Option<Slot>,
+    base: u64,
+    pub(super) version: u64,
+    matched: bool,
+}
+
+impl Lease {
+    /// Stores `(base, dep) -> version` when the initial lookup missed so the built subtree (or
+    /// cached error card) stays reusable until inputs change.
+    pub(super) fn store_if_missed(self, surface: &str, dep: DepStamp) {
+        if !self.matched && let Some(slot) = self.slot {
+            CACHE.with_borrow_mut(|c| c.store(slot, surface, self.base, dep, self.version));
+        }
+    }
+
+    /// Rekeys the slot to the post-render `dep_after` stamp while keeping `version`, matching the
+    /// entry just stored in `MemoCache` even when `half.reads` was newly populated or reshaped.
+    pub(super) fn rekey(self, surface: &str, prev_dep: DepStamp, dep_after: DepStamp) {
+        if (!self.matched || dep_after != prev_dep) && let Some(slot) = self.slot {
+            CACHE.with_borrow_mut(|c| c.store(slot, surface, self.base, dep_after, self.version));
+        }
+    }
+
+    /// Drops any cached stamp for this surface once it permanently fails.
+    pub(super) fn remove(self, surface: &str) {
+        if let Some(slot) = self.slot {
+            CACHE.with_borrow_mut(|c| c.remove(slot.bucket, surface));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    base: u64,
+    dep: DepStamp,
+    version: u64,
+    pass: u64,
+    touch: u64,
+}
+
+#[derive(Default)]
+struct Cache {
+    buckets: FxHashMap<Bucket, FxHashMap<String, Entry>>,
+    total: usize,
+    clock: u64,
+    version: u64,
+}
+
+#[inline]
+fn bump(counter: &mut u64) -> u64 {
+    *counter = counter.wrapping_add(1).max(1);
+    *counter
+}
+
+impl Cache {
+    fn resolve(&mut self, slot: Slot, surface: &str, base: u64, dep: DepStamp) -> Lookup {
+        if let Some(entry) = self.buckets.get_mut(&slot.bucket).and_then(|m| m.get_mut(surface)) {
+            if entry.pass == slot.pass {
+                return Lookup::SamePass;
+            }
+            if entry.base == base && entry.dep == dep {
+                entry.pass = slot.pass;
+                entry.touch = bump(&mut self.clock);
+                return Lookup::Hit(entry.version);
+            }
+        }
+        Lookup::Miss(bump(&mut self.version))
+    }
+
+    fn store(&mut self, slot: Slot, surface: &str, base: u64, dep: DepStamp, version: u64) {
+        let touch = bump(&mut self.clock);
+        if let Some(map) = self.buckets.get_mut(&slot.bucket)
+            && let Some(entry) = map.get_mut(surface)
+        {
+            entry.base = base;
+            entry.dep = dep;
+            entry.version = version;
+            entry.pass = slot.pass;
+            entry.touch = touch;
+            return;
+        }
+        if self.total >= MAX_ENTRIES || self.buckets.len() >= MAX_BUCKETS {
+            self.evict_stale();
+        }
+        let entry = Entry { base, dep, version, pass: slot.pass, touch };
+        if self
+            .buckets
+            .entry(slot.bucket)
+            .or_default()
+            .insert(surface.to_owned(), entry)
+            .is_none()
+        {
+            self.total += 1;
+        }
+    }
+
+    fn remove(&mut self, bucket: Bucket, surface: &str) {
+        let empty = self.buckets.get_mut(&bucket).is_some_and(|map| {
+            if map.remove(surface).is_some() {
+                self.total = self.total.saturating_sub(1);
+            }
+            map.is_empty()
+        });
+        if empty {
+            self.buckets.remove(&bucket);
+        }
+    }
+
+    fn evict_stale(&mut self) {
+        let keep = self.total / 2;
+        if keep == 0 {
+            self.buckets.clear();
+            self.total = 0;
+            return;
+        }
+        let mut touches = Vec::with_capacity(self.total);
+        for map in self.buckets.values() {
+            touches.extend(map.values().map(|e| e.touch));
+        }
+        let drop_count = touches.len().saturating_sub(keep);
+        if drop_count == 0 {
+            return;
+        }
+        let (_, cutoff, _) = touches.select_nth_unstable(drop_count);
+        let cutoff = *cutoff;
+        let mut kept = 0usize;
+        self.buckets.retain(|_, map| {
+            map.retain(|_, e| e.touch > cutoff);
+            kept += map.len();
+            !map.is_empty()
+        });
+        self.total = kept;
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+
+/// Resolves a memo version for `(plugins_id, vm_id, surface)` in the active non-verifying
+/// `MemoCache` scope with zero heap allocation on hits. Falls back to hashing `dep` into `h`
+/// for `window:` surfaces, calls outside a memo build (including debug verification probes), or
+/// duplicate keys within the same `MemoCache` pass (which Rune skips storing).
+pub(super) fn begin(
+    is_window: bool,
+    plugins_id: u64,
+    vm_id: Option<u64>,
+    surface: &str,
+    h: &mut DefaultHasher,
+    dep: DepStamp,
+) -> Lease {
+    let base = h.finish();
+    let slot = if is_window {
+        None
+    } else {
+        vm_id.zip(rune::memo::build_scope_pass()).map(|(vid, (pass, scope, row))| Slot {
+            bucket: (plugins_id, vid, scope, row),
+            pass,
+        })
+    };
+    if let Some(slot) = slot {
+        match CACHE.with_borrow_mut(|c| c.resolve(slot, surface, base, dep)) {
+            Lookup::Hit(version) => return Lease { slot: Some(slot), base, version, matched: true },
+            Lookup::Miss(version) => return Lease { slot: Some(slot), base, version, matched: false },
+            Lookup::SamePass => {}
+        }
+    }
+    dep.hash(h);
+    Lease { slot: None, base, version: h.finish(), matched: false }
+}
+
+/// Zero-allocation structural hash of a `Data` payload (replaces `format!("{props:?}")`).
+pub(crate) fn hash_data(d: &Data, h: &mut impl Hasher) {
+    match d {
+        Data::Nil => 0u8.hash(h),
+        Data::Bool(b) => (1u8, b).hash(h),
+        Data::Integer(i) => (2u8, i).hash(h),
+        Data::Number(n) => {
+            let bits = if *n == 0.0 {
+                0.0f64.to_bits()
+            } else if n.is_nan() {
+                f64::NAN.to_bits()
+            } else {
+                n.to_bits()
+            };
+            (3u8, bits).hash(h);
+        }
+        Data::String(s) => (4u8, s).hash(h),
+        Data::Bytes(b) => (5u8, b).hash(h),
+        Data::List(items) => {
+            (6u8, items.len()).hash(h);
+            for item in items {
+                hash_data(item, h);
+            }
+        }
+        Data::Map(fields) => {
+            (7u8, fields.len()).hash(h);
+            for (k, v) in fields {
+                k.hash(h);
+                hash_data(v, h);
+            }
+        }
+    }
+}
