@@ -377,9 +377,10 @@ fi
 #   - Apple silicon: compact unwind (__unwind_info) instead of per-function DWARF __eh_frame
 #     (9.5 MiB of a thin-LTO build; checked by `--unwind-check` in smoke-app.sh). Intel keeps DWARF.
 #   - All macOS targets: `-Zshare-generics=yes` on non-fat-LTO units.
-# Respect a caller-supplied RUSTC_WRAPPER; opt out via OPENCODE_RUNE_COMPACT_UNWIND=0 and/or
+# Respect caller-supplied RUSTC_WRAPPER (including empty `RUSTC_WRAPPER=""`) and
+# CARGO_BUILD_RUSTC_WRAPPER; opt out via OPENCODE_RUNE_COMPACT_UNWIND=0 and/or
 # OPENCODE_RUNE_SHARE_GENERICS=0.
-if [ -z "${RUSTC_WRAPPER:-}" ]; then
+if [ -z "${RUSTC_WRAPPER+x}" ] && [ -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]; then
   if [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = 1 ] || { [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = 1 ] && [ "$target_triple" = aarch64-apple-darwin ]; }; then
     export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
   fi
