@@ -81,6 +81,39 @@ test.each(["show", "hide"] as const)("tools setting %s controls tool and skill t
   }
 })
 
+test("shows a user shell turn while tools are hidden", async () => {
+  const app = await setup({ tools: "hide" })
+  try {
+    app.footer.append({
+      kind: "tool",
+      text: "running shell",
+      phase: "start",
+      source: "tool",
+      tool: "shell",
+      partID: "shell:sh_1",
+      shell: { command: "echo hi" },
+      toolState: "running",
+    })
+    app.footer.append({
+      kind: "tool",
+      text: "hi\n",
+      phase: "progress",
+      source: "tool",
+      tool: "shell",
+      partID: "shell:sh_1",
+      shell: { command: "echo hi" },
+      toolState: "completed",
+    })
+    await app.footer.idle()
+    const text = app.externalOutput.takeText()
+    expect(text).toContain("echo hi")
+    expect(text).toContain("hi")
+  } finally {
+    app.footer.destroy()
+    app.renderer.destroy()
+  }
+})
+
 test("falls back only when no agent is selected", () => {
   const agents: RunAgent[] = [
     { id: "task", name: "Task", mode: "subagent", hidden: false },

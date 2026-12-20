@@ -1204,7 +1204,9 @@ export class RunFooter implements FooterApi {
   }
 }
 
+// `!` shell turns (`shell:` parts) are commands the user typed, not model tool calls, so they always show.
 function toolTranscript(commit: StreamCommit) {
+  if (commit.partID?.startsWith("shell:")) return false
   return commit.kind === "tool" || commit.partID?.startsWith("skill:")
 }
 
