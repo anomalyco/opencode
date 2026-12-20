@@ -17,17 +17,62 @@
 # Panics still unwind and are caught (catch_unwind, a thread's join); crash reports and samplers
 # walk frame pointers and the compact table.
 #
+# Also enables `-Zshare-generics=yes` on non-fat-LTO units so downstream crates reuse upstream
+# monomorphizations instead of emitting duplicate copies when `incremental = false` (such as
+# `release-quick`, `release-thin`, `perf`, and external deps). Opt out via
+# `OPENCODE_RUNE_SHARE_GENERICS=0` (and `OPENCODE_RUNE_COMPACT_UNWIND=0` for the unwind flags).
+#
 # -Z needs RUSTC_BOOTSTRAP. It is set for cargo's own compile units only (they carry
 # `-C metadata=`), never for the probes build scripts run to find out whether the compiler is a
 # nightly: those must keep answering "stable", or crates switch to unstable code paths.
 rustc=$1
 shift
 unit=0
+fat_lto=0
+has_share_generics=0
+target=
 previous=
 for arg in "$@"; do
-  case "$previous $arg" in "-C metadata="*) unit=1 ;; esac
-  case "$arg" in -Cmetadata=*) unit=1 ;; esac
-  previous=$arg
+  case "$previous $arg" in
+    "-C metadata="*) unit=1 ;;
+    "-C lto" | "-C lto=fat" | "-C lto=yes" | "-C lto=y" | "-C lto=true" | "-C lto=on") fat_lto=1 ;;
+    "-C lto="*) fat_lto=0 ;;
+    "-Z share-generics" | "-Z share-generics="*) has_share_generics=1 ;;
+  esac
+  if [ "$previous" = --target ]; then
+    target=$arg
+  fi
+  case "$arg" in
+    -Cmetadata=*) unit=1 ;;
+    -Clto | -Clto=fat | -Clto=yes | -Clto=y | -Clto=true | -Clto=on) fat_lto=1 ;;
+    -Clto=*) fat_lto=0 ;;
+    -Zshare-generics | -Zshare-generics=*) has_share_generics=1 ;;
+    --target=*) target=${arg#--target=} ;;
+  esac
+  if [ "$previous" = -C ] || [ "$previous" = -Z ] || [ "$previous" = --target ]; then
+    previous=
+  else
+    previous=$arg
+  fi
 done
 [ "$unit" = 1 ] || exec "$rustc" "$@"
-RUSTC_BOOTSTRAP=1 exec "$rustc" "$@" -Zuse-sync-unwind=yes -Cllvm-args=--emit-compact-unwind-non-canonical
+extra=()
+if [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = 1 ]; then
+  is_darwin_arm64=0
+  case "$target" in
+    aarch64-apple-darwin) is_darwin_arm64=1 ;;
+    "")
+      case "$(uname -sm)" in
+        "Darwin arm64") is_darwin_arm64=1 ;;
+      esac
+      ;;
+  esac
+  if [ "$is_darwin_arm64" = 1 ]; then
+    extra+=(-Zuse-sync-unwind=yes -Cllvm-args=--emit-compact-unwind-non-canonical)
+  fi
+fi
+if [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = 1 ] && [ "$fat_lto" = 0 ] && [ "$has_share_generics" = 0 ]; then
+  extra+=(-Zshare-generics=yes)
+fi
+[ "${#extra[@]}" -gt 0 ] || exec "$rustc" "$@"
+RUSTC_BOOTSTRAP=1 exec "$rustc" "$@" "${extra[@]}"
