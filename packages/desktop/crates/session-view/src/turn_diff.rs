@@ -8,7 +8,7 @@ use opencode_kit::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientStr, StrictLenientString, lenient_arms, strict_drain_map,
     strict_drain_seq,
 };
-use rune::{El, TextStyle, Tx, col, row, text};
+use rune::{El, TextStyle, col, row, text};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::TimelineHost;
@@ -442,9 +442,63 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
     view_state(s, p, session, id, from, files, pt, state)
 }
 
-/// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
+struct ViewStateArgs<'a> {
+    session: &'a str,
+    id: &'a str,
+    from: &'a str,
+    files: &'a [String],
+    pt: f32,
+    state: State<'a>,
+}
+
+struct ShutFilesArgs<'a> {
+    session: &'a str,
+    call_id: &'a str,
+    sticky: f32,
+    shutting_closed: bool,
+}
+
+mod ops {
+    use rune::{El, Tx};
+
+    use super::{LIMIT, ShutFilesArgs, TurnDiffFile};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+
+    pub(super) trait TurnDiffOps: 'static {
+        fn is_shutting(&self, key: &str) -> bool;
+        fn expanded_contains(&self, key: &str) -> bool;
+        fn wire_retry(&self, el: El, session: String, from: String) -> El;
+        fn wire_toggle(&self, el: El, show_all: String, fold_key: String) -> El;
+        fn shut_files(&self, p: &Pal, a: ShutFilesArgs<'_>, slice: &[TurnDiffFile]) -> El;
+    }
+
+    const _: Option<&dyn TurnDiffOps> = None;
+
+    impl<S: TimelineHost> TurnDiffOps for S {
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn expanded_contains(&self, key: &str) -> bool { <S as TimelineHost>::expanded(self).contains(key) }
+        fn wire_retry(&self, el: El, session: String, from: String) -> El {
+            el.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                s.retry_turn_diff(&session, &from);
+            })
+        }
+        fn wire_toggle(&self, el: El, show_all: String, fold_key: String) -> El {
+            el.on_press(move |s: &mut S, tx: &mut Tx| {
+                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
+            })
+        }
+        fn shut_files(&self, p: &Pal, a: ShutFilesArgs<'_>, slice: &[TurnDiffFile]) -> El {
+            let cx = crate::tools::Ctx { session: a.session, live: false, sticky: a.sticky };
+            crate::tools::shut_files(self, p, cx, a.call_id, slice, LIMIT, a.shutting_closed)
+        }
+    }
+}
+
+#[inline(never)]
+fn view_state_inner(s: &dyn ops::TurnDiffOps, p: &Pal, a: ViewStateArgs<'_>) -> El {
+    let ViewStateArgs { session, id, from, files, pt, state } = a;
     let ready = match state {
         State::Ready(d) => Some((d, summarize_changed(d))),
         State::Loading | State::Failed => None,
@@ -458,8 +512,8 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     let fold_key = format!("td-{id}");
     // Shutting, the button says "Show all" at once while the files past the first five stay
     // listed under the row's clip, their height dropped so the row springs to five from the press.
-    let shutting = crate::disclosure::is_shutting(s, &show_all);
-    let all = s.expanded().contains(&show_all);
+    let shutting = s.is_shutting(&show_all);
+    let all = s.expanded_contains(&show_all);
     let failed = matches!(state, State::Failed);
     let (adds, dels) = ready.as_ref().map_or((0, 0), |(_, summary)| (summary.adds, summary.dels));
     let mut head = row().key("turn-diff-head").w_full().h(24.0).gap(8.0).center_y()
@@ -474,16 +528,14 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     }
     let overflow = ready.as_ref().is_some_and(|(_, summary)| summary.unique > LIMIT);
     if failed || overflow {
-        let (session, from) = (session.to_owned(), from.to_owned());
-        let retry = failed.then(|| text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                s.retry_turn_diff(&session, &from);
-            }));
-        let more = overflow.then(|| text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
-            }));
+        let retry = failed.then(|| {
+            let b = text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p);
+            s.wire_retry(b, session.to_owned(), from.to_owned())
+        });
+        let more = overflow.then(|| {
+            let b = text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p);
+            s.wire_toggle(b, show_all, fold_key)
+        });
         head = head.child(rune::spacer()).child(row().gap(12.0).center_y().children(retry).children(more));
     }
     let mut c = col().key("session-turn-diffs").w_full().gap(8.0).pt(pt).child(head);
@@ -502,8 +554,18 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
             &filtered
         };
         let call_id = format!("turn-diff-{id}");
-        let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
-        c = c.child(crate::tools::shut_files(s, p, cx, &call_id, slice, LIMIT, shutting && !all));
+        c = c.child(s.shut_files(
+            p,
+            ShutFilesArgs { session, call_id: &call_id, sticky: crate::style::sticky_top(), shutting_closed: shutting && !all },
+            slice,
+        ));
     }
     c
+}
+
+/// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
+    view_state_inner(s, p, ViewStateArgs { session, id, from, files, pt, state })
 }
