@@ -423,7 +423,7 @@ pub fn type_label(name: &str) -> String {
     LANGUAGES.iter().find(|(_, exts)| exts.contains(&ext.as_str())).map_or_else(|| ext.to_uppercase(), |(lang, _)| (*lang).to_owned())
 }
 
-const LANGUAGES: &[(&str, &[&str])] = &[
+static LANGUAGES: &[(&str, &[&str])] = &[
     ("Assembly", &["asm", "s"]),
     ("Astro", &["astro"]),
     ("Batch File", &["bat", "cmd"]),

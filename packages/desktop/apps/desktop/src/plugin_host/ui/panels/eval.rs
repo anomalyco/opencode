@@ -8,7 +8,6 @@ use opencode_plugin_runtime::contribs::Contrib;
 use opencode_plugin_spec::{PanelSpec, PanelTab};
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune_psychoscript::{Data, JsFn};
-use rustc_hash::FxHasher;
 
 use super::super::panel_cache::{AnswerKey, AnswerKeyRef, Listed, ListedKey, ListedKeyRef, deps_may_reenter};
 use super::super::surfaces::stamp_surface_deps;
@@ -48,6 +47,7 @@ pub(super) fn find_panel_fn(app: &App, plugin: &str, tab: &str, name: &str) -> O
 
 /// `f(args)` of plugin `i`, the last answer while nothing it read changed, invoking `build_args`
 /// only on a memo miss.
+#[inline]
 pub(super) fn answer_with<A: AsRef<[Data]>>(
     app: &App,
     i: usize,
@@ -55,42 +55,81 @@ pub(super) fn answer_with<A: AsRef<[Data]>>(
     f: &JsFn,
     build_args: impl FnOnce() -> A,
 ) -> Option<Data> {
+    match lookup_answer(app, i, key) {
+        AnswerLookup::Hit(out) => out,
+        AnswerLookup::Miss(t0) => {
+            let args = build_args();
+            eval_and_store_answer(app, i, key, f, args.as_ref(), t0)
+        }
+    }
+}
+
+enum AnswerLookup {
+    Hit(Option<Data>),
+    Miss(Option<rune::time::Instant>),
+}
+
+/// Deterministic 64-bit change-detection stamp over strictly internal numeric versions across all
+/// targets (including `wasm32`, avoiding `usize`-width 32-bit truncation).
+fn answer_stamp(
+    app: &App,
+    plugins: &crate::plugin_host::PluginHost,
+    surface: (Option<u64>, u64, u64),
+    deps: &[cx::Dep],
+) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    (surface, epoch(), stamp_surface_deps(app, plugins, deps)).hash(&mut h);
+    h.finish()
+}
+
+#[inline(never)]
+fn lookup_answer(app: &App, i: usize, key: &str) -> AnswerLookup {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let p = &plugins.list[i];
-    let script = p.adopted_script()?;
-    // Single change-detection stamp over strictly internal numeric versions (not a map bucket
-    // key and never compared outside this function).
-    let base = |deps: &[cx::Dep]| {
-        let mut h = FxHasher::default();
-        (p.half.surface_version(Some(script)), epoch(), stamp_surface_deps(app, plugins, deps)).hash(&mut h);
-        h.finish()
+    let Some(script) = p.adopted_script() else {
+        return AnswerLookup::Hit(None);
     };
+    let base = |deps: &[cx::Dep]| answer_stamp(app, plugins, p.half.surface_version(Some(script)), deps);
     let lookup: &(dyn AnswerKeyRef + '_) = &(&*p.half.id, key);
     let deferred = {
         let answers = plugins.panel_answers.borrow();
         match answers.get(lookup) {
             Some((v, d, deps)) if deps_may_reenter(deps) => Some((*v, d.clone(), deps.clone())),
-            Some((v, d, deps)) if *v == base(deps) => return d.clone(),
+            Some((v, d, deps)) if *v == base(deps) => return AnswerLookup::Hit(d.clone()),
             _ => None,
         }
     };
     if let Some((v, d, deps)) = deferred
         && v == base(&deps)
     {
-        return d;
+        return AnswerLookup::Hit(d);
     }
-    let t0 = crate::files::trace::on().then(rune::time::Instant::now);
-    let args = build_args();
+    AnswerLookup::Miss(crate::files::trace::on().then(rune::time::Instant::now))
+}
+
+#[inline(never)]
+fn eval_and_store_answer(
+    app: &App,
+    i: usize,
+    key: &str,
+    f: &JsFn,
+    args: &[Data],
+    t0: Option<rune::time::Instant>,
+) -> Option<Data> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let p = &plugins.list[i];
+    let script = p.adopted_script()?;
     let (out, deps) = cx::recording(|| {
         cx::enter(app, || {
             crate::plugin_host::runtime::engine::ready(app)
-                .and_then(|e| (e.eval_fn)(script, f, args.as_ref()))
+                .and_then(|e| (e.eval_fn)(script, f, args))
         })
     });
     if let Some(t0) = t0 {
         crate::files::trace::plugin(&p.half.id, "answer", &format!("{}:{key}", p.half.id), "", t0.elapsed().as_micros() as u64);
     }
-    let v = base(&deps);
+    let v = answer_stamp(app, plugins, p.half.surface_version(Some(script)), &deps);
+    let lookup: &(dyn AnswerKeyRef + '_) = &(&*p.half.id, key);
     let mut answers = plugins.panel_answers.borrow_mut();
     if let Some(slot) = answers.get_mut(lookup) {
         *slot = (v, out.clone(), deps);
