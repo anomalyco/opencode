@@ -14,9 +14,9 @@ mod links;
 #[cfg(target_os = "macos")]
 pub mod mach;
 
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use gpu::{
@@ -120,98 +120,183 @@ pub struct Opened {
     pub wants_cjk: bool,
 }
 
-/// Requests sent from desktop (`features/office`) to `opencode-office-engine`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Request {
-    /// Open a document. Its raw OOXML bytes follow in the frame's binary payload.
-    Open { doc_id: u64, kind: Kind, cjk_dir: Option<String>, now_serial: Option<f64> },
-    /// Re-open an already loaded document (for example, once the CJK font pack arrives).
-    Reopen { doc_id: u64, cjk_dir: Option<String>, now_serial: Option<f64> },
-    /// Close a document and drop its worker thread.
-    Close { doc_id: u64 },
-    /// Rasterize page or slide `page` into an RGBA8 bitmap of `pixel_width` x `pixel_height`.
-    RenderPage { doc_id: u64, page: usize, pixel_width: u32, pixel_height: u32, ticket: u64 },
-    /// Read sheet `sheet`'s layout metadata.
-    Layout { doc_id: u64, sheet: usize },
-    /// Render a spreadsheet viewport into an RGBA8 bitmap at `ratio` device px per CSS px.
-    RenderFrame { doc_id: u64, sheet: usize, viewport: [f64; 4], ratio: f64, pixel_width: u32, pixel_height: u32, ticket: u64 },
-    /// Read cell display texts for screen readers or clipboard copy.
-    Cells { doc_id: u64, sheet: usize, range: Range, ticket: u64, purpose: Purpose },
-    /// Query the scroll-coordinate rectangle of a cell.
-    Position { doc_id: u64, sheet: usize, cell: [u32; 2], ticket: u64 },
-    /// Opt-in negotiation sent only when `Response::Hello` advertised compatible `gpu_lane`
-    /// capabilities. Requests same-adapter shared GPU frame transport for `offer.epoch`.
-    ConfigureGpuLane { offer: GpuLaneOffer },
-    /// Disables the shared GPU frame lane for `epoch`, reclaiming all pool slots on the engine
-    /// and returning to standard RGBA8 byte frames.
-    DisableGpuLane { epoch: u64, reason: String },
-    /// Host-to-engine release credit retiring a previously published shared GPU pool slot.
-    ReleaseGpuSlot { epoch: u64, slot_id: u32, generation: u64, release: GpuSlotRelease },
-    /// Hints the engine to retire idle shared GPU pool slots (sent only while a GPU lane is
-    /// active, e.g. on `App::on_rest`, never to older byte-only engines).
-    TrimGpuPool,
-    /// Shut the engine down cleanly.
-    Shutdown,
+/// Decodes a framed JSON header payload directly from a UTF-8 byte slice without
+/// buffering tagged enums through Serde's internal `ContentDeserializer`.
+pub trait FrameDecode: Sized {
+    fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error>;
 }
 
-/// Responses sent from `opencode-office-engine` to desktop (`features/office`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Response {
-    /// Sent once immediately after startup so the host verifies protocol compatibility.
-    /// Older engines omit `gpu_lane`; older hosts ignore unknown fields.
-    Hello {
-        protocol: u32,
-        engine_version: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        gpu_lane: Option<GpuLaneCapabilities>,
-    },
-    /// Reply to `Request::ConfigureGpuLane` or asynchronous fallback notification on device loss.
-    GpuLane { status: GpuLaneStatus },
-    /// Registers or resizes one bounded shared GPU texture slot before any frame references it.
-    GpuSlotRegistered { slot: GpuPoolSlot },
-    /// Retires an idle shared GPU texture slot so the host updates its active pool byte quota
-    /// while preserving per-slot generation and release-fence monotonicity watermarks.
-    GpuSlotRetired { epoch: u64, slot_id: u32, generation: u64 },
-    Opened { doc_id: u64, opened: Opened },
-    Failed { doc_id: u64, error: String },
-    /// Rendered page bitmap; `pixel_width * pixel_height * 4` RGBA8 bytes follow in binary payload.
-    Page { doc_id: u64, page: usize, ticket: u64, css_width: f64, css_height: f64, pixel_width: u32, pixel_height: u32 },
-    /// Rendered page stored in a registered shared GPU texture slot (zero binary payload).
-    /// Carries the exact per-page `ticket` so distinct requested pages are never dropped.
-    PageGpu { doc_id: u64, page: usize, ticket: u64, css_width: f64, css_height: f64, frame: GpuFrame },
-    PageFailed { doc_id: u64, page: usize, ticket: u64, error: String },
-    Layout { doc_id: u64, sheet: usize, layout: Result<SheetLayout, String> },
-    /// Rendered sheet viewport; `pixel_width * pixel_height * 4` RGBA8 bytes follow in binary payload.
-    Frame {
-        doc_id: u64,
-        sheet: usize,
-        ticket: u64,
-        css_width: f64,
-        css_height: f64,
-        pixel_width: u32,
-        pixel_height: u32,
-        grid: GridMeta,
-        links: Vec<HyperlinkRegion>,
-        viewport: [f64; 4],
-    },
-    /// Rendered sheet viewport stored in a registered shared GPU texture slot (zero binary payload).
-    FrameGpu {
-        doc_id: u64,
-        sheet: usize,
-        ticket: u64,
-        css_width: f64,
-        css_height: f64,
-        grid: GridMeta,
-        links: Vec<HyperlinkRegion>,
-        viewport: [f64; 4],
-        frame: GpuFrame,
-    },
-    FrameFailed { doc_id: u64, sheet: usize, ticket: u64, error: String },
-    Cells { doc_id: u64, sheet: usize, range: Range, ticket: u64, cells: Result<Vec<Vec<CellText>>, String> },
-    Copied { doc_id: u64, sheet: usize, ticket: u64, copy: Result<(String, String), String> },
-    Position { doc_id: u64, sheet: usize, ticket: u64, rect: Result<[f64; 4], String> },
+#[derive(Deserialize)]
+struct TypeTag<'a> {
+    #[serde(rename = "type", borrow)]
+    ty: Cow<'a, str>,
+}
+
+macro_rules! define_type_tagged_enum {
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$var_meta:meta])*
+                $tag:literal => $var:ident $({
+                    $(
+                        $(#[$field_meta:meta])*
+                        $field:ident : $ty:ty
+                    ),* $(,)?
+                })?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        #[serde(tag = "type", rename_all = "snake_case")]
+        $vis enum $name {
+            $(
+                $(#[$var_meta])*
+                $var $({
+                    $(
+                        $(#[$field_meta])*
+                        $field: $ty,
+                    )*
+                })?,
+            )*
+        }
+
+        impl $name {
+            /// Decodes a `"type"`-tagged JSON object directly into its variant without
+            /// buffering through Serde's internal `ContentDeserializer`.
+            pub fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+                const VARIANTS: &[&str] = &[$($tag),*];
+                let text = core::str::from_utf8(bytes)
+                    .map_err(<serde_json::Error as serde::de::Error>::custom)?;
+                let peek: TypeTag<'_> = serde_json::from_str(text)?;
+                match peek.ty.as_ref() {
+                    $(
+                        $tag => define_type_tagged_enum!(
+                            @decode $name, $var, text,
+                            $({ $($(#[$field_meta])* $field: $ty),* })?
+                        ),
+                    )*
+                    other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
+                }
+            }
+        }
+
+        impl FrameDecode for $name {
+            fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+                Self::from_json_slice(bytes)
+            }
+        }
+    };
+    (
+        @decode $name:ident, $var:ident, $text:expr,
+        { $($(#[$field_meta:meta])* $field:ident : $ty:ty),* $(,)? }
+    ) => {{
+        #[derive(serde::Deserialize)]
+        struct Fields {
+            $($(#[$field_meta])* $field: $ty,)*
+        }
+        let decoded: Fields = serde_json::from_str($text)?;
+        Ok($name::$var { $($field: decoded.$field),* })
+    }};
+    (@decode $name:ident, $var:ident, $_text:expr,) => {
+        Ok($name::$var)
+    };
+}
+
+define_type_tagged_enum! {
+    /// Requests sent from desktop (`features/office`) to `opencode-office-engine`.
+    #[derive(Clone, Debug, Serialize)]
+    pub enum Request {
+        /// Open a document. Its raw OOXML bytes follow in the frame's binary payload.
+        "open" => Open { doc_id: u64, kind: Kind, cjk_dir: Option<String>, now_serial: Option<f64> },
+        /// Re-open an already loaded document (for example, once the CJK font pack arrives).
+        "reopen" => Reopen { doc_id: u64, cjk_dir: Option<String>, now_serial: Option<f64> },
+        /// Close a document and drop its worker thread.
+        "close" => Close { doc_id: u64 },
+        /// Rasterize page or slide `page` into an RGBA8 bitmap of `pixel_width` x `pixel_height`.
+        "render_page" => RenderPage { doc_id: u64, page: usize, pixel_width: u32, pixel_height: u32, ticket: u64 },
+        /// Read sheet `sheet`'s layout metadata.
+        "layout" => Layout { doc_id: u64, sheet: usize },
+        /// Render a spreadsheet viewport into an RGBA8 bitmap at `ratio` device px per CSS px.
+        "render_frame" => RenderFrame { doc_id: u64, sheet: usize, viewport: [f64; 4], ratio: f64, pixel_width: u32, pixel_height: u32, ticket: u64 },
+        /// Read cell display texts for screen readers or clipboard copy.
+        "cells" => Cells { doc_id: u64, sheet: usize, range: Range, ticket: u64, purpose: Purpose },
+        /// Query the scroll-coordinate rectangle of a cell.
+        "position" => Position { doc_id: u64, sheet: usize, cell: [u32; 2], ticket: u64 },
+        /// Opt-in negotiation sent only when `Response::Hello` advertised compatible `gpu_lane`
+        /// capabilities. Requests same-adapter shared GPU frame transport for `offer.epoch`.
+        "configure_gpu_lane" => ConfigureGpuLane { offer: GpuLaneOffer },
+        /// Disables the shared GPU frame lane for `epoch`, reclaiming all pool slots on the engine
+        /// and returning to standard RGBA8 byte frames.
+        "disable_gpu_lane" => DisableGpuLane { epoch: u64, reason: String },
+        /// Host-to-engine release credit retiring a previously published shared GPU pool slot.
+        "release_gpu_slot" => ReleaseGpuSlot { epoch: u64, slot_id: u32, generation: u64, release: GpuSlotRelease },
+        /// Hints the engine to retire idle shared GPU pool slots (sent only while a GPU lane is
+        /// active, e.g. on `App::on_rest`, never to older byte-only engines).
+        "trim_gpu_pool" => TrimGpuPool,
+        /// Shut the engine down cleanly.
+        "shutdown" => Shutdown,
+    }
+}
+
+define_type_tagged_enum! {
+    /// Responses sent from `opencode-office-engine` to desktop (`features/office`).
+    #[derive(Clone, Debug, Serialize)]
+    pub enum Response {
+        /// Sent once immediately after startup so the host verifies protocol compatibility.
+        /// Older engines omit `gpu_lane`; older hosts ignore unknown fields.
+        "hello" => Hello {
+            protocol: u32,
+            engine_version: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            gpu_lane: Option<GpuLaneCapabilities>,
+        },
+        /// Reply to `Request::ConfigureGpuLane` or asynchronous fallback notification on device loss.
+        "gpu_lane" => GpuLane { status: GpuLaneStatus },
+        /// Registers or resizes one bounded shared GPU texture slot before any frame references it.
+        "gpu_slot_registered" => GpuSlotRegistered { slot: GpuPoolSlot },
+        /// Retires an idle shared GPU texture slot so the host updates its active pool byte quota
+        /// while preserving per-slot generation and release-fence monotonicity watermarks.
+        "gpu_slot_retired" => GpuSlotRetired { epoch: u64, slot_id: u32, generation: u64 },
+        "opened" => Opened { doc_id: u64, opened: Opened },
+        "failed" => Failed { doc_id: u64, error: String },
+        /// Rendered page bitmap; `pixel_width * pixel_height * 4` RGBA8 bytes follow in binary payload.
+        "page" => Page { doc_id: u64, page: usize, ticket: u64, css_width: f64, css_height: f64, pixel_width: u32, pixel_height: u32 },
+        /// Rendered page stored in a registered shared GPU texture slot (zero binary payload).
+        /// Carries the exact per-page `ticket` so distinct requested pages are never dropped.
+        "page_gpu" => PageGpu { doc_id: u64, page: usize, ticket: u64, css_width: f64, css_height: f64, frame: GpuFrame },
+        "page_failed" => PageFailed { doc_id: u64, page: usize, ticket: u64, error: String },
+        "layout" => Layout { doc_id: u64, sheet: usize, layout: Result<SheetLayout, String> },
+        /// Rendered sheet viewport; `pixel_width * pixel_height * 4` RGBA8 bytes follow in binary payload.
+        "frame" => Frame {
+            doc_id: u64,
+            sheet: usize,
+            ticket: u64,
+            css_width: f64,
+            css_height: f64,
+            pixel_width: u32,
+            pixel_height: u32,
+            grid: GridMeta,
+            links: Vec<HyperlinkRegion>,
+            viewport: [f64; 4],
+        },
+        /// Rendered sheet viewport stored in a registered shared GPU texture slot (zero binary payload).
+        "frame_gpu" => FrameGpu {
+            doc_id: u64,
+            sheet: usize,
+            ticket: u64,
+            css_width: f64,
+            css_height: f64,
+            grid: GridMeta,
+            links: Vec<HyperlinkRegion>,
+            viewport: [f64; 4],
+            frame: GpuFrame,
+        },
+        "frame_failed" => FrameFailed { doc_id: u64, sheet: usize, ticket: u64, error: String },
+        "cells" => Cells { doc_id: u64, sheet: usize, range: Range, ticket: u64, cells: Result<Vec<Vec<CellText>>, String> },
+        "copied" => Copied { doc_id: u64, sheet: usize, ticket: u64, copy: Result<(String, String), String> },
+        "position" => Position { doc_id: u64, sheet: usize, ticket: u64, rect: Result<[f64; 4], String> },
+    }
 }
 
 /// Writes one framed message: `[json_len: u32 LE][bin_len: u32 LE][json][bin]`.
@@ -232,7 +317,7 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, msg: &T, payload: &[u
 }
 
 /// Reads one framed message. Returns `Ok(None)` on clean EOF before the header.
-pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<Option<(T, Vec<u8>)>> {
+pub fn read_frame<R: Read, T: FrameDecode>(reader: &mut R) -> io::Result<Option<(T, Vec<u8>)>> {
     let mut header = [0u8; 8];
     let mut filled = 0;
     while filled < header.len() {
@@ -255,6 +340,6 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<Op
     if bin_len > 0 {
         reader.read_exact(&mut payload)?;
     }
-    let msg = serde_json::from_slice(&json).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let msg = T::from_json_slice(&json).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(Some((msg, payload)))
 }
