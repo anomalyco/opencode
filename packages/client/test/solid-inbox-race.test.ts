@@ -242,6 +242,31 @@ const transcript = {
   cursor: {},
 }
 
+test("a transcript read that predates a delivery keeps the delivered prompt", async () => {
+  const response = Promise.withResolvers<Response>()
+  const setup = fixture(async (request) =>
+    new URL(request.url).pathname.endsWith("/message") ? response.promise : Response.json({ data: [] }),
+  )
+  try {
+    setup.emit(enqueued)
+    const reading = setup.data.session.message.sync(item.sessionID)
+    await turn()
+    setup.emit({
+      id: "evt_delivered",
+      type: "session.inbox.delivered",
+      created: 2,
+      durable: { aggregateID: item.sessionID, seq: 2, version: 1 },
+      data: { sessionID: item.sessionID, inboxID: item.id },
+    })
+    response.resolve(Response.json({ data: [], cursor: {} }))
+    await reading
+    expect(setup.data.session.message.get(item.sessionID, item.id)?.time.created).toBe(2)
+  } finally {
+    response.resolve(Response.json({ data: [], cursor: {} }))
+    setup.dispose()
+  }
+})
+
 test("a transcript read clears a prompt whose delivery event was missed", async () => {
   const setup = fixture(async (request) =>
     new URL(request.url).pathname.endsWith("/message") ? Response.json(transcript) : Response.json({ data: [] }),
