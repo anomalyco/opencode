@@ -8,12 +8,14 @@ use rune::time::Instant;
 use rune::Tx;
 use rune_psychoscript::Data;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::bridge::BridgeReply;
 use super::machine::{self, EMBEDS, EmbedPhase, PendingEmbedCdpKind};
 #[cfg(not(target_arch = "wasm32"))]
-use super::machine::{EmbedEvent, EngineSyncPayload};
+use super::machine::{BridgeWaitEvent, EmbedEvent, EngineSyncPayload};
 use super::cancel_pending_for_tab;
 #[cfg(not(target_arch = "wasm32"))]
-use super::{dispatch_html_injection, run_effects};
+use super::{cancel_drain_for_tab, dispatch_html_injection, run_effects};
 use crate::App;
 
 /// Whether `tab_id` is a plugin-owned embed tab (strictly hidden from the `Browser` service).
@@ -270,17 +272,25 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
         }
         for (id, ev) in snapshots {
-            let effects = match app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&id) {
+            let (effects, loading_tab) = match app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&id) {
                 Some(entry) => {
                     let prev_url = entry.phase.url().to_owned();
                     let eff = machine::step(&mut entry.phase, ev);
-                    if matches!(entry.phase, EmbedPhase::Loading { .. }) || entry.phase.url() != prev_url {
+                    let loading_tab = match &entry.phase {
+                        EmbedPhase::Loading { tab_id, .. } => Some(*tab_id),
+                        _ => None,
+                    };
+                    if loading_tab.is_some() || entry.phase.url() != prev_url {
                         entry.synced_ready = false;
+                        entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
                     }
-                    eff
+                    (eff, loading_tab)
                 }
-                None => Vec::new(),
+                None => (Vec::new(), None),
             };
+            if let Some(tab_id) = loading_tab {
+                cancel_drain_for_tab(app, tab_id);
+            }
             if !effects.is_empty() {
                 changed = true;
                 run_effects(app, &id, effects, tx);
@@ -298,7 +308,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 .get(&EMBEDS)
                 .pending_cdp
                 .get(&req_id)
-                .is_some_and(|p| p.deadline <= now);
+                .is_some_and(|p| p.deadline.is_some_and(|d| d <= now));
             let reply = match app.workspace_panes.browser.host.take_cdp_response(req_id) {
                 Some(r) => Some(r),
                 None if !sidecar_live => Some(Err(serde_json::json!({ "message": "Embedded web engine disconnected." }))),
@@ -325,6 +335,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
                         let _ = machine::step(&mut entry.phase, ev);
                         entry.synced_ready = false;
+                        entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
                     }
                     changed = true;
                 }
@@ -332,12 +343,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     super::bridge::finish_capture(app, &plugin_id, vm_id, reply, done);
                     changed = true;
                 }
-                PendingEmbedCdpKind::DrainMessages => {
-                    let msgs = super::bridge::decode_drained_messages(reply);
-                    if !msgs.is_empty() {
+                PendingEmbedCdpKind::DrainMessages => match super::bridge::decode_drained_messages(reply) {
+                    BridgeReply::Messages(msgs) => {
                         let embeds = app.kernel.slots.get_mut(&EMBEDS);
-                        if let Some(entry) = embeds.entries.get(&pending.embed_id) {
+                        if let Some(entry) = embeds.entries.get_mut(&pending.embed_id) {
                             let (plugin_id, vm_id) = (entry.plugin_id.clone(), entry.vm_id);
+                            entry.bridge_wait.step(BridgeWaitEvent::Messages);
                             for payload in msgs {
                                 if embeds.inbound_messages.len() >= super::bridge::MAX_INBOUND_EMBED_MESSAGES {
                                     embeds.inbound_messages.remove(0);
@@ -347,7 +358,20 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                             changed = true;
                         }
                     }
-                }
+                    BridgeReply::Missing => {
+                        if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
+                            entry.bridge_wait.step(BridgeWaitEvent::Missing);
+                        }
+                    }
+                    BridgeReply::EmptyOrError => {
+                        if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
+                            let still_ready = sidecar_live
+                                && matches!(entry.phase, EmbedPhase::Ready { .. })
+                                && entry.synced_ready;
+                            entry.bridge_wait.step(BridgeWaitEvent::Failed { now, still_ready });
+                        }
+                    }
+                },
             }
         }
         let unsynced: Vec<String> = app
@@ -363,7 +387,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             super::bridge::sync_ready_embed(app, &id);
         }
         let bridge_wake = super::bridge::poll_message_bridges(app, now);
-        let cdp_wake = app.kernel.slots.untracked(&EMBEDS).pending_cdp.values().map(|p| p.deadline).min();
+        let cdp_wake = app.kernel.slots.untracked(&EMBEDS).pending_cdp.values().filter_map(|p| p.deadline).min();
         let earliest = match (bridge_wake, cdp_wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

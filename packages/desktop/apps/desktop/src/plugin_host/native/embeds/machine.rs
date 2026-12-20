@@ -331,15 +331,93 @@ pub struct EmbedEntry {
     #[cfg(not(target_arch = "wasm32"))]
     pub synced_ready: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    pub next_msg_poll: Option<Instant>,
+    pub bridge_wait: BridgeWait,
 }
 
-/// One in-flight `Embeds:EvalAsync`, `CaptureAsync`, HTML injection, or message-drain CDP request.
+/// Maximum bounded retries when an `awaitPromise` message wait fails or returns an empty batch
+/// while the embed is still `Ready`, before parking in [`BridgeWait::AwaitingSync`].
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_BRIDGE_WAIT_RETRIES: u8 = 4;
+/// Base backoff delay before retrying a failed or empty message wait (250 ms, 500 ms, 1 s, 2 s).
+#[cfg(not(target_arch = "wasm32"))]
+const BRIDGE_WAIT_RETRY_BASE_MS: u64 = 250;
+
+/// Explicit arming and retry state for an embed's `awaitPromise` `Embeds.Message` CDP wait.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BridgeWait {
+    /// Waiting for `sync_ready_embed` to install `window.__opencodeBridge` before arming.
+    #[default]
+    AwaitingSync,
+    /// Eligible to arm `BRIDGE_WAIT_JS` immediately when mounted, `Ready`, and subscribed.
+    Ready,
+    /// Previous wait failed or returned an empty batch while still `Ready`; retry after `until`.
+    Backoff { until: Instant, attempts: u8 },
+}
+
+/// Input events driving [`BridgeWait::step`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeWaitEvent {
+    Synced,
+    Unsynced,
+    Messages,
+    Missing,
+    Failed { now: Instant, still_ready: bool },
+}
+
+/// Decision returned by [`BridgeWait::poll`] for a ready, mounted, subscribed embed with no
+/// in-flight `PendingEmbedCdpKind::DrainMessages`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeWaitPoll {
+    /// Wait for `sync_ready_embed`; do not arm or schedule a timer.
+    Idle,
+    /// Arm `BRIDGE_WAIT_JS` now (re-installing the bridge first when `reinstall` is true).
+    Arm { reinstall: bool },
+    /// Retry backoff has not elapsed yet; wake at the given `Instant`.
+    WakeAt(Instant),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BridgeWait {
+    pub fn step(&mut self, event: BridgeWaitEvent) {
+        match event {
+            BridgeWaitEvent::Synced | BridgeWaitEvent::Messages => *self = Self::Ready,
+            BridgeWaitEvent::Unsynced | BridgeWaitEvent::Missing => *self = Self::AwaitingSync,
+            BridgeWaitEvent::Failed { still_ready: false, .. } => *self = Self::AwaitingSync,
+            BridgeWaitEvent::Failed { now, still_ready: true } => {
+                let prev = match *self {
+                    Self::Backoff { attempts, .. } => attempts,
+                    Self::AwaitingSync | Self::Ready => 0,
+                };
+                let next = prev.saturating_add(1);
+                if next > MAX_BRIDGE_WAIT_RETRIES {
+                    *self = Self::AwaitingSync;
+                    return;
+                }
+                let delay = std::time::Duration::from_millis(BRIDGE_WAIT_RETRY_BASE_MS << prev);
+                *self = Self::Backoff { until: now + delay, attempts: next };
+            }
+        }
+    }
+
+    pub fn poll(self, now: Instant) -> BridgeWaitPoll {
+        match self {
+            Self::AwaitingSync => BridgeWaitPoll::Idle,
+            Self::Ready => BridgeWaitPoll::Arm { reinstall: false },
+            Self::Backoff { until, .. } if now >= until => BridgeWaitPoll::Arm { reinstall: true },
+            Self::Backoff { until, .. } => BridgeWaitPoll::WakeAt(until),
+        }
+    }
+}
+
+/// One in-flight `Embeds:EvalAsync`, `CaptureAsync`, HTML injection, or message-wait CDP request.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct PendingEmbedCdp {
     pub embed_id: String,
     pub tab_id: u64,
-    pub deadline: Instant,
+    pub deadline: Option<Instant>,
     pub kind: PendingEmbedCdpKind,
 }
 

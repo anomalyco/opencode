@@ -54,7 +54,7 @@ pub use machine::{
     EMBEDS, EmbedDocMeta, EmbedEffect, EmbedEntry, EmbedEvent, EmbedPhase, EmbedTarget, HtmlInjection,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use machine::{PendingEmbedCdp, PendingEmbedCdpKind, validate_embed_url};
+use machine::{BridgeWaitEvent, PendingEmbedCdp, PendingEmbedCdpKind, validate_embed_url};
 #[cfg(not(target_arch = "wasm32"))]
 pub use poll::{
     active_mounted_tab_ids, changes, close_all, engine_version, has_any, is_embed_tab,
@@ -158,17 +158,24 @@ fn step_embed(
     remove_after: bool,
     tx: &mut Tx,
 ) {
-    let effects = {
+    let (effects, loading_tab) = {
         let embeds = host.embeds_mut();
         let Some(entry) = embeds.get_owned_mut(plugin, id) else {
             return;
         };
         let eff = machine::step(&mut entry.phase, event);
-        if matches!(entry.phase, EmbedPhase::Loading { .. }) {
+        let loading_tab = if let EmbedPhase::Loading { tab_id, .. } = &entry.phase {
             entry.synced_ready = false;
-        }
-        eff
+            entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
+            Some(*tab_id)
+        } else {
+            None
+        };
+        (eff, loading_tab)
     };
+    if let Some(tab_id) = loading_tab {
+        cancel_drain_for_tab(host, tab_id);
+    }
     run_effects(host, id, effects, tx);
     if remove_after {
         host.embeds_mut().entries.remove(id);
@@ -311,7 +318,7 @@ fn dispatch_html_injection(host: &mut dyn EmbedsHost, embed_id: &str, tab_id: u6
                 PendingEmbedCdp {
                     embed_id: embed_id.to_owned(),
                     tab_id,
-                    deadline: Instant::now() + EVAL_TIMEOUT,
+                    deadline: Some(Instant::now() + EVAL_TIMEOUT),
                     kind: PendingEmbedCdpKind::HtmlInject,
                 },
             );
@@ -333,6 +340,20 @@ fn cancel_html_inject_for_tab(host: &mut dyn EmbedsHost, tab_id: u64) {
     host.embeds_mut().pending_cdp.retain(|_, p| {
         !(p.tab_id == tab_id && matches!(p.kind, PendingEmbedCdpKind::HtmlInject))
     });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cancel_drain_for_tab(host: &mut dyn EmbedsHost, tab_id: u64) {
+    if host
+        .embeds_untracked()
+        .pending_cdp
+        .values()
+        .any(|p| p.tab_id == tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages))
+    {
+        host.embeds_mut().pending_cdp.retain(|_, p| {
+            !(p.tab_id == tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages))
+        });
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

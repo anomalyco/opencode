@@ -225,7 +225,7 @@ fn start_eval(
                 PendingEmbedCdp {
                     embed_id,
                     tab_id,
-                    deadline: Instant::now() + EVAL_TIMEOUT,
+                    deadline: Some(Instant::now() + EVAL_TIMEOUT),
                     kind: PendingEmbedCdpKind::Eval(done),
                 },
             );
