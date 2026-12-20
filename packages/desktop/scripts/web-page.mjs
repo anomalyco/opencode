@@ -175,13 +175,9 @@ const json = JSON.stringify(page).replaceAll("</", "<\\/")
 // Blink/WebKit's renderer MemoryCache or an upstream URL-keyed proxy cache.
 const stampedAppJs = rawAppJs.replace(SNIPPET_IMPORT_RE, `$1?v=${build}$2`)
 const wasmPreload = `<link rel="preload" href="app_bg.wasm?v=${build}" as="fetch" type="application/wasm" crossorigin>`
-const preloadLinks = snippets.map(
-  (f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`,
-)
-if (hasSplit) {
-  preloadLinks.push(`<link rel="modulepreload" href="chunk-loader.js?v=${build}">`)
-}
-const preloads = preloadLinks.join("\n")
+const preloads = snippets
+  .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`)
+  .join("\n")
 const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : htmlTemplate.replace(/\r?\n<!-- modulepreload -->/, ""))
   .replace(BOOT_PRELOAD_MARKER, () => `<link rel="modulepreload" href="boot.js?v=${build}">`)
   .replace(APP_PRELOAD_MARKER, () => `<link rel="modulepreload" href="app.js?v=${build}">`)
