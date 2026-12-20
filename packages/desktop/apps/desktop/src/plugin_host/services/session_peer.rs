@@ -473,6 +473,18 @@ impl theme_binding::Service for ThemeHost {
     fn current(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::ThemeInfo>> {
         let dark = with_app("Theme.Current", |app| Ok(app.plugins.dark.get()))?;
         let index = crate::palette::pal(dark).theme;
+        // Skip initializing the bundled themes catalog when painting unmodified default `oc-2`.
+        if index == 0 && session_view::themes::generation() == 0 {
+            let ver = hash_of((index, dark, Some((session_view::themes::DEFAULT, "OpenCode"))));
+            return TypedVal::snapshot(ctx, "theme", ver, || {
+                Ok(spec::ThemeInfo {
+                    id: session_view::themes::DEFAULT.to_owned(),
+                    name: "OpenCode".to_owned(),
+                    scheme: if dark { spec::ColorScheme::Dark } else { spec::ColorScheme::Light },
+                })
+            })
+            .map(Encoded::Ready);
+        }
         let themes = session_view::themes::all();
         let theme = themes.get(index);
         let ver = hash_of((index, dark, theme.map(|t| (&t.id, &t.name))));
