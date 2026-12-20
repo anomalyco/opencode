@@ -293,6 +293,7 @@ interface Plugin {
   taking: Set<string>
   claims: Claim[]
   instructions: Json[][]
+  setupPending?: boolean
   // Views of claimed parts cannot enqueue effects.
   claiming?: boolean
   claimEffects?: boolean
@@ -607,8 +608,7 @@ function context(plugin: Plugin) {
       changed(plugin)
       return plugin.surfaces.length - 1
     },
-    contribute(entries: Json[]) {
-      const contribution = entries.slice()
+    contribute(contribution: Json[]) {
       plugin.instructions.push(contribution)
       changed(plugin)
       return () => {
@@ -785,6 +785,7 @@ function manifestOf(plugin: Plugin) {
     routes: [],
     storage: plugin.storage,
     ...(plugin.instructions.length ? { instruction_entries: plugin.instructions.flat() } : {}),
+    ...(plugin.setupPending ? { setup_pending: true } : {}),
     events: plugin.events.map((event) => event.types),
     ...(plugin.layers.length ? { layers: plugin.layers.map((layer) => layer.layer) } : {}),
     surfaces: plugin.surfaces.map((surface) => ({
@@ -854,12 +855,15 @@ async function setup(seq: number, plugin: Plugin) {
       await Promise.race([done, new Promise((next) => setTimeout(next, 0))])
       if (!state.settled && (plugin.setupEffects.length || plugin.setupWatches.length)) break
     }
-    if (!state.settled)
+    if (!state.settled) {
+      plugin.setupPending = true
       void done.then(() => {
+        plugin.setupPending = false
         if (state.threw) return fail(plugin, `setup threw: ${thrown(state.error)}`)
         if (typeof state.cleanup === "function") cleanUp(plugin, state.cleanup as () => unknown)
         changed(plugin)
       })
+    }
   } catch (error) {
     Object.assign(state, { settled: true, error, threw: true })
   }

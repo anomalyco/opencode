@@ -73,7 +73,7 @@ impl abi::Read for Fixture<'_> {
 
     fn session(&self, id: &str) -> Option<abi::Session> {
         let info = SessionInfo { title: Some("Sample".to_owned()), ..SessionInfo::default() };
-        (id == "ses_1").then_some(abi::Session { info, status: abi::SessionStatus::Idle, creating: false })
+        (id == "ses_1").then_some(abi::Session { info, status: abi::SessionStatus::Idle })
     }
 
     fn messages(&self, id: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {

@@ -2466,6 +2466,9 @@
             "$ref": "../../../../protocol/openapi.json#/components/schemas/InstructionEntry.Info"
           }
         },
+        "setup_pending": {
+          "type": "boolean"
+        },
         "events": {
           "type": "array",
           "items": {
@@ -6852,9 +6855,6 @@
         },
         "status": {
           "$ref": "#/$defs/SessionStatus"
-        },
-        "creating": {
-          "type": "boolean"
         }
       },
       "required": ["info", "status"],

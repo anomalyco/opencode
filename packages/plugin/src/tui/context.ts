@@ -562,7 +562,10 @@ export interface Context {
   readonly experimental: {
     readonly session: {
       readonly instructions: {
-        /** Attach entries to new sessions created by this TUI. Unregistering affects future sessions only. */
+        /**
+         * Attach entries to new sessions created by this TUI. Unregistering affects future sessions only.
+         * Throws before registering any entries for invalid keys, non-JSON values or values over 256 KiB.
+         */
         contribute(entries: readonly InstructionEntryInfo[]): () => void
       }
     }

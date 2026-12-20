@@ -1,4 +1,5 @@
 import { PluginContextProvider } from "@opencode/plugin/tui"
+import { instructionEntries } from "@opencode/plugin/tui/instructions"
 import type { InstructionEntryInfo } from "@opencode/client"
 import {
   children,
@@ -190,7 +191,7 @@ export function createPluginContext(input: {
         instructions: {
           contribute(entries) {
             const name = createUniqueId()
-            input.registry.set("instructions", name, entries)
+            input.registry.set("instructions", name, instructionEntries(entries))
             return () => input.registry.remove("instructions", name)
           },
         },

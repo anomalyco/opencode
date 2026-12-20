@@ -2738,6 +2738,17 @@ pub(crate) fn evaluate(
     let mut ctx = crate::loader::requests::Ctx::new(host.clone(), id, keys);
     (ctx.read_only, ctx.owners) = (true, owners);
     match crate::loader::requests::handle(&mut ctx, request.clone()) {
+        // Route snapshots seed setup, precede commands and drive reactive route handlers.
+        // A separate watch of the session list would arrive too late for their first read.
+        Ok(mut route) if matches!(request, HostRequest::Route) => {
+            if let Some(host) = host.upgrade() {
+                let creating = host.creating_sessions();
+                if !creating.is_empty() {
+                    route["creating"] = serde_json::json!(creating);
+                }
+            }
+            route
+        }
         // A stored value is JSON text: its snapshot carries the JSON itself, not the text quoted again, which escaped
         // each quote and backslash once more and could double its size past what the JS host takes. The layer reads
         // either.

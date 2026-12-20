@@ -365,7 +365,7 @@ mod tests {
                 "time": { "created": 1, "updated": 1 }, "location": { "directory": "/project" },
             }))
             .unwrap();
-            Some(abi::Session { info, status: abi::SessionStatus::Idle, creating: false })
+            Some(abi::Session { info, status: abi::SessionStatus::Idle })
         }
 
         fn family(&self, _id: &str) -> abi::Family {

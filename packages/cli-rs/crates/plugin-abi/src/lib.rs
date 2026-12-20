@@ -175,6 +175,9 @@ pub struct Manifest {
     /// Initial instruction entries for sessions created by this TUI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instruction_entries: Vec<types::InstructionEntryInfo>,
+    /// The JS host published an interim manifest to service reads or effects awaited by setup.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub setup_pending: bool,
     /// The event types of each [`Setup::on_event`] handler, in order; [`Request::Event`] names one by index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<Vec<String>>,
@@ -1125,9 +1128,6 @@ pub enum SessionStatus {
 pub struct Session {
     pub info: SessionInfo,
     pub status: SessionStatus,
-    /// This client is waiting for the optimistic create request to settle.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub creating: bool,
 }
 
 /// A session's family, from [`Read::family`]: its root and every known descendant.

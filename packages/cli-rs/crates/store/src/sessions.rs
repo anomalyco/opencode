@@ -30,6 +30,8 @@ pub struct SessionKey {
 pub(crate) struct Sessions {
     slots: Vec<Slot>,
     keys: HashMap<SessionID, SessionKey>,
+    /// Small index for route snapshots, so checking in-flight creations never scans the session list.
+    creating: Vec<SessionID>,
     /// Slots freed by a sweep, for the next new sessions.
     free: Vec<u32>,
     /// The slot count at which the next sweep runs.
@@ -428,6 +430,10 @@ impl State {
     /// True while an optimistic creation of the session is in flight.
     pub fn is_creating(&self, id: &(impl AsRef<str> + ?Sized)) -> bool {
         self.sessions.get(id.as_ref()).is_some_and(|session| matches!(session.life, Life::Creating { .. }))
+    }
+
+    pub fn creating_sessions(&self) -> &[SessionID] {
+        &self.sessions.creating
     }
 
     /// The family root: the walk up `parentID` through loaded info stops at the first parent that
@@ -987,6 +993,7 @@ impl State {
         let token = self.token();
         if fresh {
             self.sessions[key].life = Life::Creating { token, echo: Echo::Awaited };
+            self.sessions.creating.push(id.clone());
         }
         Creation { id, token, fresh, input }
     }
@@ -1013,6 +1020,7 @@ impl State {
             }
         }
         if self.sessions.get_mut(id).is_some_and(|record| record.life.end_creation(token)) {
+            self.sessions.creating.retain(|session| session != id);
             // `is_creating` is part of the session's view.
             self.touch(id, Touched::INFO);
         }

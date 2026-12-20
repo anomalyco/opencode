@@ -17,6 +17,7 @@ import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 import { EventEmitter } from "node:events"
 import { homedir } from "node:os"
 import { OpenCode } from "../../../../../../client/src/promise/generated/index"
+import { instructionEntries } from "../../../../../../plugin/src/tui/instructions"
 import { RGBA, hexToRgb, infoStringToFiletype } from "./core"
 import { eventTypes } from "./events.gen"
 import { rendererMethods, rendererPromises } from "./opentui.gen"
@@ -425,7 +426,7 @@ export function context(base: Base, carrier: Carrier) {
         (read(`family:${sessionID}`, { type: "family", id: sessionID })?.members ?? []).map((member: Json) => member.id),
       cost: (sessionID: string): number => read(`family:${sessionID}`, { type: "family", id: sessionID })?.cost ?? 0,
       status: (sessionID: string) => (session(sessionID)?.status === "running" ? "running" : "idle"),
-      creating: (sessionID: string) => session(sessionID)?.creating === true,
+      creating: (sessionID: string) => read("route", { type: "route" })?.creating?.includes(sessionID) ?? false,
       pending: {
         list: (sessionID: string) => read(`pending:${sessionID}`, { type: "pending", id: sessionID }) ?? [],
         sync: (sessionID: string) => synced(`pending:${sessionID}`, { type: "pending", id: sessionID }),
@@ -1418,7 +1419,9 @@ export function context(base: Base, carrier: Carrier) {
     renderer,
     client,
     data,
-    experimental: { session: { instructions: { contribute: carrier.contribute } } },
+    experimental: {
+      session: { instructions: { contribute: (entries: Json[]) => carrier.contribute(instructionEntries(entries)) } },
+    },
     attention: {
       async notify(options: Json) {
         const notification = typeof options.notification === "object" ? options.notification : {}

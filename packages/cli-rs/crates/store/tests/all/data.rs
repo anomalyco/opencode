@@ -428,9 +428,11 @@ async fn reports_optimistic_sessions_as_creating_until_the_request_settles() {
         ..Default::default()
     });
     assert!(data.read(|state| state.is_creating(&created)));
+    data.read(|state| assert_eq!(state.creating_sessions(), std::slice::from_ref(&created)));
     release.resolve(());
     request.await.unwrap();
     assert!(!data.read(|state| state.is_creating(&created)));
+    assert!(data.read(|state| state.creating_sessions().is_empty()));
 }
 
 #[tokio::test(flavor = "local")]

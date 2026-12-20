@@ -43,6 +43,10 @@ pub struct Plugins {
 }
 
 impl Plugins {
+    pub(crate) fn ready(&self) -> bool {
+        self.loader.borrow().is_none() || (self.heard_server.get() && !self.registry.starting())
+    }
+
     pub fn set_loader(&self, loader: Rc<Loader>) {
         self.loader.replace(Some(loader));
     }
@@ -468,6 +472,10 @@ impl Host for Tui {
 
     fn markdown(&self, text: &str) -> opentui::widget::Markdown {
         markdown(self).set_markdown(text)
+    }
+
+    fn creating_sessions(&self) -> Vec<String> {
+        self.data.read(|state| state.creating_sessions().iter().map(|id| id.0.clone()).collect())
     }
 
     fn read(&self, f: &mut dyn FnMut(&dyn abi::Read)) {
@@ -898,7 +906,7 @@ impl abi::Read for Reader<'_> {
     fn session(&self, id: &str) -> Option<abi::Session> {
         self.session(id, |state, id| {
             let info = state.session(id)?.clone();
-            Some(abi::Session { info, status: status(state.status(id)), creating: state.is_creating(id) })
+            Some(abi::Session { info, status: status(state.status(id)) })
         })
     }
 
@@ -932,13 +940,7 @@ impl abi::Read for Reader<'_> {
     fn sessions(&self) -> Vec<abi::Session> {
         self.tui.data.read(|state| {
             let sessions = state.sessions().into_iter();
-            sessions
-                .map(|info| abi::Session {
-                    info: info.clone(),
-                    status: status(state.status(&info.id)),
-                    creating: state.is_creating(&info.id),
-                })
-                .collect()
+            sessions.map(|info| abi::Session { info: info.clone(), status: status(state.status(&info.id)) }).collect()
         })
     }
 
@@ -1265,6 +1267,9 @@ pub fn tell_plugins(tui: &Tui) {
     }
     tui.app.defer(bind!(tui, |tui, _| {
         tui.plugins.telling.set(false);
+        if let Some(prompt) = tui.prompt.current.borrow().upgrade() {
+            prompt.submit_startup(&tui);
+        }
         let entries: Vec<_> = tui
             .plugins
             .entries()
@@ -1484,12 +1489,14 @@ fn sync_server_plugins(tui: &Tui) {
     tui.app.spawn(
         async move { client.plugin_list(&input).await },
         bind!(tui, |tui, _, result| {
+            if !tui.plugins.heard_server.replace(true) {
+                // Retry a pending startup prompt even if the server has no TUI plugins.
+                tell_plugins(&tui);
+            }
             let Ok(output) = result else {
-                tui.plugins.heard_server.set(true);
                 return tell_skipped(&tui);
             };
             set_server_parts(&tui, &output.data);
-            tui.plugins.heard_server.set(true);
             tell_skipped(&tui);
             let before = std::mem::replace(&mut tui.reads.server.borrow_mut().1, output.data.clone());
             let failed: Vec<String> = output
@@ -1578,10 +1585,7 @@ fn tell_skipped(tui: &Tui) {
     let mut reasons: Vec<(String, Vec<String>)> = Vec::new();
     for entry in tui.plugins.entries() {
         let Status::Skipped(reason) = &entry.status else { continue };
-        let starting = reason == opencode_plugin::loader::STARTING;
-        #[cfg(script)]
-        let starting = starting || reason == opencode_plugin::script::STARTING;
-        if !entry.key.starts_with("target:") || starting || !told.insert(entry.key) {
+        if !entry.key.starts_with("target:") || entry.status.starting() || !told.insert(entry.key) {
             continue;
         }
         match reasons.iter_mut().find(|(known, _)| known == reason) {

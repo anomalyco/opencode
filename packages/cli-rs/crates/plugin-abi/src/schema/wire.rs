@@ -35,7 +35,7 @@ pub(super) fn definitions() -> Vec<(&'static str, Value)> {
                 id: string(), commands: array(reference("Command")), fences: array(string()),
                 slots: array(reference("SlotClaim")), routes: array(string()), storage: array(string()),
             } {
-                instruction_entries: array(api("InstructionEntry.Info")),
+                instruction_entries: array(api("InstructionEntry.Info")), setup_pending: boolean(),
                 events: array(array(string())), wake: boolean(), route_mounts: array(string()), fence_gone: boolean(),
                 cancelled: boolean(), deltas: boolean(), plugins: boolean(),
                 surfaces: array(reference("SurfaceClaim")), claims: array(reference("ClaimEntry")), messages: boolean(),
@@ -665,7 +665,7 @@ pub(super) fn definitions() -> Vec<(&'static str, Value)> {
             "Session",
             object!(Session, "A session and its status.", {
                 info: api("Session.Info"), status: reference("SessionStatus"),
-            } { creating: boolean() }),
+            } { }),
         ),
         ("SessionStatus", unit!(SessionStatus { Idle, Running })),
         (
