@@ -453,8 +453,8 @@ pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The compiled `HASHES` digest of built-in `id` on `wasm32`, used to verify pre-baked records.
-#[cfg(target_arch = "wasm32")]
+/// The compiled `HASHES` digest of built-in `id`, used to verify pre-baked records.
+#[cfg(any(target_arch = "wasm32", not(disk_builtins)))]
 pub(super) fn embedded_hash(id: &str) -> Option<&'static str> {
     #[cfg(disk_builtins)]
     {
