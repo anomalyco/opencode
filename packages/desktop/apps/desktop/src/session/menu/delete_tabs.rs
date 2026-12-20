@@ -578,7 +578,7 @@ impl App {
                         if let Some(group) = &mut entry.group
                             && let Some(sec) = crate::tabs::sections::state(self).doc.get(&group.id)
                         {
-                            group.member_index = anchored_uid_index(&sec.members, &group_after_uids, group.member_index);
+                            group.member_index = anchored_uid_index(&sec.members, &group_after_uids, group.member_index, tab_index.is_some());
                         }
                         let insert_at = (!had_group && tab_index.is_some()).then_some(entry.index.min(tabs_len));
                         let (inserted, uid) = self.insert_closed_entry(entry, false, activate, false);

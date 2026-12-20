@@ -122,8 +122,13 @@ pub(super) fn anchored_insert_index(tabs: &[Tab], after_uids: &[String], orig_in
 /// Computes the member insertion index within a section's live `members` UID list: right before
 /// the earliest UID in `after_uids` currently present, falling back to
 /// `orig_member_index.min(members.len())`.
-pub(super) fn anchored_uid_index(members: &[String], after_uids: &[String], orig_member_index: usize) -> usize {
-    if members.len() > INDEX_THRESHOLD && after_uids.len() > INDEX_THRESHOLD {
+pub(super) fn anchored_uid_index(
+    members: &[String],
+    after_uids: &[String],
+    orig_member_index: usize,
+    indexed: bool,
+) -> usize {
+    if indexed && members.len() > INDEX_THRESHOLD && after_uids.len() > INDEX_THRESHOLD {
         let mut positions: HashMap<&str, usize> = HashMap::with_capacity(members.len());
         for (pos, member) in members.iter().enumerate() {
             positions.entry(member.as_str()).or_insert(pos);

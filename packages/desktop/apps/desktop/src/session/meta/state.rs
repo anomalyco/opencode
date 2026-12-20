@@ -134,7 +134,7 @@ impl States {
             return None;
         }
         let entries = self.0.get(server);
-        if entries.is_none_or(|m| m.len() <= 16) && ids.len() <= 16 {
+        if entries.is_none_or(|m| m.len() <= INDEX_THRESHOLD) && ids.len() <= INDEX_THRESHOLD {
             return None;
         }
         let local_set: Option<HashSet<&'a str>> = (id_set.is_none()
