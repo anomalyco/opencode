@@ -8,9 +8,10 @@
 //! before Frame 0, leaving [`NOTIFICATIONS_SPLIT`] and `NOTIFIER` unallocated while idle.
 //!
 //! Cleanup hooks (`seen`, `seen_if_shown`, `seen_routed`, `answered`, `forget_server`, `quitting`,
-//! `has_ready_wait`) stay zero-load while unloaded, pruning any matching queued item. Loading
-//! starts only when an eligible notification event or resync item arrives (permission granted,
-//! window unfocused) or when a Service Worker `NOTIFICATION_CLICK` message arrives.
+//! `has_ready_wait`) stay zero-load while unloaded, pruning matching queued items and closing
+//! matching Service Worker tags when permission is granted. Loading starts only when an eligible
+//! notification event or resync item arrives (permission granted, window unfocused) or when a
+//! Service Worker `NOTIFICATION_CLICK` message arrives.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -451,18 +452,39 @@ fn prune_pending(s: &App, keep: impl Fn(&PendingEntry) -> bool) {
     disarm_if_unwanted(s, st);
 }
 
+/// Matches `opencode_feature_notifications::note_os_id` without referencing that crate while unloaded.
+fn note_os_id(prefix: &str, server: &str, id: &str) -> String {
+    if server.is_empty() || server == ServerKey::SIDECAR {
+        return format!("{prefix}-{id}");
+    }
+    let hash = server.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{prefix}-{hash:016x}-{id}")
+}
+pub(super) fn can_close_sw(s: &App) -> bool {
+    !CLOSED.get() && s.persists() && !crate::headless() && super::web_sw::is_granted()
+}
+fn close_unloaded_tag(s: &App, prefix: &str, server: &ServerKey, id: &str) {
+    if can_close_sw(s) {
+        super::web_sw::close_tag(&note_os_id(prefix, server.as_str(), id));
+    }
+}
+
 pub(super) fn has_pending_session_items(s: &App) -> bool {
     slot_ref(s).is_some_and(|st| st.pending.borrow().iter().any(|e| e.run_session().is_some()))
 }
 pub(super) fn drop_pending_for_session(s: &App, server: &ServerKey, session: &str) {
     if !session.is_empty() {
         prune_pending(s, |e| e.origin.is_alive() && !(e.run_session() == Some(session) && same_peer_key(&e.origin.key, server)));
+        close_unloaded_tag(s, "run", server, session);
     }
 }
 pub(super) fn drop_pending_for_request(s: &App, server: &ServerKey, id: &str) {
     if !id.is_empty() {
         prune_sw_clicks(server, Some(id));
         prune_pending(s, |e| e.origin.is_alive() && !(e.request_id() == Some(id) && same_peer_key(&e.origin.key, server)));
+        close_unloaded_tag(s, "req", server, id);
     }
 }
 pub(super) fn forget_server(s: &App, server: &ServerKey) {

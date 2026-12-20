@@ -187,6 +187,68 @@ pub(super) fn request_permission_if_default() {
     }
 }
 
+/// Closes delivered Service Worker notifications matching `tag` without referencing `rune_notify`
+/// while the `notifications` split chunk is unloaded.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn close_tag(tag: &str) {
+    if tag.is_empty() || !is_granted() {
+        return;
+    }
+    let Some(sw) = service_worker_container() else {
+        return;
+    };
+    let Ok(get_reg) = Reflect::get(&sw, &JsValue::from_str("getRegistration"))
+        .and_then(JsCast::dyn_into::<Function>)
+    else {
+        return;
+    };
+    let Ok(reg_promise) = get_reg.call0(&sw).and_then(JsCast::dyn_into::<Promise>) else {
+        return;
+    };
+    let tag = tag.to_owned();
+    spawn_local(async move {
+        let Ok(reg) = JsFuture::from(reg_promise).await else {
+            return;
+        };
+        if !is_non_null_object(&reg) {
+            return;
+        }
+        let Ok(get_notes) = Reflect::get(&reg, &JsValue::from_str("getNotifications"))
+            .and_then(JsCast::dyn_into::<Function>)
+        else {
+            return;
+        };
+        let filter = Object::new();
+        if Reflect::set(&filter, &JsValue::from_str("tag"), &JsValue::from_str(&tag)).ok()
+            != Some(true)
+        {
+            return;
+        }
+        let Ok(list_promise) = get_notes
+            .call1(&reg, &filter)
+            .and_then(JsCast::dyn_into::<Promise>)
+        else {
+            return;
+        };
+        let Ok(list_val) = JsFuture::from(list_promise).await else {
+            return;
+        };
+        let Ok(list) = list_val.dyn_into::<Array>() else {
+            return;
+        };
+        let close_key = JsValue::from_str("close");
+        for i in 0..list.length() {
+            let note = list.get(i);
+            if is_non_null_object(&note)
+                && let Ok(close_fn) =
+                    Reflect::get(&note, &close_key).and_then(JsCast::dyn_into::<Function>)
+            {
+                let _closed = close_fn.call0(&note);
+            }
+        }
+    });
+}
+
 fn normalize_http_base(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {

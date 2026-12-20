@@ -1,8 +1,9 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("session_menu")]`) for
 //! `opencode-feature-session-menu` and the interactive/optimistic delete-tabs pipeline.
 //!
-//! Lightweight state slots (`MENUS`, `DELETED_TABS`), `unread` / `preferences` hydration (via the
-//! minimal `PrefsHost` in [`unloaded`]), synchronous `archive` / `unarchive` write replies,
+//! Lightweight state slots (`MENUS`, `DELETED_TABS`), `unread` / `preferences` hydration (calling
+//! host-free `unread::*_with` / `preferences::*_with` helpers directly), synchronous `archive` /
+//! `unarchive` write replies,
 //! remote-delete tab pruning (`prune_deleted_session_tabs`), and synchronous menu-line helpers
 //! stay in `app_bg.wasm`. Context menu opening, inline/dialog rename, delete confirmation, AI title
 //! generation, export, key handling, `<App as SessionMenuHost>` dispatch, and the optimistic

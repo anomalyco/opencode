@@ -356,9 +356,11 @@ fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, from_ref
     let selected = at.message.as_deref().and_then(|m| crate::quote::selected_in(s, m));
     let tagged = menu.tag_str().is_some_and(|t| t.starts_with("session.message\0"));
     let use_drawn = drawn || (tagged && crate::plugin_host::has_slot(s, opencode_plugin_spec::SlotName::SessionMessageMenu));
-    if use_drawn && tagged && let (Some(sid), Some(mid)) = (at.session.as_deref(), at.message.as_deref()) {
-        snapshot_message_menu(s, sid, mid);
-    }
+    let snapshot_target = if use_drawn && tagged {
+        at.session.clone().zip(at.message.clone())
+    } else {
+        None
+    };
     tx.instant();
     let pick: Pick = Box::new(move |s: &mut App, picked: Option<&str>, tx: &mut Tx| {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -413,6 +415,11 @@ fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, from_ref
     });
     if use_drawn {
         crate::popup::open_drawn(s, menu, anchor, tx, pick);
+        // Install after `open_drawn`: `ops::begin_open_drawn` closes any prior popup synchronously,
+        // whose pick callback clears `MESSAGE_MENU_SNAPSHOT` (including during split refresh).
+        if let Some((sid, mid)) = snapshot_target {
+            snapshot_message_menu(s, &sid, &mid);
+        }
     } else {
         crate::popup::open(s, menu, anchor, tx, pick);
     }
