@@ -28,6 +28,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn restore(&self) -> &Restore;
     /// Per-window restoration state (tracked write — callers only invoke when mutating).
     fn restore_mut(&mut self) -> &mut Restore;
+    /// Per-window restoration state (untracked write — used when updating only `shown` cursor
+    /// fields on an empty-to-empty switch so `RESTORE` subscribers and stamps stay invariant).
+    fn restore_mut_untracked(&mut self) -> &mut Restore {
+        self.restore_mut()
+    }
     /// Read-only monotonic version tuple of all inputs persisted by [`crate::poll_restore`].
     /// Returning `Some` replaces per-frame collection hashing with O(1) version comparisons and
     /// dirty-group persistence; `None` falls back to [`crate::persist::restore_stamp`].
