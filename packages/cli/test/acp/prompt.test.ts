@@ -435,15 +435,15 @@ describe("acp prompt turns over the wire", () => {
           message: "Weekly limit reached",
           status: 429,
         }),
-      { code: -32003, message: "Weekly limit reached" },
+      { code: -32003, message: "Quota exceeded" },
     ],
     [
-      "a step quota failure without a message",
+      "a step quota failure",
       (sessionID) =>
         durableEvent("session.step.failed", {
           sessionID,
           assistantMessageID: "msg_quota",
-          error: { type: "provider.quota", message: "", status: 429 },
+          error: { type: "provider.quota", message: "Monthly limit reached", status: 429 },
         }),
       { code: -32003, message: "Quota exceeded" },
     ],

@@ -52,9 +52,7 @@ export class ServiceFailureError extends Schema.TaggedError<ServiceFailureError>
   retryAfterMs: Schema.optional(Schema.Number),
 }) {}
 
-export class QuotaExceededError extends Schema.TaggedError<QuotaExceededError>()("ACPQuotaExceededError", {
-  safeMessage: Schema.String,
-}) {}
+export class QuotaExceededError extends Schema.TaggedError<QuotaExceededError>()("ACPQuotaExceededError", {}) {}
 
 export class ServerUnavailableError extends Schema.TaggedError<ServerUnavailableError>()(
   "ACPServerUnavailableError",
@@ -124,8 +122,7 @@ export function toRequestError(error: Error): RequestError {
     case "ACPInvalidRequestError":
       return RequestError.invalidParams(error.field ? { field: error.field } : {}, error.message)
     case "ACPQuotaExceededError":
-      // ACP's unstable Quotas and Limits RFD permits this without the quota capability.
-      return new RequestError(-32003, error.safeMessage)
+      return new RequestError(-32003, "Quota exceeded")
     case "ACPServiceFailureError":
       return RequestError.internalError(
         {
