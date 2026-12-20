@@ -568,7 +568,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         let mut bh = DefaultHasher::new();
         let dir = match rune::Tracked::untracked(&s.route) { Route::Session { server, id } => s.route_session_dir(server, id), _ => None };
         let non_sess = session_id.is_none().then(|| (rune::Tracked::version(&s.route), rune::Tracked::version(&s.tabs), s.checkout.version(), crate::servers::runtime::version()));
-        (pal_key, dock_w_bits, session_view::scroller::device_scale().to_bits(), before_slots_ver, route_server, checkout_server, session_id, dir, non_sess).hash(&mut bh);
+        (pal_key, dock_w_bits, session_view::scroller::device_scale().to_bits(), (session_view::style::hover_none(), session_view::style::touch_controls()), before_slots_ver, route_server, checkout_server, session_id, dir, non_sess).hash(&mut bh);
         bh.finish().max(1)
     }).unwrap_or(0);
     let inputs = (
