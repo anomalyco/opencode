@@ -37,8 +37,10 @@ pub fn open(s: &mut App, tx: &mut Tx) {
             close(s, tx);
             return;
         }
-        if let Some(m) = crate::view::move_recovery::split::ready_module(s) {
-            let _cleared = crate::view::move_recovery::split::cancel_pending_layout(s);
+        if !crate::view::move_recovery::split::dock_shown(s, false)
+            && let Some(m) = crate::view::move_recovery::split::ready_module(s)
+        {
+            let _cleared = crate::view::move_recovery::split::cancel_pending_layout(s, Some(tx));
             (m.layout_open)(s, tx);
             return;
         }
@@ -60,7 +62,7 @@ pub fn close(s: &mut App, tx: &mut Tx) {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        let cleared = crate::view::move_recovery::split::cancel_pending_layout(s);
+        let cleared = crate::view::move_recovery::split::cancel_pending_layout(s, Some(tx));
         let has = s
             .kernel
             .slots
@@ -247,6 +249,11 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             return crate::view::move_recovery::split::render_layout_editor(s, p, cx);
         }
         if super::state(s).layout_editor.is_none() {
+            return Vec::new();
+        }
+        let blocked = crate::view::move_recovery::split::dock_shown(s, true);
+        crate::view::move_recovery::split::maybe_sync_layout_escape(s, blocked);
+        if blocked {
             return Vec::new();
         }
         match crate::view::move_recovery::split::ready_tracked(s) {

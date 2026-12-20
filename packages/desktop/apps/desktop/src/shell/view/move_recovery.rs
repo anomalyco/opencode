@@ -205,6 +205,8 @@ fn clear_for(s: &mut App, server: &ServerKey) {
     if was_open {
         opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
     }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split::schedule_if_eligible(s);
 }
 
 /// Moves session `sid` on `server` into the new worktree `directory` of `project`, unless it
@@ -216,7 +218,8 @@ pub(super) fn move_into(s: &mut App, server: ServerKey, sid: String, project: St
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        if !split::has_pending_move_untracked(s)
+        if rune::Tracked::untracked(&s.location).recovery.is_none()
+            && !split::has_pending_move_untracked(s)
             && let Some(m) = split::ready_module(s)
         {
             (m.move_into)(s, server, sid, project, directory);
@@ -253,6 +256,10 @@ fn recovery_step(s: &mut App, event: Event) {
         s.location.recovery = None;
     }
     sync_overlay(s, was_open);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !live {
+        split::schedule_if_eligible(s);
+    }
     for effect in &effects {
         match effect {
             Effect::Toast { remove, reason } => {
@@ -393,6 +400,7 @@ pub(crate) fn keep(s: &mut App, tx: &mut Tx) {
             && let Some(m) = split::ready_module(s)
         {
             (m.move_keep)(s, tx);
+            split::schedule_if_eligible(s);
             return;
         }
         let _dismissed = split::dismiss_pending_move(s, tx);

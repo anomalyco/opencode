@@ -20,7 +20,7 @@ use opencode_kit::servers::ServerKey;
 use rune::lazy::{LazyError, LazyView};
 use rune::split::{SplitError, SplitSlot, slot};
 use rune::tracked::Paused;
-use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker, col, row, text};
+use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, WakeKey, Waker, col, row, text};
 use rune_kit::ButtonVariant;
 
 use crate::jobs::Apply;
@@ -34,6 +34,7 @@ use crate::{App, Route, Source};
 
 const RETRY_COOLDOWN_SECS: f64 = 15.0;
 const MAX_PENDING_MOVES: usize = 16;
+const SHELL_DIALOGS_WAKE_KEY: WakeKey = WakeKey::new(0x7368_656c_6c5f_646c);
 const MOVE_BUTTON_KEYS: &[&str] = &["move-recovery-split-retry", "move-recovery-split-reload", "move-recovery-split-keep"];
 static SHELL_DIALOGS_SPLIT: Slot<ShellDialogsSplit> = Slot::new_untracked_mut();
 
@@ -56,7 +57,7 @@ fn build_module() -> ShellDialogsModule {
 pub(crate) async fn load_shell_dialogs_module() -> ShellDialogsModule { build_module() }
 struct ShellDialogsSplit { slot: SplitSlot<ShellDialogsModule>, lazy: State, phase: LoadPhase }
 impl Default for ShellDialogsSplit {
-    fn default() -> Self { Self { slot: slot(load_shell_dialogs_module), lazy: State::default(), phase: LoadPhase::Idle } }
+    fn default() -> Self { Self { slot: slot(load_shell_dialogs_module).with_wake_key(SHELL_DIALOGS_WAKE_KEY), lazy: State::default(), phase: LoadPhase::Idle } }
 }
 
 fn slot_ref(s: &App) -> Option<&ShellDialogsSplit> { s.kernel.slots.try_untracked(&SHELL_DIALOGS_SPLIT) }
@@ -259,7 +260,7 @@ struct PollStep { changed: bool, closed: CloseFlags, outcome: Outcome, module: O
 
 fn empty_step(changed: bool, closed: CloseFlags, outcome: Outcome) -> PollStep { PollStep { changed, closed, outcome, module: None, replay: ReplayBatch::None } }
 pub(crate) fn is_settings_open(s: &App, tracked: bool) -> bool { if tracked { s.settings_open() } else { s.kernel.slots.try_untracked(&SETTINGS_SCREEN).is_some_and(|st| st.is_open()) } }
-fn dock_shown(s: &App, tracked: bool) -> bool { if tracked { s.dock_shown() } else { let _p = Paused::new(); s.dock_shown() } }
+pub(crate) fn dock_shown(s: &App, tracked: bool) -> bool { if tracked { s.dock_shown() } else { let _p = Paused::new(); s.dock_shown() } }
 fn popup_is_open(s: &App, tracked: bool) -> bool { if tracked { s.popup.is_open() } else { Tracked::untracked(&s.popup).is_open() } }
 fn recovery_idle(s: &App, tracked: bool) -> bool { if tracked { s.location.recovery.is_none() } else { Tracked::untracked(&s.location).recovery.is_none() } }
 fn move_blocked(s: &App, tracked: bool) -> bool { is_settings_open(s, tracked) || dock_shown(s, tracked) }
@@ -283,7 +284,7 @@ fn clear_layout_draft(s: &mut App) {
     AppOverlays::on_overlay_closed(s, layout_editor::OVERLAY_ID);
 }
 fn apply_closes(s: &mut App, closed: CloseFlags) {
-    if closed.move_modal { AppOverlays::on_overlay_closed(s, super::OVERLAY_ID); }
+    if closed.move_modal && recovery_idle(s, false) { AppOverlays::on_overlay_closed(s, super::OVERLAY_ID); }
     if closed.layout { clear_layout_draft(s); }
 }
 fn push_pending_overlay(s: &mut App, id: &'static str, dismiss_on_escape: bool) {
@@ -292,30 +293,47 @@ fn push_pending_overlay(s: &mut App, id: &'static str, dismiss_on_escape: bool) 
     let _effects = s.kernel.step_overlay(OverlayEvent::Push(entry));
 }
 fn sync_overlay_escape(s: &mut App, id: &'static str, allow: bool) { if s.kernel.overlays.top().is_some_and(|t| t.id == id && t.dismiss_on_escape != allow) { push_pending_overlay(s, id, allow); } }
+pub(crate) fn maybe_sync_layout_escape(s: &App, blocked: bool) {
+    if s.kernel.overlays.top().is_some_and(|t| t.id == layout_editor::OVERLAY_ID && t.dismiss_on_escape == blocked) { schedule_poll_now(s); }
+}
+fn sync_move_modal_overlay(s: &mut App) {
+    if !recovery_idle(s, false) { return; }
+    let has_valid = slot_ref(s).and_then(|st| st.lazy.check_moves(s, false)).is_some_and(|(_, m)| m);
+    let allow = has_valid && !move_blocked(s, false);
+    if allow && !s.kernel.overlays.contains(super::OVERLAY_ID) { push_pending_overlay(s, super::OVERLAY_ID, true); }
+    else { sync_overlay_escape(s, super::OVERLAY_ID, allow); }
+}
+fn sync_layout_overlay(s: &mut App) {
+    let (has_pending, has_draft) = (slot_ref(s).is_some_and(|st| st.lazy.has_layout()), layout_has_draft(s, false));
+    if !has_pending && !has_draft { return; }
+    let allow = !dock_shown(s, false);
+    if has_pending && allow && is_settings_open(s, false) && has_draft && !s.kernel.overlays.contains(layout_editor::OVERLAY_ID) {
+        push_pending_overlay(s, layout_editor::OVERLAY_ID, true);
+    } else { sync_overlay_escape(s, layout_editor::OVERLAY_ID, allow); }
+}
 
 fn ensure_waker(s: &mut App) {
     let (needs_poll, needs_stale) = slot_ref(s).map_or((true, true), |st| (st.lazy.schedule_poll.is_none(), !st.lazy.stale_waker_set));
-    if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() {
-        rune::split::set_stale_build_waker(w);
-        slot_init(s).lazy.stale_waker_set = true;
-    }
+    if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() { rune::split::set_stale_build_waker(w); slot_init(s).lazy.stale_waker_set = true; }
     if !needs_poll { return; }
     let schedule = build_poll_waker(s, poll);
     let st = slot_init(s);
-    st.lazy.schedule_poll = Some(Arc::clone(&schedule));
-    st.slot.set_waker(schedule);
+    st.lazy.schedule_poll = Some(Arc::clone(&schedule)); st.slot.set_waker(schedule);
 }
 fn schedule_poll_now(s: &App) {
     if let Some(schedule) = slot_ref(s).and_then(|st| st.lazy.schedule_poll.clone()) { schedule(); }
     else { s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll(app, tx); })); }
 }
-fn schedule_if_eligible(s: &App) {
+pub(super) fn schedule_if_eligible(s: &App) {
     let (move_ok, layout_ok) = (move_clear(s, false), layout_clear(s, false));
     if slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Initialized && st.lazy.has_eligible(move_ok, layout_ok)) { schedule_poll_now(s); }
 }
-fn sync_wake_timer_at(s: &App, due: Option<f64>, now: f64) {
-    let Some(st) = slot_ref(s) else { return; };
-    match st.lazy.schedule_poll.as_ref() { Some(schedule) => arm_deadline(&st.lazy.wake_gate, schedule, due, now), None => st.lazy.wake_gate.disarm() }
+fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
+    let valid = due.filter(|d| d.is_finite());
+    if let Some(st) = slot_ref(s) {
+        match st.lazy.schedule_poll.as_ref() { Some(schedule) => arm_deadline(&st.lazy.wake_gate, schedule, valid, now), None => st.lazy.wake_gate.disarm() }
+    }
+    if let Some(d) = valid { tx.wake_at_key(SHELL_DIALOGS_WAKE_KEY, d); } else { tx.cancel_wake(SHELL_DIALOGS_WAKE_KEY); }
 }
 
 fn restore_phase_if_idle(st: &mut ShellDialogsSplit) {
@@ -330,15 +348,12 @@ fn restore_phase_if_idle(st: &mut ShellDialogsSplit) {
             Some(true) => LoadPhase::Failed { stale: true },
             Some(false) | None => { st.lazy.failure_toast_shown = false; LoadPhase::Idle }
         };
-    } else if matches!(st.phase, LoadPhase::Requested { .. }) {
-        st.phase = LoadPhase::Idle;
-    }
+    } else if matches!(st.phase, LoadPhase::Requested { .. }) { st.phase = LoadPhase::Idle; }
 }
 fn mark_stale(st: &mut ShellDialogsSplit) -> bool {
     let was_stale = matches!(st.phase, LoadPhase::Failed { stale: true });
     st.phase = LoadPhase::Failed { stale: true };
-    st.lazy.cooldown_until = None;
-    st.lazy.wake_gate.disarm();
+    st.lazy.cooldown_until = None; st.lazy.wake_gate.disarm();
     let mut changed = !st.lazy.pending_moves.is_empty();
     while let Some(item) = st.lazy.pending_moves.pop_front() {
         if item.show_modal { st.lazy.stale_move = Some(StaleMove { ui: item.ui, server_origin: item.server_origin }); }
@@ -414,12 +429,16 @@ fn request_load(s: &mut App, explicit: bool, mut tx: Option<&mut Tx>) {
         (changed, st.slot.value().is_some() || st.slot.is_failed(), became_stale, check_cooldown, surface)
     };
     if changed { s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT); }
-    if became_stale { toast_load_failure(s, surface, true); return; }
+    if became_stale {
+        if let Some(tx_ref) = tx { tx_ref.cancel_wake(SHELL_DIALOGS_WAKE_KEY); }
+        toast_load_failure(s, surface, true);
+        return;
+    }
     let (stay_idle, has_intent) = slot_ref(s).map_or((true, false), |st| (st.phase == LoadPhase::Idle, st.lazy.has_active_intent()));
     if let Some(tx_ref) = tx {
         if check_cooldown || (settled && !stay_idle) { let _polled = poll(s, tx_ref); } else {
             let due = has_intent.then(|| slot_ref(s).and_then(|st| st.slot.next_wake_at())).flatten();
-            sync_wake_timer_at(s, due, tx_ref.clock());
+            sync_wake(s, tx_ref, due, tx_ref.clock());
             if changed { wake_app(s); }
         }
     } else if changed || check_cooldown || (settled && !stay_idle) {
@@ -476,23 +495,22 @@ fn step_slot(s: &mut App, drops: DropFlags, move_ok: bool, layout_ok: bool, tx: 
 }
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if slot_ref(s).is_some_and(|st| st.lazy.has_move_modal()) { sync_overlay_escape(s, super::OVERLAY_ID, !move_blocked(s, false)); }
-    if slot_ref(s).is_some_and(|st| st.lazy.has_layout()) { sync_overlay_escape(s, layout_editor::OVERLAY_ID, !dock_shown(s, false)); }
+    sync_move_modal_overlay(s);
+    sync_layout_overlay(s);
     let (move_ok, layout_ok, now) = (move_clear(s, false), layout_clear(s, false), tx.clock());
     let Some((needs_step, drops, pending_retry_due)) = slot_ref(s).map(|st| {
         let has_intent = st.lazy.has_active_intent();
-        let retry_due = st.lazy.cooldown_until.filter(|_| {
-            st.lazy.has_auto_retry_intent()
-                && slot_failed_stale(&st.slot) == Some(false)
-                && matches!(st.phase, LoadPhase::Idle | LoadPhase::Failed { stale: false })
-        });
+        let retry_due = st.lazy.cooldown_until.filter(|_| st.lazy.has_auto_retry_intent() && slot_failed_stale(&st.slot) == Some(false) && matches!(st.phase, LoadPhase::Idle | LoadPhase::Failed { stale: false }));
         let retry_ready = retry_due.is_some_and(|due| retry_cooldown_elapsed(due, now));
-        let needs_step = (has_intent && (st.phase.is_requested() || st.slot.is_loading() || st.slot.is_waiting_retry()))
+        let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
+        let backoff_due = st.slot.is_waiting_retry() && st.slot.next_wake_at().is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d));
+        let needs_drive = matches!(st.phase, LoadPhase::Requested { .. }) && (st.slot.is_idle() || st.slot.is_failed());
+        let needs_step = (has_intent && (needs_drive || active_load || backoff_due))
             || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
             || (st.phase == LoadPhase::Initialized && st.lazy.has_eligible(move_ok, layout_ok))
             || retry_ready;
         (needs_step, compute_drops(s, st), retry_due.filter(|_| !retry_ready))
-    }) else { return false; };
+    }) else { tx.cancel_wake(SHELL_DIALOGS_WAKE_KEY); return false; };
     if !needs_step {
         let changed = if drops.any() {
             let (dropped, closed) = slot_mut(s).map_or((false, CloseFlags::default()), |st| drop_invalid(st, drops));
@@ -500,9 +518,10 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             if dropped { s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT); }
             dropped
         } else { false };
-        let rearm = pending_retry_due.filter(|_| slot_ref(s).is_some_and(|st| st.lazy.has_auto_retry_intent()));
-        sync_wake_timer_at(s, rearm, now);
-        if let Some(due) = rearm { tx.wake_at(due); }
+        let rearm = pending_retry_due
+            .filter(|_| slot_ref(s).is_some_and(|st| st.lazy.has_auto_retry_intent()))
+            .or_else(|| slot_ref(s).filter(|st| st.lazy.has_active_intent() && st.slot.is_waiting_retry()).and_then(|st| st.slot.next_wake_at()));
+        sync_wake(s, tx, rearm, now);
         if changed { schedule_if_eligible(s); }
         return changed;
     }
@@ -512,21 +531,21 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     match step.outcome {
         Outcome::Pending { loading } => {
             let due = loading.then(|| slot_ref(s).filter(|st| st.lazy.has_active_intent()).and_then(|st| st.slot.next_wake_at())).flatten();
-            sync_wake_timer_at(s, due, tx.clock());
+            sync_wake(s, tx, due, tx.clock());
             step.changed
         }
         Outcome::Failed { stale, surface, show_toast, retry_wake } => {
-            sync_wake_timer_at(s, retry_wake, tx.clock());
-            if let Some(due) = retry_wake { tx.wake_at(due); }
+            sync_wake(s, tx, retry_wake, tx.clock());
             if show_toast { toast_load_failure(s, surface, stale); }
             step.changed
         }
         Outcome::Ready { became_ready } => {
+            if became_ready { tx.cancel_wake(SHELL_DIALOGS_WAKE_KEY); }
             let Some(m) = step.module else { return step.changed; };
             let replayed = match step.replay {
                 ReplayBatch::None => false,
                 ReplayBatch::Move(item) => {
-                    if item.show_modal && !slot_ref(s).is_some_and(|st| st.lazy.has_move_modal()) { AppOverlays::on_overlay_closed(s, super::OVERLAY_ID); }
+                    if item.show_modal && !slot_ref(s).is_some_and(|st| st.lazy.has_move_modal()) && recovery_idle(s, false) { AppOverlays::on_overlay_closed(s, super::OVERLAY_ID); }
                     if item.ui.matches(s, false) && item.server_origin.matches_server(s) && recovery_idle(s, false) {
                         (m.move_into)(s, item.server, item.session, item.project, item.directory);
                         true
@@ -564,14 +583,16 @@ fn prune_pending_moves(s: &mut App, mut drop_if: impl FnMut(&PendingMove) -> boo
     });
     let Some((true, close_modal)) = outcome else { return false; };
     s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT);
-    if close_modal { AppOverlays::on_overlay_closed(s, super::OVERLAY_ID); }
+    if close_modal && recovery_idle(s, false) { AppOverlays::on_overlay_closed(s, super::OVERLAY_ID); }
     close_modal
 }
 fn clear_pending_moves_for(s: &mut App, server: &ServerKey) {
     let _closed = prune_pending_moves(s, |p| p.server == *server, |st| st.server_origin.requested == *server);
+    if slot_ref(s).is_some_and(|st| !st.lazy.has_active_intent() && st.slot.next_wake_at().is_some()) { schedule_poll_now(s); }
 }
 pub(super) fn dismiss_pending_move(s: &mut App, tx: &mut Tx) -> bool {
     let closed = prune_pending_moves(s, |p| p.show_modal, |_| true);
+    if !slot_ref(s).is_some_and(|st| st.lazy.has_active_intent()) { tx.cancel_wake(SHELL_DIALOGS_WAKE_KEY); }
     if closed { tx.instant(); schedule_if_eligible(s); }
     closed
 }
@@ -600,12 +621,8 @@ pub(super) fn request_move_into(s: &mut App, server: ServerKey, sid: String, pro
         }
     };
     s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT);
-    if now_modal {
-        let allow_escape = !move_blocked(s, false);
-        if was_modal { sync_overlay_escape(s, super::OVERLAY_ID, allow_escape); } else { push_pending_overlay(s, super::OVERLAY_ID, allow_escape); }
-    } else if was_modal {
-        AppOverlays::on_overlay_closed(s, super::OVERLAY_ID);
-    }
+    if now_modal { sync_move_modal_overlay(s); }
+    else if was_modal && recovery_idle(s, false) { AppOverlays::on_overlay_closed(s, super::OVERLAY_ID); }
     if is_stale {
         if toast_stale { toast_load_failure(s, "move recovery", true); }
         return;
@@ -618,23 +635,22 @@ pub(crate) fn request_layout_open(s: &mut App, tx: &mut Tx) {
     if !is_settings_open(s, false) { return; }
     let Some(was_draft) = s.kernel.slots.try_untracked(&NEW_NAV).map(|n| n.layout_editor.is_some()) else { return; };
     if !was_draft { s.kernel.slots.get_mut(&NEW_NAV).layout_editor = Some(RowLayout::default()); }
-    let (is_stale, was_open, toast_stale) = {
+    let (is_stale, toast_stale) = {
         let st = slot_init(s);
         let (was_open, was_stale) = (st.lazy.has_layout(), matches!(st.phase, LoadPhase::Failed { stale: true }));
+        let already_ready = st.phase == LoadPhase::Initialized && st.slot.value().is_some();
         st.lazy.pending_layout = false; st.lazy.stale_layout = false;
-        if is_slot_stale(st) {
+        if !already_ready && is_slot_stale(st) {
             let _changed = mark_stale(st);
             st.lazy.stale_layout = true;
-            (true, was_open, !was_open || !was_stale)
+            (true, !was_open || !was_stale)
         } else {
             st.lazy.pending_layout = true;
-            (false, was_open, false)
+            (false, false)
         }
     };
     s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT);
-    let allow_escape = !dock_shown(s, false);
-    if !was_open || !s.kernel.overlays.contains(layout_editor::OVERLAY_ID) { push_pending_overlay(s, layout_editor::OVERLAY_ID, allow_escape); }
-    else { sync_overlay_escape(s, layout_editor::OVERLAY_ID, allow_escape); }
+    sync_layout_overlay(s);
     tx.instant();
     if is_stale {
         if toast_stale { toast_load_failure(s, "row layout editor", true); }
@@ -642,12 +658,13 @@ pub(crate) fn request_layout_open(s: &mut App, tx: &mut Tx) {
     }
     request_load(s, true, Some(tx));
 }
-pub(crate) fn cancel_pending_layout(s: &mut App) -> bool {
+pub(crate) fn cancel_pending_layout(s: &mut App, tx: Option<&mut Tx>) -> bool {
     let cleared = slot_mut(s).is_some_and(|st| {
         let had = std::mem::take(&mut st.lazy.pending_layout) | std::mem::take(&mut st.lazy.stale_layout);
         if had { restore_phase_if_idle(st); }
         had
     });
+    if let Some(tx_ref) = tx && !slot_ref(s).is_some_and(|st| st.lazy.has_active_intent()) { tx_ref.cancel_wake(SHELL_DIALOGS_WAKE_KEY); }
     if cleared { s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT); schedule_if_eligible(s); }
     cleared
 }
@@ -749,11 +766,11 @@ fn render_modal(p: &Pal, win: [f32; 2], split: &ShellDialogsSplit, spec: &'stati
 pub(super) fn render_move_recovery(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let Some(split) = slot_tracked(s) else { return Vec::new(); };
     let Some((any_invalid, has_modal)) = split.lazy.check_moves(s, true) else { return Vec::new(); };
-    let blocked = move_blocked(s, true);
-    let show_modal = has_modal && !blocked;
-    if split.lazy.has_move_modal() && s.kernel.overlays.top().is_some_and(|t| t.id == super::OVERLAY_ID && t.dismiss_on_escape != show_modal) { schedule_poll_now(s); }
-    let clear = recovery_idle(s, true) && !blocked && !popup_is_open(s, true)
-        && s.kernel.overlays.top().is_none_or(|e| e.id == super::OVERLAY_ID);
+    let (blocked, idle) = (move_blocked(s, true), recovery_idle(s, true));
+    let show_modal = has_modal && !blocked && idle;
+    if idle && ((show_modal && !s.kernel.overlays.contains(super::OVERLAY_ID))
+        || s.kernel.overlays.top().is_some_and(|t| t.id == super::OVERLAY_ID && t.dismiss_on_escape != show_modal)) { schedule_poll_now(s); }
+    let clear = idle && !blocked && !popup_is_open(s, true) && s.kernel.overlays.top().is_none_or(|e| e.id == super::OVERLAY_ID);
     if any_invalid || (split.phase != LoadPhase::Initialized && split.slot.value().is_some())
         || (split.phase == LoadPhase::Initialized && clear && !split.lazy.pending_moves.is_empty()) { schedule_poll_now(s); }
     if !show_modal { return Vec::new(); }
@@ -764,7 +781,8 @@ pub(crate) fn render_layout_editor(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     if !split.lazy.has_layout() { return Vec::new(); }
     if !layout_valid(s, true) { schedule_poll_now(s); return Vec::new(); }
     let blocked = dock_shown(s, true);
-    if s.kernel.overlays.top().is_some_and(|t| t.id == layout_editor::OVERLAY_ID && t.dismiss_on_escape == blocked) { schedule_poll_now(s); }
+    if !blocked && !s.kernel.overlays.contains(layout_editor::OVERLAY_ID) { schedule_poll_now(s); }
+    maybe_sync_layout_escape(s, blocked);
     let clear = !blocked && !popup_is_open(s, true)
         && s.kernel.overlays.top().is_none_or(|e| e.id == layout_editor::OVERLAY_ID || e.id == crate::settings::OVERLAY_ID);
     if (split.phase != LoadPhase::Initialized && split.slot.value().is_some())
