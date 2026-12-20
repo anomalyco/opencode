@@ -169,7 +169,13 @@ function compareRow(
   const bar = (value: number, color: string, side: "left" | "right") =>
     el(
       "div",
-      { display: "flex", width: compareBarWidth, justifyContent: side === "left" ? "flex-end" : "flex-start" },
+      {
+        display: "flex",
+        width: compareBarWidth,
+        height: 14,
+        backgroundColor: colors.track,
+        justifyContent: side === "left" ? "flex-end" : "flex-start",
+      },
       el("div", {
         display: "flex",
         width: Math.max(6, Math.round(barShare(value, first, second, better) * compareBarWidth)),
@@ -218,6 +224,8 @@ const colors = {
   // The two models of a comparison, as the comparison page's radar colours them (src/share/card.ts).
   first: "#6b8fff",
   second: "#3fbf7f",
+  // The rest of a comparison bar's length, as the share cards' bar tracks (src/share/card.ts).
+  track: "#262626",
 }
 const pad = 80
 
