@@ -695,6 +695,10 @@ impl<'a> SessionIndex<'a> {
         Self { running: running_ancestors(app), proj_by_id, dir_cache: FxHashMap::default(), req_flags, costs: build_family_costs(&app.sessions) }
     }
 
+    pub(super) fn canonical(&self, app: &'a App, info: &'a opencode_kit::model::SessionInfo) -> &'a opencode_kit::model::SessionInfo {
+        if matches!(self.costs, FamilyCosts::Direct) { app.session(info.id.as_str()).unwrap_or(info) } else { info }
+    }
+
     pub(super) fn fields(&mut self, app: &'a App, info: &'a opencode_kit::model::SessionInfo, t: Option<&'a opencode_kit::model::Transcript>) -> super::session::SessionFields<'a> {
         let id = info.id.as_str();
         let (busy, (failed, err_status)) = (self.running.contains(id), super::session::last_assistant_failure(t));
@@ -702,23 +706,23 @@ impl<'a> SessionIndex<'a> {
         let (has_perm, has_form) = if info.parent.is_none() && f & 0b1100 != 0 { (f & 0b0100 != 0, f & 0b1000 != 0) } else { (f & 0b0001 != 0, f & 0b0010 != 0) };
         let status = if has_perm { "waiting-permission" } else if has_form { "waiting-question" } else if busy { "busy" } else if failed || info.outcome_str() == Some("failed") { "error" } else { "idle" };
         let proj_id = super::session::resolve_project_id_fast(app, info, &self.proj_by_id, &mut self.dir_cache);
-        let cost = if info.parent.is_some() { info.cost } else { match &self.costs { FamilyCosts::Small(totals) => totals.get(id).copied().unwrap_or(info.cost), FamilyCosts::Parents(p) if !p.contains(id) => info.cost, FamilyCosts::Parents(_) | FamilyCosts::Direct => app.session_cost_untracked(id) } };
+        let cost = match &self.costs { FamilyCosts::Direct => app.session_cost_untracked(id), FamilyCosts::Small(t) if info.parent.is_none() => t.get(id).copied().unwrap_or(info.cost), FamilyCosts::Parents(p) if info.parent.is_none() && p.contains(id) => app.session_cost_untracked(id), FamilyCosts::Small(_) | FamilyCosts::Parents(_) => info.cost };
         super::session::SessionFields { t, busy, status, err_status, proj_id, cost }
     }
 }
 
 fn build_family_costs(sessions: &[opencode_kit::model::SessionInfo]) -> FamilyCosts<'_> {
-    if sessions.len() >= crate::session_catalog::THRESHOLD { return FamilyCosts::Parents(sessions.iter().filter_map(|s| s.parent.as_deref()).collect()); }
-    if !sessions.iter().any(|s| s.parent.is_some()) { return FamilyCosts::Parents(FxHashSet::default()); }
     let mut row_by_id: FxHashMap<&str, usize> = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
     for (i, s) in sessions.iter().enumerate() { if row_by_id.insert(s.id.as_str(), i).is_some() { return FamilyCosts::Direct; } }
+    if sessions.len() >= crate::session_catalog::THRESHOLD { return FamilyCosts::Parents(sessions.iter().filter_map(|s| s.parent.as_deref()).collect()); }
+    if !sessions.iter().any(|s| s.parent.is_some()) { return FamilyCosts::Parents(FxHashSet::default()); }
     let mut levels: FxHashMap<usize, Vec<f64>> = FxHashMap::default();
     for s in sessions.iter().filter(|s| s.parent.is_some()) {
         let mut parent = s.parent.as_deref();
         for depth in 0..32 {
             let Some(&i) = parent.and_then(|p| row_by_id.get(p)) else { break };
             parent = sessions[i].parent.as_deref();
-            if parent.is_none() { let d = levels.entry(i).or_default(); if d.len() <= depth { d.resize(depth + 1, 0.0); } d[depth] += s.cost; break; }
+            if parent.is_none() { let d = levels.entry(i).or_default(); if d.len() <= depth { d.resize(depth + 1, -0.0_f64); } d[depth] += s.cost; break; }
         }
     }
     FamilyCosts::Small(levels.into_iter().map(|(i, d)| (sessions[i].id.as_str(), d.iter().fold(sessions[i].cost, |sum, &v| sum + v))).collect())

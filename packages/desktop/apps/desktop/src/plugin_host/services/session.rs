@@ -415,7 +415,11 @@ fn push_active_sessions(ctx: &mut HostCtx<'_>, app: &App, active: &opencode_kit:
     let mut index = use_batch.then(|| super::watch::SessionIndex::new(app));
     for s in sessions {
         if dir_filter.is_some_and(|d| s.directory != d) { continue; }
-        if let Some(v) = session_value_info(ctx, app, active, s, index.as_mut())?.as_some() { items.push(v); }
+        let val = match index.as_mut() {
+            Some(idx) => { let info = idx.canonical(app, s); session_value_info(ctx, app, active, info, Some(idx))? }
+            None => session_value(ctx, app, &s.id)?,
+        };
+        if let Some(v) = val.as_some() { items.push(v); }
     }
     Ok(())
 }
