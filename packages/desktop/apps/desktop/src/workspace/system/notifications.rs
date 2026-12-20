@@ -49,6 +49,15 @@ pub(crate) fn forget_server(s: &App, server: &ServerKey) {
     opencode_feature_notifications::forget_server(s, server);
 }
 
+/// True when this window has an armed notification wait whose target request is now pending.
+pub(crate) fn has_ready_wait(s: &App) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&NOTIFIER)
+        .is_some_and(Notifier::has_waiting_action)
+        && opencode_feature_notifications::has_ready_wait(s)
+}
+
 /// Clears any delivered `"Response ready"` / `"Session error"` notification for the session
 /// currently shown in this window (resolving subagent routes to their root session on the route's
 /// server, and skipping while Settings covers the page).

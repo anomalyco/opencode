@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, Once, Weak};
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
 
-pub use actions::{Ask, Choice, Outcome, WaitState};
+pub use actions::{Ask, Choice, Outcome, WaitState, has_ready_wait};
 pub use events::{notify_event, notify_resync_request, notify_resync_session};
 pub use extensions::{
     EXT_CAP, clear_all_extensions, clear_extension, extension_notifications_allowed,
@@ -277,6 +277,11 @@ impl Notifier {
     /// Whether this window posts to the system's notifications.
     pub fn shows(&self) -> bool {
         matches!(self.state, SinkState::Ready(_))
+    }
+
+    /// Whether this window has an armed timer waiting for an actionable click's request.
+    pub fn has_waiting_action(&self) -> bool {
+        self.wait_wake_armed.get()
     }
 
     /// A click on a notification, from any thread: it waits for its window's poll.

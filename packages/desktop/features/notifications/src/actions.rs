@@ -497,6 +497,40 @@ pub(crate) fn has_queued_clicks() -> bool {
     HAS_CLICKS.load(Ordering::Acquire)
 }
 
+/// True when any queued click in [`WaitState::Waiting`] routed to this window targets a known live
+/// server whose matching request is now pending (matching [`act`]'s `TargetStatus::Pending` check).
+/// Releases `CLICKS` before invoking any host callback.
+pub fn has_ready_wait(host: &dyn NotificationsHost) -> bool {
+    if !has_queued_clicks() {
+        return false;
+    }
+    let window_id = host.window_id();
+    let candidates: Vec<(String, String)> = {
+        let all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .filter_map(|q| {
+                if !matches!(q.wait, WaitState::Waiting { .. })
+                    || matches!(q.click.get("kind"), Some("plugin" | "extension"))
+                    || q.click.action().is_none()
+                    || q.route.window().is_some_and(|w| w != window_id)
+                {
+                    return None;
+                }
+                let request = q.click.get("request")?;
+                Some((q.click.get("server").unwrap_or("").to_owned(), request.to_owned()))
+            })
+            .collect()
+    };
+    if candidates.is_empty() {
+        return false;
+    }
+    let own_base = host.own_server_base();
+    candidates.iter().any(|(from, request)| {
+        let server = crate::click_server(own_base.as_deref(), from);
+        host.is_known_live_server(&server) && host.has_pending_request_on(&server, request)
+    })
+}
+
 fn is_actionable_for_server(click: &rune_notify::Click, own_base: Option<&str>, server: &ServerKey) -> bool {
     !matches!(click.get("kind"), Some("plugin" | "extension"))
         && click.action().is_some()
