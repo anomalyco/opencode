@@ -72,10 +72,14 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
     host.run(BootAction::InitProcessResolver);
     host.run(BootAction::ReadOwnVersion);
     // The built-ins this launch's first screen shows start now, the rest after its first frame
-    // (`first_screen`); a headless run (no first-frame hook) starts them all.
+    // (`first_screen`). A headless run drops `on_ready` unless realtime, so it plans first-screen
+    // built-ins only for static native captures (plus loaded-transcript code blocks) where frame 0
+    // is self-contained; eager, scripted, indexed, profiled, realtime, writable, and overlay-open
+    // headless runs keep starting every built-in up front.
     let builtins = host.load_found(FoundQuery::Builtins);
     host.run(BootAction::EnsureDormantRead);
-    let first = (!host.query(HostQuery::Headless)).then(|| host.plan_first_screen(&builtins));
+    let first = (!host.query(HostQuery::Headless) || can_plan_headless(host))
+        .then(|| host.plan_first_screen(&builtins));
     let (now, later): (Vec<_>, Vec<_>) = builtins
         .into_iter()
         .partition(|f| first.as_ref().is_none_or(|p| p.full.contains(&f.manifest.id.as_str())));
@@ -130,6 +134,24 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
             start_later(host);
         }
     }
+}
+
+/// Whether a headless launch may restrict synchronous built-in startup to `plan_first_screen`.
+#[cfg(not(target_arch = "wasm32"))]
+fn can_plan_headless(host: &dyn PluginBootHost) -> bool {
+    !host.query(HostQuery::Realtime)
+        && !host.query(HostQuery::PluginsEager)
+        && !host.query(HostQuery::PluginIndex)
+        && !host.query(HostQuery::SettingsOpen)
+        && !host.query(HostQuery::SwitcherOpen)
+        && !host.query(HostQuery::AnyPickerOpen)
+        && !host.query(HostQuery::ActiveSessionShowsLaunchers)
+        && host.query(HostQuery::CanPlanHeadless)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn can_plan_headless(_host: &dyn PluginBootHost) -> bool {
+    false
 }
 
 /// Takes the plugins' enabled overrides and trust from the storage (memory or the boot record);
