@@ -3,16 +3,23 @@
 
 pub use opencode_feature_workspace_tools::fulltext::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::borrow::Cow;
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use opencode_kit::model::{Project, SessionInfo};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::model::Project;
+#[cfg(any(not(target_arch = "wasm32"), feature = "perf-monitor"))]
+use opencode_kit::model::SessionInfo;
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::servers::ServerKey;
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_storage::Storage;
 
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::servers::runtime::same_peer_key;
 
 pub(crate) static FULLTEXT: opencode_kernel::Slot<Surfaces> = opencode_kernel::Slot::new();
@@ -20,7 +27,7 @@ pub(crate) static FULLTEXT: opencode_kernel::Slot<Surfaces> = opencode_kernel::S
 /// Approximate heap bytes retained by [`FULLTEXT`] across the palette and Home surfaces
 /// (`Shown::Rows`), deduplicating shared `Arc<[Row]>` buffers and session interner handles via
 /// `seen_bytes`.
-#[cfg(feature = "perf-monitor")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
 pub(crate) fn estimated_bytes(
     app: &App,
     seen_bytes: &mut HashSet<usize>,
@@ -56,6 +63,16 @@ pub(crate) fn estimated_bytes(
     total
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "perf-monitor"))]
+pub(crate) fn estimated_bytes(
+    _app: &App,
+    _seen_bytes: &mut HashSet<usize>,
+    _session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
+) -> usize {
+    0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn non_empty_dir_key(dir: &str) -> Option<String> {
     let trimmed = dir.trim();
     if trimmed.is_empty() {
@@ -65,6 +82,7 @@ fn non_empty_dir_key(dir: &str) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn with_scoped_server<R>(app: &mut App, target: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
     if same_peer_key(crate::servers::runtime::active(app), target) {
         return Some(f(app));
@@ -78,6 +96,7 @@ fn with_scoped_server<R>(app: &mut App, target: &ServerKey, f: impl FnOnce(&mut 
     crate::servers::runtime::with_server_no_snap(app, &key, f)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FulltextHost for App {
     fn fulltext(&self) -> &Surfaces {
         self.kernel.slots.get(&FULLTEXT)
@@ -205,6 +224,7 @@ impl FulltextHost for App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl App {
     pub(crate) fn indexing_history(&self, which: Surface) -> bool {
         opencode_feature_workspace_tools::fulltext::indexing_history(self, which)
@@ -220,5 +240,27 @@ impl App {
 
     pub(crate) fn fulltext_row(&self, which: Surface, id: &str) -> Option<(Arc<[Row]>, usize)> {
         opencode_feature_workspace_tools::fulltext::fulltext_row(self, which, id)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl FulltextHost for App {}
+
+#[cfg(target_arch = "wasm32")]
+impl App {
+    pub(crate) fn indexing_history(&self, _which: Surface) -> bool {
+        false
+    }
+
+    pub(crate) fn poll_fulltext(&mut self) -> bool {
+        false
+    }
+
+    pub(crate) fn fulltext_rows(&self, _which: Surface) -> &[Row] {
+        &[]
+    }
+
+    pub(crate) fn fulltext_row(&self, _which: Surface, _id: &str) -> Option<(Arc<[Row]>, usize)> {
+        None
     }
 }
