@@ -260,6 +260,14 @@ fn script_entry<'a>(c: Call<'a>, msg: &'a str, f: &'a opencode_kit::model::ToolF
 }
 
 /// Raw `(path, additions, deletions, chainable)` entries for conservative card height estimation.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u64, u64, bool)> {
+    entries(c).into_iter().map(|e| (e.path, e.additions, e.deletions, e.source.can_chain()))
+}
+
+/// Raw `(path, additions, deletions, chainable)` entries for conservative card height estimation
+/// without adding an eager split-wasm edge into [`entries`] or `caches::cached_edit_counts`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u64, u64, bool)> {
     let sum = c.summary();
     if sum.files_len().is_some_and(|n| n > 0) {
@@ -281,10 +289,7 @@ pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u6
     let counts = if c.name == "write" {
         sum.input.write_lines().map(|lines| (lines, 0))
     } else if matches!(c.name, "edit" | "multiedit") {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { cached_edit_counts(c, p) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { split_bridge::cached_edit_counts(c, p) }
+        split_bridge::cached_edit_counts(c, p)
     } else {
         None
     };

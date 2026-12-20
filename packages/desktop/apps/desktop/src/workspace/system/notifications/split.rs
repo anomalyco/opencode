@@ -8,9 +8,10 @@
 //! before Frame 0, leaving [`NOTIFICATIONS_SPLIT`] and `NOTIFIER` unallocated while idle.
 //!
 //! Cleanup hooks (`seen`, `seen_if_shown`, `seen_routed`, `answered`, `forget_server`, `quitting`,
-//! `has_ready_wait`) stay zero-load while unloaded, pruning any matching queued item. Loading
-//! starts only when an eligible notification event or resync item arrives (permission granted,
-//! window unfocused) or when a Service Worker `NOTIFICATION_CLICK` message arrives.
+//! `has_ready_wait`) stay zero-load while unloaded, pruning matching queued items and closing
+//! matching Service Worker tags when permission is granted. Loading starts only on a cheap superset
+//! gate (persisted, unfocused, permission granted, matching event/pending request) or a Service
+//! Worker `NOTIFICATION_CLICK` message; full filtering runs in `decide()` when replayed.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -24,7 +25,6 @@ use std::sync::{Arc, Mutex, Weak};
 use opencode_kernel::Slot;
 use opencode_kit::model::Pending;
 use opencode_kit::servers::ServerKey;
-use opencode_runtime::NotifyKinds;
 use rune::split::{SplitSlot, slot};
 use rune::tracked::Paused;
 use rune::{Tracked, Tx, WakeKey, Waker};
@@ -451,18 +451,39 @@ fn prune_pending(s: &App, keep: impl Fn(&PendingEntry) -> bool) {
     disarm_if_unwanted(s, st);
 }
 
+/// Matches `opencode_feature_notifications::note_os_id` without referencing that crate while unloaded.
+fn note_os_id(prefix: &str, server: &str, id: &str) -> String {
+    if server.is_empty() || server == ServerKey::SIDECAR {
+        return format!("{prefix}-{id}");
+    }
+    let hash = server.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{prefix}-{hash:016x}-{id}")
+}
+pub(super) fn can_close_sw(s: &App) -> bool {
+    !CLOSED.get() && s.persists() && !crate::headless() && super::web_sw::is_granted()
+}
+fn close_unloaded_tag(s: &App, prefix: &str, server: &ServerKey, id: &str) {
+    if can_close_sw(s) {
+        super::web_sw::close_tag(&note_os_id(prefix, server.as_str(), id));
+    }
+}
+
 pub(super) fn has_pending_session_items(s: &App) -> bool {
     slot_ref(s).is_some_and(|st| st.pending.borrow().iter().any(|e| e.run_session().is_some()))
 }
 pub(super) fn drop_pending_for_session(s: &App, server: &ServerKey, session: &str) {
     if !session.is_empty() {
         prune_pending(s, |e| e.origin.is_alive() && !(e.run_session() == Some(session) && same_peer_key(&e.origin.key, server)));
+        close_unloaded_tag(s, "run", server, session);
     }
 }
 pub(super) fn drop_pending_for_request(s: &App, server: &ServerKey, id: &str) {
     if !id.is_empty() {
         prune_sw_clicks(server, Some(id));
         prune_pending(s, |e| e.origin.is_alive() && !(e.request_id() == Some(id) && same_peer_key(&e.origin.key, server)));
+        close_unloaded_tag(s, "req", server, id);
     }
 }
 pub(super) fn forget_server(s: &App, server: &ServerKey) {
@@ -479,19 +500,8 @@ fn can_enqueue(s: &App, now: f64) -> bool {
 fn can_post_unloaded(s: &App) -> bool {
     s.persists() && !crate::headless() && can_enqueue(s, *s.clock) && !crate::windows::app_focused(s) && super::web_sw::is_granted()
 }
-fn is_hidden_or_silenced(s: &App, sid: &str) -> bool {
-    let active = crate::servers::runtime::active(s);
-    crate::servers::registry::is_hidden(s, active) || crate::session_menu::preferences::silenced(s, active, sid)
-}
-fn form_kind_enabled(kind: &str, prefs: NotifyKinds) -> bool {
-    match kind { "question" | "mcp-elicitation" => prefs.questions, "websearch.provider" => prefs.permissions, _ => false }
-}
-fn request_eligible(s: &App, req_id: &str, asker: &str, check_auto: bool) -> bool {
-    !req_id.is_empty()
-        && Tracked::untracked(&s.pending).iter().any(|p| p.id() == req_id)
-        && !(check_auto && s.auto_accepts(asker))
-        && !is_hidden_or_silenced(s, asker)
-        && (s.session_alert_title(asker).is_some() || s.session_alert_title(s.root_of(asker)).is_some())
+fn request_eligible(s: &App, req_id: &str) -> bool {
+    !req_id.is_empty() && Tracked::untracked(&s.pending).iter().any(|p| p.id() == req_id)
 }
 
 fn request_load(s: &mut App) {
@@ -537,52 +547,33 @@ fn enqueue_pending(s: &mut App, kind: PendingKind) -> bool {
 
 pub(super) fn enqueue_event(app: &mut App, e: &StreamEvent, sid: &str) {
     if e.notice.get() != Claim::Open { return; }
-    let prefs = Tracked::untracked(&app.settings).notify;
     let ty: &'static str = match e.ty.as_ref() {
-        "session.execution.succeeded" if prefs.agent && !e.done.running_child => "session.execution.succeeded",
-        "session.execution.failed" if prefs.errors => "session.execution.failed",
-        "permission.asked" if prefs.permissions => "permission.asked",
+        "session.execution.succeeded" => "session.execution.succeeded",
+        "session.execution.failed" => "session.execution.failed",
+        "permission.asked" => "permission.asked",
         "form.created" => "form.created",
         _ => return,
     };
-    let form = if e.data["form"].is_object() { &e.data["form"] } else { &e.data };
-    let req_id = if ty == "permission.asked" || ty == "form.created" {
-        if ty == "form.created" && !form["metadata"]["kind"].as_str().is_some_and(|k| form_kind_enabled(k, prefs)) { return; }
+    if !can_post_unloaded(app) { return; }
+    let req_id = if matches!(ty, "permission.asked" | "form.created") {
+        let form = if e.data["form"].is_object() { &e.data["form"] } else { &e.data };
         let id = form["id"].as_str().unwrap_or("");
-        if id.is_empty() { return; }
+        if !request_eligible(app, id) { return; }
         Some(id)
     } else {
         None
     };
-    if !can_post_unloaded(app) || is_hidden_or_silenced(app, sid) { return; }
-    if let Some(id) = req_id {
-        let asker = form["sessionID"].as_str().or(e.data["sessionID"].as_str()).unwrap_or(sid);
-        let check_auto = ty == "permission.asked" && e.data["metadata"]["required"].as_bool() != Some(true);
-        if !request_eligible(app, id, asker, check_auto) { return; }
-    } else if !app.session_untracked(sid).is_none_or(|i| i.parent.is_none()) || app.session_alert_title(sid).is_none() {
-        return;
-    }
     let kind = PendingKind::Event { ty, data: Arc::clone(&e.data), sid: sid.to_owned(), req_id: req_id.map(str::to_owned), running_child: e.done.running_child };
     if enqueue_pending(app, kind) { let _claimed = StreamEvent::take(&e.notice, true); }
 }
 
 pub(super) fn enqueue_resync_request(s: &mut App, pending: &Pending) -> bool {
-    let prefs = Tracked::untracked(&s.settings).notify;
-    let (asker, check_auto) = match pending {
-        Pending::Permission { session, required, .. } if prefs.permissions => (session.as_str(), !*required),
-        Pending::Form { session, kind, .. } if kind.as_deref().is_some_and(|k| form_kind_enabled(k, prefs)) => (session.as_str(), false),
-        Pending::Permission { .. } | Pending::Form { .. } => return false,
-    };
-    if !can_post_unloaded(s) || !request_eligible(s, pending.id(), asker, check_auto) { return false; }
+    if !can_post_unloaded(s) || !request_eligible(s, pending.id()) { return false; }
     enqueue_pending(s, PendingKind::ResyncRequest(Box::new(pending.clone())))
 }
 
 pub(super) fn enqueue_resync_session(s: &mut App, sid: &str, failed: bool) -> bool {
-    let prefs = Tracked::untracked(&s.settings).notify;
-    let enabled = if failed { prefs.errors } else { prefs.agent };
-    if !enabled || !can_post_unloaded(s) || is_hidden_or_silenced(s, sid)
-        || !s.session_untracked(sid).is_none_or(|i| i.parent.is_none()) || s.session_alert_title(sid).is_none()
-    { return false; }
+    if !can_post_unloaded(s) { return false; }
     enqueue_pending(s, PendingKind::ResyncSession { sid: sid.to_owned(), failed })
 }
 

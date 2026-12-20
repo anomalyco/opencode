@@ -110,7 +110,7 @@ pub(crate) fn seen_routed(s: &mut App) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         if let Some(m) = split::ready_module(s) { (m.seen_routed)(s); return; }
-        if !split::has_pending_session_items(s) { return; }
+        if !split::has_pending_session_items(s) && !split::can_close_sw(s) { return; }
         if let Some((server, root)) = resolve_routed_session(s) {
             split::drop_pending_for_session(s, &server, &root);
         }
