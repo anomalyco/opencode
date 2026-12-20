@@ -410,14 +410,7 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::TimerStop => {}
         // Settings' per-server pages follow the server saved (`onServerChange` selects it).
         Effect::Save(Save::Add(mut server)) => {
-            if cfg!(target_arch = "wasm32")
-                && super::find(&server.http.url, |_| ()).is_none()
-                && let Some(own) = super::runtime::own_server()
-                && super::runtime::same_endpoint_base(&server.http.url, &own.base)
-            {
-                apply_page_server_auth(s, &own, &server, tx);
-                return;
-            }
+            if let Some(own) = page_server_target(&server.http.url) { apply_page_server_auth(s, &own, &server, tx); return; }
             // Re-pairing an address already in the registry keeps its display name (#64139).
             if let Some(state) = s.kernel.slots.untracked(&DIALOG).session.state()
                 && state.target == Target::Add
@@ -435,12 +428,18 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::Save(Save::Replace { original, server }) => {
             let old_key = super::key_for_url(&original);
             let new_key = super::key_for_url(&server.http.url);
-            follow(s, &server.http.url);
             if let Some((mut old, _)) = super::remove(&original)
                 && let Some(pw) = old.password.as_mut()
             {
                 machine::wipe_string(pw);
             }
+            if let Some(own) = page_server_target(&server.http.url) {
+                s.remove_server_tabs_everywhere(&old_key, tx);
+                s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = opencode_kit::servers::ServerKey::sidecar();
+                apply_page_server_auth(s, &own, &server, tx);
+                return;
+            }
+            follow(s, &server.http.url);
             super::add(s, server);
             super::health::nudge(s, &new_key, tx);
             if old_key != new_key {
@@ -459,6 +458,17 @@ fn follow(s: &mut App, url: &str) {
     if let Some(key) = pairing::normalize(url).and_then(|u| opencode_servers::ServerConn::http_server(&u)).map(|c| c.key()) {
         s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = key;
     }
+}
+
+fn page_server_target(url: &str) -> Option<opencode_kit::client::Server> {
+    if cfg!(target_arch = "wasm32")
+        && let Some(own) = super::runtime::own_server()
+        && super::runtime::same_endpoint_base(url, &own.base)
+        && !super::list().iter().any(|x| super::runtime::same_endpoint_base(&x.url, &own.base))
+    {
+        return Some(own);
+    }
+    None
 }
 
 /// Applies verified credentials in-place to the hosting page server (`ServerKey::sidecar()`)
