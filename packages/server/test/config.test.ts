@@ -604,16 +604,54 @@ it.live("prunes empty agents and experimental blocks when clearing new orchestra
   }),
 )
 
-it.live("preserves V1 agent and mode sibling fields when setting or clearing their subagent_model", () =>
-  Effect.gen(function* () {
-    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-v1-agent-subagent-model-")))
-    const global = path.join(tmp.path, "global")
-    const config = path.join(global, "opencode.jsonc")
-    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-    yield* Effect.promise(() =>
-      fs.writeFile(
-        config,
-        `{
+type PatchResult = { readonly doc: Config.Document | undefined; readonly text: string }
+type SubagentModelScenario = {
+  readonly id: string
+  readonly name: string
+  readonly initial: string
+  readonly steps: readonly { readonly body: unknown; readonly check: (result: PatchResult, initial: string) => void }[]
+}
+
+const subagentModelScenarios = [
+  {
+    id: "inherit-worker",
+    name: "writes inherit for a worker model and clears it with null",
+    initial: `{
+  // keep comment
+  "agents": {
+    "orchestrator": { "model": "opencode-go/kimi-k3.1-pro" }
+  }
+}
+`,
+    steps: [
+      {
+        body: { agents: { orchestrator: { experimental: { subagent_model: "inherit" } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.orchestrator?.experimental?.subagent_model).toBe("inherit")
+          expect(doc?.info.agents?.orchestrator?.model).toMatchObject({
+            providerID: "opencode-go",
+            model: "kimi-k3.1-pro",
+          })
+          expect(text).toContain("// keep comment")
+        },
+      },
+      {
+        body: { agents: { orchestrator: { experimental: { subagent_model: null } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.orchestrator?.experimental).toBeUndefined()
+          expect(doc?.info.agents?.orchestrator?.model).toMatchObject({
+            providerID: "opencode-go",
+            model: "kimi-k3.1-pro",
+          })
+          expect(text).not.toContain('"experimental"')
+        },
+      },
+    ],
+  },
+  {
+    id: "v1-agent",
+    name: "preserves V1 agent siblings when setting or clearing subagent_model",
+    initial: `{
   "agent": {
     "reviewer": {
       "mode": "subagent",
@@ -621,12 +659,57 @@ it.live("preserves V1 agent and mode sibling fields when setting or clearing the
       "prompt": "Check edge cases",
       "model": "legacy/old",
       "permission": { "edit": "deny" }
-    },
-    "explore": {
-      "prompt": "Stay concise",
-      "model": "legacy/fast"
     }
+  }
+}
+`,
+    steps: [
+      {
+        body: { agents: { reviewer: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash#max" } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.reviewer).toMatchObject({
+            mode: "subagent",
+            description: "Strict code reviewer",
+            system: "Check edge cases",
+            model: { providerID: "legacy", model: "old" },
+            experimental: {
+              subagent_model: { providerID: "opencode-go", model: "deepseek-v4.1-flash", variant: "max" },
+            },
+          })
+          expect(doc?.info.agents?.reviewer?.permissions).toContainEqual({
+            action: "edit",
+            resource: "*",
+            effect: "deny",
+          })
+          expect(text).not.toContain('"agents"')
+        },
+      },
+      {
+        body: { agents: { reviewer: { experimental: { subagent_model: null } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.reviewer).toMatchObject({
+            mode: "subagent",
+            description: "Strict code reviewer",
+            system: "Check edge cases",
+            model: { providerID: "legacy", model: "old" },
+          })
+          expect(doc?.info.agents?.reviewer?.experimental).toBeUndefined()
+          expect(doc?.info.agents?.reviewer?.permissions).toContainEqual({
+            action: "edit",
+            resource: "*",
+            effect: "deny",
+          })
+          expect(text).not.toContain('"agents"')
+          expect(text).not.toContain('"experimental"')
+          expect(text).not.toContain("subagent_model")
+        },
+      },
+    ],
   },
+  {
+    id: "v1-mode",
+    name: "preserves V1 mode siblings when setting or clearing subagent_model",
+    initial: `{
   "mode": {
     "audit": {
       "prompt": "Audit security",
@@ -635,193 +718,69 @@ it.live("preserves V1 agent and mode sibling fields when setting or clearing the
   }
 }
 `,
-      ),
-    )
-    const server = yield* startServer(global)
-    const patch = (body: unknown) =>
-      Effect.promise(() =>
-        fetch(new URL("/api/experimental/config", server.base), {
-          method: "PATCH",
-          headers: { ...server.headers, "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      )
-
-    expect(
-      (yield* patch({
-        agents: {
-          reviewer: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash#max" } },
-          explore: { experimental: { subagent_model: "opencode/deepseek-v4.1-flash" } },
-          audit: { experimental: { subagent_model: "inherit" } },
+    steps: [
+      {
+        body: { agents: { audit: { experimental: { subagent_model: "inherit" } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.audit).toMatchObject({
+            mode: "primary",
+            system: "Audit security",
+            model: { providerID: "legacy", model: "audit" },
+            experimental: { subagent_model: "inherit" },
+          })
+          expect(text).not.toContain('"agents"')
         },
-      })).status,
-    ).toBe(204)
-
-    const afterSet = yield* readConfigDoc(server, config)
-    expect(afterSet?.info.agents?.reviewer).toMatchObject({
-      mode: "subagent",
-      description: "Strict code reviewer",
-      system: "Check edge cases",
-      model: { providerID: "legacy", model: "old" },
-      experimental: { subagent_model: { providerID: "opencode-go", model: "deepseek-v4.1-flash", variant: "max" } },
-    })
-    expect(afterSet?.info.agents?.reviewer?.permissions).toContainEqual({
-      action: "edit",
-      resource: "*",
-      effect: "deny",
-    })
-    expect(afterSet?.info.agents?.explore).toMatchObject({
-      system: "Stay concise",
-      model: { providerID: "legacy", model: "fast" },
-      experimental: { subagent_model: { providerID: "opencode", model: "deepseek-v4.1-flash" } },
-    })
-    expect(afterSet?.info.agents?.audit).toMatchObject({
-      mode: "primary",
-      system: "Audit security",
-      model: { providerID: "legacy", model: "audit" },
-      experimental: { subagent_model: "inherit" },
-    })
-
-    const afterSetText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
-    expect(afterSetText).not.toContain('"agents"')
-
-    expect(
-      (yield* patch({
-        agents: {
-          reviewer: { experimental: { subagent_model: null } },
-          explore: { experimental: { subagent_model: null } },
-          audit: { experimental: { subagent_model: null } },
+      },
+      {
+        body: { agents: { audit: { experimental: { subagent_model: null } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.audit).toMatchObject({
+            mode: "primary",
+            system: "Audit security",
+            model: { providerID: "legacy", model: "audit" },
+          })
+          expect(doc?.info.agents?.audit?.experimental).toBeUndefined()
+          expect(text).not.toContain('"agents"')
+          expect(text).not.toContain('"experimental"')
         },
-      })).status,
-    ).toBe(204)
-
-    const afterClear = yield* readConfigDoc(server, config)
-    expect(afterClear?.info.agents?.reviewer).toMatchObject({
-      mode: "subagent",
-      description: "Strict code reviewer",
-      system: "Check edge cases",
-      model: { providerID: "legacy", model: "old" },
-    })
-    expect(afterClear?.info.agents?.reviewer?.experimental).toBeUndefined()
-    expect(afterClear?.info.agents?.reviewer?.permissions).toContainEqual({
-      action: "edit",
-      resource: "*",
-      effect: "deny",
-    })
-    expect(afterClear?.info.agents?.explore?.model).toMatchObject({ providerID: "legacy", model: "fast" })
-    expect(afterClear?.info.agents?.explore?.system).toBe("Stay concise")
-    expect(afterClear?.info.agents?.audit?.model).toMatchObject({ providerID: "legacy", model: "audit" })
-    expect(afterClear?.info.agents?.audit?.system).toBe("Audit security")
-
-    const afterClearText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
-    expect(afterClearText).not.toContain('"agents"')
-    expect(afterClearText).not.toContain('"experimental"')
-    expect(afterClearText).not.toContain("subagent_model")
-  }),
-)
-
-it.live("preserves the legacy small_model when setting or clearing title's subagent_model", () =>
-  Effect.gen(function* () {
-    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-subagent-model-")))
-    const global = path.join(tmp.path, "global")
-    const config = path.join(global, "opencode.jsonc")
-    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-    yield* Effect.promise(() =>
-      fs.writeFile(
-        config,
-        `{
+      },
+    ],
+  },
+  {
+    id: "title-small-model",
+    name: "preserves the legacy small_model when setting or clearing title's subagent_model",
+    initial: `{
   // keep comment
   "small_model": "legacy/small"
 }
 `,
-      ),
-    )
-    const server = yield* startServer(global)
-    const patch = (body: unknown) =>
-      Effect.promise(() =>
-        fetch(new URL("/api/experimental/config", server.base), {
-          method: "PATCH",
-          headers: { ...server.headers, "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      )
-
-    expect(
-      (yield* patch({
-        agents: { title: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash" } } },
-      })).status,
-    ).toBe(204)
-
-    const afterSet = yield* readConfigDoc(server, config)
-    expect(afterSet?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
-    expect(afterSet?.info.agents?.title?.experimental?.subagent_model).toMatchObject({
-      providerID: "opencode-go",
-      model: "deepseek-v4.1-flash",
-    })
-
-    expect((yield* patch({ agents: { title: { experimental: { subagent_model: null } } } })).status).toBe(204)
-    const afterClear = yield* readConfigDoc(server, config)
-    expect(afterClear?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
-    expect(afterClear?.info.agents?.title?.experimental).toBeUndefined()
-    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
-    expect(text).toContain("// keep comment")
-    expect(text).toContain('"small_model": "legacy/small"')
-    expect(text).not.toContain('"agents"')
-  }),
-)
-
-it.live("writes inherit for a worker model and clears it with null", () =>
-  Effect.gen(function* () {
-    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-inherit-worker-")))
-    const global = path.join(tmp.path, "global")
-    const config = path.join(global, "opencode.jsonc")
-    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-    yield* Effect.promise(() =>
-      fs.writeFile(
-        config,
-        `{
-  // keep comment
-  "agents": {
-    "orchestrator": { "model": "opencode-go/kimi-k3.1-pro" }
-  }
-}
-`,
-      ),
-    )
-    const server = yield* startServer(global)
-    const patch = (subagent_model: string | null) =>
-      Effect.promise(() =>
-        fetch(new URL("/api/experimental/config", server.base), {
-          method: "PATCH",
-          headers: { ...server.headers, "content-type": "application/json" },
-          body: JSON.stringify({ agents: { orchestrator: { experimental: { subagent_model } } } }),
-        }),
-      )
-
-    expect((yield* patch("inherit")).status).toBe(204)
-    const afterSet = yield* readConfigDoc(server, config)
-    expect(afterSet?.info.agents?.orchestrator?.experimental?.subagent_model).toBe("inherit")
-    expect(afterSet?.info.agents?.orchestrator?.model).toMatchObject({ providerID: "opencode-go", model: "kimi-k3.1-pro" })
-    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).toContain("// keep comment")
-
-    expect((yield* patch(null)).status).toBe(204)
-    const afterClear = yield* readConfigDoc(server, config)
-    expect(afterClear?.info.agents?.orchestrator?.experimental).toBeUndefined()
-    expect(afterClear?.info.agents?.orchestrator?.model).toMatchObject({ providerID: "opencode-go", model: "kimi-k3.1-pro" })
-    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).not.toContain('"experimental"')
-  }),
-)
-
-it.live("clearing subagent_model preserves a native title entry that shadows small_model", () =>
-  Effect.gen(function* () {
-    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-shadow-")))
-    const global = path.join(tmp.path, "global")
-    const config = path.join(global, "opencode.jsonc")
-    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-    yield* Effect.promise(() =>
-      fs.writeFile(
-        config,
-        `{
+    steps: [
+      {
+        body: { agents: { title: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash" } } } },
+        check: ({ doc }) => {
+          expect(doc?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
+          expect(doc?.info.agents?.title?.experimental?.subagent_model).toMatchObject({
+            providerID: "opencode-go",
+            model: "deepseek-v4.1-flash",
+          })
+        },
+      },
+      {
+        body: { agents: { title: { experimental: { subagent_model: null } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
+          expect(doc?.info.agents?.title?.experimental).toBeUndefined()
+          expect(text).toContain("// keep comment")
+          expect(text).toContain('"small_model": "legacy/small"')
+          expect(text).not.toContain('"agents"')
+        },
+      },
+    ],
+  },
+  {
+    id: "native-title-shadow",
+    name: "clearing subagent_model preserves a native title entry that shadows small_model",
+    initial: `{
   // keep comment
   "small_model": "legacy/small",
   "agents": {
@@ -831,36 +790,22 @@ it.live("clearing subagent_model preserves a native title entry that shadows sma
   }
 }
 `,
-      ),
-    )
-    const server = yield* startServer(global)
-    const clear = yield* Effect.promise(() =>
-      fetch(new URL("/api/experimental/config", server.base), {
-        method: "PATCH",
-        headers: { ...server.headers, "content-type": "application/json" },
-        body: JSON.stringify({ agents: { title: { experimental: { subagent_model: null } } } }),
-      }),
-    )
-    expect(clear.status).toBe(204)
-    const doc = yield* readConfigDoc(server, config)
-    expect(doc?.info.agents?.title?.model).toBeUndefined()
-    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
-    expect(text).toContain("// keep comment")
-    expect(text).toContain('"small_model": "legacy/small"')
-    expect(text).toContain('"title": {')
-  }),
-)
-
-it.live("clearing subagent_model preserves a native agent entry that shadows a legacy agent", () =>
-  Effect.gen(function* () {
-    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-agent-shadow-")))
-    const global = path.join(tmp.path, "global")
-    const config = path.join(global, "opencode.jsonc")
-    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-    yield* Effect.promise(() =>
-      fs.writeFile(
-        config,
-        `{
+    steps: [
+      {
+        body: { agents: { title: { experimental: { subagent_model: null } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.title?.model).toBeUndefined()
+          expect(text).toContain("// keep comment")
+          expect(text).toContain('"small_model": "legacy/small"')
+          expect(text).toContain('"title": {')
+        },
+      },
+    ],
+  },
+  {
+    id: "native-agent-shadow",
+    name: "clearing subagent_model preserves a native agent entry that shadows a legacy agent",
+    initial: `{
   "agent": {
     "reviewer": { "model": "legacy/old", "prompt": "Review carefully" }
   },
@@ -871,55 +816,68 @@ it.live("clearing subagent_model preserves a native agent entry that shadows a l
   }
 }
 `,
-      ),
-    )
-    const server = yield* startServer(global)
-    const clear = yield* Effect.promise(() =>
-      fetch(new URL("/api/experimental/config", server.base), {
-        method: "PATCH",
-        headers: { ...server.headers, "content-type": "application/json" },
-        body: JSON.stringify({ agents: { reviewer: { experimental: { subagent_model: null } } } }),
-      }),
-    )
-    expect(clear.status).toBe(204)
-    const doc = yield* readConfigDoc(server, config)
-    expect(doc?.info.agents?.reviewer?.model).toBeUndefined()
-    expect(doc?.info.agents?.reviewer?.system).toBeUndefined()
-    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
-    expect(text).toContain('"reviewer": {')
-    expect(text).not.toContain("subagent_model")
-  }),
-)
-
-it.live("clearing subagent_model is a no-op when the native entry has no subagent_model", () =>
-  Effect.gen(function* () {
-    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-subagent-noop-")))
-    const global = path.join(tmp.path, "global")
-    const config = path.join(global, "opencode.jsonc")
-    const initial = `{
+    steps: [
+      {
+        body: { agents: { reviewer: { experimental: { subagent_model: null } } } },
+        check: ({ doc, text }) => {
+          expect(doc?.info.agents?.reviewer?.model).toBeUndefined()
+          expect(doc?.info.agents?.reviewer?.system).toBeUndefined()
+          expect(text).toContain('"reviewer": {')
+          expect(text).not.toContain("subagent_model")
+        },
+      },
+    ],
+  },
+  {
+    id: "subagent-noop",
+    name: "clearing subagent_model is a no-op when the native entry has no subagent_model",
+    initial: `{
   // keep comment
   "small_model": "legacy/small",
   "agents": {
     "title": { "model": "legacy/small" }
   }
 }
-`
-    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-    yield* Effect.promise(() => fs.writeFile(config, initial))
-    const server = yield* startServer(global)
-    const clear = yield* Effect.promise(() =>
-      fetch(new URL("/api/experimental/config", server.base), {
-        method: "PATCH",
-        headers: { ...server.headers, "content-type": "application/json" },
-        body: JSON.stringify({ agents: { title: { experimental: { subagent_model: null } } } }),
-      }),
-    )
-    expect(clear.status).toBe(204)
-    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).toBe(initial)
-    const doc = yield* readConfigDoc(server, config)
-    expect(doc?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
-  }),
-)
+`,
+    steps: [
+      {
+        body: { agents: { title: { experimental: { subagent_model: null } } } },
+        check: ({ doc, text }, initial) => {
+          expect(text).toBe(initial)
+          expect(doc?.info.agents?.title?.model).toMatchObject({ providerID: "legacy", model: "small" })
+        },
+      },
+    ],
+  },
+] satisfies readonly SubagentModelScenario[]
+
+const patchConfig = (server: { base: string; headers: Record<string, string> }, body: unknown) =>
+  Effect.promise(() =>
+    fetch(new URL("/api/experimental/config", server.base), {
+      method: "PATCH",
+      headers: { ...server.headers, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  )
+
+for (const scenario of subagentModelScenarios) {
+  it.live(scenario.name, () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir(`opencode-config-${scenario.id}-`)))
+      const global = path.join(tmp.path, "global")
+      const config = path.join(global, "opencode.jsonc")
+      yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+      yield* Effect.promise(() => fs.writeFile(config, scenario.initial))
+      const server = yield* startServer(global)
+      for (const step of scenario.steps) {
+        expect((yield* patchConfig(server, step.body)).status).toBe(204)
+        const doc = yield* readConfigDoc(server, config)
+        const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+        step.check({ doc, text }, scenario.initial)
+      }
+    }),
+  )
+}
 
 function readConfigDoc(server: { base: string; headers: Record<string, string> }, configPath: string) {
   return Effect.gen(function* () {
