@@ -174,6 +174,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         None => {
             let (id, task) = tui.data.session_create(CreateSession {
                 id: startup_id.clone(),
+                instruction_entries: tui.plugins.instruction_entries(),
                 agent: Some(agent.clone()),
                 model: Some(model.clone()),
                 location: Some(LocationPublicRef {

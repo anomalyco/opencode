@@ -1101,6 +1101,7 @@ fn js_command(guest: &Rc<Guest>, command: &opencode_plugin_abi::Command, alive: 
 /// Registers what the plugin's setup listed, each calling it on the JS host.
 fn register(setup: &mut Setup<'_>, guest: &Rc<Guest>) {
     let manifest = &guest.loaded.manifest;
+    setup.registration.instruction_entries.clone_from(&manifest.instruction_entries);
     guest.activation.commands(&manifest.commands);
     for (name, enabled) in guest.loaded.states.take() {
         guest.activation.set_enabled(guest.id(), &name, enabled);

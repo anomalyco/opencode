@@ -898,7 +898,7 @@ impl abi::Read for Reader<'_> {
     fn session(&self, id: &str) -> Option<abi::Session> {
         self.session(id, |state, id| {
             let info = state.session(id)?.clone();
-            Some(abi::Session { info, status: status(state.status(id)) })
+            Some(abi::Session { info, status: status(state.status(id)), creating: state.is_creating(id) })
         })
     }
 
@@ -932,7 +932,13 @@ impl abi::Read for Reader<'_> {
     fn sessions(&self) -> Vec<abi::Session> {
         self.tui.data.read(|state| {
             let sessions = state.sessions().into_iter();
-            sessions.map(|info| abi::Session { info: info.clone(), status: status(state.status(&info.id)) }).collect()
+            sessions
+                .map(|info| abi::Session {
+                    info: info.clone(),
+                    status: status(state.status(&info.id)),
+                    creating: state.is_creating(&info.id),
+                })
+                .collect()
         })
     }
 

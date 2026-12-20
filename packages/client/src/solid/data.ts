@@ -24,6 +24,7 @@ import type {
   Project,
   ProviderInfo,
   ReferenceInfo,
+  SessionCreateInput,
   SessionMessageInfo,
   SessionMessageAssistant,
   SessionMessageAssistantTool,
@@ -2110,6 +2111,7 @@ export function createData(config: CreateDataInput) {
       // itself on any in-flight create of its session automatically).
       create(input: {
         id?: string
+        experimental?: SessionCreateInput["experimental"]
         title?: string
         agent?: string
         model?: ModelRef

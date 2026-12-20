@@ -215,9 +215,17 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             description:
               "Applied on top of the agent's rules. Child sessions inherit the parent's rules unless you pass your own.",
           }),
+          experimental: Schema.optional(
+            Schema.Struct({
+              instructionEntries: Schema.optional(Schema.Array(InstructionEntry.Info)).annotate({
+                description:
+                  "Initial instruction entries for a new session, available on the first step. The last value for each key wins.",
+              }),
+            }),
+          ),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: SessionNotFoundError,
+        error: [SessionNotFoundError, InstructionEntry.ValueTooLargeError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.create",

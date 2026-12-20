@@ -100,6 +100,7 @@ type CreateBaseInput = {
   model?: Model.Ref
   metadata?: SessionSchema.Metadata
   permissions?: Permission.Ruleset
+  instructionEntries?: readonly InstructionEntry.Info[]
   /** Experimental: a working directory for bare paths and commands; a child inherits its parent's when omitted. */
   cwd?: Environment.Place
 }
@@ -144,7 +145,9 @@ export interface Interface {
     },
     InvalidListCursorError
   >
-  readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError | FolderNotFoundError>
+  readonly create: (
+    input: CreateInput,
+  ) => Effect.Effect<SessionSchema.Info, NotFoundError | FolderNotFoundError | InstructionEntry.ValueTooLargeError>
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
@@ -324,6 +327,12 @@ const layer = Layer.effect(
         const sessionID = input.id ?? SessionSchema.ID.create()
         const recorded = yield* store.get(sessionID)
         if (recorded) return recorded
+        const entries = new Map<string, InstructionEntry.Info>()
+        for (const entry of input.instructionEntries ?? []) {
+          const error = InstructionEntry.sizeError(entry.value)
+          if (error) return yield* error
+          entries.set(entry.key, entry)
+        }
         const parent = input.parentID ? yield* store.get(input.parentID) : undefined
         if (input.parentID && parent === undefined) return yield* new NotFoundError({ sessionID: input.parentID })
         if (parent && (yield* folderMissing(parent.location)))
@@ -349,6 +358,7 @@ const layer = Layer.effect(
               // location, so host policies that read them treat the family uniformly.
               metadata: input.metadata ?? parent?.metadata,
               permissions: input.permissions ?? parent?.permissions,
+              instructionEntries: entries.size ? [...entries.values()] : undefined,
               model: input.model,
             },
             { location },

@@ -100,6 +100,7 @@ export interface Carrier {
   fetch(request: Json): Promise<Json>
   palette(): { mode: string; colors: Record<string, string> }
   changed(): void
+  contribute(entries: Json[]): () => void
   claim?(target: Json, view: (part: Json) => Json): () => void
 }
 
@@ -424,6 +425,7 @@ export function context(base: Base, carrier: Carrier) {
         (read(`family:${sessionID}`, { type: "family", id: sessionID })?.members ?? []).map((member: Json) => member.id),
       cost: (sessionID: string): number => read(`family:${sessionID}`, { type: "family", id: sessionID })?.cost ?? 0,
       status: (sessionID: string) => (session(sessionID)?.status === "running" ? "running" : "idle"),
+      creating: (sessionID: string) => session(sessionID)?.creating === true,
       pending: {
         list: (sessionID: string) => read(`pending:${sessionID}`, { type: "pending", id: sessionID }) ?? [],
         sync: (sessionID: string) => synced(`pending:${sessionID}`, { type: "pending", id: sessionID }),
@@ -1416,6 +1418,7 @@ export function context(base: Base, carrier: Carrier) {
     renderer,
     client,
     data,
+    experimental: { session: { instructions: { contribute: carrier.contribute } } },
     attention: {
       async notify(options: Json) {
         const notification = typeof options.notification === "object" ? options.notification : {}

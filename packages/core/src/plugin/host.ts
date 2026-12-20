@@ -611,14 +611,17 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     session: {
       hook: (name, callback, options) => hooks.register("session", name, callback, options),
       list: sessions.list,
-      create: (input) =>
-        sessions.create({
+      create: Effect.fnUntraced(function* (input) {
+        const entries = input?.experimental?.instructionEntries
+        return yield* sessions.create({
           id: input?.id,
           title: input?.title,
           agent: input?.agent,
           model: input?.model,
           metadata: input?.metadata,
           permissions: input?.permissions,
+          instructionEntries:
+            entries && (yield* Schema.decodeUnknownEffect(Schema.Array(InstructionEntry.Info))(entries)),
           ...(input?.parentID === undefined
             ? {
                 location:
@@ -626,7 +629,8 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
                   Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
               }
             : { parentID: input.parentID }),
-        }),
+        })
+      }),
       get: (input) => sessions.get(input.sessionID),
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,

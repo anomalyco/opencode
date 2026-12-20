@@ -409,6 +409,10 @@ async fn reports_optimistic_sessions_as_creating_until_the_request_settles() {
     let data = data(
         handler(move |req: Req| {
             assert!(req.path.ends_with("/api/session"), "unexpected request: {}", req.path);
+            assert_eq!(
+                req.body.unwrap()["experimental"]["instructionEntries"],
+                json!([{ "key": "pane", "value": { "id": 2 } }])
+            );
             let gate = gate.clone();
             async move {
                 gate.wait().await;
@@ -419,6 +423,7 @@ async fn reports_optimistic_sessions_as_creating_until_the_request_settles() {
     );
     let (created, request) = data.session_create(CreateSession {
         id: Some(id(SESSION)),
+        instruction_entries: vec![InstructionEntryInfo { key: "pane".into(), value: json!({ "id": 2 }) }],
         location: Some(LocationPublicRef { directory: AbsolutePath("/project".into()) }),
         ..Default::default()
     });

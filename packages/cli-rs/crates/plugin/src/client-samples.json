@@ -11,7 +11,7 @@
 "plugin.check":{"location":{"directory":"s3"},"target":"s1"},
 "plugin.update":{"location":{"directory":"s3"},"targets":["s1"]},
 "session.list":{"limit":2,"order":"asc","search":"s1","parentID":"s2","archived":true,"directory":"s1","project":"s1","subpath":"s1","cursor":"s1"},
-"session.create":{"id":"s1","parentID":"s1","title":"s1","agent":"s1","model":{"id":"s2","providerID":"s2","variant":"s2"},"location":{"directory":"s2"},"metadata":{"key":"any"},"permissions":[{"action":"s3","resource":"s3","effect":"allow"}]},
+"session.create":{"id":"s1","parentID":"s1","title":"s1","agent":"s1","model":{"id":"s2","providerID":"s2","variant":"s2"},"location":{"directory":"s2"},"metadata":{"key":"any"},"permissions":[{"action":"s3","resource":"s3","effect":"allow"}],"experimental":{"instructionEntries":[{"key":"s5","value":"any"}]}},
 "session.active":{},
 "session.get":{"sessionID":"s0"},
 "session.remove":{"sessionID":"s0"},

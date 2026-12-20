@@ -384,6 +384,7 @@ impl IndexMut<SessionKey> for Sessions {
 #[derive(Debug, Clone, Default)]
 pub struct CreateSession {
     pub id: Option<SessionID>,
+    pub instruction_entries: Vec<InstructionEntryInfo>,
     pub title: Option<String>,
     pub agent: Option<AgentID>,
     pub model: Option<ModelRef>,
@@ -974,6 +975,9 @@ impl State {
         }
         let input = SessionCreateInput {
             id: Some(Some(id.clone())),
+            experimental: (!input.instruction_entries.is_empty()).then(|| {
+                Some(SessionCreateInputExperimental { instruction_entries: Some(Some(input.instruction_entries)) })
+            }),
             title: input.title.map(Some),
             agent: input.agent.map(Some),
             model: input.model.map(Some),

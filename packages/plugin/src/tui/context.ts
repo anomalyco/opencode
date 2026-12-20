@@ -5,6 +5,7 @@ import type {
   FormInfo,
   SessionFormReplyInput,
   IntegrationInfo,
+  InstructionEntryInfo,
   JobInfo,
   LocationRef,
   McpResource,
@@ -70,6 +71,8 @@ export interface Data {
   readonly session: {
     list(): SessionInfo[]
     get(sessionID: string): SessionInfo | undefined
+    /** True while this client is waiting for an optimistic session creation request to settle. */
+    creating(sessionID: string): boolean
     root(sessionID: string): string
     family(sessionID: string): string[]
     cost(sessionID: string): number
@@ -556,6 +559,14 @@ export interface Context {
   readonly renderer: CliRenderer
   readonly client: OpenCodeClient
   readonly data: Data
+  readonly experimental: {
+    readonly session: {
+      readonly instructions: {
+        /** Attach entries to new sessions created by this TUI. Unregistering affects future sessions only. */
+        contribute(entries: readonly InstructionEntryInfo[]): () => void
+      }
+    }
+  }
   readonly attention: Attention
   readonly theme: ResolvedTheme
   readonly themeMode: "dark" | "light"

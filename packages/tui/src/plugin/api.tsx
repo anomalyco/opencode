@@ -1,4 +1,5 @@
 import { PluginContextProvider } from "@opencode/plugin/tui"
+import type { InstructionEntryInfo } from "@opencode/client"
 import {
   children,
   createMemo,
@@ -62,7 +63,7 @@ export type RegisteredSlot = {
 
 const placements = ["prepend", "append", "before", "after", "replace"] as const satisfies readonly PlacementKind[]
 
-export type RegistryKind = "routes" | "slots" | "markdown" | "inlineMath"
+export type RegistryKind = "routes" | "slots" | "markdown" | "inlineMath" | "instructions"
 
 /** The one name a plugin's inline math renderer registers under. */
 export const INLINE_MATH = "math"
@@ -76,6 +77,7 @@ export type Registry = {
   set(kind: "slots", name: string, claim: RegisteredSlot): void
   set(kind: "markdown", name: string, render: MarkdownCodeBlockRenderer): void
   set(kind: "inlineMath", name: typeof INLINE_MATH, render: InlineMathRenderer): void
+  set(kind: "instructions", name: string, entries: readonly InstructionEntryInfo[]): void
   remove(kind: RegistryKind, name: string): void
   active(): boolean
 }
@@ -183,6 +185,17 @@ export function createPluginContext(input: {
     renderer: host.renderer,
     client: host.client.api,
     data: host.data,
+    experimental: {
+      session: {
+        instructions: {
+          contribute(entries) {
+            const name = createUniqueId()
+            input.registry.set("instructions", name, entries)
+            return () => input.registry.remove("instructions", name)
+          },
+        },
+      },
+    },
     attention: host.attention,
     get theme() {
       return host.themes.current

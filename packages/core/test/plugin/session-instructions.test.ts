@@ -24,6 +24,23 @@ const prepareRequest = Effect.fnUntraced(function* (sessionID: Session.ID) {
   return yield* SessionHistory.entriesForRunner(db, sessionID, instructions, "local")
 })
 
+it.live("creation supplies the first model request with initial context and retries leave it unchanged", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const context = yield* PluginHost.make(plugins, "test")
+    const created = yield* context.session.create({
+      experimental: { instructionEntries: [{ key: "terminal", value: "pane 1" }] },
+    })
+    yield* context.session.create({
+      id: created.id,
+      experimental: { instructionEntries: [{ key: "terminal", value: "pane 2" }] },
+    })
+    const first = yield* prepareRequest(created.id)
+    expect(Instructions.join(first.initial)).toBe('<context key="terminal">\npane 1\n</context>')
+    expect(first.entries).toEqual([])
+  }),
+)
+
 it.live("Effect plugins can put, list, and remove session instruction entries seen by the next model request", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service

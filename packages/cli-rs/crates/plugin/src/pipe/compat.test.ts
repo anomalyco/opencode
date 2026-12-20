@@ -160,6 +160,16 @@ const surfaceKeys = (fake: Json): string[] => surfaces(fake).map((dialog: Json) 
 const text = (tree: Json): string =>
   tree === undefined ? "<none>" : [...(tree.spans ?? []).map((span: Json) => span.text), ...(tree.children ?? []).map(text)].join("")
 
+test("creating follows the session's optimistic state", () => {
+  const fake = host()
+  const ctx = plugin("test", fake)
+  expect(ctx.data.session.creating("ses_new")).toBe(false)
+  fake.push("sessions", [{ info: { id: "ses_new" }, creating: true }])
+  expect(ctx.data.session.creating("ses_new")).toBe(true)
+  fake.push("sessions", [{ info: { id: "ses_new" } }])
+  expect(ctx.data.session.creating("ses_new")).toBe(false)
+})
+
 test("reads past the host's bound are released, not lost", async () => {
   const fake = host((key) => (key.startsWith("messages:") ? [{ id: key }] : []))
   const ctx = plugin("t.reads", fake)

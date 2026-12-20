@@ -2450,6 +2450,7 @@ struct Registration {
     searches: Vec<(String, SearchCall)>,
     code_blocks: Vec<(String, CodeBlockRender, Option<CodeBlockDraws>)>,
     inline_math: Vec<InlineMathRender>,
+    instruction_entries: Vec<abi::types::InstructionEntryInfo>,
     /// The tool claims, by the tool they claim.
     tools: Vec<(String, Rc<claim::Registered>)>,
     disposers: Vec<Disposer>,
@@ -3173,6 +3174,11 @@ impl Registry {
             renderers.register_math(Rc::new(move |tex| render(tex, &theme())));
         }
         renderers
+    }
+
+    /// Initial session instructions in plugin activation order.
+    pub fn instruction_entries(&self) -> Vec<abi::types::InstructionEntryInfo> {
+        self.by_activation(|registration| &registration.instruction_entries)
     }
 
     /// The tool claims of the active plugins. The host takes them when it mounts a transcript, and mounts the route

@@ -292,6 +292,7 @@ interface Plugin {
   // Listeners that can consume input, identified by layer or mount.
   taking: Set<string>
   claims: Claim[]
+  instructions: Json[][]
   // Views of claimed parts cannot enqueue effects.
   claiming?: boolean
   claimEffects?: boolean
@@ -606,6 +607,17 @@ function context(plugin: Plugin) {
       changed(plugin)
       return plugin.surfaces.length - 1
     },
+    contribute(entries: Json[]) {
+      const contribution = entries.slice()
+      plugin.instructions.push(contribution)
+      changed(plugin)
+      return () => {
+        const index = plugin.instructions.indexOf(contribution)
+        if (index === -1) return
+        plugin.instructions.splice(index, 1)
+        changed(plugin)
+      }
+    },
     claim(target: Json, view: Claim["view"]) {
       const claim: Claim = { target, view }
       plugin.claims.push(claim)
@@ -772,6 +784,7 @@ function manifestOf(plugin: Plugin) {
     slots: [],
     routes: [],
     storage: plugin.storage,
+    ...(plugin.instructions.length ? { instruction_entries: plugin.instructions.flat() } : {}),
     events: plugin.events.map((event) => event.types),
     ...(plugin.layers.length ? { layers: plugin.layers.map((layer) => layer.layer) } : {}),
     surfaces: plugin.surfaces.map((surface) => ({
@@ -893,6 +906,7 @@ function candidate(definition: Plugin["definition"], target: string, dir: string
     surfaces: [],
     taking: new Set(),
     claims: [],
+    instructions: [],
     cleanups: [],
     mounts: new Map(),
     claimMounts: new Map(),

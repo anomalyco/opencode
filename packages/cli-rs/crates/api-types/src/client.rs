@@ -139,7 +139,7 @@ pub fn session_list(input: &SessionListInput) -> Call<SessionListOutput> {
 
 /// `POST /api/session` (`create`)
 pub fn session_create(input: &SessionCreateInput) -> Call<SessionCreateOutput> {
-    let mut call = Call::new("POST", "/api/session".to_owned(), Reply::Data, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", "/api/session".to_owned(), Reply::Data, 200, &[400, 401, 404, 413]);
     call.object();
     if let Some(value) = &input.id {
         call.field("id", value);
@@ -164,6 +164,9 @@ pub fn session_create(input: &SessionCreateInput) -> Call<SessionCreateOutput> {
     }
     if let Some(value) = &input.permissions {
         call.field("permissions", value);
+    }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
     }
     call
 }
@@ -2629,6 +2632,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 location: field(input, "location")?,
                 metadata: field(input, "metadata")?,
                 permissions: field(input, "permissions")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),
