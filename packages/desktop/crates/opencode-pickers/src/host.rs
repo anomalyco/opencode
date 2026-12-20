@@ -150,7 +150,13 @@ fn apply_menu_effect_ops(s: &mut dyn ops::HostOps, effect: menu::Effect, tx: &mu
         }
         menu::Effect::Focus { key, ring, scroll_option } => {
             s.composer_edit_mut().focused = false;
-            if let Some(opt) = scroll_option { tx.scroll_into_view_in("picker-scroll", format!("option-{opt}")); }
+            if let Some(opt) = scroll_option {
+                let scroller = match s.pickers().open() {
+                    Some(k) if s.picker_uses_drawer(k) => crate::drawer::menu_scroll_key(k),
+                    _ => "picker-scroll",
+                };
+                tx.scroll_into_view_in(scroller, format!("option-{opt}"));
+            }
             tx.focus(key, ring);
         }
         menu::Effect::ReturnTrigger { key, ring } => {
