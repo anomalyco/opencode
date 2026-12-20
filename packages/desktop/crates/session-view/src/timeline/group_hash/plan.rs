@@ -59,6 +59,7 @@ mod host {
         fn column_min(&self, session: &str, cap: f32) -> f32;
         fn shell_output_version(&self) -> u64;
         fn shell_output(&self, shell: &str) -> Option<&str>;
+        fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp>;
         fn action_stamp(&self, ids: &[Box<str>]) -> u64;
         fn session_directory(&self, session: &str) -> Option<&str>;
         fn code_links_version(&self, session: &str) -> u64;
@@ -160,6 +161,9 @@ mod host {
         }
         fn shell_output(&self, shell: &str) -> Option<&str> {
             <S as TimelineHost>::shell_output(self, shell)
+        }
+        fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp> {
+            crate::tools::finished_shell_stamp(self, session, shell)
         }
         fn action_stamp(&self, ids: &[Box<str>]) -> u64 {
             stamp_cache::action_stamp(self, ids)
@@ -440,7 +444,7 @@ impl Dependencies {
         if !self.shells.is_empty() {
             s.shell_output_version().hash(&mut h);
             for id in &self.shells {
-                s.shell_output(id).map(str::len).hash(&mut h);
+                (s.shell_output(id).map(str::len), s.finished_shell_stamp(session, id)).hash(&mut h);
             }
         }
         h.finish()

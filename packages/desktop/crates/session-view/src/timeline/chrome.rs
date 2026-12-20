@@ -593,7 +593,7 @@ pub(super) fn append_eager_rows(
 ) -> El {
     let _marks = crate::recall::enter(std::rc::Rc::clone(marks));
     stack.virtualize(80.0).children(
-        (0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
+        specs.iter().map(|r| {
             let built = build(r).key(r.key.clone());
             if matches!(r.content, RowContent::Gap { .. }) { built } else { marks.row(&r.key, built) }
         }),

@@ -498,6 +498,7 @@ struct CapsulePillStamp {
     videos: usize,
     seen: bool,
     open: bool,
+    split_tag: u8,
 }
 
 /// Narrow per-session stamp for the activity capsule pill (`None` when hidden), ignoring unrelated
@@ -524,7 +525,7 @@ fn capsule_pill_stamp(s: &App, id: &str) -> Option<CapsulePillStamp> {
             }
         }
     }
-    Some(CapsulePillStamp { counts, images, videos, seen: shells.capsule_seen(id), open: shells.activity.is_open() })
+    Some(CapsulePillStamp { counts, images, videos, seen: shells.capsule_seen(id), open: shells.activity.is_open(), split_tag: crate::subagents::fallback_visual_tag(s, id) })
 }
 
 /// Narrow per-session stamp for the todo pill (`None` when hidden), memoized per

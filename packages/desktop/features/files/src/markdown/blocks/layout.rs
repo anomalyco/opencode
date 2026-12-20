@@ -1,10 +1,9 @@
 //! Layout estimates, text direction, and inline text cleanup for parsed Markdown blocks.
 
 use std::borrow::Cow;
-use std::ops::Range;
 
 use rune::Direction;
-use rune_kit::markdown::{Block, Inline, Style, Table};
+use rune_kit::markdown::{Block, Inline};
 
 /// Inline-code padding and bidi isolate characters inserted into `Inline::text` by `rune-kit`.
 const INLINE_PAD_CHARS: [char; 4] = ['\u{200b}', '\u{202f}', '\u{2066}', '\u{2069}'];
@@ -90,99 +89,8 @@ pub(in super::super) fn collapsed_bottom(mut b: &Block) -> f32 {
     }
 }
 
-fn shows_address(inl: &Inline, a: usize, b: usize, url: &str) -> bool {
-    let shown = inl.text.get(a..b).unwrap_or_default().trim();
-    shown == url
-        || ["http://", "https://", "www.", "file://", "mailto:"]
-            .iter()
-            .any(|p| shown.starts_with(p))
-}
-
-fn inline_dir(inl: &Inline) -> Option<Direction> {
-    if !inl
-        .text
-        .bytes()
-        .any(|b| b.is_ascii_alphabetic() || b >= 0x80)
-    {
-        return None;
-    }
-    let mut isolated: Vec<Range<usize>> = inl
-        .spans
-        .iter()
-        .filter(|s| matches!(s.2, Style::Code | Style::CodePad | Style::Math))
-        .map(|s| s.0 as usize..s.1 as usize)
-        .collect();
-    isolated.sort_unstable_by_key(|r| r.start);
-    let mut units: Vec<Range<usize>> = Vec::with_capacity(isolated.len());
-    for r in isolated {
-        match units.last_mut() {
-            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
-            _ => units.push(r),
-        }
-    }
-    for (a, b, url) in &inl.links {
-        if shows_address(inl, *a, *b, url) && !units.iter().any(|r| r.start < *b && *a < r.end) {
-            units.push(*a..*b);
-        }
-    }
-    for r in rune::text::ltr_units(&inl.text) {
-        if !units.iter().any(|o| o.start < r.end && r.start < o.end) {
-            units.push(r);
-        }
-    }
-    units.sort_unstable_by_key(|r| r.start);
-    let mut at = 0usize;
-    for r in units
-        .into_iter()
-        .chain(std::iter::once(inl.text.len()..inl.text.len()))
-    {
-        if let Some(d) = inl.text.get(at..r.start).and_then(Direction::of) {
-            return Some(d);
-        }
-        at = at.max(r.end);
-    }
-    None
-}
-
-fn table_dir(t: &Table) -> Option<Direction> {
-    t.head
-        .iter()
-        .chain(t.rows.iter().flatten())
-        .find_map(inline_dir)
-}
-
 pub(in super::super) fn block_dir(root: &Block) -> Option<Direction> {
-    let mut stack = vec![std::slice::from_ref(root)];
-    while let Some(slice) = stack.pop() {
-        let Some((first, rest)) = slice.split_first() else {
-            continue;
-        };
-        if !rest.is_empty() {
-            stack.push(rest);
-        }
-        match first {
-            Block::Para(inl) | Block::Heading(_, inl) => {
-                if let Some(d) = inline_dir(inl) {
-                    return Some(d);
-                }
-            }
-            Block::Table(t) => {
-                if let Some(d) = table_dir(t) {
-                    return Some(d);
-                }
-            }
-            Block::Quote(inner) if !inner.is_empty() => stack.push(inner),
-            Block::List { items, .. } => {
-                for item in items.iter().rev() {
-                    if !item.is_empty() {
-                        stack.push(item);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    rune_kit::markdown::block_dir(root)
 }
 
 pub(in super::super) fn count_sub_counters(blocks: &[Block]) -> (u32, u32, u32) {

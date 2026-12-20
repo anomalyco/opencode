@@ -48,6 +48,13 @@ impl Mode {
     }
 }
 
+/// Updates the currently mounted prompt's Quiet footer pill and reserves width after a debounced settle tick.
+pub(crate) fn refresh_quiet_pill(tui: &Tui) {
+    if let Some(prompt) = tui.prompt.current.borrow().upgrade() {
+        prompt.tell_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
+    }
+}
+
 pub struct Shared {
     pub history: History,
     pub drafts: Drafts,
@@ -287,6 +294,9 @@ pub struct Inner {
     busy: Cell<bool>,
     /// The scanner, only while the session runs, as `<Show when={busy}>` mounts it; dropping it stops its timer.
     spinner: RefCell<Option<Spinner>>,
+    /// Host slot for Quiet's scrolled-away Living 3×3 footer pill (lazy; hidden when inactive or not Quiet).
+    pill_slot: View,
+    quiet_pill: OnceCell<Rc<crate::routes::session::quiet::Pill>>,
     pub(crate) mode: Cell<Mode>,
     pub(crate) placeholder: Cell<usize>,
     pub(crate) prompt: RefCell<Value>,
@@ -309,7 +319,8 @@ pub struct Inner {
     /// Pending submission while the catalogs load; editing the text cancels it.
     pub(crate) startup: RefCell<Option<(String, SessionInboxDelivery)>>,
     pub(crate) staging: super::r#move::Move,
-    /// `props.disabled`: a home form holds the keys, so a click does not focus the prompt.
+    /// `props.disabled`: a home form holds the keys, so a click does not focus the prompt. In a session, a request or a
+    /// read-only child replaces the prompt, which TS unmounts.
     disabled: Cell<bool>,
     pub(crate) this: Weak<Inner>,
 }
@@ -378,6 +389,15 @@ impl Prompt {
             }
             self.inner.refresh(tui);
             self.inner.submit_startup(tui);
+        } else if (changes.all()
+            || changes.any(Touched::INFO | Touched::STATUS | Touched::JOBS | Touched::PERMISSIONS | Touched::FORMS)
+            || changes.any_location_parts(opencode_store::Parts::catalogs(&[opencode_store::Catalog::Shell]))
+            || (changes.has(session, Touched::CONTENT | Touched::SHAPE)
+                && self.inner.is_quiet(tui)
+                && crate::plugins::host::is_scrolled_away(tui, session)))
+            && self.inner.sync_quiet_pill(tui, false)
+        {
+            self.inner.notify_footer_slots(tui, &abi::Changed { local: true, ..abi::Changed::default() });
         }
     }
 
@@ -398,6 +418,9 @@ impl Prompt {
 impl Drop for Prompt {
     fn drop(&mut self) {
         let inner = &self.inner;
+        if let Some(pill) = inner.quiet_pill.get() {
+            let _ = pill.hide_immediate();
+        }
         let Some(tui) = inner.tui.upgrade() else { return };
         let text = inner.textarea.text();
         if !text.is_empty() {
@@ -475,6 +498,7 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         .border_chars(Some(border_chars('╹', ' ', ' ')))
         .child(&edge);
     let running = View::new(app).margin_edge(Edge::Left, 1).shrink(0.0).visible(false);
+    let pill_slot = View::new(app).row().shrink(0.0).visible(false);
     let footer = Text::new(app, "").truncate(true).wrap(WrapMode::None);
     let staging = super::r#move::Move::new(app, opencode_tui_ui::motion::enabled(tui.config().info.animations));
     let editor_file = Text::new(app, "").truncate(true).wrap(WrapMode::None).shrink(1.0);
@@ -516,6 +540,8 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         running,
         busy: Cell::new(false),
         spinner: RefCell::new(None),
+        pill_slot,
+        quiet_pill: OnceCell::new(),
         mode: Cell::new(Mode::Normal),
         placeholder: Cell::new(rand::random::<u32>() as usize),
         prompt: RefCell::new(empty_prompt()),
@@ -881,8 +907,12 @@ impl Inner {
 
         let running = self.running(tui);
         self.busy.set(running);
-        self.show_spinner(tui, &theme, running, agent_color.unwrap_or(theme.border.base));
-        self.running.visible(running);
+        let quiet_mode = self.is_quiet(tui);
+        // In Quiet, Living 3×3 above the prompt owns the working indicator; drop the redundant left-side scanner.
+        let show_scanner = running && !quiet_mode;
+        self.show_spinner(tui, &theme, show_scanner, agent_color.unwrap_or(theme.border.base));
+        self.running.visible(show_scanner);
+        self.footer.margin_edge(Edge::Left, if running && !show_scanner { 1 } else { 0 });
         let staged = !running && self.staging.render(&theme);
         self.footer.visible(!staged);
         let footer: Vec<Span> = if running {
@@ -923,6 +953,9 @@ impl Inner {
         self.editor_file.visible(!file.is_empty());
         self.editor_file.set_text(vec![file.fg(color)]);
         self.mount_footer(tui);
+        if self.sync_quiet_pill(tui, false) {
+            self.notify_footer_slots(tui, &abi::Changed { local: true, ..abi::Changed::default() });
+        }
         self.app.request_redraw();
     }
 
@@ -976,7 +1009,52 @@ impl Inner {
     /// a resize tells them only the size changed, so they do not read the whole session again at each step of a drag.
     fn relayout(&self, tui: &Tui, changed: &abi::Changed) {
         self.refresh(tui);
+        self.tell_footer(tui, changed);
+    }
+
+    /// Draws the footer slots again for a change outside the store, such as the reader scrolling Quiet's live line
+    /// away, which no other plugin reads.
+    pub(crate) fn tell_footer(&self, tui: &Tui, changed: &abi::Changed) {
+        let _ = self.sync_quiet_pill(tui, changed.local && !changed.all && !changed.size);
+        self.notify_footer_slots(tui, changed);
+    }
+
+    fn notify_footer_slots(&self, tui: &Tui, changed: &abi::Changed) {
         self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, Some(changed)));
+    }
+
+    fn is_quiet(&self, tui: &Tui) -> bool {
+        let Some(session) = &self.session else { return false };
+        let child = tui.data.read(|state| state.session(session).is_some_and(|info| info.parent_id.is_some()));
+        !child && crate::routes::session::grouping::quiet(&tui.settings.info())
+    }
+
+    fn sync_quiet_pill(&self, tui: &Tui, scrolled: bool) -> bool {
+        if !self.is_quiet(tui) || self.mode.get() == Mode::Shell {
+            return self.quiet_pill.get().is_some_and(|pill| pill.hide_immediate());
+        }
+        let Some(session) = &self.session else { return false };
+        let away = crate::plugins::host::is_scrolled_away(tui, session);
+        let (asks, busy, working) = tui.data.read(|state| {
+            let asks = crate::routes::session::quiet::asks(state, session);
+            if asks {
+                return (true, crate::subagents::Busy::default(), None);
+            }
+            let busy = crate::subagents::Busy::read(state, session);
+            let working =
+                (!busy.any()).then(|| crate::routes::session::quiet::working_status(tui, state, session)).flatten();
+            (false, busy, working)
+        });
+        if asks {
+            return self.quiet_pill.get().is_some_and(|pill| pill.hide_immediate());
+        }
+        if !(away && (busy.any() || working.is_some())) && self.quiet_pill.get().is_none() {
+            return false;
+        }
+        let theme = self.theme.borrow().clone();
+        let pill =
+            self.quiet_pill.get_or_init(|| crate::routes::session::quiet::Pill::new(tui, &theme, &self.pill_slot));
+        pill.sync(tui, &theme, busy, working, away, scrolled)
     }
 
     fn mount_footer(&self, tui: &Tui) {
@@ -1019,7 +1097,7 @@ impl Inner {
             let (status, file) = (inner(slot::PROMPT_FOOTER_STATUS), inner(slot::PROMPT_FOOTER_FILE));
             status.content().add(&self.location_box);
             file.content().add(&self.editor_file);
-            footer.content().add(&status).add(&file);
+            footer.content().add(&status).add(&file).add(&self.pill_slot);
             vec![footer, status, file]
         });
         *slots = (Some(input), mounts);
@@ -1213,12 +1291,17 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             })
             .enabled(when(|prompt, _| prompt.busy.get())),
             command("session.background", "Background blocking tools", "Session", |prompt, tui| {
-                if prompt.focused() {
+                // An open completion keeps the key (`auto()?.visible`).
+                if prompt.focused() && !prompt.autocomplete.get().is_some_and(|complete| complete.visible().is_some()) {
                     prompt.background(tui);
                 }
                 true
             })
-            .enabled(when(|prompt, _| prompt.busy.get())),
+            // Without the prompt (TS unmounts it), the session route's command runs instead; while the right pane has
+            // the input, neither does.
+            .enabled(when(|prompt, tui| {
+                prompt.busy.get() && !prompt.disabled.get() && crate::frame::session_interactive(tui)
+            })),
             command("prompt.editor", "Open editor", "Session", |prompt, tui| {
                 if let Some(prompt) = prompt.rc() {
                     super::external_editor::open(tui, &prompt);

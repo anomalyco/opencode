@@ -406,11 +406,15 @@ pub(super) fn closing_step(
             };
             with_key(format_args!("{group}:events:work-{nid}"), |k| {
                 is_shutting_in(expanded, k)
+                    || expanded.any_shutting_parts(k, ":item-", "")
+                    || expanded.any_shutting_parts(k, ":solo:", "")
             })
         }
-        Some(Step::Notice(n)) => {
-            with_key(format_args!("ev-{}", n.id), |k| is_shutting_in(expanded, k))
-        }
+        Some(Step::Notice(n)) => with_key(format_args!("ev-{}", n.id), |k| {
+            is_shutting_in(expanded, k)
+                || expanded.any_shutting_parts(k, ":item-", "")
+                || expanded.any_shutting_parts(k, ":solo:", "")
+        }),
         Some(st) if file_like(st) || matches!(st, Step::Change { .. }) => {
             steps.iter().any(|st| match st {
                 Step::Change {

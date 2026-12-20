@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use super::nav_key_in;
 pub use super::model::*;
@@ -527,37 +527,42 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
 fn carry_epochs(prev: &ListView, sections: &mut [Rc<Section>], dropped: bool) {
     for sec in sections.iter_mut() {
         let Some(was) = prev.sections.iter().find(|p| p.id == sec.id) else { continue };
+        // UIDs are unique per section, so an unchanged sequence has no jumps.
+        if was.rows.len() == sec.rows.len() && was.rows.iter().zip(&sec.rows).all(|(a, b)| a.uid() == b.uid()) {
+            if was.rows.iter().any(|r| matches!(r, Row::Session(sr) if sr.epoch != 0)) && let Some(sec) = Rc::get_mut(sec) {
+                for (old, row) in was.rows.iter().zip(&mut sec.rows) {
+                    let Row::Session(sr) = row else { continue };
+                    let epoch = match old { Row::Session(o) => o.epoch, Row::Draft(_) => 0 };
+                    if sr.epoch != epoch { sr.epoch = epoch; }
+                }
+            }
+            continue;
+        }
         let epochs: FxHashMap<&str, u32> =
             was.rows.iter().filter_map(|r| match r { Row::Session(sr) if sr.epoch != 0 => Some((sr.uid(), sr.epoch)), _ => None }).collect();
-        let jumped: FxHashSet<String> = if dropped && sec.kind == SectionKind::Pinned {
+        let jumped: FxHashSet<&str> = if dropped && sec.kind == SectionKind::Pinned {
             FxHashSet::default()
         } else {
             let before: Vec<&str> = was.rows.iter().map(Row::uid).collect();
             let after: Vec<&str> = sec.rows.iter().map(Row::uid).collect();
-            crate::view::sidebar::row_motion::jumped(&before, &after).into_iter().map(str::to_owned).collect()
+            crate::view::sidebar::row_motion::jumped(&before, &after).into_iter().collect()
         };
-        if epochs.is_empty() && jumped.is_empty() {
-            continue;
-        }
+        if epochs.is_empty() && jumped.is_empty() { continue; }
         let Some(sec) = Rc::get_mut(sec) else { continue };
         for row in &mut sec.rows {
-            if let Row::Session(sr) = row {
-                let epoch = epochs.get(sr.uid()).copied().unwrap_or(0);
-                sr.epoch = if jumped.contains(sr.uid()) { epoch.wrapping_add(1).max(1) } else { epoch };
-            }
+            let Row::Session(sr) = row else { continue };
+            let epoch = epochs.get(sr.uid()).copied().unwrap_or(0);
+            sr.epoch = if jumped.contains(sr.uid()) { epoch.wrapping_add(1).max(1) } else { epoch };
         }
     }
 }
 
 fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
-    let mut lines = Vec::new();
+    let cap: usize = sections.iter().filter(|s| !(skip_working && s.kind == SectionKind::Working)).map(|s| usize::from(s.heading.is_some()) + s.rows.len()).sum();
+    let mut lines = Vec::with_capacity(cap);
     for (sec_idx, sec) in sections.iter().enumerate() {
-        if skip_working && sec.kind == SectionKind::Working {
-            continue;
-        }
-        if sec.heading.is_some() {
-            lines.push(NavLine::Header { sec: sec_idx as u32 });
-        }
+        if skip_working && sec.kind == SectionKind::Working { continue; }
+        if sec.heading.is_some() { lines.push(NavLine::Header { sec: sec_idx as u32 }); }
         let size = sec.rows.len() as u32;
         lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
     }
@@ -567,7 +572,7 @@ fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, 
 
 fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = FxHasher::default();
     lines.len().hash(&mut h);
     for &line in lines {
         match line {

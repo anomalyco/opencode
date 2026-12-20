@@ -34,6 +34,7 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
         "app.plugins.timeline_turns",
         crate::plugin_host::services::timeline::estimated_bytes(app),
     );
+    push("app.plugins.sidecar_staged", crate::plugin_host::runtime::sidecar::staged_bundle_bytes());
     push(
         "app.annotations.line_comments",
         slots

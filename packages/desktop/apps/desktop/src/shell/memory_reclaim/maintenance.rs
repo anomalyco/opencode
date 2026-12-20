@@ -502,6 +502,7 @@ fn run_quiet_cleanups(s: &mut App) {
     dispatch_storage_trim_cold();
     storage_cold_trim::mark_trimmed();
     crate::plugin_host::services::store::rest_parsed_caches();
+    crate::plugin_host::runtime::sidecar::trim_rest();
     let _ = crate::plugin_host::runtime::precompile::evict_unused_ready(s, false);
     let _ = crate::plugin_host::PluginHostFeature::trim_images_maintenance(s);
 }

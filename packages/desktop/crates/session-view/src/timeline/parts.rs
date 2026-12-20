@@ -379,13 +379,21 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         if has_links {
             words = s.attach_link_handlers(words, session, id);
         }
-        let words = readable(p, words).dir_by_paragraph();
+        let words = readable(p, words);
+        let words = if has_rtl(&shown) && plain_bubble_dir(&shown) == Some(rune::Direction::Rtl) {
+            words.dir(rune::Direction::Rtl)
+        } else {
+            words.dir_by_paragraph()
+        };
         let resolved_fold = s.resolve_fold(session, fold, &shown);
         (words, Some(shown), resolved_fold)
     };
     let (words, quotes) = ui::wrap_inline_quotes(words, quotes, inline, has_body);
     let fold_src = plain_shown.as_deref().unwrap_or(body);
-    let rtl = fold_src.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
+    let rtl = fold_src
+        .lines()
+        .find_map(rune_kit::markdown::prose_dir)
+        == Some(rune::Direction::Rtl);
     let quotes_below = quotes.is_some() && has_body;
     let words = if has_body { ui::match_pending_el(words, pending, session, id, rtl) } else { words };
     let (words, folded) = s.fold_view(p, FoldViewArgs {
@@ -483,7 +491,7 @@ pub fn pending_footer_row<S: TimelineHost>(s: &S, p: &Pal, id: Option<&str>) -> 
 /// Whether `s` contains any right-to-left script character or bidi override/isolate mark
 /// (UAX #9 R / AL / RLE / RLO / RLI). Pure-LTR messages already resolve at bidi level 0 under
 /// `dir_by_paragraph`, so isolating ASCII `ltr_units` only splits shaping runs unnecessarily.
-fn has_rtl(s: &str) -> bool {
+pub(super) fn has_rtl(s: &str) -> bool {
     !s.is_ascii()
         && s.chars().any(|c| {
             matches!(
@@ -499,6 +507,24 @@ fn has_rtl(s: &str) -> bool {
                     | 0x1E800..=0x1EFFF
             )
         })
+}
+
+/// Shared prose direction across all non-neutral lines of a plain-text user bubble, or `None`
+/// when no line has a resolved direction or lines disagree (keeping `dir_by_paragraph` for mixed
+/// multi-line prompts).
+fn plain_bubble_dir(s: &str) -> Option<rune::Direction> {
+    let mut unified = None;
+    for line in s.lines() {
+        let Some(dir) = rune_kit::markdown::prose_dir(line) else {
+            continue;
+        };
+        match unified {
+            None => unified = Some(dir),
+            Some(prev) if prev == dir => {}
+            Some(_) => return None,
+        }
+    }
+    unified
 }
 
 /// The hover group a reply's footer shares with the reply text above it (separate virtual

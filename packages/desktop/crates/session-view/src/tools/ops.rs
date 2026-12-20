@@ -51,6 +51,7 @@ pub(super) trait ToolsOps: 'static {
     fn can_view_code(&self, session: &str, id: &str) -> bool;
     fn shell_output_version(&self) -> u64;
     fn shell_output(&self, shell: &str) -> Option<&str>;
+    fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<console::FinishedShellStamp>;
     fn copied_stamp_containing(&self, needle: &str) -> u64;
     fn media_shows_body(&self, cx: Ctx<'_>, c: &Call<'_>) -> bool;
     fn mcp_expandable(&self, session: &str, sum: &ToolSummary, name: &str, repeat: Option<u64>) -> bool;
@@ -73,6 +74,7 @@ impl<S: TimelineHost> ToolsOps for S {
     fn can_view_code(&self, session: &str, id: &str) -> bool { execute::can_view_code(self, session, id) }
     fn shell_output_version(&self) -> u64 { <S as TimelineHost>::shell_output_version(self) }
     fn shell_output(&self, shell: &str) -> Option<&str> { <S as TimelineHost>::shell_output(self, shell) }
+    fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<console::FinishedShellStamp> { console::finished_shell_stamp(self, session, shell) }
     fn copied_stamp_containing(&self, needle: &str) -> u64 { crate::copied::stamp_containing(self, needle) }
     fn media_shows_body(&self, cx: Ctx<'_>, c: &Call<'_>) -> bool { media::shows_body(self, cx, c) }
     fn mcp_expandable(&self, session: &str, sum: &ToolSummary, name: &str, repeat: Option<u64>) -> bool {
@@ -213,6 +215,7 @@ pub(super) fn cached_version(
                 true,
                 s.shell_output_version(),
                 s.shell_output(id).map(str::len),
+                s.finished_shell_stamp(cx.session, id),
             )
                 .hash(&mut h);
         } else {

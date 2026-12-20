@@ -94,7 +94,7 @@ pub(super) trait TurnRowOps: 'static {
     fn hold_math(&self);
     fn deps_stamp(&self, deps: &Dependencies, session: &str, key: &str) -> u64;
     fn slice_hash(&self, c: &TurnCall<'_>, detailed: bool, has_group: bool, range: Range<usize>) -> u64;
-    fn tile_ver(&self, c: &TurnCall<'_>, group: &[Loc], range_end: usize) -> Option<u64>;
+    fn tile_ver(&self, c: &TurnCall<'_>, row_key: &str, open: bool, group: &[Loc], range_end: usize) -> Option<u64>;
     fn group_settling(&self, key: &str, closed_hash: Option<u64>) -> bool;
     fn hdr_stamp(&self, session: &str, disclosure: &str, mounted: bool) -> (u64, u64);
     fn store_group(&self, c: &TurnCall<'_>, write: CacheWrite, ver_hash: u64, dep_end: usize, aux: Option<GroupOpenAux>);
@@ -271,7 +271,7 @@ fn memo_group_row(
         });
         let slice_hash = s.slice_hash(c, open || shutting, !g.group.is_empty(), range.clone());
         let tile_ver = (!g.group.is_empty() && disclosure.contains(":events:"))
-            .then(|| s.tile_ver(c, g.group, range.end))
+            .then(|| s.tile_ver(c, &disclosure, mounted, g.group, range.end))
             .flatten();
         let closed_hash = (!open && !shutting).then_some(slice_hash);
         if g.live && let Some(sh) = closed_hash {
@@ -308,6 +308,7 @@ fn memo_group_row(
                 after,
                 settling_tail,
                 c.ctx.springing,
+                mounted && c.ctx.assistive && cfg!(not(target_arch = "wasm32")),
             ],
             tail_skip: expanded.opening_tail_skip(&disclosure),
             tail_until_bits: expanded.opening_tail_until(&disclosure).map(f64::to_bits),
@@ -320,7 +321,7 @@ fn memo_group_row(
             && !label_settling
             && !settling_tail
             && !g.group.is_empty()
-            && !(c.ctx.tiles() && disclosure.contains(":events:"))
+            && !disclosure.contains(":events:")
             && open_aux.as_ref().is_none_or(|(d, _)| !d.skip_stamp_cache())
         {
             s.store_group(c, w, ver_hash, range.end, open_aux);
@@ -372,13 +373,22 @@ fn memo_events_row(
     let expanded = s.expanded();
     let open = expanded.contains(&c.spec.key);
     let shutting = !open && disc_shutting(expanded, &c.spec.key);
-    let tile_ver = s.tile_ver(c, group, range.end);
+    let sub_stamp = expanded.stamp_parts(&c.spec.key, ":", "");
+    let tile_ver = s.tile_ver(c, &c.spec.key, open || shutting, group, range.end);
     let slice_hash = s.slice_hash(c, false, true, range.clone());
     let ver_hash =
         hash::hash_events_ver(turn_cx, slice_hash, group, pt, [open, shutting], tile_ver);
     if let Some(write) = c.cache
         && !live
         && !c.ctx.tiles()
+        && !open
+        && !shutting
+        && sub_stamp == 0
+        && !expanded.any_shutting_parts(&c.spec.key, ":item-", "")
+        && !expanded.any_shutting_parts(&c.spec.key, ":solo:", "")
+        && !c.t.messages.get(start..range.end).is_none_or(|m| {
+            super::super::super::group_hash::has_started_shell(m, group, c.ctx.script_diffs)
+        })
     {
         s.store_plain(c, StorePlain { write, ver_hash, dep_end: range.end, math: false }, None);
     }
@@ -574,7 +584,14 @@ fn memo_thought_row(
         turn_cx,
         content_hash,
         group,
-        flags: [live, thinking, open, shutting, row_streaming],
+        flags: [
+            live,
+            thinking,
+            open,
+            shutting,
+            row_streaming,
+            (open || shutting) && c.ctx.assistive && cfg!(not(target_arch = "wasm32")),
+        ],
         pt,
         fade: c.ctx.fade,
         copied,
@@ -655,6 +672,14 @@ fn memo_calls_row(
     });
     if let Some(write) = c.cache
         && !m.live
+        && !steps.iter().filter_map(Step::tool_ref).any(|t| {
+            matches!(t.name, "shell" | "bash")
+                && crate::tools::shell_follow(
+                    &crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload),
+                    |_| false,
+                )
+                .is_some()
+        })
     {
         let dep_end = if transcript_media {
             stamp_cache::turn_dep_end(c.t, start)

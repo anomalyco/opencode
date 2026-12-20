@@ -10,7 +10,7 @@ publish = false
 browser-policy = { path = "../../crates/browser-policy" }
 harness-log = { path = "../../crates/harness-log" }
 net-trust = { path = "../../crates/net-trust" }
-office-protocol = { path = "../../crates/office-protocol" }
+office-protocol = { path = "../../crates/office-protocol", default-features = false, features = ["host"] }
 opencode-i18n = { path = "../../crates/opencode-i18n" }
 opencode-kernel = { path = "../../crates/opencode-kernel" }
 opencode-ui = { path = "../../crates/opencode-ui" }

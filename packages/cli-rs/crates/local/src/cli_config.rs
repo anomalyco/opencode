@@ -168,6 +168,7 @@ literals!(DiffSource { Working = "working", Branch = "branch", Committed = "comm
 literals!(DiffWrap { Word = "word", None = "none" });
 literals!(DiffView { Auto = "auto", Split = "split", Unified = "unified" });
 literals!(TerminalCopy { Manual = "manual", Select = "select" });
+literals!(SpinnerStyle { Auto = "auto", Braille = "braille" });
 literals!(PromptPaste { Compact = "compact", Full = "full" });
 literals!(Sidebar { Auto = "auto", Hide = "hide" });
 literals!(SubmitScroll { Bottom = "bottom", Keep = "keep" });
@@ -212,7 +213,7 @@ section!(AttentionSounds {
 });
 section!(Attention { notifications: bool, sound: bool, volume: Volume, sound_pack: String, sounds: AttentionSounds });
 section!(Diffs { source: DiffSource, wrap: DiffWrap, tree: bool, single: bool, fullscreen: bool, view: DiffView });
-section!(Terminal { title: bool, copy: TerminalCopy });
+section!(Terminal { title: bool, copy: TerminalCopy, spinner: SpinnerStyle });
 section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool, hints: bool });
 section!(Session {
     sidebar: Sidebar,
@@ -771,5 +772,20 @@ mod tests {
         assert!(!pane.with_info(Info::default()).tabs.enabled);
         let empty = Resolved::new(Info::default(), |name| (name == "HC_TERMINAL_ID").then(String::new));
         assert!(empty.tabs.enabled);
+    }
+
+    #[test]
+    fn terminal_spinner_decodes_auto_and_braille() {
+        let decode = |value| Info::decode(&value).map(|info| info.terminal.and_then(|terminal| terminal.spinner));
+        assert_eq!(decode(serde_json::json!({})), Some(None));
+        assert_eq!(decode(serde_json::json!({ "terminal": {} })), Some(None));
+        assert_eq!(decode(serde_json::json!({ "terminal": { "spinner": "auto" } })), Some(Some(SpinnerStyle::Auto)));
+        assert_eq!(
+            decode(serde_json::json!({ "terminal": { "spinner": "braille" } })),
+            Some(Some(SpinnerStyle::Braille))
+        );
+        assert_eq!(decode(serde_json::json!({ "terminal": { "spinner": "dots" } })), None);
+        let braille = Info::decode(&serde_json::json!({ "terminal": { "spinner": "braille" } })).unwrap();
+        assert_eq!(braille.to_value()["terminal"]["spinner"], "braille");
     }
 }
