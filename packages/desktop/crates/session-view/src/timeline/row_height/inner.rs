@@ -9,8 +9,7 @@ use super::super::group_hash;
 use super::super::stamp_cache;
 use super::super::{Projection, RowContent, RowSpec, TurnRowKind};
 use super::{
-    FLAG_FENCE, FLAG_MATH, FLAG_MERMAID, LayoutInfo, MIN_ESTIMATE_COL_W, finalize_estimate,
-    math_version, record_math_read, summary, text_scan_prose,
+    LayoutInfo, MIN_ESTIMATE_COL_W, finalize_estimate, math_version, record_math_read, summary,
 };
 use crate::TimelineHost;
 use crate::detail::{Category, Detail};
@@ -529,18 +528,15 @@ pub(super) fn shape(
     let Part::Text { text: body } = a.parts.get(*part)? else {
         return None;
     };
-    let scan = text_scan_prose(
-        a.part_gen(*part),
-        t.text_append_proof(*message, *part),
-        body,
-        false,
-    );
+    // Read precomputed `SettledProse` flags and seeded XXH3 hash directly (invariant across
+    // `Live -> Settled`, matching `RowContent::User`) so recalled height checks skip decompression
+    // and never touch or evict `TEXT_SCANS`.
     let mut h = DefaultHasher::new();
-    let hidden_diagram = (scan.has(FLAG_FENCE) && s.diagrams().is_open())
+    let hidden_diagram = (body.may_have_fence() && s.diagrams().is_open())
         .then(|| body.with_str(|b| s.diagrams().hidden_in(b)))
         .flatten();
-    let mermaid_gen = scan
-        .has(FLAG_MERMAID)
+    let mermaid_gen = body
+        .may_have_mermaid()
         .then(rune_kit::mermaid::web_ready_generation);
     (
         layout.hash,
@@ -548,7 +544,7 @@ pub(super) fn shape(
         &r.key,
         &a.id,
         part,
-        scan.hash,
+        body.content_hash(),
         body.len(),
         pt.to_bits(),
         hidden_diagram,
@@ -559,7 +555,7 @@ pub(super) fn shape(
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     s.code_wrap_row_info(&r.key).0.hash(&mut h);
     // Async media/math can resize text without a transcript edit.
-    let math_ver = if scan.has(FLAG_MATH) {
+    let math_ver = if body.may_have_math() {
         record_math_read();
         rune_kit::math::version(&r.key)
     } else {
