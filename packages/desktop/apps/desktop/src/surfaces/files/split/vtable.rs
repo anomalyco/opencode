@@ -16,7 +16,7 @@ use session_view::palette::Pal;
 use super::super::{FILES, pose, reply};
 use super::{
     CodeNodeArgs, CustomDiffFileRow, CustomDiffViewArgs, DiffViewArgs, FileTreeArgs,
-    PendingCustomDiff, ReviewFixtureSummary, register_global_hooks,
+    PendingCustomDiff, register_global_hooks,
 };
 use crate::App;
 use crate::line_comments::{Range as CommentRange, Spot as CommentSpot, Surface as CommentSurface};
@@ -112,7 +112,6 @@ pub(crate) struct WorkspaceCodeModule {
     pub(crate) open_change: fn(&mut App, &str, &str, Option<&Anchor>, &mut Tx) -> String,
     pub(crate) expand_review_dir: fn(&mut App, &str, &str, bool),
     pub(crate) sync_narrow_review_wrap: fn(&mut App),
-    pub(crate) review_fixture_summary: fn(&App, &str) -> ReviewFixtureSummary,
     pub(crate) files_on_open_picker: fn(&mut App, &str, String, bool),
     pub(crate) files_tree_can_request: fn(&App, &str, Option<&str>, Option<&str>) -> bool,
     pub(crate) files_doc_missing: fn(&App, &str, &str) -> bool,
@@ -298,7 +297,6 @@ pub(super) fn build() -> WorkspaceCodeModule {
         open_change: crate::tool_open::open_change_impl,
         expand_review_dir: |s, sid, p, o| review_feat::expand_folder(s, sid, p, o),
         sync_narrow_review_wrap: sync_narrow_review_wrap_impl,
-        review_fixture_summary: review_fixture_summary_impl,
         files_on_open_picker: pfiles::on_open_picker_impl,
         files_tree_can_request: pfiles::tree_can_request_impl,
         files_doc_missing: pfiles::doc_missing_impl,
@@ -467,17 +465,6 @@ fn sync_narrow_review_wrap_impl(s: &mut App) {
     let wrap = s.settings.mobile_diff_wrap;
     if s.kernel.slots.get(&REVIEW).sessions.values().any(|sr| sr.narrow.wraps_otherwise(wrap)) {
         for sr in s.kernel.slots.get_mut(&REVIEW).sessions.values_mut() { sr.narrow.set_wrap(wrap); }
-    }
-}
-
-fn review_fixture_summary_impl(s: &App, sid: &str) -> ReviewFixtureSummary {
-    match s.kernel.slots.get(&REVIEW).sessions.get(sid) {
-        Some(r) if r.load.ready() && r.meta.is_empty() => ReviewFixtureSummary::Empty,
-        Some(r) if r.load.ready() => {
-            let (added, removed) = r.totals();
-            ReviewFixtureSummary::Ready { count: r.meta.len(), added, removed }
-        }
-        _ => ReviewFixtureSummary::Loading,
     }
 }
 
