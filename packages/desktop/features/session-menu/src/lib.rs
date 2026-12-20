@@ -247,6 +247,33 @@ fn closable(host: &dyn SessionMenuHost, t: &Target) -> Vec<TabSummary> {
     if shown.iter().any(|x| t.matches_tab(x)) { shown } else { host.tabs() }
 }
 
+/// Plugin `session.row` items for `session_id`, ready to insert into a popup menu.
+pub fn plugin_items(host: &dyn SessionMenuHost, session_id: &str) -> Vec<popup::Item> {
+    if session_id.is_empty() {
+        return Vec::new();
+    }
+    host.session_row_menu_items(session_id)
+        .into_iter()
+        .map(|(k, title, enabled, glyph)| {
+            let mut it = popup::Item::new(format!("plugin:{k}"), title).enabled(enabled);
+            if let Some(g) = glyph {
+                it = it.icon(g);
+            }
+            it
+        })
+        .collect()
+}
+
+/// Leading separator and [`plugin_items`] as [`Line::Extra`] rows, or empty when none exist.
+pub fn plugin_lines(host: &dyn SessionMenuHost, session_id: &str) -> Vec<Line> {
+    let items = plugin_items(host, session_id);
+    if items.is_empty() {
+        Vec::new()
+    } else {
+        std::iter::once(Line::Sep).chain(items.into_iter().map(Line::Extra)).collect()
+    }
+}
+
 /// The menu for `t`, as Desktop lists it. A tab's Rename and Delete wait for its session to
 /// load, and its Close other tabs and Close tabs to the right for tabs to close; a subagent's
 /// header has no menu.
@@ -317,6 +344,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting(host, &t.server, &t.id))])
+            .chain(plugin_lines(host, &t.id))
             .chain([Line::Sep])
             .chain(close)
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), known)])
@@ -330,11 +358,9 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             ]
             .into_iter()
             .chain(host.pin_menu_extra(&t.server, &t.id))
-            .chain([
-                item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
-                Line::Sep,
-                item("delete", asks(opencode_i18n::t!("common.delete")), true),
-            ])
+            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
+            .chain(plugin_lines(host, &t.id))
+            .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
         Spot::Row => {
@@ -352,19 +378,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
-            .chain({
-                let extras = (!t.id.is_empty()).then(|| host.session_row_menu_items(&t.id)).unwrap_or_default();
-                let mut rows = Vec::new();
-                if !extras.is_empty() {
-                    rows.push(Line::Sep);
-                    for (k, title, enabled, glyph) in extras {
-                        let mut it = popup::Item::new(format!("plugin:{k}"), title).enabled(enabled);
-                        if let Some(g) = glyph { it = it.icon(g); }
-                        rows.push(Line::Extra(it));
-                    }
-                }
-                rows
-            })
+            .chain(plugin_lines(host, &t.id))
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }

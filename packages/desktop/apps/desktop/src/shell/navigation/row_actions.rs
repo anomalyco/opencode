@@ -278,7 +278,12 @@ pub(super) fn open_session_menu(
         menu = menu.submenu(sid, title, sub);
     }
     menu = menu
-        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)))
+        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)));
+    let plugins = crate::session_menu::plugin_items(s, id);
+    if !plugins.is_empty() {
+        menu = menu.separator().items(plugins);
+    }
+    menu = menu
         .separator()
         .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
     // Rune-only (`pin_drag.rs`): official Recent's pinned rows offer these (`sidebar.recent.moveUp`).
