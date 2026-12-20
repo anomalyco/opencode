@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
-use std::sync::{OnceLock, atomic::{AtomicU64, Ordering}, mpsc::{Sender, channel}};
+use std::sync::{Mutex, OnceLock, atomic::{AtomicU64, Ordering}, mpsc::{Sender, channel}};
 use std::time::Duration;
 
 pub use web_time::Instant;
@@ -65,7 +65,7 @@ impl Span {
         });
         if let Some(p) = self.parent { span["parentSpanId"] = format!("{p:016x}").into(); }
         if CAPTURE.with(|c| c.borrow_mut().as_mut().map(|c| c.push(span.clone())).is_some()) { return; }
-        if let Some(out) = active_exporter() { out.send(span).ok(); }
+        if let Some((out, epoch)) = active_exporter() { out.send((epoch, span)).ok(); }
     }
 }
 
@@ -163,8 +163,8 @@ pub fn start(service: &'static str, version: &'static str, to: Option<SocketAddr
 }
 
 /// Like [`start`], but keeps recording off and skips spawning `otel-export` until an off-thread
-/// loopback connect probe confirms `to` is listening, cooling down for 30 s after any failed probe
-/// or failed POST. The first call wins.
+/// loopback connect probe confirms `to` is listening, cooling down for 30 s after any failed
+/// probe, failed exporter spawn, or failed transport POST (connect/write). The first call wins.
 pub fn start_when_listening(service: &'static str, version: &'static str, to: SocketAddr) {
     CONFIG.get_or_init(|| Exporter { service, version, target: Target::WhenListening(to) });
 }
@@ -189,6 +189,7 @@ enum ProbeEvent {
     Check { now_ms: u64 },
     ProbeOk,
     ProbeFailed { now_ms: u64 },
+    SpawnFailed { now_ms: u64 },
     PostFailed { now_ms: u64 },
 }
 
@@ -225,7 +226,7 @@ impl ProbeState {
             }
             (Self::Probing, ProbeEvent::ProbeOk) => (Self::Up, ProbeEffect::None),
             (Self::Probing, ProbeEvent::ProbeFailed { now_ms })
-            | (Self::Up, ProbeEvent::PostFailed { now_ms }) => (
+            | (Self::Up, ProbeEvent::SpawnFailed { now_ms } | ProbeEvent::PostFailed { now_ms }) => (
                 Self::Cooldown { retry_at_ms: now_ms.saturating_add(PROBE_COOLDOWN_MS) },
                 ProbeEffect::None,
             ),
@@ -234,7 +235,10 @@ impl ProbeState {
     }
 }
 
+type QueuedSpan = (u64, Value);
+
 static PROBE_STATE: AtomicU64 = AtomicU64::new(RAW_IDLE);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn monotonic_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -244,8 +248,11 @@ fn monotonic_ms() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-fn is_listener_up() -> bool {
-    PROBE_STATE.load(Ordering::Acquire) == RAW_UP
+fn current_generation_if_up() -> Option<u64> {
+    if PROBE_STATE.load(Ordering::Acquire) != RAW_UP {
+        return None;
+    }
+    Some(GENERATION.load(Ordering::Acquire))
 }
 
 fn step_probe(event: ProbeEvent) -> ProbeEffect {
@@ -263,15 +270,28 @@ fn step_probe(event: ProbeEvent) -> ProbeEffect {
     }
 }
 
+struct ProbeGuard(bool);
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            step_probe(ProbeEvent::ProbeFailed { now_ms: monotonic_ms() });
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn spawn_probe(to: SocketAddr) {
     let spawned = std::thread::Builder::new().name("otel-probe".into()).spawn(move || {
+        let mut guard = ProbeGuard(true);
         let event = if std::net::TcpStream::connect_timeout(&to, PROBE_TIMEOUT).is_ok() {
+            GENERATION.fetch_add(1, Ordering::Release);
             ProbeEvent::ProbeOk
         } else {
             ProbeEvent::ProbeFailed { now_ms: monotonic_ms() }
         };
+        guard.0 = false;
         step_probe(event);
     });
     if spawned.is_err() {
@@ -298,12 +318,13 @@ fn listener_ready(to: SocketAddr) -> bool {
     false
 }
 
-fn active_exporter() -> Option<&'static Sender<Value>> {
+fn active_exporter() -> Option<(&'static Sender<QueuedSpan>, u64)> {
     match CONFIG.get()?.target {
         Target::Off => None,
-        Target::Always(_) => exporter(),
+        Target::Always(_) => exporter().map(|tx| (tx, 0)),
         Target::WhenListening(_) => {
-            if is_listener_up() { exporter() } else { None }
+            let epoch = current_generation_if_up()?;
+            exporter().map(|tx| (tx, epoch))
         }
     }
 }
@@ -351,47 +372,92 @@ fn system_host_name() -> Option<String> {
     None
 }
 
-fn exporter() -> Option<&'static Sender<Value>> {
-    static OUT: OnceLock<Option<Sender<Value>>> = OnceLock::new();
-    let cfg = CONFIG.get()?;
+fn exporter() -> Option<&'static Sender<QueuedSpan>> {
+    static OUT: OnceLock<Sender<QueuedSpan>> = OnceLock::new();
+    if let Some(tx) = OUT.get() {
+        return Some(tx);
+    }
+    init_exporter(&OUT, CONFIG.get()?)
+}
+
+#[cold]
+#[inline(never)]
+fn init_exporter(out: &'static OnceLock<Sender<QueuedSpan>>, cfg: &'static Exporter) -> Option<&'static Sender<QueuedSpan>> {
+    static OUT_INIT: Mutex<()> = Mutex::new(());
+    static ALWAYS_RETRY_AT_MS: AtomicU64 = AtomicU64::new(0);
     let (to, gated) = match cfg.target {
         Target::Off => return None,
         Target::Always(to) => (to, false),
         Target::WhenListening(to) => (to, true),
     };
+    if !gated {
+        let retry_at = ALWAYS_RETRY_AT_MS.load(Ordering::Acquire);
+        if retry_at > 0 && monotonic_ms() < retry_at {
+            return None;
+        }
+    }
+    let _guard = OUT_INIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(tx) = out.get() {
+        return Some(tx);
+    }
+    if gated {
+        current_generation_if_up()?;
+    } else {
+        let retry_at = ALWAYS_RETRY_AT_MS.load(Ordering::Acquire);
+        if retry_at > 0 && monotonic_ms() < retry_at {
+            return None;
+        }
+    }
     let (service, version) = (cfg.service, cfg.version);
-    OUT.get_or_init(|| {
-        let (send, spans) = channel::<Value>();
-        std::thread::Builder::new().name("otel-export".into()).spawn(move || {
-            // Resolve once on the exporter, never in the UI's per-span path.
-            let host = host_name();
-            let mut resource = vec![
-                json!({"key": "service.name", "value": {"stringValue": service}}),
-                json!({"key": "service.version", "value": {"stringValue": version}}),
-                json!({"key": "process.pid", "value": {"intValue": std::process::id().to_string()}}),
-            ];
-            if let Some(host) = host { resource.push(json!({"key": "host.name", "value": {"stringValue": host}})); }
-            while let Ok(first) = spans.recv() {
-                if gated && !is_listener_up() {
-                    while spans.try_recv().is_ok() {}
+    let (send, spans) = channel::<QueuedSpan>();
+    let spawned = std::thread::Builder::new().name("otel-export".into()).spawn(move || {
+        // Resolve once on the exporter, never in the UI's per-span path.
+        let host = host_name();
+        let mut resource = vec![
+            json!({"key": "service.name", "value": {"stringValue": service}}),
+            json!({"key": "service.version", "value": {"stringValue": version}}),
+            json!({"key": "process.pid", "value": {"intValue": std::process::id().to_string()}}),
+        ];
+        if let Some(host) = host { resource.push(json!({"key": "host.name", "value": {"stringValue": host}})); }
+        while let Ok((first_epoch, first)) = spans.recv() {
+            let epoch = if gated {
+                let Some(epoch) = current_generation_if_up() else { continue };
+                if first_epoch != epoch {
                     continue;
                 }
-                // A short wait gathers one trace's spans into one request.
-                std::thread::sleep(Duration::from_millis(200));
-                let batch: Vec<Value> = std::iter::once(first).chain(spans.try_iter()).collect();
-                let body = json!({"resourceSpans": [{
-                    "resource": {"attributes": resource},
-                    "scopeSpans": [{"scope": {"name": service}, "spans": batch}],
-                }]});
-                let sent = post(to, &body.to_string());
-                if gated && !sent {
-                    step_probe(ProbeEvent::PostFailed { now_ms: monotonic_ms() });
-                    while spans.try_recv().is_ok() {}
-                }
+                epoch
+            } else {
+                0
+            };
+            // A short wait gathers one trace's spans into one request.
+            std::thread::sleep(Duration::from_millis(200));
+            let batch: Vec<Value> = if gated {
+                std::iter::once(first)
+                    .chain(spans.try_iter().filter_map(|(item_epoch, span)| (item_epoch == epoch).then_some(span)))
+                    .collect()
+            } else {
+                std::iter::once(first).chain(spans.try_iter().map(|(_, span)| span)).collect()
+            };
+            let body = json!({"resourceSpans": [{
+                "resource": {"attributes": resource},
+                "scopeSpans": [{"scope": {"name": service}, "spans": batch}],
+            }]});
+            let sent = post(to, &body.to_string());
+            if gated && !sent {
+                step_probe(ProbeEvent::PostFailed { now_ms: monotonic_ms() });
             }
-        }).ok()?;
-        Some(send)
-    }).as_ref()
+        }
+    });
+    if spawned.is_ok() {
+        return Some(out.get_or_init(|| send));
+    }
+    let now_ms = monotonic_ms();
+    if gated {
+        step_probe(ProbeEvent::SpawnFailed { now_ms });
+    } else {
+        ALWAYS_RETRY_AT_MS.store(now_ms.saturating_add(PROBE_COOLDOWN_MS), Ordering::Release);
+    }
+    None
 }
 
 /// One HTTP/1.1 POST on loopback; returns `false` and drops the batch when connecting or writing fails.

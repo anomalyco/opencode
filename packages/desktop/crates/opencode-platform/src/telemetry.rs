@@ -1,7 +1,7 @@
 //! OpenTelemetry traces for a local Motel: OTLP/HTTP JSON to loopback only, posted by one
 //! background thread. The UI thread only pushes finished spans onto a channel; when
 //! `OPENCODE_RUNE_OTEL` is unset, recording stays off until an off-thread probe confirms
-//! `127.0.0.1:27686` is listening (cooling down for 30 s after a failed probe or POST). Attributes
+//! `127.0.0.1:27686` is listening (cooling down for 30 s after a failed probe or transport POST). Attributes
 //! carry ids, counts, sizes and timings, never message text or image data. `OPENCODE_RUNE_OTEL=0`
 //! turns it off; `=1` or an explicit loopback endpoint enables export unconditionally.
 //! On `wasm32` targets OTLP trace recording compiles down to zero-cost no-ops without linking
@@ -410,7 +410,7 @@ mod native {
                             ("inline_image_bytes", n(read.inline_image_bytes)), ("thread", read.thread.clone().into())]);
                     }
                     record(parent, "show", shown, vec![("messages", n(read.messages)), ("thread", "main".into())]);
-                    if !read.prepared.is_empty() {
+                    if !read.prepared.is_empty() && on() {
                         let (images, since) = (read.prepared.clone(), read.images.map_or(shown.0, |i| i.0));
                         // Decodes run on Rune's image worker; this thread only waits on their handles.
                         drop(std::thread::Builder::new().name("otel-decode-wait".into()).spawn(move || {
