@@ -134,29 +134,32 @@ impl BrowserHost {
             .spawn(move || {
                 std::thread::sleep(hold);
                 if prepared.load(Ordering::Relaxed) == call && opened.load(Ordering::Relaxed) == tabs {
-                    if mux_binding.lock().unwrap_or_else(PoisonError::into_inner).is_preserved() {
-                        return;
-                    }
-                    let (old_gen, effect) = {
+                    // Hold `mux_binding -> shared` (matching `MuxSession::attach_client`) so a
+                    // concurrent reconnect or relaunch preserve cannot swap the binding between
+                    // `Unprepare` and `take_bound`.
+                    let (old_gen, effect, binding) = {
+                        let mut slot = mux_binding.lock().unwrap_or_else(PoisonError::into_inner);
+                        if slot.is_preserved() {
+                            return;
+                        }
                         let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
                         let old_gen = s.generation;
-                        (old_gen, s.step(EngineEvent::Unprepare))
+                        let effect = s.step(EngineEvent::Unprepare);
+                        let binding = if matches!(effect, EngineEffect::Shutdown { outbox: Some(_), .. }) {
+                            slot.take_bound()
+                        } else {
+                            None
+                        };
+                        drop(s);
+                        drop(slot);
+                        (old_gen, effect, binding)
                     };
                     // Scope to `old_gen`: this hold thread lacks `&mut BrowserHost`, so a
-                    // reconnect can establish a newer generation after `shared` is released.
+                    // reconnect can establish a newer generation after both locks are released.
                     if matches!(effect, EngineEffect::Shutdown { .. }) {
                         preview_chunk_budget.reset_generation(old_gen);
                     }
                     if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = effect {
-                        let (binding, preserved) = {
-                            let mut slot = mux_binding.lock().unwrap_or_else(PoisonError::into_inner);
-                            let preserved = slot.is_preserved();
-                            (slot.take_bound(), preserved)
-                        };
-                        if preserved {
-                            drop(tx);
-                            return;
-                        }
                         rune::marks::mark("browser.engine.unprepared");
                         if let Some(binding) = binding {
                             binding.detach_unprepare();
