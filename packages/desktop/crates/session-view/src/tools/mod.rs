@@ -38,7 +38,7 @@ use crate::style::{TOOL_CODE, UI};
 pub(crate) use console::{
     FinishedShellStamp, MAX_H as CONSOLE_MAX_H, ResolvedShellOutput, current_output,
     current_output_len, finished_shell_stamp, lookup_finished_shell, resolve_shell_output,
-    script_console, shell_console,
+    script_console, shell_console, shell_event_key_visible,
 };
 mod activity;
 pub use activity::{CallActivity, owns_call};

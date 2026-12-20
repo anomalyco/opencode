@@ -109,7 +109,7 @@ pub(crate) fn view_in_row<S: TimelineHost>(
     if s.timeline_tiles() {
         return view_tiles(s, p, (session, key, row_key), events, open, (press, collapse));
     }
-    grouped_view_in_row(s, p, (session, key, row_key), events, open, (press, collapse))
+    grouped_view_in_row(s, p, (session, key, row_key), events, (open, false), (press, collapse))
 }
 
 /// Compact bare-mark events row used inside an expanded `ContextGroup`'s `14 pt` nested rail
@@ -121,11 +121,11 @@ pub fn grouped_view<S: TimelineHost>(
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let row_key = default_row_key(key);
-    grouped_view_in_row(s, p, (session, key, &row_key), events, open, (press, collapse))
+    grouped_view_in_row(s, p, (session, key, &row_key), events, (open, true), (press, collapse))
 }
 
 fn grouped_view_in_row<S: TimelineHost, P, C>(
-    s: &S, p: &Pal, ids: (&str, &str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
+    s: &S, p: &Pal, ids: (&str, &str, &str), events: &[Event], (open, nested): (bool, bool), (press, collapse): (P, C),
 ) -> El
 where
     P: Fn(&mut S, &mut Tx) + 'static,
@@ -147,7 +147,7 @@ where
     };
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
     let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
-    append_event_items(s, p, key, open, c, items, collapse, |k, e| super::shell_event::classic_item(s, p, ids, k, e))
+    append_event_items(s, p, key, open, c, items, collapse, |k, e| super::shell_event::classic_item(s, p, ids, nested, k, e))
 }
 
 fn build_grouped_words<'a>(
@@ -423,7 +423,7 @@ where
 {
     let (session, key, _) = ids;
     if let [e] = events && e.kind == events::Kind::Shell && let Some(command) = &e.title {
-        return super::shell_event::single_tile(s, p, session, key, e, command, open, press, collapse);
+        return super::shell_event::single_tile(s, p, ids, e, command, open, press, collapse);
     }
     let tile_opts = || TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced());
     match build_view_tiles(s, p, session, events, open, &tile_opts) {

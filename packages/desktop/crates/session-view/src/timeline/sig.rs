@@ -547,6 +547,7 @@ fn spec_sig_inner(
                         || shutting
                         || sub_stamp != 0
                         || expanded.any_shutting_parts(&r.key, ":item-", "")
+                        || expanded.any_shutting_parts(&r.key, ":solo:", "")
                         || t.messages.get(*start..).is_none_or(|m| {
                             group_hash::has_started_shell(m, group.as_ref(), ctx.script_diffs)
                         })

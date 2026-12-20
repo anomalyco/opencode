@@ -15,7 +15,7 @@ use super::{
     output_view_opt, section, section_text,
 };
 use crate::TimelineHost;
-use crate::disclosure::Disclosure;
+use crate::disclosure::Disclosures;
 use crate::palette::Pal;
 use crate::style::TOOL_CODE;
 
@@ -126,6 +126,8 @@ pub(crate) fn lookup_finished<S: TimelineHost>(
     if shell_id.is_empty() || session.is_empty() {
         return None;
     }
+    // Keyed on `transcript_version` because `TimelineHost` exposes no notice-only version
+    // guaranteed to advance across append, cold-chunk hydrate, merge_listed, and truncate.
     let from_transcript = match s.transcript_version(session) {
         Some(version) => {
             let source = s.transcript_source_id();
@@ -197,19 +199,16 @@ pub(crate) fn finished_stamp<S: TimelineHost>(
     shell_id: &str,
 ) -> Option<FinishedShellStamp> {
     let sr = lookup_finished(s, session, shell_id)?;
-    let running = s.shell_running(shell_id) || s.shell_job_running(shell_id);
     let flags = u8::from(sr.signal.is_some())
         | (u8::from(sr.timeout) << 1)
-        | (u8::from(sr.killed) << 2)
-        | (u8::from(running) << 3);
+        | (u8::from(sr.killed) << 2);
     Some((Arc::as_ptr(&sr) as usize, sr.body.as_deref().map_or(0, str::len), sr.exit, flags))
 }
 
-/// Resolves the output to show or copy for `shell_id`:
-/// - While actively running, prefers live `s.shell_output(id)`.
-/// - Once not running and a [`ShellFinished`] is available, prefers its durable body (so a stale
-///   or incomplete `Followers` `Kept`/`Missing` buffer never overrides a finished result).
-/// - Otherwise falls back to any live/fetched buffer.
+/// Resolves the output to show or copy for `shell_id`.
+/// A [`ShellFinished`] (inline or indexed) is unconditionally authoritative so a transient stale
+/// running bit or incomplete `Followers` `Kept`/`Missing` buffer never overrides a finished result.
+/// Live `s.shell_output(id)` is read only when no [`ShellFinished`] exists yet.
 pub(crate) fn resolve_output<'a, S: TimelineHost>(
     s: &'a S,
     session: Option<&str>,
@@ -217,24 +216,10 @@ pub(crate) fn resolve_output<'a, S: TimelineHost>(
     own_finished: Option<&Arc<ShellFinished>>,
 ) -> ResolvedShellOutput<'a> {
     let id = shell_id.filter(|id| !id.is_empty());
-    let running = id.is_some_and(|id| s.shell_running(id) || s.shell_job_running(id));
-    let finished = || {
-        own_finished
-            .cloned()
-            .or_else(|| id.zip(session).and_then(|(id, sid)| lookup_finished(s, sid, id)))
-    };
-    if running {
-        if let Some(live) = id.and_then(|id| s.shell_output(id)).filter(|o| !o.is_empty()) {
-            return ResolvedShellOutput::Live(live);
-        }
-        if let Some(sr) = finished()
-            && sr.body.as_deref().is_some_and(|b| !b.is_empty())
-        {
-            return ResolvedShellOutput::Finished(sr);
-        }
-        return ResolvedShellOutput::None;
-    }
-    if let Some(sr) = finished() {
+    let finished = own_finished
+        .cloned()
+        .or_else(|| id.zip(session).and_then(|(id, sid)| lookup_finished(s, sid, id)));
+    if let Some(sr) = finished {
         return if sr.body.as_deref().is_some_and(|b| !b.is_empty()) {
             ResolvedShellOutput::Finished(sr)
         } else {
@@ -247,21 +232,41 @@ pub(crate) fn resolve_output<'a, S: TimelineHost>(
     }
 }
 
-/// Whether `c`'s launch event disclosure (`c-ev-{id}`) or an expanded shell sub-item tagged with
-/// `c`'s exact `:sh:{shell_id}` suffix is currently open, so `Followers` streams only that shell.
+/// Whether shell disclosure `k` is actually rendered (all collapsible ancestor disclosures are
+/// open). Standalone `GroupKind::Work` rows have no outer `ContextGroup` toggle, so only
+/// `grouped_view` items tagged `:g:sh:` require their outer `{group}` ancestor to be open.
+pub(crate) fn item_key_visible(expanded: &Disclosures, k: &str) -> bool {
+    if let Some((parent, rest)) = k.split_once(":item-") {
+        if !expanded.contains(parent) {
+            return false;
+        }
+        if rest.contains(":g:sh:")
+            && let Some((outer, _)) = parent.split_once(":events:")
+            && !expanded.contains(outer)
+        {
+            return false;
+        }
+        return true;
+    }
+    k.contains(":solo:sh:")
+}
+
+/// Whether a visibly mounted shell disclosure for `c`'s exact `shell_id` is open
+/// (`:solo:sh:{shell_id}` while tiles are enabled, or `:item-{k}:…:sh:{shell_id}` with every
+/// collapsible ancestor open). Bare `c-ev-{id}` list headers do not trigger streaming.
 pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let exp = s.expanded();
     if exp.none_touched() {
         return false;
     }
-    if exp.get_prefixed("c-ev-", c.id).is_some_and(Disclosure::is_open) {
-        return true;
-    }
     let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty()) else {
         return false;
     };
+    let tiles = s.timeline_tiles();
     exp.iter().any(|k| {
-        k.contains(":item-") && k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
+        k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
+            && (tiles || !k.contains(":solo:sh:"))
+            && item_key_visible(exp, k)
     })
 }
 

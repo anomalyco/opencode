@@ -5,7 +5,8 @@ mod shell_notice;
 mod slot;
 pub(crate) use shell_notice::{
     FinishedShellStamp, ResolvedShellOutput, finished_stamp as finished_shell_stamp,
-    lookup_finished as lookup_finished_shell, resolve_output as resolve_shell_output, shell_console,
+    item_key_visible as shell_event_key_visible, lookup_finished as lookup_finished_shell,
+    resolve_output as resolve_shell_output, shell_console,
 };
 
 use std::borrow::Cow;

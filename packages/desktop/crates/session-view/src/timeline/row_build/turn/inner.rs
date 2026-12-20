@@ -385,6 +385,7 @@ fn memo_events_row(
         && !shutting
         && sub_stamp == 0
         && !expanded.any_shutting_parts(&c.spec.key, ":item-", "")
+        && !expanded.any_shutting_parts(&c.spec.key, ":solo:", "")
         && !c.t.messages.get(start..range.end).is_none_or(|m| {
             super::super::super::group_hash::has_started_shell(m, group, c.ctx.script_diffs)
         })
@@ -671,6 +672,14 @@ fn memo_calls_row(
     });
     if let Some(write) = c.cache
         && !m.live
+        && !steps.iter().filter_map(Step::tool_ref).any(|t| {
+            matches!(t.name, "shell" | "bash")
+                && crate::tools::shell_follow(
+                    &crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload),
+                    |_| false,
+                )
+                .is_some()
+        })
     {
         let dep_end = if transcript_media {
             stamp_cache::turn_dep_end(c.t, start)

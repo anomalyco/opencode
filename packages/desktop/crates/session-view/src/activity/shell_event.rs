@@ -23,10 +23,11 @@ fn non_empty_shell(e: &Event) -> Option<&str> {
     e.shell.as_deref().filter(|id| !id.is_empty())
 }
 
-fn sub_disclosure_key(key: &str, k: usize, shell_id: Option<&str>) -> String {
-    match shell_id {
-        Some(id) => format!("{key}:item-{k}:sh:{id}"),
-        None => format!("{key}:item-{k}"),
+fn sub_disclosure_key(key: &str, k: usize, shell_id: Option<&str>, nested: bool) -> String {
+    match (shell_id, nested) {
+        (Some(id), true) => format!("{key}:item-{k}:g:sh:{id}"),
+        (Some(id), false) => format!("{key}:item-{k}:sh:{id}"),
+        (None, _) => format!("{key}:item-{k}"),
     }
 }
 
@@ -147,7 +148,7 @@ fn said_label(prefix: &str, command: &str, tag: Option<&(String, bool)>) -> Stri
 /// Standalone single-shell row rendered when `Timeline icon tiles` is enabled.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn single_tile<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, key: &str, e: &Event, command: &str, open: bool,
+    s: &S, p: &Pal, (session, key, row_key): (&str, &str, &str), e: &Event, command: &str, open: bool,
     press: impl Fn(&mut S, &mut Tx) + 'static,
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
@@ -170,6 +171,26 @@ pub(super) fn single_tile<S: TimelineHost>(
         let line = tiles::row_line("trigger", slot_el, left, right).role("group").label(said).help(command.to_owned());
         return col().w_full().child(line);
     }
+    // Use `:solo:sh:{id}` when a shell id exists so single-shell tiles are distinct from bare
+    // `c-ev-{id}` multi-shell list headers (which must not trigger live streaming on expand).
+    if let Some(shell_id) = non_empty_shell(e) {
+        let disc_key = format!("{key}:solo:sh:{shell_id}");
+        let open = s.expanded().contains(&disc_key);
+        let shutting = crate::disclosure::is_shutting(s, &disc_key);
+        let hold = format!("{row_key}/trigger");
+        let press = crate::disclosure::set_in_row::<S>(disc_key.clone(), false, row_key.to_owned(), hold.clone(), 0.0);
+        let left = left.child(script_notice::disclosure_arrow(p, open, 24.0));
+        let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
+            .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
+        let out = col().w_full().child(trigger);
+        if !open && !shutting {
+            return out;
+        }
+        let card = build_card(s, p, session, &disc_key, Some(command), e, sr.as_ref(), activity.live());
+        let collapse = crate::disclosure::collapse_in_row::<S>(disc_key, false, row_key.to_owned(), hold, 0.0);
+        let body = crate::disclosure::reveal(s.knobs(), nested_collapsible(p, NESTED_GAP, card, collapse));
+        return out.child(crate::disclosure::body_slot(body, shutting));
+    }
     let left = left.child(script_notice::disclosure_arrow(p, open, 24.0));
     let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
         .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
@@ -186,12 +207,12 @@ pub(super) fn single_tile<S: TimelineHost>(
 #[allow(clippy::too_many_arguments)]
 fn expandable_item<S: TimelineHost>(
     s: &S, p: &Pal, (session, key, row_key): (&str, &str, &str), k: usize, e: &Event,
-    sr: Option<&Arc<ShellFinished>>, command: &str, said: String, wrap_row: bool,
+    sr: Option<&Arc<ShellFinished>>, command: &str, said: String, (wrap_row, nested): (bool, bool),
     build_trigger: impl FnOnce(bool) -> El,
 ) -> El {
     let mut key_buf = [0u8; 32];
     let item_key = format_index_key(b"item-", k, &mut key_buf);
-    let sub_key = sub_disclosure_key(key, k, non_empty_shell(e));
+    let sub_key = sub_disclosure_key(key, k, non_empty_shell(e), nested);
     let open = s.expanded().contains(&sub_key);
     let shutting = crate::disclosure::is_shutting(s, &sub_key);
     let hold = format!("{row_key}/trigger");
@@ -211,7 +232,7 @@ fn expandable_item<S: TimelineHost>(
 }
 
 /// One shell item inside a classic / `ContextGroup` events list (`grouped_view`).
-pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &str), k: usize, e: &Event) -> El {
+pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &str), nested: bool, k: usize, e: &Event) -> El {
     let shell = opencode_i18n::t!("ui.tool.shell");
     let command = e.title.as_deref().unwrap_or("");
     let sr = resolve_finished(s, ids.0, e);
@@ -228,7 +249,7 @@ pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &s
             .child(text(shell).key("name").font(UI).color(p.muted))
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count)).children(tag_el);
     }
-    expandable_item(s, p, ids, k, e, sr.as_ref(), command, said, true, |open| {
+    expandable_item(s, p, ids, k, e, sr.as_ref(), command, said, (true, nested), |open| {
         row().key("trigger").h(28.0).gap(6.0).center_y().shrink().min_w(0.0)
             .child(text(shell).key("name").font(UI).color(p.muted))
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count)).children(tag_el)
@@ -256,7 +277,7 @@ pub(super) fn tile_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &str)
         }
         return r;
     }
-    expandable_item(s, p, ids, k, e, sr.as_ref(), command, said, false, |open| {
+    expandable_item(s, p, ids, k, e, sr.as_ref(), command, said, (false, false), |open| {
         let mut base = row().key("trigger").h(tiles::ROW_H).gap(6.0).center_y().shrink().min_w(0.0)
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count))
             .child(script_notice::disclosure_arrow(p, open, 24.0));

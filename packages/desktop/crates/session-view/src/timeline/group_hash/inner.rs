@@ -522,50 +522,40 @@ pub(super) fn events_tile_stamp(
     let mut h = DefaultHasher::new();
     let expanded = s.expanded();
     let sub_stamp = expanded.stamp_parts(row_key, ":", "");
-    let any_sub = sub_stamp != 0 || expanded.any_shutting_parts(row_key, ":item-", "");
+    let any_sub = sub_stamp != 0
+        || expanded.any_shutting_parts(row_key, ":item-", "")
+        || expanded.any_shutting_parts(row_key, ":solo:", "");
     (sub_stamp, any_sub).hash(&mut h);
     if open || any_sub {
         s.copied_stamp().hash(&mut h);
     }
     if let Some(steps) = steps_from_locs(locs, messages, script_diffs) {
-        let mut shell_count = 0usize;
-        for st in &steps {
-            if matches!(st, Step::Tool { .. } | Step::Notice(_))
-                && crate::activity::label::step_event(st)
-                    .is_some_and(|e| e.kind == crate::activity::events::Kind::Shell)
-            {
-                shell_count += 1;
-                if shell_count > 1 {
-                    break;
-                }
-            }
-        }
-        let single_tile_open = open && shell_count == 1 && s.timeline_tiles();
+        let tiles = s.timeline_tiles();
         for st in &steps {
             if let Some(e) = crate::activity::label::step_event(st)
                 && e.kind == crate::activity::events::Kind::Shell
                 && let Some(id) = e.shell.as_deref()
             {
                 if e.verb == crate::activity::events::Verb::Started {
-                    let running = s.shell_running(id);
-                    let job_running = s.shell_job_running(id);
                     let fin = s.finished_shell_stamp(session, id);
-                    let item_open = single_tile_open
-                        || (any_sub
-                            && expanded.iter().any(|k| {
-                                k.strip_prefix(row_key).is_some_and(|r| r.starts_with(":item-"))
-                                    && k.strip_suffix(id).is_some_and(|head| head.ends_with(":sh:"))
-                            }));
+                    let running = fin.is_none() && s.shell_running(id);
+                    let job_running = fin.is_none() && s.shell_job_running(id);
+                    let item_open = fin.is_none()
+                        && any_sub
+                        && expanded.iter().any(|k| {
+                            k.strip_prefix(row_key)
+                                .is_some_and(|r| r.starts_with(":item-") || (tiles && r.starts_with(":solo:")))
+                                && k.strip_suffix(id).is_some_and(|head| head.ends_with(":sh:"))
+                                && crate::tools::shell_event_key_visible(expanded, k)
+                        });
                     let live = if !item_open {
                         None
                     } else if running || job_running {
                         Some((Some(s.shell_output_version()), s.shell_output(id).map(str::len)))
-                    } else if fin.is_none() {
-                        Some((None, s.shell_output(id).map(str::len)))
                     } else {
-                        None
+                        Some((None, s.shell_output(id).map(str::len)))
                     };
-                    (1u8, running, job_running, fin, live).hash(&mut h);
+                    (1u8, fin, running, job_running, live).hash(&mut h);
                 } else if e.shell_result.is_none() && (open || any_sub) {
                     let fin = s.finished_shell_stamp(session, id);
                     let live = fin.is_none().then(|| s.shell_output(id).map(str::len));
