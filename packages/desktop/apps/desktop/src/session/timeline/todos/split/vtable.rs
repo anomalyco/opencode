@@ -1,7 +1,8 @@
 //! Plain-function-pointer vtable returned across the `#[rune::split("session_overlays")]`
 //! boundary.
 //!
-//! Coercing `&App` / `&mut App` to `&dyn TabPreviewHost` and `&dyn TodosHost`, and referencing
+//! Coercing `&App` / `&mut App` to `&dyn TabPreviewHost`, `&dyn TodosHost`,
+//! `&dyn AgentRowsHost`, `&dyn QuestionHost`, and `&dyn AutoAcceptHost`, and referencing
 //! `tool_open`'s diff-anchor parser, file-actions popup, and side-pane opener, happens strictly
 //! inside [`build_module`] so those symbols stay out of `app_bg.wasm` on split `wasm32` builds.
 
@@ -10,11 +11,16 @@
 use std::sync::Arc;
 
 use opencode_feature_tab_preview::preview;
+use opencode_feature_timeline_extras::agent_rows::{self, Run};
+use opencode_feature_timeline_extras::auto_accept;
+use opencode_feature_timeline_extras::question;
 use opencode_feature_timeline_extras::todos::{self, Todo};
+use opencode_kit::model::ToolStatus;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 use opencode_kit::model::Transcript;
 use opencode_ui::palette::Pal;
-use rune::{Cx, El, Tx};
+use rune::{Cx, El, KeyEvent, Transition, Tx};
+use serde_json::Value;
 use session_view::ChangedFile;
 
 use crate::App;
@@ -22,7 +28,7 @@ use crate::tool_open::Target;
 
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("session_overlays")]`.
 #[derive(Clone, Copy)]
-pub(super) struct SessionOverlaysModule {
+pub(crate) struct SessionOverlaysModule {
     pub(super) tp_poll: fn(&mut App, f64, &mut Tx) -> bool,
     pub(super) tp_view: fn(&App, &Arc<Pal>, &mut Cx<App>) -> Option<El>,
     pub(super) tp_scroll_wheel: fn(&mut App, &mut Tx),
@@ -53,6 +59,35 @@ pub(super) struct SessionOverlaysModule {
     pub(super) tool_open_step: fn(&mut App, &str, Target, &mut Tx),
     pub(super) tool_open_file_actions: fn(&mut App, &str, &str, &ChangedFile, &mut Tx),
     pub(super) tool_dismiss_step: fn(&mut App, &mut Tx) -> bool,
+
+    pub(crate) ar_note_agent: fn(&mut App, &str, &Value, &str) -> bool,
+    pub(crate) ar_forget_steps: fn(&mut App, &str),
+    pub(crate) ar_agent_run: fn(&App, &str, &str, Option<&str>, &ToolStatus) -> Run,
+    pub(crate) ar_run_started: fn(&App, &str, Option<i64>) -> i64,
+    pub(crate) ar_run_clock: fn(&App) -> i64,
+    pub(crate) ar_poll: fn(&mut App, &mut Tx) -> bool,
+    pub(crate) ar_has_shown_running: fn(&App, &str) -> bool,
+    pub(crate) ar_has_drawn_running: fn(&App, &str) -> bool,
+    pub(crate) ar_wake_for_reentered: fn(&App),
+
+    pub(crate) q_shown: fn(&App) -> bool,
+    pub(crate) q_id: fn(&App) -> Option<String>,
+    pub(crate) q_takes_text: fn(&App) -> bool,
+    pub(crate) q_type_text: fn(&mut App, &str),
+    pub(crate) q_go_last: fn(&mut App),
+    pub(crate) q_leave_field: fn(&mut App),
+    pub(crate) q_morph: fn(&mut App, &mut Tx),
+    pub(crate) q_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
+    pub(crate) q_face_transition: fn(&App) -> Transition,
+
+    pub(crate) aa_set_auto_accept: fn(&mut App, bool),
+    pub(crate) aa_set_project_auto_accept: fn(&mut App, &str, Option<bool>),
+    pub(crate) aa_auto_accepts: fn(&App, &str) -> bool,
+    pub(crate) aa_auto_accepting: fn(&App) -> bool,
+    pub(crate) aa_toggle: fn(&mut App, &mut Tx),
+    pub(crate) aa_auto_answer: fn(&mut App, &str),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) aa_toast_toggled: fn(&mut App, bool, bool),
 }
 
 fn previewed_tab_impl(s: &App) -> Option<&str> {
@@ -61,6 +96,26 @@ fn previewed_tab_impl(s: &App) -> Option<&str> {
 
 fn todos_rest_impl(s: &App, keep: &dyn Fn(&str) -> bool) {
     todos::rest(s, keep);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn aa_toast_toggled_impl(s: &mut App, active: bool, has_project: bool) {
+    use opencode_i18n::t;
+    let (title, description) = match (active, has_project) {
+        (false, _) => (
+            t!("toast.permissions.autoaccept.off.title"),
+            t!("toast.permissions.autoaccept.off.description"),
+        ),
+        (true, true) => (
+            t!("toast.permissions.autoaccept.project.title"),
+            t!("toast.permissions.autoaccept.project.description"),
+        ),
+        (true, false) => (
+            t!("toast.permissions.autoaccept.on.title"),
+            t!("toast.permissions.autoaccept.on.description"),
+        ),
+    };
+    crate::status_toast::say(s, title.to_owned(), description.to_owned());
 }
 
 pub(super) fn build_module() -> SessionOverlaysModule {
@@ -95,5 +150,40 @@ pub(super) fn build_module() -> SessionOverlaysModule {
         tool_open_step: crate::tool_open::open_tool_step_impl,
         tool_open_file_actions: crate::tool_open::open_file_actions_impl,
         tool_dismiss_step: crate::tool_open::dismiss_tool_step_impl,
+
+        ar_note_agent: |s, ty, data, sid| agent_rows::note_agent(s, ty, data, sid),
+        ar_forget_steps: |s, child| agent_rows::forget_agent_steps(s, child),
+        ar_agent_run: |s, parent, call, child, status| {
+            agent_rows::agent_run(s, parent, call, child, status)
+        },
+        ar_run_started: |s, child, call| agent_rows::run_started(s, child, call),
+        ar_run_clock: |s| agent_rows::run_clock(s),
+        ar_poll: |s, tx| agent_rows::poll(s, tx),
+        ar_has_shown_running: |s, active_id| {
+            agent_rows::has_shown_running_subagent_row(s, active_id)
+        },
+        ar_has_drawn_running: |s, session| agent_rows::has_drawn_running_subagent_row(s, session),
+        ar_wake_for_reentered: |s| agent_rows::wake_for_reentered_row(s),
+
+        q_shown: |s| question::shown(s),
+        q_id: |s| question::id(s),
+        q_takes_text: |s| question::takes_text(s),
+        q_type_text: |s, text| question::type_text(s, text),
+        q_go_last: |s| question::go_last(s),
+        q_leave_field: |s| question::leave_field(s),
+        q_morph: |s, tx| question::morph(s, tx),
+        q_key: |s, ev, tx| question::key(s, ev, tx),
+        q_face_transition: |s| question::face_transition(s),
+
+        aa_set_auto_accept: |s, on| auto_accept::set_auto_accept(s, on),
+        aa_set_project_auto_accept: |s, project, on| {
+            auto_accept::set_project_auto_accept(s, project, on)
+        },
+        aa_auto_accepts: |s, session| auto_accept::auto_accepts(s, session),
+        aa_auto_accepting: |s| auto_accept::auto_accepting(s),
+        aa_toggle: |s, tx| auto_accept::toggle_auto_accept(s, tx),
+        aa_auto_answer: |s, id| auto_accept::auto_answer(s, id),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        aa_toast_toggled: aa_toast_toggled_impl,
     }
 }
