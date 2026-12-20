@@ -12,9 +12,9 @@ use opencode_kit::servers::ServerKey;
 use opencode_runtime::ContextFile;
 use rune::Tracked;
 
-use crate::queue::split::INBOX_SPLIT;
+use crate::queue::split::{INBOX_SPLIT, ready_module};
 use crate::queue::split::lazy::PendingAction;
-use crate::send_failed::split::delete_and_fence_cancelled;
+use crate::send_failed::split::{delete_and_fence_cancelled, with_server_or_active};
 use crate::servers::runtime::same_peer_key;
 use crate::{App, Source};
 
@@ -163,7 +163,8 @@ fn prune_sessions(ledger: &Mutex<PersistLedger>, server: &ServerKey, ids: &[Stri
     let mut g = lock(ledger);
     let mut removed = Vec::new();
     g.entries.retain(|e| {
-        if e.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &e.sent.session) {
+        if !e.origin.token_alive() { return false; }
+        if same_peer_key(&e.origin.server, server) && ids.iter().any(|sid| sid == &e.sent.session) {
             removed.push((e.durable_base.clone(), e.sent.session.clone(), e.sent.id.clone()));
             return false;
         }
@@ -198,9 +199,12 @@ pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
     let (touched, to_delete) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
         let mut del: Vec<(String, String, String)> = Vec::new();
+        // Destructive collection strictly requires a live token AND matching peer server so
+        // expired entries from another server can never trigger cross-server durable deletion.
         for a in &st.lazy.pending {
             if let PendingAction::Send(x) = a
-                && x.origin.belongs_to_server(server)
+                && x.origin.token_alive()
+                && same_peer_key(&x.origin.server, server)
                 && ids.iter().any(|sid| sid == &x.sent.session)
                 && let Some(ref b) = x.durable_base
                 && !del.iter().any(|(db, _, id)| db == b && id == &x.sent.id)
@@ -209,7 +213,8 @@ pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
             }
         }
         for x in &st.lazy.stale_journaled {
-            if x.origin.belongs_to_server(server)
+            if x.origin.token_alive()
+                && same_peer_key(&x.origin.server, server)
                 && ids.iter().any(|sid| sid == &x.session)
                 && !del.iter().any(|(db, _, id)| db == &x.base && id == &x.id)
             {
@@ -220,15 +225,18 @@ pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
             if !del.iter().any(|(db, _, did)| db == &b && did == &id) { del.push((b, ses, id)); }
         }
         let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
-        st.lazy.stale_journaled.retain(|x| !(x.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &x.session)));
-        st.lazy.failed_unjournaled.retain(|x| !(x.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &x.entry.session)));
+        st.lazy.stale_journaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && ids.iter().any(|sid| sid == &x.session)));
+        st.lazy.failed_unjournaled.retain(|x| x.origin.token_alive() && !(same_peer_key(&x.origin.server, server) && ids.iter().any(|sid| sid == &x.entry.session)));
         st.lazy.restored_context.retain(|x| !(same_peer_key(&x.server, server) && ids.iter().any(|sid| sid == &x.session)));
         if st.lazy.last_sent_id.as_ref().is_some_and(|(k, ses, _)| same_peer_key(k, server) && ids.iter().any(|sid| sid == ses)) {
             st.lazy.last_sent_id = None;
         }
-        st.lazy.pending.retain(|a| !(a.belongs_to_server(server) && a.session().is_some_and(|sid| ids.iter().any(|x| x == sid))));
+        st.lazy.pending.retain(|a| a.token_alive() && !(a.belongs_to_server(server) && a.session().is_some_and(|sid| ids.iter().any(|x| x == sid))));
         (st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before, del)
     };
     if touched { s.kernel.slots.touch(&INBOX_SPLIT); }
     for (base, session, id) in to_delete { delete_and_fence_cancelled(s, server, base, &session, &id); }
+    if let Some(m) = ready_module(s) {
+        with_server_or_active(s, server, |s| { for sid in ids { let _ = (m.drop_session)(s, sid); } });
+    }
 }

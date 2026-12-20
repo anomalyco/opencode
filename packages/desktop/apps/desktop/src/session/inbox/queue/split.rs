@@ -78,6 +78,10 @@ pub(crate) struct InboxModule {
     admitted_send: fn(&mut App, &str) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     accept_send: fn(&mut App, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) drop_cancelled: fn(&mut App, &str, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) drop_session: fn(&mut App, &str) -> bool,
     open_outbox: fn(&mut App),
     listen_outbox: fn(&App),
     show_outbox: fn(&mut App),
@@ -122,9 +126,7 @@ mod loader {
     use super::{InboxModule, build_module};
 
     #[rune::split("inbox")]
-    pub(super) async fn load_inbox_module() -> InboxModule {
-        build_module()
-    }
+    pub(super) async fn load_inbox_module() -> InboxModule { build_module() }
 }
 
 fn build_module() -> InboxModule {
@@ -173,6 +175,10 @@ fn build_module() -> InboxModule {
         admitted_send: |s, id| opencode_feature_inbox::send_failed::admitted_send(s, id),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         accept_send: |s, id| opencode_feature_inbox::send_failed::accept_send(s, id),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        drop_cancelled: |s, sid, id| opencode_feature_inbox::send_failed::drop_cancelled(s, sid, id),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        drop_session: |s, sid| opencode_feature_inbox::send_failed::outbox::drop_session(s, sid),
         open_outbox: |s| opencode_feature_inbox::send_failed::open_outbox(s),
         listen_outbox: |s| opencode_feature_inbox::send_failed::listen_outbox(s),
         show_outbox: |s| opencode_feature_inbox::send_failed::show_outbox(s),
@@ -392,7 +398,7 @@ pub(crate) mod lazy {
 
     impl PendingAction {
         fn is_durable(&self) -> bool { matches!(self, Self::Send(_) | Self::First(_) | Self::Unwithdraw(_) | Self::SendFailed(_) | Self::SendId(_)) }
-        fn token_alive(&self) -> bool {
+        pub(crate) fn token_alive(&self) -> bool {
             match self {
                 Self::Send(x) => x.origin.token_alive(), Self::First(x) => x.origin.token_alive(),
                 Self::Unwithdraw(x) => x.origin.token_alive(), Self::SendFailed(x) => x.origin.token_alive(),
@@ -688,7 +694,7 @@ pub(crate) mod lazy {
         // Install unloaded cancellations into `Store::Reading`'s fence and restore unjournaled
         // failed entries wiped by `open_outbox`'s `Log::default()` reset before draining snapshots.
         for c in cancelled {
-            with_server_or_active(s, &c.server, |s| { let _ = (m.apply_inbox)(s, "session.inbox.cancelled", &serde_json::json!({ "inboxID": c.id }), &c.session); });
+            with_server_or_active(s, &c.server, |s| { let _ = (m.drop_cancelled)(s, &c.session, &c.id); });
         }
         for FailedUnjournaled { origin, entry } in failed {
             if !origin.token_alive() { continue; }
@@ -705,17 +711,24 @@ pub(crate) mod lazy {
                 let (pending, committed, any_failed) = s.kernel.slots.try_untracked(&INBOX_SPLIT)
                     .map_or((0, false, false), |st| persist_state(&st.lazy.in_flight, &origin.server, &sent.id));
                 if any_failed && pending == 0 && !committed { return on_persist_failed(s, &origin.server, &sent.id); }
+                let mut handed_off = None;
                 with_server_or_active(s, &origin.server, |s| {
                     if !origin.matches_checkout(s) { return; }
                     let id = sent.id.clone();
                     let session = sent.session.clone();
                     let ok = if admitted && first { (m.enqueue_prompt_first)(s, sent, write) } else { (m.enqueue_prompt)(s, sent, write) };
-                    if ok && admitted && s.unsent.state(&id) == Some(send_failed::State::Waiting) {
-                        if let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&id); }
-                        (m.show_outbox)(s);
+                    if ok {
+                        handed_off = Some(id.clone());
+                        if admitted && s.unsent.state(&id) == Some(send_failed::State::Waiting) {
+                            if let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&id); }
+                            (m.show_outbox)(s);
+                        }
                     }
                     ran = ok;
                 });
+                if let Some(id) = handed_off && let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) {
+                    remove_in_flight(&st.lazy.in_flight, &origin.server, &id);
+                }
             }
             PendingAction::First(f) => {
                 let PendingFirst { origin, session, session_known, session_dir, id, after, force } = *f;

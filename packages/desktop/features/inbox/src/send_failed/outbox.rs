@@ -746,3 +746,14 @@ fn hand_over(writer: &opencode_kit::async_task::AsyncQueue<Write>, write: Write,
     #[cfg(target_arch = "wasm32")]
     Some(Forward::After { writer: writer.clone(), write: Box::new(write), handoff })
 }
+
+/// Drops and deletes every durable non-accepted outbox entry for `session` (fencing `Store::Reading`).
+pub fn drop_session(host: &mut dyn SendFailedHost, session: &str) -> bool {
+    let ids: Vec<String> = host.unsent_untracked().sent.iter()
+        .filter(|s| s.session == session && s.journaled && s.phase != Phase::Accepted)
+        .map(|s| s.id.clone())
+        .collect();
+    let mut dropped = false;
+    for id in ids { dropped |= super::drop_cancelled(host, session, &id); }
+    dropped
+}

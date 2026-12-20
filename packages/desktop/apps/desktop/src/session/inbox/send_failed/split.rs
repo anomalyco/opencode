@@ -194,9 +194,12 @@ pub(crate) fn with_server_or_active(s: &mut App, key: &ServerKey, f: impl FnOnce
 pub(crate) fn delete_and_fence_cancelled(s: &mut App, server: &ServerKey, base: String, sid: &str, id: &str) {
     if id.is_empty() { return; }
     delete_outbox_row(base, id.to_owned());
+    if let Some(m) = ready_module(s) {
+        with_server_or_active(s, server, |s| { let _ = (m.drop_cancelled)(s, sid, id); });
+        return;
+    }
     let need_load = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
-        if st.phase == LoadPhase::Initialized { return; }
         if !st.lazy.cancelled_outbox.iter().any(|c| same_peer_key(&c.server, server) && c.id == id) {
             st.lazy.cancelled_outbox.push(CancelledEntry { server: server.clone(), session: sid.to_owned(), id: id.to_owned() });
         }
