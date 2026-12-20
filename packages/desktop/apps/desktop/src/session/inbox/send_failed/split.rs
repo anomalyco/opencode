@@ -1,189 +1,243 @@
-//! Unloaded `wasm32` (`rune_wasm_split`) handlers and fallback UI for `opencode-feature-inbox`.
+//! Unloaded `wasm32` (`rune_wasm_split`) handlers, server-scoped origins, and wake-timer recovery
+//! for `opencode-feature-inbox`.
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)` so `main.wasm` can keep
-//! `s.inboxes` synchronized, probe persisted outbox metadata read-only, render compact loading or
-//! retry chrome, and queue/guard interactive requests while `#[rune::split("inbox")]` loads — all
-//! without coercing `&App` to `&dyn QueueHost` or `&dyn SendFailedHost`.
+//! `s.inboxes` synchronized, probe persisted outbox metadata read-only, persist pending sends
+//! durably before claiming admission, fence cancellations against in-flight snapshots, and queue
+//! interactive requests while `#[rune::split("inbox")]` loads — all without coercing `&App` to
+//! `&dyn QueueHost` or `&dyn SendFailedHost`.
 
-use std::hash::{Hash, Hasher};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use opencode_feature_inbox::queue::{Removed, machine};
-use opencode_feature_inbox::send_failed::{Phase, SendFailedHost, Sent};
+use opencode_feature_inbox::send_failed::{Phase, SendFailedHost, Sent, reason};
 use opencode_i18n::t;
 use opencode_kit::client::{Prompt, Write};
-use opencode_kit::model::{self, Delivery, InboxChange, InboxItem, Message, NoticeEffect};
+use opencode_kit::model::{self, Delivery, InboxChange, InboxItem, Message};
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::prompt_history::Entry;
-use opencode_ui::style::{UI_MED, UI_SMALL, dock_w};
-use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Key, KeyEvent, Tracked, Transition, Tx, col, row, text};
-use rustc_hash::FxHasher;
+use rune::{El, Key, KeyEvent, Tracked, Tx};
 
 use crate::jobs::Apply;
 use crate::queue::split::lazy::{
     ItemOp, PendingAction, PendingDraft, PendingFirst, PendingItem, PendingOutboxAction,
     PendingReorder, PendingReplayStart, PendingSend, PendingSendFailed, PendingSendId,
     PendingUnwithdraw, SendOp, is_stale, push_non_send, reload_or_toast, request_load, retry_load,
-    take_pending_send,
+    take_pending_send, take_pending_send_entry,
 };
 use crate::queue::split::{INBOX_SPLIT, ready_module};
 use crate::queue::{QUEUE_OPS, QueueHost};
+use crate::send_failed::fallback::{
+    composer_fingerprint, delete_outbox_row, finish_inbox_lite, footer_el, next_outbox_seq,
+    panel_el, persist_outbox_row, probe_outbox_non_empty, restore_draft_if_empty,
+    show_failed_bubble, write_to_operation,
+};
 use crate::servers::runtime::same_peer_key;
 use crate::surfaces::split::{
-    ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, skeleton_bar,
-    toast_load_failure,
+    ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, toast_load_failure,
 };
 use crate::{App, Route, Source};
 
-fn is_journalable_write(w: &Write) -> bool {
-    matches!(
-        w,
-        Write::Send { .. }
-            | Write::StartAs { .. }
-            | Write::StartInNewWorktree { .. }
-            | Write::SendFromRevert { .. }
-    )
+/// Deduplicates `setTimeout` retry wakes for the `inbox` split slot.
+#[derive(Default)]
+pub(crate) struct WakeGate {
+    next_gen: AtomicU64,
+    armed_gen: AtomicU64,
+    bits: AtomicU64,
 }
 
-pub(crate) fn composer_fingerprint(s: &App) -> u64 {
-    let mut h = FxHasher::default();
-    let entry = Entry::of(Tracked::untracked(&s.composer));
-    entry.text.hash(&mut h);
-    entry.pills.len().hash(&mut h);
-    let attach = &s.composer_ext.attach;
-    attach.files.len().hash(&mut h);
-    for f in &attach.files {
-        (f.name.as_str(), f.mime.as_str(), f.bytes.len()).hash(&mut h);
-    }
-    attach.paths.len().hash(&mut h);
-    for p in &attach.paths {
-        (p.name.as_str(), p.path.as_str(), p.mime.as_str()).hash(&mut h);
-    }
-    attach.context.len().hash(&mut h);
-    if let Some(q) = s.kernel.slots.try_untracked(&crate::quote::QUOTE) {
-        q.items.len().hash(&mut h);
-        for item in &q.items {
-            item.key.hash(&mut h);
+impl WakeGate {
+    fn arm(&self, bits: u64) -> Option<u64> {
+        if self.armed_gen.load(Ordering::Acquire) != 0 && self.bits.load(Ordering::Acquire) == bits {
+            return None;
         }
+        let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
+        self.bits.store(bits, Ordering::Release);
+        self.armed_gen.store(id, Ordering::Release);
+        Some(id)
     }
-    if let Some(menu) = s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU) {
-        menu.shell().hash(&mut h);
+
+    pub(crate) fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); }
+
+    fn take_fired(&self, id: u64) -> bool {
+        self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
-    h.finish()
 }
 
-fn composer_empty(s: &App) -> bool {
-    s.composer.text.is_empty()
-        && !s.composer_ext.attach.any()
-        && !s.has_any_draft_blobs()
-        && !s.kernel.slots.get(&crate::quote::QUOTE).any()
-        && crate::session::composer::secrets::capture(s).is_empty()
+/// Server-checkout identity and connection generation, independent of foreground `App::route`,
+/// so temporary `with_server` checkouts while viewing another server's tab still replay cleanly.
+#[derive(Clone)]
+pub(crate) struct ServerOrigin {
+    pub(crate) server: ServerKey,
+    base: Option<String>,
+    token: Weak<()>,
 }
 
-pub(crate) fn restore_draft_lite(s: &mut App, sent: Sent) {
-    s.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
-    s.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
-    if !composer_empty(s) {
+impl ServerOrigin {
+    fn capture(s: &App) -> Self {
+        let base = match Tracked::untracked(&s.source) {
+            Source::Live { server, .. } => Some(server.base.clone()),
+            Source::Fixture => None,
+        };
+        Self { server: s.checkout.active_untracked().clone(), base, token: s.server_jobs_token() }
+    }
+
+    pub(crate) fn token_alive(&self) -> bool { self.token.upgrade().is_some() }
+
+    pub(crate) fn belongs_to_server(&self, key: &ServerKey) -> bool {
+        !self.token_alive() || same_peer_key(&self.server, key)
+    }
+
+    pub(crate) fn matches_checkout(&self, s: &App) -> bool {
+        if !self.token_alive() { return false; }
+        let cur_base = match Tracked::untracked(&s.source) {
+            Source::Live { server, .. } => Some(server.base.as_str()),
+            Source::Fixture => None,
+        };
+        cur_base.map(|b| b.trim_end_matches('/')) == self.base.as_deref().map(|b| b.trim_end_matches('/'))
+            && same_peer_key(&self.server, s.checkout.active_untracked())
+    }
+
+    pub(crate) fn matches_checkout_session(&self, s: &App, sid: &str, known: bool, orig_dir: Option<&str>) -> bool {
+        if !self.matches_checkout(s) { return false; }
+        if let Some(dir) = orig_dir {
+            return s.session_untracked(sid).is_some_and(|i| i.directory.as_str() == dir);
+        }
+        !known || s.session_untracked(sid).is_some()
+    }
+}
+
+/// Outbox cancellation recorded while `inbox` is unloaded so `init_loaded` can install it into
+/// `Store::Reading`'s cancellation fence before an in-flight snapshot can resurrect the prompt.
+pub(crate) struct CancelledEntry {
+    pub(crate) server: ServerKey,
+    pub(crate) session: String,
+    pub(crate) id: String,
+}
+
+fn session_meta(s: &App, sid: &str) -> (bool, Option<String>) {
+    match s.session_untracked(sid) {
+        Some(info) => (true, (!info.directory.is_empty()).then(|| info.directory.as_str().to_owned())),
+        None => (false, None),
+    }
+}
+
+pub(crate) fn with_server_or_active(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App)) {
+    if same_peer_key(s.checkout.active_untracked(), key) {
+        f(s);
+    } else {
+        let _ = crate::servers::runtime::with_server(s, key, f);
+    }
+}
+
+pub(crate) fn sync_wake_timer(s: &App, tx: &mut Tx) {
+    let now = tx.clock();
+    let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) else { return };
+    let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else {
+        st.lazy.wake_gate.disarm();
+        return;
+    };
+    if now >= due {
+        // Clear an expired or stalled gate only once `now >= due` so a later poll can re-arm a
+        // fresh deadline without ever spinning while `now < due`.
+        st.lazy.wake_gate.disarm();
         return;
     }
-    let caret = sent.draft.text.len();
-    sent.draft.put(&mut s.composer, caret);
-    for f in sent.files {
-        s.composer_ext.attach.add(f);
-    }
-    for p in sent.paths {
-        s.composer_ext.attach.add_path(p);
-    }
-    if let Some(prompt) = sent.prompt {
-        for quote in prompt.comments {
-            s.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote);
-        }
-        if !prompt.secrets.is_empty() {
-            let key = crate::session::composer::secrets::scope_key(s);
-            crate::session::composer::secrets::restore_for(s, key, prompt.secrets);
-        }
-    }
-}
-
-pub(crate) fn restore_draft_if_empty(s: &mut App, session: &str, sent: Sent) -> bool {
-    let here = matches!(
-        Tracked::untracked(&s.route),
-        Route::Session { server, id }
-            if id == session && same_peer_key(server, s.checkout.active_untracked())
-    );
-    if !here || !composer_empty(s) {
-        return false;
-    }
-    restore_draft_lite(s, sent);
-    true
-}
-
-/// Probes IndexedDB/storage metadata in read-only mode so an empty outbox never downloads `inbox`.
-fn probe_outbox_non_empty(base: String, on_hit: impl FnOnce() + Send + 'static) {
-    opencode_storage::with_storage(Box::new(move |storage| {
-        if let Some(rows) = storage.outbox().rows(&base) {
-            if !rows.is_empty() {
-                on_hit();
-            }
+    let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
+    let Some(id) = st.lazy.wake_gate.arm(due.to_bits()) else { return };
+    let gate = Arc::clone(&st.lazy.wake_gate);
+    let delay_ms = ((due - now) * 1000.0).ceil().clamp(1.0, 300_000.0);
+    let mut scheduled = false;
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Ok(tfn) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
+            && let Ok(f) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(tfn)
+            && f.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
+        {
+            scheduled = true;
             return;
         }
-        let base_inner = base;
-        storage.outbox().load(Some(Box::new(move || {
-            opencode_storage::with_storage(Box::new(move |storage| {
-                if storage.outbox().rows(&base_inner).is_some_and(|rows| !rows.is_empty()) {
-                    on_hit();
-                }
-            }));
-        })));
-    }));
+        drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
+    });
+    if !scheduled {
+        // Keep `armed_gen` set while `now < due` so a failing `setTimeout` never spins; arm Rune's
+        // scheduler wake so `inbox.sends` still polls once `now >= due`.
+        tx.wake_at(due);
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        drop(wasm_bindgen_futures::JsFuture::from(promise).await);
+        if gate.take_fired(id) { schedule(); }
+    });
 }
 
-fn finish_inbox_lite(s: &mut App, sid: &str, change: InboxChange) -> bool {
-    let seen: Vec<String> = match (s.inboxes.get(sid), s.transcripts.get(sid)) {
-        (Some(inbox), Some(t)) => inbox
-            .items
-            .iter()
-            .map(|i| i.id.as_str())
-            .chain(inbox.waiting_notices().map(|n| n.id.as_str()))
-            .filter(|id| t.contains_id(id))
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
+fn record_cancelled(s: &mut App, sid: &str, id: &str) {
+    if id.is_empty() { return; }
+    let live_send = matches!(Tracked::untracked(&s.source), Source::Live { allow_send: true, .. });
+    let Some(base) = (if s.persists() && live_send { SendFailedHost::outbox_server(s) } else { None }) else { return };
+    delete_outbox_row(base, id.to_owned());
+    let server = s.checkout.active_untracked().clone();
+    let need_load = {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+        if !st.lazy.cancelled_outbox.iter().any(|c| same_peer_key(&c.server, &server) && c.id == id) {
+            st.lazy.cancelled_outbox.push(CancelledEntry { server, session: sid.to_owned(), id: id.to_owned() });
+        }
+        st.lazy.cancelled_outbox.len() >= 256
     };
-    let delivered = {
-        let Some(inbox) = s.inboxes.get_mut(sid) else { return false };
-        if !seen.is_empty() {
-            inbox.retain_items(|i| !seen.iter().any(|id| id == &i.id));
-            inbox.settle_notices(|id| seen.iter().any(|x| x == id));
-            for id in &seen {
-                model::forget_inbox_payload(id);
+    if need_load { request_load(s, false, false, None); }
+}
+
+fn seq_for_pending(s: &App, server: &ServerKey, session: &str, first: bool) -> i64 {
+    if !first { return next_outbox_seq(); }
+    let earliest = s.kernel.slots.try_untracked(&INBOX_SPLIT).and_then(|st| {
+        st.lazy.pending.iter().filter_map(|a| match a {
+            PendingAction::Send(x)
+                if same_peer_key(&x.origin.server, server)
+                    && x.sent.session == session
+                    && x.admitted
+                    && x.sent.prompt.as_ref().and_then(|p| p.delivery) == Some(Delivery::Queue) =>
+            {
+                Some(x.seq)
             }
-        }
-        inbox.take_notice_effects()
-    };
-    let notices = !delivered.is_empty();
-    for NoticeEffect::ToTranscript(n) in delivered {
-        if let Some(t) = s.transcripts.get_mut(sid) && !t.contains_id(&n.id) {
-            t.messages.push(Message::Notice(n));
-        }
-    }
-    match change {
-        InboxChange::None => notices,
-        InboxChange::Changed => true,
-        InboxChange::Delivered(item) => {
-            if !item.files.is_empty() {
-                model::set_user_files(&item.id, item.files);
+            _ => None,
+        }).min()
+    });
+    earliest.map_or_else(next_outbox_seq, |m| m.saturating_sub(1024))
+}
+
+fn on_persist_failed(app: &mut App, origin: ServerOrigin, id: String, err: String) {
+    if ready_module(app).is_some() || !origin.token_alive() { return; }
+    let pending = take_pending_send_entry(app, &id);
+    with_server_or_active(app, &origin.server, |s| {
+        if !origin.matches_checkout(s) { return; }
+        let (mut entry, restore_src) = match pending {
+            Some(PendingSend { sent, .. }) => {
+                if sent.inbox {
+                    if let Some(ib) = s.inboxes.get_mut(&sent.session) { ib.remove(&sent.id); }
+                    show_failed_bubble(s, &sent.session, &sent.id, &sent.draft.text);
+                }
+                let entry = s.unsent.take(&sent.id).unwrap_or_else(|| sent.clone());
+                (entry, sent)
             }
-            if let Some(t) = s.transcripts.get_mut(sid) && !t.contains_id(&item.id) {
-                t.messages.push(Message::User { id: item.id, text: item.text.into() });
+            None => {
+                let Some(entry) = s.unsent.take(&id) else { return };
+                if !entry.journaled || entry.phase == Phase::Accepted { s.unsent.note(entry); return; }
+                let restore_src = entry.clone();
+                (entry, restore_src)
             }
-            true
-        }
-    }
+        };
+        let session = entry.session.clone();
+        let restored = restore_draft_if_empty(s, &session, restore_src);
+        entry.journaled = false;
+        entry.phase = Phase::Failed { why: err.clone(), restored };
+        s.unsent.note(entry);
+        crate::status_toast::fail(s, t!("prompt.toast.promptSendFailed.title").to_owned(), err);
+    });
+    app.kernel.slots.touch(&INBOX_SPLIT);
 }
 
 pub(crate) fn open_outbox(s: &mut App) {
@@ -212,21 +266,16 @@ pub(crate) fn open_outbox(s: &mut App) {
                 sched();
             } else {
                 let job: Apply = Box::new(|app: &mut App, tx: &mut Tx| {
-                    if ready_module(app).is_none() {
-                        request_load(app, false, false, Some(tx));
-                    }
+                    if ready_module(app).is_none() { request_load(app, false, false, Some(tx)); }
                 });
-                match deliver.lock() {
-                    Ok(send) => send(job),
-                    Err(poisoned) => (poisoned.into_inner())(job),
-                }
+                match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
             }
         });
     }
 }
 
 pub(crate) fn enqueue_start(s: &mut App, sent: Sent, write: &Write) -> bool {
-    if !is_journalable_write(write) { return false; }
+    if write_to_operation(write, false).is_none() { return false; }
     if is_stale(s) {
         toast_load_failure(s, "Outbox", true);
         return false;
@@ -235,7 +284,7 @@ pub(crate) fn enqueue_start(s: &mut App, sent: Sent, write: &Write) -> bool {
         && sent.draft == Entry::of(Tracked::untracked(&s.composer))
     {
         s.sync_history();
-        let req = PendingReplayStart { origin: ActionOrigin::capture(s), draft_fp: composer_fingerprint(s) };
+        let req = PendingReplayStart { origin: ActionOrigin::capture(s), draft_fp: None };
         let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
         st.lazy.pending.retain(|a| !matches!(a, PendingAction::ReplayStart(_)));
         push_non_send(&mut st.lazy.pending, PendingAction::ReplayStart(Box::new(req)));
@@ -248,36 +297,68 @@ pub(crate) fn enqueue_prompt(s: &mut App, sent: Sent, write: Write) -> bool {
     if matches!(write, Write::StartAs { .. } | Write::StartInNewWorktree { .. }) {
         return enqueue_start(s, sent, &write);
     }
-    if !is_journalable_write(&write) { return false; }
     queue_send(s, sent, write, false, false)
 }
 
 fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool) -> bool {
-    if is_stale(s) {
-        toast_load_failure(s, "Outbox", true);
-        return false;
-    }
+    let Some(op) = write_to_operation(&write, admitted && first) else { return false };
+    if is_stale(s) { toast_load_failure(s, "Outbox", true); return false; }
     if s.kernel.slots.try_untracked(&INBOX_SPLIT).is_some_and(|st| st.lazy.pending.len() >= MAX_PENDING_ACTIONS) {
         toast_load_failure(s, "Outbox", false);
         return false;
     }
+    let origin = ServerOrigin::capture(s);
+    let seq = seq_for_pending(s, &origin.server, &sent.session, admitted && first);
+    let offline = crate::reconnect::down(s) || !matches!(Tracked::untracked(&s.source), Source::Live { writes: Some(_), .. });
+    let why = if offline { reason::WAITING_FOR_CONNECTION.to_owned() } else { String::new() };
     let mut placeholder = sent.clone();
-    placeholder.journaled = true;
-    placeholder.phase = Phase::Waiting { why: String::new() };
+    placeholder.phase = Phase::Waiting { why };
+    let base = if s.persists() { SendFailedHost::outbox_server(s) } else { None };
+    let (durable_base, persist_failed) = if let Some(base) = base {
+        let here = matches!(Tracked::untracked(&s.route), Route::Session { server, id } if id.as_str() == sent.session.as_str() && same_peer_key(server, &origin.server));
+        let clear_documents = if here
+            && !Tracked::untracked(&s.composer).text.is_empty()
+            && Entry::of(Tracked::untracked(&s.composer)) == sent.draft
+            && let Some(key) = SendFailedHost::active_draft_document(s)
+        {
+            vec![(key.clone(), opencode_platform::storage::hand_off_doc(&key))]
+        } else {
+            Vec::new()
+        };
+        let in_call = Arc::new(AtomicBool::new(true));
+        let in_call_cb = Arc::clone(&in_call);
+        let deliver = Mutex::new(s.deliverer());
+        let err_id = sent.id.clone();
+        let err_origin = origin.clone();
+        let handle = persist_outbox_row(base, seq, placeholder.clone(), op, clear_documents, move |err| {
+            if in_call_cb.load(Ordering::Acquire) { return; }
+            let job: Apply = Box::new(move |app: &mut App, _tx: &mut Tx| on_persist_failed(app, err_origin, err_id, err));
+            match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
+        });
+        in_call.store(false, Ordering::Release);
+        if handle.persist_failed.load(Ordering::Acquire) {
+            request_load(s, true, true, None);
+            crate::status_toast::fail(s, t!("prompt.toast.promptSendFailed.title").to_owned(), "Couldn't save prompt".to_owned());
+            return false;
+        }
+        placeholder.journaled = true;
+        (Some(handle.base), handle.persist_failed)
+    } else {
+        placeholder.journaled = false;
+        (None, Arc::new(AtomicBool::new(false)))
+    };
     let id = sent.id.clone();
     s.unsent.note(placeholder);
-    s.sync_history();
-    let entry = PendingSend {
-        origin: ActionOrigin::capture(s),
-        server: s.checkout.active_untracked().clone(),
-        sent,
-        write,
-        admitted,
-        first,
-    };
-    let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
-    st.lazy.last_sent_id = Some(id);
-    st.lazy.pending.push_back(PendingAction::Send(Box::new(entry)));
+    let server_key = origin.server.clone();
+    let entry = PendingSend { origin, sent, write, admitted, first, durable_base, seq, persist_failed };
+    {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+        if !st.lazy.opened_outbox.iter().any(|k| same_peer_key(k, &server_key)) {
+            st.lazy.opened_outbox.push(server_key);
+        }
+        st.lazy.last_sent_id = Some(id);
+        st.lazy.pending.push_back(PendingAction::Send(Box::new(entry)));
+    }
     request_load(s, true, true, None);
     true
 }
@@ -297,7 +378,7 @@ pub(crate) fn admit_with(s: &mut App, sid: &str, mut prompt: Prompt, delivery: D
     let journaled = s.can_write();
     if journaled {
         let paths = sent.paths.clone();
-        if !is_journalable_write(&write) || !queue_send(s, sent, write, true, first) {
+        if !queue_send(s, sent, write, true, first) {
             s.composer_ext.attach.paths.extend(paths);
             return false;
         }
@@ -332,6 +413,7 @@ pub(crate) fn apply_inbox(s: &mut App, ty: &str, data: &serde_json::Value, sid: 
     } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str() {
         let dropped = take_pending_send(s, id).is_some();
         if dropped { let _ = s.unsent.take(id); }
+        record_cancelled(s, sid, id);
         dropped
     } else {
         false
@@ -419,8 +501,8 @@ pub(crate) fn settle_inbox(s: &mut App, sid: &str, fetched: &[String]) {
 
 pub(crate) fn first_queued(s: &mut App, sid: &str, id: &str, after: Vec<String>, force: bool) {
     if is_stale(s) { return; }
-    s.sync_history();
-    let entry = PendingFirst { origin: ActionOrigin::capture_for_session(s, Some(sid)), server: s.checkout.active_untracked().clone(), session: sid.to_owned(), id: id.to_owned(), after, force };
+    let (session_known, session_dir) = session_meta(s, sid);
+    let entry = PendingFirst { origin: ServerOrigin::capture(s), session: sid.to_owned(), session_known, session_dir, id: id.to_owned(), after, force };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::First(Box::new(entry)));
     request_load(s, false, false, None);
 }
@@ -446,23 +528,23 @@ pub(crate) fn queue_draft_op(s: &mut App, sid: &str, id: &str, edit: bool, tx: O
     request_load(s, true, true, tx);
 }
 
-pub(crate) fn edit_queued(s: &mut App, sid: &str, id: &str) -> bool {
-    queue_draft_op(s, sid, id, true, None);
-    false
-}
+pub(crate) fn edit_queued(s: &mut App, sid: &str, id: &str) -> bool { queue_draft_op(s, sid, id, true, None); false }
 
 pub(crate) fn reorder_queued(s: &mut App, sid: &str, ids: Vec<String>) {
     if is_stale(s) { toast_load_failure(s, "Prompt queue", true); return; }
+    let Some((revision, expected_order)) = Tracked::untracked(&s.inboxes).get(sid).map(|ib| {
+        (ib.revision(), ib.queued().map(|i| i.id.clone()).collect::<Vec<_>>())
+    }) else { return };
     s.sync_history();
-    let entry = PendingReorder { origin: ActionOrigin::capture_for_session(s, Some(sid)), session: sid.to_owned(), ids };
+    let entry = PendingReorder { origin: ActionOrigin::capture_for_session(s, Some(sid)), session: sid.to_owned(), revision, expected_order, ids };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::Reorder(Box::new(entry)));
     request_load(s, true, true, None);
 }
 
 pub(crate) fn unwithdraw(s: &mut App, sid: &str, removed: Removed) {
     if is_stale(s) { toast_load_failure(s, "Prompt queue", true); return; }
-    s.sync_history();
-    let entry = PendingUnwithdraw { origin: ActionOrigin::capture_for_session(s, Some(sid)), server: s.checkout.active_untracked().clone(), session: sid.to_owned(), removed, draft_fp: composer_fingerprint(s) };
+    let (session_known, session_dir) = session_meta(s, sid);
+    let entry = PendingUnwithdraw { origin: ServerOrigin::capture(s), session: sid.to_owned(), session_known, session_dir, removed, draft_fp: composer_fingerprint(s) };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::Unwithdraw(Box::new(entry)));
     request_load(s, true, true, None);
 }
@@ -481,8 +563,7 @@ pub(crate) fn send_failed(s: &mut App, id: &str, err: &WireError) -> bool {
     let Some(sent) = s.unsent.get(id) else { return false };
     if sent.phase == Phase::Accepted { return true; }
     if is_stale(s) { toast_load_failure(s, "Outbox", true); return true; }
-    s.sync_history();
-    let entry = PendingSendFailed { origin: ActionOrigin::capture(s), server: s.checkout.active_untracked().clone(), id: id.to_owned(), error: err.clone() };
+    let entry = PendingSendFailed { origin: ServerOrigin::capture(s), id: id.to_owned(), error: err.clone() };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::SendFailed(Box::new(entry)));
     request_load(s, true, true, None);
     true
@@ -490,13 +571,13 @@ pub(crate) fn send_failed(s: &mut App, id: &str, err: &WireError) -> bool {
 
 pub(crate) fn send_id_op(s: &mut App, id: &str, op: SendOp) -> bool {
     if id.is_empty() { return false; }
-    if take_pending_send(s, id).is_some() {
+    if let Some(pending) = take_pending_send_entry(s, id) {
+        if let Some(base) = pending.durable_base { delete_outbox_row(base, id.to_owned()); }
         if let Some(mut sent) = s.unsent.take(id) { sent.phase = Phase::Accepted; s.unsent.note(sent); }
         return true;
     }
     if s.unsent.get(id).is_none() || is_stale(s) { return false; }
-    s.sync_history();
-    let entry = PendingSendId { origin: ActionOrigin::capture(s), server: s.checkout.active_untracked().clone(), id: id.to_owned(), op };
+    let entry = PendingSendId { origin: ServerOrigin::capture(s), id: id.to_owned(), op };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::SendId(Box::new(entry)));
     request_load(s, false, false, None);
     true
@@ -505,10 +586,7 @@ pub(crate) fn send_id_op(s: &mut App, id: &str, op: SendOp) -> bool {
 pub(crate) fn judge_sends_by_page(s: &mut App, msgs: &[Message]) -> bool {
     if Tracked::untracked(&s.unsent).session_ids().next().is_none() { return false; }
     let mut changed = false;
-    for m in msgs {
-        let hit = send_id_op(s, m.id(), SendOp::Accept);
-        changed = changed || hit;
-    }
+    for m in msgs { let hit = send_id_op(s, m.id(), SendOp::Accept); changed = changed || hit; }
     changed
 }
 
@@ -516,8 +594,7 @@ pub(crate) fn judge_sends_by_inbox(s: &mut App, sid: &str, ids: &[String]) -> bo
     if Tracked::untracked(&s.unsent).session_ids().next().is_none() { return false; }
     let mut changed = false;
     for id in ids {
-        let present = Tracked::untracked(&s.inboxes).get(sid).is_some_and(|ib| ib.item_revision(id).is_some());
-        if present {
+        if Tracked::untracked(&s.inboxes).get(sid).is_some_and(|ib| ib.item_revision(id).is_some()) {
             let hit = send_id_op(s, id, SendOp::Admitted);
             changed = changed || hit;
         }
@@ -530,20 +607,17 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
         let _ = s.unsent.take(id);
         if let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(id); }
         SendFailedHost::remove_transcript_echo(s, &session, id);
+        record_cancelled(s, &session, id);
         return;
     }
     if action == "outbox-retry" {
-        if is_stale(s) {
-            if !reload_browser_page() { toast_load_failure(s, "Outbox", true); }
-            return;
-        }
+        if is_stale(s) { if !reload_browser_page() { toast_load_failure(s, "Outbox", true); } return; }
         request_load(s, true, true, None);
         return;
     }
     if is_stale(s) { toast_load_failure(s, "Outbox", true); return; }
     if s.unsent.durable(id).is_some() {
-        s.sync_history();
-        let entry = PendingOutboxAction { origin: ActionOrigin::capture(s), server: s.checkout.active_untracked().clone(), id: id.to_owned(), action: action.to_owned() };
+        let entry = PendingOutboxAction { origin: ServerOrigin::capture(s), id: id.to_owned(), action: action.to_owned() };
         push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::OutboxAction(Box::new(entry)));
         request_load(s, true, true, None);
     }
@@ -552,9 +626,7 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
 pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
     let unsent = Tracked::untracked(&s.unsent);
     if unsent.session_ids().next().is_none() { return false; }
-    if unsent.waiting_for_link() || unsent.slow_writes(*Tracked::untracked(&s.clock)) {
-        request_load(s, false, false, Some(tx));
-    }
+    if unsent.waiting_for_link() || unsent.slow_writes(*s.clock) { request_load(s, false, false, Some(tx)); }
     false
 }
 
@@ -581,8 +653,7 @@ pub(crate) fn rows(s: &App, sid: &str) -> Vec<machine::Row> {
 
 pub(crate) fn panel(s: &App, p: &Pal, sid: &str) -> El {
     let has_queued = s.inboxes.get(sid).is_some_and(|i| i.queued().next().is_some());
-    let shell = col().key("queue").w_full().max_w(dock_w()).radius(10.0).clip_soft(0.0);
-    if !has_queued { return shell.h(0.0); }
+    if !has_queued { return panel_el(p, LoadPhase::Idle, false, retry_load, reload_or_toast); }
     let (phase, kick) = match s.kernel.slots.try_get(&INBOX_SPLIT) {
         Some(st) => (st.phase, st.phase == LoadPhase::Idle && !st.lazy.view_requested.replace(true)),
         None => (LoadPhase::Idle, true),
@@ -592,45 +663,7 @@ pub(crate) fn panel(s: &App, p: &Pal, sid: &str) -> El {
             if ready_module(app).is_none() { request_load(app, false, false, Some(tx)); }
         }));
     }
-    let inner = match phase {
-        LoadPhase::Failed { stale } => {
-            let (status, key, label, handler): (&'static str, &'static str, &'static str, fn(&mut App, &mut Tx)) = if stale {
-                ("Update ready", "inbox-split-reload", t!("rune.plugins.reload"), reload_or_toast)
-            } else {
-                ("Couldn't load queue", "inbox-split-retry", t!("common.retry"), retry_load)
-            };
-            row()
-                .key("queue-split-failed")
-                .role("status")
-                .label_static(status)
-                .w_full()
-                .h(33.0)
-                .px(10.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(status).font(UI_SMALL).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate_fade())
-                .child(action_button(p, key, label, handler))
-        }
-        LoadPhase::Idle | LoadPhase::Requested { .. } | LoadPhase::Initialized => row()
-            .key("queue-split-loading")
-            .role("status")
-            .label_static(t!("common.loading"))
-            .w_full()
-            .h(33.0)
-            .px(10.0)
-            .center_y()
-            .child(skeleton_bar(p, 160.0, 10.0, 0.55).grow(1.0).shrink().min_w(24.0)),
-    };
-    shell
-        .role("list")
-        .label_static(t!("rune.queue.label"))
-        .mb(-12.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_in(p.border))
-        .transition(Transition::none())
-        .pt(6.0)
-        .pb(18.0)
-        .child(inner)
+    panel_el(p, phase, true, retry_load, reload_or_toast)
 }
 
 pub(crate) fn footer_version(s: &App, id: &str) -> u64 {
@@ -649,89 +682,43 @@ pub(crate) fn footer(s: &App, p: &Pal, id: &str) -> Option<El> {
     let sent = s.unsent.get(id)?;
     if matches!(sent.phase, Phase::Accepted | Phase::Preparing) { return None; }
     let phase = s.kernel.slots.try_get(&INBOX_SPLIT).map_or(LoadPhase::Idle, |st| st.phase);
-    match phase {
-        LoadPhase::Failed { stale } => {
-            let (status, key, label, handler): (&'static str, &'static str, &'static str, fn(&mut App, &mut Tx)) = if stale {
-                ("Update ready", "inbox-footer-reload", t!("rune.plugins.reload"), reload_or_toast)
-            } else {
-                ("Couldn't load", "inbox-footer-retry", t!("common.retry"), retry_load)
-            };
-            Some(
-                with_prefixed_key("send-status-", id, |k| row().key(k))
-                    .h(20.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(text(status).font(UI_SMALL).color(p.faint))
-                    .child(action_button(p, key, label, handler)),
-            )
-        }
-        LoadPhase::Requested { .. } if sent.journaled && !sent.inbox && !sent.creates() => Some(
-            with_prefixed_key("send-status-", id, |k| row().key(k))
-                .h(20.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(t!("rune.sendFailed.sending")).font(UI_SMALL).color(p.faint)),
-        ),
-        _ => None,
-    }
+    let sending_ok = sent.journaled && !sent.inbox && !sent.creates();
+    footer_el(p, id, phase, sending_ok, retry_load, reload_or_toast)
 }
 
 pub(crate) fn newest_send(s: &App, before: Option<&str>) -> Option<String> {
     s.kernel.slots.try_untracked(&INBOX_SPLIT)?.lazy.last_sent_id.as_ref().filter(|id| Some(id.as_str()) != before).cloned()
 }
 
-pub(crate) fn alternate_hint_fallback<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
-    let word = if steer { t!("ui.promptInput.steer") } else { t!("ui.promptInput.queue") };
-    let labels = opencode_ui::keymap::Bind::SubmitAlternate.keycaps();
-    let keys = if labels.is_empty() { 0.0 } else { 6.0 + opencode_ui::keycap::chord_width(&labels, opencode_ui::keycap::Size::Sm) };
-    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
-    let tier = rune::memo::layout_with(room_key, move |r| {
-        if r[2] < width { 0u8 } else if sm && r[2] >= width + keys { 2u8 } else { 1u8 }
-    })
-    .unwrap_or(if sm { 2 } else { 1 });
-    let shown = match tier { 0 => return None, 2 => labels, _ => Vec::new() };
-    let hint = row()
-        .key("alternate-delivery")
-        .role("button")
-        .label_static(word)
-        .h(24.0)
-        .px(6.0)
-        .mr(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .transition(Transition::opacity())
-        .on_press(|s: &mut H, tx: &mut Tx| QueueHost::submit_alternate(s, tx))
-        .child(text(word).font(UI_MED).color(p.faint))
-        .children((!shown.is_empty()).then(|| opencode_ui::keycap::chord(p, &shown, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row)));
-    Some(if has_queue {
-        hint.help(word)
-            .help_keys(opencode_ui::keymap::Bind::SubmitAlternate.keycaps())
-            .help_row(t!("session.queue.first"))
-            .help_keys(opencode_ui::keymap::Bind::SubmitFirst.keycaps())
-            .help_above()
-    } else if steer {
-        hint.help(t!("ui.promptInput.steerHint")).help_above()
-    } else {
-        hint
-    })
-}
-
-fn action_button(p: &Pal, key: &'static str, label: &'static str, on_press: fn(&mut App, &mut Tx)) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label_static(label)
-        .help(label)
-        .h(20.0)
-        .px(6.0)
-        .center()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .focus_inset(p)
-        .on_press(on_press)
-        .child(text(label).font(UI_SMALL).color(p.text))
+pub(crate) fn fail_pending_stale(s: &mut App, pending: VecDeque<PendingAction>) {
+    let mut restored_any = false;
+    // Walk newest-first so persisted storage rows remain intact for reload recovery while at most
+    // the single most recent un-journaled prompt is restored into an empty composer.
+    for action in pending.into_iter().rev() {
+        let PendingAction::Send(send) = action else { continue };
+        let PendingSend { origin, sent, write, admitted, first, durable_base, seq, persist_failed } = *send;
+        if !origin.token_alive() { continue; }
+        let mut did_restore = false;
+        with_server_or_active(s, &origin.server, |s| {
+            if !origin.matches_checkout(s) { return; }
+            let mut is_durable = durable_base.is_some() && !persist_failed.load(Ordering::Acquire);
+            if !is_durable
+                && durable_base.is_none()
+                && s.persists()
+                && let Some(base) = SendFailedHost::outbox_server(s)
+                && let Some(op) = write_to_operation(&write, admitted && first)
+            {
+                let handle = persist_outbox_row(base, seq, sent.clone(), op, Vec::new(), |_| {});
+                is_durable = !handle.persist_failed.load(Ordering::Acquire);
+            }
+            let session = sent.session.clone();
+            if sent.inbox && let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&sent.id); }
+            let mut entry = s.unsent.take(&sent.id).unwrap_or_else(|| sent.clone());
+            entry.journaled = is_durable;
+            if !is_durable && !restored_any { did_restore = restore_draft_if_empty(s, &session, sent); }
+            entry.phase = Phase::Failed { why: "Reload to send".into(), restored: did_restore };
+            s.unsent.note(entry);
+        });
+        restored_any = restored_any || did_restore;
+    }
 }

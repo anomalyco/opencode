@@ -22,16 +22,16 @@ pub(crate) use drafts::owns_session_draft;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use opencode_feature_inbox::queue::base_rows;
 pub use opencode_feature_inbox::queue::{
-    ConfirmedEdit, QueueHost, Removed, RowReveals, TimelineEnds, delivered_ends, ends_for,
-    machine, pending_label, row_key, row_key_id,
+    ConfirmedEdit, QueueHost, TimelineEnds, delivered_ends, ends_for, machine, pending_label,
+    row_key, row_key_id,
 };
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use opencode_feature_inbox::queue::{
-    EditWire, Offered, QueueJob, QueueReply, apply_reply, drag, execute_restore, execute_rewrite,
-    run,
+    EditWire, Offered, QueueJob, QueueReply, Removed, RowReveals, apply_reply, drag,
+    execute_restore, execute_rewrite, run,
 };
 use opencode_feature_inbox::send_failed::SendFailedHost;
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
@@ -47,7 +47,6 @@ use crate::{App, Route, Source};
 
 /// Split-safe facade for `opencode_feature_inbox::queue::view`.
 pub mod view {
-    pub use opencode_feature_inbox::queue::view::{Preview, Row, RowLabel, RowReveals};
     use rune::{Live, Tx};
 
     use crate::App;
@@ -59,7 +58,6 @@ pub mod view {
 
 /// Split-safe facade for `opencode_feature_inbox::queue::transfer`.
 pub mod transfer {
-    pub use opencode_feature_inbox::queue::transfer::{CardHandoff, Descent};
     use opencode_ui::palette::Pal;
     use rune::{El, Tx};
 
@@ -77,7 +75,7 @@ pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, 
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { opencode_feature_inbox::queue::alternate_hint_for_room::<H>(p, room_key, sm, steer, has_queue) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { crate::send_failed::split::alternate_hint_fallback::<H>(p, room_key, sm, steer, has_queue) }
+    { crate::send_failed::fallback::alternate_hint_fallback::<H>(p, room_key, sm, steer, has_queue) }
 }
 
 pub fn dismiss_row(host: &App, session: &str, tx: Option<&mut Tx>) { split::dismiss_row(host, session, tx); }
@@ -121,7 +119,7 @@ pub(crate) struct ServerQueues {
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
     armed_wake: Cell<Option<f64>>,
     /// Window-scoped composer → queue match, independent of the timeline's Pending gate.
-    pub(crate) card: transfer::CardHandoff,
+    pub(crate) card: opencode_feature_inbox::queue::transfer::CardHandoff,
 }
 
 impl ServerQueues {
@@ -263,8 +261,8 @@ impl QueueHost for App {
         map.insert(key.clone(), r.clone());
         r
     }
-    fn queue_card(&self) -> &transfer::CardHandoff { &self.kernel.slots.get(&QUEUE_OPS).card }
-    fn queue_card_mut(&mut self) -> &mut transfer::CardHandoff { &mut self.kernel.slots.get_mut(&QUEUE_OPS).card }
+    fn queue_card(&self) -> &opencode_feature_inbox::queue::transfer::CardHandoff { &self.kernel.slots.get(&QUEUE_OPS).card }
+    fn queue_card_mut(&mut self) -> &mut opencode_feature_inbox::queue::transfer::CardHandoff { &mut self.kernel.slots.get_mut(&QUEUE_OPS).card }
     fn is_fixture(&self) -> bool { matches!(*self.source, Source::Fixture) }
     fn hold_queue_replies(&self) -> bool { *self.kernel.slots.get(&QUEUE_HOLD) }
     fn time_scale(&self) -> f32 { crate::knobs::time_scale(self) }

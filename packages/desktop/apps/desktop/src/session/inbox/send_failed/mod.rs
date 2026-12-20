@@ -12,14 +12,14 @@ pub(crate) mod split;
 pub(crate) mod stories;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-pub use opencode_feature_inbox::send_failed::machine;
+pub use opencode_feature_inbox::send_failed::{SlowSend, machine};
 pub use opencode_feature_inbox::send_failed::{
-    AfterCheck, Log, OutboxReadiness, Phase, SLOW_SEND, SendFailedHost, SendResult, Sent,
-    SlowSend, State, StorageOp, reason,
+    Log, OutboxReadiness, Phase, Sent, State, reason,
 };
 
 use std::collections::HashMap;
 
+use opencode_feature_inbox::send_failed::{SendFailedHost, SendResult};
 use opencode_kit::async_task::AsyncQueue;
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Inbox, Message, ModelRef, PromptComment, Transcript};
@@ -145,20 +145,12 @@ impl SendFailedHost for App {
                 urls.push(clean.to_owned());
             }
         };
-        if let Source::Live { server, .. } = &*self.source && server.is_local() {
-            push(&server.base);
-        }
-        for recorded in recorded_sidecar_urls() {
-            push(&recorded);
-        }
+        if let Source::Live { server, .. } = &*self.source && server.is_local() { push(&server.base); }
+        for recorded in recorded_sidecar_urls() { push(&recorded); }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if let Some(actual) = crate::servers::sidecar::current() && actual.is_local() {
-                push(&actual.base);
-            }
-            if let Some(svc) = opencode_kit::local_service::read_local_service() {
-                push(&svc.base);
-            }
+            if let Some(actual) = crate::servers::sidecar::current() && actual.is_local() { push(&actual.base); }
+            if let Some(svc) = opencode_kit::local_service::read_local_service() { push(&svc.base); }
         }
         (urls, !is_excluded(opencode_kit::client::DEFAULT_SERVER))
     }
@@ -318,9 +310,7 @@ impl SendFailedHost for App {
         if still_held {
             if outbox_restored {
                 let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-                if let Some(pos) = q.items.iter().position(|i| i.key != key && i.comment == item.comment) {
-                    q.items.remove(pos);
-                }
+                if let Some(pos) = q.items.iter().position(|i| i.key != key && i.comment == item.comment) { q.items.remove(pos); }
             }
             return;
         }
@@ -357,47 +347,365 @@ impl App {
     pub fn send_failed(&mut self, id: &str, error: &WireError) -> bool { self.send_failed_in("", id, error) }
 
     pub(crate) fn send_failed_in(&mut self, session: &str, id: &str, error: &WireError) -> bool {
-        if error.is_auth_or_redirect() {
-            crate::reconnect::call_failed(self, error, &mut Tx::default());
-        }
-        if self.fail_pending_exec_in(session, id, error) {
-            return true;
-        }
+        if error.is_auth_or_redirect() { crate::reconnect::call_failed(self, error, &mut Tx::default()); }
+        if self.fail_pending_exec_in(session, id, error) { return true; }
         crate::queue::split::send_failed(self, id, error)
     }
 
     pub fn check_sends(&mut self) { crate::queue::split::check_sends(self); }
-
-    pub(crate) fn poll_sends(&mut self) -> bool {
-        let changed = crate::queue::split::poll_sends(self);
-        if changed { crate::windows::peer::touch(self); }
-        changed
-    }
-
+    pub(crate) fn poll_sends(&mut self) -> bool { let c = crate::queue::split::poll_sends(self); if c { crate::windows::peer::touch(self); } c }
     pub fn judge_sends_by_page(&mut self, session: &str, messages: &[Message]) -> bool { crate::queue::split::judge_sends_by_page(self, session, messages) }
     pub fn judge_sends_by_inbox(&mut self, session: &str, ids: &[String]) -> bool { crate::queue::split::judge_sends_by_inbox(self, session, ids) }
-
-    pub(crate) fn admitted_send(&mut self, id: &str) -> bool {
-        let confirmed = self.confirm_pending_exec(id);
-        let admitted = crate::queue::split::admitted_send(self, id);
-        admitted || confirmed
-    }
-
+    pub(crate) fn admitted_send(&mut self, id: &str) -> bool { let c = self.confirm_pending_exec(id); let a = crate::queue::split::admitted_send(self, id); a || c }
     pub(crate) fn open_outbox(&mut self) { crate::queue::split::open_outbox(self); }
     pub(crate) fn listen_outbox(&self) { crate::queue::split::listen_outbox(self); }
     pub(crate) fn show_outbox(&mut self) { crate::queue::split::show_outbox(self); }
     pub(crate) fn enqueue_prepared(&mut self, sent: Sent, write: Write) -> bool { crate::queue::split::enqueue_prepared(self, sent, write) }
     pub(crate) fn release_prepared(&mut self, id: &str, directory: Option<String>) { crate::queue::split::release_prepared(self, id, directory); }
     pub(crate) fn enqueue_prompt(&mut self, sent: Sent, write: Write) -> bool { crate::queue::split::enqueue_prompt(self, sent, write) }
-
-    pub(crate) fn tick_outbox(&mut self, tx: &mut Tx) -> bool {
-        let changed = crate::queue::split::tick_outbox(self, tx);
-        if changed { crate::windows::peer::touch(self); }
-        changed
-    }
-
+    pub(crate) fn tick_outbox(&mut self, tx: &mut Tx) -> bool { let c = crate::queue::split::tick_outbox(self, tx); if c { crate::windows::peer::touch(self); } c }
     pub(crate) fn pump_outbox(&mut self) -> bool { crate::queue::split::pump_outbox(self) }
     pub(crate) fn restore_draft(&mut self, sent: Sent) { crate::queue::split::restore_draft(self, sent); }
     pub(crate) fn retry_restored(&mut self) -> bool { crate::queue::split::retry_restored(self) }
     pub(crate) fn outbox_action(&mut self, id: &str, action: &str) { crate::queue::split::outbox_action(self, id, action); }
+}
+
+/// Split-web-only durable outbox persistence, composer fingerprinting, and fallback chrome helpers.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod fallback {
+    use std::hash::{Hash, Hasher};
+    use std::ops::Range;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+    use opencode_feature_inbox::send_failed::Sent;
+    use opencode_i18n::t;
+    use opencode_kit::client::{PathAttachment, Write};
+    use opencode_kit::model::{self, Attachment, CommentOrigin, DiffSide, InboxChange, Message, NoticeEffect, PromptComment, Transcript};
+    use opencode_runtime::ContextFile;
+    use opencode_runtime::machines::send_failed::Operation;
+    use opencode_ui::focus::FocusExt;
+    use opencode_ui::palette::Pal;
+    use opencode_ui::prompt_history::Entry;
+    use opencode_ui::style::{UI_MED, UI_SMALL, dock_w};
+    use opencode_ui::virtual_key::with_prefixed_key;
+    use rune::{El, Tracked, Transition, Tx, col, row, text};
+    use rustc_hash::FxHasher;
+    use serde_json::Value;
+
+    use crate::queue::{QUEUE_OPS, QueueHost, machine};
+    use crate::servers::runtime::same_peer_key;
+    use crate::surfaces::split::{LoadPhase, skeleton_bar};
+    use crate::{App, Route};
+
+    pub(crate) struct PersistHandle {
+        pub(crate) base: String,
+        pub(crate) persist_failed: Arc<AtomicBool>,
+    }
+
+    pub(crate) fn next_outbox_seq() -> i64 {
+        static LAST: AtomicI64 = AtomicI64::new(0);
+        let now = opencode_platform::wall_ms().saturating_mul(1000);
+        let mut last = LAST.load(Ordering::Relaxed);
+        loop {
+            let next = now.max(last.saturating_add(1024));
+            match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return next,
+                Err(seen) => last = seen,
+            }
+        }
+    }
+
+    pub(crate) fn write_to_operation(w: &Write, first: bool) -> Option<Operation> {
+        let op = match w {
+            Write::Send { .. } => Operation::Send,
+            Write::StartAs { directory, .. } => Operation::Start(directory.clone()),
+            Write::StartInNewWorktree { project, from, branch, .. } => Operation::Worktree { project: project.clone(), from: from.clone(), branch: branch.clone() },
+            Write::SendFromRevert { .. } => Operation::Revert,
+            _ => return None,
+        };
+        Some(if first { op.into_first() } else { op })
+    }
+
+    /// Writes an outbox row directly through `opencode-storage` (matching `outbox.rs` and `row::build`,
+    /// including atomic `clear_documents` draft handoff) without instantiating `SendFailedHost` or UI.
+    pub(crate) fn persist_outbox_row(
+        base: String,
+        seq: i64,
+        mut snapshot: Sent,
+        op: Operation,
+        clear_documents: Vec<(String, u64)>,
+        on_err: impl FnOnce(String) + Send + 'static,
+    ) -> PersistHandle {
+        let op_json = serde_json::to_string(&op).unwrap_or_else(|_| "\"Send\"".into());
+        let why = snapshot.why().to_owned();
+        let row_id = snapshot.id.clone();
+        let server_for_build = base.clone();
+        let persist_failed = Arc::new(AtomicBool::new(false));
+        let p_err = Arc::clone(&persist_failed);
+        let build: opencode_storage::OutboxBuild = Box::new(move || {
+            snapshot.journaled = true;
+            let mut put = opencode_feature_inbox::send_failed::row::build(server_for_build, snapshot);
+            put.row.seq = seq;
+            put.row.state = "Waiting".into();
+            put.row.why = why;
+            put.row.after_check = None;
+            put.row.restored = false;
+            put.row.operation_json = op_json;
+            put.row.durable = true;
+            put.clear_documents = clear_documents;
+            put
+        });
+        let done: opencode_storage::Done = Box::new(move |res| match res {
+            Ok(()) => {}
+            Err(e) => {
+                opencode_kernel::diag_eprintln!("opencode-rune: outbox row {row_id} not saved: {e}");
+                p_err.store(true, Ordering::Release);
+                on_err(e.to_string());
+            }
+        });
+        crate::storage::with_storage(move |storage| storage.outbox().put(build, Some(done)));
+        PersistHandle { base, persist_failed }
+    }
+
+    pub(crate) fn delete_outbox_row(base: String, id: String) {
+        crate::storage::with_storage(move |storage| storage.outbox().delete(&base, &id, None));
+    }
+
+    /// Probes storage metadata in read-only mode so an empty outbox never downloads `inbox`.
+    pub(crate) fn probe_outbox_non_empty(base: String, on_hit: impl FnOnce() + Send + 'static) {
+        crate::storage::with_storage(move |storage| {
+            if let Some(rows) = storage.outbox().rows(&base) {
+                if !rows.is_empty() { on_hit(); }
+                return;
+            }
+            storage.outbox().load(Some(Box::new(move || {
+                crate::storage::with_storage(move |storage| {
+                    if storage.outbox().rows(&base).is_some_and(|rows| !rows.is_empty()) { on_hit(); }
+                });
+            })));
+        });
+    }
+
+    fn hash_bytes_sample(h: &mut FxHasher, bytes: &[u8]) {
+        bytes.len().hash(h);
+        if bytes.len() <= 4096 {
+            bytes.hash(h);
+        } else {
+            let mid = bytes.len() / 2;
+            (&bytes[..1024], &bytes[mid - 512..mid + 512], &bytes[bytes.len() - 1024..], bytes.as_ptr() as usize).hash(h);
+        }
+    }
+
+    fn hash_draft_parts(
+        h: &mut FxHasher,
+        text: &str,
+        pills: &[(Range<usize>, String)],
+        files: &[Attachment],
+        paths: &[PathAttachment],
+        context: &[ContextFile],
+        quotes: &[PromptComment],
+    ) {
+        (text, pills.len()).hash(h);
+        for (r, id) in pills { (r.start, r.end, id.as_str()).hash(h); }
+        files.len().hash(h);
+        for f in files {
+            (f.mime.as_str(), f.name.as_str(), f.media.as_deref()).hash(h);
+            hash_bytes_sample(h, f.bytes.as_ref());
+        }
+        paths.len().hash(h);
+        for p in paths {
+            (p.name.as_str(), p.mime.as_str(), p.path.as_str(), p.mentions.len()).hash(h);
+            for m in &p.mentions { (m.start, m.end, m.text.as_str()).hash(h); }
+        }
+        context.len().hash(h);
+        for c in context { (c.path.as_str(), c.start, c.end).hash(h); }
+        quotes.len().hash(h);
+        for q in quotes {
+            match q {
+                PromptComment::Quote(v) => (0u8, v.text.as_str(), v.comment.as_deref(), v.source.as_ref().map(Value::to_string)).hash(h),
+                PromptComment::File(v) => {
+                    let side = v.side.map(|d| match d { DiffSide::Deletions => 0u8, DiffSide::Additions => 1u8 });
+                    let end_side = v.end_side.map(|d| match d { DiffSide::Deletions => 0u8, DiffSide::Additions => 1u8 });
+                    let origin = v.origin.map(|o| match o { CommentOrigin::Review => 0u8, CommentOrigin::File => 1u8 });
+                    (1u8, v.path.as_str(), v.lines, side, end_side, v.comment.as_str(), v.preview.as_deref(), origin, v.id.as_deref()).hash(h);
+                }
+                PromptComment::Note(v) => (
+                    2u8, v.origin.as_str(), v.label.as_str(), v.title.as_deref(), v.subtitle.as_deref(),
+                    v.icon.as_deref(), v.subject.as_str(), v.comment.as_str(), v.href.as_deref(),
+                    v.live_subject.as_deref(), v.live_href.as_deref(),
+                ).hash(h),
+            }
+        }
+    }
+
+    pub(crate) fn composer_fingerprint(s: &App) -> u64 {
+        let mut h = FxHasher::default();
+        let entry = Entry::of(Tracked::untracked(&s.composer));
+        let attach = &s.composer_ext.attach;
+        let live_quotes = s.kernel.slots.try_untracked(&crate::quote::QUOTE).map_or_else(Vec::new, |q| {
+            (std::mem::discriminant(&q.comment), q.comment.key(), q.comment.draft().map(|d| d.text.as_str())).hash(&mut h);
+            q.quotes()
+        });
+        hash_draft_parts(&mut h, &entry.text, &entry.pills, &attach.files, &attach.paths, &attach.context, &live_quotes);
+        let secrets = crate::session::composer::secrets::capture(s);
+        secrets.len().hash(&mut h);
+        for sec in &secrets { (sec.name.as_str(), sec.scope, sec.project_id.as_deref()).hash(&mut h); }
+        if let Some(menu) = s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU) { menu.shell().hash(&mut h); }
+        if let Route::Session { id, .. } = Tracked::untracked(&s.route)
+            && let Some(ops) = s.kernel.slots.try_untracked(&QUEUE_OPS)
+            && let Some(edit) = ops.for_server(s.checkout.active_untracked()).get(id.as_str()).and_then(machine::Queue::edit)
+        {
+            (true, edit.id.as_str(), edit.draft.shell, edit.stash.shell).hash(&mut h);
+            hash_draft_parts(&mut h, &edit.draft.entry.text, &edit.draft.entry.pills, &edit.draft.files, &edit.draft.paths, &edit.draft.context, &edit.draft.quotes);
+            hash_draft_parts(&mut h, &edit.stash.entry.text, &edit.stash.entry.pills, &edit.stash.files, &edit.stash.paths, &edit.stash.context, &edit.stash.quotes);
+        } else {
+            false.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn composer_empty(s: &App) -> bool {
+        s.composer.text.is_empty()
+            && !s.composer_ext.attach.any()
+            && !s.has_any_draft_blobs()
+            && !s.kernel.slots.get(&crate::quote::QUOTE).any()
+            && crate::session::composer::secrets::capture(s).is_empty()
+    }
+
+    pub(crate) fn restore_draft_lite(s: &mut App, sent: Sent) {
+        s.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
+        s.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
+        if !composer_empty(s) { return; }
+        let caret = sent.draft.text.len();
+        sent.draft.put(&mut s.composer, caret);
+        for f in sent.files { s.composer_ext.attach.add(f); }
+        for p in sent.paths { s.composer_ext.attach.add_path(p); }
+        if let Some(prompt) = sent.prompt {
+            for quote in prompt.comments { s.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
+            if !prompt.secrets.is_empty() {
+                let key = crate::session::composer::secrets::scope_key(s);
+                crate::session::composer::secrets::restore_for(s, key, prompt.secrets);
+            }
+        }
+    }
+
+    pub(crate) fn restore_draft_if_empty(s: &mut App, session: &str, sent: Sent) -> bool {
+        let here = matches!(Tracked::untracked(&s.route), Route::Session { server, id } if id == session && same_peer_key(server, s.checkout.active_untracked()));
+        if !here || !composer_empty(s) { return false; }
+        restore_draft_lite(s, sent);
+        true
+    }
+
+    pub(crate) fn show_failed_bubble(s: &mut App, session: &str, id: &str, text_body: &str) {
+        let has_t = Tracked::untracked(&s.transcripts).contains_key(session) && !Tracked::untracked(&s.launch).cold_transcripts.contains_key(session);
+        if has_t && !Tracked::untracked(&s.transcripts).get(session).is_some_and(|t| t.contains_id(id)) {
+            let t = s.transcripts.entry(session.to_owned()).or_insert_with(|| Transcript::new(session.to_owned(), vec![]));
+            t.messages.push(Message::User { id: id.into(), text: text_body.into() });
+            t.bump_structural_rev();
+        }
+    }
+
+    pub(crate) fn finish_inbox_lite(s: &mut App, sid: &str, change: InboxChange) -> bool {
+        let seen: Vec<String> = match (s.inboxes.get(sid), s.transcripts.get(sid)) {
+            (Some(inbox), Some(t)) => inbox.items.iter().map(|i| i.id.as_str())
+                .chain(inbox.waiting_notices().map(|n| n.id.as_str()))
+                .filter(|id| t.contains_id(id)).map(str::to_owned).collect(),
+            _ => Vec::new(),
+        };
+        let delivered = {
+            let Some(inbox) = s.inboxes.get_mut(sid) else { return false };
+            if !seen.is_empty() {
+                inbox.retain_items(|i| !seen.iter().any(|id| id == &i.id));
+                inbox.settle_notices(|id| seen.iter().any(|x| x == id));
+                for id in &seen { model::forget_inbox_payload(id); }
+            }
+            inbox.take_notice_effects()
+        };
+        let notices = !delivered.is_empty();
+        for NoticeEffect::ToTranscript(n) in delivered {
+            if let Some(t) = s.transcripts.get_mut(sid) && !t.contains_id(&n.id) { t.messages.push(Message::Notice(n)); }
+        }
+        match change {
+            InboxChange::None => notices,
+            InboxChange::Changed => true,
+            InboxChange::Delivered(item) => {
+                if !item.files.is_empty() { model::set_user_files(&item.id, item.files); }
+                if let Some(t) = s.transcripts.get_mut(sid) && !t.contains_id(&item.id) {
+                    t.messages.push(Message::User { id: item.id, text: item.text.into() });
+                }
+                true
+            }
+        }
+    }
+
+    fn action_button(p: &Pal, key: &'static str, label: &'static str, on_press: fn(&mut App, &mut Tx)) -> El {
+        row().key(key).role("button").label_static(label).help(label).h(20.0).px(6.0).center().radius(4.0)
+            .hover(p.hover).press(p.pressed).focus_inset(p).on_press(on_press)
+            .child(text(label).font(UI_SMALL).color(p.text))
+    }
+
+    pub(crate) fn panel_el(p: &Pal, phase: LoadPhase, has_queued: bool, on_retry: fn(&mut App, &mut Tx), on_reload: fn(&mut App, &mut Tx)) -> El {
+        let shell = col().key("queue").w_full().max_w(dock_w()).radius(10.0).clip_soft(0.0);
+        if !has_queued { return shell.h(0.0); }
+        let inner = match phase {
+            LoadPhase::Failed { stale } => {
+                let (status, key, label, handler) = if stale {
+                    ("Update ready", "inbox-split-reload", t!("rune.plugins.reload"), on_reload)
+                } else {
+                    ("Couldn't load queue", "inbox-split-retry", t!("common.retry"), on_retry)
+                };
+                row().key("queue-split-failed").role("status").label_static(status).w_full().h(33.0).px(10.0).gap(8.0).center_y()
+                    .child(text(status).font(UI_SMALL).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate_fade())
+                    .child(action_button(p, key, label, handler))
+            }
+            LoadPhase::Idle | LoadPhase::Requested { .. } | LoadPhase::Initialized => row()
+                .key("queue-split-loading").role("status").label_static(t!("common.loading")).w_full().h(33.0).px(10.0).center_y()
+                .child(skeleton_bar(p, 160.0, 10.0, 0.55).grow(1.0).shrink().min_w(24.0)),
+        };
+        shell.role("list").label_static(t!("rune.queue.label")).mb(-12.0).fill(p.bg_base)
+            .box_shadow(Pal::ring_in(p.border)).transition(Transition::none()).pt(6.0).pb(18.0).child(inner)
+    }
+
+    pub(crate) fn footer_el(p: &Pal, id: &str, phase: LoadPhase, sending_ok: bool, on_retry: fn(&mut App, &mut Tx), on_reload: fn(&mut App, &mut Tx)) -> Option<El> {
+        match phase {
+            LoadPhase::Failed { stale } => {
+                let (status, key, label, handler) = if stale {
+                    ("Update ready", "inbox-footer-reload", t!("rune.plugins.reload"), on_reload)
+                } else {
+                    ("Couldn't load", "inbox-footer-retry", t!("common.retry"), on_retry)
+                };
+                Some(with_prefixed_key("send-status-", id, |k| row().key(k)).h(20.0).gap(8.0).center_y()
+                    .child(text(status).font(UI_SMALL).color(p.faint)).child(action_button(p, key, label, handler)))
+            }
+            LoadPhase::Requested { .. } if sending_ok => Some(
+                with_prefixed_key("send-status-", id, |k| row().key(k)).h(20.0).gap(8.0).center_y()
+                    .child(text(t!("rune.sendFailed.sending")).font(UI_SMALL).color(p.faint)),
+            ),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn alternate_hint_fallback<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
+        let word = if steer { t!("ui.promptInput.steer") } else { t!("ui.promptInput.queue") };
+        let labels = opencode_ui::keymap::Bind::SubmitAlternate.keycaps();
+        let keys = if labels.is_empty() { 0.0 } else { 6.0 + opencode_ui::keycap::chord_width(&labels, opencode_ui::keycap::Size::Sm) };
+        let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+        let tier = rune::memo::layout_with(room_key, move |r| if r[2] < width { 0u8 } else if sm && r[2] >= width + keys { 2u8 } else { 1u8 })
+            .unwrap_or(if sm { 2 } else { 1 });
+        let shown = match tier { 0 => return None, 2 => labels, _ => Vec::new() };
+        let hint = row().key("alternate-delivery").role("button").label_static(word).h(24.0).px(6.0).mr(10.0).gap(6.0)
+            .center_y().radius(4.0).hover(p.hover).press(p.pressed).transition(Transition::opacity())
+            .on_press(|s: &mut H, tx: &mut Tx| QueueHost::submit_alternate(s, tx))
+            .child(text(word).font(UI_MED).color(p.faint))
+            .children((!shown.is_empty()).then(|| opencode_ui::keycap::chord(p, &shown, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row)));
+        Some(if has_queue {
+            hint.help(word).help_keys(opencode_ui::keymap::Bind::SubmitAlternate.keycaps())
+                .help_row(t!("session.queue.first")).help_keys(opencode_ui::keymap::Bind::SubmitFirst.keycaps()).help_above()
+        } else if steer {
+            hint.help(t!("ui.promptInput.steerHint")).help_above()
+        } else {
+            hint
+        })
+    }
 }

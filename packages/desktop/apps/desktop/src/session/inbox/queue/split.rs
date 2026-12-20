@@ -28,6 +28,10 @@ use crate::surfaces::split::LoadPhase;
 pub(crate) static INBOX_SPLIT: Slot<InboxSplit> = Slot::new_untracked_mut();
 
 type CardCaption = Box<dyn Fn(&Pal) -> El>;
+type SettleResult = Result<(), Option<WireError>>;
+type QueueSettledFn = fn(&mut App, &str, u32, SettleResult, Option<&mut Tx>);
+type EnqueueTarget = Option<(String, Live<f32>)>;
+type EnqueueTargetFn = fn(&mut App, &str, &str, &mut Tx) -> EnqueueTarget;
 
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("inbox")]`.
 #[derive(Clone, Copy)]
@@ -48,7 +52,7 @@ pub(crate) struct InboxModule {
     unwithdraw: fn(&mut App, &str, Removed),
     undo_queued: fn(&mut App, &str, &str),
     reorder_queued: fn(&mut App, &str, Vec<String>),
-    queue_settled: fn(&mut App, &str, u32, Result<(), Option<WireError>>, Option<&mut Tx>),
+    queue_settled: QueueSettledFn,
     poll_timers: fn(&mut App, &mut Tx) -> bool,
     poll_timers_parked: fn(&mut App, &mut Tx) -> bool,
     rows: fn(&App, &str) -> Vec<machine::Row>,
@@ -56,7 +60,7 @@ pub(crate) struct InboxModule {
     dismiss_row: fn(&App, &str, Option<&mut Tx>),
     flush_descents: fn(&mut App, &mut Tx) -> bool,
     launch_row_steer: fn(&App, &str, &str, &str, &str, &mut Tx),
-    enqueue_target: fn(&mut App, &str, &str, &mut Tx) -> Option<(String, Live<f32>)>,
+    enqueue_target: EnqueueTargetFn,
     enqueue_card: fn(&mut App, &str, &str, &str, CardCaption, &mut Tx),
     edit_queued: fn(&mut App, &str, &str) -> bool,
     confirm_edit: fn(&mut App, bool) -> ConfirmedEdit,
@@ -95,7 +99,7 @@ pub(crate) struct InboxModule {
 /// Per-window loader slot and split coordination state stored in [`INBOX_SPLIT`].
 pub(crate) struct InboxSplit {
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
-    slot: SplitSlot<InboxModule>,
+    pub(crate) slot: SplitSlot<InboxModule>,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     pub(crate) phase: LoadPhase,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -153,7 +157,7 @@ fn build_module() -> InboxModule {
         launch_row_steer: |s, sid, from, id, target, tx| opencode_feature_inbox::queue::launch_row_steer(s, sid, from, id, target, tx),
         enqueue_target: |s, sid, id, tx| opencode_feature_inbox::queue::view::enqueue_target(s, sid, id, tx),
         enqueue_card: |s, sid, prompt, file, caption, tx| {
-            opencode_feature_inbox::queue::transfer::enqueue_card(s, sid, prompt, file, move |p| caption(p), tx);
+            opencode_feature_inbox::queue::transfer::enqueue_card(s, sid, prompt, file, caption, tx);
         },
         edit_queued: |s, sid, id| opencode_feature_inbox::queue::edit_queued(s, sid, id),
         confirm_edit: |s, alt| opencode_feature_inbox::queue::confirm_edit(s, alt),
@@ -238,6 +242,11 @@ pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
     lazy::cancel_for_sessions(s, server, ids);
 }
 
+/// Captures the post-restore composer fingerprint for a deferred `Draft` start once `send.rs` has
+/// returned stripped `paths` and `context` back into the composer (or drops it when disallowed).
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn seal_replay_start(s: &mut App, allow: bool) { lazy::seal_replay_start(s, allow); }
+
 macro_rules! dispatch {
     ($s:expr, $field:ident ( $($arg:expr),* $(,)? )) => {{
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -259,7 +268,7 @@ pub(super) fn dismiss_row(s: &App, sid: &str, tx: Option<&mut Tx>) { dispatch!(s
 pub(super) fn flush_descents(s: &mut App, tx: &mut Tx) -> bool { dispatch!(s, flush_descents(s, tx), false) }
 pub(super) fn first_steerable(s: &App, sid: &str) -> Option<machine::Row> { dispatch!(s, first_steerable(s, sid), None) }
 pub(super) fn launch_row_steer(s: &App, sid: &str, from: &str, id: &str, target: &str, tx: &mut Tx) { dispatch!(s, launch_row_steer(s, sid, from, id, target, tx), tx.instant()) }
-pub(super) fn enqueue_target(s: &mut App, sid: &str, id: &str, tx: &mut Tx) -> Option<(String, Live<f32>)> { dispatch!(s, enqueue_target(s, sid, id, tx), None) }
+pub(super) fn enqueue_target(s: &mut App, sid: &str, id: &str, tx: &mut Tx) -> EnqueueTarget { dispatch!(s, enqueue_target(s, sid, id, tx), None) }
 pub(super) fn enqueue_card(s: &mut App, sid: &str, prompt: &str, file: &str, caption: impl Fn(&Pal) -> El + 'static, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().enqueue_card)(s, sid, prompt, file, Box::new(caption), tx);
@@ -281,7 +290,7 @@ pub(super) fn withdraw(s: &mut App, sid: &str, id: &str, tx: &mut Tx) { dispatch
 pub(super) fn unwithdraw(s: &mut App, sid: &str, removed: Removed) { dispatch!(s, unwithdraw(s, sid, removed), crate::send_failed::split::unwithdraw(s, sid, removed)) }
 pub(super) fn undo_queued(s: &mut App, sid: &str, id: &str) { dispatch!(s, undo_queued(s, sid, id), crate::send_failed::split::queue_draft_op(s, sid, id, false, None)) }
 pub(super) fn reorder_queued(s: &mut App, sid: &str, ids: Vec<String>) { dispatch!(s, reorder_queued(s, sid, ids), crate::send_failed::split::reorder_queued(s, sid, ids)) }
-pub(super) fn queue_settled(s: &mut App, sid: &str, attempt: u32, res: Result<(), Option<WireError>>, tx: Option<&mut Tx>) { dispatch!(s, queue_settled(s, sid, attempt, res, tx)) }
+pub(super) fn queue_settled(s: &mut App, sid: &str, attempt: u32, res: SettleResult, tx: Option<&mut Tx>) { dispatch!(s, queue_settled(s, sid, attempt, res, tx)) }
 pub(super) fn poll_timers(s: &mut App, tx: &mut Tx) -> bool { dispatch!(s, poll_timers(s, tx), false) }
 pub(super) fn poll_timers_parked(s: &mut App, tx: &mut Tx) -> bool { dispatch!(s, poll_timers_parked(s, tx), false) }
 pub(super) fn edit_queued(s: &mut App, sid: &str, id: &str) -> bool { dispatch!(s, edit_queued(s, sid, id), crate::send_failed::split::edit_queued(s, sid, id)) }
@@ -306,7 +315,7 @@ pub(crate) fn release_prepared(s: &mut App, id: &str, dir: Option<String>) { dis
 pub(crate) fn enqueue_prompt(s: &mut App, sent: Sent, w: Write) -> bool { dispatch!(s, enqueue_prompt(s, sent, w), crate::send_failed::split::enqueue_prompt(s, sent, w)) }
 pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool { dispatch!(s, tick_outbox(s, tx), crate::send_failed::split::tick_outbox(s, tx)) }
 pub(crate) fn pump_outbox(s: &mut App) -> bool { dispatch!(s, pump_outbox(s), crate::send_failed::split::pump_outbox(s)) }
-pub(crate) fn restore_draft(s: &mut App, sent: Sent) { dispatch!(s, restore_draft(s, sent), crate::send_failed::split::restore_draft_lite(s, sent)) }
+pub(crate) fn restore_draft(s: &mut App, sent: Sent) { dispatch!(s, restore_draft(s, sent), crate::send_failed::fallback::restore_draft_lite(s, sent)) }
 pub(crate) fn retry_restored(s: &mut App) -> bool { dispatch!(s, retry_restored(s), false) }
 pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) { dispatch!(s, outbox_action(s, id, action), crate::send_failed::split::outbox_action(s, id, action)) }
 pub(crate) fn newest_send(s: &App, before: Option<&str>) -> Option<String> { dispatch!(s, newest_send(s, before), crate::send_failed::split::newest_send(s, before)) }
@@ -317,11 +326,11 @@ pub(crate) fn footer_version(s: &App, id: &str) -> u64 { dispatch!(s, footer_ver
 pub(crate) mod lazy {
     use std::cell::Cell;
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use opencode_feature_inbox::queue::Removed;
-    use opencode_feature_inbox::send_failed::{self, Phase, Sent};
+    use opencode_feature_inbox::send_failed::{self, Sent};
     use opencode_kit::client::Write;
     use opencode_kit::servers::ServerKey;
     use opencode_kit::wire_error::WireError;
@@ -329,7 +338,11 @@ pub(crate) mod lazy {
 
     use super::{INBOX_SPLIT, InboxModule};
     use crate::jobs::Apply;
-    use crate::send_failed::split::{composer_fingerprint, restore_draft_if_empty};
+    use crate::send_failed::fallback::composer_fingerprint;
+    use crate::send_failed::split::{
+        CancelledEntry, ServerOrigin, WakeGate, fail_pending_stale, sync_wake_timer,
+        with_server_or_active,
+    };
     use crate::servers::runtime::same_peer_key;
     use crate::surfaces::split::{
         ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, slot_failed_stale,
@@ -337,38 +350,30 @@ pub(crate) mod lazy {
     };
     use crate::{App, Route};
 
-    #[derive(Default)]
-    struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64 }
-
-    impl WakeGate {
-        fn arm(&self, bits: u64) -> Option<u64> {
-            if self.armed_gen.load(Ordering::Acquire) != 0 && self.bits.load(Ordering::Acquire) == bits { return None; }
-            let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
-            self.bits.store(bits, Ordering::Release);
-            self.armed_gen.store(id, Ordering::Release);
-            Some(id)
-        }
-        fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); }
-        fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
-    }
-
     #[derive(Clone, Copy)]
     pub(crate) enum ItemOp { SteerFirst, Steer, QueuePending, Withdraw }
 
     #[derive(Clone, Copy)]
     pub(crate) enum SendOp { Admitted, Accept }
 
-    pub(crate) struct PendingSend { pub(crate) origin: ActionOrigin, pub(crate) server: ServerKey, pub(crate) sent: Sent, pub(crate) write: Write, pub(crate) admitted: bool, pub(crate) first: bool }
-    pub(crate) struct PendingFirst { pub(crate) origin: ActionOrigin, pub(crate) server: ServerKey, pub(crate) session: String, pub(crate) id: String, pub(crate) after: Vec<String>, pub(crate) force: bool }
+    pub(crate) struct PendingSend {
+        pub(crate) origin: ServerOrigin, pub(crate) sent: Sent, pub(crate) write: Write,
+        pub(crate) admitted: bool, pub(crate) first: bool, pub(crate) durable_base: Option<String>,
+        pub(crate) seq: i64, pub(crate) persist_failed: Arc<AtomicBool>,
+    }
+    pub(crate) struct PendingFirst {
+        pub(crate) origin: ServerOrigin, pub(crate) session: String, pub(crate) session_known: bool,
+        pub(crate) session_dir: Option<String>, pub(crate) id: String, pub(crate) after: Vec<String>,
+        pub(crate) force: bool,
+    }
     pub(crate) struct PendingItem { pub(crate) origin: ActionOrigin, pub(crate) session: String, pub(crate) id: String, pub(crate) op: ItemOp }
     pub(crate) struct PendingDraft { pub(crate) origin: ActionOrigin, pub(crate) session: String, pub(crate) id: String, pub(crate) draft_fp: u64, pub(crate) edit: bool }
-    pub(crate) struct PendingReorder { pub(crate) origin: ActionOrigin, pub(crate) session: String, pub(crate) ids: Vec<String> }
-    pub(crate) struct PendingUnwithdraw { pub(crate) origin: ActionOrigin, pub(crate) server: ServerKey, pub(crate) session: String, pub(crate) removed: Removed, pub(crate) draft_fp: u64 }
-    pub(crate) struct PendingReplayStart { pub(crate) origin: ActionOrigin, pub(crate) draft_fp: u64 }
-    pub(crate) struct PendingSendFailed { pub(crate) origin: ActionOrigin, pub(crate) server: ServerKey, pub(crate) id: String, pub(crate) error: WireError }
-    pub(crate) struct PendingSendId { pub(crate) origin: ActionOrigin, pub(crate) server: ServerKey, pub(crate) id: String, pub(crate) op: SendOp }
-    pub(crate) struct PendingOutboxAction { pub(crate) origin: ActionOrigin, pub(crate) server: ServerKey, pub(crate) id: String, pub(crate) action: String }
+    pub(crate) struct PendingReorder { pub(crate) origin: ActionOrigin, pub(crate) session: String, pub(crate) revision: u64, pub(crate) expected_order: Vec<String>, pub(crate) ids: Vec<String> }
+    pub(crate) struct PendingUnwithdraw { pub(crate) origin: ServerOrigin, pub(crate) session: String, pub(crate) session_known: bool, pub(crate) session_dir: Option<String>, pub(crate) removed: Removed, pub(crate) draft_fp: u64 }
+    pub(crate) struct PendingReplayStart { pub(crate) origin: ActionOrigin, pub(crate) draft_fp: Option<u64> }
+    pub(crate) struct PendingSendFailed { pub(crate) origin: ServerOrigin, pub(crate) id: String, pub(crate) error: WireError }
+    pub(crate) struct PendingSendId { pub(crate) origin: ServerOrigin, pub(crate) id: String, pub(crate) op: SendOp }
+    pub(crate) struct PendingOutboxAction { pub(crate) origin: ServerOrigin, pub(crate) id: String, pub(crate) action: String }
 
     pub(crate) enum PendingAction {
         Send(Box<PendingSend>),
@@ -387,18 +392,32 @@ pub(crate) mod lazy {
         fn is_durable(&self) -> bool {
             matches!(self, Self::Send(_) | Self::First(_) | Self::Unwithdraw(_) | Self::SendFailed(_) | Self::SendId(_))
         }
-        fn origin(&self) -> &ActionOrigin {
+        fn token_alive(&self) -> bool {
             match self {
-                Self::Send(x) => &x.origin,
-                Self::First(x) => &x.origin,
-                Self::Item(x) => &x.origin,
-                Self::Draft(x) => &x.origin,
-                Self::Reorder(x) => &x.origin,
-                Self::Unwithdraw(x) => &x.origin,
-                Self::ReplayStart(x) => &x.origin,
-                Self::SendFailed(x) => &x.origin,
-                Self::SendId(x) => &x.origin,
-                Self::OutboxAction(x) => &x.origin,
+                Self::Send(x) => x.origin.token_alive(),
+                Self::First(x) => x.origin.token_alive(),
+                Self::Unwithdraw(x) => x.origin.token_alive(),
+                Self::SendFailed(x) => x.origin.token_alive(),
+                Self::SendId(x) => x.origin.token_alive(),
+                Self::OutboxAction(x) => x.origin.token_alive(),
+                Self::Item(x) => x.origin.token_alive(),
+                Self::Draft(x) => x.origin.token_alive(),
+                Self::Reorder(x) => x.origin.token_alive(),
+                Self::ReplayStart(x) => x.origin.token_alive(),
+            }
+        }
+        fn belongs_to_server(&self, key: &ServerKey) -> bool {
+            match self {
+                Self::Send(x) => x.origin.belongs_to_server(key),
+                Self::First(x) => x.origin.belongs_to_server(key),
+                Self::Unwithdraw(x) => x.origin.belongs_to_server(key),
+                Self::SendFailed(x) => x.origin.belongs_to_server(key),
+                Self::SendId(x) => x.origin.belongs_to_server(key),
+                Self::OutboxAction(x) => x.origin.belongs_to_server(key),
+                Self::Item(x) => x.origin.belongs_to_server(key),
+                Self::Draft(x) => x.origin.belongs_to_server(key),
+                Self::Reorder(x) => x.origin.belongs_to_server(key),
+                Self::ReplayStart(x) => x.origin.belongs_to_server(key),
             }
         }
         fn session(&self) -> Option<&str> {
@@ -417,23 +436,16 @@ pub(crate) mod lazy {
     #[derive(Default)]
     pub(crate) struct State {
         pub(crate) schedule_poll: Option<Waker>,
-        wake_gate: Arc<WakeGate>,
+        pub(crate) wake_gate: Arc<WakeGate>,
         pub(crate) probe_hit: Arc<AtomicBool>,
         pub(crate) opened_outbox: Vec<ServerKey>,
         pub(crate) probed_outbox: Vec<(ServerKey, String)>,
+        pub(crate) cancelled_outbox: Vec<CancelledEntry>,
         pub(crate) pending: VecDeque<PendingAction>,
         pub(crate) last_sent_id: Option<String>,
         explicit_request: bool,
         failure_toast_shown: bool,
         pub(crate) view_requested: Cell<bool>,
-    }
-
-    fn with_server_or_active(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App)) {
-        if same_peer_key(s.checkout.active_untracked(), key) {
-            f(s);
-        } else {
-            let _ = crate::servers::runtime::with_server(s, key, f);
-        }
     }
 
     pub(crate) fn push_non_send(queue: &mut VecDeque<PendingAction>, action: PendingAction) {
@@ -464,12 +476,8 @@ pub(crate) mod lazy {
             let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
             st.lazy.schedule_poll = Some(Arc::clone(&schedule));
             st.slot.set_waker(Arc::clone(&schedule));
-            st.slot.is_loading()
-                || st.slot.is_waiting_retry()
-                || st.phase.is_requested()
-                || st.lazy.probe_hit.load(Ordering::Acquire)
-                || st.slot.value().is_some()
-                || st.slot.is_failed()
+            st.slot.is_loading() || st.slot.is_waiting_retry() || st.phase.is_requested()
+                || st.lazy.probe_hit.load(Ordering::Acquire) || st.slot.value().is_some() || st.slot.is_failed()
         };
         if run_now { schedule(); }
     }
@@ -480,31 +488,6 @@ pub(crate) mod lazy {
         } else {
             s.later(Box::new(|app: &mut App, tx: &mut Tx| { poll_load(app, tx); }));
         }
-    }
-
-    fn sync_wake_timer(s: &App, now: f64) {
-        let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) else { return };
-        let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else { st.lazy.wake_gate.disarm(); return };
-        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-        let Some(id) = st.lazy.wake_gate.arm(due.to_bits()) else { return };
-        let gate = Arc::clone(&st.lazy.wake_gate);
-        let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
-        let mut scheduled = false;
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            if let Ok(tfn) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-                && let Ok(f) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(tfn)
-                && f.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-            {
-                scheduled = true;
-                return;
-            }
-            drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
-        });
-        if !scheduled { return; }
-        wasm_bindgen_futures::spawn_local(async move {
-            drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-            if gate.take_fired(id) { schedule(); }
-        });
     }
 
     pub(crate) fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
@@ -541,7 +524,7 @@ pub(crate) mod lazy {
         if need_later {
             schedule_poll_now(s);
         } else if let Some(tx) = tx {
-            if settled { poll_load(s, tx); } else { sync_wake_timer(s, tx.clock()); if changed { wake_app(s); } }
+            if settled { poll_load(s, tx); } else { sync_wake_timer(s, tx); if changed { wake_app(s); } }
         }
     }
 
@@ -549,16 +532,35 @@ pub(crate) mod lazy {
     pub(crate) fn reload_or_toast(s: &mut App, tx: &mut Tx) { tx.instant(); if !reload_browser_page() { toast_load_failure(s, "Outbox", true); } }
     pub(crate) fn is_stale(s: &App) -> bool { s.kernel.slots.try_untracked(&INBOX_SPLIT).is_some_and(|st| matches!(st.phase, LoadPhase::Failed { stale: true })) }
 
-    pub(crate) fn take_pending_send(s: &mut App, id: &str) -> Option<String> {
-        let session = {
+    pub(crate) fn take_pending_send_entry(s: &mut App, id: &str) -> Option<PendingSend> {
+        let entry = {
             let st = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT)?;
             let pos = st.lazy.pending.iter().position(|a| matches!(a, PendingAction::Send(x) if x.sent.id == id))?;
-            let session = match st.lazy.pending.remove(pos) { Some(PendingAction::Send(x)) => x.sent.session, _ => return None };
+            let entry = match st.lazy.pending.remove(pos) { Some(PendingAction::Send(x)) => *x, _ => return None };
             if st.lazy.last_sent_id.as_deref() == Some(id) { st.lazy.last_sent_id = None; }
-            session
+            entry
         };
         s.kernel.slots.touch(&INBOX_SPLIT);
-        Some(session)
+        Some(entry)
+    }
+
+    pub(crate) fn take_pending_send(s: &mut App, id: &str) -> Option<String> {
+        take_pending_send_entry(s, id).map(|e| e.sent.session)
+    }
+
+    pub(super) fn seal_replay_start(s: &mut App, allow: bool) {
+        let fp = (allow && matches!(Tracked::untracked(&s.route), Route::Draft(_))).then(|| composer_fingerprint(s));
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
+        if let Some(fp) = fp {
+            for action in st.lazy.pending.iter_mut().rev() {
+                if let PendingAction::ReplayStart(req) = action && req.draft_fp.is_none() {
+                    req.draft_fp = Some(fp);
+                    return;
+                }
+            }
+        } else {
+            st.lazy.pending.retain(|a| !matches!(a, PendingAction::ReplayStart(req) if req.draft_fp.is_none()));
+        }
     }
 
     pub(super) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
@@ -566,21 +568,21 @@ pub(crate) mod lazy {
             Some(st) => {
                 let probe = st.phase == LoadPhase::Idle && st.lazy.probe_hit.load(Ordering::Acquire) && !st.lazy.opened_outbox.is_empty();
                 let needs = st.slot.is_loading() || st.slot.is_waiting_retry() || st.phase.is_requested() || probe;
-                let prune = !needs && st.lazy.pending.iter().any(|a| !a.origin().token_alive());
+                let prune = !needs && st.lazy.pending.iter().any(|a| !a.token_alive());
                 (needs, prune)
             }
             None => (false, false),
         };
         if !needs_step {
             if prune_tokens && let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) {
-                st.lazy.pending.retain(|a| a.origin().token_alive());
+                st.lazy.pending.retain(PendingAction::token_alive);
                 s.kernel.slots.touch(&INBOX_SPLIT);
                 return true;
             }
             return false;
         }
         enum Outcome { Pending, Failed { stale: bool, show_toast: bool }, Ready { became_ready: bool } }
-        struct PollStep { changed: bool, outcome: Outcome, module: Option<InboxModule>, pending: VecDeque<PendingAction>, opened: Vec<ServerKey>, probe_hit: bool }
+        struct PollStep { changed: bool, outcome: Outcome, module: Option<InboxModule>, pending: VecDeque<PendingAction>, opened: Vec<ServerKey>, cancelled: Vec<CancelledEntry>, probe_hit: bool }
         let step = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
             st.lazy.view_requested.set(false);
@@ -602,15 +604,16 @@ pub(crate) mod lazy {
                 st.lazy.last_sent_id = None;
                 let pending = std::mem::take(&mut st.lazy.pending);
                 let opened = if became_ready { std::mem::take(&mut st.lazy.opened_outbox) } else { Vec::new() };
+                let cancelled = if became_ready { std::mem::take(&mut st.lazy.cancelled_outbox) } else { Vec::new() };
                 let probe_hit = st.lazy.probe_hit.swap(false, Ordering::AcqRel);
-                PollStep { changed: changed || became_ready || !pending.is_empty(), outcome: Outcome::Ready { became_ready }, module: Some(module), pending, opened, probe_hit }
+                PollStep { changed: changed || became_ready || !pending.is_empty(), outcome: Outcome::Ready { became_ready }, module: Some(module), pending, opened, cancelled, probe_hit }
             } else if let Some(stale) = slot_failed_stale(&st.slot) {
                 st.lazy.wake_gate.disarm();
                 let pending = if stale {
                     st.lazy.probe_hit.store(false, Ordering::Release);
                     std::mem::take(&mut st.lazy.pending)
                 } else {
-                    st.lazy.pending.retain(|a| a.is_durable() && a.origin().token_alive());
+                    st.lazy.pending.retain(|a| a.is_durable() && a.token_alive());
                     VecDeque::new()
                 };
                 let same_failure = st.phase == LoadPhase::Failed { stale };
@@ -626,15 +629,15 @@ pub(crate) mod lazy {
                     changed = true;
                     Outcome::Failed { stale, show_toast }
                 };
-                PollStep { changed: changed || !pending.is_empty(), outcome, module: None, pending, opened: Vec::new(), probe_hit: false }
+                PollStep { changed: changed || !pending.is_empty(), outcome, module: None, pending, opened: Vec::new(), cancelled: Vec::new(), probe_hit: false }
             } else {
-                st.lazy.pending.retain(|a| a.origin().token_alive());
-                PollStep { changed, outcome: Outcome::Pending, module: None, pending: VecDeque::new(), opened: Vec::new(), probe_hit: false }
+                st.lazy.pending.retain(PendingAction::token_alive);
+                PollStep { changed, outcome: Outcome::Pending, module: None, pending: VecDeque::new(), opened: Vec::new(), cancelled: Vec::new(), probe_hit: false }
             }
         };
         if step.changed { s.kernel.slots.touch(&INBOX_SPLIT); }
         match step.outcome {
-            Outcome::Pending => { sync_wake_timer(s, tx.clock()); step.changed }
+            Outcome::Pending => { sync_wake_timer(s, tx); step.changed }
             Outcome::Failed { stale, show_toast } => {
                 if stale && !step.pending.is_empty() { fail_pending_stale(s, step.pending); }
                 if show_toast { toast_load_failure(s, "Outbox", stale); }
@@ -642,59 +645,44 @@ pub(crate) mod lazy {
             }
             Outcome::Ready { became_ready } => {
                 let Some(module) = step.module else { return step.changed };
-                if became_ready { init_loaded(s, module, step.opened, step.probe_hit); }
+                if became_ready { init_loaded(s, module, &step.opened, step.cancelled); }
                 let mut replayed = false;
                 for action in step.pending {
                     let ran = replay_action(s, module, action, tx);
                     replayed = replayed || ran;
+                }
+                if became_ready && step.probe_hit {
+                    for key in &step.opened {
+                        with_server_or_active(s, key, |s| { let _ = (module.poll_sends)(s); (module.show_outbox)(s); let _ = (module.pump_outbox)(s); });
+                    }
                 }
                 step.changed || became_ready || replayed
             }
         }
     }
 
-    fn init_loaded(s: &mut App, m: InboxModule, opened: Vec<ServerKey>, probe_hit: bool) {
+    fn init_loaded(s: &mut App, m: InboxModule, opened: &[ServerKey], cancelled: Vec<CancelledEntry>) {
         for key in opened {
-            with_server_or_active(s, &key, |s| {
-                (m.open_outbox)(s);
-                (m.listen_outbox)(s);
-                if probe_hit {
-                    let _ = (m.poll_sends)(s);
-                    (m.show_outbox)(s);
-                    let _ = (m.pump_outbox)(s);
-                }
-            });
+            with_server_or_active(s, key, |s| { (m.open_outbox)(s); (m.listen_outbox)(s); });
         }
-    }
-
-    fn fail_pending_stale(s: &mut App, pending: VecDeque<PendingAction>) {
-        let mut restored_any = false;
-        for action in pending {
-            let PendingAction::Send(send) = action else { continue };
-            let PendingSend { origin, server, sent, .. } = *send;
-            if !origin.token_alive() { continue; }
-            let mut did_restore = false;
-            with_server_or_active(s, &server, |s| {
-                if !origin.matches_server(s) { return; }
-                let session = sent.session.clone();
-                if sent.inbox && let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&sent.id); }
-                let mut entry = s.unsent.take(&sent.id).unwrap_or_else(|| sent.clone());
-                did_restore = !restored_any && restore_draft_if_empty(s, &session, sent);
-                entry.phase = Phase::Failed { why: "Reload to send".into(), restored: did_restore };
-                s.unsent.note(entry);
+        // Install unloaded cancellations into `Store::Reading`'s fence before draining any snapshot.
+        for c in cancelled {
+            with_server_or_active(s, &c.server, |s| {
+                let data = serde_json::json!({ "inboxID": c.id });
+                let _ = (m.apply_inbox)(s, "session.inbox.cancelled", &data, &c.session);
             });
-            restored_any = restored_any || did_restore;
         }
     }
 
     fn replay_action(s: &mut App, m: InboxModule, action: PendingAction, tx: &mut Tx) -> bool {
-        if !action.origin().token_alive() { return false; }
+        if !action.token_alive() { return false; }
         let mut ran = false;
         match action {
             PendingAction::Send(send) => {
-                let PendingSend { origin, server, sent, write, admitted, first } = *send;
-                with_server_or_active(s, &server, |s| {
-                    if !origin.matches_server(s) { return; }
+                let PendingSend { origin, sent, write, admitted, first, persist_failed, .. } = *send;
+                if persist_failed.load(Ordering::Acquire) { return false; }
+                with_server_or_active(s, &origin.server, |s| {
+                    if !origin.matches_checkout(s) { return; }
                     let id = sent.id.clone();
                     let session = sent.session.clone();
                     let ok = if admitted && first { (m.enqueue_prompt_first)(s, sent, write) } else { (m.enqueue_prompt)(s, sent, write) };
@@ -706,9 +694,12 @@ pub(crate) mod lazy {
                 });
             }
             PendingAction::First(f) => {
-                let PendingFirst { origin, server, session, id, after, force } = *f;
-                with_server_or_active(s, &server, |s| {
-                    if origin.matches_target_session(s, &session) { (m.first_queued)(s, &session, &id, after, force); ran = true; }
+                let PendingFirst { origin, session, session_known, session_dir, id, after, force } = *f;
+                with_server_or_active(s, &origin.server, |s| {
+                    if origin.matches_checkout_session(s, &session, session_known, session_dir.as_deref()) {
+                        (m.first_queued)(s, &session, &id, after, force);
+                        ran = true;
+                    }
                 });
             }
             PendingAction::Item(a) => if a.origin.matches_target_session(s, &a.session) {
@@ -725,41 +716,45 @@ pub(crate) mod lazy {
             },
             PendingAction::Reorder(r) => if r.origin.matches_target_session(s, &r.session)
                 && Tracked::untracked(&s.inboxes).get(&r.session).is_some_and(|ib| {
-                    ib.queued().count() == r.ids.len() && r.ids.iter().all(|id| ib.queued().any(|i| &i.id == id))
+                    ib.revision() == r.revision
+                        && ib.queued().map(|i| i.id.as_str()).eq(r.expected_order.iter().map(String::as_str))
                 })
             {
                 (m.reorder_queued)(s, &r.session, r.ids);
                 ran = true;
             },
             PendingAction::Unwithdraw(u) => {
-                let PendingUnwithdraw { origin, server, session, removed, draft_fp } = *u;
-                with_server_or_active(s, &server, |s| {
-                    if origin.matches_target_session(s, &session) && (s.busy(&session) || composer_fingerprint(s) == draft_fp) {
+                let PendingUnwithdraw { origin, session, session_known, session_dir, removed, draft_fp } = *u;
+                with_server_or_active(s, &origin.server, |s| {
+                    if origin.matches_checkout_session(s, &session, session_known, session_dir.as_deref())
+                        && (s.busy(&session) || composer_fingerprint(s) == draft_fp)
+                    {
                         (m.unwithdraw)(s, &session, removed);
                         ran = true;
                     }
                 });
             }
-            PendingAction::ReplayStart(r) => if r.origin.matches_foreground(s)
-                && composer_fingerprint(s) == r.draft_fp
+            PendingAction::ReplayStart(r) => if let Some(fp) = r.draft_fp
+                && r.origin.matches_foreground(s)
+                && composer_fingerprint(s) == fp
                 && matches!(Tracked::untracked(&s.route), Route::Draft(_))
             {
                 s.submit(false, tx);
                 ran = true;
             },
             PendingAction::SendFailed(f) => {
-                let PendingSendFailed { origin, server, id, error } = *f;
-                with_server_or_active(s, &server, |s| { if origin.matches_server(s) { ran = (m.send_failed)(s, &id, &error); } });
+                let PendingSendFailed { origin, id, error } = *f;
+                with_server_or_active(s, &origin.server, |s| { if origin.matches_checkout(s) { ran = (m.send_failed)(s, &id, &error); } });
             }
             PendingAction::SendId(x) => {
-                let PendingSendId { origin, server, id, op } = *x;
-                with_server_or_active(s, &server, |s| {
-                    if origin.matches_server(s) { ran = match op { SendOp::Admitted => (m.admitted_send)(s, &id), SendOp::Accept => (m.accept_send)(s, &id) }; }
+                let PendingSendId { origin, id, op } = *x;
+                with_server_or_active(s, &origin.server, |s| {
+                    if origin.matches_checkout(s) { ran = match op { SendOp::Admitted => (m.admitted_send)(s, &id), SendOp::Accept => (m.accept_send)(s, &id) }; }
                 });
             }
             PendingAction::OutboxAction(a) => {
-                let PendingOutboxAction { origin, server, id, action } = *a;
-                with_server_or_active(s, &server, |s| { if origin.matches_server(s) && s.unsent.durable(&id).is_some() { (m.outbox_action)(s, &id, &action); ran = true; } });
+                let PendingOutboxAction { origin, id, action } = *a;
+                with_server_or_active(s, &origin.server, |s| { if origin.matches_checkout(s) && s.unsent.durable(&id).is_some() { (m.outbox_action)(s, &id, &action); ran = true; } });
             }
         }
         ran
@@ -769,15 +764,16 @@ pub(crate) mod lazy {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
         st.lazy.opened_outbox.retain(|k| !same_peer_key(k, server));
         st.lazy.probed_outbox.retain(|(k, _)| !same_peer_key(k, server));
+        st.lazy.cancelled_outbox.retain(|c| !same_peer_key(&c.server, server));
         let before = st.lazy.pending.len();
-        st.lazy.pending.retain(|a| !a.origin().belongs_to_server(server));
+        st.lazy.pending.retain(|a| !a.belongs_to_server(server));
         if st.lazy.pending.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
     }
 
     pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
         let before = st.lazy.pending.len();
-        st.lazy.pending.retain(|a| !(a.origin().belongs_to_server(server) && a.session().is_some_and(|sid| ids.iter().any(|x| x == sid))));
+        st.lazy.pending.retain(|a| !(a.belongs_to_server(server) && a.session().is_some_and(|sid| ids.iter().any(|x| x == sid))));
         if st.lazy.pending.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
     }
 }
