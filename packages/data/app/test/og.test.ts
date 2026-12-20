@@ -178,7 +178,6 @@ describe("comparison cards", () => {
       models: [
         {
           name: "Inkling 2 Small",
-          lab: { name: "Thinking Machines", icon: "thinkingmachines" },
           rank: 20,
           tokens: 357_956_989_789,
           input: 2,
@@ -186,7 +185,6 @@ describe("comparison cards", () => {
         },
         {
           name: "Nemotron 3.5 Lightning 30B A3B",
-          lab: { name: "NVIDIA", icon: "nvidia" },
           rank: 4,
           tokens: 2e12,
           input: 0.1,
@@ -206,7 +204,6 @@ describe("comparison cards", () => {
     const card = compareOgCard({ ...comparison, models: [{ entry: inkling.catalog.entry, stats: null }, nemotron] })
     expect(card?.kind === "compare" && card.models[0]).toEqual({
       name: "Inkling 2 Small",
-      lab: { name: "Thinking Machines", icon: "thinkingmachines" },
       rank: null,
       tokens: 0,
       input: null,

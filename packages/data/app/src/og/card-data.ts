@@ -74,7 +74,6 @@ export function compareOgCard(data: CompareCardData): OgCard | undefined {
     if (card?.kind !== "model") return undefined
     return {
       name: card.name,
-      lab: card.lab,
       rank: card.rank,
       tokens: card.tokens,
       input: model.entry?.cost?.input ?? null,
@@ -115,15 +114,7 @@ export function ogImageUrl(card: OgCard) {
 export function ogVersion(card: OgCard) {
   const shown =
     card.kind === "compare"
-      ? card.models.flatMap((model) => [
-          model.name,
-          model.lab?.name,
-          model.lab?.icon,
-          model.rank,
-          formatTokens(model.tokens),
-          model.input,
-          model.output,
-        ])
+      ? card.models.flatMap((model) => [model.name, model.rank, formatTokens(model.tokens), model.input, model.output])
       : card.kind === "model"
         ? [card.name, card.lab?.name, card.lab?.icon, card.rank, formatTokens(card.tokens)]
         : [card.name, card.icon, formatTokens(card.tokens), card.models]

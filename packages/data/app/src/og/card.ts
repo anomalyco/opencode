@@ -48,7 +48,6 @@ export type OgCard =
 
 export type OgCompareModel = {
   name: string
-  lab: { name: string; icon: string | null } | null
   rank: number | null
   tokens: number
   // USD per million tokens; null when the catalog has no price.
@@ -61,7 +60,7 @@ export type OgDay = { date: string; tokens: number }
 export type SatoriElement = { type: string; props: Record<string, unknown> }
 
 export function ogCardElement(card: OgCard, sprite: string) {
-  if (card.kind === "compare") return compareCard(card, sprite)
+  if (card.kind === "compare") return compareCard(card)
   return card.kind === "model" ? modelCard(card, sprite) : labCard(card, sprite)
 }
 
@@ -102,9 +101,10 @@ function labCard(card: Extract<OgCard, { kind: "lab" }>, sprite: string) {
   )
 }
 
-// The two names between their labs' avatars, then rank, tokens and prices as mirrored bars, each shown when both
-// models have it. A bar's length is its model's share of the better value, so the better model's bar is full.
-function compareCard(card: Extract<OgCard, { kind: "compare" }>, sprite: string) {
+// The two names at either edge, then rank, tokens and prices as mirrored bars, each shown when both models have it.
+// The labs are left to the page. A bar's length is its model's share of the better value, so the better model's bar is
+// full.
+function compareCard(card: Extract<OgCard, { kind: "compare" }>) {
   const [first, second] = card.models
   const size = Math.min(compareNameSize(first.name), compareNameSize(second.name))
   const ranked = first.rank !== null && second.rank !== null && first.tokens > 0 && second.tokens > 0
@@ -113,7 +113,7 @@ function compareCard(card: Extract<OgCard, { kind: "compare" }>, sprite: string)
     row(el("div", { fontSize: 28, color: colors.faint, letterSpacing: 2 }, "COMPARE"), brand()),
     el(
       "div",
-      // As tall as the avatars, so a name on two lines grows above and below it and the list never moves.
+      // A fixed height, so a name on two lines grows above and below it and the list never moves.
       {
         display: "flex",
         justifyContent: "space-between",
@@ -121,8 +121,8 @@ function compareCard(card: Extract<OgCard, { kind: "compare" }>, sprite: string)
         height: 48,
         marginTop: compareNameGap,
       },
-      compareName(first, size, colors.first, "left", sprite),
-      compareName(second, size, colors.second, "right", sprite),
+      compareName(first.name, size, "left"),
+      compareName(second.name, size, "right"),
     ),
     el(
       "div",
@@ -142,7 +142,7 @@ const compareNameGap = 77
 // The list hangs from the names' row, so a card with fewer rows ends higher instead of leaving a gap above them. Four
 // rows end at the frame's bottom inset.
 const compareListGap = 37
-const compareNameWidth = 412
+const compareNameWidth = 500
 const compareBarWidth = 280
 
 // Both names set at the size the longer one needs: one line up to 40px, or two at up to 28px.
@@ -151,31 +151,11 @@ function compareNameSize(text: string) {
   return one >= 30 ? one : fitSize(text, compareNameWidth, 28, 2, 20)
 }
 
-function compareName(model: OgCompareModel, size: number, color: string, side: "left" | "right", sprite: string) {
-  const avatar = model.lab?.icon
-    ? labAvatar(sprite, model.lab.icon, color)
-    : el("div", { display: "flex", width: 48, height: 48, backgroundColor: color, flexShrink: 0 })
-  const name = el(
-    "div",
-    {
-      fontSize: size,
-      lineHeight: 1.08,
-      letterSpacing: -size * 0.02,
-      maxWidth: compareNameWidth,
-      textAlign: side,
-    },
-    model.name,
-  )
+function compareName(text: string, size: number, side: "left" | "right") {
   return el(
     "div",
-    {
-      display: "flex",
-      alignItems: "center",
-      gap: 20,
-      width: (width - pad * 2) / 2 - 20,
-      justifyContent: side === "left" ? "flex-start" : "flex-end",
-    },
-    ...(side === "left" ? [avatar, name] : [name, avatar]),
+    { fontSize: size, lineHeight: 1.08, letterSpacing: -size * 0.02, maxWidth: compareNameWidth, textAlign: side },
+    text,
   )
 }
 
@@ -308,9 +288,8 @@ function brand() {
   )
 }
 
-// The lab avatar from the lab and model page heroes: the lab's icon in white on the accent square, or on a comparison
-// model's colour.
-function labAvatar(sprite: string, icon: string, background: string = colors.accent) {
+// The lab avatar from the lab and model page heroes: the lab's icon in white on the accent square.
+function labAvatar(sprite: string, icon: string) {
   const size = 48
   const inner = size * (42 / 64)
   return el(
@@ -321,7 +300,7 @@ function labAvatar(sprite: string, icon: string, background: string = colors.acc
       justifyContent: "center",
       width: size,
       height: size,
-      backgroundColor: background,
+      backgroundColor: colors.accent,
       flexShrink: 0,
     },
     img(inner, inner, iconSvg(sprite, icon, colors.text)),
