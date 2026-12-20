@@ -330,11 +330,13 @@ mod platform {
 
 #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
 mod platform {
+    use std::io;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Command, ExitStatus, Stdio};
     #[cfg(not(bundle_assets))]
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
+    use std::time::Duration;
 
     #[cfg(not(bundle_assets))]
     struct Request {
@@ -539,11 +541,17 @@ mod platform {
         matches!(*state, State::Queued(_))
     }
 
+    enum WaitOutcome {
+        Exited,
+        Failed,
+    }
+
     /// Blocks until child `pid` has exited without reaping it (`WNOWAIT`), keeping its PID
     /// reserved by the kernel until the worker removes `Child` from `STATE` and calls
-    /// `Child::wait` (matching `browser_pane::transport::os_proc::wait_unreaped`).
+    /// `Child::wait` (matching `browser_pane::transport::os_proc::wait_unreaped`, assuming
+    /// standard child-reaping semantics where `SIGCHLD` is not `SIG_IGN`).
     #[allow(unsafe_code)]
-    fn wait_unreaped(pid: u32) {
+    fn wait_unreaped(pid: u32) -> WaitOutcome {
         loop {
             // SAFETY: `siginfo_t` is a C POD struct filled by `waitid`; `pid` belongs to our live,
             // unreaped `Child` stored in `STATE` (only this worker ever calls `Child::wait`), and
@@ -557,9 +565,44 @@ mod platform {
                     libc::WEXITED | libc::WNOWAIT,
                 )
             };
-            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                return;
+            if rc == 0 {
+                return WaitOutcome::Exited;
             }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                return WaitOutcome::Exited;
+            }
+            return WaitOutcome::Failed;
+        }
+    }
+
+    /// Fallback when `waitid` fails with an unexpected error (for example `EPERM`, `EINVAL`, or
+    /// `ENOSYS` in a restricted sandbox): keeps `Child` inside `STATE` so a superseding `play` can
+    /// still signal it, sleeping outside the lock between `try_wait` polls until it exits or errors.
+    fn poll_until_exited() -> Option<(io::Result<ExitStatus>, bool)> {
+        loop {
+            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let child = match &mut *state {
+                State::Playing(child) | State::Stopping { child, .. } => child,
+                State::Idle | State::Queued(_) | State::Preparing => return None,
+            };
+            let status = match child.try_wait() {
+                Ok(Some(status)) => Ok(status),
+                Ok(None) => {
+                    drop(state);
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => Err(err),
+            };
+            return match step(&mut state, Event::Exited) {
+                Effect::Reap { superseded, .. } => Some((status, superseded)),
+                _ => None,
+            };
         }
     }
 
@@ -606,23 +649,36 @@ mod platform {
                 let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 step(&mut state, Event::Spawned(child))
             };
-            match spawned {
-                Effect::Wait(pid) => wait_unreaped(pid),
+            let pid = match spawned {
+                Effect::Wait(pid) => pid,
                 Effect::Discard(child) => {
                     reap(child);
                     break;
                 }
                 _ => break,
-            }
-            let exited = {
-                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                step(&mut state, Event::Exited)
             };
-            let Effect::Reap { mut child, superseded } = exited else {
-                break;
+            let (status, superseded) = match wait_unreaped(pid) {
+                WaitOutcome::Exited => {
+                    let exited = {
+                        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                        step(&mut state, Event::Exited)
+                    };
+                    let Effect::Reap { mut child, superseded } = exited else {
+                        break;
+                    };
+                    (child.wait(), superseded)
+                }
+                WaitOutcome::Failed => {
+                    let Some(result) = poll_until_exited() else {
+                        break;
+                    };
+                    result
+                }
             };
-            let succeeded = child.wait().is_ok_and(|s| s.success());
-            if succeeded || superseded {
+            // Only fall back to the next player after a confirmed non-zero/signaled exit (not
+            // `Err`, such as `ECHILD` when `SIGCHLD` is `SIG_IGN` and auto-reaped the player).
+            let failed = matches!(status, Ok(s) if !s.success());
+            if superseded || !failed {
                 break;
             }
         }
