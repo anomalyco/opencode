@@ -72,18 +72,14 @@ pub fn format_index_key<'a>(prefix: &[u8], mut n: usize, buf: &'a mut [u8; 32]) 
 /// Inline byte capacity for stack-buffered key concatenation helpers in this module.
 const STACK_KEY_CAP: usize = 256;
 
-/// Concatenates `parts` into a 256-byte stack buffer and passes the resulting `&str` to `f`,
-/// falling back to a single heap `String` only when the combined byte length exceeds 256 or
-/// overflows `usize`.
-#[inline]
-pub fn with_stack_key_parts<R>(parts: &[&str], f: impl FnOnce(&str) -> R) -> R {
+#[inline(never)]
+fn build_key_parts<'a>(parts: &[&str], buf: &'a mut [u8; STACK_KEY_CAP]) -> Cow<'a, str> {
     let total = parts
         .iter()
         .try_fold(0usize, |acc, part| acc.checked_add(part.len()));
     if let Some(len) = total
         && len <= STACK_KEY_CAP
     {
-        let mut buf = [0u8; STACK_KEY_CAP];
         let dst = &mut buf[..len];
         let mut at = 0;
         for &part in parts {
@@ -91,15 +87,25 @@ pub fn with_stack_key_parts<R>(parts: &[&str], f: impl FnOnce(&str) -> R) -> R {
             dst[at..end].copy_from_slice(part.as_bytes());
             at = end;
         }
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return f(s);
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return Cow::Borrowed(s);
         }
     }
     let mut owned = total.map_or_else(String::new, String::with_capacity);
     for &part in parts {
         owned.push_str(part);
     }
-    f(&owned)
+    Cow::Owned(owned)
+}
+
+/// Concatenates `parts` into a 256-byte stack buffer and passes the resulting `&str` to `f`,
+/// falling back to a single heap `String` only when the combined byte length exceeds 256 or
+/// overflows `usize`.
+#[inline]
+pub fn with_stack_key_parts<R>(parts: &[&str], f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = [0u8; STACK_KEY_CAP];
+    let key = build_key_parts(parts, &mut buf);
+    f(&key)
 }
 
 /// Concatenates `prefix` and `suffix` via [`with_stack_key_parts`] (zero heap allocation up to
@@ -141,6 +147,40 @@ pub fn with_u64_key<R>(prefix: &str, n: u64, f: impl FnOnce(&str) -> R) -> R {
     with_prefixed_key(prefix, format_u64(n, &mut buf), f)
 }
 
+#[inline(never)]
+fn build_replaced_key<'a>(
+    prefix: &str,
+    value: &str,
+    from: &[u8],
+    to: u8,
+    buf: &'a mut [u8; STACK_KEY_CAP],
+) -> Cow<'a, str> {
+    debug_assert!(from.iter().all(u8::is_ascii) && to.is_ascii());
+    let total = prefix.len().checked_add(value.len());
+    if let Some(len) = total
+        && len <= STACK_KEY_CAP
+    {
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        for (dst, &b) in buf[prefix.len()..len].iter_mut().zip(value.as_bytes()) {
+            *dst = if from.contains(&b) { to } else { b };
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return Cow::Borrowed(s);
+        }
+    }
+    let mut owned = total.map_or_else(String::new, String::with_capacity);
+    owned.push_str(prefix);
+    let replacement = char::from(to);
+    for ch in value.chars() {
+        owned.push(if ch.is_ascii() && from.contains(&(ch as u8)) {
+            replacement
+        } else {
+            ch
+        });
+    }
+    Cow::Owned(owned)
+}
+
 /// Formats `"{prefix}{value}"` into a 256-byte stack buffer while replacing every byte in `value`
 /// matching `from` with `to`, passing the resulting `&str` to `f`, and falling back to a single
 /// heap `String` only when `prefix.len() + value.len() > 256` or overflows `usize`.
@@ -155,31 +195,9 @@ pub fn with_replaced_key<R>(
     to: u8,
     f: impl FnOnce(&str) -> R,
 ) -> R {
-    debug_assert!(from.iter().all(u8::is_ascii) && to.is_ascii());
-    let total = prefix.len().checked_add(value.len());
-    if let Some(len) = total
-        && len <= STACK_KEY_CAP
-    {
-        let mut buf = [0u8; STACK_KEY_CAP];
-        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        for (dst, &b) in buf[prefix.len()..len].iter_mut().zip(value.as_bytes()) {
-            *dst = if from.contains(&b) { to } else { b };
-        }
-        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
-            return f(s);
-        }
-    }
-    let mut owned = total.map_or_else(String::new, String::with_capacity);
-    owned.push_str(prefix);
-    let replacement = char::from(to);
-    for ch in value.chars() {
-        owned.push(if ch.is_ascii() && from.contains(&(ch as u8)) {
-            replacement
-        } else {
-            ch
-        });
-    }
-    f(&owned)
+    let mut buf = [0u8; STACK_KEY_CAP];
+    let key = build_replaced_key(prefix, value, from, to, &mut buf);
+    f(&key)
 }
 
 /// Formats `"{prefix}{value}"` via [`with_replaced_key`], replacing ASCII `/`, `\`, and `:` in
