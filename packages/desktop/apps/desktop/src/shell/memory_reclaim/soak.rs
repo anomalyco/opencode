@@ -37,16 +37,39 @@ pub(super) fn seed_window_kept(
             set.insert(id.to_owned());
         }
     };
-    for tab in Tracked::untracked(&s.tabs) {
+    let tabs = Tracked::untracked(&s.tabs);
+    for tab in tabs {
         add_srv(&tab.server);
         if !tab.is_draft() {
             add_kept(&tab.server, &tab.id);
         }
-        if !tab.directory.is_empty()
-            && !live_flag_dirs.iter().any(|(srv, dir)| *srv == tab.server && *dir == tab.directory)
-        {
+    }
+    let mut split = None;
+    for (idx, tab) in tabs.iter().enumerate() {
+        if tab.directory.is_empty() {
+            continue;
+        }
+        if live_flag_dirs.len() > 16 && tabs.len() - idx > 2 {
+            split = Some(idx);
+            break;
+        }
+        if !live_flag_dirs.iter().any(|(srv, dir)| *srv == tab.server && *dir == tab.directory) {
             live_flag_dirs.push((tab.server.clone(), tab.directory.clone()));
         }
+    }
+    if let Some(idx) = split {
+        let pending: Vec<(&ServerKey, &str)> = {
+            let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(live_flag_dirs.len() + 1);
+            seen.extend(live_flag_dirs.iter().map(|(srv, dir)| (srv.as_str(), dir.as_str())));
+            let mut pending = Vec::new();
+            for tab in &tabs[idx..] {
+                if !tab.directory.is_empty() && seen.insert((tab.server.as_str(), tab.directory.as_str())) {
+                    pending.push((&tab.server, tab.directory.as_str()));
+                }
+            }
+            pending
+        };
+        live_flag_dirs.extend(pending.into_iter().map(|(srv, dir)| (srv.clone(), dir.to_owned())));
     }
     if let Route::Session { server, id } = Tracked::untracked(&s.route) {
         add_srv(server);

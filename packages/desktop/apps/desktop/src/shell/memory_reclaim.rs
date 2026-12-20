@@ -10,6 +10,8 @@ mod soak;
 mod sweep;
 pub(crate) mod trim;
 
+use std::collections::HashSet;
+
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 
@@ -563,6 +565,15 @@ pub(crate) fn on_tab_closed(
     } else {
         Vec::new()
     };
+    let open_tabs: Option<HashSet<String>> = (dropped_ids.len() > 2 && Tracked::untracked(&s.tabs).len() > 16).then(|| {
+        Tracked::untracked(&s.tabs)
+            .iter()
+            .filter(|t| !t.is_draft())
+            .map(|t| t.id.clone())
+            .collect()
+    });
+    let other_shown_set: Option<HashSet<&str>> = (dropped_ids.len() > 2 && other_all_shown.len() > 16)
+        .then(|| other_all_shown.iter().map(String::as_str).collect());
     let mut forget_tls = Vec::new();
     for sid in &dropped_ids {
         let same = crate::servers::runtime::same_peer_key;
@@ -573,7 +584,11 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(server, sid, same);
         }
-        let open_elsewhere = s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid)
+        let in_tabs = match &open_tabs {
+            Some(set) => set.contains(sid.as_str()),
+            None => s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid),
+        };
+        let open_elsewhere = in_tabs
             || matches!(&*s.route, Route::Session { id: rid, .. } if rid == sid)
             || matches!(s.opening.as_ref().map(|o| &o.from), Some(Route::Session { id: rid, .. }) if rid == sid);
         if open_elsewhere {
@@ -597,8 +612,11 @@ pub(crate) fn on_tab_closed(
             let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).forget_session(sid);
         }
         let parent_open = s.ancestors(sid).skip(1).any(|anc| {
-            s.tabs.iter().any(|t| !t.is_draft() && t.id == anc)
-                || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
+            let anc_in_tabs = match &open_tabs {
+                Some(set) => set.contains(anc),
+                None => s.tabs.iter().any(|t| !t.is_draft() && t.id == anc),
+            };
+            anc_in_tabs || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
         });
         if !parent_open
             && s.kernel
@@ -616,7 +634,11 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::panels::SIDE).forget_transient_session(sid);
         }
-        if !other_unreported && !other_all_shown.iter().any(|r| r == sid) {
+        if !other_unreported
+            && !other_shown_set
+                .as_ref()
+                .map_or_else(|| other_all_shown.iter().any(|r| r == sid), |set| set.contains(sid.as_str()))
+        {
             forget_tls.push(sid.clone());
         }
     }
