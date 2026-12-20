@@ -285,79 +285,92 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
 }
 
 thread_local! {
-    static ABS_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
+    static ABS_CACHE: LabelCache<i64> =
         std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
-    /// [`sent_label`]'s labels by sent minute, for one `now` minute and locale (as `ABS_CACHE`).
-    static SENT_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
+    /// Day labels by `(minute, bare)` for one `now` minute and locale (as `ABS_CACHE`).
+    static SENT_CACHE: LabelCache<(i64, bool)> =
         std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
 }
 
+/// Labels by key, with the `now` minute and locale they were formatted for; cleared when either
+/// changes so a label never outlives its day name.
+type LabelCache<K> = std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<K, String>)>;
+
 pub(super) fn rest_trim() {
-    for cache in [&ABS_CACHE, &SENT_CACHE] {
-        cache.with(|c| {
-            if let Ok(mut g) = c.try_borrow_mut() {
-                g.2.clear();
-                g.2.shrink_to_fit();
-            }
-        });
-    }
+    trim_cache(&ABS_CACHE);
+    trim_cache(&SENT_CACHE);
+}
+
+fn trim_cache<K: Eq + std::hash::Hash>(cache: &'static std::thread::LocalKey<LabelCache<K>>) {
+    cache.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            g.2.clear();
+            g.2.shrink_to_fit();
+        }
+    });
 }
 
 pub(super) fn cache_bytes() -> usize {
-    [&ABS_CACHE, &SENT_CACHE]
-        .into_iter()
-        .map(|cache| {
-            cache.with(|c| {
-                c.try_borrow().map_or(0, |g| {
-                    let map = g.2.capacity().saturating_mul(
-                        std::mem::size_of::<i64>() + std::mem::size_of::<String>() + 1,
-                    );
-                    let vals =
-                        g.2.values()
-                            .fold(0usize, |a, s| a.saturating_add(s.capacity()));
-                    g.1.capacity().saturating_add(map).saturating_add(vals)
-                })
-            })
+    cache_bytes_of(&ABS_CACHE).saturating_add(cache_bytes_of(&SENT_CACHE))
+}
+
+fn cache_bytes_of<K>(cache: &'static std::thread::LocalKey<LabelCache<K>>) -> usize {
+    cache.with(|c| {
+        c.try_borrow().map_or(0, |g| {
+            let map =
+                g.2.capacity()
+                    .saturating_mul(std::mem::size_of::<K>() + std::mem::size_of::<String>() + 1);
+            let vals =
+                g.2.values()
+                    .fold(0usize, |a, s| a.saturating_add(s.capacity()));
+            g.1.capacity().saturating_add(map).saturating_add(vals)
         })
-        .fold(0usize, usize::saturating_add)
+    })
 }
 
 /// When user message `id` was sent, as its menu names it (`message-content.tsx:313-336`): "Today,
 /// 6:03 AM" or "Yesterday, …" by the local calendar, then "Nov 7, 6:03 AM" this year, then
-/// "Nov 7, 2025, 6:03 AM". `now` is the app's clock (ms). Cached per `(sent minute, now minute,
-/// locale)` so a timeline build skips `rune::LocalTime::at` for prompts it already labelled.
+/// "Nov 7, 2025, 6:03 AM". `now` is the app's clock (ms).
 pub(super) fn sent_label(id: &str, now: i64) -> Option<String> {
     let ms = opencode_kit::mention::user_created(id)
         .or_else(|| model::user_created(id).filter(|&at| at > 0))?;
-    let (at_min, now_min) = (ms.div_euclid(60_000), now.div_euclid(60_000));
-    let locale = opencode_i18n::locale().id();
-    Some(
-        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
-            if *cached_min != now_min
-                || cached_locale != locale
-                || (map.len() >= 1024 && !map.contains_key(&at_min))
-            {
-                map.clear();
-                *cached_min = now_min;
-                if cached_locale != locale {
-                    cached_locale.clear();
-                    cached_locale.push_str(locale);
-                }
-            }
-            map.entry(at_min)
-                .or_insert_with(|| format_sent(ms, now))
-                .clone()
-        }),
-    )
+    Some(day_label(ms, now, false))
 }
 
-fn format_sent(ms: i64, now: i64) -> String {
+/// [`format_day_label`] cached per `(minute, bare)` for the current `now` minute and locale, so a
+/// timeline build skips `rune::LocalTime::at` for labels it already made.
+fn day_label(ms: i64, now: i64, bare_today: bool) -> String {
+    let (at_min, now_min) = (ms.div_euclid(60_000), now.div_euclid(60_000));
+    let locale = opencode_i18n::locale().id();
+    SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+        if *cached_min != now_min
+            || cached_locale != locale
+            || (map.len() >= 1024 && !map.contains_key(&(at_min, bare_today)))
+        {
+            map.clear();
+            *cached_min = now_min;
+            if cached_locale != locale {
+                cached_locale.clear();
+                cached_locale.push_str(locale);
+            }
+        }
+        map.entry((at_min, bare_today))
+            .or_insert_with(|| format_day_label(ms, now, bare_today))
+            .clone()
+    })
+}
+
+fn format_day_label(ms: i64, now: i64, bare_today: bool) -> String {
     use opencode_i18n::date::{self, Style};
     let (sent, today) = (
         crate::turn_errors::moment(rune::LocalTime::at(ms)),
         crate::turn_errors::moment(rune::LocalTime::at(now)),
     );
     let days = today.days() - sent.days();
+    // A bare time for today, where the surrounding line already reads as now (the response footer).
+    if days == 0 && bare_today {
+        return date::format(Style::Time, sent);
+    }
     // Today and Yesterday as `RelativeTimeFormat` names them, capitalised.
     if let Some(day) = date::relative_day(-days).filter(|_| days >= 0) {
         let mut word = day.chars();
@@ -544,6 +557,13 @@ pub(super) fn build_reply_meta(
             false,
             None,
         ));
+    }
+    // When the turn finished, the end of the duration above (`turnCompletedAt`,
+    // `message-content.tsx:1167-1180`): a bare time today, then Yesterday and dates.
+    if let (Some((done, _)), Some(now)) = (facts.duration, now_min)
+        && done > 0
+    {
+        items.push((day_label(done, now, true), false, None));
     }
     items
 }
