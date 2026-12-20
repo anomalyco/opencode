@@ -637,7 +637,7 @@ pub fn run_native() {
     #[cfg(windows)]
     deep_links::take_startup(rune::extra_args());
     glyph_masks::start();
-    // Warm the default prebaked `oc-2` theme inline; spawn `theme-warm` for other themes.
+    // Warm cached default `oc-2` inline; spawn `theme-warm` when uncached or non-default.
     if !drive && !headless() {
         appearance::spawn_or_warm_launch_theme();
     }

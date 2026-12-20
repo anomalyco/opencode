@@ -199,6 +199,13 @@ pub(crate) fn load_cached_settings() -> Settings {
     settings
 }
 
+/// Returns cached `Settings` when already populated and uncontended, without calling
+/// `storage::text` (`Event::TakeBoot`) or blocking on an in-flight `load_cached_settings()`.
+#[cfg(not(target_arch = "wasm32"))]
+fn try_cached_settings() -> Option<Settings> {
+    SETTINGS_CACHE.try_lock().ok()?.as_ref().map(|entry| entry.settings.clone())
+}
+
 /// Drops the cached launch `Settings` snapshot explicitly after an out-of-band save.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn invalidate_settings_cache() {
@@ -217,21 +224,45 @@ fn is_default_theme(id: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn resolve_launch_theme(cli_theme: Option<String>) -> (String, Scheme, bool) {
+fn use_saved_launch_settings() -> bool {
     let env = adapter::launch_env();
-    let use_saved = cli_arg("--fixture").is_none()
+    cli_arg("--fixture").is_none()
         && !(env.demo_requested)()
-        && (!rune::is_headless() || cli_flag("--live") || (env.harness_writes_realtime)());
-    let saved = use_saved.then(load_cached_settings);
+        && (!rune::is_headless() || cli_flag("--live") || (env.harness_writes_realtime)())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_launch_theme(
+    cli_theme: Option<String>,
+    saved: Option<&Settings>,
+) -> (String, Scheme, bool) {
     let theme_id = cli_theme
-        .or_else(|| saved.as_ref().map(|s| s.theme.clone()))
+        .or_else(|| saved.map(|s| s.theme.clone()))
         .unwrap_or_else(|| themes::DEFAULT.to_owned());
     let scheme = cli_arg("--scheme")
         .map(|name| Scheme::parse(&name))
-        .or_else(|| saved.as_ref().map(|s| s.scheme))
+        .or_else(|| saved.map(|s| s.scheme))
         .unwrap_or_default();
-    let readable = saved.as_ref().is_some_and(Settings::readability);
+    let readable = saved.is_some_and(Settings::readability);
     (theme_id, scheme, readable)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_theme_warm(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().name("theme-warm".into()).spawn(f).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ReadabilityGuard {
+    active: bool,
+    dilated: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ReadabilityGuard {
+    fn drop(&mut self) {
+        opencode_ui::readability::set_frame(self.active, self.dilated);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -262,27 +293,43 @@ fn warm_resolved_theme(theme_id: &str, scheme: Scheme, readable: bool) {
 }
 
 /// Warms the launch theme inline when it resolves to the prebaked default [`themes::DEFAULT`]
-/// (`oc-2`), avoiding a dedicated `theme-warm` OS thread; otherwise spawns `theme-warm` so
-/// custom-theme directory scans and full `themes.min.json` parsing stay off the UI thread.
+/// (`oc-2`) without blocking on uncached storage (either saved settings are already cached in
+/// `SETTINGS_CACHE` or this run skips saved settings). Otherwise spawns `theme-warm` so
+/// `Event::TakeBoot`, custom-theme directory scans, and full `themes.min.json` parsing stay off
+/// the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn_or_warm_launch_theme() {
     let cli_theme = cli_arg("--color-theme");
     if cli_theme.as_deref().is_some_and(|id| !is_default_theme(id)) {
-        std::thread::Builder::new().name("theme-warm".into()).spawn(warm_launch_theme).ok();
+        spawn_theme_warm(warm_launch_theme);
         return;
     }
-    let (theme_id, scheme, readable) = resolve_launch_theme(cli_theme);
-    if is_default_theme(&theme_id) {
-        let prev_active = opencode_ui::readability::active();
-        let prev_dilated = opencode_ui::readability::dilated();
-        warm_resolved_theme(&theme_id, scheme, readable);
-        opencode_ui::readability::set_frame(prev_active, prev_dilated);
+    let saved = if use_saved_launch_settings() {
+        let Some(settings) = try_cached_settings() else {
+            spawn_theme_warm(warm_launch_theme);
+            return;
+        };
+        Some(settings)
+    } else {
+        None
+    };
+    let (theme_id, scheme, readable) = resolve_launch_theme(cli_theme, saved.as_ref());
+    if !is_default_theme(&theme_id) {
+        spawn_theme_warm(move || warm_resolved_theme(&theme_id, scheme, readable));
         return;
     }
-    std::thread::Builder::new()
-        .name("theme-warm".into())
-        .spawn(move || warm_resolved_theme(&theme_id, scheme, readable))
-        .ok();
+    // Linux reads `rune.appearance` via `storage::text` for `Scheme::System`; only inline when
+    // `saved` is `Some` (proving `storage` already left `Phase::Opening`).
+    #[cfg(target_os = "linux")]
+    if scheme == Scheme::System && saved.is_none() {
+        spawn_theme_warm(move || warm_resolved_theme(&theme_id, scheme, readable));
+        return;
+    }
+    let _readability_guard = ReadabilityGuard {
+        active: opencode_ui::readability::active(),
+        dilated: opencode_ui::readability::dilated(),
+    };
+    warm_resolved_theme(&theme_id, scheme, readable);
 }
 
 /// Warms the process-wide `Pal` and `Kit` caches for this launch's actual saved theme, readability
@@ -291,7 +338,8 @@ pub(crate) fn spawn_or_warm_launch_theme() {
 /// opposite for the default `oc-2` theme and warming it second for other themes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn warm_launch_theme() {
-    let (theme_id, scheme, readable) = resolve_launch_theme(cli_arg("--color-theme"));
+    let saved = use_saved_launch_settings().then(load_cached_settings);
+    let (theme_id, scheme, readable) = resolve_launch_theme(cli_arg("--color-theme"), saved.as_ref());
     warm_resolved_theme(&theme_id, scheme, readable);
 }
 
