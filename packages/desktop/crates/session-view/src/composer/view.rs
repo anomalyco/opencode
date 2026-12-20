@@ -378,6 +378,14 @@ fn finish_composer_box(
     editor: El,
     toolbar: Option<El>,
 ) -> El {
+    // Pointer-only hover group so hovering the composer reveals the default effort button
+    // instantly with zero view commits while prompt keyboard focus keeps it hidden
+    // (`editor.css:87`).
+    let box_el = if toolbar.is_some() {
+        box_el.hover_group_pointer().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+    } else {
+        box_el
+    };
     box_el
         .preserve_focus_on_press(true)
         .press_on_down()
@@ -721,10 +729,7 @@ fn composer_build<S: ComposerHost>(
             flight: flight.as_deref(),
             held,
         },
-    )
-    .on_hover_change(|s: &mut S, inside, _: &mut rune::Tx| {
-        s.composer_set_hovered(inside);
-    });
+    );
     match face {
         Some(face) => box_el.children(face),
         None => {

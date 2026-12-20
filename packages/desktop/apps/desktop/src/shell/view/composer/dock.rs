@@ -475,7 +475,6 @@ fn composer_body_hash(
             badge_stamp,
             rune::Tracked::id(&s.composer_ext.pickers.catalog),
             rune::Tracked::version(&s.composer_ext.pickers.catalog),
-            s.composer_ext.pickers.composer_hovered,
             rune::Tracked::version(&s.popup),
         ),
     )
