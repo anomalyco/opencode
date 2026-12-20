@@ -1,29 +1,13 @@
 //! Desktop host adapter for `opencode-feature-timeline-extras::question`
 //! (`features/timeline-extras`).
-//!
-//! `QUESTION`, `Dock`, `reply`, `face_transition`, and `O(1)` empty-pending predicates stay eager
-//! in `app_bg.wasm`. All `<App as QuestionHost>` coercions (outside native-only stories) and
-//! question dock keyboard/morph helpers sit behind `#[rune::split("session_overlays")]` in
-//! `crate::todos::split`.
 
-#![deny(unsafe_code)]
+pub use opencode_feature_timeline_extras::question::*;
 
-use opencode_feature_timeline_extras::question::QuestionHost;
-pub use opencode_feature_timeline_extras::question::{Dock, reply};
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-pub use opencode_feature_timeline_extras::question::{long, scene_replied_payload};
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_kit::model::Pending;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use rune::Key;
 use rune::{KeyEvent, Transition, Tx};
 use rune_knobs::Knobs;
 use serde_json::Value;
 
 use crate::App;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use crate::todos::split::extras::QuestionOp;
-use crate::todos::split;
 
 pub(crate) static QUESTION: opencode_kernel::Slot<Dock> = opencode_kernel::Slot::new();
 
@@ -77,246 +61,42 @@ impl QuestionHost for App {
     }
 }
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-#[inline]
-fn has_pending_question(s: &App) -> bool {
-    s.pending.iter().any(|p| matches!(p, Pending::Form { secret: None, .. }))
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(crate) fn active_question_id(s: &App) -> Option<String> {
-    if !has_pending_question(s) {
-        return None;
-    }
-    session_view::dock::question::id(s)
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn is_question_busy(s: &App, form_id: &str) -> bool {
-    s.kernel
-        .slots
-        .try_untracked(&crate::permission::PERMISSION_SENT)
-        .is_some_and(|sent| sent.for_server(s.checkout.active_untracked()).busy(form_id))
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn close_morph_unloaded(s: &mut App) {
-    if let Some(d) = s.kernel.slots.try_untracked(&QUESTION) {
-        d.clear_rendered();
-    }
-    if s.subagent_page().is_none() {
-        s.composer.focused = true;
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn morph_unloaded(s: &mut App, tx: &mut Tx) {
-    tx.animated();
-    tx.follow_edge();
-    let Some(req) = s.dock_request() else {
-        close_morph_unloaded(s);
-        return;
-    };
-    let is_form = matches!(req, Pending::Form { .. });
-    let face_id = req.id().to_owned();
-    s.composer.focused = false;
-    if is_form {
-        split::extras::queue_question_morph(s, &face_id, tx);
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn question_key_unloaded(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !has_pending_question(s) {
-        return false;
-    }
-    let Some(form) = session_view::dock::question::asking(s) else {
-        return false;
-    };
-    let focused = tx.focused();
-    let in_dock = focused.is_none_or(|k| k.starts_with("q-") || k.starts_with("question"))
-        || (!s.composer.focused && focused == Some("composer"));
-    if !in_dock {
-        return false;
-    }
-    if ev.mods.alt || (ev.mods.cmd && ev.key != Key::Enter) {
-        return false;
-    }
-    let bare_escape = ev.key == Key::Escape
-        && !ev.mods.shift
-        && !ev.mods.ctrl
-        && !ev.mods.alt
-        && !ev.mods.cmd;
-    let editing_here = focused == Some("q-input")
-        || s.kernel
-            .slots
-            .try_untracked(&QUESTION)
-            .is_some_and(|d| d.focused_field(&form.id, &form.fields).is_some());
-    if bare_escape && !editing_here && !is_question_busy(s, &form.id) {
-        split::extras::clear_pending_question(s, &form.id);
-        s.dismiss_form(&form.id);
-        if s.dock_face_str().is_none() {
-            close_morph_unloaded(s);
-        }
-        return true;
-    }
-    split::extras::queue_question_key(s, &form.id, ev, tx)
-}
-
 impl App {
     pub fn question_shown(&self) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_shown)(self)
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_shown)(self)
-            } else if !has_pending_question(self) {
-                false
-            } else {
-                let shown = session_view::dock::question::asking(self).is_some();
-                if shown {
-                    split::extras::schedule_bg_load(self);
-                }
-                shown
-            }
-        }
+        opencode_feature_timeline_extras::question::shown(self)
     }
 
     pub fn question_id(&self) -> Option<String> {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_id)(self)
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_id)(self)
-            } else {
-                let id = active_question_id(self);
-                if id.is_some() {
-                    split::extras::schedule_bg_load(self);
-                }
-                id
-            }
-        }
+        opencode_feature_timeline_extras::question::id(self)
     }
 
     pub fn question_takes_text(&self) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_takes_text)(self)
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_takes_text)(self)
-            } else if !has_pending_question(self) {
-                false
-            } else if let Some(form) = session_view::dock::question::asking(self) {
-                split::extras::schedule_bg_load(self);
-                self.kernel
-                    .slots
-                    .get(&QUESTION)
-                    .focused_field(&form.id, &form.fields)
-                    .is_some()
-            } else {
-                false
-            }
-        }
+        opencode_feature_timeline_extras::question::takes_text(self)
     }
 
     pub fn question_type(&mut self, text: &str) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_type_text)(self, text);
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_type_text)(self, text);
-            } else if let Some(form_id) = active_question_id(self) {
-                split::extras::queue_question_op(self, &form_id, QuestionOp::Type(text.to_owned()));
-            }
-        }
+        opencode_feature_timeline_extras::question::type_text(self, text);
     }
 
     pub fn question_last(&mut self) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_go_last)(self);
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_go_last)(self);
-            } else if let Some(form_id) = active_question_id(self) {
-                split::extras::queue_question_op(self, &form_id, QuestionOp::GoLast);
-            }
-        }
+        opencode_feature_timeline_extras::question::go_last(self);
     }
 
     pub fn question_leave_field(&mut self) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_leave_field)(self);
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_leave_field)(self);
-            } else if let Some(form_id) = active_question_id(self) {
-                split::extras::queue_question_op(self, &form_id, QuestionOp::LeaveField);
-            }
-        }
+        opencode_feature_timeline_extras::question::leave_field(self);
     }
 
     pub fn morph(&mut self, tx: &mut Tx) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_morph)(self, tx);
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_morph)(self, tx);
-            } else {
-                morph_unloaded(self, tx);
-            }
-        }
+        opencode_feature_timeline_extras::question::morph(self, tx);
     }
 
     pub fn question_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            (split::eager_module().q_key)(self, ev, tx)
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            if let Some(m) = split::ready_module(self) {
-                (m.q_key)(self, ev, tx)
-            } else {
-                question_key_unloaded(self, ev, tx)
-            }
-        }
+        opencode_feature_timeline_extras::question::key(self, ev, tx)
     }
 }
 
 pub fn face_transition(s: &App) -> Transition {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        (split::eager_module().q_face_transition)(s)
-    }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        if let Some(m) = split::ready_module(s) {
-            (m.q_face_transition)(s)
-        } else {
-            session_view::dock::face_transition(&s.diag.knobs)
-        }
-    }
+    opencode_feature_timeline_extras::question::face_transition(s)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]

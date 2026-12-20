@@ -150,6 +150,30 @@ fn has_possible_running_subagent(s: &App, active_id: &str, include_self: bool) -
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn cap_called(called: &mut std::collections::HashMap<(String, String), i64>) {
+    if called.len() <= CALLED_CAP {
+        return;
+    }
+    let keep = CALLED_CAP - 256;
+    let mut times: Vec<i64> = called.values().copied().collect();
+    let cut = called.len() - keep;
+    let (_, &mut threshold, _) = times.select_nth_unstable(cut);
+    called.retain(|_, at| *at >= threshold);
+    if called.len() > keep {
+        let drop_n = called.len() - keep;
+        let keys: Vec<(String, String)> = called
+            .iter()
+            .filter(|&(_, &t)| t == threshold)
+            .take(drop_n)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            called.remove(&k);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn note_agent_unloaded(s: &mut App, ty: &str, data: &Value, sid: &str) -> bool {
     let event_ty = match ty {
         "session.tool.called" => "session.tool.called",
@@ -169,10 +193,14 @@ fn note_agent_unloaded(s: &mut App, ty: &str, data: &Value, sid: &str) -> bool {
             .kernel
             .slots
             .try_untracked(&AGENT_ROWS)
-            .is_some_and(|r| r.called.len() < CALLED_CAP && !r.called.contains_key(&key));
+            .is_some_and(|r| !r.called.contains_key(&key));
         if should_insert {
             let now_ms = *s.now_ms;
-            s.kernel.slots.get_mut(&AGENT_ROWS).called.insert(key, now_ms);
+            let rows = s.kernel.slots.get_mut(&AGENT_ROWS);
+            rows.called.insert(key, now_ms);
+            if rows.called.len() > CALLED_CAP {
+                cap_called(&mut rows.called);
+            }
         }
         split::extras::schedule_bg_load(s);
     }
@@ -343,13 +371,16 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if let Some(m) = split::ready_module(s) {
             return (m.ar_poll)(s, tx) || slot_changed;
         }
-        let should_warm = route_matches_active_server(s)
+        let running_subagent = route_matches_active_server(s)
             && !s.settings_open()
             && match rune::Tracked::untracked(&s.route) {
                 crate::Route::Session { id, .. } => has_possible_running_subagent(s, id, true),
                 _ => false,
             };
-        if should_warm {
+        if running_subagent {
+            split::extras::mark_agent_rows_read(s);
+        }
+        if running_subagent || split::extras::has_dirty_agent_rows(s) {
             split::extras::warm_load(s, tx);
         }
         slot_changed

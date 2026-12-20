@@ -1,15 +1,16 @@
 //! Shared lazy WebAssembly code-splitting boundary (`#[rune::split("session_overlays")]`) for
-//! `view::tab_preview`, `todos`, `tool_open`, `agent_rows`, `question`, and `auto_accept`.
+//! `view::tab_preview`, `todos`, `tool_open`, and `agent_rows`.
 //!
 //! Frame-0 state and `O(1)` fast paths stay eager in `app_bg.wasm`: `Preview` / `TAB_PREVIEW_POPUP`,
 //! `TODO_TICKS` / `Status` / `Todo` / `current`, `AGENT_ROWS` / `Live` / `Run` / `step_of` /
-//! `step_of_summary`, `QUESTION` / `Dock` / `reply` / synchronous `asking` & `face_transition`,
-//! synchronous `auto_accept` settings checks and `auto_answer`, `tool_open::relative`, and
-//! lightweight unloaded pill/button shells. All `<App as TabPreviewHost>`, `<App as TodosHost>`,
-//! `<App as AgentRowsHost>`, `<App as QuestionHost>`, and `<App as AutoAcceptHost>` coercions,
-//! `opencode-feature-tab-preview` hover/card logic, `opencode-feature-timeline-extras`
-//! todo/agent-row/question/auto-accept transitions and polls, and `tool_open` sit behind this
-//! chunk. On native and unsplit web, [`eager_module`] returns the `Copy` vtable via `OnceLock`.
+//! `step_of_summary`, `tool_open::relative`, and lightweight unloaded pill/button shells (so cached
+//! timeline rows and `pills_region` never drop buttons or memoize empty counts across chunk load).
+//! All `<App as TabPreviewHost>`, `<App as TodosHost>`, and `<App as AgentRowsHost>` coercions,
+//! `opencode-feature-tab-preview` hover/card logic, `opencode-feature-timeline-extras` todo and
+//! agent-row animations/transitions/polls/plan cache, and `tool_open`'s diff-anchor parsing,
+//! snapshot destination resolution, file-actions popup, and side-pane opener sit behind this chunk.
+//! On native desktop and unsplit web builds, [`eager_module`] returns the `Copy` vtable
+//! synchronously in zero frames via `OnceLock`.
 
 // deny instead of forbid: split expands #[rune::split] with #[allow(unsafe_code)].
 #![deny(unsafe_code)]
@@ -107,7 +108,7 @@ pub(crate) fn setup_waker(s: &mut App, w: Waker) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         rune::split::set_stale_build_waker(w);
-        extras::ensure_waker(s);
+        lazy::setup_waker(s);
     }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
@@ -120,7 +121,6 @@ pub(crate) fn setup_waker(s: &mut App, w: Waker) {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn on_close(s: &mut App) {
-    extras::on_close(s);
     lazy::on_close(s);
 }
 
@@ -134,7 +134,7 @@ pub(crate) fn tab_preview_poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        let slot_changed = extras::poll_with_extras(s, tx);
+        let slot_changed = lazy::poll(s, tx);
         if let Some(m) = ready_module(s) {
             return (m.tp_poll)(s, now, tx) || slot_changed;
         }
@@ -265,7 +265,7 @@ pub(super) fn todos_close(s: &mut App) {
         if let Some(m) = ready_module(s) {
             (m.todos_close)(s);
         }
-        on_close(s);
+        lazy::on_close(s);
     }
 }
 
@@ -291,7 +291,7 @@ pub(super) fn todos_sync(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        let slot_changed = extras::poll_with_extras(s, tx);
+        let slot_changed = lazy::poll(s, tx);
         if let Some(m) = ready_module(s) {
             return (m.todos_sync)(s, now, tx) || slot_changed;
         }
@@ -464,189 +464,141 @@ pub(crate) fn cancel_pending_tool_open(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Agent rows, question, and auto-accept (split-wasm unloaded coordination)
+// Agent rows (split-wasm unloaded coordination)
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod extras {
     use std::cell::Cell;
     use std::collections::VecDeque;
 
-    use rune::{Key, KeyEvent, Tx};
+    use opencode_kit::servers::ServerKey;
+    use rune::Tx;
     use serde_json::Value;
 
     use super::pending::ServerOrigin;
     use super::vtable::SessionOverlaysModule;
-    use super::{SESSION_OVERLAYS_SPLIT, lazy, ready_module, wake};
+    use super::{SESSION_OVERLAYS_SPLIT, lazy};
     use crate::App;
-    use crate::surfaces::split::{LoadPhase, MAX_PENDING_ACTIONS, toast_load_failure};
+    use crate::servers::runtime::{signed_out, with_server_no_snap};
 
-    const MAX_AGENT_NOTES: usize = 128;
+    const MAX_AGENT_NOTES: usize = 512;
 
-    pub(crate) enum QuestionOp {
-        Type(String),
-        GoLast,
-        LeaveField,
+    struct AgentNote {
+        server: ServerKey,
+        origin: ServerOrigin,
+        now_ms: i64,
+        ty: &'static str,
+        data: Value,
+        sid: String,
     }
 
-    struct AgentNote { origin: ServerOrigin, ty: &'static str, data: Value, sid: String }
-    struct Morph { origin: ServerOrigin, face_id: String }
-    struct QOp { origin: ServerOrigin, form_id: String, op: QuestionOp }
-    struct QKey { origin: ServerOrigin, form_id: String, event: KeyEvent }
-    struct ToggleToast { origin: ServerOrigin, active: bool, has_project: bool }
+    struct NowMsGuard<'a> {
+        app: &'a mut App,
+        prev: i64,
+    }
+
+    impl Drop for NowMsGuard<'_> {
+        fn drop(&mut self) {
+            *self.app.now_ms = self.prev;
+        }
+    }
 
     #[derive(Default)]
     pub(super) struct State {
-        waker_hooked: bool,
         agent_rows_dirty: Cell<bool>,
         agent_notes: VecDeque<AgentNote>,
-        morph: Option<Morph>,
-        question_ops: VecDeque<QOp>,
-        question_keys: VecDeque<QKey>,
-        toggle_toast: Option<ToggleToast>,
     }
 
     impl State {
-        fn has_queued(&self) -> bool {
-            !self.agent_notes.is_empty()
-                || self.morph.is_some()
-                || !self.question_ops.is_empty()
-                || !self.question_keys.is_empty()
-                || self.toggle_toast.is_some()
+        pub(super) fn has_demand(&self) -> bool {
+            self.agent_rows_dirty.get() || !self.agent_notes.is_empty()
         }
 
-        fn clear_queued(&mut self) -> bool {
-            let had_keys = !self.question_keys.is_empty();
+        pub(super) fn has_dead_notes(&self) -> bool {
+            self.agent_notes.iter().any(|n| !n.origin.is_live_and_signed_in())
+        }
+
+        pub(super) fn prune_dead_notes(&mut self) -> bool {
+            let before = self.agent_notes.len();
+            self.agent_notes.retain(|n| n.origin.is_live_and_signed_in());
+            self.agent_notes.len() != before
+        }
+
+        pub(super) fn clear_queued(&mut self) -> bool {
+            let had = !self.agent_notes.is_empty();
             self.agent_notes.clear();
-            self.morph = None;
-            self.question_ops.clear();
-            self.question_keys.clear();
-            self.toggle_toast = None;
-            had_keys
+            had
         }
 
-        fn clear_all(&mut self) -> bool {
-            self.agent_rows_dirty.set(false);
-            self.clear_queued()
+        pub(super) fn clear_all(&mut self) -> bool {
+            let had_dirty = self.agent_rows_dirty.replace(false);
+            self.clear_queued() || had_dirty
         }
 
         fn take_all(&mut self) -> Self {
             Self {
-                waker_hooked: false,
                 agent_rows_dirty: Cell::new(self.agent_rows_dirty.replace(false)),
                 agent_notes: std::mem::take(&mut self.agent_notes),
-                morph: self.morph.take(),
-                question_ops: std::mem::take(&mut self.question_ops),
-                question_keys: std::mem::take(&mut self.question_keys),
-                toggle_toast: self.toggle_toast.take(),
             }
         }
     }
 
-    fn is_stale(s: &App) -> bool {
-        s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(lazy::is_slot_stale)
-    }
-
-    pub(super) fn ensure_waker(s: &mut App) {
-        if s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(|st| st.extras.waker_hooked) {
-            return;
+    fn replay_agent_note(s: &mut App, m: SessionOverlaysModule, note: AgentNote) -> bool {
+        if !note.origin.is_live_and_signed_in() {
+            return false;
         }
-        lazy::setup_waker(s);
-        let schedule = wake::build_poll_waker(s, poll_with_extras);
-        let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
-        st.slot.set_waker(schedule);
-        st.extras.waker_hooked = true;
-    }
-
-    pub(super) fn on_close(s: &mut App) {
-        if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT) {
-            let _dropped = st.extras.clear_all();
+        let run = |app: &mut App| {
+            if !note.origin.matches_active(app) {
+                return false;
+            }
+            let prev = *app.now_ms;
+            *app.now_ms = note.now_ms;
+            let mut guard = NowMsGuard { app, prev };
+            (m.ar_note_agent)(guard.app, note.ty, &note.data, &note.sid)
+        };
+        if *s.checkout.active_untracked() == note.server {
+            return run(s);
         }
+        let Some(current) = s.checkout.resolve_server(&note.server) else { return false };
+        if signed_out(&current) || current != note.server {
+            return false;
+        }
+        with_server_no_snap(s, &current, run).unwrap_or(false)
     }
 
-    fn clear_if_failed(s: &mut App) {
-        let failed = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).and_then(|st| match st.phase {
-            LoadPhase::Failed { stale } if st.extras.has_queued() || (stale && st.extras.agent_rows_dirty.get()) => Some(stale),
-            _ => None,
-        });
-        let Some(stale) = failed else { return };
-        let had_keys = s
+    pub(super) fn flush(s: &mut App, m: SessionOverlaysModule, tx: &mut Tx) -> bool {
+        let has_any = s
             .kernel
             .slots
-            .try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT)
-            .is_some_and(|st| if stale { st.extras.clear_all() } else { st.extras.clear_queued() });
-        if had_keys {
-            toast_load_failure(s, lazy::SURFACE_NAME, stale);
-        }
-    }
-
-    fn flush(s: &mut App, m: SessionOverlaysModule, tx: &mut Tx) -> bool {
-        let has_any = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT)
-            .is_some_and(|st| st.extras.agent_rows_dirty.get() || st.extras.has_queued());
+            .try_untracked(&SESSION_OVERLAYS_SPLIT)
+            .is_some_and(|st| st.extras.has_demand());
         if !has_any {
             return false;
         }
-        let Some(batch) = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT).map(|st| st.extras.take_all()) else {
+        let Some(batch) = s
+            .kernel
+            .slots
+            .try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT)
+            .map(|st| st.extras.take_all())
+        else {
             return false;
         };
         let mut changed = false;
         for note in batch.agent_notes {
-            if note.origin.matches_active(s) {
-                changed |= (m.ar_note_agent)(s, note.ty, &note.data, &note.sid);
+            changed |= replay_agent_note(s, m, note);
+        }
+        if batch.agent_rows_dirty.get() {
+            if s.kernel.slots.try_untracked(&crate::agent_rows::AGENT_ROWS).is_some() {
+                s.kernel.slots.touch(&crate::agent_rows::AGENT_ROWS);
             }
-        }
-        if batch.agent_rows_dirty.get() && s.kernel.slots.try_untracked(&crate::agent_rows::AGENT_ROWS).is_some() {
-            s.kernel.slots.touch(&crate::agent_rows::AGENT_ROWS);
-            changed = true;
-        }
-        if let Some(morph) = batch.morph
-            && morph.origin.matches_active(s)
-            && s.dock_face_str() == Some(morph.face_id.as_str())
-        {
-            (m.q_morph)(s, tx);
-            changed = true;
-        }
-        for item in batch.question_ops {
-            if item.origin.matches_active(s) && crate::question::active_question_id(s).as_deref() == Some(item.form_id.as_str()) {
-                match item.op {
-                    QuestionOp::Type(text) => (m.q_type_text)(s, &text),
-                    QuestionOp::GoLast => (m.q_go_last)(s),
-                    QuestionOp::LeaveField => (m.q_leave_field)(s),
-                }
-                changed = true;
-            }
-        }
-        for item in batch.question_keys {
-            if item.origin.matches_active(s) && crate::question::active_question_id(s).as_deref() == Some(item.form_id.as_str()) {
-                changed |= (m.q_key)(s, &item.event, tx);
-            }
-        }
-        if let Some(toast) = batch.toggle_toast && toast.origin.matches_active(s) {
-            (m.aa_toast_toggled)(s, toast.active, toast.has_project);
+            tx.invalidate_memos_by_prefix("");
             changed = true;
         }
         changed
     }
 
-    pub(super) fn poll_with_extras(s: &mut App, tx: &mut Tx) -> bool {
-        let slot_changed = lazy::poll(s, tx);
-        if let Some(m) = ready_module(s) {
-            return flush(s, m, tx) || slot_changed;
-        }
-        clear_if_failed(s);
-        slot_changed
-    }
-
-    fn settle(s: &mut App, tx: &mut Tx) {
-        if let Some(m) = ready_module(s) {
-            let _flushed = flush(s, m, tx);
-        } else {
-            clear_if_failed(s);
-        }
-    }
-
     pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-        ensure_waker(s);
-        poll_with_extras(s, tx)
+        lazy::poll(s, tx)
     }
 
     pub(crate) fn schedule_bg_load(s: &App) {
@@ -654,9 +606,7 @@ pub(crate) mod extras {
     }
 
     pub(crate) fn warm_load(s: &mut App, tx: &mut Tx) {
-        ensure_waker(s);
         lazy::warm_load(s, tx);
-        settle(s, tx);
     }
 
     pub(crate) fn mark_agent_rows_read(s: &App) {
@@ -665,96 +615,64 @@ pub(crate) mod extras {
         }
     }
 
+    pub(crate) fn has_dirty_agent_rows(s: &App) -> bool {
+        s.kernel
+            .slots
+            .try_untracked(&SESSION_OVERLAYS_SPLIT)
+            .is_some_and(|st| st.extras.agent_rows_dirty.get())
+    }
+
     pub(crate) fn queue_agent_note(s: &mut App, ty: &'static str, data: Value, sid: &str) {
-        if is_stale(s) {
+        if s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(lazy::is_slot_stale) {
             return;
         }
+        let server = s.checkout.active_untracked().clone();
         let origin = ServerOrigin::capture_active(s);
+        let now_ms = *s.now_ms;
         let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
         if st.extras.agent_notes.len() >= MAX_AGENT_NOTES {
-            let _dropped = st.extras.agent_notes.pop_front();
+            let drop_idx = st
+                .extras
+                .agent_notes
+                .iter()
+                .position(|n| n.ty != "session.execution.started")
+                .unwrap_or(0);
+            let _dropped = st.extras.agent_notes.remove(drop_idx);
         }
-        st.extras.agent_notes.push_back(AgentNote { origin, ty, data, sid: sid.to_owned() });
+        st.extras.agent_notes.push_back(AgentNote {
+            server,
+            origin,
+            now_ms,
+            ty,
+            data,
+            sid: sid.to_owned(),
+        });
         lazy::maybe_schedule_background_load(s);
     }
 
     pub(crate) fn forget_agent_notes(s: &mut App, child: &str) {
-        let has_child = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT)
+        let has_child = s
+            .kernel
+            .slots
+            .try_untracked(&SESSION_OVERLAYS_SPLIT)
             .is_some_and(|st| st.extras.agent_notes.iter().any(|n| n.sid == child));
         if !has_child {
             return;
         }
-        let mut notes = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT)
+        let mut notes = s
+            .kernel
+            .slots
+            .try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT)
             .map(|st| std::mem::take(&mut st.extras.agent_notes))
             .unwrap_or_default();
+        let before = notes.len();
         notes.retain(|n| !(n.sid == child && n.origin.matches_active(s)));
+        let dropped = notes.len() != before;
         if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT) {
             st.extras.agent_notes = notes;
         }
-    }
-
-    pub(crate) fn queue_question_morph(s: &mut App, face_id: &str, tx: &mut Tx) {
-        ensure_waker(s);
-        if !is_stale(s) {
-            let origin = ServerOrigin::capture_active(s);
-            let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
-            st.extras.morph = Some(Morph { origin, face_id: face_id.to_owned() });
+        if dropped {
+            lazy::sync_after_clear(s);
         }
-        lazy::warm_load(s, tx);
-        settle(s, tx);
-    }
-
-    pub(crate) fn queue_question_op(s: &mut App, form_id: &str, op: QuestionOp) {
-        if is_stale(s) {
-            return;
-        }
-        let origin = ServerOrigin::capture_active(s);
-        let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
-        if st.extras.question_ops.len() < MAX_PENDING_ACTIONS {
-            st.extras.question_ops.push_back(QOp { origin, form_id: form_id.to_owned(), op });
-        }
-        lazy::maybe_schedule_background_load(s);
-    }
-
-    pub(crate) fn queue_question_key(s: &mut App, form_id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        ensure_waker(s);
-        if is_stale(s) {
-            let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
-            let _dropped = st.extras.clear_all();
-            if lazy::mark_stale(st) {
-                s.kernel.slots.touch(&SESSION_OVERLAYS_SPLIT);
-            }
-            toast_load_failure(s, lazy::SURFACE_NAME, true);
-            return ev.key == Key::Escape;
-        }
-        let origin = ServerOrigin::capture_active(s);
-        let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
-        if st.extras.question_keys.len() < MAX_PENDING_ACTIONS {
-            st.extras.question_keys.push_back(QKey { origin, form_id: form_id.to_owned(), event: ev.clone() });
-        }
-        lazy::request_load(s, true, true, tx);
-        settle(s, tx);
-        true
-    }
-
-    pub(crate) fn clear_pending_question(s: &mut App, form_id: &str) {
-        let Some(st) = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT) else { return };
-        if st.extras.morph.as_ref().is_some_and(|m| m.face_id == form_id) {
-            st.extras.morph = None;
-        }
-        st.extras.question_ops.retain(|item| item.form_id != form_id);
-        st.extras.question_keys.retain(|item| item.form_id != form_id);
-    }
-
-    pub(crate) fn queue_toggle_toast(s: &mut App, active: bool, has_project: bool, tx: &mut Tx) {
-        ensure_waker(s);
-        if is_stale(s) {
-            return;
-        }
-        let origin = ServerOrigin::capture_active(s);
-        let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
-        st.extras.toggle_toast = Some(ToggleToast { origin, active, has_project });
-        lazy::request_load(s, false, true, tx);
-        settle(s, tx);
     }
 }
