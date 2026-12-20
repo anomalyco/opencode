@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -41,6 +41,8 @@ struct Shared {
     answers: Mutex<Vec<(String, Option<String>)>>,
     answered: Condvar,
     closed: AtomicBool,
+    /// Set once `serve` returns or unwinds so `stop` skips the loopback wake connect.
+    exited: AtomicBool,
 }
 
 /// A listener as the UI thread steps it.
@@ -94,6 +96,10 @@ struct Entry {
     vm: u64,
     state: Listener,
     shared: Arc<Shared>,
+    /// Keeps the bound loopback socket open until `stop` finishes its wake connect so the OS
+    /// cannot recycle `addr.port()` between `serve` exiting and `close`.
+    listener: Arc<TcpListener>,
+    addr: SocketAddr,
     on_close: Rc<dyn Fn(u64, u64)>,
 }
 
@@ -161,23 +167,22 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, b: Bindings) -> 
 }
 
 fn listen(ctx: &mut HostCtx<'_>, b: &Bindings, vm: u64) -> JsResult<Val> {
-    let socket = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?;
-    socket
-        .set_nonblocking(true)
-        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?;
-    let port = socket
+    let socket = Arc::new(
+        TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?,
+    );
+    let addr = socket
         .local_addr()
-        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?
-        .port();
+        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?;
+    let port = addr.port();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let token = random_id();
     let shared = Arc::new(Shared::default());
     let waker = (b.get_waker)();
-    let (s, t) = (shared.clone(), token.clone());
+    let (s, t, worker_socket) = (shared.clone(), token.clone(), socket.clone());
     std::thread::Builder::new()
         .name("plugin-askpass".into())
-        .spawn(move || serve(&socket, &t, &s, waker.as_ref()))
+        .spawn(move || serve(&worker_socket, &t, &s, waker.as_ref()))
         .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?;
     LISTENERS.with_borrow_mut(|l| {
         l.insert(
@@ -187,6 +192,8 @@ fn listen(ctx: &mut HostCtx<'_>, b: &Bindings, vm: u64) -> JsResult<Val> {
                 vm,
                 state: Listener::Listening { prompt: None },
                 shared: shared.clone(),
+                listener: socket,
+                addr,
                 on_close: b.on_close.clone(),
             },
         )
@@ -243,16 +250,30 @@ fn listen(ctx: &mut HostCtx<'_>, b: &Bindings, vm: u64) -> JsResult<Val> {
 
 /// Closes listener `id` (`Close`, or its half went away).
 pub fn close(id: u64) {
-    let Some((shared, vm, on_close)) = LISTENERS.with_borrow_mut(|l| {
+    let Some(entry) = LISTENERS.with_borrow_mut(|l| {
         let mut e = l.remove(&id)?;
         let (_, effects) = std::mem::replace(&mut e.state, Listener::Closed).step(Event::Close);
-        effects.contains(&Effect::Stop).then_some((e.shared, e.vm, e.on_close))
+        effects.contains(&Effect::Stop).then_some(e)
     }) else {
         return;
     };
-    shared.closed.store(true, Ordering::Release);
+    stop(&entry.shared, entry.listener, entry.addr);
+    (entry.on_close)(entry.vm, id);
+}
+
+/// Signals `serve` to exit and unblocks its `accept` call with a short loopback connect while
+/// `listener` stays open so the OS cannot recycle `addr.port()` first.
+///
+/// Must run outside `LISTENERS` borrows and any mutex.
+fn stop(shared: &Shared, listener: Arc<TcpListener>, addr: SocketAddr) {
+    if shared.closed.swap(true, Ordering::AcqRel) {
+        return;
+    }
     shared.answered.notify_all();
-    on_close(vm, id);
+    if addr.ip().is_loopback() && !shared.exited.load(Ordering::Acquire) {
+        TcpStream::connect_timeout(&addr, Duration::from_millis(50)).ok();
+    }
+    drop(listener);
 }
 
 /// Fast check for whether any askpass listener is currently registered on this thread.
@@ -265,6 +286,7 @@ pub fn has_listeners() -> bool {
 /// `(signal name, payload)`. Closed listeners are forgotten.
 pub fn drain(owner: &Rc<()>, vm: u64) -> Vec<(String, Data)> {
     let mut out = Vec::new();
+    let mut stopped = Vec::new();
     LISTENERS.with_borrow_mut(|all| {
         for (id, e) in all.iter_mut().filter(|(_, e)| {
             e.vm == vm && e.owner.upgrade().is_some_and(|h| Rc::ptr_eq(&h, owner))
@@ -304,8 +326,17 @@ pub fn drain(owner: &Rc<()>, vm: u64) -> Vec<(String, Data)> {
                 }
             }
         }
-        all.retain(|_, e| e.state != Listener::Closed && e.owner.strong_count() > 0);
+        all.retain(|_, e| {
+            let keep = e.state != Listener::Closed && e.owner.strong_count() > 0;
+            if !keep {
+                stopped.push((e.shared.clone(), e.listener.clone(), e.addr));
+            }
+            keep
+        });
     });
+    for (shared, listener, addr) in stopped {
+        stop(&shared, listener, addr);
+    }
     out
 }
 
@@ -316,7 +347,17 @@ fn push_locked<T>(list: &Mutex<Vec<T>>, item: T) {
     items.push(item);
 }
 
+/// Marks `serve` as exited on both normal return and unwind.
+struct ExitGuard<'a>(&'a AtomicBool);
+
+impl Drop for ExitGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune::Waker>) {
+    let _exited = ExitGuard(&shared.exited);
     let mut next = 0u64;
     let note = |n: Note| {
         push_locked(&shared.notes, n);
@@ -325,10 +366,22 @@ fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune
         }
     };
     while !shared.closed.load(Ordering::Acquire) {
-        let Ok((stream, _)) = socket.accept() else {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
+        let stream = match socket.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                if shared.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                // Back off on transient accept errors (such as `EMFILE`, `ENFILE`, `WouldBlock`,
+                // or `ConnectionAborted`) so a depleted descriptor table cannot spin the thread.
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
         };
+        if shared.closed.load(Ordering::Acquire) {
+            break;
+        }
         stream.set_nonblocking(false).ok();
         stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
         let Ok(reading) = stream.try_clone() else {
