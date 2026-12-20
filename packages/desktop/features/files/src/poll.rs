@@ -222,6 +222,25 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
                 }
             }
         }
+        let live_base = host.live_server().map(|s| s.base.as_str()).filter(|b| !b.trim_end_matches('/').is_empty());
+        let has_fixture = live_base.is_none() && host.fixture_root().is_some_and(|v| !v.is_null());
+        let extra_shown: Vec<(String, bool)> = host.files_untracked().sessions.iter().filter_map(|(sid, ws)| {
+            if tree_shown == Some(sid.as_str()) { return None; }
+            let dir = live_base.and_then(|_| host.session_directory(sid).filter(|d| !d.is_empty()));
+            let mismatch = live_base.zip(dir).is_some_and(|(b, d)| !ws.matches_live_dir(b, d));
+            let ready = ws.tree_load.is_ready();
+            let needs = if ready { (matches!(ws.tree_refresh, TreeRefresh::Stale) && dir.is_some()) || mismatch }
+                else { mismatch || (ws.tree_load.is_idle() && (has_fixture || dir.is_some())) };
+            (needs && host.files_tree_shown_for(sid)).then(|| (sid.clone(), ready))
+        }).collect();
+        for (sid, ready) in extra_shown {
+            let before = host.files().sessions.get(&sid).map(|w| (w.tree_load.is_ready(), w.tree_load.is_failed(), w.tree_rev));
+            if ready { ops::refresh_workspace_tree(host, &sid, false); } else { ops::ensure_workspace_files(host, &sid); }
+            if host.files().sessions.get(&sid).map(|w| (w.tree_load.is_ready(), w.tree_load.is_failed(), w.tree_rev)) != before {
+                tx.instant();
+                changed = true;
+            }
+        }
         // Collapsing the side panel while a non-file tab is active still clears non-tab pins.
         if side_open != host.files().shown_side_open {
             let pane = host.files_mut();
@@ -575,31 +594,27 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     if !has_timer {
         return false;
     }
-    let shown_tree = host.files_tree_shown_session();
     let now = Instant::now();
-    let mut due_refresh = None;
-    let mut due_retry = None;
-    let mut park = Vec::new();
+    let (mut due_refreshes, mut due_retries, mut park) = (Vec::new(), Vec::new(), Vec::new());
     for (sid, ws) in host.files_untracked().sessions.iter() {
         let has_sched = matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. });
         let has_retry = matches!(ws.tree_load, TreeLoad::RetryWait { .. });
         if !has_sched && !has_retry {
             continue;
         }
-        let is_shown = shown_tree.as_deref() == Some(sid.as_str());
-        if !is_shown {
+        if !host.files_tree_shown_for(sid) {
             park.push((sid.clone(), has_sched, has_retry));
             continue;
         }
         if let TreeRefresh::Scheduled { due } = ws.tree_refresh
             && wake_or_due(now, due, tx)
         {
-            due_refresh = Some(sid.clone());
+            due_refreshes.push(sid.clone());
         }
         if let TreeLoad::RetryWait { retry_at, .. } = ws.tree_load
             && wake_or_due(now, retry_at, tx)
         {
-            due_retry = Some(sid.clone());
+            due_retries.push(sid.clone());
         }
     }
     if !park.is_empty() {
@@ -616,7 +631,7 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     let mut changed = false;
-    if let Some(sid) = due_refresh {
+    for sid in due_refreshes {
         if let Some((srv, directory)) = ops::live_server_and_dir(host, &sid) {
             if host.files().sessions.get(&sid).is_some_and(|w| !w.matches_live_dir(&srv.base, &directory)) {
                 ops::ensure_workspace_files(host, &sid);
@@ -635,7 +650,7 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             clear_shown_tree_key(pane, &sid);
         }
     }
-    if let Some(sid) = due_retry {
+    for sid in due_retries {
         if let Some((srv, directory)) = ops::live_server_and_dir(host, &sid) {
             if !ops::spawn_root_load(host, srv, &sid, directory, TreeLoadEvent::Poll(now))
                 && host.files().sessions.get(&sid).is_some_and(|w| w.tree_load.is_ready())

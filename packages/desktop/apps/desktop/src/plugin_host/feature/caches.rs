@@ -44,8 +44,9 @@ pub(crate) fn surface_key_session<'a>(
                 .map(|s| s.spec.id.as_str()),
         )?;
         let sid = match slot_name {
-            "session.header" | "session.location.menu" | "session.panel.end" => after,
-            "session.panel.new"
+            "session.header" | "session.location.menu" => after,
+            "session.panel.end"
+            | "session.panel.new"
             | "session.panel.new.list"
             | "session.message.footer"
             | "session.message.menu" => after.split(':').next()?,

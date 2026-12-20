@@ -501,13 +501,14 @@ fn session_for(app: &App, directory: &str) -> Option<String> {
     if directory.is_empty() {
         return page.map(str::to_owned);
     }
-    app.tabs.iter().filter_map(|t| app.session(&t.id)).find(|s| same(s.directory.as_str()))
-        .or_else(|| app.sessions.iter().find(|s| same(s.directory.as_str())))
-        .map(|s| s.id.to_string())
+    let active = crate::servers::runtime::active(app);
+    page.filter(|_| routed.is_none())
+        .filter(|&id| app.tabs.iter().any(|t| !t.is_draft() && t.id.as_str() == id && (!app.live() || crate::servers::runtime::same_peer_key(&t.server, active)) && same(&t.directory)))
+        .map(str::to_owned)
         .or_else(|| {
-            let id = page.filter(|_| routed.is_none())?;
-            let active = crate::servers::runtime::active(app);
-            app.tabs.iter().find(|t| !t.is_draft() && t.id.as_str() == id && (!app.live() || crate::servers::runtime::same_peer_key(&t.server, active)) && same(&t.directory)).map(|t| t.id.clone())
+            app.tabs.iter().filter_map(|t| app.session(&t.id)).find(|s| same(s.directory.as_str()))
+                .or_else(|| app.sessions.iter().find(|s| same(s.directory.as_str())))
+                .map(|s| s.id.to_string())
         })
 }
 
