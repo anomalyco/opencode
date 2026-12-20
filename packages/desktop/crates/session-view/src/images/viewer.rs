@@ -480,7 +480,7 @@ mod view_ops {
     use rune_kit::Preview;
 
     use super::super::{Dragged, draggable, menu};
-    use super::{PreviewArgs, Strip, open_attachment, ops};
+    use super::{PreviewArgs, Strip, build_attachment_viewing, open, ops, reply_strip};
     use crate::TimelineHost;
     use crate::palette::Pal;
 
@@ -498,7 +498,11 @@ mod view_ops {
             menu::on_image::<S>(draggable::<S>(thumb, dragged.clone()), dragged, message)
         }
         fn wire_open(&self, thumb: El, id: String, strip: Strip, image: Image) -> El {
-            thumb.on_press(move |s: &mut S, tx: &mut Tx| open_attachment(s, &id, &strip, &image, tx))
+            thumb.on_press(move |s: &mut S, tx: &mut Tx| {
+                let reply = reply_strip(s, &id);
+                let v = build_attachment_viewing(<S as TimelineHost>::media_store(s), &id, &strip, &image, reply);
+                open(s, v, tx);
+            })
         }
         fn wrap_menu(&self, e: El, dragged: Dragged) -> El {
             menu::on_image::<S>(e, dragged, None)
@@ -525,16 +529,21 @@ mod view_ops {
 }
 
 #[inline(never)]
-fn open_attachment(s: &mut dyn ops::ViewerOps, id: &str, strip: &Strip, image: &Image, tx: &mut Tx) {
-    let gallery = ops::reply_strip(s, id).unwrap_or_else(|| GalleryStrip::from_strip(strip));
-    let v = Viewing::for_attachment(
-        s.media_store(),
+fn build_attachment_viewing(
+    store: &super::MediaStore,
+    id: &str,
+    strip: &Strip,
+    image: &Image,
+    reply: Option<GalleryStrip>,
+) -> Viewing {
+    let gallery = reply.unwrap_or_else(|| GalleryStrip::from_strip(strip));
+    Viewing::for_attachment(
+        store,
         id.to_owned(),
         strip.files[strip.at].clone(),
         image.clone(),
         Some(gallery),
-    );
-    ops::open(s, v, tx);
+    )
 }
 
 #[inline(never)]

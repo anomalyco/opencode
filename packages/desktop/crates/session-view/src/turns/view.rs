@@ -45,17 +45,6 @@ pub(super) const ROW_MIN_H: f32 = 28.0 + (GROUP_GAP - 2.0 * TRIGGER_INSET);
 /// `PoseOnly` scrolling.
 const VIRTUAL_STEPS: usize = 64;
 
-/// The folded row (`ContextGroup`): its label, and when open, every step in order, 14 in from a
-/// line 2 in from its edge (`timeline-next.css`, nested content). Plain reads in a row share a
-/// line, edits, writes and patches in a row share one card of files, named skills in a row share
-/// one "Loaded" line, and shells reporting back in a row share one nested events row.
-/// The label only records what happened: what is live is the status line's (`StatusLane`), so
-/// it never shimmers. A group of thoughts alone is one thought row, without a group around it
-/// (`context-group.tsx:166-176`), and thoughts one after another in an opened group are one too
-/// (`ThoughtRun`); one of shell reports alone is the events row it is. The row folds open and
-/// shut on the fold's spring (`disclosure::toggle_group`), the timeline holding as Desktop's
-/// does, and while open the header sticks to the timeline's top until the group scrolls past.
-/// `live`: the turn is still running, so a step still under way shimmers.
 struct GroupCall<'a, 'b> {
     session: &'a str, key: &'a str, steps: &'a [Step<'b>], at: &'a [Loc],
     turn: std::ops::Range<usize>, live: bool, fade: f32, extra_after: &'a HashSet<&'a str>,
@@ -276,6 +265,17 @@ fn group_inner(s: &dyn ops::GroupOps, p: &Pal, a: GroupCall<'_, '_>) -> El {
     with_apps(s, p, session, row, steps)
 }
 
+/// The folded row (`ContextGroup`): its label, and when open, every step in order, 14 in from a
+/// line 2 in from its edge (`timeline-next.css`, nested content). Plain reads in a row share a
+/// line, edits, writes and patches in a row share one card of files, named skills in a row share
+/// one "Loaded" line, and shells reporting back in a row share one nested events row.
+/// The label only records what happened: what is live is the status line's (`StatusLane`), so
+/// it never shimmers. A group of thoughts alone is one thought row, without a group around it
+/// (`context-group.tsx:166-176`), and thoughts one after another in an opened group are one too
+/// (`ThoughtRun`); one of shell reports alone is the events row it is. The row folds open and
+/// shut on the fold's spring (`disclosure::toggle_group`), the timeline holding as Desktop's
+/// does, and while open the header sticks to the timeline's top until the group scrolls past.
+/// `live`: the turn is still running, so a step still under way shimmers.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn group<S: TimelineHost>(
