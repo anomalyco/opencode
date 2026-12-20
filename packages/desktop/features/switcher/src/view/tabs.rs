@@ -11,7 +11,12 @@ use crate::tabs::{self, MODES};
 
 const TAB_H: f32 = 24.0;
 /// The tab row under the field: 4 above its tabs.
-pub(super) const TABS_H: f32 = 4.0 + TAB_H;
+const TABS_H: f32 = 4.0 + TAB_H;
+
+/// The tab row's height: none without the unified dialog (`unified_search`).
+pub(super) fn height(host: &dyn crate::SwitcherHost) -> f32 {
+    if host.unified_search() { TABS_H } else { 0.0 }
+}
 
 /// One tab a mode. The field keeps the keys: a press changes the tab and leaves the caret.
 pub(super) fn strip<H: SwitcherPalette>(s: &H, p: &Pal) -> El {

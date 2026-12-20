@@ -231,6 +231,10 @@ impl SwitcherHost for App {
         }
     }
 
+    fn unified_search(&self) -> bool {
+        crate::session::meta::flags::any_server_flag(self, "unified_search")
+    }
+
     fn home_search_active(&self) -> bool {
         matches!(*self.route, Route::Home) && (self.search.focused || !self.search.text.is_empty())
     }

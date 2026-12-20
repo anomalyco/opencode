@@ -72,7 +72,7 @@ impl<'a> LoadedSlot<'a> {
 pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
     let trimmed = q.trim();
     let sw = host.switcher();
-    let limit = if trimmed.is_empty() { recent_limit(sw.mode) } else { MATCHES };
+    let limit = if trimmed.is_empty() { recent_limit(host) } else { MATCHES };
     let filter = crate::scope::active(host);
     // Another server's project: its rows are that server's (`servers.rs`).
     if filter.is_some_and(|f| f.server != host.active_server()) {

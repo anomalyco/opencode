@@ -268,7 +268,7 @@ pub(crate) fn open(host: &mut dyn SwitcherHost, open_frame: u64) -> (Vec<Remote>
     }
     let asked = Listed::asked(mode);
     let waker = host.waker();
-    let include_used = matches!(mode, SwitcherMode::QuickOpen | SwitcherMode::All);
+    let include_used = mode == SwitcherMode::QuickOpen || (mode == SwitcherMode::All && host.unified_search());
     let remotes: Vec<Remote> = host
         .recent_remote_server_seeds(mode == SwitcherMode::Archived, include_used, RECENT_REMOTE_SEEDS)
         .into_iter()
@@ -290,7 +290,7 @@ fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
         tx.cancel_wake(REMOTE_SEEDS_WAKE_KEY);
     }
     let mode = host.switcher().mode;
-    let include_used = matches!(mode, SwitcherMode::QuickOpen | SwitcherMode::All);
+    let include_used = mode == SwitcherMode::QuickOpen || (mode == SwitcherMode::All && host.unified_search());
     let seeds = host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used);
     let sw = host.switcher_mut();
     sw.remote_seeds = RemoteSeeds::Ready;
@@ -384,7 +384,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     let query = LowerQuery::new(trimmed);
     let exact_id = crate::parse_session_id(q);
     let untitled = if trimmed.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
-    let recent = crate::entries::recent_limit(host.switcher().mode);
+    let recent = crate::entries::recent_limit(host);
     let limit = (if trimmed.is_empty() { recent } else { MATCHES }).saturating_mul(remotes.len());
     // Match only title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`),
     // borrowing `single_line_title` so non-matching rows never allocate titles or look up projects.

@@ -50,7 +50,7 @@ pub use entries::{
 };
 pub use poll::{fetch_live_find, poll};
 pub use project::{ProjectSwitcher, ProjectSwitcherHost};
-pub use quick_open::open_quick_open;
+pub use quick_open::{RECENT_PROJECTS, open_quick_open};
 pub use search_index::{
     Scope, SessionSearch, find_sessions, is_building as session_search_building, poll as poll_session_search, rest as rest_session_search, search_session,
 };
@@ -170,6 +170,9 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn settings_open(&self) -> bool { false }
     fn is_stage(&self) -> bool { false }
     fn home_search_active(&self) -> bool { false }
+    /// The server's `unified_search` flag: one Search dialog with type tabs, a typed project filter
+    /// and project drill-in (`tabs.rs`, `scope.rs`). Off, the palette's modes are separate dialogs.
+    fn unified_search(&self) -> bool { false }
     fn view_runs(&self) -> u64 { 2 }
     /// Shared peer waker for multi-window session index builds (defaults to [`opencode_kernel::AppEnv::waker`]).
     fn peer_waker(&self) -> Option<Waker> { self.waker() }

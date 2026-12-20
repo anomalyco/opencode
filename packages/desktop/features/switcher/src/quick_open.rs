@@ -14,6 +14,9 @@ use crate::entries::{Action, Entry};
 use crate::{SwitcherHost, SwitcherMode, close_with_tx, open_with_tx, servers};
 
 
+/// `RECENT_PROJECT_LIMIT`: the projects an empty query lists without the unified dialog.
+pub const RECENT_PROJECTS: usize = 5;
+
 /// Opens the palette as Quick Open.
 pub fn open_quick_open(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     tx.instant();
@@ -37,15 +40,20 @@ pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
 }
 
 enum Filter<'a> {
+    Recent,
     All,
     Query { query: LowerQuery<'a>, crosses_sep: bool },
 }
 
 /// The project rows for `q`, every server's: this client's used ones first, most recent first,
-/// then the others; each one that matches once something is typed.
+/// then the others; each one that matches once something is typed. Without the unified dialog
+/// (`unified_search`) an empty query lists only the first few used ones, as Quick Open did.
 pub(crate) fn projects(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let trimmed = q.trim();
-    let filter = if trimmed.is_empty() {
+    let every = host.unified_search() || !q.is_empty();
+    let filter = if !every {
+        Filter::Recent
+    } else if trimmed.is_empty() {
         Filter::All
     } else {
         // `palette.session.location` joins `<directory>` and `<server>` with `" · "` (plus bidi
@@ -60,9 +68,12 @@ pub(crate) fn projects(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let own_tag = servers::own_tag(host);
     let (used, other) = host.listed_projects();
     let mut out = Vec::new();
-    push_projects(&mut out, &own, own_tag.as_deref(), used.into_iter().chain(other), &filter);
+    push_projects(&mut out, &own, own_tag.as_deref(), used.into_iter().chain(other.into_iter().filter(|_| every)), &filter);
     for r in &host.switcher().remotes {
-        push_projects(&mut out, &r.server, r.tag.as_deref(), r.used.iter().chain(r.other.iter()), &filter);
+        if !every && out.len() >= RECENT_PROJECTS {
+            break;
+        }
+        push_projects(&mut out, &r.server, r.tag.as_deref(), r.used.iter().chain(r.other.iter().filter(|_| every)), &filter);
     }
     out
 }
@@ -75,6 +86,10 @@ fn push_projects<'a>(
     filter: &Filter<'_>,
 ) {
     match filter {
+        Filter::Recent => {
+            let remain = RECENT_PROJECTS.saturating_sub(out.len());
+            out.extend(projects.take(remain).map(|p| entry(server, tag, p, None)));
+        }
         Filter::All => out.extend(projects.map(|p| entry(server, tag, p, None))),
         Filter::Query { query, crosses_sep } => {
             let tag_matches = tag.is_some_and(|t| query.matches(t));

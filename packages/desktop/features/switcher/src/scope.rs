@@ -27,7 +27,7 @@ fn applies(mode: SwitcherMode) -> bool {
 /// The filter the open tab is narrowed to.
 pub(crate) fn active(host: &dyn SwitcherHost) -> Option<&ProjectFilter> {
     let sw = host.switcher();
-    sw.filter.as_ref().filter(|_| applies(sw.mode))
+    sw.filter.as_ref().filter(|_| applies(sw.mode) && host.unified_search())
 }
 
 /// Narrows the session tabs to `filter`, or to every project with None: the servers are asked
@@ -118,7 +118,7 @@ pub(crate) struct Suggestion<'a> {
 pub(crate) fn suggestion(host: &dyn SwitcherHost) -> Option<Suggestion<'_>> {
     let sw = host.switcher();
     let query = sw.search.text.as_str();
-    if sw.filter.is_some() || !applies(sw.mode) || query.trim().is_empty() {
+    if sw.filter.is_some() || !applies(sw.mode) || query.trim().is_empty() || !host.unified_search() {
         return None;
     }
     let (used, other) = host.listed_projects();

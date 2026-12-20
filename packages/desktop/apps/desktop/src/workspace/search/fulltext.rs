@@ -91,7 +91,12 @@ impl FulltextHost for App {
         match which {
             Surface::Palette
                 if self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
-                    && !matches!(self.kernel.slots.get(&crate::switcher::SWITCHER).mode, crate::switcher::SwitcherMode::Commands | crate::switcher::SwitcherMode::QuickOpen) =>
+                    && match self.kernel.slots.get(&crate::switcher::SWITCHER).mode {
+                        crate::switcher::SwitcherMode::Commands => false,
+                        // The unified dialog's Projects tab lists projects alone.
+                        crate::switcher::SwitcherMode::QuickOpen => !crate::session::meta::flags::any_server_flag(self, "unified_search"),
+                        _ => true,
+                    } =>
             {
                 self.kernel.slots.get(&crate::switcher::SWITCHER).query()
             }

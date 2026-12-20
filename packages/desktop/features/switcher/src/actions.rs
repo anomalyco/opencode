@@ -84,6 +84,7 @@ fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus
     let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let now = host.clock();
     let open_frame = host.view_runs();
+    let unified = host.unified_search();
     {
         let sw = host.switcher_mut();
         sw.phase = SwitcherPhase::Open { restore_composer, restore_focus: restore_focus.clone(), pointer: None };
@@ -91,8 +92,10 @@ fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus
         *sw.order.get_mut() = Default::default();
         // Another tab searches what's typed, in the project it was narrowed to (`tabs.rs`); a
         // search that opens starts empty, over every project.
-        if !was_open {
+        if !was_open || !unified {
             sw.search = TextEdit::new("");
+        }
+        if !was_open {
             sw.filter = None;
         }
         sw.search.focused = true;
@@ -183,7 +186,9 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
         return;
     }
     // A project shows its sessions: the Sessions tab narrowed to it, a new session there first.
-    if let Action::Project { server, id, .. } = action {
+    if host.unified_search()
+        && let Action::Project { server, id, .. } = action
+    {
         return crate::scope::drill(host, crate::scope::ProjectFilter { server, id }, tx);
     }
     let restore = host.switcher().mode == SwitcherMode::Archived;
@@ -253,7 +258,8 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
         }
         Action::RemoteSession { .. } => {}
         Action::NewSession { server, directory } => host.open_project(&server, &directory, tx),
-        Action::Project { .. } => {}
+        // Without the unified dialog a project starts a new session there, as Quick Open did.
+        Action::Project { server, directory, .. } => host.open_project(&server, &directory, tx),
         Action::Command(id) => {
             host.switcher_mut().phase = SwitcherPhase::Dispatching { restore_composer: back, restore_focus: back_focus.clone() };
             host.run_command(id, tx);

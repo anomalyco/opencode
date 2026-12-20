@@ -38,6 +38,9 @@ pub(crate) fn switch(host: &mut dyn SwitcherHost, mode: SwitcherMode, tx: &mut T
 /// held key changes it only over an empty field, and stops at the last tab where a press goes
 /// round.
 pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !host.unified_search() {
+        return false;
+    }
     let rtl = ui_direction() == Direction::Rtl;
     let forward = match ev.key {
         Key::Right => !rtl,

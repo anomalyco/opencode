@@ -88,8 +88,8 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     if let Some(Action::Session(id)) = lit_key.as_deref().and_then(|key| rows.iter().find(|e| e.key == key)).map(|e| &e.action) {
         crate::prefetch(host, id);
     }
-    // One field for every tab: the tab under it says what it searches.
-    let placeholder = t!("common.search.placeholder");
+    // One field for every tab of the unified dialog: the tab under it says what it searches.
+    let placeholder = if host.unified_search() { t!("common.search.placeholder") } else { dialog_placeholder(host) };
     // The highlighted row is the field's active descendant (`SearchList`'s `aria-activedescendant`).
     let input =
         dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder)
@@ -113,11 +113,11 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
         None => dlg::compact_search_icon(p),
     };
     let field = dlg::compact_search_row("switcher-field", search_metrics, leading, input, scope::hint(s, p));
-    let search = col().key("switcher-head").w_full().child(field).child(tabs::strip(s, p));
+    let search = col().key("switcher-head").w_full().child(field).children(host.unified_search().then(|| tabs::strip(s, p)));
 
     let mut results = col().key("switcher-results").w_full().px(6.0).pb(6.0);
     let mut content_h = 0.0_f32;
-    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H - tabs::TABS_H);
+    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H - tabs::height(host));
     let mode = host.switcher().mode;
     let rows_w = (w - 12.0).max(0.0);
     let mut i = 0;
@@ -154,7 +154,7 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     }
     host.switcher().band.built(&window);
     let (results, content_h) = finish_results(host, p, results, rows.is_empty(), content_h);
-    let header = dlg::COMPACT_HEAD_H + entry_height(false) - dlg::COMPACT_ROW_H + tabs::TABS_H;
+    let header = dlg::COMPACT_HEAD_H + entry_height(false) - dlg::COMPACT_ROW_H + tabs::height(host);
     let scroll_h = content_h.min(max_h - header).max(0.0);
     // `MenuScroll`: the thumb shows while the list scrolls (`search-list.tsx:311`).
     let scroll = opencode_ui::scroller::scroller("switcher-scroll")
@@ -177,7 +177,7 @@ fn build_section_rows<H: SwitcherHost + 'static>(
 ) -> El {
     let host: &dyn SwitcherHost = s;
     let rows = entries_cached(host);
-    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H - tabs::TABS_H);
+    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H - tabs::height(host));
     let mut out = with_prefixed_key("sw-rows-", target_group, |k| col().key(k)).w_full().gap(dlg::COMPACT_ROW_GAP);
     let Some(i) = rows.iter().position(|e| e.group == target_group) else {
         host.switcher().band.built(&window);
@@ -222,6 +222,17 @@ fn build_section_rows<H: SwitcherHost + 'static>(
     }
     host.switcher().band.built(&window);
     out
+}
+
+fn dialog_placeholder(s: &dyn SwitcherHost) -> &'static str {
+    match s.switcher().mode {
+        SwitcherMode::Sessions | SwitcherMode::Archived => t!("home.sessions.search.placeholder"),
+        SwitcherMode::QuickOpen => t!("palette.quickOpen.placeholder"),
+        SwitcherMode::Commands => t!("command.commands.search"),
+        // `palette.search.placeholder.home` on Home (`HomeCommandPalette`).
+        _ if s.is_home() => t!("palette.search.placeholder.home"),
+        _ => t!("palette.search.placeholder"),
+    }
 }
 
 fn section_shell(p: &Pal, group: &'static str, bare: bool, last: bool) -> El {
