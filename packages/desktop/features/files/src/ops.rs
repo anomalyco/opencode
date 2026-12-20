@@ -664,6 +664,7 @@ fn open_workspace_file_in_viewer(
     let outside = crate::data::is_outside(path);
     let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
     ws.narrow = ws.narrow.step(narrow::NarrowFilesEvent::Opened);
+    ws.reveal.step(crate::tree_machine::RevealEvent::Cancel);
     ws.push_recent(path);
     // Ensure parent folders in the tree are expanded so the active file highlights in context.
     let parts: Vec<&str> = if outside { Vec::new() } else { path.split('/').collect() };

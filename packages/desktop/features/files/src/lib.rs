@@ -81,6 +81,7 @@ pub struct SessionFiles {
     pub expanded_dirs: BTreeSet<String>,
     pub listed_dirs: BTreeSet<String>,
     pub tree: TreeModel<FileNode<bool>>,
+    pub(crate) reveal: tree_machine::TreeReveal,
     /// Recently opened paths, oldest first (at most 30; the oldest drops off the front in O(1)).
     pub recent: VecDeque<String>,
     pub highlighted_filter_path: Option<String>,
@@ -172,6 +173,7 @@ impl Default for SessionFiles {
             expanded_dirs: BTreeSet::new(),
             listed_dirs: BTreeSet::new(),
             tree: TreeModel::new().key("files-tree"),
+            reveal: Default::default(),
             recent: VecDeque::new(),
             highlighted_filter_path: None,
             search: Search::Idle,

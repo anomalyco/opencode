@@ -4,6 +4,7 @@ use opencode_kit::path;
 use rune::Tx;
 
 use super::is_bare_word;
+use crate::tree_machine::RevealEvent;
 use crate::{FilesHost, LinkOpen, data, markdown, ops, pdf, video};
 
 /// Opens `path` (relative to `sid` or absolute) in the viewer once it's known to exist, at
@@ -103,6 +104,20 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
         markdown::scroll_to_heading(host, sid, path, &h, tx);
     }
     ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
+    if data::is_outside(path) { return; }
+    let pane = host.files_mut();
+    // Re-clicking the same link doesn't change the active tab or tree visibility.
+    pane.last_vis_stamp.set(None);
+    let Some(ws) = pane.sessions.get_mut(sid) else { return };
+    ws.reveal.step(RevealEvent::File(path));
+    // A tree that stayed open won't get a refresh from `on_tree_shown`. Reading the
+    // document doesn't list its parents, so a first visit can still have no row.
+    if !ws.tree.contains(path)
+        && let Some((parent, _)) = path.rsplit_once('/')
+        && host.files_tree_shown_for(sid)
+    {
+        list_ancestors(host, sid, parent);
+    }
 }
 
 /// Expands `rel_dir` (and its ancestor folders; `""` opens the workspace root) in the side-panel
@@ -110,32 +125,40 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
 /// live servers.
 pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_dir: &str, tx: &mut Tx) {
     ops::ensure_workspace_files(host, sid);
-    let is_live = host.is_live();
     let norm = data::normalize_path(rel_dir);
-    let mut to_fetch = Vec::new();
     {
         let pane = host.files_mut();
         pane.filter = rune::TextEdit::new("");
+        pane.last_vis_stamp.set(None);
         let ws = pane.sessions.entry(sid.to_owned()).or_default();
         ws.highlighted_filter_path = None;
+        ws.reveal.step(RevealEvent::Directory(&norm));
         ws.narrow = ws.narrow.step(crate::narrow::NarrowFilesEvent::AllFiles);
-        if !norm.is_empty() {
-            let parts: Vec<&str> = norm.split('/').collect();
-            for i in 0..parts.len() {
-                let prefix = parts[..=i].join("/");
-                ws.expanded_dirs.insert(prefix.clone());
-                if is_live && !ws.listed_dirs.contains(&prefix) {
-                    to_fetch.push(prefix);
-                }
-            }
-        }
+        ws.expanded_dirs.extend(ancestors(&norm).map(str::to_owned));
         ws.rebuild_tree();
     }
-    if !to_fetch.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
-        ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, to_fetch, false, 0);
-    }
+    list_ancestors(host, sid, &norm);
     host.open_side_tab(sid, data::OPEN_TAB_KEY, true, false, false, tx);
     host.set_file_filter("", false);
+}
+
+fn ancestors(dir: &str) -> impl Iterator<Item = &str> {
+    dir.match_indices('/')
+        .map(|(i, _)| &dir[..i])
+        .chain(std::iter::once(dir))
+        .filter(|p| !p.is_empty())
+}
+
+fn list_ancestors(host: &dyn FilesHost, sid: &str, dir: &str) {
+    if !host.is_live() { return; }
+    let Some(ws) = host.files().sessions.get(sid) else { return };
+    let dirs: Vec<_> = ancestors(dir)
+        .filter(|p| !ws.listed_dirs.contains(*p))
+        .map(str::to_owned)
+        .collect();
+    if !dirs.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
+        ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, dirs, false, 0);
+    }
 }
 
 /// A workspace read returns 404 when a directory symlink leads outside the physical root.

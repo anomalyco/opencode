@@ -1,9 +1,47 @@
 //! Workspace tree lifecycles (`packages/app/src/workspaces/files/tree-machine.ts`): the root
-//! listing's load and retry, and the throttled refresh of an already-loaded tree.
+//! listing's load and retry, throttled refresh, and one-shot navigation from links.
 
 use std::time::Duration;
 
 use rune::time::Instant;
+
+/// A link can open its tab before the tree is shown or its directory listings arrive.
+#[derive(Default)]
+pub(crate) enum TreeReveal {
+    #[default]
+    Idle,
+    File(Box<str>),
+    Directory(Box<str>),
+}
+
+pub(crate) enum RevealEvent<'a> {
+    File(&'a str),
+    Directory(&'a str),
+    Shown,
+    Cancel,
+}
+
+impl TreeReveal {
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Self::Idle => 0,
+            Self::File(path) | Self::Directory(path) => path.len(),
+        }
+    }
+
+    pub(crate) fn step(&mut self, event: RevealEvent<'_>) -> Option<Box<str>> {
+        *self = match event {
+            RevealEvent::File(path) => Self::File(path.into()),
+            RevealEvent::Directory(path) if !path.is_empty() => Self::Directory(path.into()),
+            RevealEvent::Shown => match std::mem::take(self) {
+                Self::File(path) | Self::Directory(path) => return Some(path),
+                Self::Idle => return None,
+            },
+            RevealEvent::Directory(_) | RevealEvent::Cancel => Self::Idle,
+        };
+        None
+    }
+}
 
 /// Maximum number of automatic exponential-backoff retries when an initial root listing fails
 /// while the Files tree is visible; further retries wait for stream reconnect or panel reopen.
