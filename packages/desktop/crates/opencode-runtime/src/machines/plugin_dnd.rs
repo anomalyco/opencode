@@ -81,6 +81,20 @@ impl DragState {
         matches!(self, Self::Idle)
     }
 
+    /// Whether a pointer move to `pointer` requires drop-zone hit-testing (already dragging or
+    /// crossing `DRAG_THRESHOLD` from `Armed`).
+    pub fn wants_hit_test(&self, pointer: [f32; 2]) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Armed(a) => {
+                let dx = pointer[0] - a.origin[0];
+                let dy = pointer[1] - a.origin[1];
+                dx * dx + dy * dy >= DRAG_THRESHOLD * DRAG_THRESHOLD
+            }
+            Self::Dragging(_) => true,
+        }
+    }
+
     pub fn visual_key(&self) -> Option<(Option<&str>, Option<DropPlacement>)> {
         match self {
             Self::Dragging(d) => Some((
@@ -107,6 +121,7 @@ pub enum DragEvent {
     },
     Release {
         cancelled: bool,
+        hit: Option<OverZone>,
     },
     Cancel,
     ClearPlugin(Rc<str>),
@@ -189,10 +204,13 @@ pub fn step(state: &mut DragState, event: DragEvent) -> Vec<DragEffect> {
             DragState::Idle => {}
         },
         event @ (DragEvent::Release { .. } | DragEvent::Cancel) => {
-            let cancelled = !matches!(event, DragEvent::Release { cancelled: false });
+            let (cancelled, hit) = match event {
+                DragEvent::Release { cancelled: false, hit } => (false, hit),
+                _ => (true, None),
+            };
             if let DragState::Dragging(drag) = std::mem::take(state) {
-                let ActiveDrag { group, data, over_zone, .. } = *drag;
-                if !cancelled && let Some(z) = over_zone {
+                let ActiveDrag { group, data, .. } = *drag;
+                if let Some(z) = hit {
                     let (zone_key, placement, group, data) = (z.zone_key, z.placement, group.clone(), data.clone());
                     effects.push(DragEffect::Drop(Box::new(DragDropEffect { zone_key, group, data, placement })));
                 }

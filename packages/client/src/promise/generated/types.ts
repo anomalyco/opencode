@@ -49,12 +49,7 @@ export type PluginFeatures = { server?: true; tui?: true; rpc?: true; gui?: true
 
 export type PluginState = { status: "active" } | { status: "failed"; error: string; ref?: string }
 
-export type PluginGuiBundle = {
-  directory: string
-  manifest: string
-  revision: string
-  options: { [x: string]: JsonValue }
-}
+export type PluginGuiFile = { path: string; content: string }
 
 export type SessionID = string
 
@@ -575,6 +570,15 @@ export type ConfigModelVariantSettings = { compaction?: ProviderCompaction; enco
 export type PermissionRule = { action: string; resource: string; effect: PermissionEffect }
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
+
+export type PluginGuiBundle = {
+  directory: string
+  manifest: string
+  revision: string
+  options: { [x: string]: JsonValue }
+  files?: Array<PluginGuiFile>
+  filesError?: string
+}
 
 export type AutomationTarget =
   | { session: SessionID; subagent?: never; model?: never }
@@ -4061,6 +4065,8 @@ export type PluginListOutput = { location: LocationPublicRef; data: Array<Plugin
 export type PluginGuiInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly id: string
+  readonly include?: "files" | undefined
+  readonly revision?: string | undefined
 }
 
 export type PluginGuiOutput = { location: LocationPublicRef; data: PluginGuiBundle }

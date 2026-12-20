@@ -542,53 +542,46 @@ pub fn filtered(host: &dyn ForkHost) -> Vec<ForkableMessage> { cached_filtered(h
 
 /// Key handler while the Fork dialog is open: Escape closes, arrows cycle rows, Enter forks.
 pub fn key(host: &mut dyn ForkHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    match host.fork().modal {
-        ForkModal::Closed => return false,
-        ForkModal::Open { .. } => {}
-    }
-    if host.fork().search.is_composing() {
+    if !host.fork().is_open() || host.fork().search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Escape => {
-            tx.instant();
-            close(host, true);
-            true
+    if ev.key == Key::Escape {
+        tx.instant();
+        close(host, true);
+        return true;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if host.fork().is_pending() {
+            return true;
         }
+        tx.instant();
+        let list = cached_filtered(host).1;
+        if !list.is_empty() {
+            let cur = host.fork().active().and_then(|id| list.iter().position(|m| m.id == id));
+            let next = cycle(list.len(), cur, step);
+            let id = list[next].id.clone();
+            if next == 0 {
+                tx.scroll_to_y("fork-scroll", 0.0);
+            } else {
+                tx.scroll_into_view_in("fork-scroll", format!("fork-row-{id}"));
+            }
+            set_modal_active(host, Some(id));
+        }
+        return true;
+    }
+    match ev.key {
         // While a fork runs the list holds still (`fork-dialog.tsx:97-103`).
         Key::Down | Key::Up | Key::Enter if host.fork().is_pending() => true,
-        Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-            tx.instant();
-            let list = cached_filtered(host).1;
-            if !list.is_empty() {
-                let cur = match &host.fork().modal {
-                    ForkModal::Open { active, .. } => active.as_ref().and_then(|id| list.iter().position(|m| &m.id == id)),
-                    ForkModal::Closed => None,
-                };
-                let next = cycle(list.len(), cur, if ev.key == Key::Down { 1 } else { -1 });
-                let id = list[next].id.clone();
-                if next == 0 {
-                    tx.scroll_to_y("fork-scroll", 0.0);
-                } else {
-                    tx.scroll_into_view_in("fork-scroll", format!("fork-row-{id}"));
-                }
-                match &mut host.fork_mut().modal {
-                    ForkModal::Open { active, .. } => *active = Some(id),
-                    ForkModal::Closed => {}
-                }
-            }
-            true
-        }
         Key::Enter if !ev.mods.shift => {
             tx.instant();
             let Some(session) = host.active_session_id().map(str::to_owned) else { return true };
             let list = cached_filtered(host).1;
-            let chosen = match &host.fork().modal {
-                ForkModal::Open { active, .. } => active.as_ref().and_then(|id| list.iter().find(|m| &m.id == id)),
-                ForkModal::Closed => None,
-            }
-            .or_else(|| list.first())
-            .map(|m| m.id.clone());
+            let chosen = host
+                .fork()
+                .active()
+                .and_then(|id| list.iter().find(|m| m.id == id))
+                .or_else(|| list.first())
+                .map(|m| m.id.clone());
             if let Some(chosen_key) = chosen {
                 fork_target(host, &session, target_from_key(&chosen_key), tx);
             }

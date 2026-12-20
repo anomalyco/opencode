@@ -575,7 +575,7 @@ pub fn knobs_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn knobs_layer(s: &App, dark: bool) -> El {
-    if !cfg!(feature = "knobs") {
+    if !cfg!(feature = "knobs") || !s.diag.knobs.open {
         return rune::el().key("knobs-layer");
     }
     let style = if dark {
@@ -583,11 +583,7 @@ pub fn knobs_layer(s: &App, dark: bool) -> El {
     } else {
         rune_knobs::Style::light()
     };
-    let groups = if s.diag.knobs.open {
-        super::knobs::visible_groups(s)
-    } else {
-        &[]
-    };
+    let groups = super::knobs::visible_groups(s);
     rune_knobs::layer(&s.diag.knobs, groups, style, |s: &mut App| {
         &mut s.diag.knobs
     })

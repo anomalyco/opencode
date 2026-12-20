@@ -13,7 +13,7 @@ use super::summary::{
     truncate_line,
 };
 use crate::model::parse::lenient::{
-    Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, map_visitor,
+    Atom, KeyStr, drain_map, drain_seq, hash64_str, lenient_arms, map_visitor,
 };
 
 const GENERIC_LABELS: [&str; 6] = ["description", "query", "url", "path", "pattern", "name"];
@@ -131,6 +131,197 @@ fn custom_summary(obj: &Map<String, Value>) -> CustomInputSummary {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RawInputFlags {
+    edit: bool,
+    write: bool,
+    exec: bool,
+    llm: bool,
+    question: bool,
+}
+
+#[derive(Clone, Copy)]
+enum RawInputField {
+    FilePath,
+    Path,
+    Pattern,
+    Include,
+    Query,
+    Namespace,
+    Command,
+    Description,
+    Prompt,
+    Label,
+    Model,
+    Url,
+    Name,
+    Id,
+    Agent,
+    SubagentType,
+    SessionId,
+    Background,
+    Offset,
+    Limit,
+    Questions,
+    Code,
+    OldString,
+    NewString,
+    Content,
+}
+
+struct RawInputState<'de> {
+    flags: RawInputFlags,
+    scan: InputScanBuilder,
+    old_str: Option<Cow<'de, str>>,
+    new_str: Option<Cow<'de, str>>,
+    llm_label: Option<Box<str>>,
+    llm_model: Option<Box<str>>,
+    llm_prompt: Option<Box<str>>,
+}
+
+impl<'de> RawInputState<'de> {
+    #[inline(never)]
+    fn new(raw_tool: &str) -> Self {
+        Self {
+            flags: RawInputFlags {
+                edit: matches!(raw_tool, "edit" | "multiedit"),
+                write: raw_tool == "write",
+                exec: raw_tool == "execute",
+                llm: matches!(raw_tool, "llm" | CODEMODE_LLM_TOOL),
+                question: raw_tool == "question",
+            },
+            scan: InputScanBuilder::empty(),
+            old_str: None,
+            new_str: None,
+            llm_label: None,
+            llm_model: None,
+            llm_prompt: None,
+        }
+    }
+
+    #[inline(never)]
+    fn classify_key(&self, key: &str) -> Option<RawInputField> {
+        match key {
+            "filePath" => Some(RawInputField::FilePath),
+            "path" => Some(RawInputField::Path),
+            "pattern" => Some(RawInputField::Pattern),
+            "include" => Some(RawInputField::Include),
+            "query" => Some(RawInputField::Query),
+            "namespace" => Some(RawInputField::Namespace),
+            "command" => Some(RawInputField::Command),
+            "description" => Some(RawInputField::Description),
+            "prompt" => Some(RawInputField::Prompt),
+            "label" if self.flags.llm => Some(RawInputField::Label),
+            "model" if self.flags.llm => Some(RawInputField::Model),
+            "url" => Some(RawInputField::Url),
+            "name" => Some(RawInputField::Name),
+            "id" => Some(RawInputField::Id),
+            "agent" => Some(RawInputField::Agent),
+            "subagent_type" => Some(RawInputField::SubagentType),
+            "sessionID" => Some(RawInputField::SessionId),
+            "background" => Some(RawInputField::Background),
+            "offset" => Some(RawInputField::Offset),
+            "limit" => Some(RawInputField::Limit),
+            "questions" if self.flags.question => Some(RawInputField::Questions),
+            "code" if self.flags.exec => Some(RawInputField::Code),
+            "oldString" if self.flags.edit => Some(RawInputField::OldString),
+            "newString" if self.flags.edit => Some(RawInputField::NewString),
+            "content" if self.flags.write => Some(RawInputField::Content),
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn apply(&mut self, field: RawInputField, atom: Atom<'de>) {
+        match field {
+            RawInputField::FilePath => self.scan.f.file_path = atom.into_boxed_str(),
+            RawInputField::Path => self.scan.f.raw_path = atom.into_boxed_str(),
+            RawInputField::Pattern => self.scan.f.pattern = atom.into_boxed_str(),
+            RawInputField::Include => self.scan.f.include = atom.into_boxed_str(),
+            RawInputField::Query => self.scan.f.query = atom.into_boxed_str(),
+            RawInputField::Namespace => self.scan.f.namespace = atom.into_boxed_str(),
+            RawInputField::Command => self.scan.f.command = atom.into_boxed_str(),
+            RawInputField::Description => self.scan.f.description = atom.into_boxed_str(),
+            RawInputField::Prompt => {
+                if let Some(p) = atom.as_str() {
+                    let line = p.lines().next().unwrap_or("").trim();
+                    self.scan.f.prompt_title_line = Some(truncate_line(line).into_boxed_str());
+                    if self.flags.llm {
+                        let l = p.trim().lines().next().unwrap_or("").trim();
+                        self.llm_prompt = (!l.is_empty()).then(|| {
+                            if l.len() > 100 {
+                                let mut it = l.char_indices();
+                                if let Some((idx, _)) = it.nth(99)
+                                    && it.next().is_some()
+                                {
+                                    let mut out =
+                                        String::with_capacity(idx + '\u{2026}'.len_utf8());
+                                    out.push_str(&l[..idx]);
+                                    out.push('\u{2026}');
+                                    return out.into_boxed_str();
+                                }
+                            }
+                            l.into()
+                        });
+                    }
+                } else if self.flags.llm {
+                    self.llm_prompt = None;
+                }
+            }
+            RawInputField::Label => {
+                self.llm_label = atom.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Box::from);
+            }
+            RawInputField::Model => {
+                self.llm_model = atom.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Box::from);
+            }
+            RawInputField::Url => self.scan.f.url = atom.into_boxed_str(),
+            RawInputField::Name => self.scan.f.input_name = atom.into_boxed_str(),
+            RawInputField::Id => self.scan.f.input_id = atom.into_boxed_str(),
+            RawInputField::Agent => self.scan.f.raw_agent = atom.into_boxed_str(),
+            RawInputField::SubagentType => self.scan.f.raw_subagent_type = atom.into_boxed_str(),
+            RawInputField::SessionId => {
+                self.scan.f.input_session_id = atom.into_boxed_str().filter(|x| !x.is_empty());
+            }
+            RawInputField::Background => self.scan.input_background = atom.as_bool(),
+            RawInputField::Offset => self.scan.f.offset = atom.as_i64(),
+            RawInputField::Limit => self.scan.f.limit = atom.as_i64(),
+            RawInputField::Questions => self.scan.f.questions_len = atom.seq_len(),
+            RawInputField::Code => {
+                if let Some(code) = atom.as_str() {
+                    self.scan.has_code = !code.trim_end().is_empty();
+                    self.scan.f.code_first_line =
+                        code.lines().map(str::trim).find(|l| !l.is_empty()).map(Box::from);
+                } else {
+                    self.scan.has_code = false;
+                    self.scan.f.code_first_line = None;
+                }
+            }
+            RawInputField::OldString => self.old_str = atom.into_cow(),
+            RawInputField::NewString => self.new_str = atom.into_cow(),
+            RawInputField::Content => {
+                self.scan.f.write_lines = atom.as_str().and_then(count_write_lines);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn finish(mut self) -> InputScanBuilder {
+        if self.flags.llm {
+            self.scan.f.llm_subtitle = self.llm_label.or(self.llm_model).or(self.llm_prompt);
+        }
+        if self.scan.has_non_empty_path() {
+            self.scan.input_draws_card = if self.flags.edit {
+                self.old_str.zip(self.new_str).is_some_and(|(o, n)| o != n)
+            } else if self.flags.write {
+                self.scan.f.write_lines.is_some()
+            } else {
+                false
+            };
+        }
+        self.scan
+    }
+}
+
 struct RawInputVisitor<'a> {
     raw_tool: &'a str,
 }
@@ -142,120 +333,17 @@ impl<'de> Visitor<'de> for RawInputVisitor<'_> {
         Ok(InputScanBuilder::empty())
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let is_edit = matches!(self.raw_tool, "edit" | "multiedit");
-        let is_write = self.raw_tool == "write";
-        let is_exec = self.raw_tool == "execute";
-        let is_llm = matches!(self.raw_tool, "llm" | CODEMODE_LLM_TOOL);
-        let is_question = self.raw_tool == "question";
-
-        let mut scan = InputScanBuilder::empty();
-        let mut old_str: Option<Cow<'de, str>> = None;
-        let mut new_str: Option<Cow<'de, str>> = None;
-        let mut llm_label: Option<Box<str>> = None;
-        let mut llm_model: Option<Box<str>> = None;
-        let mut llm_prompt: Option<Box<str>> = None;
-
+        let mut state = RawInputState::new(self.raw_tool);
         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-            scan.empty_input = false;
-            match &*k {
-                "filePath" => scan.f.file_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "path" => scan.f.raw_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "pattern" => scan.f.pattern = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "include" => scan.f.include = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "query" => scan.f.query = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "namespace" => scan.f.namespace = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "command" => scan.f.command = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "description" => scan.f.description = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "prompt" => {
-                    let a = map.next_value::<Atom<'de>>()?;
-                    if let Some(p) = a.as_str() {
-                        let line = p.lines().next().unwrap_or("").trim();
-                        scan.f.prompt_title_line = Some(truncate_line(line).into_boxed_str());
-                        if is_llm {
-                            let l = p.trim().lines().next().unwrap_or("").trim();
-                            llm_prompt = (!l.is_empty()).then(|| {
-                                if l.len() > 100 {
-                                    let mut it = l.char_indices();
-                                    if let Some((idx, _)) = it.nth(99)
-                                        && it.next().is_some()
-                                    {
-                                        let mut out =
-                                            String::with_capacity(idx + '\u{2026}'.len_utf8());
-                                        out.push_str(&l[..idx]);
-                                        out.push('\u{2026}');
-                                        return out.into_boxed_str();
-                                    }
-                                }
-                                l.into()
-                            });
-                        }
-                    } else if is_llm {
-                        llm_prompt = None;
-                    }
-                }
-                "label" if is_llm => {
-                    let a = map.next_value::<Atom<'de>>()?;
-                    llm_label = a.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Box::from);
-                }
-                "model" if is_llm => {
-                    let a = map.next_value::<Atom<'de>>()?;
-                    llm_model = a.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Box::from);
-                }
-                "url" => scan.f.url = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "name" => scan.f.input_name = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "id" => scan.f.input_id = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "agent" => scan.f.raw_agent = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "subagent_type" => scan.f.raw_subagent_type = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "sessionID" => {
-                    scan.f.input_session_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
-                }
-                "background" => scan.input_background = map.next_value::<Atom<'de>>()?.as_bool(),
-                "offset" => scan.f.offset = map.next_value::<Atom<'de>>()?.as_i64(),
-                "limit" => scan.f.limit = map.next_value::<Atom<'de>>()?.as_i64(),
-                "questions" if is_question => scan.f.questions_len = map.next_value::<Atom<'de>>()?.seq_len(),
-                "code" if is_exec => {
-                    let a = map.next_value::<Atom<'de>>()?;
-                    if let Some(code) = a.as_str() {
-                        scan.has_code = !code.trim_end().is_empty();
-                        scan.f.code_first_line = code.lines().map(str::trim).find(|l| !l.is_empty()).map(Box::from);
-                    } else {
-                        scan.has_code = false;
-                        scan.f.code_first_line = None;
-                    }
-                }
-                "oldString" if is_edit => {
-                    old_str = match map.next_value::<Atom<'de>>()? {
-                        Atom::Str(s) => Some(s),
-                        _ => None,
-                    };
-                }
-                "newString" if is_edit => {
-                    new_str = match map.next_value::<Atom<'de>>()? {
-                        Atom::Str(s) => Some(s),
-                        _ => None,
-                    };
-                }
-                "content" if is_write => {
-                    scan.f.write_lines = map.next_value::<Atom<'de>>()?.as_str().and_then(count_write_lines);
-                }
-                _ => {
+            state.scan.empty_input = false;
+            match state.classify_key(&k) {
+                Some(field) => state.apply(field, map.next_value::<Atom<'de>>()?),
+                None => {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
         }
-        if is_llm {
-            scan.f.llm_subtitle = llm_label.or(llm_model).or(llm_prompt);
-        }
-        if scan.has_non_empty_path() {
-            scan.input_draws_card = if is_edit {
-                old_str.zip(new_str).is_some_and(|(o, n)| o != n)
-            } else if is_write {
-                scan.f.write_lines.is_some()
-            } else {
-                false
-            };
-        }
-        Ok(scan)
+        Ok(state.finish())
     }
 }
 
@@ -274,7 +362,7 @@ pub(crate) fn scan_input_json(tool_name: &str, raw: &str) -> InputScanResult {
     {
         scan.f.custom = Some(custom_summary(&obj));
     }
-    scan.input_hash = hash64(raw);
+    scan.input_hash = hash64_str(raw);
     scan.finish()
 }
 
@@ -371,135 +459,135 @@ struct CallItemSeed<'a> {
     deferred_meta_ranges: &'a mut Vec<(usize, usize)>,
 }
 
+#[derive(Default)]
+struct CallItemState<'de> {
+    keep_raw: bool,
+    raw_tool: Option<Cow<'de, str>>,
+    raw_status: Option<Cow<'de, str>>,
+    input_raw: Option<&'de str>,
+    metadata_raw: Option<&'de str>,
+    meta_range: Option<(usize, usize)>,
+    quick: Option<InnerQuickInput<'de>>,
+}
+
+#[inline(never)]
+fn record_call_metadata<'de>(
+    ctx: &mut CallItemSeed<'_>,
+    state: &mut CallItemState<'de>,
+    raw: &'de str,
+) {
+    // App views also consume raw metadata beyond the flattening threshold.
+    let app = has_app(raw);
+    ctx.builder.mcp_app |= app;
+    let range = (ctx.splice_dead && !app)
+        .then(|| super::wire_scan::find_member_range(ctx.raw_src, raw))
+        .flatten();
+    if state.keep_raw {
+        if let Some(prev) = state.meta_range.take() {
+            ctx.spliced_members.push(prev);
+        }
+        state.metadata_raw = Some(raw);
+        state.meta_range = range;
+    } else if let Some(m) = range {
+        ctx.spliced_members.push(m);
+    }
+}
+
+#[inline(never)]
+fn finish_call_item(ctx: &mut CallItemSeed<'_>, state: CallItemState<'_>) {
+    let valid =
+        state.raw_tool.is_some() && state.raw_status.as_deref().and_then(inner_status).is_some();
+    let mut cleaned_meta: Option<Cow<'_, str>> = state.metadata_raw.map(Cow::Borrowed);
+    if state.keep_raw
+        && valid
+        && ctx.splice_dead
+        && let Some(tool) = state.raw_tool.as_deref()
+        && super::wire_scan::splices_file_diff_meta(tool)
+        && let Some(raw_m) = state.metadata_raw
+        && raw_m.trim_start().starts_with('{')
+    {
+        let splice_output = tool != "execute";
+        let (cleaned, inner_ranges) =
+            super::wire_scan::splice_inner_file_diff_meta(raw_m, splice_output);
+        if !inner_ranges.is_empty()
+            && let Some(off) = super::wire_scan::subslice_offset(ctx.raw_src, raw_m)
+        {
+            ctx.spliced_members
+                .extend(inner_ranges.into_iter().map(|(s, e)| (off + s, off + e)));
+        }
+        // Keep `Some("{}")` distinct from absent `None` so collapsing consecutive
+        // identical calls clears stale prior metadata and round-trips losslessly.
+        cleaned_meta = Some(cleaned);
+    }
+    ctx.builder.push_call(
+        state.raw_tool.as_deref(),
+        state.raw_status.as_deref(),
+        state.quick.filter(|_| valid),
+        state.input_raw,
+        cleaned_meta.as_deref(),
+        ctx.compress,
+    );
+    if let Some(m) = state.meta_range {
+        let meta_used = valid
+            && ctx.builder.collapsed.is_some()
+            && !matches!(
+                state.raw_tool.as_deref(),
+                Some("Bun" | "fetch" | "search" | "agent" | "llm")
+            )
+            && state.metadata_raw.is_some_and(|s| s.trim().starts_with('{'));
+        if meta_used {
+            ctx.deferred_meta_ranges.push(m);
+        } else {
+            ctx.spliced_members.push(m);
+        }
+    }
+}
+
 impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
     type Value = ();
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        struct ItemVisitor<'a> {
-            builder: &'a mut ExecuteSummaryBuilder,
-            raw_src: &'a str,
-            splice_dead: bool,
-            compress: bool,
-            spliced_members: &'a mut Vec<(usize, usize)>,
-            deferred_meta_ranges: &'a mut Vec<(usize, usize)>,
-        }
-        impl<'de> Visitor<'de> for ItemVisitor<'_> {
+    fn deserialize<D: Deserializer<'de>>(mut self, d: D) -> Result<(), D::Error> {
+        struct ItemVisitor<'a, 'b>(&'a mut CallItemSeed<'b>);
+        impl<'de> Visitor<'de> for ItemVisitor<'_, '_> {
             lenient_arms!(bool, false);
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<bool, A::Error> {
                 drain_seq(seq)?;
                 Ok(false)
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
-                let keep_raw = self.builder.collapsed.is_some();
-                let mut raw_tool: Option<Cow<'de, str>> = None;
-                let mut raw_status: Option<Cow<'de, str>> = None;
-                let mut input_raw: Option<&'de str> = None;
-                let mut metadata_raw: Option<&'de str> = None;
-                let mut meta_range: Option<(usize, usize)> = None;
-                let mut quick: Option<InnerQuickInput<'de>> = None;
-
+                let mut state = CallItemState {
+                    keep_raw: self.0.builder.collapsed.is_some(),
+                    ..Default::default()
+                };
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
-                        "tool" => {
-                            raw_tool = match map.next_value::<Atom<'de>>()? {
-                                Atom::Str(s) => Some(s),
-                                _ => None,
-                            };
+                        "tool" => state.raw_tool = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "status" => state.raw_status = map.next_value::<Atom<'de>>()?.into_cow(),
+                        "input" if state.keep_raw => {
+                            state.input_raw = Some(map.next_value::<&'de RawValue>()?.get());
                         }
-                        "status" => {
-                            raw_status = match map.next_value::<Atom<'de>>()? {
-                                Atom::Str(s) => Some(s),
-                                _ => None,
-                            };
-                        }
-                        "input" if keep_raw => {
-                            input_raw = Some(map.next_value::<&'de RawValue>()?.get());
-                        }
-                        "input" => {
-                            quick = Some(map.next_value::<InnerQuickInput<'de>>()?);
-                        }
-                        "output" if self.splice_dead => {
+                        "input" => state.quick = Some(map.next_value::<InnerQuickInput<'de>>()?),
+                        "output" if self.0.splice_dead => {
                             let rv = map.next_value::<&'de RawValue>()?;
-                            if let Some(m) = super::wire_scan::find_member_range(self.raw_src, rv.get()) {
-                                self.spliced_members.push(m);
-                            }
+                            super::wire_scan::push_member_range(
+                                self.0.raw_src,
+                                rv.get(),
+                                self.0.spliced_members,
+                            );
                         }
                         "metadata" => {
                             let rv = map.next_value::<&'de RawValue>()?;
-                            let raw = rv.get();
-                            // App views also consume raw metadata beyond the flattening threshold.
-                            let app = has_app(raw);
-                            self.builder.mcp_app |= app;
-                            let range = (self.splice_dead && !app)
-                                .then(|| super::wire_scan::find_member_range(self.raw_src, raw))
-                                .flatten();
-                            if keep_raw {
-                                if let Some(prev) = meta_range.take() {
-                                    self.spliced_members.push(prev);
-                                }
-                                metadata_raw = Some(raw);
-                                meta_range = range;
-                            } else if let Some(m) = range {
-                                self.spliced_members.push(m);
-                            }
+                            record_call_metadata(self.0, &mut state, rv.get());
                         }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
-                let valid = raw_tool.is_some() && raw_status.as_deref().and_then(inner_status).is_some();
-                let mut cleaned_meta: Option<Cow<'_, str>> = metadata_raw.map(Cow::Borrowed);
-                if keep_raw
-                    && valid
-                    && self.splice_dead
-                    && let Some(tool) = raw_tool.as_deref()
-                    && super::wire_scan::splices_file_diff_meta(tool)
-                    && let Some(raw_m) = metadata_raw
-                    && raw_m.trim_start().starts_with('{')
-                {
-                    let splice_output = tool != "execute";
-                    let (cleaned, inner_ranges) =
-                        super::wire_scan::splice_inner_file_diff_meta(raw_m, splice_output);
-                    if !inner_ranges.is_empty()
-                        && let Some(off) = super::wire_scan::subslice_offset(self.raw_src, raw_m)
-                    {
-                        self.spliced_members
-                            .extend(inner_ranges.into_iter().map(|(s, e)| (off + s, off + e)));
-                    }
-                    // Keep `Some("{}")` distinct from absent `None` so collapsing consecutive
-                    // identical calls clears stale prior metadata and round-trips losslessly.
-                    cleaned_meta = Some(cleaned);
-                }
-                self.builder.push_call(
-                    raw_tool.as_deref(),
-                    raw_status.as_deref(),
-                    quick.filter(|_| valid),
-                    input_raw,
-                    cleaned_meta.as_deref(),
-                    self.compress,
-                );
-                if let Some(m) = meta_range {
-                    let meta_used = valid
-                        && self.builder.collapsed.is_some()
-                        && !matches!(raw_tool.as_deref(), Some("Bun" | "fetch" | "search" | "agent" | "llm"))
-                        && metadata_raw.is_some_and(|s| s.trim().starts_with('{'));
-                    if meta_used {
-                        self.deferred_meta_ranges.push(m);
-                    } else {
-                        self.spliced_members.push(m);
-                    }
-                }
+                finish_call_item(self.0, state);
                 Ok(true)
             }
         }
-        if !d.deserialize_any(ItemVisitor {
-            builder: &mut *self.builder,
-            raw_src: self.raw_src,
-            splice_dead: self.splice_dead,
-            compress: self.compress,
-            spliced_members: self.spliced_members,
-            deferred_meta_ranges: self.deferred_meta_ranges,
-        })? {
+        if !d.deserialize_any(ItemVisitor(&mut self))? {
             self.builder.sum.script.total += 1;
         }
         Ok(())

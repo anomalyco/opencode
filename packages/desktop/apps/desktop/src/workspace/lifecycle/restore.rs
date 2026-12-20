@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::{App, Route};
 
-pub(crate) static RESTORE: Slot<Restore> = Slot::new();
+pub(crate) static RESTORE: Slot<Restore> = Slot::new_untracked_mut();
 static KEPT_PLACES: Slot<places::Kept> = Slot::new();
 static SIDE_PERSIST: Slot<SidePersistCache> = Slot::new();
 
@@ -113,23 +113,25 @@ fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
     }
 }
 
+#[derive(Clone, Copy)] enum DeferMode { None, Urgent, Normal }
 #[derive(Clone, Copy, Default)]
 enum ScrollDefer { #[default] Idle, Deferred { first: f64, wake_armed: f64 }, PendingCancel }
-enum ScrollDeferEvent { Poll { now: f64, defer: bool }, Flush { has_tx: bool } }
+enum ScrollDeferEvent { Poll { now: f64, mode: DeferMode }, Flush { has_tx: bool } }
 enum ScrollDeferEffect { Run { cancel_wake: bool }, Skip, WakeAt(f64) }
 
 impl ScrollDefer {
     fn step(&mut self, event: ScrollDeferEvent) -> ScrollDeferEffect {
         match (*self, event) {
-            (Self::Idle, ScrollDeferEvent::Flush { .. } | ScrollDeferEvent::Poll { defer: false, .. }) => ScrollDeferEffect::Run { cancel_wake: false },
+            (Self::Idle, ScrollDeferEvent::Flush { .. } | ScrollDeferEvent::Poll { mode: DeferMode::None, .. }) => ScrollDeferEffect::Run { cancel_wake: false },
             (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: false }) => { *self = Self::PendingCancel; ScrollDeferEffect::Run { cancel_wake: false } }
-            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: true } | ScrollDeferEvent::Poll { defer: false, .. }) => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: true } }
-            (cur, ScrollDeferEvent::Poll { now, defer: true }) if !now.is_finite() => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: !matches!(cur, Self::Idle) } }
-            (Self::Idle | Self::PendingCancel, ScrollDeferEvent::Poll { now, defer: true }) => { let due = now + RESTORE_SCROLL_SETTLE_SECS; *self = Self::Deferred { first: now, wake_armed: due }; ScrollDeferEffect::WakeAt(due) }
-            (Self::Deferred { first, wake_armed }, ScrollDeferEvent::Poll { now, defer: true }) => {
-                let (origin, hard_cap) = (first.min(now), first.min(now) + RESTORE_SCROLL_MAX_WAIT_SECS);
+            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: true } | ScrollDeferEvent::Poll { mode: DeferMode::None, .. }) => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: true } }
+            (cur, ScrollDeferEvent::Poll { now, .. }) if !now.is_finite() => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: !matches!(cur, Self::Idle) } }
+            (Self::Idle | Self::PendingCancel, ScrollDeferEvent::Poll { now, mode }) => { let settle = match mode { DeferMode::Urgent => 0.016, DeferMode::Normal | DeferMode::None => RESTORE_SCROLL_SETTLE_SECS }; let due = now + settle; *self = Self::Deferred { first: now, wake_armed: due }; ScrollDeferEffect::WakeAt(due) }
+            (Self::Deferred { first, wake_armed }, ScrollDeferEvent::Poll { now, mode }) => {
+                let (settle, max_wait) = match mode { DeferMode::Urgent => (0.016, 0.064), DeferMode::Normal | DeferMode::None => (RESTORE_SCROLL_SETTLE_SECS, RESTORE_SCROLL_MAX_WAIT_SECS) };
+                let (origin, hard_cap) = (first.min(now), first.min(now) + max_wait);
                 if now + 1e-4 >= hard_cap { *self = Self::Idle; return ScrollDeferEffect::Run { cancel_wake: true }; }
-                let next_due = (now + RESTORE_SCROLL_SETTLE_SECS).min(hard_cap);
+                let next_due = (now + settle).min(hard_cap);
                 if wake_armed > now + 1e-4 && wake_armed <= next_due + 1e-4 { *self = Self::Deferred { first: origin, wake_armed }; ScrollDeferEffect::Skip }
                 else { *self = Self::Deferred { first: origin, wake_armed: next_due }; ScrollDeferEffect::WakeAt(next_due) }
             }
@@ -215,10 +217,9 @@ impl RestoreHost for App {
         RESTORE => get: restore, mut: restore_mut -> Restore;
         KEPT_PLACES => get: kept_places, mut: kept_places_mut -> places::Kept;
     }
-    crate::kernel::delegate_app_host_methods!(
-        window_id, stage_active, composer, settings_open, active_server,
-        transcript, toast_fail, toast_succeed,
-    );
+    fn restore_mut_untracked(&mut self) -> &mut Restore { self.kernel.slots.get_or_default_mut_untracked(&RESTORE) }
+    fn has_queue_edit(&self, session: &str) -> bool { self.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS).is_some_and(|ops| ops.has_edit(session)) }
+    crate::kernel::delegate_app_host_methods!(window_id, stage_active, composer, settings_open, active_server, transcript, toast_fail, toast_succeed);
     crate::kernel::forward_app_methods! {
         fn park_queue_edit(&mut self, session: &str);
         fn resume_queue_edit(&mut self, session: &str);
@@ -316,6 +317,7 @@ impl RestoreHost for App {
     fn set_saved_routed_child(&mut self, session: Option<String>) { crate::launch::saved::page_tab::said(self, session); }
     fn tab_key_by_uid(&self, uid: &str) -> Option<TabKey> { self.tab(uid).map(crate::tabs::Tab::key) }
     fn tab_key_by_id(&self, id: &str) -> Option<TabKey> { self.tabs.iter().find(|t| t.id == id).map(crate::tabs::Tab::key) }
+    fn tab_server_by_id(&self, id: &str) -> Option<ServerKey> { self.tabs.iter().find(|t| t.id == id).map(|t| t.server.clone()) }
     fn session_tab_ids(&self) -> Vec<String> { self.tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.clone()).collect() }
     fn restore_closed_tabs(&mut self, closed: &[ClosedTab]) { *self.gestures.closed = crate::tabs::Closed::from_doc(closed); }
 
@@ -355,12 +357,12 @@ impl RestoreHost for App {
     }
     fn add_attach_file(&mut self, file: Attachment) -> bool { self.composer_ext.attach.add(file) }
     fn add_attach_path(&mut self, path: PathAttachment) { self.composer_ext.attach.add_path(path); }
-    fn take_attach_files(&mut self) -> Vec<Attachment> { std::mem::take(&mut self.composer_ext.attach.files) }
-    fn take_attach_paths(&mut self) -> Vec<PathAttachment> { std::mem::take(&mut self.composer_ext.attach.paths) }
-    fn take_attach_context(&mut self) -> Vec<ContextFile> { std::mem::take(&mut self.composer_ext.attach.context) }
-    fn set_attach_files(&mut self, files: Vec<Attachment>) { self.composer_ext.attach.files = files; }
-    fn set_attach_paths(&mut self, paths: Vec<PathAttachment>) { self.composer_ext.attach.paths = paths; }
-    fn set_attach_context(&mut self, context: Vec<ContextFile>) { self.composer_ext.attach.context = context; }
+    fn take_attach_files(&mut self) -> Vec<Attachment> { if rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).files.is_empty() { return Vec::new(); } std::mem::take(&mut self.composer_ext.attach.files) }
+    fn take_attach_paths(&mut self) -> Vec<PathAttachment> { if rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).paths.is_empty() { return Vec::new(); } std::mem::take(&mut self.composer_ext.attach.paths) }
+    fn take_attach_context(&mut self) -> Vec<ContextFile> { if rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).context.is_empty() { return Vec::new(); } std::mem::take(&mut self.composer_ext.attach.context) }
+    fn set_attach_files(&mut self, files: Vec<Attachment>) { if !files.is_empty() || !rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).files.is_empty() { self.composer_ext.attach.files = files; } }
+    fn set_attach_paths(&mut self, paths: Vec<PathAttachment>) { if !paths.is_empty() || !rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).paths.is_empty() { self.composer_ext.attach.paths = paths; } }
+    fn set_attach_context(&mut self, context: Vec<ContextFile>) { if !context.is_empty() || !rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).context.is_empty() { self.composer_ext.attach.context = context; } }
 
     fn quote_any(&self) -> bool { self.kernel.slots.get(&crate::quote::QUOTE).any() }
     fn quote_revision(&self) -> u64 {
@@ -544,24 +546,19 @@ impl persist::RestoreSideHost for App {
     fn as_restore_host(&self) -> &dyn RestoreHost { self }
     fn as_restore_host_mut(&mut self) -> &mut dyn RestoreHost { self }
 
-    fn persist_hot_side(&mut self, is_hot: &dyn Fn(&str) -> bool, sync: bool) -> bool {
+    fn persist_hot_side(&mut self, hot_ids: &[&str], sync: bool) -> bool {
         if self.window.id.is_empty() { return false; }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
-        let stamp = side.stamp_hash_where(is_hot);
+        let stamp = side.stamp_hash_keys(hot_ids);
         let track = &self.kernel.slots.untracked(&SIDE_PERSIST).hot;
         if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) { return false; }
         let ns = opencode_storage::window_namespace(&self.window.id);
         // Browser builds have no OS worker threads and `pagehide` cannot drain JSPI fibers, so
         // keep dirty writes synchronous on `wasm32` while unchanged ticks still short-circuit above.
         if sync || cfg!(target_arch = "wasm32") {
-            let value = side.to_json_where(is_hot);
-            track.write_sync(&ns, "side", &value);
-        } else {
-            let snap = side.snapshot_where(is_hot);
-            if !track.dispatch_async(self, ns.clone(), "side", snap) {
-                let value = side.to_json_where(is_hot);
-                track.write_sync(&ns, "side", &value);
-            }
+            track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
+        } else if !track.dispatch_async(self, ns.clone(), "side", side.snapshot_sorted_keys(hot_ids)) {
+            track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
         }
         track.stamp.set(Some(stamp));
         true
@@ -654,6 +651,7 @@ impl App {
     }
 
     fn flush_launch_saved(&mut self) {
+        crate::tabs::strip_motion::flush_pending_closes(self);
         crate::launch::save_first_screen(self);
         let (had_side, had_rest) = self.kernel.slots.untracked(&SIDE_PERSIST).cancel_async_writes();
         if had_side { persist::clear_written_window_key(self, "side"); }
@@ -780,9 +778,10 @@ impl Feature<App> for RestoreFeature {
             { let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: true }, Some(tx)); return false; }
             let urgent_pending = urgent_changed || r.has_pending_draft_debounce() || r.has_pending_route_draft_debounce();
             let missing_transcript = !is_settings && matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } if !rune::Tracked::untracked(&s.transcripts).contains_key(id));
-            let defer = !changed && !blur_flush && !urgent_pending && crate::tick::can_throttle(s) && crate::tick::is_scroll_or_drag_active()
-                && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
-            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, defer }, Some(tx)) { return false; }
+            let can_defer = !changed && !blur_flush && !rune::quitting() && crate::tick::can_throttle(s)
+                && (crate::tick::is_persist_frame_busy() || crate::tick::is_scroll_or_drag_active()) && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
+            let mode = if !can_defer { DeferMode::None } else if urgent_pending { DeferMode::Urgent } else { DeferMode::Normal };
+            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, mode }, Some(tx)) { return false; }
             let outcome_before = cache.async_outcome_gen.load(Ordering::Acquire);
             if blur_flush { s.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None); persist::poll_restore_side(s, false); }
             { let _guard = InPersistTickGuard::enter(); changed |= persist::poll_persist_tick_side(s, now, tx, is_settings); }

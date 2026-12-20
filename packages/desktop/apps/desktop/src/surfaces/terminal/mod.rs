@@ -375,14 +375,32 @@ impl TerminalSurfaceHost for App {
             .is_some_and(|st| st.tab_state.tabs.all.iter().any(|k| k.starts_with("terminal:")))
     }
 
-    fn terminal_pane_estimate(&self) -> (f32, f32) {
-        let w = self.side_width(self.kernel.slots.get(&crate::panels::SIDE).laid_w.get());
-        let h = if self.dock_placement() == DockPlacement::Bottom {
-            self.bottom_height()
+    fn terminal_pane_estimate(&self, session_id: Option<&str>) -> (f32, f32) {
+        let side = self.kernel.slots.get(&crate::panels::SIDE);
+        let laid_w = side.laid_w.get();
+        let in_bottom = session_id
+            .filter(|sid| !sid.is_empty())
+            .map(|sid| self.panel_root(sid))
+            .or_else(|| self.panel_session_id())
+            .and_then(|sid| side.sessions.get(sid))
+            .and_then(|st| {
+                st.tab_state
+                    .tabs
+                    .all
+                    .iter()
+                    .rev()
+                    .find(|k| k.starts_with("terminal:"))
+                    .map(|k| {
+                        crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, k.as_str())
+                            == SessionPane::Bottom
+                    })
+            })
+            .unwrap_or_else(|| self.dock_placement() == DockPlacement::Bottom);
+        if in_bottom {
+            ((laid_w - self.sidebar_shown_w() - 16.0).max(0.0), self.bottom_height())
         } else {
-            744.0 / self.effective_zoom()
-        };
-        (w, h)
+            (self.side_width(laid_w), 744.0 / self.effective_zoom())
+        }
     }
 
     fn focus_side_pane(&mut self, tab: Option<(&str, &str)>) {

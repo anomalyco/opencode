@@ -326,6 +326,7 @@ fn begin_open_deferred(s: &mut App, page: pages::Page, server: Option<ServerKey>
         }
     }
     if opening {
+        crate::start_location::cancel_pending_new_session(s);
         s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(true);
         AppOverlays::on_overlay_opened(s, OVERLAY_ID, return_focus);
     }
@@ -335,18 +336,20 @@ fn enqueue_and_start(s: &mut App, action: PendingSettingsAction, mut tx: Option<
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&SETTINGS_SPLIT);
         st.pending.push_back(action);
+        let prev_phase = st.phase;
         if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
-        match tx.as_deref_mut() {
+        let started = match tx.as_deref_mut() {
             Some(tx) if st.slot.is_idle() => st.slot.load(tx),
             Some(tx) if st.slot.is_failed() => st.slot.retry(tx),
             _ => false,
-        }
+        };
+        started || st.phase != prev_phase
     };
     if changed { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     drain_with_opt_tx(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
 }
 
 fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
@@ -360,12 +363,27 @@ fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
 /// callers flip `SETTINGS_SCREEN` open directly (e.g. session restore).
 pub(crate) fn on_screen_opened_direct(s: &mut App) {
     if ready_module(s).is_some() { return; }
-    let st = s.kernel.slots.get_or_default_mut_untracked(&SETTINGS_SPLIT);
-    if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
+    let changed = {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&SETTINGS_SPLIT);
+        let was_idle = st.phase == LoadPhase::Idle;
+        if was_idle {
+            st.phase = LoadPhase::Requested;
+            if st.slot.is_failed() {
+                // Settled `Failed` slots have no armed wake timer, so resetting with a default
+                // `Tx` returns the slot to `Idle` without dropping a timer cancellation; `poll`
+                // then starts the one-shot reload with the real `Tx` clock.
+                st.slot.reset(&mut Tx::default());
+            }
+        }
+        was_idle
+    };
+    if changed { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { poll(s, &mut Tx::default()); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    wake_app(s);
+    if changed && s.kernel.slots.try_untracked(&SETTINGS_SPLIT).is_some_and(|st| st.slot.is_idle()) {
+        wake_app(s);
+    }
 }
 
 /// Clears queued open/navigation actions and resets a pending load request when a caller closes
@@ -494,6 +512,7 @@ fn cancel_pending_and_close_screen(s: &mut App) {
     on_screen_closed_direct(s);
     if s.window.is_settings() { return; }
     if s.settings_open() {
+        crate::start_location::cancel_pending_new_session(s);
         s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(false);
         AppOverlays::on_overlay_closed(s, OVERLAY_ID);
     }

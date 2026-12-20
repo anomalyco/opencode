@@ -5,7 +5,7 @@
 
 mod fetch;
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
@@ -388,12 +388,12 @@ impl Upgrades {
 
     pub(super) fn request(&self, key: impl FnOnce() -> TileKey, image: &mut Image, thumb: &mut Thumb, old: &Image, prior: &Thumb) {
         thumb.step(image, ResizeEvent::Request(old, prior));
-        if matches!(thumb.resize, Resize::Replacing(_)) {
-            if image.is_ready() {
+        if image.is_ready() {
+            if matches!(thumb.resize, Resize::Replacing(_)) {
                 thumb.step(image, ResizeEvent::Completed);
-            } else {
-                self.0.borrow_mut().insert(key());
             }
+        } else {
+            self.0.borrow_mut().insert(key());
         }
     }
 
@@ -406,11 +406,11 @@ impl Upgrades {
         keys.retain(|key| {
             let (image, thumb) = match key {
                 TileKey::Inline(key) => {
-                    let Some(entry) = images.get_mut(key) else { return false };
+                    let Some(entry) = images.get_mut(key) else { changed = true; return false; };
                     (&mut entry.prepared.image, &mut entry.prepared.thumb)
                 }
                 TileKey::Ref(hash) => {
-                    let Some(RefSlot::Decoded { image, thumb, .. }) = refs.get_mut(hash) else { return false };
+                    let Some(RefSlot::Decoded { image, thumb, .. }) = refs.get_mut(hash) else { changed = true; return false; };
                     (image, thumb)
                 }
             };
@@ -544,15 +544,16 @@ pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention
 /// Unified per-ref entry state inside `MediaStore`.
 pub(crate) enum RefSlot {
     /// Encoded bytes kept without decoded CPU pixels; re-decodes without refetching.
-    Held { bytes: Arc<[u8]>, size: Option<[u32; 2]>, last_used: u64, last_frame: u64 },
+    Held { bytes: Arc<[u8]>, size: Option<[u32; 2]>, last_used: u64, last_frame: u64, live: Arc<()> },
     /// Decoded thumbnail pixels + encoded bytes (kept intact so lightbox/copy/drag always work).
-    Decoded { image: Image, bytes: Arc<[u8]>, size: Option<[u32; 2]>, thumb: Thumb, last_used: u64, last_frame: u64 },
+    Decoded { image: Image, bytes: Arc<[u8]>, size: Option<[u32; 2]>, thumb: Thumb, last_used: u64, last_frame: u64, live: Arc<()> },
 }
 
 impl RefSlot {
     pub(crate) fn bytes(&self) -> &Arc<[u8]> { let (RefSlot::Held { bytes, .. } | RefSlot::Decoded { bytes, .. }) = self; bytes }
     pub(crate) fn last_used(&self) -> u64 { let (RefSlot::Held { last_used, .. } | RefSlot::Decoded { last_used, .. }) = self; *last_used }
     pub(crate) fn last_frame(&self) -> u64 { let (RefSlot::Held { last_frame, .. } | RefSlot::Decoded { last_frame, .. }) = self; *last_frame }
+    pub(super) fn live(&self) -> &Arc<()> { let (RefSlot::Held { live, .. } | RefSlot::Decoded { live, .. }) = self; live }
 
     pub(crate) fn size(&self) -> Option<[u32; 2]> {
         match self {
@@ -574,10 +575,10 @@ impl RefSlot {
     }
 
     pub(crate) fn demote(&mut self) -> Option<(usize, Image)> {
-        let RefSlot::Decoded { image, bytes, size, thumb, last_used, last_frame, .. } = self else { return None };
+        let RefSlot::Decoded { image, bytes, size, thumb, last_used, last_frame, live } = self else { return None };
         let freed = thumb.weight(image, bytes.len());
         let sz = (*size).or_else(|| image.size());
-        let held = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, last_frame: *last_frame };
+        let held = RefSlot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, last_frame: *last_frame, live: live.clone() };
         let RefSlot::Decoded { image, .. } = std::mem::replace(self, held) else { return None };
         Some((freed, image))
     }
@@ -653,24 +654,6 @@ pub(crate) fn prune_orphan_inline(
     }).map(|(_, e)| e));
 }
 
-/// Looks up an inline entry whose SHA-256 matches `hash`, removing it on transfer when no
-/// external `Attachment` still owns its bytes so `images` and `refs` do not pin each other.
-pub(crate) fn take_inline_copy(
-    images: &mut FxHashMap<(usize, usize), super::InlineEntry>, shas: &mut FxHashMap<rune::ImageId, String>, hash: &str,
-) -> Option<super::PreparedImage> {
-    use rune_sha::Sha256;
-    cap_map(shas);
-    let key = images.iter().find_map(|(&k, e)| {
-        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| rune_sha::hex_lower(&Sha256::digest(&e.prepared.bytes)));
-        (digest == hash).then_some(k)
-    })?;
-    let Entry::Occupied(occ) = images.entry(key) else { return None };
-    if Arc::strong_count(&occ.get().prepared.bytes) > occ.get().prepared.self_byte_refs() { return Some(occ.get().prepared.clone()); }
-    let e = occ.remove();
-    shas.remove(&e.prepared.image.id());
-    Some(e.prepared)
-}
-
 /// Shrinks `MediaStore`'s auxiliary hash tables back toward `floor`.
 pub(crate) fn shrink_store_tables(
     images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
@@ -680,21 +663,6 @@ pub(crate) fn shrink_store_tables(
     shrink_map(refs, floor);
     shrink_map(ref_sizes, floor);
     shrink_map(shas, floor);
-}
-
-fn shown_in_slice(files: &[opencode_kit::model::Attachment]) -> usize {
-    files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count()
-}
-
-/// Thumbnail target logical size for a slice of attachments (320 pt for a lone image tile,
-/// matching `thumbnail_size`; 480 pt for multi-image bento grids).
-pub(crate) fn slice_max_pt(files: &[opencode_kit::model::Attachment]) -> f32 { if shown_in_slice(files) == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT } }
-
-/// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
-/// whole message holds 1 shown image, since sibling tool calls merge into one bento gallery).
-pub(crate) fn assistant_max_pt(parts: &[opencode_kit::model::Part]) -> f32 {
-    let count: usize = parts.iter().filter_map(|p| match p { opencode_kit::model::Part::Tool(t) => Some(shown_in_slice(t.files())), _ => None }).sum();
-    if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
 }
 
 /// Whether `last_frame` is the current or immediately preceding render frame (protects later
@@ -719,12 +687,13 @@ pub(super) fn reload_bytes(images: &FxHashMap<(usize, usize), super::InlineEntry
 pub(crate) fn ref_bytes(refs: &FxHashMap<String, RefSlot>) -> usize { refs.values().map(|s| s.bytes().len()).sum() }
 
 /// Evicts least-recently-used decoded thumbnails across `images` and `refs` until total decoded
-/// pixel weight fits `budget`, never evicting `pin` or any image touched on `cur_frame`.
+/// pixel weight fits `budget`, skipping `pin`, `cur_frame`, and (when `protect_mounted`) mounted tiles.
 pub(crate) fn evict_pixels(
     images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
-    budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, garbage: &mut MediaGarbage,
-) -> Vec<(String, Arc<[u8]>)> {
-    let (mut total, mut demoted) = (pixel_bytes(images, refs), Vec::new());
+    budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, protect_mounted: bool,
+    garbage: &mut MediaGarbage,
+) -> (Vec<(String, Arc<[u8]>)>, bool) {
+    let (mut total, mut demoted, mut cancelled_decode) = (pixel_bytes(images, refs), Vec::new(), false);
     let mut reload = reload_bytes(images, refs);
     let reload_limit = if budget == 0 { 0 } else { super::budget::RELOAD_BYTES };
     while total > budget || reload > reload_limit {
@@ -734,16 +703,25 @@ pub(crate) fn evict_pixels(
                 let has_reload = e.prepared.reload_charge() > 0;
                 (trim_reload && has_reload) || (total > budget && (!has_reload || e.weight() > 0))
             })
-            .filter(|(k, e)| !pin.matches_inline(**k) && !is_recent_frame(e.last_frame, cur_frame))
+            .filter(|(k, e)| {
+                !pin.matches_inline(**k)
+                    && !is_recent_frame(e.last_frame, cur_frame)
+                    && !(protect_mounted && Arc::strong_count(&e.live) > 1)
+            })
             .min_by_key(|(_, e)| e.last_used).map(|(&k, e)| (k, e.last_used));
         let oldest_ref = refs.iter()
             .filter(|(_, s)| (trim_reload && s.reload_charge() > 0) || (total > budget && s.pixel_weight() > 0))
-            .filter(|(k, s)| !pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
+            .filter(|(k, s)| {
+                !pin.matches_ref(k.as_str())
+                    && !is_recent_frame(s.last_frame(), cur_frame)
+                    && !(protect_mounted && Arc::strong_count(s.live()) > 1)
+            })
             .min_by_key(|(_, s)| s.last_used()).map(|(k, s)| (k.clone(), s.last_used()));
         if let Some((k, ti)) = oldest_inline
             && oldest_ref.as_ref().is_none_or(|(_, tr)| ti <= *tr)
         {
             if let Some(removed) = images.remove(&k) {
+                cancelled_decode |= !removed.prepared.image.is_ready();
                 reload = reload.saturating_sub(removed.prepared.reload_charge());
                 total = total.saturating_sub(removed.weight());
                 garbage.inlines.push(removed);
@@ -752,6 +730,7 @@ pub(crate) fn evict_pixels(
             if let Some(slot) = refs.get_mut(&hash) {
                 reload = reload.saturating_sub(slot.reload_charge());
                 let Some((freed, image)) = slot.demote() else { break };
+                cancelled_decode |= !image.is_ready();
                 total = total.saturating_sub(freed);
                 garbage.images.push(image);
                 demoted.push((hash, slot.bytes().clone()));
@@ -760,25 +739,33 @@ pub(crate) fn evict_pixels(
             break;
         }
     }
-    demoted
+    (demoted, cancelled_decode)
 }
 
 /// Evicts oldest encoded `media:` ref entries once total cached ref bytes exceed `budget`,
-/// preferring `Held` entries and never evicting `pin` or any entry touched on `cur_frame`.
+/// preferring `Held` entries and skipping `pin`, `cur_frame`, and (when `protect_mounted`) mounted tiles.
 pub(crate) fn evict_ref_bytes(
     refs: &mut FxHashMap<String, RefSlot>, budget: usize, pin: super::budget::Pin<'_>,
-    cur_frame: Option<u64>, garbage: &mut MediaGarbage,
-) -> Vec<String> {
-    let (mut total, mut dropped) = (ref_bytes(refs), Vec::new());
+    cur_frame: Option<u64>, protect_mounted: bool, garbage: &mut MediaGarbage,
+) -> (Vec<String>, bool) {
+    let (mut total, mut dropped, mut cancelled_decode) = (ref_bytes(refs), Vec::new(), false);
     evict_lru_while(
         refs, &mut total, budget,
-        |k, s| (!pin.matches_ref(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame)).then(|| (s.reload_charge() > 0 || s.pixel_weight() > 0, s.last_used())),
+        |k, s| {
+            (!pin.matches_ref(k.as_str())
+                && !is_recent_frame(s.last_frame(), cur_frame)
+                && !(protect_mounted && Arc::strong_count(s.live()) > 1))
+                .then(|| (s.reload_charge() > 0 || s.pixel_weight() > 0, s.last_used()))
+        },
         |map, hash| map.remove(&hash).map_or(0, |slot| {
+            if let RefSlot::Decoded { image, .. } = &slot {
+                cancelled_decode |= !image.is_ready();
+            }
             let len = slot.bytes().len();
             garbage.refs.push(slot);
             dropped.push(hash);
             len
         }),
     );
-    dropped
+    (dropped, cancelled_decode)
 }

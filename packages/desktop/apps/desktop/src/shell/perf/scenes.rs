@@ -149,6 +149,7 @@ impl FastPathsSeed {
                 paint_keep: None,
                 pose_scroll: None,
                 pacing: None,
+                spatial: None,
             }),
             Self::CpuOnly => Some(FastPathsReport {
                 remount: seeded_remount(),
@@ -157,6 +158,7 @@ impl FastPathsSeed {
                 paint_keep: None,
                 pose_scroll: None,
                 pacing: None,
+                spatial: None,
             }),
         }
     }

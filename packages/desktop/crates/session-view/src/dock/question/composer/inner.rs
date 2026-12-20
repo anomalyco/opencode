@@ -291,21 +291,24 @@ pub(super) fn composer_footer_frame(
 #[inline(never)]
 fn option_nav_target(
     key: &Key,
+    nav_step: Option<i64>,
     active: Option<usize>,
     n: usize,
     allow_custom: bool,
 ) -> Option<Option<usize>> {
-    match key {
-        Key::Down => match active {
+    match nav_step {
+        Some(step) if step > 0 => match active {
             None => Some(Some(0)),
             Some(i) if i + 1 >= n && allow_custom => Some(None),
             Some(i) if i + 1 >= n => Some(Some(0)),
             Some(i) => Some(Some(i + 1)),
         },
-        Key::Up => Some(Some(active.filter(|&i| i > 0).map_or(n - 1, |i| i - 1))),
-        Key::Home => Some(Some(0)),
-        Key::End => Some(Some(n - 1)),
-        _ => None,
+        Some(_) => Some(Some(active.filter(|&i| i > 0).map_or(n - 1, |i| i - 1))),
+        None => match key {
+            Key::Home => Some(Some(0)),
+            Key::End => Some(Some(n - 1)),
+            _ => None,
+        },
     }
 }
 
@@ -360,6 +363,7 @@ pub(super) enum OptionKeyAction {
 #[inline(never)]
 pub(super) fn classify_option_key(
     ev: &KeyEvent,
+    nav_step: Option<i64>,
     focused: Option<&str>,
     key_repeat: bool,
     n: usize,
@@ -367,7 +371,7 @@ pub(super) fn classify_option_key(
     active: Option<usize>,
     has_typed: &dyn Fn() -> bool,
 ) -> OptionKeyAction {
-    if n == 0 && allow_custom && ev.key == Key::Down && !ev.mods.shift {
+    if n == 0 && allow_custom && ev.key == Key::Down && !ev.mods.shift && !ev.mods.ctrl {
         return OptionKeyAction::JumpToField;
     }
     if !focus_in_options(focused) {
@@ -378,19 +382,23 @@ pub(super) fn classify_option_key(
     } else {
         ev.key == Key::Right
     };
-    if allow_custom
+    if nav_step.is_none()
+        && allow_custom
         && !ev.mods.shift
         && (forward_jump || (ev.key == Key::Tab && (focused.is_none() || n == 0 || !has_typed())))
     {
         return OptionKeyAction::JumpToField;
     }
     if n > 0
-        && let Some(target) = option_nav_target(&ev.key, active, n, allow_custom)
+        && let Some(target) = option_nav_target(&ev.key, nav_step, active, n, allow_custom)
     {
         return match target {
             Some(to) => OptionKeyAction::Highlight(to),
             None => OptionKeyAction::JumpToField,
         };
+    }
+    if nav_step.is_some() {
+        return OptionKeyAction::Pass;
     }
     let enter_kind = enter(ev);
     if enter_kind == Some(Enter::Submit) {

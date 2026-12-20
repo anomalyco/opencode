@@ -46,38 +46,205 @@ fn active_option_ops(
     }
 }
 
+struct HeaderArgs<'a> {
+    f: &'a Form, bound: &'a std::rc::Rc<BoundRequest>, tab: usize, details: El, minimized: bool, live: bool,
+}
+
+struct BodyCardArgs {
+    header: El, options: Option<El>, pad: [f32; 4], gap: f32, max_h: Option<f32>,
+}
+
+struct CustomInputArgs<'a> {
+    f: &'a Form, bound: &'a std::rc::Rc<BoundRequest>, tab: usize, live: bool, unchosen: bool,
+}
+
+#[inline(never)]
+fn custom_on_change_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize) {
+    let (k, empty, multi) = (f.key(tab), !has_typed_text_dock(s.dock(), f, tab, false), f.multi(tab));
+    let d = ensure_dock_mut(s.dock_mut(), f);
+    if empty {
+        d.custom.remove(&k);
+    } else {
+        mark_custom_active(d, &k, multi);
+    }
+}
+
+#[inline(never)]
+fn custom_mark_key_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if enter(ev) != Some(Enter::Submit) {
+        return false;
+    }
+    if let Some(f) = asking_for_ops(s, bound) {
+        if !s.dock_busy(&f.id) && ops::question_begin_submit_key(s, &f, tx) {
+            ops::question_next(s, &f, tx);
+        }
+        return true;
+    }
+    false
+}
+
+#[inline(never)]
+fn custom_mark_press_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest) {
+    let Some(f) = asking_for_ops(s, bound) else { return };
+    s.dock().note_interacted(&f.id);
+    let (tab, _) = place_dock(s.dock(), &f);
+    if !has_typed_text_dock(s.dock(), &f, tab, true) {
+        return;
+    }
+    let (k, multi) = (f.key(tab), f.multi(tab));
+    let d = ensure_dock_mut(s.dock_mut(), &f);
+    if d.custom_on(&k) {
+        d.custom.remove(&k);
+    } else {
+        mark_custom_active(d, &k, multi);
+    }
+}
+
+#[inline(never)]
+fn footer_press_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest, tx: &mut Tx) {
+    let Some(f) = asking_for_ops(s, bound) else { return };
+    s.dock().note_interacted(&f.id);
+    let (tab, _) = place_dock(s.dock(), &f);
+    s.composer_edit_mut().focused = false;
+    ops::question_activate_kept_draft(s, &f, tab);
+    if !editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) {
+        focus_field_end_ops(s, &f, tab);
+    }
+    tx.focus("q-input", false);
+}
+
+mod face_ops {
+    use std::rc::Rc;
+    use rune::{El, Transition, Tx};
+    use super::{
+        BodyCardArgs, BoundRequest, COMPOSER_INPUT, CustomInputArgs, CustomInputSpec, Dock,
+        DockHost, Form, HeaderArgs, Problem, activate_kept_draft, active_option_ops, answer_label,
+        asking_for, build_custom_input, busy, composer_fold, custom_mark_key_ops,
+        custom_mark_press_ops, custom_on_change_ops, dock_fade, editing, footer_press_ops,
+        hover_option, key_for_ops, max_dock_h, next, options_scroll, place, press_option, problem,
+        typed_key_with, wrap_body_card,
+    };
+    use crate::palette::Pal;
+
+    pub(super) trait FaceOps: 'static {
+        fn dock(&self) -> &Dock;
+        fn place(&self, f: &Form) -> (usize, usize);
+        fn editing(&self, f: &Form, tab: usize) -> bool;
+        fn reduced_motion(&self) -> bool;
+        fn max_dock_h(&self) -> Option<f32>;
+        fn busy(&self, f: &Form) -> bool;
+        fn active_option(&self, f: &Form, tab: usize, n: usize, editing_here: bool) -> Option<usize>;
+        fn header_tint(&self, form_id: &str, live: bool) -> bool;
+        fn markdown_view(&self, p: &Pal, text: &str) -> El;
+        fn problem(&self, f: &Form, tab: usize) -> Option<Problem>;
+        fn header(&self, p: &Pal, a: HeaderArgs<'_>) -> El;
+        fn attach_answers_key(&self, answers: El, bound: &Rc<BoundRequest>) -> El;
+        fn attach_option_row(&self, row_el: El, bound: &Rc<BoundRequest>, i: usize) -> El;
+        fn options_scroll(&self, form_id: &str, tab: usize, outer: El, answers: El) -> El;
+        fn wrap_body_card(&self, p: &Pal, a: BodyCardArgs) -> El;
+        fn build_custom_input(&self, p: &Pal, a: CustomInputArgs<'_>) -> El;
+        fn attach_custom_mark(&self, btn: El, bound: &Rc<BoundRequest>) -> El;
+        fn attach_advance(&self, btn: El, bound: &Rc<BoundRequest>) -> El;
+        fn dock_fade(&self) -> Transition;
+        fn attach_footer_press(&self, footer: El, bound: &Rc<BoundRequest>) -> El;
+    }
+
+    const _: Option<&dyn FaceOps> = None;
+
+    impl<S: DockHost> FaceOps for S {
+        fn dock(&self) -> &Dock { <S as DockHost>::dock(self) }
+        fn place(&self, f: &Form) -> (usize, usize) { place(self, f) }
+        fn editing(&self, f: &Form, tab: usize) -> bool { editing(self, f, tab) }
+        fn reduced_motion(&self) -> bool { <S as crate::TimelineHost>::reduced_motion(self) }
+        fn max_dock_h(&self) -> Option<f32> { max_dock_h(self) }
+        fn busy(&self, f: &Form) -> bool { busy(self, f) }
+        fn active_option(&self, f: &Form, tab: usize, n: usize, editing_here: bool) -> Option<usize> {
+            active_option_ops(self, f, tab, n, editing_here)
+        }
+        fn header_tint(&self, form_id: &str, live: bool) -> bool { composer_fold::header_tint(self, form_id, live) }
+        fn markdown_view(&self, p: &Pal, text: &str) -> El { crate::timeline::parts::markdown_view::<S>(p, text, 1.0, false) }
+        fn problem(&self, f: &Form, tab: usize) -> Option<Problem> { problem(self, f, tab) }
+        fn header(&self, p: &Pal, a: HeaderArgs<'_>) -> El {
+            composer_fold::header(self, p, a.f, a.bound, a.tab, a.details, a.minimized, a.live)
+        }
+        fn attach_answers_key(&self, answers: El, bound: &Rc<BoundRequest>) -> El {
+            let b = Rc::clone(bound);
+            answers.on_key(move |s: &mut S, ev, tx| key_for_ops(s, &b, ev, tx))
+        }
+        fn attach_option_row(&self, row_el: El, bound: &Rc<BoundRequest>, i: usize) -> El {
+            let b_hover = Rc::clone(bound);
+            let b_press = Rc::clone(bound);
+            row_el
+                .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
+                    if inside { hover_option(s, &b_hover, i); }
+                })
+                .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, &b_press, i, tx))
+        }
+        fn options_scroll(&self, form_id: &str, tab: usize, outer: El, answers: El) -> El {
+            options_scroll(self, form_id, tab, outer, answers)
+        }
+        fn wrap_body_card(&self, p: &Pal, a: BodyCardArgs) -> El {
+            wrap_body_card(self, p, a.header, a.options, None, a.pad, a.gap, a.max_h)
+        }
+        fn build_custom_input(&self, p: &Pal, a: CustomInputArgs<'_>) -> El {
+            build_custom_input::<S>(
+                self, p, a.f, a.bound, a.tab, a.live,
+                CustomInputSpec {
+                    font: COMPOSER_INPUT,
+                    label: answer_label(),
+                    ink: if a.unchosen { p.faint } else { p.text },
+                    placeholder_ink: p.faint,
+                    on_focus: activate_kept_draft::<S>,
+                    on_change: |s, f, tab| custom_on_change_ops(s, f, tab),
+                    on_key: typed_key_with::<S>,
+                },
+            )
+        }
+        fn attach_custom_mark(&self, btn: El, bound: &Rc<BoundRequest>) -> El {
+            let (b_key, b_press) = (Rc::clone(bound), Rc::clone(bound));
+            btn.on_key(move |s: &mut S, ev, tx| custom_mark_key_ops(s, &b_key, ev, tx))
+                .on_press(move |s: &mut S, _tx: &mut Tx| custom_mark_press_ops(s, &b_press))
+        }
+        fn attach_advance(&self, btn: El, bound: &Rc<BoundRequest>) -> El {
+            let b_adv = Rc::clone(bound);
+            btn.on_press(move |s: &mut S, tx: &mut Tx| {
+                if let Some(f) = asking_for(s, &b_adv) { next(s, &f, tx); }
+            })
+        }
+        fn dock_fade(&self) -> Transition { dock_fade(self) }
+        fn attach_footer_press(&self, footer: El, bound: &Rc<BoundRequest>) -> El {
+            let b_foot = Rc::clone(bound);
+            footer
+                .preserve_focus_on_press(true)
+                .press_on_down()
+                .on_press(move |s: &mut S, tx: &mut Tx| footer_press_ops(s, &b_foot, tx))
+        }
+    }
+}
+
+#[inline]
 pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundRequest>) -> Vec<El> {
-    let (tab, _) = place(s, f);
+    face_inner(s, p, f, bound)
+}
+
+#[inline(never)]
+fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<BoundRequest>) -> Vec<El> {
+    let (tab, _) = s.place(f);
     let (field, multi, k) = (&f.fields[tab], f.multi(tab), f.key(tab));
-    let editing_here = editing(s, f, tab);
+    let editing_here = s.editing(f, tab);
     let n = row_count(field);
-    let (minimized, reduced, max, live) = (
-        s.dock().is_minimized(&f.id),
-        s.reduced_motion(),
-        max_dock_h(s),
-        !busy(s, f),
-    );
-    let active = active_option_ops(s, f, tab, n, editing_here);
-    let header_tint = composer_fold::header_tint(s, &f.id, live);
+    let (minimized, reduced, max, live) = (s.dock().is_minimized(&f.id), s.reduced_motion(), s.max_dock_h(), !s.busy(f));
+    let active = s.active_option(f, tab, n, editing_here);
+    let header_tint = s.header_tint(&f.id, live);
 
     let text_of = field_prompt(field);
     let markdown_el = prompt_has_markdown(minimized, text_of).then(|| {
-        readable(
-            p,
-            col()
-                .key("q-text")
-                .w_full()
-                .child(crate::timeline::parts::markdown_view::<S>(
-                    p, text_of, 1.0, false,
-                )),
-        )
+        readable(p, col().key("q-text").w_full().child(s.markdown_view(p, text_of)))
     });
-    let checked = (!minimized)
-        .then(|| s.dock().state.for_form(&f.id).and_then(|a| a.checked))
-        .flatten();
-    let prob = (checked == Some(tab)).then(|| problem(s, f, tab)).flatten();
+    let checked = (!minimized).then(|| s.dock().state.for_form(&f.id).and_then(|a| a.checked)).flatten();
+    let prob = (checked == Some(tab)).then(|| s.problem(f, tab)).flatten();
     let details = build_details(p, tab, max, text_of, minimized, markdown_el, prob);
-    let header = composer_fold::header(s, p, f, &bound, tab, details, minimized, live);
+    let header = s.header(p, HeaderArgs { f, bound: &bound, tab, details, minimized, live });
 
     let (first_has_desc, options) = if !minimized && n > 0 {
         let list = rows(field);
@@ -85,166 +252,43 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundReque
         let first_has_desc = list.first().is_some_and(|(_, _, desc)| !desc.is_empty());
         let answers = build_options_list(
             p,
-            OptionsListParams {
-                tab,
-                text_of,
-                list: &list,
-                picks,
-                multi,
-                reduced,
-                live,
-                active,
-                header_tint,
-            },
-            &|answers| {
-                let b = std::rc::Rc::clone(&bound);
-                answers.on_key(move |s: &mut S, ev, tx| key_for_ops(s, &b, ev, tx))
-            },
-            &|row_el, i| {
-                let b_hover = std::rc::Rc::clone(&bound);
-                let b_press = std::rc::Rc::clone(&bound);
-                row_el
-                    .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
-                        if inside {
-                            hover_option(s, &b_hover, i);
-                        }
-                    })
-                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, &b_press, i, tx))
-            },
+            OptionsListParams { tab, text_of, list: &list, picks, multi, reduced, live, active, header_tint },
+            &|answers| s.attach_answers_key(answers, &bound),
+            &|row_el, i| s.attach_option_row(row_el, &bound, i),
         );
-        // Negative inline margins reach 6 pt from card edges (`question-answer-composer.css:93-105`).
-        let scroll = options_scroll(
-            s,
-            &f.id,
-            tab,
-            col().shrink().min_h(0.0).ml(-10.0).mr(-6.0),
-            answers,
-        );
+        let scroll = s.options_scroll(&f.id, tab, col().shrink().min_h(0.0).ml(-10.0).mr(-6.0), answers);
         (first_has_desc, Some(scroll))
     } else {
         (false, None)
     };
 
     let allow_custom = has_custom(field);
-    let (body_pad, body_gap, body_max) =
-        body_card_layout(minimized, allow_custom, first_has_desc, max);
-    // `question-body` (`question-answer-composer.css:21`, `packages/session-ui/src/components/question-prompt.css:23`).
-    let body = wrap_body_card(s, p, header, options, None, body_pad, body_gap, body_max);
+    let (body_pad, body_gap, body_max) = body_card_layout(minimized, allow_custom, first_has_desc, max);
+    let body = s.wrap_body_card(p, BodyCardArgs { header, options, pad: body_pad, gap: body_gap, max_h: body_max });
     if minimized {
         return vec![body];
     }
 
-    // Bottom composer card & kept faint draft + custom mark (`question-answer-composer.css:70-75,139-171,216-262`,
-    // `session-question-dock-classic.tsx:195-200,689-700,1031-1047,1096-1120`, `opencode#67990`, `opencode#67999`, `opencode#68047`).
     let on = s.dock().custom_on(&k);
     let empty_edit = TextEdit::new("");
     let shown_edit = s.dock().typed.get(&k).unwrap_or(&empty_edit);
     let has_text = !shown_edit.text.trim().is_empty();
-    let (unchosen, custom_chosen, mark_shown) = (
-        !on && has_text,
-        on && has_text,
-        shown_edit.focused || has_text,
-    );
-    let input = build_custom_input::<S>(
-        s,
-        p,
-        f,
-        &bound,
-        tab,
-        live,
-        CustomInputSpec {
-            font: COMPOSER_INPUT,
-            label: answer_label(),
-            ink: if unchosen { p.faint } else { p.text },
-            placeholder_ink: p.faint,
-            on_focus: activate_kept_draft::<S>,
-            on_change: |s, f, tab| {
-                let (k, empty, multi) =
-                    (f.key(tab), !has_typed_text(s, f, tab, false), f.multi(tab));
-                let d = dock(s, f);
-                if empty {
-                    d.custom.remove(&k);
-                } else {
-                    mark_custom_active(d, &k, multi);
-                }
-            },
-            on_key: typed_key_with::<S>,
-        },
-    );
+    let (unchosen, custom_chosen, mark_shown) = (!on && has_text, on && has_text, shown_edit.focused || has_text);
+    let input = s.build_custom_input(p, CustomInputArgs { f, bound: &bound, tab, live, unchosen });
     let custom_mark = (n > 0).then(|| {
         let btn = custom_mark_face(p, multi, custom_chosen, mark_shown, reduced);
         if live && mark_shown && has_text {
-            let b_key = std::rc::Rc::clone(&bound);
-            let b_press = std::rc::Rc::clone(&bound);
-            btn.on_key(move |s: &mut S, ev, tx| {
-                if enter(ev) != Some(Enter::Submit) {
-                    return false;
-                }
-                if let Some(f) = asking_for(s, &b_key) {
-                    if !busy(s, &f) {
-                        try_submit_key(s, &f, tx, next);
-                    }
-                    return true;
-                }
-                false
-            })
-            .on_press(move |s: &mut S, _tx: &mut Tx| {
-                let Some(f) = asking_for(s, &b_press) else { return };
-                s.dock().note_interacted(&f.id);
-                let (tab, _) = place(s, &f);
-                if !has_typed_text(s, &f, tab, true) {
-                    return;
-                }
-                let (k, multi) = (f.key(tab), f.multi(tab));
-                let d = dock(s, &f);
-                if d.custom_on(&k) {
-                    d.custom.remove(&k);
-                } else {
-                    mark_custom_active(d, &k, multi);
-                }
-            })
+            s.attach_custom_mark(btn, &bound)
         } else {
             btn.disabled(true).focusable(false)
         }
     });
     let input_wrap = input_wrap_el(input, n, mark_shown, reduced);
-
     let advance_btn = advance_button_face(p, f.last(tab), live);
-    let advance_btn = if live {
-        let b_adv = std::rc::Rc::clone(&bound);
-        advance_btn.on_press(move |s: &mut S, tx: &mut Tx| {
-            if let Some(f) = asking_for(s, &b_adv) {
-                next(s, &f, tx)
-            }
-        })
-    } else {
-        advance_btn
-    };
-
-    let mut footer = composer_footer_frame(
-        p,
-        dock_fade(s),
-        allow_custom,
-        custom_mark,
-        input_wrap,
-        advance_btn,
-    );
+    let advance_btn = if live { s.attach_advance(advance_btn, &bound) } else { advance_btn };
+    let mut footer = composer_footer_frame(p, s.dock_fade(), allow_custom, custom_mark, input_wrap, advance_btn);
     if live && allow_custom {
-        let b_foot = std::rc::Rc::clone(&bound);
-        footer = footer
-            .preserve_focus_on_press(true)
-            .press_on_down()
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                let Some(f) = asking_for(s, &b_foot) else { return };
-                s.dock().note_interacted(&f.id);
-                let (tab, _) = place(s, &f);
-                s.composer_edit_mut().focused = false;
-                activate_kept_draft(s, &f, tab);
-                if !editing(s, &f, tab) {
-                    focus_field_end_ops(s, &f, tab);
-                }
-                tx.focus("q-input", false);
-            });
+        footer = s.attach_footer_press(footer, &bound);
     }
     vec![body, footer]
 }
@@ -292,10 +336,11 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
     if ops::question_step_back_or_advance(s, &f, tab, ev, true, enter_answer_ops, tx) {
         return true;
     }
+    let nav_step = opencode_ui::popover::nav_step_tx(ev, false, tx);
     if s.dock().is_minimized(&f.id)
         || editing_here
         || ev.mods.alt
-        || ev.mods.ctrl
+        || (ev.mods.ctrl && nav_step.is_none())
         || ev.mods.cmd
         || matches!(ev.key, Key::Command(_))
     {
@@ -308,6 +353,7 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
         let ro: &dyn ops::DockOps = s;
         classify_option_key(
             ev,
+            nav_step,
             tx.focused(),
             tx.key_repeat(),
             n,
@@ -488,22 +534,22 @@ fn typed_key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut
     if ops::question_step_back_or_advance(s, &f, tab, ev, true, advance_next, tx) {
         return true;
     }
-    if ev.mods.cmd || ev.mods.ctrl {
-        return s.dock_shortcut(ev, tx);
-    }
-    let n = row_count(&f.fields[tab]);
-    if ev.key == Key::Up && !ev.mods.shift && !ev.mods.alt && n > 0 {
-        let collapsed = s
-            .dock()
-            .typed
-            .get(&f.key(tab))
-            .is_none_or(|t| !t.is_composing() && t.anchor == t.focus);
+    if opencode_ui::popover::nav_step_tx(ev, false, tx) == Some(-1) {
+        let n = row_count(&f.fields[tab]);
+        let collapsed = n > 0
+            && s.dock()
+                .typed
+                .get(&f.key(tab))
+                .is_none_or(|t| !t.is_composing() && t.anchor == t.focus);
         if collapsed && tx.input_at_visual_edge("q-input", true) == Some(true) {
             s.dock().note_interacted(&f.id);
             stop_typing_in(s.dock_mut(), &f, tab);
             highlight_option_ops(s, &f, tab, n - 1, false, tx);
             return true;
         }
+    }
+    if ev.mods.cmd || ev.mods.ctrl {
+        return s.dock_shortcut(ev, tx);
     }
     ops::question_handle_typed_enter(s, &f, tab, ev, tx)
 }

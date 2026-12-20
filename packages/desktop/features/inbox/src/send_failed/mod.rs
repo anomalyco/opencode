@@ -737,7 +737,7 @@ pub fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
 
 /// A server cancellation is final. Delete the journal row and local echo now,
 /// so even a pending Missing receipt has no send left to retry.
-pub(crate) fn drop_cancelled(host: &mut dyn SendFailedHost, session: &str, id: &str) -> bool {
+pub fn drop_cancelled(host: &mut dyn SendFailedHost, session: &str, id: &str) -> bool {
     let log = host.unsent_untracked();
     if id.is_empty() || log.get(id).is_some_and(|s| s.session != session) {
         return false;

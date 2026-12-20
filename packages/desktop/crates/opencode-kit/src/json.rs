@@ -86,17 +86,17 @@ pub fn parse_utf8_with<T>(
     parse(text)
 }
 /// Fast-path precheck: every UTF-16 surrogate escape (`\uD800`–`\uDFFF`) begins with `\ud` or
-/// `\uD`. Advancing by 1 byte after each `\` ensures an escaped backslash before `\ud800`
-/// (`"\\\ud800"`) is never missed while skipping buffers with no `\ud`/`\uD` in one SIMD pass.
+/// `\uD`. Scanning for `\u` and advancing by 2 bytes after each match ensures an escaped
+/// backslash before `\ud800` (`"\\\ud800"`) is never missed while skipping other escapes.
 fn may_contain_surrogate_escape(bytes: &[u8]) -> bool {
-    let mut rest = bytes;
-    while let Some(pos) = rest.iter().position(|&b| b == b'\\') {
-        if let Some(&[b'u', hi]) = rest.get(pos + 1..pos + 3)
-            && matches!(hi, b'd' | b'D')
-        {
+    let mut pos = 0;
+    while let Some(off) = memchr::memmem::find(&bytes[pos..], b"\\u") {
+        let i = pos + off;
+        if bytes.get(i + 2).is_some_and(|&hi| matches!(hi, b'd' | b'D')) {
             return true;
         }
-        rest = &rest[pos + 1..];
+        // Byte `i + 1` is `b'u'`, so advancing by 2 cannot skip a following `\u`.
+        pos = i + 2;
     }
     false
 }
@@ -134,7 +134,7 @@ fn is_low_surrogate(code: u16) -> bool {
 /// Operates directly on raw bytes: multi-byte UTF-8 sequences only contain bytes `>= 0x80`, so
 /// they never collide with `"`, `\`, `u`, or ASCII hex digits. Returns `None` without allocating
 /// when no unpaired surrogate escape is present.
-fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
     if !may_contain_surrogate_escape(bytes) {
         return None;
     }
@@ -145,14 +145,14 @@ fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
     while i < bytes.len() {
         match state {
             ScanState::Outside => {
-                let Some(offset) = bytes[i..].iter().position(|&b| b == b'"') else {
+                let Some(offset) = memchr::memchr(b'"', &bytes[i..]) else {
                     break;
                 };
                 state = ScanState::InString;
                 i += offset + 1;
             }
             ScanState::InString => {
-                let Some(offset) = bytes[i..].iter().position(|&b| matches!(b, b'"' | b'\\')) else {
+                let Some(offset) = memchr::memchr2(b'"', b'\\', &bytes[i..]) else {
                     break;
                 };
                 i += offset;

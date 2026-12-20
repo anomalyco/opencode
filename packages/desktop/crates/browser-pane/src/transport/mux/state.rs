@@ -33,6 +33,7 @@ pub(in crate::transport) enum AttachOutcome {
 pub(super) struct LostClient {
     pub(super) generation: u64,
     pub(super) shared: Arc<Mutex<SharedEngine>>,
+    pub(super) preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
     pub(super) waker: Option<Waker>,
     pub(super) profile: Option<PathBuf>,
 }
@@ -101,6 +102,7 @@ impl ClientEntry {
         LostClient {
             generation: self.generation,
             shared: self.shared.clone(),
+            preview_chunk_budget: self.preview_chunk_budget.clone(),
             waker: self.waker.clone(),
             profile: self.profile.clone(),
         }

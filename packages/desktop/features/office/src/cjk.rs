@@ -95,6 +95,8 @@ pub fn want() {
         let (tx, rx) = std::sync::mpsc::channel();
         let started = std::thread::Builder::new().name("office-fonts".into()).spawn(move || {
             tx.send(install(&fonts)).ok();
+            #[cfg(not(target_arch = "wasm32"))]
+            super::engine::notify_activity();
             super::registry::redraw();
         });
         *pack = if started.is_ok() { Pack::Installing(rx) } else { Pack::Failed };

@@ -155,6 +155,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(SecretsHost { plugin: vmx.half.id.to_string() }),
+        Rc::new(SecretsHost { plugin: opencode_plugin_runtime::sources::secret_owner(&vmx.half.id, vmx.half.server.as_deref()).into_owned() }),
     )
 }

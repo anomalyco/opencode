@@ -485,7 +485,7 @@ impl MdStore {
         if self.is_hidden() { return None; }
         self.land();
         let now = self.clock.next_tick();
-        let cur_frame = self.clock.protect_frame().unwrap_or(0);
+        let cur_frame = self.clock.touch_frame();
         let display = self.display_retention();
         let held = match self.slots.borrow_mut().get_mut(&source as &dyn SourceKey) {
             Some(Slot::Decoding { image, thumb, last_used, last_frame, .. }) if thumb.supports(display) => {
@@ -535,7 +535,7 @@ impl MdStore {
         let fetched = self.take_fetched();
         if fetched.is_empty() { return None; }
         let now = self.clock.next_tick();
-        let cur_frame = self.clock.protect_frame().unwrap_or(0);
+        let cur_frame = self.clock.touch_frame();
         let mut last = None;
         for (source, read) in fetched {
             let slot = match read {

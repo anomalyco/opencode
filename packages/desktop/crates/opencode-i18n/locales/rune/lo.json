@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "ໃຫຍ່ເກີນໄປທີ່ຈະສະແດງຢູ່ນີ້ ({{size}})",
   "rune.search.draft": "ສະບັບຮ່າງ",
   "rune.search.partial": "ຜົນບາງສ່ວນໃນຂະນະທີ່ສ້າງດັດຊະນີປະຫວັດ",
+  "rune.search.type": "ປະເພດ",
   "rune.send.disconnected": "ບໍ່ໄດ້ເຊື່ອມຕໍ່ກັບເຊີບເວີ OpenCode",
   "rune.send.failed": "ສົ່ງບໍ່ສຳເລັດ",
   "rune.send.nothingSent": "ບໍ່ໄດ້ສົ່ງຫຍັງເລີຍ",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "ແກ້ໄຂການເຮັດວຽກອັດຕະໂນມັດ",
   "rune.automations.edit.tooOften": "ຕັ້ງໃຫ້ເຮັດວຽກບໍ່ເກີນນາທີລະຄັ້ງ",
   "rune.automations.edit.tooOftenCode": "ຕັ້ງໃຫ້ເຮັດວຽກບໍ່ຖີ່ກວ່າທຸກໆ 15 ວິນາທີ",
-  "rune.automations.edit.yourZone": "ເຂດເວລາຂອງທ່ານ ({{zone}})"
+  "rune.automations.edit.yourZone": "ເຂດເວລາຂອງທ່ານ ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ຄົ້ນຫາເຊດຊັນ, ໂປຣເຈັກ ແລະ ຄຳສັ່ງ ໄດ້ຈາກກ່ອງໂຕ້ຕອບດຽວທີ່ມີແຖບ ແລະ ກັ່ນຕອງເຊດຊັນຕາມໂປຣເຈັກ.",
+  "rune.settings.experimental.row.unifiedSearch.title": "ການຄົ້ນຫາແບບລວມ"
 }

@@ -108,6 +108,20 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     changed |= video::poll(host, tx);
     changed |= crate::download::poll(host, tx);
     let route_deferred = host.is_route_side_effects_armed();
+    let deferred_stale = {
+        let f = host.files_untracked();
+        f.deferred_search.as_ref().map(|(s, q)| {
+            host.checked_out_active_session_id() != Some(s.as_str())
+                || f.sessions.get(s).is_some_and(|ws| ws.search.asked() == Some(q.as_str()))
+        })
+    };
+    if deferred_stale.is_some_and(|stale| !route_deferred || stale)
+        && let Some((sid, q)) = host.files_mut().deferred_search.take()
+        && deferred_stale == Some(false)
+    {
+        ops::request_tree_file_search(host, &sid, &q);
+        changed = true;
+    }
     let mut deferred = host.files_untracked().deferred_trims.get();
     if route_deferred {
         if should_trim_images || should_trim_caches {
@@ -659,6 +673,9 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
 
     if host.files().filter.focused {
+        if host.files().filter.is_composing() {
+            return false;
+        }
         if ev.key == Key::Escape {
             tx.instant();
             let pane = host.files_mut();
@@ -670,7 +687,8 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             return true;
         }
-        if !matches!(ev.key, Key::Down | Key::Up | Key::Enter)
+        let nav_step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+        if (nav_step.is_none() && ev.key != Key::Enter)
             || host.files().filter.text.trim().is_empty()
         {
             return false;
@@ -680,11 +698,11 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         else {
             return false;
         };
-        if ev.key == Key::Enter {
+        let Some(step) = nav_step else {
             drop(filtered);
             ops::submit_files_filter(host, tx);
             return true;
-        }
+        };
         tx.instant();
         let cur = host
             .files()
@@ -692,7 +710,7 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             .get(&sid)
             .and_then(|w| w.highlighted_filter_path.as_deref())
             .and_then(|p| filtered.iter().position(|x| x.as_str() == p));
-        let delta: isize = if ev.key == Key::Down { 1 } else { -1 };
+        let delta: isize = if step > 0 { 1 } else { -1 };
         let next_idx = match cur {
             Some(i) => (i as isize + delta).clamp(0, filtered.len() as isize - 1) as usize,
             None => 0,

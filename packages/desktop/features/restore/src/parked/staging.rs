@@ -101,6 +101,11 @@ fn has_parked_inlines(window_id: &str, server: &ServerKey, draft: &str) -> bool 
     })
 }
 
+pub(crate) fn has_any_staged() -> bool {
+    PARKED_UPLOADS.with(|m| !m.borrow().is_empty())
+        || PARKED_INLINE_FILES.with(|m| !m.borrow().is_empty())
+}
+
 pub(crate) fn has_staged_attachments(window_id: &str, server: &ServerKey, draft: &str) -> bool {
     has_parked_uploads(window_id, server, draft) || has_parked_inlines(window_id, server, draft)
 }

@@ -367,6 +367,25 @@ fn run_jump(s: &mut App, jump: Jump, tx: &mut Tx) {
 #[cfg(target_arch = "wasm32")]
 pub fn open(_: &mut App, _: &str, _: &mut Tx) {}
 
+/// Whether any incoming deep link, prompt handoff, session lookup, or jump-list task is pending.
+pub(crate) fn has_pending(s: &App) -> bool {
+    if s.services.deep_links.is_waiting()
+        || s.services.deep_links.asking().is_some()
+        || s.services.deep_links.prompt.is_some()
+    {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.kernel.slots.try_untracked(&LOOKUPS).is_some_and(session::SessionLookups::is_active) {
+        return true;
+    }
+    #[cfg(windows)]
+    if task::has_pending() {
+        return true;
+    }
+    false
+}
+
 /// Opens accepted links waiting for a server once it connects (from `poll`), and completes
 /// in-flight cross-server session deep-link probes.
 pub fn drain(s: &mut App, tx: &mut Tx) -> bool {

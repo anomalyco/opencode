@@ -9,8 +9,7 @@ use super::super::group_hash;
 use super::super::stamp_cache;
 use super::super::{Projection, RowContent, RowSpec, TurnRowKind};
 use super::{
-    FLAG_FENCE, FLAG_MATH, FLAG_MERMAID, LayoutInfo, MIN_ESTIMATE_COL_W, finalize_estimate,
-    math_version, record_math_read, summary, text_scan_prose,
+    LayoutInfo, MIN_ESTIMATE_COL_W, finalize_estimate, math_version, record_math_read, summary,
 };
 use crate::TimelineHost;
 use crate::detail::{Category, Detail};
@@ -177,7 +176,7 @@ fn col_bucket(r: [f32; 4]) -> u32 {
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
 #[inline(never)]
 pub(super) fn files_col_bucket(s: &dyn Host) -> Option<u32> {
-    rune::memo::layout_with("timeline-estimate-width", col_bucket)
+    rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket)
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))
         .or_else(|| {
             s.timeline_frame()
@@ -205,9 +204,9 @@ pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     // Both horizontal dividers publish the same fixed estimate width during a drag.
     // Keep the live rect available for release/cancel without tracking its changes.
-    let held = rune::memo::layout_with("timeline-estimate-width", col_bucket);
+    let held = rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket);
     if held.is_some() {
-        let _ = rune::memo::layout_with("timeline", |_| ());
+        let _ = super::keep_layout_rect("timeline");
     }
     let bucket = held
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))
@@ -281,8 +280,8 @@ pub(super) fn heights_version(
         (
             s.expanded().session_stamp(session),
             stable_len,
-            has_stable && s.working_state().settling_activity(session).is_some(),
-            if has_stable { s.line_hold().session_stamp(session) } else { 0 },
+            if has_stable { s.working_state().settling_row_keys_stamp(session) } else { 0 },
+            if has_stable { s.line_hold().paced_keys_stamp(session) } else { 0 },
             s.code_wrap_session_stamp(session),
         ),
         s.transcript_media().then(|| s.reply_media_version(session)),
@@ -472,7 +471,7 @@ pub(super) fn shape(
                 rune::text::font_epoch(),
                 &t.session,
                 &r.key,
-                *start,
+                slice.first().map(|m| if m.id().is_empty() { Err(*start) } else { Ok(m.id()) }),
                 pt.to_bits(),
             ),
             (
@@ -529,19 +528,15 @@ pub(super) fn shape(
     let Part::Text { text: body } = a.parts.get(*part)? else {
         return None;
     };
-    let scan = text_scan_prose(
-        a.part_gen(*part),
-        t.text_append_proof(*message, *part),
-        body,
-        false,
-    );
+    // Read precomputed `SettledProse` flags and seeded XXH3 hash directly (invariant across
+    // `Live -> Settled`, matching `RowContent::User`) so recalled height checks skip decompression
+    // and never touch or evict `TEXT_SCANS`.
     let mut h = DefaultHasher::new();
-    let hidden_diagram = scan
-        .has(FLAG_FENCE)
+    let hidden_diagram = (body.may_have_fence() && s.diagrams().is_open())
         .then(|| body.with_str(|b| s.diagrams().hidden_in(b)))
         .flatten();
-    let mermaid_gen = scan
-        .has(FLAG_MERMAID)
+    let mermaid_gen = body
+        .may_have_mermaid()
         .then(rune_kit::mermaid::web_ready_generation);
     (
         layout.hash,
@@ -549,7 +544,7 @@ pub(super) fn shape(
         &r.key,
         &a.id,
         part,
-        scan.hash,
+        body.content_hash(),
         body.len(),
         pt.to_bits(),
         hidden_diagram,
@@ -560,7 +555,7 @@ pub(super) fn shape(
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     s.code_wrap_row_info(&r.key).0.hash(&mut h);
     // Async media/math can resize text without a transcript edit.
-    let math_ver = if scan.has(FLAG_MATH) {
+    let math_ver = if body.may_have_math() {
         record_math_read();
         rune_kit::math::version(&r.key)
     } else {

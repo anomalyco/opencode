@@ -339,6 +339,7 @@ impl App {
     pub(crate) fn other_editor_active(&self) -> bool {
         self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
             || self.kernel.slots.get(&crate::find::FIND).input.focused
+            || crate::find::split::is_loading_pending(self)
             || self.search.focused
             || crate::plugin_host::field_focused(self)
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()

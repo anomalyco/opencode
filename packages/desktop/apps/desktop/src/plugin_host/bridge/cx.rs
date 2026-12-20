@@ -26,6 +26,7 @@ pub fn enter<R>(app: &App, f: impl FnOnce() -> R) -> R {
     impl Drop for Restore {
         fn drop(&mut self) {
             APP.set(self.0);
+            crate::plugin_host::note_vm_entry();
         }
     }
     let _restore = Restore(APP.replace(std::ptr::from_ref(app)));
@@ -100,6 +101,7 @@ pub enum Request {
     /// A folder on a server to open a draft in (`Layout:OpenProject`).
     OpenProject { server: String, title: String },
     RunCommand { id: String, input: Option<String> },
+    ConnectServer(String),
     OpenLink { href: String, tool_sid: Option<Option<String>>, in_tool: bool },
     OpenExternal(String),
     Reveal(String),

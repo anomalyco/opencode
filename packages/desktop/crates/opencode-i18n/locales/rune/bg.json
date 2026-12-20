@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Твърде голямо за показване тук ({{size}})",
   "rune.search.draft": "Чернова",
   "rune.search.partial": "Частични резултати, докато историята се индексира",
+  "rune.search.type": "Тип",
   "rune.send.disconnected": "Няма връзка със сървър на OpenCode",
   "rune.send.failed": "Изпращането не успя",
   "rune.send.nothingSent": "Нищо не е изпратено",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Редактиране на автоматизация",
   "rune.automations.edit.tooOften": "Задайте изпълнение не по-често от веднъж в минута",
   "rune.automations.edit.tooOftenCode": "Задайте изпълнение не по-често от веднъж на 15 секунди",
-  "rune.automations.edit.yourZone": "вашата часова зона ({{zone}})"
+  "rune.automations.edit.yourZone": "вашата часова зона ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Търсете сесии, проекти и команди от един диалогов прозорец с раздели и филтрирайте сесиите по проект.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Обединено търсене"
 }

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Troppo grande per la visualizzazione qui ({{size}})",
   "rune.search.draft": "Bozza",
   "rune.search.partial": "Risultati parziali durante l’indicizzazione della cronologia",
+  "rune.search.type": "Tipo",
   "rune.send.disconnected": "Non connesso a un server OpenCode",
   "rune.send.failed": "Invio non riuscito",
   "rune.send.nothingSent": "Non è stato inviato nulla",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Modifica automazione",
   "rune.automations.edit.tooOften": "Eseguila al massimo una volta al minuto",
   "rune.automations.edit.tooOftenCode": "Eseguila al massimo ogni 15 secondi",
-  "rune.automations.edit.yourZone": "il tuo fuso orario ({{zone}})"
+  "rune.automations.edit.yourZone": "il tuo fuso orario ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Cerca sessioni, progetti e comandi da un'unica finestra con schede e filtra le sessioni per progetto.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Ricerca unificata"
 }

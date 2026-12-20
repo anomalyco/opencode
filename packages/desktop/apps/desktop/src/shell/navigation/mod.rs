@@ -42,6 +42,8 @@ struct NavInputStamp {
     requests: CellVer,
     pending: CellVer,
     inboxes: CellVer,
+    /// A new session's start and prompts sent (`App::run_expected`).
+    run_expected: (CellVer, CellVer),
     sidebar_inbox: CellVer,
     sidebar_inbox_branches: CellVer,
     recent_page: CellVer,
@@ -99,6 +101,8 @@ pub(crate) struct ReplyPruneStamp {
     requests: CellVer,
     pending: CellVer,
     inboxes: CellVer,
+    /// A new session's start and prompts sent (`App::run_expected`).
+    run_expected: (CellVer, CellVer),
     sidebar_inbox: CellVer,
     recent_page: CellVer,
     tabs: CellVer,
@@ -298,7 +302,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
             model::SectionHeading::Status(_)
             | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
-            | model::SectionHeading::Archived => 0,
+            | model::SectionHeading::Hidden => 0,
         });
     }
     for row in &sec.rows {
@@ -435,8 +439,9 @@ impl Feature<App> for NewNavigationFeature {
         builder.register_slot(&NEW_NAV);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
+        list::group_drag::register(builder);
         builder.register_overlay(
-            OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
+            OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID).with_is_open(|s| state(s).layout_editor.is_some())
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     layout_editor::view(s, p, cx)
@@ -457,7 +462,7 @@ impl Feature<App> for NewNavigationFeature {
                     changed = true;
                 }
             }
-            changed |= pin_drag::poll(s);
+            changed |= pin_drag::poll(s) | list::group_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }
@@ -498,6 +503,7 @@ pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
         requests: untracked_ver(&s.requests),
         pending: untracked_ver(&s.pending),
         inboxes: untracked_ver(&s.inboxes),
+        run_expected: (untracked_ver(&s.queue.starts), untracked_ver(&s.unsent)),
         sidebar_inbox: untracked_ver(s.sidebar_inbox.state_tracked()),
         recent_page: untracked_ver(&s.recent_page),
         tabs: untracked_ver(&s.tabs),
@@ -635,6 +641,7 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
             requests: tracked(&s.requests),
             pending: tracked(&s.pending),
             inboxes: tracked(&s.inboxes),
+            run_expected: (tracked(&s.queue.starts), tracked(&s.unsent)),
             sidebar_inbox: tracked(s.sidebar_inbox.state_tracked()),
             sidebar_inbox_branches: tracked(&s.sidebar_inbox.branches),
             recent_page: untracked_ver(&s.recent_page),

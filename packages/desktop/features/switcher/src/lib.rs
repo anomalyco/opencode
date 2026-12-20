@@ -1,5 +1,6 @@
 //! ⌘K, ⇧⌘P, ⌘P, ⇧⌘F, ⌘O and ⇧⌘O — Desktop's "Search everything" command/file/session palette
-//! (`shell/commands/{dialog,palette,search}.ts(x)`), shared root-session search index, and
+//! (`shell/commands/{dialog,palette,search}.ts(x)`) as one Search dialog, each mode a type tab
+//! under its field (`tabs.rs`); the shared root-session search index; and the
 //! project/worktree/branch location switcher (`new-session/location/dialog.tsx`).
 //!
 //! All crate entrypoints operate on non-generic `&dyn SwitcherHost` / `&mut dyn SwitcherHost`
@@ -16,11 +17,13 @@ mod order;
 pub mod poll;
 pub mod project;
 mod quick_open;
+mod scope;
 mod search;
 pub mod search_index;
 pub mod servers;
 mod session_index;
 pub mod shown;
+mod tabs;
 mod unarchive;
 pub mod view;
 
@@ -89,7 +92,8 @@ pub enum SwitcherMode {
     /// The Inbox's Archived button: archived sessions, each restored as it opens
     /// (`DialogSessionSearch archived`).
     Archived,
-    /// ⌘O: session search with projects ahead of its sessions (`DialogSessionSearch projects`).
+    /// ⌘O: every server's projects (`DialogSessionSearch projects`, without its sessions, which
+    /// have a tab of their own).
     QuickOpen,
 }
 
@@ -166,6 +170,9 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn settings_open(&self) -> bool { false }
     fn is_stage(&self) -> bool { false }
     fn home_search_active(&self) -> bool { false }
+    /// Experimental › Unified search: one Search dialog with type tabs, a typed project filter and
+    /// project drill-in (`tabs.rs`, `scope.rs`). Off, the palette's modes are separate dialogs.
+    fn unified_search(&self) -> bool { false }
     fn view_runs(&self) -> u64 { 2 }
     /// Shared peer waker for multi-window session index builds (defaults to [`opencode_kernel::AppEnv::waker`]).
     fn peer_waker(&self) -> Option<Waker> { self.waker() }
@@ -185,9 +192,21 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     /// Snapshots of other visible servers when opening cross-server Sessions or Archived search.
     fn remote_server_seeds(&mut self, _archived: bool) -> Vec<RemoteSeed> { Vec::new() }
     /// Shared zero-clone snapshots of other visible servers when opening cross-server search.
-    /// `include_used_projects` is true only for Quick Open (`⌘O`).
+    /// `include_used_projects` is true for the Projects tab (`⌘O`) and Search everything, which
+    /// list projects.
     fn shared_remote_server_seeds(&mut self, archived: bool, _include_used_projects: bool) -> Vec<SharedRemoteSeed> {
         self.remote_server_seeds(archived).into_iter().map(SharedRemoteSeed::from).collect()
+    }
+    /// Shared zero-clone snapshots holding at least the newest `limit` matching root sessions per
+    /// visible parked server for empty-query opening frames. Defaults to
+    /// [`Self::shared_remote_server_seeds`].
+    fn recent_remote_server_seeds(
+        &mut self,
+        archived: bool,
+        include_used_projects: bool,
+        _limit: usize,
+    ) -> Vec<SharedRemoteSeed> {
+        self.shared_remote_server_seeds(archived, include_used_projects)
     }
     fn switch_server(&mut self, _server: &ServerKey) {}
     /// Dispatches an unarchive write for `id`; returns `true` when sent to a live server.
@@ -293,6 +312,20 @@ pub(crate) enum Restore {
     Detached { server: ServerKey, session: String, fallback: Box<SessionInfo> },
 }
 
+/// Tracks whether the palette is still on the frame in which it opened so heavy full-list warmup
+/// (`session_snapshot`) waits until Frame 0 paints unless the user types first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum OpenFrame {
+    #[default]
+    Ready,
+    /// Opened while `view_runs() == view_run`; awaiting the first `search_index::poll` to arm its
+    /// deadline against the poll's live clock (instead of a potentially stale `host.clock()`).
+    PendingUnarmed { view_run: u64 },
+    /// Deferred on `view_run` until `view_runs()` advances or `due` (`tx.clock()` seconds) elapses,
+    /// with `OPEN_DEFER_WAKE_KEY` armed for `wake_at`.
+    PendingArmed { view_run: u64, due: f64, wake_at: f64 },
+}
+
 /// A source's answer to the request that carried `attempt`; `Err` when it failed.
 pub(crate) struct Reply<T> {
     pub attempt: rune::machine::Attempt,
@@ -328,6 +361,8 @@ pub struct Switcher {
     pub phase: SwitcherPhase,
     pub mode: SwitcherMode,
     pub search: TextEdit,
+    /// The project the session tabs are narrowed to (`scope.rs`), kept from tab to tab.
+    pub(crate) filter: Option<scope::ProjectFilter>,
     /// The lit row: the first until the keys or the pointer choose one, and the first again
     /// for each new query (`SearchList`).
     pub(crate) active: Highlight,
@@ -351,6 +386,10 @@ pub struct Switcher {
     pub(crate) restore: Restore,
     /// The other servers' session sources while it searches sessions (`servers.rs`).
     pub(crate) remotes: Vec<servers::Remote>,
+    /// Loading phase of [`Self::remotes`] (`servers.rs`).
+    pub(crate) remote_seeds: servers::RemoteSeeds,
+    /// Opening-frame deferral state for [`search_index::poll`].
+    pub(crate) open_frame: OpenFrame,
     /// The session last prefetched since it opened ([`prefetch`]).
     pub(crate) prefetched: RefCell<Option<String>>,
     /// Monotonic revision bumped whenever `loaded` merges server hits or searches reset.
@@ -488,8 +527,25 @@ pub(crate) fn folder_name(dir: &str) -> String {
     Some(opencode_kit::path::basename(dir)).filter(|n| !n.is_empty()).unwrap_or(dir).to_owned()
 }
 
-pub(crate) fn is_automation(title: &str) -> bool {
+pub fn is_automation(title: &str) -> bool {
     title.starts_with("flow:")
+}
+
+/// Inserts `item` into `out`, keeping at most the `limit` smallest elements according to `cmp`
+/// in ascending `cmp` order (pass a descending comparator for top-K).
+#[inline]
+pub fn insert_top_k<T>(out: &mut Vec<T>, limit: usize, item: T, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    if limit == 0 {
+        return;
+    }
+    if out.len() == limit && cmp(&item, &out[limit - 1]) != std::cmp::Ordering::Less {
+        return;
+    }
+    let pos = out.partition_point(|cur| cmp(cur, &item) != std::cmp::Ordering::Greater);
+    if out.len() == limit {
+        out.pop();
+    }
+    out.insert(pos, item);
 }
 
 #[allow(clippy::too_many_arguments)]

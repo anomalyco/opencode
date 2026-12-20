@@ -393,6 +393,10 @@ impl NarrowHost for App {
         App::open_home(self, tx);
     }
 
+    fn search_label(&self) -> &'static str {
+        App::search_label(self)
+    }
+
     fn open_session_search(&mut self, tx: &mut Tx) {
         App::open_session_search(self, tx);
     }
@@ -483,6 +487,7 @@ impl Feature<App> for NarrowFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("narrow.sheet")
+                .with_is_open(|s| crate::narrow::narrow(s))
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     sheet::layer(s, p, cx)

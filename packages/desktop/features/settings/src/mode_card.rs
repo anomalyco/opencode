@@ -58,7 +58,7 @@ pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sket
     // reset does not name.
     el().key(key).role("radio").label_static(label).focusable(true).focus_selected(checked).focus_default(p)
         .w(CARD_W).items_stretch().shrink().min_w(0.0).radius(8.0).fill(c.bg_base).cursor(rune::Cursor::Pointer)
-        .hover_group().hover_motion(opencode_ui::style::INSTANT, opencode_ui::style::INSTANT).child(body)
+        .hover_group().child(body)
         .children((!checked).then(|| ring("border", c.border_muted, 1.0).group_opacity(1.0, 0.0)))
         .children((!checked).then(|| ring("hover-border", c.border_strong, 1.0).group_opacity(0.0, 1.0)))
         .child(ring("checked-border", c.border_strong, 2.0).opacity(if checked { 1.0 } else { 0.0 }).opacity_motion(ease))

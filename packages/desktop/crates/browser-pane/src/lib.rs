@@ -101,7 +101,7 @@ pub use protocol::{
     ExtensionMenuItem, ExtensionMenuItemKind, PageContextMenu, PageDialog,
     PermissionKind, PermissionPrompt, PreviewKindTag, PreviewSpec, RemoteProxyConfig, WireCookie,
 };
-pub use preview::{PreviewFetchRequest, PreviewResponder};
+pub use preview::{PreviewAlive, PreviewFetchRequest, PreviewResponder};
 pub use protocol::PickedElement;
 pub use prompts::{
     BlockedGuardReason, CopiedText, PermissionDecision, PermissionStore, SiteDecision,

@@ -1,10 +1,12 @@
 //! Compact two-state storage and summary heading extraction for [`super::Part::Reasoning`].
 //!
-//! While streaming or unsettled, reasoning text stays a plain [`String`] (`Live`) so delta
-//! appends and incremental Markdown streaming borrow `&str` directly. On settle
+//! While streaming or unsettled, reasoning text stays a plain [`String`] inside boxed
+//! `LiveReasoning` (`Live`) with incremental blank/heading state and a lazily cached content hash,
+//! so delta appends and incremental Markdown streaming borrow `&str` directly without rescanning
+//! `0..len` on every frame. On settle
 //! (`session.reasoning.ended`, `Parts::shrink_settled`, or parsing a completed part), text
 //! transitions to `Settled`: precomputing `(is_blank, heading, flags, content_hash, utf16_len)` and
-//! compressing bodies `>= 512 B` via [`super::tool::ColdStr`] (`zstd -1` on native, fast
+//! compressing bodies `>= 512 B` via [`super::tool::ColdStr`] (`zstd --fast=1` on native, fast
 //! deflate on `wasm32`, `Incompressible` on misses). Collapsed rows read precomputed metadata
 //! with zero bytes decompressed and decompress only when expanded.
 
@@ -14,6 +16,10 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
+mod live;
+
+use live::{LiveReasoning, last_html_heading};
+
 use super::tool::ColdStr;
 
 const FLAG_BLANK: u8 = 1 << 0;
@@ -22,18 +28,7 @@ const FLAG_MAY_HAVE_MERMAID: u8 = 1 << 2;
 const FLAG_MAY_HAVE_MATH: u8 = 1 << 3;
 const FLAG_MAY_HAVE_SESSION_ID: u8 = 1 << 4;
 
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-#[inline]
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h = FNV_OFFSET;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
-}
+use super::content_hash_bytes;
 
 #[inline]
 fn has_fence_marker(s: &str) -> bool {
@@ -99,8 +94,7 @@ enum ReasoningStorage {
     #[default]
     Empty,
     // Boxed so `ReasoningText` stays 16 B inline and `Part::Reasoning` stays 32 B (`Part <= 40 B`).
-    #[allow(clippy::box_collection)]
-    Live(Box<String>),
+    Live(Box<LiveReasoning>),
     Settled(Box<SettledReasoning>),
 }
 
@@ -114,14 +108,29 @@ const _: () = {
     assert!(size_of::<SettledReasoning>() <= 56);
 };
 
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ReasoningText>();
+};
+
 impl ReasoningText {
-    /// Creates an unsettled/live reasoning text slot (kept as a plain `String` when non-empty).
+    fn settled_with(text: &str, flags: u8, heading: Option<Box<str>>, hash: u64) -> Self {
+        Self(ReasoningStorage::Settled(Box::new(SettledReasoning {
+            body: ColdStr::compress_str(text),
+            heading,
+            hash,
+            utf16_len: u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
+            flags,
+        })))
+    }
+
+    /// Creates an unsettled/live reasoning text slot (kept uncompressed with incremental metadata).
     #[inline]
     pub fn live(text: String) -> Self {
         if text.is_empty() {
             Self(ReasoningStorage::Empty)
         } else {
-            Self(ReasoningStorage::Live(Box::new(text)))
+            Self(ReasoningStorage::Live(Box::new(LiveReasoning::new(text))))
         }
     }
 
@@ -137,15 +146,7 @@ impl ReasoningText {
         } else {
             reasoning_heading(text).map(String::into_boxed_str)
         };
-        let hash = fnv1a64(text.as_bytes());
-        let body = ColdStr::compress_str(text);
-        Self(ReasoningStorage::Settled(Box::new(SettledReasoning {
-            body,
-            heading,
-            hash,
-            utf16_len: u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
-            flags,
-        })))
+        Self::settled_with(text, flags, heading, content_hash_bytes(text.as_bytes()))
     }
 
     /// Transitions a `Live` slot to `Settled` in place; idempotent on `Empty` and `Settled`.
@@ -153,8 +154,16 @@ impl ReasoningText {
         if !matches!(self.0, ReasoningStorage::Live(_)) {
             return;
         }
-        if let ReasoningStorage::Live(s) = std::mem::take(&mut self.0) {
-            *self = Self::settled(&s);
+        if let ReasoningStorage::Live(mut live) = std::mem::take(&mut self.0)
+            && !live.text.is_empty()
+        {
+            let flags = compute_flags(&live.text);
+            let hash = live
+                .cached_hash
+                .take()
+                .unwrap_or_else(|| content_hash_bytes(live.text.as_bytes()));
+            let heading = live.take_heading();
+            *self = Self::settled_with(&live.text, flags, heading, hash);
         }
     }
 
@@ -169,7 +178,7 @@ impl ReasoningText {
             self.0 = if s.is_empty() {
                 ReasoningStorage::Empty
             } else {
-                ReasoningStorage::Live(Box::new(s))
+                ReasoningStorage::Live(Box::new(LiveReasoning::new(s)))
             };
         }
     }
@@ -197,14 +206,14 @@ impl ReasoningText {
         }
         match &mut self.0 {
             ReasoningStorage::Empty => {
-                self.0 = ReasoningStorage::Live(Box::new(delta.to_owned()));
+                self.0 = ReasoningStorage::Live(Box::new(LiveReasoning::new(delta.to_owned())));
             }
-            ReasoningStorage::Live(s) => s.push_str(delta),
+            ReasoningStorage::Live(live) => live.push_str(delta),
             ReasoningStorage::Settled(settled) => {
                 let mut s = String::with_capacity(settled.body.raw_len().saturating_add(delta.len()));
                 s.push_str(&settled.body.as_cow());
                 s.push_str(delta);
-                self.0 = ReasoningStorage::Live(Box::new(s));
+                self.0 = ReasoningStorage::Live(Box::new(LiveReasoning::new(s)));
             }
         }
     }
@@ -214,7 +223,7 @@ impl ReasoningText {
     pub fn len(&self) -> usize {
         match &self.0 {
             ReasoningStorage::Empty => 0,
-            ReasoningStorage::Live(s) => s.len(),
+            ReasoningStorage::Live(live) => live.text.len(),
             ReasoningStorage::Settled(sr) => sr.body.raw_len(),
         }
     }
@@ -223,7 +232,7 @@ impl ReasoningText {
     pub(super) fn utf16_len(&self) -> usize {
         match &self.0 {
             ReasoningStorage::Empty => 0,
-            ReasoningStorage::Live(s) => s.encode_utf16().count(),
+            ReasoningStorage::Live(live) => live.text.encode_utf16().count(),
             ReasoningStorage::Settled(sr) => sr.utf16_len as usize,
         }
     }
@@ -233,22 +242,22 @@ impl ReasoningText {
         self.len() == 0
     }
 
-    /// Whether the reasoning text is empty or whitespace-only (`O(1)` when settled, zero decompression).
+    /// Whether the reasoning text is empty or whitespace-only (`O(1)` for live and settled).
     #[inline]
     pub fn is_blank(&self) -> bool {
         match &self.0 {
             ReasoningStorage::Empty => true,
-            ReasoningStorage::Live(s) => s.trim().is_empty(),
+            ReasoningStorage::Live(live) => !live.non_blank,
             ReasoningStorage::Settled(sr) => (sr.flags & FLAG_BLANK) != 0,
         }
     }
 
-    /// Precomputed summary heading (`O(1)` borrowed `&str` with zero decompression when settled).
+    /// Precomputed summary heading (`O(1)` borrowed `&str` when settled, incremental while live).
     #[inline]
     pub fn heading(&self) -> Option<Cow<'_, str>> {
         match &self.0 {
             ReasoningStorage::Empty => None,
-            ReasoningStorage::Live(s) => reasoning_heading(s).map(Cow::Owned),
+            ReasoningStorage::Live(live) => live.heading(),
             ReasoningStorage::Settled(sr) => sr.heading.as_deref().map(Cow::Borrowed),
         }
     }
@@ -258,7 +267,7 @@ impl ReasoningText {
     pub fn may_have_fence(&self) -> bool {
         match &self.0 {
             ReasoningStorage::Empty => false,
-            ReasoningStorage::Live(s) => has_fence_marker(s),
+            ReasoningStorage::Live(live) => has_fence_marker(&live.text),
             ReasoningStorage::Settled(sr) => (sr.flags & FLAG_HAS_FENCE) != 0,
         }
     }
@@ -268,7 +277,7 @@ impl ReasoningText {
     pub fn may_have_mermaid(&self) -> bool {
         match &self.0 {
             ReasoningStorage::Empty => false,
-            ReasoningStorage::Live(s) => may_have_mermaid_str(s),
+            ReasoningStorage::Live(live) => may_have_mermaid_str(&live.text),
             ReasoningStorage::Settled(sr) => (sr.flags & FLAG_MAY_HAVE_MERMAID) != 0,
         }
     }
@@ -278,7 +287,7 @@ impl ReasoningText {
     pub fn may_have_math(&self) -> bool {
         match &self.0 {
             ReasoningStorage::Empty => false,
-            ReasoningStorage::Live(s) => may_have_math_str(s),
+            ReasoningStorage::Live(live) => may_have_math_str(&live.text),
             ReasoningStorage::Settled(sr) => (sr.flags & FLAG_MAY_HAVE_MATH) != 0,
         }
     }
@@ -288,17 +297,17 @@ impl ReasoningText {
     pub fn may_have_session_id(&self) -> bool {
         match &self.0 {
             ReasoningStorage::Empty => false,
-            ReasoningStorage::Live(s) => s.contains("ses_"),
+            ReasoningStorage::Live(live) => live.text.contains("ses_"),
             ReasoningStorage::Settled(sr) => (sr.flags & FLAG_MAY_HAVE_SESSION_ID) != 0,
         }
     }
 
-    /// Stable FNV-1a 64-bit hash of the uncompressed UTF-8 bytes (`O(1)` when settled, zero decompression).
+    /// Per-process-seeded XXH3-64 hash of the uncompressed UTF-8 bytes (cached while live, `O(1)` when settled).
     #[inline]
     pub fn content_hash(&self) -> u64 {
         match &self.0 {
-            ReasoningStorage::Empty => FNV_OFFSET,
-            ReasoningStorage::Live(s) => fnv1a64(s.as_bytes()),
+            ReasoningStorage::Empty => content_hash_bytes(&[]),
+            ReasoningStorage::Live(live) => live.content_hash(),
             ReasoningStorage::Settled(sr) => sr.hash,
         }
     }
@@ -308,7 +317,7 @@ impl ReasoningText {
     pub fn as_live_str(&self) -> Option<&str> {
         match &self.0 {
             ReasoningStorage::Empty => Some(""),
-            ReasoningStorage::Live(s) => Some(s.as_str()),
+            ReasoningStorage::Live(live) => Some(live.text.as_str()),
             ReasoningStorage::Settled(_) => None,
         }
     }
@@ -318,7 +327,7 @@ impl ReasoningText {
     pub fn as_cow(&self) -> Cow<'_, str> {
         match &self.0 {
             ReasoningStorage::Empty => Cow::Borrowed(""),
-            ReasoningStorage::Live(s) => Cow::Borrowed(s.as_str()),
+            ReasoningStorage::Live(live) => Cow::Borrowed(live.text.as_str()),
             ReasoningStorage::Settled(sr) => sr.body.as_cow(),
         }
     }
@@ -331,8 +340,8 @@ impl ReasoningText {
     pub(crate) fn write_into_vec(&self, dst: &mut Vec<u8>) -> bool {
         match &self.0 {
             ReasoningStorage::Empty => true,
-            ReasoningStorage::Live(s) => {
-                dst.extend_from_slice(s.as_bytes());
+            ReasoningStorage::Live(live) => {
+                dst.extend_from_slice(live.text.as_bytes());
                 true
             }
             ReasoningStorage::Settled(sr) => sr.body.write_into_vec(dst),
@@ -346,7 +355,8 @@ impl ReasoningText {
         }
         match &self.0 {
             ReasoningStorage::Empty => Cow::Borrowed(""),
-            ReasoningStorage::Live(s) => {
+            ReasoningStorage::Live(live) => {
+                let s = live.text.as_str();
                 Cow::Borrowed(&s[..s.floor_char_boundary(s.len().min(max_bytes))])
             }
             ReasoningStorage::Settled(sr) => sr.body.prefix(max_bytes),
@@ -372,7 +382,7 @@ impl ReasoningText {
     pub fn retained_bytes(&self) -> usize {
         match &self.0 {
             ReasoningStorage::Empty => 0,
-            ReasoningStorage::Live(s) => size_of::<String>().saturating_add(s.capacity()),
+            ReasoningStorage::Live(live) => live.retained_bytes(),
             ReasoningStorage::Settled(sr) => size_of::<SettledReasoning>()
                 .saturating_add(sr.body.resident_bytes())
                 .saturating_add(sr.heading.as_deref().map_or(0, str::len)),
@@ -384,7 +394,7 @@ impl ReasoningText {
     pub fn resident_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         match &self.0 {
             ReasoningStorage::Empty => 0,
-            ReasoningStorage::Live(s) => size_of::<String>().saturating_add(s.capacity()),
+            ReasoningStorage::Live(live) => live.retained_bytes(),
             ReasoningStorage::Settled(sr) => size_of::<SettledReasoning>()
                 .saturating_add(sr.body.resident_bytes_dedup(seen))
                 .saturating_add(sr.heading.as_deref().map_or(0, str::len)),
@@ -420,7 +430,7 @@ impl PartialEq for ReasoningText {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (ReasoningStorage::Empty, ReasoningStorage::Empty) => true,
-            (ReasoningStorage::Live(a), ReasoningStorage::Live(b)) => a == b,
+            (ReasoningStorage::Live(a), ReasoningStorage::Live(b)) => a.text == b.text,
             (ReasoningStorage::Settled(a), ReasoningStorage::Settled(b)) => {
                 a.hash == b.hash && a.body == b.body
             }
@@ -558,50 +568,6 @@ fn parse_strong_heading(line: &str) -> Option<&str> {
 fn is_setext_underline(line: &str) -> bool {
     let trimmed = line.trim_end();
     !trimmed.is_empty() && (trimmed.bytes().all(|b| b == b'=') || trimmed.bytes().all(|b| b == b'-'))
-}
-
-fn last_html_heading(src: &str) -> Option<(usize, String)> {
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    let mut best: Option<(usize, String)> = None;
-    while i + 3 < bytes.len() {
-        if bytes[i] == b'<'
-            && matches!(bytes[i + 1], b'h' | b'H')
-            && (b'1'..=b'6').contains(&bytes[i + 2])
-            && !bytes.get(i + 3).is_some_and(u8::is_ascii_alphanumeric)
-        {
-            let Some(open_end_rel) = src[i + 3..].find('>') else { break };
-            let inner_start = i + 3 + open_end_rel + 1;
-            if let Some((inner_end, after_close)) = find_closing_h_tag(src, inner_start) {
-                let stripped = strip_html_tags(&src[inner_start..inner_end]);
-                let cleaned = clean_heading(&stripped);
-                if !cleaned.is_empty() {
-                    best = Some((i, cleaned));
-                }
-                i = after_close;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    best
-}
-
-fn find_closing_h_tag(src: &str, from: usize) -> Option<(usize, usize)> {
-    let bytes = src.as_bytes();
-    let mut j = from;
-    while j + 4 < bytes.len() {
-        if bytes[j] == b'<'
-            && bytes[j + 1] == b'/'
-            && matches!(bytes[j + 2], b'h' | b'H')
-            && (b'1'..=b'6').contains(&bytes[j + 3])
-            && bytes[j + 4] == b'>'
-        {
-            return Some((j, j + 5));
-        }
-        j += 1;
-    }
-    None
 }
 
 fn strip_html_tags(src: &str) -> String {

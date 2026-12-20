@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "برای نمایش در اینجا بیش از حد بزرگ است ({{size}})",
   "rune.search.draft": "پیش‌نویس",
   "rune.search.partial": "تا پایان نمایه‌سازی سابقه، نتایج ناقص‌اند",
+  "rune.search.type": "نوع",
   "rune.send.disconnected": "به سرور OpenCode وصل نیست",
   "rune.send.failed": "ارسال ناموفق بود",
   "rune.send.nothingSent": "چیزی ارسال نشد",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "ویرایش خودکارسازی",
   "rune.automations.edit.tooOften": "حداکثر هر دقیقه یک‌بار اجرا کنید",
   "rune.automations.edit.tooOftenCode": "حداکثر هر 15 ثانیه یک‌بار اجرا کنید",
-  "rune.automations.edit.yourZone": "منطقه زمانی شما ({{zone}})"
+  "rune.automations.edit.yourZone": "منطقه زمانی شما ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "نشست‌ها، پروژه‌ها و دستورها را از یک پنجرهٔ زبانه‌دار جستجو کنید و نشست‌ها را به یک پروژه محدود کنید.",
+  "rune.settings.experimental.row.unifiedSearch.title": "جستجوی یکپارچه"
 }

@@ -251,7 +251,6 @@ pub(crate) fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon,
         .size(20.0, 20.0)
         .radius(4.0)
         .center()
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if expanded { p.icon } else { p.icon_muted }));
     if expanded { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
 }
@@ -300,21 +299,7 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
             Some("import") => s.import_session(&proj.directory, tx),
             Some("edit") => s.edit_project(&proj.directory, tx),
             Some("history") => super::browse::history(s, &server, &proj, tx),
-            Some("reveal") => {
-                let target = super::super::location_card::reveal_target(s, &proj.directory);
-                if let Err(e) = target.and_then(|t| super::super::location_card::reveal(&t)) {
-                    if e == super::super::location_card::MISSING_DIR_ERR {
-                        let name = super::super::project_or_dir(Some(&proj), &proj.directory);
-                        crate::status_toast::fail(
-                            s,
-                            opencode_i18n::t!("home.project.missing.title"),
-                            opencode_i18n::t!("home.project.missing.description", name = name),
-                        );
-                    } else {
-                        crate::status_toast::fail(s, opencode_i18n::t!("common.requestFailed"), e);
-                    }
-                }
-            }
+            Some("reveal") => super::super::location_card::reveal_project(s, &proj),
             Some("clear") => s.clear_project_notifications(&proj, tx),
             Some("close") => {
                 let server = crate::servers::runtime::active(s).clone();

@@ -28,6 +28,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn restore(&self) -> &Restore;
     /// Per-window restoration state (tracked write — callers only invoke when mutating).
     fn restore_mut(&mut self) -> &mut Restore;
+    /// Per-window restoration state (untracked write — used when updating only `shown` cursor
+    /// fields on an empty-to-empty switch so `RESTORE` subscribers and stamps stay invariant).
+    fn restore_mut_untracked(&mut self) -> &mut Restore {
+        self.restore_mut()
+    }
     /// Read-only monotonic version tuple of all inputs persisted by [`crate::poll_restore`].
     /// Returning `Some` replaces per-frame collection hashing with O(1) version comparisons and
     /// dirty-group persistence; `None` falls back to [`crate::persist::restore_stamp`].
@@ -90,6 +95,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Looks up a tab's [`TabKey`] by its session or draft ID.
     fn tab_key_by_id(&self, id: &str) -> Option<TabKey> {
         self.tabs().into_iter().find(|t| t.id == id).map(|t| t.key())
+    }
+    /// Looks up a tab's owning [`ServerKey`] by its session or draft ID (including draft tabs,
+    /// without cloning the full [`Self::tabs`] list).
+    fn tab_server_by_id(&self, id: &str) -> Option<ServerKey> {
+        self.tabs().into_iter().find(|t| t.id == id).map(|t| t.server)
     }
     /// Session IDs of all non-draft open tabs (for pruning persisted timeline places).
     fn session_tab_ids(&self) -> Vec<String> {
@@ -184,6 +194,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     ) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
         None
     }
+    /// Whether `session` has an active or parked queued-prompt edit on any server.
+    fn has_queue_edit(&self, _session: &str) -> bool { false }
     /// Whether any cross-server queue drafts are currently parked outside `Restore`.
     fn has_parked_queue_drafts(&self) -> bool { false }
     /// Appends `(server, session, text, mode, parked)` for each parked cross-server queue draft.

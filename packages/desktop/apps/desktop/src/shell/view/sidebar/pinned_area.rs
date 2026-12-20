@@ -11,6 +11,9 @@ use super::*;
 use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::session_menu::{Spot, Target, preferences};
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
+use crate::shell::navigation::pin_drag::{self, PinDrag};
+use crate::shell::navigation::row::{PinActions, PinDetails, PinTitle};
+use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
 use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
@@ -69,18 +72,12 @@ fn hidden_dot(p: &Pal, mark: HiddenMark) -> El {
 /// Maximum number of keyboard-shortcut badges (`⌘1–9`) resolved for pinned sessions.
 pub(crate) const SHORTCUT_LIMIT: usize = 9;
 
-fn is_pin_visible(s: &App, r: &PinRef) -> bool {
-    !crate::servers::registry::is_hidden(s, &r.server)
-        && !crate::plugin_host::services::session::owners::is_hidden(s, &r.session_id)
-}
-
-/// Allocation-free check matching [`pins::visible_items`]: whether any pinned item belongs to a
-/// non-hidden server and is not hidden by a session owner (subscribes to `PINS` and server
-/// visibility identically).
+/// Allocation-free check matching [`pins::visible_items`]: whether any pinned item is visible
+/// (subscribes to `PINS`, server visibility, and Recent's hide preferences identically).
 pub(crate) fn has_visible_items(s: &App) -> bool {
     pins::state(s).doc.items.iter().any(|item| match item {
-        PinItem::Session(r) => is_pin_visible(s, r),
-        PinItem::Group(g) => g.sessions.iter().any(|r| is_pin_visible(s, r)),
+        PinItem::Session(r) => pins::ref_visible(s, r),
+        PinItem::Group(g) => g.sessions.iter().any(|r| pins::ref_visible(s, r)),
     })
 }
 
@@ -141,14 +138,14 @@ fn owned_shortcut_uids(s: &App) -> Vec<String> {
             let doc = &pins::state(s).doc;
             'items: for item in &doc.items {
                 match item {
-                    PinItem::Session(r) if is_pin_visible(s, r) => {
+                    PinItem::Session(r) if pins::ref_visible(s, r) => {
                         if push(r.uid()) {
                             break 'items;
                         }
                     }
                     PinItem::Group(g) => {
                         let collapsed = doc.collapsed.get(&g.id).copied().unwrap_or(false);
-                        for r in g.sessions.iter().filter(|r| is_pin_visible(s, r) && (!collapsed || pins::is_current(s, r))) {
+                        for r in g.sessions.iter().filter(|r| pins::ref_visible(s, r) && (!collapsed || pins::is_current(s, r))) {
                             if push(r.uid()) {
                                 break 'items;
                             }
@@ -190,7 +187,18 @@ struct VerticalPinCtx<'a> {
     rtl: bool,
     hover_none: bool,
     show_hints: bool,
+    recent: bool,
+    actions: &'a [RowAction],
     menu_on: Option<&'a Target>,
+    drag: &'a PinDrag,
+}
+
+fn vertical_slot(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: VerticalPinCtx<'_>, fade: bool) -> El {
+    let slot = with_stack_key_parts(&["pin-slot-", r.server.as_str(), "\0", r.session_id.as_str()], |k| el().key(k))
+        .w_full()
+        .motion(super::row_motion::GLIDE);
+    let slot = if fade { slot.transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout()) } else { slot };
+    slot.child(vertical_session(s, p, r, nav_order, ctx))
 }
 
 /// Vertical `PinnedArea` using a caller-supplied `nav_order` (only the first `SHORTCUT_LIMIT`
@@ -202,7 +210,9 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
     let items = pins::visible_items(s);
     // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
     let _ = &*s.appearance_state.icons;
+    let nav = &s.settings.new_navigation;
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
+    let drag = s.kernel.slots.get(&pin_drag::PIN_DRAG);
     let show_hints = crate::tab_hints::shown(s);
     let nav_order = if show_hints { nav_order } else { &[] };
     let ctx = VerticalPinCtx {
@@ -216,31 +226,40 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
         rtl: opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
         hover_none: session_view::style::hover_none(),
         show_hints,
+        recent: nav.recent_list(),
+        actions: &nav.row_actions,
         menu_on: menus.on.as_ref(),
+        drag,
     };
+    let collapsed = crate::shell::navigation::state(s).collapsed.contains("pinned");
+    let head = super::section_head::pinned_header(s, p, collapsed, items.len());
     let mut area = col()
         .key("pinned-area")
         .role("group")
         .label_static(t!("sidebar.recent.pinned"))
         .w_full()
         .gap(3.0)
-        .transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout());
+        .transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout())
+        .child(head);
     if !divider {
-        area = area.pb(16.0);
+        area = area.pb(super::section_head::GROUP_GAP);
     }
-    for item in &items {
-        area = match item {
-            // A pin arriving or leaving fades in or out where it is while the rows around glide,
-            // as a side tab does (`row_motion`).
-            PinItem::Session(r) => area.child(
-                with_stack_key_parts(&["pin-slot-", r.server.as_str(), "\0", r.session_id.as_str()], |k| el().key(k))
-                    .w_full()
-                    .motion(super::row_motion::GLIDE)
-                    .transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout())
-                    .child(vertical_session(s, p, r, nav_order, ctx)),
-            ),
-            PinItem::Group(g) => area.child(vertical_group(s, p, g, nav_order, ctx)),
-        };
+    if !collapsed {
+        let mut rows = col()
+            .key("pinned-rows")
+            .w_full()
+            .gap(3.0)
+            .motion(super::row_motion::GLIDE)
+            .transition(super::row_motion::fold(*s.appearance_state.reduced_motion));
+        for item in &items {
+            rows = match item {
+                // A pin arriving or leaving fades in or out where it is while the rows around glide,
+                // as a side tab does (`row_motion`).
+                PinItem::Session(r) => rows.child(vertical_slot(s, p, r, nav_order, ctx, true)),
+                PinItem::Group(g) => rows.child(vertical_group(s, p, g, nav_order, ctx)),
+            };
+        }
+        area = area.child(rows);
     }
     let has_unpinned = s.tabs.iter().any(|t| s.tab_in_strip(t) && !pins::holds(s, t));
     if divider && has_unpinned {
@@ -322,10 +341,16 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     });
     let has_draft = super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
     let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
+    let (drag_offset, drag_lifted) = if editing_field.is_none() { ctx.drag.state_for(&r.server, &r.session_id) } else { (0.0, false) };
     let panel_controls =
         d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
+    let details = PinDetails::of(s, &r.server, &r.session_id, d.project.map(|pr| pr.name.as_str()), ctx.recent, ctx.actions.contains(&RowAction::HideUntilReply));
+    // The project's tile leads the row unless its name is shown, as on every other row; a
+    // shortcut hint still takes the tile's place.
+    let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
     let build_row = |editing: Option<El>| {
-        let show_draft = has_draft && editing.is_none();
+        let not_editing = editing.is_none();
+        let show_draft = has_draft && not_editing;
         let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, ctx.show_hints);
         let mark = match d.status {
             Some(TabItemStatus::Busy) => Some(session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)),
@@ -336,12 +361,10 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             _ => None,
         };
         let highlighted = d.active || multi_selected;
-        let ink = if highlighted || d.status.is_some() { p.text } else { p.muted };
-        let title_el = match editing {
-            Some(field) => field,
-            None => super::section_head::fade(text(d.title.clone()).font(UI).color(ink).grow(1.0).shrink().min_w(0.0), UI).dir(rune::Direction::Auto),
-        };
+        let ink = super::section_head::row_ink(p, highlighted);
+        let title = match editing { Some(field) => PinTitle::Edit(field), None => PinTitle::Text(&d.title, ink) };
         let (pin_click, pin_ctx, pin_close) = (r.clone(), r.clone(), r.clone());
+        let (press_uid, drag_uid) = if not_editing { let u = r.uid(); (Some(u.clone()), Some(u)) } else { (None, None) };
         let sel_press: Rc<str> =
             with_stack_key_parts(&["pinned:", r.server.as_str(), "\0", r.session_id.as_str()], |k| Rc::from(k));
         let sel_ctx = Rc::clone(&sel_press);
@@ -351,17 +374,18 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             .focus_selected(d.active)
             .controls(if panel_controls { "panel-body" } else { "" })
             .w_full()
-            .h(28.0)
             .pl(8.0)
             .pr(4.0)
             .gap(8.0)
-            .center_y()
             .radius(6.0)
             .focus_inset(p)
+            .hover_group_focus()
             .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
             .hover(if highlighted || marked { Color::TRANSPARENT } else { p.hover })
-            .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut App, tx: &mut Tx| {
+                if press_uid.as_deref().is_some_and(|u| pin_drag::take_press(s, u)) {
+                    return;
+                }
                 if super::selection::handle_press(s, &sel_press, tx) {
                     return;
                 }
@@ -373,21 +397,21 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
                 if super::selection::handle_context_menu(s, &sel_ctx, press, tx) {
                     return;
                 }
-                open_pin_menu(s, &pin_ctx, press, tx);
+                open_pin_menu(s, &pin_ctx, true, press, tx);
             })
-            .child(el().size(16.0, 16.0).center().child(avatar))
-            .child(title_el);
+            .children(leads.then(|| el().size(16.0, 16.0).center().child(avatar)));
         if d.muted || show_draft {
             item = item.description(super::pins::row_description(d.status, d.muted, show_draft));
         }
-        if show_draft {
-            item = item.child(el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        let draft = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        let pin_actions = drag_uid.as_deref().filter(|_| !ctx.actions.is_empty()).map(|uid| PinActions {
+            server: &r.server, id: &r.session_id, uid, unread: d.status == Some(TabItemStatus::Unread), actions: ctx.actions, always_show: marked || ctx.hover_none, hover_none: ctx.hover_none,
+        });
+        let item = details.lay_out(p, item, title, draft, mark, highlighted, pin_actions.as_ref());
+        match drag_uid {
+            Some(uid) => pin_drag::attach_area(item, uid, drag_offset, drag_lifted),
+            None => item,
         }
-        if let Some(m) = mark {
-            // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
-            item = item.child(el().key("status").size(20.0, 20.0).center().child(m));
-        }
-        item
     };
     if let Some(field) = editing_field {
         return with_stack_key_parts(&["pin-", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
@@ -413,7 +437,8 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             d.shortcut,
             ctx.show_hints,
         ),
-        (d.title.as_str(), project_key),
+        (d.title.as_str(), project_key, drag_offset.to_bits(), drag_lifted),
+        (&details, leads, ctx.hover_none, ctx.actions),
     )
         .hash(&mut h);
     with_stack_key_parts(&["pin-", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
@@ -470,11 +495,10 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], show_hin
         .focus_inset(p)
         .fill(if d.active { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
         .hover(if d.active || marked { Color::TRANSPARENT } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
         // A middle click unpins it and closes its tab (`onMiddleClick`, opencode#66265).
         .closable_tab(move |s: &mut App, tx: &mut Tx| pins::close(s, &pin_close, tx))
-        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_pin_menu(s, &pin_ctx, press, tx))
+        .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_pin_menu(s, &pin_ctx, false, press, tx))
         .child(lead);
     if has_draft {
         slot = slot.help_row(t!("rune.sidebar.unsentDraft"));
@@ -513,14 +537,9 @@ fn group_marker(p: &Pal, color: PinColor, hidden: Option<HiddenMark>, vertical: 
     marker
 }
 
-fn group_has_hidden_draft(s: &App, g: &PinGroup, open: bool) -> bool {
-    !open && g.sessions.iter().any(|r| !pins::is_current(s, r) && super::pins::session_has_draft(s, &r.server, &r.session_id, false))
-}
-
 fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let hidden = pins::hidden_mark(s, g);
-    let hidden_draft = group_has_hidden_draft(s, g, open);
     let menu_open = with_prefixed_key("pin-group-menu-", &g.id, |menu_key| s.popup.open_at(menu_key));
     let hidden_tag = hidden.map(|m| match m {
         HiddenMark::Attention => 1u8,
@@ -530,7 +549,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.scale_bits, ctx.locale_id, ctx.rtl, ctx.hover_none),
-        (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, hidden_draft, menu_open),
+        (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, menu_open),
     )
         .hash(&mut h);
     let header_row = with_prefixed_key("pin-group-row-", &g.id, |hdr_key| {
@@ -540,7 +559,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
             let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
             let menu_key = format!("pin-group-menu-{}", g.id);
             let (trigger_key, ctx_key) = (menu_key.clone(), menu_key.clone());
-            let mut trigger = with_prefixed_key("pin-group-trigger-", &g.id, |k| row().key(k))
+            let trigger = with_prefixed_key("pin-group-trigger-", &g.id, |k| row().key(k))
                 .role("button")
                 .label(g.name.clone())
                 .expanded(open)
@@ -569,11 +588,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
                 .child(el().key("hover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(p.hover).group_opacity(0.0, 1.0).a11y_hidden())
                 .child(marker)
                 .child(label_el)
-                .children(hidden_draft.then(|| super::pins::draft_mark(p)))
                 .child(with_prefixed_key("pin-group-trigger-", &g.id, |k| group_chevron(p, open, k)));
-            if hidden_draft {
-                trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
-            }
             let dots = super::super::home::projects::icon_button(p, menu_key.as_str(), t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
                 .menu_button(menu_key.as_str(), move |s: &mut App, tx: &mut Tx| {
                     open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
@@ -590,7 +605,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
         // Logical start rail (`inset-inline-start: 15.5px`), RTL-safe.
         sessions = sessions.child(el().key("rail").pin(Some(15.5), Some(2.0), None, Some(2.0)).w(1.0).radius(1.0).fill(p.border_muted).a11y_hidden());
         for r in visible {
-            sessions = sessions.child(vertical_session(s, p, r, nav_order, ctx));
+            sessions = sessions.child(vertical_slot(s, p, r, nav_order, ctx, false));
         }
         group_col = group_col.child(sessions);
     }
@@ -600,14 +615,13 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
 fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hints: bool) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let hidden_draft = group_has_hidden_draft(s, g, open);
     let marker = group_marker(p, g.color, pins::hidden_mark(s, g), false, rtl);
     let (_, _, outline) = group_colors(g.color, p.dark);
     let toggle_id = g.id.clone();
     let ctx_id = g.id.clone();
     let ctx_key = format!("pin-group-h-{}", g.id);
     let menu_open = s.popup.open_at(&ctx_key);
-    let mut trigger = with_prefixed_key("pin-group-h-trigger-", &g.id, |k| row().key(k))
+    let trigger = with_prefixed_key("pin-group-h-trigger-", &g.id, |k| row().key(k))
         .role("button")
         .label(g.name.clone())
         .expanded(open)
@@ -623,15 +637,9 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hin
         })
         // Top tabs open it under the group's start (official's hidden `Menu.Trigger`, `bottom-start`).
         .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| open_group_menu(s, &ctx_id, ctx_key.clone().into(), rune::Align::Start, tx))
-        .child(marker)
-        .children(hidden_draft.then(|| super::pins::corner_draft_badge(p).pin(None, None, Some(1.0), Some(1.0))));
-    if hidden_draft {
-        trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
-    }
+        .child(marker);
     let trigger = if menu_open {
         trigger.fill(p.pressed)
-    } else if hidden_draft {
-        trigger.help(g.name.clone()).help_row(t!("rune.sidebar.unsentDraft"))
     } else {
         trigger.help(g.name.clone())
     };
@@ -647,28 +655,30 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hin
     r
 }
 
-fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx) {
+fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPress, tx: &mut Tx) {
     // `pinned-area.tsx:546-562` (opencode#66576, opencode#67499): Rename, PinMenuItems, Mark read/unread, ---, Copy >, Export…, ---, Close tab.
     crate::session_menu::hydrate(s);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let (server, id) = (r.server.clone(), r.session_id.clone());
     let pin = r.clone();
-    let read = crate::servers::runtime::with_server(s, &server, |s| {
-        crate::session_menu::lines(s, &target).into_iter().find(|line| {
-            matches!(line, crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread"))
-        })
+    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, &server, |s| {
+        (
+            crate::session_menu::read_toggle_line(s, &target),
+            crate::session_menu::copy::submenu(s, &server, &id),
+            crate::session_menu::plugin_lines(s, &id),
+        )
     })
-    .flatten();
-    let copy_sub = crate::servers::runtime::with_server(s, &server, |s| {
-        crate::session_menu::copy::submenu(s, &server, &id)
-    })
-    .flatten();
+    .unwrap_or_default();
     let known = copy_sub.is_some();
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
     let mut lines = vec![
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
     ];
     lines.extend(pins::menu_lines(s, &server, &id));
+    if vertical && let Some((at, count)) = pin_drag::position_in_area(s, &server, &id).filter(|&(_, count)| count > 1) {
+        lines.push(crate::session_menu::Line::Extra(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0)));
+        lines.push(crate::session_menu::Line::Extra(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count)));
+    }
     if let Some(read_line) = read {
         lines.push(read_line);
     }
@@ -686,6 +696,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
     lines.push(crate::session_menu::Line::Extra(
         Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(known && !s.exporting(&server, &id)),
     ));
+    lines.extend(plugins);
     lines.push(crate::session_menu::Line::Sep);
     lines.push(crate::session_menu::Line::Extra(Item::new("close", t!("common.closeTab"))));
     let menu = crate::session_menu::menu(&lines);
@@ -697,10 +708,12 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
         let before = (*s.route).clone();
         match picked {
             Some("rename") => crate::session_menu::rename_dialog::open(s, &target),
+            Some("pin-up") => pin_drag::move_in_area(s, &server, &id, -1),
+            Some("pin-down") => pin_drag::move_in_area(s, &server, &id, 1),
             Some("mute") => preferences::update(s, preferences::Kind::Muted, &server, &id, !muted),
             Some("close") => pins::close(s, &pin, tx),
             Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
-            Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
+            Some(action) if action.starts_with("copy:") || action.starts_with("plugin:") => crate::session_menu::run(s, &target, action, tx),
             Some(menu_id) => {
                 pins::run_menu(s, &server, &id, menu_id, tx);
             }

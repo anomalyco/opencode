@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 browser-policy = { path = "../browser-policy" }
 harness-log = { path = "../harness-log" }
+memchr = "2"
 opencode-i18n = { path = "../opencode-i18n" }
 opencode-kit = { path = "../opencode-kit" }
 opencode-runtime = { path = "../opencode-runtime" }

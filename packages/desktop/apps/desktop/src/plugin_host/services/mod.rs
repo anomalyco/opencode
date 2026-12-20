@@ -696,3 +696,39 @@ pub fn with_app<R>(what: &str, f: impl FnOnce(&App) -> JsResult<R>) -> JsResult<
     cx::with_app(f)
         .unwrap_or_else(|| Err(JsError::runtime(format!("{what} can only be read while the plugin runs"))))
 }
+
+/// Whether a plugin whose origin server is `origin` may observe events for `server` (`"local"` or URL).
+pub(crate) fn origin_allows_server(origin: Option<&str>, server: &str) -> bool {
+    origin.is_none_or(|o| session_peer::origin_matches_key(o, &session_peer::resolve_server_key(server)))
+}
+
+/// Whether a plugin whose origin server is `origin` matches the active server of `app`.
+pub(crate) fn origin_matches_app(origin: Option<&str>, app: &App) -> bool {
+    origin.is_none_or(|o| session_peer::origin_matches_key(o, crate::servers::runtime::active(app)))
+}
+
+/// Rejects calls from a server-scoped plugin when the bound window's active server differs from
+/// its origin, or when no window is bound.
+pub(crate) fn require_active_server(origin: Option<&str>, api: &str) -> JsResult<()> {
+    let Some(origin) = origin else { return Ok(()); };
+    let ok = cx::with_app(|app| session_peer::origin_matches_key(origin, crate::servers::runtime::active(app)))
+        .unwrap_or(false);
+    if !ok {
+        return Err(JsError::runtime(format!("{api}: remote plugin cannot access another server")));
+    }
+    Ok(())
+}
+
+/// Whether a plugin with `origin` may inspect or reveal paths on the local OS.
+pub(crate) fn can_reveal_for_origin(origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true; };
+    cx::with_app(|app| {
+        session_peer::origin_matches_key(origin, crate::servers::runtime::active(app)) && app.can_reveal_outside()
+    })
+    .unwrap_or(false)
+}
+
+/// Looks up a window-mounted plugin's origin server by bare id for UI nodes (`ui.image`, `ui.video`).
+pub(crate) fn window_plugin_origin<'a>(app: &'a App, plugin: &str) -> Option<&'a str> {
+    app.plugins.list.iter().find(|p| *p.half.id == *plugin).and_then(|p| p.half.server.as_deref())
+}

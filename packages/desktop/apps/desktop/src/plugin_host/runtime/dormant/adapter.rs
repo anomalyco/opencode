@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::time::Duration;
 use opencode_feature_plugin_dormancy::dormant::core;
 use opencode_feature_plugin_dormancy::dormant::host::{
     ActiveRoute, AppHalfFlags, BoolAction, ContribsTarget, DeferredPlugin, DormancyAction as A,
-    HostClock, HostQuery as Q, HostText, HostU64, PairQuery, PluginDormancyHost, PluginLife,
+    HostClock, HostQuery as Q, HostText, HostU64, NextDefer, PairQuery, PluginDormancyHost, PluginLife,
     PluginSlot, QuiescentCleanKey, ReadMode, ReadSideEffect, ServerEvent, ServerSourceEntry,
     SettingsPage, TimerQuery, TimingQuery, TranscriptProbe, VmScan, WarmthRefs, ZeroVmStamp,
 };
@@ -42,6 +42,11 @@ use crate::plugin_host::{
     server_sources, servers, services, signal_epoch,
 };
 use crate::settings::pages::Page;
+
+#[derive(Default)]
+struct NextDeferSlot(Cell<NextDefer>);
+
+static NEXT_DEFER: opencode_kernel::Slot<NextDeferSlot> = opencode_kernel::Slot::new();
 
 /// The window is closing: its dormant plugins' app halves are no longer listed for it.
 pub(super) fn close(host: &PluginHost) {
@@ -78,7 +83,10 @@ pub(super) fn shows_launchers(app: &App, session: &str) -> bool {
 impl App {
     /// Earliest clock deadline (`f64`, or `f64::INFINITY` if none) for this window's quiescent plugin certificate.
     #[inline]
-    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> { plugin_quiescent_clean_due(self) }
+    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> {
+        let due = plugin_quiescent_clean_due(self)?;
+        Some(sidecar::next_retry_due_clock(self).map_or(due, |retry| due.min(retry)))
+    }
 
     #[inline]
     pub(crate) fn plugin_has_running_app_half(&self) -> bool { app_half::has_running() }
@@ -93,6 +101,7 @@ impl App {
             && p.pending_requests.borrow().is_empty()
             && p.watcher.as_ref().is_none_or(|w| !w.has_ready())
             && !engine::needs_poll(self)
+            && !sidecar::has_pending_work(self)
     }
 }
 
@@ -346,6 +355,11 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::DebugBarShown => first_screen::debug_bar_shown(),
         Q::MemoryLogActive => services::diag::memory_log_active(),
         Q::Headless => crate::headless(),
+        Q::CanThrottle => crate::tick::can_throttle(app),
+        Q::FrameBusy => crate::tick::can_throttle(app)
+            && (crate::tick::is_persist_frame_busy()
+                || crate::tick::is_resize_dragging(app)
+                || crate::tick::is_scroll_or_drag_active()),
         Q::FlagPluginsEager => crate::flag("--plugins-eager"),
         Q::StorageReady => crate::storage::is_ready(),
         Q::SettingsOpen => App::settings_open(app),
@@ -359,13 +373,14 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::HasVisibleComposerPill { index, id, session, record } => event_wakes::has_visible_composer_pill(app, index, id, session, record),
         Q::IsDeferred(id) => plugins_untracked(app).is_deferred(id),
         Q::IsDisabled(id) => plugins_untracked(app).is_disabled(id),
-        Q::IsBackground(id) => boot::background(id),
+        Q::IsBackground(id) => !plugins_untracked(app).is_disabled(id) && boot::background(id),
         Q::EventsPendingUntracked => !plugins_untracked(app).events.borrow().is_empty(),
         Q::SwitcherOpen => app.kernel.slots.try_untracked(&crate::switcher::SWITCHER).is_some_and(|s| s.is_open()),
         Q::SuggestOpen => app.kernel.slots.try_untracked(&crate::suggestions::SUGGEST).is_some_and(|s| s.state.is_open()),
         Q::AnyPickerOpen => app.composer_ext.pickers.open().is_some(),
         Q::ModelPickerOpen => app.composer_ext.pickers.open() == Some(crate::pickers::Kind::Model),
         Q::ShowsLaunchers(s) => shows_launchers(app, s),
+        Q::LauncherNeeds { id, bundled, record } => command_flags::launcher_needs_wake(id, bundled, record),
         Q::RecordNeedsWake { id, bundled, kind, record, fns } => command_flags::record_needs_wake(id, bundled, kind, record, fns),
         Q::RecordSlotShown { id, record } => first_screen::record_slot_shown(app, id, record),
         Q::RecordSlotShownForSession { id, session, record } => first_screen::record_slot_shown_for_session(app, id, session, record),
@@ -431,6 +446,8 @@ impl PluginDormancyHost for App {
     fn catch_up_mut(&mut self) -> &mut BTreeMap<String, Vec<ServerEvent>> { &mut self.plugins.dormant.catch_up }
     fn watchdog_retries_mut(&mut self) -> &mut BTreeMap<String, u8> { &mut self.plugins.dormant.watchdog_retries }
     fn idle_wake_untracked(&self) -> &DormantWake { &plugins_untracked(self).dormant.idle_wake }
+    fn next_defer_cell(&self) -> Option<&Cell<NextDefer>> { self.kernel.slots.try_untracked(&NEXT_DEFER).map(|s| &s.0) }
+    fn next_defer_cell_or_init(&mut self) -> &Cell<NextDefer> { &self.kernel.slots.get_or_default_untracked(&NEXT_DEFER).0 }
     fn poll_slot_untracked(&self) -> Option<&PluginPollSlot> { self.kernel.slots.try_untracked(&super::PLUGIN_POLL_STATE) }
 
     fn warmth_untracked(&self) -> WarmthRefs<'_> {

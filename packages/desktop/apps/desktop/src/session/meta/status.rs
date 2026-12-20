@@ -68,7 +68,7 @@ impl<'a> MarksSnapshot<'a> {
     pub(crate) fn marks_for_root(&self, root_id: &str) -> Marks {
         let (permission, form) = self.family_requests(root_id);
         let attention = permission.is_some() || form.is_some();
-        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some());
+        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some() || self.app.run_expected(root_id));
         Marks {
             attention,
             busy,
@@ -210,7 +210,7 @@ impl App {
         let (permission, form) = if root { self.family_requests(id) } else { self.subtree_requests(id) };
         let attention = permission.is_some() || form.is_some();
         let active = || if root { self.family_busy(id) } else { self.own_busy(id) };
-        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some());
+        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some() || self.run_expected(id));
         Marks {
             attention,
             busy,
@@ -232,6 +232,33 @@ impl App {
         self.has_live_family(root)
             || self.inboxes.iter().any(|(id, inbox)| crate::stop::resuming(inbox) && self.root_of(id) == root)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
+    }
+
+    /// Untracked set of root session IDs with active execution (running, resuming steer/compaction
+    /// inbox work via [`crate::stop::resuming`], or a pending permission request), matching
+    /// [`Self::family_busy`] without counting parked queued-only prompts as busy.
+    pub(crate) fn busy_roots_untracked(&self) -> FxHashSet<&str> {
+        let running = rune::Tracked::untracked(&self.running);
+        let inboxes = rune::Tracked::untracked(&self.inboxes);
+        let pending = rune::Tracked::untracked(&self.pending);
+        if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
+            return FxHashSet::default();
+        }
+        let mut roots = FxHashSet::default();
+        for id in running {
+            roots.insert(self.root_of(id));
+        }
+        for (id, inbox) in inboxes {
+            if crate::stop::resuming(inbox) {
+                roots.insert(self.root_of(id));
+            }
+        }
+        for p in pending {
+            if matches!(p, Pending::Permission { .. }) {
+                roots.insert(self.root_of(p.session()));
+            }
+        }
+        roots
     }
 
     /// Ordinary queued prompts stay parked after interrupt (packages/core/src/session/execution.ts).

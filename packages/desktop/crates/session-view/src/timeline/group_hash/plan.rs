@@ -34,7 +34,7 @@ mod host {
     pub(super) trait PlanHost {
         fn transcript_source_id(&self) -> u64;
         fn transcript_version(&self, session: &str) -> Option<u64>;
-        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize>;
+        fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)>;
         fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn timeline_detail(&self) -> Detail;
@@ -59,6 +59,7 @@ mod host {
         fn column_min(&self, session: &str, cap: f32) -> f32;
         fn shell_output_version(&self) -> u64;
         fn shell_output(&self, shell: &str) -> Option<&str>;
+        fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp>;
         fn action_stamp(&self, ids: &[Box<str>]) -> u64;
         fn session_directory(&self, session: &str) -> Option<&str>;
         fn code_links_version(&self, session: &str) -> u64;
@@ -82,8 +83,8 @@ mod host {
         fn transcript_version(&self, session: &str) -> Option<u64> {
             <S as TimelineHost>::transcript_version(self, session)
         }
-        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
-            <S as TimelineHost>::transcript_changed_from(self, session, since)
+        fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
+            <S as TimelineHost>::transcript_change_since(self, session, since)
         }
         fn full_codemode(&self, session: &str) -> bool {
             <S as TimelineHost>::full_codemode(self, session)
@@ -160,6 +161,9 @@ mod host {
         }
         fn shell_output(&self, shell: &str) -> Option<&str> {
             <S as TimelineHost>::shell_output(self, shell)
+        }
+        fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp> {
+            crate::tools::finished_shell_stamp(self, session, shell)
         }
         fn action_stamp(&self, ids: &[Box<str>]) -> u64 {
             stamp_cache::action_stamp(self, ids)
@@ -440,7 +444,7 @@ impl Dependencies {
         if !self.shells.is_empty() {
             s.shell_output_version().hash(&mut h);
             for id in &self.shells {
-                s.shell_output(id).map(str::len).hash(&mut h);
+                (s.shell_output(id).map(str::len), s.finished_shell_stamp(session, id)).hash(&mut h);
             }
         }
         h.finish()
@@ -510,6 +514,11 @@ impl Plans {
     pub(super) fn invalidate_from(&mut self, at: usize) {
         for entry in self.0.values_mut() { entry.clean_end = entry.clean_end.min(at); }
     }
+    pub(super) fn shift_and_invalidate(&mut self, by: usize, limit: usize) {
+        for entry in self.0.values_mut() {
+            if entry.clean_end > 0 { entry.clean_end = entry.clean_end.saturating_add(by).min(limit); }
+        }
+    }
 }
 
 /// On a cold press the height walk can borrow the steps we just resolved. Only
@@ -548,15 +557,16 @@ fn resolve_in<'a>(
     let detail = s.timeline_detail();
     let edits = scripts && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden;
     let version = s.transcript_version(session);
+    let start_key = t.messages.get(start).map(Message::id).filter(|id| !id.is_empty()).ok_or(start);
     let mut h = DefaultHasher::new();
-    (key, start, live, after, detail, opencode_i18n::locale().id(),
+    (key, start_key, live, after, detail, opencode_i18n::locale().id(),
         opencode_ui::readability::stamp(), rune::text::font_epoch(), s.wrap_code_blocks(), s.session_directory(session)).hash(&mut h);
     let id = h.finish();
     let mut prefix = None;
     if let Some(version) = version {
         let cached = CACHE.with_borrow_mut(|cache| {
             let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, script_diffs: scripts, flatten_cm: flatten };
-            with_entry(cache, t, ck, &|since| s.transcript_changed_from(session, since), |entry| {
+            with_entry(cache, t, ck, &|since| s.transcript_change_since(session, since), |entry| {
                 let e = entry.plans.0.get_mut(&id)?;
                 if end <= e.clean_end && (Rc::ptr_eq(group, &e.plan.at) || (group.digest == e.plan.at.digest && **group == *e.plan.at)) {
                     return Some((e.geometry, e.plan.clone()));
@@ -586,7 +596,7 @@ fn resolve_in<'a>(
         let geometry = plan.deps.geometry_in(s, session, key);
         CACHE.with_borrow_mut(|cache| {
             let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, script_diffs: scripts, flatten_cm: flatten };
-            with_entry(cache, t, ck, &|since| s.transcript_changed_from(session, since), |entry| {
+            with_entry(cache, t, ck, &|since| s.transcript_change_since(session, since), |entry| {
                 entry.plans.0.insert_or_evict(id, Entry { clean_end: end, generations, bytes, geometry, plan: plan.clone() });
             });
         });

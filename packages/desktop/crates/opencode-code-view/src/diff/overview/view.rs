@@ -30,10 +30,77 @@ const TIP_MUTED: TextStyle = TextStyle::new(11.0, 440.0)
     .tracking(0.02)
     .features("'tnum' 1, 'lnum' 1");
 
+type GetDiffMut<S> = Rc<dyn Fn(&mut S) -> &mut DiffDocState>;
+
+trait RailOps {
+    fn ensure_index(&self, doc: &DiffDocState);
+    fn wire_track(&self, track: El, drag_target: String) -> El;
+}
+
+const _: Option<&dyn RailOps> = None;
+
+struct RailHooks<'a, S: 'static> {
+    s: &'a S,
+    get_mut: &'a GetDiffMut<S>,
+    notes: Option<&'a dyn LineNotes<S>>,
+}
+
+impl<S: 'static> RailOps for RailHooks<'_, S> {
+    fn ensure_index(&self, doc: &DiffDocState) {
+        doc.overview.ensure_index(self.s, doc, self.notes);
+    }
+
+    fn wire_track(&self, track: El, drag_target: String) -> El {
+        let (gm_layout, gm_hover, gm_move, gm_drag) = (
+            self.get_mut.clone(),
+            self.get_mut.clone(),
+            self.get_mut.clone(),
+            self.get_mut.clone(),
+        );
+        track
+            .on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
+                on_rail_layout((gm_layout)(s), r[3], tx);
+            })
+            .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
+                if inside {
+                    tx.live_only();
+                } else {
+                    apply_rail_event((gm_hover)(s), RailEvent::PointerLeave, tx);
+                }
+            })
+            .on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
+                on_rail_pointer_move((gm_move)(s), ev, tx);
+            })
+            .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+                handle_rail_drag((gm_drag)(s), &drag_target, d, tx);
+            })
+    }
+}
+
+#[inline(never)]
+fn on_rail_layout(doc: &DiffDocState, h: f32, tx: &mut Tx) {
+    if !doc.overview.on_rail_height(h, &doc.state) {
+        tx.live_only();
+    }
+}
+
+#[inline(never)]
+fn on_rail_pointer_move(doc: &mut DiffDocState, ev: PointerEvent, tx: &mut Tx) {
+    let frac = norm_frac(ev.y, ev.h);
+    let marker_h = painted_marker_height(doc.overview.viewport.rail_h.get(), ev.h);
+    let row = if marker_h > 0.0 {
+        doc.overview.resolve_click_row(doc, norm_frac(ev.y, marker_h), frac)
+    } else {
+        resolve_scrub_row(doc.row_count(), frac)
+    };
+    apply_rail_event(doc, RailEvent::PointerMove { frac, row }, tx);
+}
+
 /// Builds the overview navigator rail and optional floating hover/scrub preview tooltip for
 /// `doc`. Returns `None` when the diff is empty, tiny, non-overflowing, narrow, or has zero
 /// change/comment/find signals.
 #[allow(clippy::type_complexity)]
+#[inline]
 pub(crate) fn build_rail<S: 'static>(
     s: &S,
     p: &Pal,
@@ -43,7 +110,18 @@ pub(crate) fn build_rail<S: 'static>(
     get_mut: &Rc<dyn Fn(&mut S) -> &mut DiffDocState>,
     notes: Option<&dyn LineNotes<S>>,
 ) -> Option<(El, Option<El>)> {
-    let doc = (get)(s);
+    let hooks = RailHooks { s, get_mut, notes };
+    build_rail_inner((get)(s), p, root_key, sticky_cap, &hooks)
+}
+
+#[inline(never)]
+fn build_rail_inner(
+    doc: &DiffDocState,
+    p: &Pal,
+    root_key: &str,
+    sticky_cap: bool,
+    ops: &dyn RailOps,
+) -> Option<(El, Option<El>)> {
     let total = doc.row_count();
     if total < MIN_OVERVIEW_ROWS {
         return None;
@@ -57,7 +135,7 @@ pub(crate) fn build_rail<S: 'static>(
         return None;
     }
 
-    doc.overview.ensure_index(s, doc, notes);
+    ops.ensure_index(doc);
     let (key, has_signals) = {
         let borrow = doc.overview.cache.borrow();
         let idx = borrow.as_ref()?;
@@ -126,12 +204,6 @@ pub(crate) fn build_rail<S: 'static>(
         _ => None,
     };
 
-    let (gm_layout, gm_hover, gm_move, gm_drag) = (
-        get_mut.clone(),
-        get_mut.clone(),
-        get_mut.clone(),
-        get_mut.clone(),
-    );
     let scroll_target = [root_key, "/scroll-scroll-area/scroll"].concat();
     let drag_target = scroll_target.clone();
     let files = doc.files();
@@ -151,34 +223,9 @@ pub(crate) fn build_rail<S: 'static>(
         .border_sides([0.0, 0.0, 0.0, 0.5], p.border_muted)
         .role("navigation")
         .label(rail_label)
-        .wheel_scrolls(scroll_target)
-        .on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
-            let doc = (gm_layout)(s);
-            if !doc.overview.on_rail_height(r[3], &doc.state) {
-                tx.live_only();
-            }
-        })
-        .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
-            if !inside {
-                apply_rail_event((gm_hover)(s), RailEvent::PointerLeave, tx);
-            } else {
-                tx.live_only();
-            }
-        })
-        .on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
-            let doc = (gm_move)(s);
-            let frac = norm_frac(ev.y, ev.h);
-            let marker_h = painted_marker_height(doc.overview.viewport.rail_h.get(), ev.h);
-            let row = if marker_h > 0.0 {
-                doc.overview.resolve_click_row(doc, norm_frac(ev.y, marker_h), frac)
-            } else {
-                resolve_scrub_row(doc.row_count(), frac)
-            };
-            apply_rail_event(doc, RailEvent::PointerMove { frac, row }, tx);
-        })
-        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
-            handle_rail_drag((gm_drag)(s), &drag_target, d, tx);
-        })
+        .wheel_scrolls(scroll_target);
+    let track = ops
+        .wire_track(track, drag_target)
         .child(markers)
         .child(thumb)
         .children(crosshair);

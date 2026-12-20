@@ -527,6 +527,11 @@ pub(crate) fn on_power(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
         Some(tx),
         Event::Power { kind, mono_secs, wall_ms, probes, now: rune::time::Instant::now() },
     );
+    match kind {
+        PowerKind::WillSleep => windows::peer::set_sleeping(s, true),
+        PowerKind::DidWake => windows::peer::set_sleeping(s, false),
+        PowerKind::Lock { .. } => {}
+    }
 }
 
 fn on_obstruction(s: &mut App, flag: u8, active: bool, tx: Option<&mut Tx>) {
@@ -541,6 +546,7 @@ fn on_obstruction(s: &mut App, flag: u8, active: bool, tx: Option<&mut Tx>) {
         Vec::new()
     };
     dispatch_event(s, tx, Event::Obstruction { flag, active, probes });
+    windows::peer::set_obstruction(s, flag, active);
 }
 
 pub(crate) fn on_visibility(s: &mut App, shown: bool, tx: &mut Tx) {

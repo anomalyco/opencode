@@ -40,8 +40,10 @@ pub enum Action {
     Session(String),
     /// A session on another server (`⇧⌘F` searches them all).
     RemoteSession { server: ServerKey, id: String },
-    /// A project's folder on a server, where Quick Open starts a new session.
-    Project { server: ServerKey, directory: String },
+    /// A project on a server: picking it shows its sessions (`scope::drill`).
+    Project { server: ServerKey, id: String, directory: String },
+    /// A new session in a project's folder: the first row of the Sessions tab narrowed to it.
+    NewSession { server: ServerKey, directory: String },
     /// A command's id in the host command catalog.
     Command(&'static str),
     /// A workspace file's path, from the session's folder.
@@ -76,6 +78,7 @@ pub struct Entry {
 struct MatchesStamp {
     mode: SwitcherMode,
     is_home: bool,
+    unified: bool,
     locale: &'static str,
     sessions_ver: (u64, u64),
     projects_ver: (u64, u64),
@@ -128,6 +131,7 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
     Some(MatchesStamp {
         mode: sw.mode,
         is_home: host.is_home(),
+        unified: host.unified_search(),
         locale: opencode_i18n::locale().id(),
         sessions_ver: host.sessions_version(),
         projects_ver: host.projects_version(),
@@ -249,7 +253,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
         Action::Session(id) | Action::RemoteSession { id, .. } => (id.as_str(), ""),
         Action::Command(_) | Action::Setting(_) => ("", e.group),
         Action::File(path) => (path.as_str(), e.group),
-        Action::Project { .. } => ("", ""),
+        Action::Project { .. } | Action::NewSession { .. } => ("", ""),
     };
     if let Some(exact) = crate::parse_session_id(q)
         && id == exact
@@ -267,17 +271,22 @@ pub fn matches(e: &Entry, q: &str) -> bool {
     q.is_empty() || matches_lower(e, &lower_query(q))
 }
 
-/// `rankCommandPaletteEntries`: commands lead, then projects, sessions (open tabs first, then the
-/// newest), settings and files.
-pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
+/// `rankCommandPaletteEntries`: commands lead, then projects, sessions (those whose title holds
+/// `q` ahead of those only their messages or a looser match found, then open tabs first, then
+/// the newest), settings and files.
+pub fn rank(entries: Vec<Entry>, q: &str) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
         Action::Command(_) => 0u8,
-        Action::Project { .. } => 1,
+        Action::Project { .. } | Action::NewSession { .. } => 1,
         Action::Session(_) | Action::RemoteSession { .. } => 2,
         Action::Setting(_) => 3,
         Action::File(_) => 4,
     };
-    let sessions = |a: &Entry, b: &Entry| if kind(a) == 2 && kind(b) == 2 { b.open.cmp(&a.open).then(b.updated.cmp(&a.updated)) } else { std::cmp::Ordering::Equal };
+    let q_lower = lower_query(q.trim());
+    let titled = |e: &Entry| !q_lower.is_empty() && contains_fold(&e.title, &q_lower);
+    let sessions = |a: &Entry, b: &Entry| {
+        if kind(a) == 2 && kind(b) == 2 { titled(b).cmp(&titled(a)).then(b.open.cmp(&a.open)).then(b.updated.cmp(&a.updated)) } else { std::cmp::Ordering::Equal }
+    };
     let mut indexed: Vec<(usize, Entry)> = entries.into_iter().enumerate().collect();
     indexed.sort_unstable_by(|(ia, a), (ib, b)| kind(a).cmp(&kind(b)).then_with(|| sessions(a, b)).then_with(|| ia.cmp(ib)));
     indexed.into_iter().map(|(_, e)| e).collect()
@@ -462,7 +471,7 @@ pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
     // A source that hasn't heard the typed query yet is about to search it.
     let sessions = asks_sessions(host, q) && (sw.sessions.query() != Some(q) || sw.sessions.loading());
     // A large list's index is still building for a typed query.
-    let index = sw.mode != SwitcherMode::Commands && !q.trim().is_empty() && search_index::is_building(host);
+    let index = sw.mode != SwitcherMode::Commands && !(sw.mode == SwitcherMode::QuickOpen && host.unified_search()) && !q.trim().is_empty() && search_index::is_building(host);
     let files = files_session(host).is_some() && {
         let clean = parse_path_and_line(q).0;
         !clean.is_empty() && (sw.files.query() != Some(clean.as_str()) || sw.files.loading())
@@ -470,12 +479,15 @@ pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
     sessions || index || files || servers::remotes_searching(host, q)
 }
 
-/// Whether the server's session search asks about `q`: live, not on commands alone, and
-/// typed or the archived list (archived sessions aren't loaded, so it lists the newest with
-/// no query).
+/// Whether the server's session search asks about `q`: live, not on commands or projects alone,
+/// and typed, the archived list (archived sessions aren't loaded, so it lists the newest with
+/// no query), or narrowed to a project (whose older sessions may not be loaded).
 pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
     let mode = host.switcher().mode;
-    mode != SwitcherMode::Commands && host.live_server().is_some() && (!q.is_empty() || mode == SwitcherMode::Archived)
+    mode != SwitcherMode::Commands
+        && !(mode == SwitcherMode::QuickOpen && host.unified_search())
+        && host.live_server().is_some()
+        && (!q.is_empty() || mode == SwitcherMode::Archived || crate::scope::active(host).is_some())
 }
 
 /// Everything matching `q`: commands, sessions, settings and files.
@@ -499,6 +511,10 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
             .map(command)
             .collect();
     }
+    // The unified dialog's Projects tab: projects alone, their sessions have a tab of their own.
+    if sw.mode == SwitcherMode::QuickOpen && host.unified_search() {
+        return quick_open::projects(host, q);
+    }
     let archived = sw.mode == SwitcherMode::Archived;
     let group = match () {
         _ if archived => opencode_i18n::t!("sidebar.inbox.section.archived"),
@@ -509,14 +525,17 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     // A project's tasks live in its inbox.
     let sessions = session_index::session_matches(host, q, group, listed);
     match sw.mode {
-        // Beyond Desktop, where archived sessions show only once something is typed
-        // (`palette.ts:435-441`): the recent rows end with the way to the archived ones.
-        SwitcherMode::Sessions if q.is_empty() => {
+        // Without the unified dialog (`unified_search`), as before it: the recent rows end with the
+        // way to the archived ones (beyond Desktop, `palette.ts:435-441`), and Quick Open lists
+        // projects ahead of their sessions (`DialogSessionSearch`'s `items`).
+        SwitcherMode::Sessions if q.is_empty() && !host.unified_search() => {
             return searched_sessions(host, q, group, listed, sessions).into_iter().chain(archived_entry(host)).collect();
         }
-        SwitcherMode::Sessions | SwitcherMode::Archived => return searched_sessions(host, q, group, listed, sessions),
-        // Projects ahead of the sessions (`DialogSessionSearch`'s `items`).
         SwitcherMode::QuickOpen => return quick_open::projects(host, q).into_iter().chain(searched_sessions(host, q, group, listed, sessions)).collect(),
+        SwitcherMode::Sessions | SwitcherMode::Archived => {
+            let found = searched_sessions(host, q, group, listed, sessions);
+            return crate::scope::new_session(host, q, group).into_iter().chain(found).collect();
+        }
         SwitcherMode::All | SwitcherMode::Commands => {}
     }
     let all_sessions = if !host.switcher().remotes.is_empty() {
@@ -543,14 +562,16 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         .iter()
         .filter(|c| match_all_commands || query.matches(&c.title) || query.matches(&c.description))
         .map(command)
+        .chain(quick_open::projects(host, q).into_iter().take(if host.unified_search() { RECENT } else { 0 }))
         .chain(all_sessions)
         .chain(settings_entries(host, q, &q_lower))
         .chain(found_files(host, q))
         .collect();
-    rank(found)
+    rank(found, q)
 }
 
-/// `sessions` and every other server's matches, newest first; with no query, the newest `limit`.
+/// `sessions` and every other server's matches: those whose title holds `q` first, then newest
+/// first; with no query, the newest `limit`.
 fn every_server(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed, sessions: Vec<Entry>, limit: usize) -> Vec<Entry> {
     let tag = servers::own_tag(host);
     let located = sessions.into_iter().map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e });
@@ -559,7 +580,9 @@ fn every_server(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: L
         rows.select_nth_unstable_by(limit, cmp_updated_desc);
         rows.truncate(limit);
     }
-    rows.sort_unstable_by(cmp_updated_desc);
+    let q_lower = lower_query(q.trim());
+    let titled = |e: &Entry| !q_lower.is_empty() && contains_fold(&e.title, &q_lower);
+    rows.sort_unstable_by(|a, b| titled(&b.1).cmp(&titled(&a.1)).then_with(|| cmp_updated_desc(a, b)));
     rows.into_iter().map(|(_, e)| e).collect()
 }
 
@@ -567,16 +590,24 @@ fn cmp_updated_desc((ia, a): &(usize, Entry), (ib, b): &(usize, Entry)) -> std::
     b.updated.cmp(&a.updated).then_with(|| ia.cmp(ib))
 }
 
-/// The session search's rows: every server's, newest first, or the first few with no query.
+/// The session search's rows: every server's, newest first, or the newest with no query.
 fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed, sessions: Vec<Entry>) -> Vec<Entry> {
+    let recent = recent_limit(host);
     if !host.switcher().remotes.is_empty() {
         // Every server's sessions, newest first (`session-search.tsx:73-79`).
-        return every_server(host, q, group, listed, sessions, RECENT_SESSIONS);
+        return every_server(host, q, group, listed, sessions, recent);
     }
     if q.is_empty() {
-        return sessions.into_iter().take(RECENT_SESSIONS).collect();
+        return sessions.into_iter().take(recent).collect();
     }
-    rank(sessions)
+    rank(sessions, q)
+}
+
+/// How many of the newest sessions an empty query lists: the unified dialog's session tabs are
+/// where to look over them; the palette lists a few under its commands.
+pub(crate) fn recent_limit(host: &dyn SwitcherHost) -> usize {
+    let tab = matches!(host.switcher().mode, SwitcherMode::Sessions | SwitcherMode::Archived);
+    if tab && host.unified_search() { MATCHES } else { RECENT_SESSIONS }
 }
 
 /// The "Show archived sessions" command as the empty session search's last row, under Archived.

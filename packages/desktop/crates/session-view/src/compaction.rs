@@ -264,7 +264,7 @@ fn divider_inner(p: &Pal, label: &str, run: Run) -> El {
 }
 
 #[inline(never)]
-fn divider_of_inner(p: &Pal, words: El, run: Run) -> El {
+pub(crate) fn divider_of_inner(p: &Pal, words: El, run: Run) -> El {
     // The lines keep some length when long words (a moved session's folder) fill the row.
     let line = |key: &'static str| el().key(key).h(1.0).grow(1.0).min_w(24.0).fill(p.border_muted);
     col().w_full().child(divider_bar(line("start"), words, line("end"), space_pt(run)).key("separator"))

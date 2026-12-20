@@ -26,8 +26,17 @@ const COMPACT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 const META: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 const PRE: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).mono();
 
+// Packaged macOS builds (`build-app.sh`, `OPENCODE_RUNE_BUNDLE_ASSETS=1`) already ship
+// `Contents/Resources/THIRD_PARTY_NOTICES.md`; read it on open instead of embedding ~81 KiB.
 #[cfg(not(target_arch = "wasm32"))]
-const RAW_NOTICES: &str = include_str!("../../../../../THIRD_PARTY_NOTICES.md");
+const BUNDLE_NOTICES: bool = cfg!(target_os = "macos")
+    && matches!(
+        option_env!("OPENCODE_RUNE_BUNDLE_ASSETS"),
+        Some(v) if matches!(v.as_bytes(), b"1")
+    );
+
+#[cfg(not(target_arch = "wasm32"))]
+const RAW_NOTICES: &str = if BUNDLE_NOTICES { "" } else { include_str!("../../../../../THIRD_PARTY_NOTICES.md") };
 
 /// Whether the Third-party notices dialog is open and which license disclosures are expanded.
 #[derive(Default)]
@@ -119,9 +128,20 @@ enum Block {
 const _: () = assert!(std::mem::size_of::<Block>() == 32);
 
 #[cfg(not(target_arch = "wasm32"))]
+fn load_bundled_notices() -> Vec<Section> {
+    let Some(path) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/THIRD_PARTY_NOTICES.md")))
+    else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path).map(|raw| parse_notices(&raw)).unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sections() -> &'static [Section] {
     static PARSED: OnceLock<Vec<Section>> = OnceLock::new();
-    PARSED.get_or_init(|| parse_notices(RAW_NOTICES))
+    PARSED.get_or_init(|| if BUNDLE_NOTICES { load_bundled_notices() } else { parse_notices(RAW_NOTICES) })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -257,19 +277,57 @@ mod web {
     }
 }
 
+trait NoticesOps {
+    fn window_size(&self, zoom: f32) -> [f32; 2];
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El;
+    fn close_button(&self, p: &Pal) -> El;
+    fn wire_modal_close(&self, card: El) -> El;
+    fn wire_link(&self, el: El) -> El;
+    fn wire_open_href(&self, el: El, href: String) -> El;
+    fn wire_toggle(&self, el: El, id: usize) -> El;
+}
+
+const _: Option<&dyn NoticesOps> = None;
+
+struct HostNoticesOps<'a, H> {
+    cx: &'a Cx<H>,
+}
+
+impl<H: SettingsHost + 'static> NoticesOps for HostNoticesOps<'_, H> {
+    fn window_size(&self, zoom: f32) -> [f32; 2] { dialog_window(self.cx, zoom) }
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El { scroller("settings-about-notices").build::<H>(p, viewport, content) }
+    fn close_button(&self, p: &Pal) -> El { crate::dialog_close_button::<H>(p, "about-notices-close", |s: &mut H, tx: &mut Tx| close_tx(s, tx)) }
+    fn wire_modal_close(&self, card: El) -> El { card.modal_tx(true, |s: &mut H, tx: &mut Tx| close_tx(s, tx)) }
+    fn wire_link(&self, el: El) -> El { el.on_link(|s: &mut H, u: &str, tx: &mut Tx| crate::open_external(s, u, tx)) }
+    fn wire_open_href(&self, el: El, href: String) -> El { el.on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx)) }
+    fn wire_toggle(&self, el: El, id: usize) -> El { el.on_press(move |s: &mut H, tx: &mut Tx| toggle_disclosure(s, id, tx)) }
+}
+
 /// The Third-party notices modal dialog, while open.
 pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    dialog_inner(s, &HostNoticesOps { cx }, p)
+}
+
+#[inline(never)]
+fn dialog_inner(s: &dyn SettingsHost, ops: &dyn NoticesOps, p: &Pal) -> Vec<El> {
     let st = &s.settings_pages().about_notices;
     if !st.open {
         return Vec::new();
     }
     let mut list = col().key("settings-notices").w_full().px(20.0).pb(20.0).gap(20.0);
     #[cfg(not(target_arch = "wasm32"))]
-    for (idx, sec) in sections().iter().enumerate() {
-        if idx > 0 {
-            list = list.child(rule(0.5, p.border));
+    {
+        let secs = sections();
+        if secs.is_empty() {
+            list = list.child(text(t!("settings.about.notices.loadFailed")).font(BODY).color(p.muted).wrap().w_full());
+        } else {
+            for (idx, sec) in secs.iter().enumerate() {
+                if idx > 0 {
+                    list = list.child(rule(0.5, p.border));
+                }
+                list = list.child(render_section(ops, p, idx, sec, &st.expanded));
+            }
         }
-        list = list.child(render_section::<H>(p, idx, sec, &st.expanded));
     }
     #[cfg(target_arch = "wasm32")]
     match web::snapshot(s.waker()) {
@@ -278,7 +336,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                 if idx > 0 {
                     list = list.child(rule(0.5, p.border));
                 }
-                list = list.child(render_section::<H>(p, idx, sec, &st.expanded));
+                list = list.child(render_section(ops, p, idx, sec, &st.expanded));
             }
         }
         web::Snapshot::Loading => {
@@ -288,7 +346,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
             list = list.child(text(t!("settings.about.notices.loadFailed")).font(BODY).color(p.muted).wrap().w_full());
         }
     }
-    let scroll = scroller("settings-about-notices").build::<H>(
+    let scroll = ops.scroll(
         p,
         col().key("settings-notices-scroll").w_full().grow(1.0).shrink().min_h(0.0).scroll_margin(16.0),
         list,
@@ -316,49 +374,45 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                         .w_full(),
                 ),
         )
-        .child(crate::dialog_close_button::<H>(p, "about-notices-close", |s: &mut H, tx: &mut Tx| close_tx(s, tx)));
+        .child(ops.close_button(p));
     let inner = col().w_full().grow(1.0).shrink().min_h(0.0).clip_rounded(12.0).child(header).child(scroll);
-    let card = col()
-        .key("about-notices-card")
-        .role("dialog")
-        .label_static(title)
-        .labelled_by("about-notices-title")
-        .described_by("about-notices-description")
-        .radius(12.0)
-        .fill(p.bg_base)
-        .elevate(p.overlay)
-        .modal_tx(true, |s: &mut H, tx: &mut Tx| close_tx(s, tx))
+    let card = ops
+        .wire_modal_close(
+            col()
+                .key("about-notices-card")
+                .role("dialog")
+                .label_static(title)
+                .labelled_by("about-notices-title")
+                .described_by("about-notices-description")
+                .radius(12.0)
+                .fill(p.bg_base)
+                .elevate(p.overlay),
+        )
         .child(inner);
-    widgets::sized_modal("about-notices", p, DialogSize::XLarge, Fit::Fixed, dialog_window(cx, s.zoom()), card)
+    widgets::sized_modal("about-notices", p, DialogSize::XLarge, Fit::Fixed, ops.window_size(s.zoom()), card)
 }
 
-fn render_section<H: SettingsHost + 'static>(p: &Pal, idx: usize, sec: &Section, expanded: &BTreeSet<usize>) -> El {
+#[inline(never)]
+fn render_section(ops: &dyn NoticesOps, p: &Pal, idx: usize, sec: &Section, expanded: &BTreeSet<usize>) -> El {
     let mut out = with_u64_key("notice-sec-", idx as u64, |k| col().key(k)).w_full().gap(8.0);
     out = out.child(text(sec.title.clone()).font(HEADING).color(p.text).wrap().w_full());
     for (bi, block) in sec.blocks.iter().enumerate() {
         let el_block = match block {
             Block::Subheading(h) => text(h.clone()).font(HEADING).color(p.text).wrap().w_full().mt(6.0),
             Block::Paragraph(body) => text(body.clone()).font(BODY).color(p.muted).wrap().w_full(),
-            Block::Entry(e) => render_entry::<H>(p, idx, bi, &e.name, e.url.as_deref(), e.version.as_deref(), e.license.as_deref(), &e.notes),
+            Block::Entry(e) => render_entry(ops, p, idx, bi, e),
             Block::Pre(body) => text(body.clone()).font(PRE).color(p.muted).wrap_anywhere().w_full(),
-            Block::Disclosure(d) => render_disclosure::<H>(p, d.id, &d.title, &d.text, expanded.contains(&d.id)),
+            Block::Disclosure(d) => render_disclosure(ops, p, d.id, &d.title, &d.text, expanded.contains(&d.id)),
         };
         out = out.child(el_block);
     }
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_entry<H: SettingsHost + 'static>(
-    p: &Pal,
-    sec_idx: usize,
-    bi: usize,
-    name: &str,
-    url: Option<&str>,
-    version: Option<&str>,
-    license: Option<&str>,
-    notes: &[String],
-) -> El {
+#[inline(never)]
+fn render_entry(ops: &dyn NoticesOps, p: &Pal, sec_idx: usize, bi: usize, item: &NoticeEntry) -> El {
+    let (name, url, version, license, notes) =
+        (item.name.as_str(), item.url.as_deref(), item.version.as_deref(), item.license.as_deref(), item.notes.as_slice());
     let (mut sec_buf, mut bi_buf) = ([0u8; 20], [0u8; 20]);
     let sec_s = format_u64(sec_idx as u64, &mut sec_buf);
     let bi_s = format_u64(bi as u64, &mut bi_buf);
@@ -366,31 +420,32 @@ fn render_entry<H: SettingsHost + 'static>(
         (Some(href), Some(ver)) => {
             let full = format!("{name} {ver}");
             let end = name.len();
-            text(full)
-                .font(COMPACT)
-                .color(p.faint)
-                .spans(vec![Span::new(0, end).color(p.text).underline(p.text)])
-                .link(Link::new(0..end, href).role("link").hover(LinkPaint::new().color(p.text).underline(p.text)))
-                // An `ExternalLink` outside `.settings-about-content`: `a { cursor: default }` (`base.css:84`).
-                .cursor(rune::Cursor::Default)
-                .on_link(|s: &mut H, u: &str, tx: &mut Tx| crate::open_external(s, u, tx))
-                .wrap()
-        }
-        (Some(href), None) => {
-            let href = href.to_owned();
-            with_stack_key_parts(&["notice-link-", sec_s, "-", bi_s], |k| {
-                text(name.to_owned()).key(k)
-            })
-            .role("link")
-            .label(name.to_owned())
-            .font(HEADING)
-            .color(p.text)
-            .spans(vec![Span::new(0, name.len()).underline(p.text)])
-            .cursor(rune::Cursor::Default)
-            .focus_default(p)
-            .on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
+            ops.wire_link(
+                text(full)
+                    .font(COMPACT)
+                    .color(p.faint)
+                    .spans(vec![Span::new(0, end).color(p.text).underline(p.text)])
+                    .link(Link::new(0..end, href).role("link").hover(LinkPaint::new().color(p.text).underline(p.text)))
+                    // An `ExternalLink` outside `.settings-about-content`: `a { cursor: default }` (`base.css:84`).
+                    .cursor(rune::Cursor::Default),
+            )
             .wrap()
         }
+        (Some(href), None) => ops
+            .wire_open_href(
+                with_stack_key_parts(&["notice-link-", sec_s, "-", bi_s], |k| {
+                    text(name.to_owned()).key(k)
+                })
+                .role("link")
+                .label(name.to_owned())
+                .font(HEADING)
+                .color(p.text)
+                .spans(vec![Span::new(0, name.len()).underline(p.text)])
+                .cursor(rune::Cursor::Default)
+                .focus_default(p),
+                href.to_owned(),
+            )
+            .wrap(),
         (None, Some(ver)) => text(format!("{name} {ver}")).font(COMPACT).color(p.text).wrap(),
         (None, None) => text(name.to_owned()).font(HEADING).color(p.text).wrap(),
     };
@@ -410,18 +465,22 @@ fn render_entry<H: SettingsHost + 'static>(
     entry
 }
 
-fn render_disclosure<H: SettingsHost + 'static>(p: &Pal, id: usize, title: &str, body: &str, open: bool) -> El {
+#[inline(never)]
+fn render_disclosure(ops: &dyn NoticesOps, p: &Pal, id: usize, title: &str, body: &str, open: bool) -> El {
     let glyph = if open { "▾ " } else { "▸ " };
     let label = [glyph, title].concat();
-    let summary = with_u64_key("notice-disclosure-", id as u64, |k| row().key(k))
-        .role("button")
-        .label(title.to_owned())
-        .expanded(open)
-        .cursor(Cursor::Pointer)
-        .focus_default(p)
-        .hover_group_focus()
-        .radius(4.0)
-        .on_press(move |s: &mut H, tx: &mut Tx| toggle_disclosure(s, id, tx))
+    let summary = ops
+        .wire_toggle(
+            with_u64_key("notice-disclosure-", id as u64, |k| row().key(k))
+                .role("button")
+                .label(title.to_owned())
+                .expanded(open)
+                .cursor(Cursor::Pointer)
+                .focus_default(p)
+                .hover_group_focus()
+                .radius(4.0),
+            id,
+        )
         .child(text(label).font(BODY).color(p.faint).group_color(p.text));
     let mut out = col().w_full().gap(8.0).child(summary);
     if open {

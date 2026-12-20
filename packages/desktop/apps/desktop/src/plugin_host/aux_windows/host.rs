@@ -317,6 +317,7 @@ pub(super) fn poll_aux(s: &mut App, now: f64, _tx: &mut Tx) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
     let _render_tier = opencode_ui::style::enter_render_tier(cx.render_tier());
+    let _system_accent = opencode_ui::enter_system_accent(cx.core.system_accent);
     match cx.system_contrast() {
         Some(c) => crate::themes::set_active(crate::themes::contrast(&c)),
         None => crate::themes::set_active(&s.settings.theme),
@@ -529,6 +530,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         .gpu_backend(rune::GpuBackend::Metal)
         .color_scheme(scheme.color_scheme())
         .cpu_first(crate::appearance::launch_cpu_first())
+        .release_gpu_when_minimized(std::time::Duration::from_secs(30))
         .init(move || {
             let mut app = App { kernel: crate::kernel::build(), ..App::default() };
             *app.window = crate::windows::Window::unsaved();

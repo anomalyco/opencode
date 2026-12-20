@@ -493,6 +493,7 @@ pub(crate) struct DirBatch {
     pub dir_key: Option<path_index::DirKey>,
     pub generation: u64,
     pub is_refresh: bool,
+    pub missing_location: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
 pub(crate) struct FindBatch { pub dir_key: path_index::DirKey, pub session_id: String, pub seq: u64, pub query: String, pub found: Vec<String> }
@@ -548,6 +549,8 @@ pub struct FilesPane {
     /// Active per-session debounced or running file searches, pruned once settled or forgotten.
     pub(crate) find_fetches: HashMap<String, data::FindFetch>,
     pub(crate) find_seq: u64,
+    /// Active-session `(session_id, trimmed_query)` search deferred while route side effects settle.
+    pub(crate) deferred_search: Option<(String, String)>,
     /// Shared image decoder cache, created lazily and cleared once zero live images remain.
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
     /// Monotonic MRU counter assigned to `FileImage::last_used`.
@@ -614,6 +617,7 @@ impl Default for FilesPane {
             pending_dir_batches: std::cell::Cell::new(0),
             find_fetches: HashMap::new(),
             find_seq: 0,
+            deferred_search: None,
             images: None,
             image_seq: 0,
             doc_seq: 0,
@@ -640,6 +644,20 @@ impl FilesPane {
     /// Returns `sid`'s session files, or the shared empty session when absent.
     pub fn session_or_empty(&self, sid: &str) -> &SessionFiles {
         self.sessions.get(sid).unwrap_or(&self.empty_session)
+    }
+
+    /// Returns the trimmed query deferred for `sid`, if any.
+    pub fn deferred_search_query(&self, sid: &str) -> Option<&str> {
+        self.deferred_search.as_ref().filter(|(s, _)| s == sid).map(|(_, q)| q.as_str())
+    }
+    /// Whether `(sid, query)` is queued in `deferred_search` awaiting route settle.
+    pub fn has_deferred_search(&self, sid: &str, query: &str) -> bool { self.deferred_search_query(sid) == Some(query) }
+    pub(crate) fn clear_deferred_search(&mut self, sid: &str) {
+        if self.deferred_search_query(sid).is_some() { self.deferred_search = None; }
+    }
+    /// Clears `deferred_search` only when it still matches `(sid, expected_query)`.
+    pub fn clear_deferred_search_if(&mut self, sid: &str, expected_query: &str) {
+        if self.has_deferred_search(sid, expected_query) { self.deferred_search = None; }
     }
 
     pub fn reply_version(&self, sid: &str) -> u64 {

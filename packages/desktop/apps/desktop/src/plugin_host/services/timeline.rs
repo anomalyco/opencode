@@ -2,13 +2,13 @@
 //! anchor tracking, and programmatic scroll-to-message navigation with cross-session switching,
 //! history paging with deadlines, sticky header clearance, and optional pulse highlight.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_kernel::Slot;
-use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::model::{Message, Transcript};
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::bindings::{Encoded, services::timeline as binding};
 use opencode_plugin_spec as spec;
@@ -21,6 +21,12 @@ use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
 use crate::servers::runtime::same_peer_key;
+
+mod turns;
+#[cfg(feature = "perf-monitor")]
+pub(crate) use turns::estimated_bytes;
+pub use turns::collect_turns;
+pub(crate) use turns::{collect_cache_session_ids, prune_turns_cache};
 
 /// Duration of the subtle row pulse highlight after `Timeline.ScrollToMessage({ highlight: true })`.
 const PULSE_SECS: f64 = 1.5;
@@ -143,6 +149,8 @@ pub struct TimelineNavSlot {
     pub last_render_anchor: Cell<u64>,
     /// Cached `has_render_reader` keyed on `(READER_CACHE_GEN, contrib::epoch())`.
     pub cached_reader: Cell<Option<(u64, u64, bool)>>,
+    /// Bounded 8-session / 4 MiB incremental prefix cache for `Timeline.Turns` / [`collect_turns`].
+    turns_cache: RefCell<turns::TurnsCache>,
 }
 
 /// Kernel-registered slot owning plugin timeline scroll paging and pulse highlight state.
@@ -150,6 +158,7 @@ pub(crate) static TIMELINE_NAV: Slot<TimelineNavSlot> = Slot::new();
 
 struct TimelineHost {
     plugin: Rc<str>,
+    server: Option<std::sync::Arc<str>>,
 }
 
 impl binding::Service for TimelineHost {
@@ -162,6 +171,7 @@ impl binding::Service for TimelineHost {
             cx::read(Dep::Routed);
         }
         let turns = with_app("Timeline.Turns", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(Vec::new()); }
             let sid =
                 session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
             if sid.is_empty() {
@@ -176,7 +186,7 @@ impl binding::Service for TimelineHost {
     fn active_message(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Routed);
         cx::read(Dep::TimelineActive);
-        with_app("Timeline.ActiveMessage", |app| Ok(active_message(app)))
+        with_app("Timeline.ActiveMessage", |app| Ok(super::origin_matches_app(self.server.as_deref(), app).then(|| active_message(app)).flatten()))
     }
 
     fn scroll_to_message(
@@ -191,6 +201,7 @@ impl binding::Service for TimelineHost {
             return Ok(false);
         }
         with_app("Timeline.ScrollToMessage", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(false); }
             let (server, target_sid) = if session_id.is_empty() {
                 let crate::Route::Session { server, id } = &*app.route else {
                     return Ok(false);
@@ -220,84 +231,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(TimelineHost { plugin: vmx.half.id.clone() }),
+        Rc::new(TimelineHost { plugin: vmx.half.id.clone(), server: vmx.half.server.clone() }),
     )?;
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
-}
-
-/// Ordered user and assistant turn summaries for session `sid`.
-pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
-    let Some(t) = app.transcripts.get(sid) else {
-        return Vec::new();
-    };
-    let revert = app.session(sid).and_then(opencode_kit::model::SessionInfo::revert);
-    let busy = app.busy(sid);
-    let mut out = Vec::new();
-    struct PendingAssistant {
-        id: String,
-        timestamp: f64,
-        steps: i64,
-        all_settled: bool,
-        texts: Vec<String>,
-    }
-    let mut cur: Option<PendingAssistant> = None;
-    let flush = |cur: &mut Option<PendingAssistant>, out: &mut Vec<TurnSummary>, is_tail: bool| {
-        if let Some(a) = cur.take() {
-            out.push(TurnSummary {
-                id: a.id.clone(),
-                message_id: a.id,
-                role: spec::TurnRole::Assistant,
-                text: a.texts.join("\n\n"),
-                timestamp: a.timestamp,
-                steps: a.steps,
-                completed: a.all_settled && !(is_tail && busy),
-            });
-        }
-    };
-
-    for msg in &t.messages[..t.visible_len(revert)] {
-        match msg {
-            Message::User { id, text } => {
-                flush(&mut cur, &mut out, false);
-                let ts = opencode_kit::model::user_created(id).unwrap_or(0) as f64;
-                out.push(TurnSummary {
-                    id: id.clone(),
-                    message_id: id.clone(),
-                    role: spec::TurnRole::User,
-                    text: text.as_cow().into_owned(),
-                    timestamp: ts,
-                    steps: 1,
-                    completed: true,
-                });
-            }
-            Message::Assistant(a) => {
-                let ts = if a.created > 0 { a.created } else { a.completed.unwrap_or(0) };
-                let entry = cur.get_or_insert_with(|| PendingAssistant {
-                    id: a.id.clone(),
-                    timestamp: ts as f64,
-                    steps: 0,
-                    all_settled: true,
-                    texts: Vec::new(),
-                });
-                entry.steps += 1;
-                entry.all_settled &= a.completed.is_some() || a.has_error();
-                if entry.timestamp == 0.0 && ts > 0 {
-                    entry.timestamp = ts as f64;
-                }
-                for part in &a.parts {
-                    if let Part::Text { text } = part
-                        && !text.is_blank()
-                    {
-                        entry.texts.push(text.with_str(|s| s.trim().to_owned()));
-                    }
-                }
-            }
-            Message::Note { .. } => flush(&mut cur, &mut out, false),
-            Message::Notice(_) | Message::Compaction(_) => {}
-        }
-    }
-    flush(&mut cur, &mut out, true);
-    out
 }
 
 /// O(1) version hash for `Dep::TimelineTurns(sid)` and `Timeline.Changed`.
@@ -344,8 +280,8 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
         (1u8, prompt).hash(&mut h);
         return h.finish();
     }
-    if let Some((row_key, _)) = app.timeline_fx.ends.recall.place(sid) {
-        (2u8, &row_key).hash(&mut h);
+    app.timeline_fx.ends.recall.with_place_key(sid, |row_key| {
+        (2u8, row_key).hash(&mut h);
         // Non-user row keys resolve via projected transcript rows in `active_message`; capture
         // this session's structural summary version (invariant across open-step text/reasoning
         // streaming deltas and other sessions' edits), revert, and queued steers for pending-footer.
@@ -360,7 +296,7 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
                 (rune::Tracked::id(&app.inboxes), rune::Tracked::version(&app.inboxes)).hash(&mut h);
             }
         }
-    }
+    });
     h.finish()
 }
 
@@ -370,13 +306,18 @@ pub fn active_message(app: &App) -> Option<String> {
     if let Some(prompt) = seeking_prompt(app, sid) {
         return Some(prompt.to_owned());
     }
-    let (row_key, _) = app.timeline_fx.ends.recall.place(sid)?;
-    if let Some(id) = row_key.strip_prefix("u-").or_else(|| row_key.strip_prefix("ui-")) {
-        return Some(id.to_owned());
+    let (row_key, direct) = app.timeline_fx.ends.recall.with_place_key(sid, |k| {
+        match k.strip_prefix("u-").or_else(|| k.strip_prefix("ui-")) {
+            Some(id) => (id.to_owned(), true),
+            None => (k.to_owned(), false),
+        }
+    })?;
+    if direct {
+        return Some(row_key);
     }
     let t = rune::Tracked::untracked(&app.transcripts).get(sid)?;
     let rows = session_view::timeline::rows(app, t);
-    let idx = (0..rows.len()).find(|&i| rows.get(i).is_some_and(|r| r.key == row_key))?;
+    let idx = rows.iter().position(|r| r.key == row_key)?;
     row_message_id(t, &rows, idx)
 }
 
@@ -573,10 +514,22 @@ pub fn scroll_to_message(
     seek_in_active_session(app, SeekQuery { server, session: sid, message_id, highlight }, tx);
 }
 
+fn is_projection_partial(app: &App, sid: &str) -> bool {
+    app.transcripts.get(sid).is_some_and(|t| session_view::timeline::rows(app, t).is_partial())
+}
+
 fn seek_in_active_session(app: &mut App, target: SeekQuery, tx: &mut Tx) {
     if scroll_loaded(app, &target, tx) {
         return;
     }
+    if is_projection_partial(app, &target.session) {
+        step_nav_tx(app, TimelineNavEvent::BeginOpening { target, now: tx.clock() }, tx);
+        return;
+    }
+    seek_after_miss(app, target, tx);
+}
+
+fn seek_after_miss(app: &mut App, target: SeekQuery, tx: &mut Tx) {
     if app.live() && session_view::TimelineHost::more_above(app, &target.session) {
         let sid = target.session.clone();
         let first_msg_id = first_message_id(app, &sid);
@@ -667,6 +620,15 @@ pub(crate) fn render_anchor_state(app: &App) -> (u64, bool) {
     (anchor, slot.last_render_anchor.get() == anchor)
 }
 
+/// Like [`render_anchor_state`], reusing a caller-computed [`active_anchor_stamp`].
+pub(crate) fn render_anchor_state_with(app: &App, active_anchor: u64) -> (u64, bool) {
+    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else { return (0, true); };
+    if !has_render_reader(app) {
+        return (0, true);
+    }
+    (active_anchor, slot.last_render_anchor.get() == active_anchor)
+}
+
 /// Advances opening/paging/placing seeks, expires pulse highlights, and wakes render-only
 /// `Timeline.ActiveMessage()` readers when the visible anchor moves. Zero-cost when idle.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
@@ -722,7 +684,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             if current_server_session(app, &target.server, &target.session)
                 && app.transcripts.contains_key(&target.session)
             {
-                seek_in_active_session(app, target, tx);
+                if scroll_loaded(app, &target, tx) {
+                    return true;
+                }
+                if is_projection_partial(app, &target.session) {
+                    tx.wake_after(Duration::ZERO);
+                    return changed;
+                }
+                seek_after_miss(app, target, tx);
                 return true;
             }
             tx.wake_at(deadline);
@@ -737,6 +706,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
             if scroll_loaded(app, &target, tx) {
                 return true;
+            }
+            if is_projection_partial(app, &target.session) {
+                tx.wake_after(Duration::ZERO);
+                return changed;
             }
             let cur_first = first_message_id(app, &target.session);
             if cur_first != first_msg_id {

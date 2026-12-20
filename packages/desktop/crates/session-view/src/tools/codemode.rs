@@ -9,13 +9,12 @@
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
 use opencode_kit::model::ToolStatus;
-use opencode_ui::metrics_cache::StampCache;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
-use super::lists::{loaded_item, read_args_summary};
-use super::{Call, Ctx, Display, Press, Trigger, body, disclosure, file_name, still, trigger};
+use super::lists::read_args_summary;
+use super::{Call, Ctx, Display, Press, Trigger, body, file_name, still, trigger};
 use crate::TimelineHost;
 use crate::activity::{BADGE_PX, micro_badge, whisper_tint};
 use crate::focus::FocusExt;
@@ -28,56 +27,6 @@ const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
     .mono()
     .lh(11.0)
     .features("\"tnum\", \"lnum\"");
-
-/// Optical `(dx, dy)` shift in points centering `label`'s rendered glyph ink inside its laid-out
-/// text box at the active display scale (matching `opencode_ui::keycap::optical_offset`), so
-/// `×N` mono glyphs (`×` flush-left, digit right side-bearing) sit dead-center inside the pill.
-fn badge_optical_offset(label: &str, style: TextStyle, scale: f32) -> Option<(f32, f32)> {
-    let (w, h) = rune::text::measure(label, &[], style, None);
-    let f = scale / 8.0;
-    let optical_size = match style.optical_size {
-        rune::OpticalSize::Auto => rune::OpticalSize::Fixed(style.size),
-        other => other,
-    };
-    let at_scale = TextStyle {
-        size: style.size * f,
-        line_height: style.line_height * f,
-        tracking: style.tracking * f,
-        optical_size,
-        ..style
-    };
-    let [cx, cy] = rune::text::ink(label, at_scale)
-        .map(|coarse| coarse.centre().map(|v| v / f))
-        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))?;
-    let snap = |v: f32| (v * scale).round() / scale;
-    Some((snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy)))
-}
-
-const BADGE_OFFSET_CACHE_CAP: usize = 64;
-
-type BadgeOffsetKey = (u64, u32, &'static str);
-
-thread_local! {
-    static BADGE_OFFSETS: StampCache<BadgeOffsetKey, (f32, f32), BADGE_OFFSET_CACHE_CAP> =
-        const { StampCache::new() };
-}
-
-fn clear_badge_offsets_on_rest() {
-    BADGE_OFFSETS.try_with(StampCache::clear).ok();
-}
-
-fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
-    let scale = crate::scroller::device_scale().max(1.0);
-    let key: BadgeOffsetKey = (n, scale.to_bits(), opencode_i18n::locale().id());
-    BADGE_OFFSETS
-        .try_with(|cache| {
-            cache.get_or_measure(key, clear_badge_offsets_on_rest, || {
-                badge_optical_offset(label, BADGE_FONT, scale).map(|off| (off, true))
-            })
-        })
-        .unwrap_or_else(|_| badge_optical_offset(label, BADGE_FONT, scale))
-        .unwrap_or((0.0, 0.0))
-}
 
 /// The repeat badge and its 6 pt gap, when present.
 pub(super) fn repeat_width(count: Option<u64>) -> f32 {
@@ -92,7 +41,7 @@ pub(super) fn repeat_width(count: Option<u64>) -> f32 {
 pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
     let n = count.filter(|&n| n > 1)?;
     let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
-    let (dx, dy) = cached_badge_offset(n, &label);
+    let (dx, dy) = opencode_ui::keycap::badge_optical_offset(&label, BADGE_FONT);
     Some(
         micro_badge(
             p,
@@ -511,7 +460,6 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
         .border(crate::scroller::border_width(0.5), p.border)
         .border_layout()
         .hover_group()
-        .hover_motion(INSTANT, INSTANT)
         .child(grid)
         .child(
             el().key("copy")
@@ -523,59 +471,106 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
     body(card, false, crate::timeline::rhythm::S - 6.0)
 }
 
-/// Arbitrary / MCP namespaced tool call (`McpTool`, `codemode-tools.tsx:114-224`):
-/// `Called <namespace.method> (k: v, …) [×N]`, expanding into a structured parameter card only
-/// when args overflow or contain nested values.
-pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let sum = c.summary();
-    let expandable = mcp_expandable(s, cx.session, sum, c.name, sum.repeat_count());
-    let d = Display::of(s, cx, c, expandable);
+mod ops {
+    use rune::{El, TextStyle};
+    use rune_knobs::Knobs;
+
+    use super::super::lists::loaded_item;
+    use super::super::{Call, Ctx, Display};
+    use super::{CHIP_FONT, mcp_expandable};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+
+    pub(super) trait CodemodeOps: 'static {
+        fn mcp_expandable(&self, session: &str, c: &Call<'_>) -> bool;
+        fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display;
+        fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
+        fn wire_disclosure_press(&self, button: El, c: &Call<'_>) -> El;
+        fn source_execute_code_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El>;
+        fn tool_row_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El>;
+        fn knobs(&self) -> &Knobs;
+        fn copy_button(&self, p: &Pal, copy_id: String, raw_json: String) -> El;
+        fn large_body(&self, p: &Pal, pretty: &str) -> El;
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)], kind: Option<&str>) -> El;
+    }
+
+    const _: Option<&dyn CodemodeOps> = None;
+
+    impl<S: TimelineHost> CodemodeOps for S {
+        fn mcp_expandable(&self, session: &str, c: &Call<'_>) -> bool {
+            let sum = c.summary();
+            mcp_expandable(self, session, sum, c.name, sum.repeat_count())
+        }
+        fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display { Display::of(self, cx, c, opens) }
+        fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El { crate::working::shimmer(self, p, words, font) }
+        fn wire_disclosure_press(&self, button: El, c: &Call<'_>) -> El {
+            button.on_press(crate::disclosure::set::<S>(
+                super::super::key(c.id),
+                super::super::default_open(self, c),
+                format!("tool-{}", c.id),
+            ))
+        }
+        fn source_execute_code_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> {
+            super::super::source_execute_code_action(self, p, session, c)
+        }
+        fn tool_row_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> {
+            <S as TimelineHost>::tool_row_action(self, p, session, c)
+        }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn copy_button(&self, p: &Pal, copy_id: String, raw_json: String) -> El {
+            let glyph = crate::copied::glyph_of(self, &copy_id, 14.0, p.text, &rune_theme_opencode::icons::COPY);
+            crate::copied::icon_button::<S>(
+                p, "copy-btn", copy_id.clone(), crate::copied::is_copied(self, &copy_id),
+                opencode_i18n::t!("ui.message.copy"), true, glyph, raw_json,
+            )
+        }
+        fn large_body(&self, p: &Pal, pretty: &str) -> El {
+            super::super::log::visible::<S>(p, pretty, CHIP_FONT, p.text, false, 16.0)
+        }
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)], kind: Option<&str>) -> El {
+            loaded_item(self, p, label, values, kind)
+        }
+    }
+}
+
+#[inline(never)]
+fn mcp_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El {
+    let expandable = s.mcp_expandable(cx.session, c);
+    let d = s.display_of(cx, c, expandable);
     let called = opencode_i18n::t!("ui.timeline.codemode.called");
     let title = if d.busy() {
-        crate::working::shimmer(s, p, called, UI).key("title")
+        s.shimmer(p, called, UI).key("title")
     } else {
         text(called).key("title").font(UI).color(p.muted)
     };
     let mut button = mcp_trigger_button_face(p, c, d, expandable, title);
     if expandable {
-        button = button.on_press(crate::disclosure::set::<S>(
-            super::key(c.id),
-            super::default_open(s, c),
-            format!("tool-{}", c.id),
-        ));
+        button = s.wire_disclosure_press(button, c);
     }
-    let actions: Vec<El> = super::source_execute_code_action(s, p, cx.session, c)
+    let actions: Vec<El> = s.source_execute_code_action(p, cx.session, c)
         .into_iter()
         .chain(s.tool_row_action(p, cx.session, c))
         .collect();
-    let line = super::action_line(
-        row().key("line").w_full().h(28.0).gap(2.0).center_y(),
-        button,
-        actions,
-    );
+    let line = super::action_line(row().key("line").w_full().h(28.0).gap(2.0).center_y(), button, actions);
     if !expandable {
         return still(line);
     }
-    disclosure(s, line, d, || {
+    let content = d.mounted().then(|| {
         let inp = c.payload.input();
         let raw_json = serde_json::to_string_pretty(&inp).unwrap_or_else(|_| "{}".into());
-        let copy_id = format!("codemode-params-{}", c.id);
-        let glyph =
-            crate::copied::glyph_of(s, &copy_id, 14.0, p.text, &rune_theme_opencode::icons::COPY);
-        let copy_btn = crate::copied::icon_button::<S>(
-            p,
-            "copy-btn",
-            copy_id.clone(),
-            crate::copied::is_copied(s, &copy_id),
-            opencode_i18n::t!("ui.message.copy"),
-            true,
-            glyph,
-            raw_json,
-        );
-        let large_body =
-            |pretty: &str| super::log::visible::<S>(p, pretty, CHIP_FONT, p.text, false, 16.0);
+        let copy_btn = s.copy_button(p, format!("codemode-params-{}", c.id), raw_json);
+        let large_body = |pretty: &str| s.large_body(p, pretty);
         mcp_params_card(p, &inp, copy_btn, &large_body)
-    })
+    });
+    super::chrome::disclosure_wrap(s.knobs(), line, d.shutting, content)
+}
+
+/// Arbitrary / MCP namespaced tool call (`McpTool`, `codemode-tools.tsx:114-224`):
+/// `Called <namespace.method> (k: v, …) [×N]`, expanding into a structured parameter card only
+/// when args overflow or contain nested values.
+#[inline]
+pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    mcp_tool_inner(s, p, cx, c)
 }
 
 #[inline(never)]
@@ -602,63 +597,49 @@ fn codemode_search_row_wrap(
     still(r)
 }
 
-/// Code Mode `search()` catalog discovery row (`CodeModeSearchTool`, `codemode-tools.tsx:230-285`):
-/// `Loaded <namespace> tools` when filtering by namespace, or `Searched tools <query>`.
-pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let d = Display::of(s, cx, c, false);
+#[inline(never)]
+fn codemode_search_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El {
+    let d = s.display_of(cx, c, false);
     let repeat = repeat_badge(p, c.summary().repeat_count());
-    let code_act = super::source_execute_code_action(s, p, cx.session, c);
+    let code_act = s.source_execute_code_action(p, cx.session, c);
     let sum = c.summary();
     let left = if let Some(ns) = sum.namespace() {
         let marker = "__OPENCODE_LOADED_TOOLS__";
         let template = opencode_i18n::t!("ui.timeline.codemode.loadedTools", name = marker);
         let (before, after) = template.split_once(marker).unwrap_or(("Loaded", "tools"));
-        let item = loaded_item(
-            s,
+        let item = s.loaded_item(
             p,
             before.trim(),
             &[(ns.to_owned(), d.busy())],
             Some(after.trim()).filter(|a| !a.is_empty()),
         );
-        row()
-            .key("words")
-            .gap(6.0)
-            .center_y()
-            .shrink()
-            .min_w(0.0)
-            .child(item)
+        row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item)
     } else {
-        let query = sum
-            .query()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let query = sum.query().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let label = opencode_i18n::t!("ui.timeline.codemode.searchedTools");
         let title = if d.busy() {
-            crate::working::shimmer(s, p, label, UI).key("title")
+            s.shimmer(p, label, UI).key("title")
         } else {
             text(label).key("title").font(UI).color(p.muted)
         };
-        let mut w = row()
-            .key("words")
-            .gap(6.0)
-            .center_y()
-            .shrink()
-            .min_w(0.0)
-            .child(title);
+        let mut w = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(title);
         if let Some(q) = query {
             w = w.child(
-                readable(
-                    p,
-                    text(q).key("value").font(UI).color(p.text).truncate_fade(),
-                )
-                .shrink()
-                .min_w(0.0),
+                readable(p, text(q).key("value").font(UI).color(p.text).truncate_fade())
+                    .shrink()
+                    .min_w(0.0),
             );
         }
         w
     };
     codemode_search_row_wrap(c.id, left, repeat, code_act)
+}
+
+/// Code Mode `search()` catalog discovery row (`CodeModeSearchTool`, `codemode-tools.tsx:230-285`):
+/// `Loaded <namespace> tools` when filtering by namespace, or `Searched tools <query>`.
+#[inline]
+pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    codemode_search_tool_inner(s, p, cx, c)
 }
 
 /// Code Mode `llm()` row (`CodeModeLlmTool`, `codemode-tools.tsx:288-323`): `Model <subtitle> [×N]`.

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "サイズが大きいため、ここには表示できません ({{size}})",
   "rune.search.draft": "下書き",
   "rune.search.partial": "履歴のインデックス作成中のため、一部の結果のみ表示しています",
+  "rune.search.type": "種類",
   "rune.send.disconnected": "OpenCode サーバーに接続されていません",
   "rune.send.failed": "送信に失敗しました",
   "rune.send.nothingSent": "何も送信されませんでした",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "オートメーションを編集",
   "rune.automations.edit.tooOften": "実行間隔は1分以上にしてください",
   "rune.automations.edit.tooOftenCode": "実行間隔は15秒以上にしてください",
-  "rune.automations.edit.yourZone": "お使いのタイムゾーン（{{zone}}）"
+  "rune.automations.edit.yourZone": "お使いのタイムゾーン（{{zone}}）",
+  "rune.settings.experimental.row.unifiedSearch.description": "タブ付きの 1 つのダイアログからセッション、プロジェクト、コマンドを検索し、セッションをプロジェクト単位で絞り込めます。",
+  "rune.settings.experimental.row.unifiedSearch.title": "統合検索"
 }

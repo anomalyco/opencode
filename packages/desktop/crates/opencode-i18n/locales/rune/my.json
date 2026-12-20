@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "ဤနေရာတွင် ပြသရန် ကြီးလွန်းသည် ({{size}})",
   "rune.search.draft": "မူကြမ်း",
   "rune.search.partial": "မှတ်တမ်းအညွှန်း ပြုစုနေစဉ် ရလဒ်အချို့သာ ပြထားသည်",
+  "rune.search.type": "အမျိုးအစား",
   "rune.send.disconnected": "OpenCode ဆာဗာသို့ ချိတ်ဆက်မထားပါ",
   "rune.send.failed": "ပို့၍ မရပါ",
   "rune.send.nothingSent": "ဘာမျှ မပို့ရသေးပါ",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "အလိုအလျောက်လုပ်ဆောင်မှုကို တည်းဖြတ်ရန်",
   "rune.automations.edit.tooOften": "အများဆုံး တစ်မိနစ်လျှင် တစ်ကြိမ်သာ လည်ပတ်စေပါ",
   "rune.automations.edit.tooOftenCode": "အများဆုံး 15 စက္ကန့်လျှင် တစ်ကြိမ်သာ လည်ပတ်စေပါ",
-  "rune.automations.edit.yourZone": "သင့်အချိန်ဇုန် ({{zone}})"
+  "rune.automations.edit.yourZone": "သင့်အချိန်ဇုန် ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "တဘ်များပါသည့် ဒိုင်ယာလော့ဂ်တစ်ခုတည်းမှ ဆက်ရှင်များ၊ ပရောဂျက်များနှင့် အမိန့်များကို ရှာဖွေနိုင်ပြီး ဆက်ရှင်များကို ပရောဂျက်တစ်ခုအတွင်းသာ ကန့်သတ်ရှာဖွေနိုင်သည်။",
+  "rune.settings.experimental.row.unifiedSearch.title": "ပေါင်းစည်းထားသော ရှာဖွေမှု"
 }

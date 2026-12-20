@@ -16,8 +16,13 @@ const LOG_CACHE_MAX_BYTES: usize = 4 << 20;
 const LOG_CACHE_MAINT_CAP: usize = 2;
 const LOG_CACHE_MAINT_BYTES: usize = 1 << 20;
 
+/// Maximum extra leading/trailing slack tolerated when reusing a caller's backing `Arc<str>`
+/// so trimming whitespace around a tiny snippet never pins a multi-MB allocation.
+const SHARED_ARC_MAX_SLACK: usize = 4096;
+
 struct LogChunks {
     text: Arc<str>,
+    start: usize,
     ends: Vec<u32>,
 }
 
@@ -30,6 +35,11 @@ struct LogCacheEntry {
 }
 
 impl LogCacheEntry {
+    #[inline]
+    fn raw_bytes(&self) -> &[u8] {
+        &self.chunks.text.as_bytes()[self.chunks.start..self.chunks.start + self.len]
+    }
+
     fn retained_bytes(&self) -> usize {
         self.chunks
             .text
@@ -79,6 +89,11 @@ pub(super) fn rest_trim(full_rest: bool) {
         if full_rest {
             cache.clear();
         } else {
+            for entry in cache.iter_mut() {
+                if let Some(chunks) = Arc::get_mut(&mut entry.chunks) {
+                    chunks.ends.shrink_to_fit();
+                }
+            }
             let mut total: usize = cache.iter().map(LogCacheEntry::retained_bytes).sum();
             while cache.len() > LOG_CACHE_MAINT_CAP || total > LOG_CACHE_MAINT_BYTES {
                 let Some(evicted) = cache.pop_front() else {
@@ -150,23 +165,38 @@ fn push_log_entry(cache: &mut VecDeque<LogCacheEntry>, entry: LogCacheEntry) {
     }
 }
 
-fn resolve_chunks(raw: &str) -> Arc<LogChunks> {
+/// Returns the byte offset of non-empty borrowed subslice `sub` inside `base` without `unsafe`,
+/// provided `base` adds at most [`SHARED_ARC_MAX_SLACK`] bytes of trimmed prefix/suffix slack.
+fn subslice_start(base: &str, sub: &str) -> Option<usize> {
+    if sub.is_empty() {
+        return None;
+    }
+    let start = sub.as_ptr().addr().checked_sub(base.as_ptr().addr())?;
+    let end = start.checked_add(sub.len())?;
+    let slice = base.get(start..end)?;
+    (std::ptr::eq(slice.as_ptr(), sub.as_ptr()) && base.len() - sub.len() <= SHARED_ARC_MAX_SLACK)
+        .then_some(start)
+}
+
+fn resolve_chunks(raw: &str, shared: Option<Arc<str>>) -> Arc<LogChunks> {
     ensure_log_rest_hook();
+    let shared_slice = shared.and_then(|arc| subslice_start(&arc, raw).map(|start| (arc, start)));
     let (len, head, mid, tail) = fingerprint(raw);
     let bytes = raw.as_bytes();
     LOG_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else {
             let mut ends = Vec::new();
             scan_chunks_from(raw, 0, &mut ends);
-            return Arc::new(LogChunks { text: Arc::from(raw), ends });
+            let (text, start) = shared_slice.unwrap_or_else(|| (Arc::from(raw), 0));
+            return Arc::new(LogChunks { text, start, ends });
         };
-        // Exact hit: O(1) sample filter followed by full byte equality (immune to address reuse).
+        // Exact hit: O(1) live-Arc identity match, or O(1) sample filter followed by full byte
+        // equality (immune to address reuse).
         if let Some(idx) = cache.iter().position(|e| {
             e.len == len
-                && e.head == head
-                && e.mid == mid
-                && e.tail == tail
-                && &*e.chunks.text == raw
+                && (shared_slice.as_ref().is_some_and(|(arc, start)| {
+                    Arc::ptr_eq(&e.chunks.text, arc) && e.chunks.start == *start
+                }) || (e.head == head && e.mid == mid && e.tail == tail && e.raw_bytes() == bytes))
         }) {
             let last = cache.len() - 1;
             if idx != last
@@ -182,19 +212,21 @@ fn resolve_chunks(raw: &str) -> Arc<LogChunks> {
             .iter()
             .enumerate()
             .filter(|(_, e)| {
-                len > e.len
-                    && e.matches_prefix(bytes)
-                    && e.chunks.text.as_bytes() == &bytes[..e.len]
+                len > e.len && e.matches_prefix(bytes) && e.raw_bytes() == &bytes[..e.len]
             })
             .max_by_key(|(_, e)| e.len)
             .map(|(i, _)| i);
-        let mut ends = if let Some(prev) = best_prefix.and_then(|idx| cache.remove(idx)) {
-            let mut prev_ends = prev.chunks.ends.clone();
-            // Pop any trailing chunk whose `start + 1024 >= prev.len` (so `cut < raw.len()`
+        let (mut ends, extended) = if let Some(prev) = best_prefix.and_then(|idx| cache.remove(idx)) {
+            let prev_len = prev.len;
+            let mut prev_ends = match Arc::try_unwrap(prev.chunks) {
+                Ok(chunks) => chunks.ends,
+                Err(chunks) => chunks.ends.clone(),
+            };
+            // Pop any trailing chunk whose `start + 1024 >= prev_len` (so `cut < raw.len()`
             // parity stays bit-for-bit identical to a full scan from byte 0).
             while let Some(&last_end) = prev_ends.last() {
                 let prev_start = if prev_ends.len() >= 2 { prev_ends[prev_ends.len() - 2] as usize } else { 0 };
-                if prev_start + 1024 >= prev.len || last_end as usize >= prev.len {
+                if prev_start + 1024 >= prev_len || last_end as usize >= prev_len {
                     prev_ends.pop();
                 } else {
                     break;
@@ -202,14 +234,17 @@ fn resolve_chunks(raw: &str) -> Arc<LogChunks> {
             }
             let resume = prev_ends.last().map_or(0, |&e| e as usize);
             scan_chunks_from(raw, resume, &mut prev_ends);
-            prev_ends
+            (prev_ends, true)
         } else {
             let mut fresh = Vec::new();
             scan_chunks_from(raw, 0, &mut fresh);
-            fresh
+            (fresh, false)
         };
-        ends.shrink_to_fit();
-        let chunks = Arc::new(LogChunks { text: Arc::from(raw), ends });
+        if !extended {
+            ends.shrink_to_fit();
+        }
+        let (text, start) = shared_slice.unwrap_or_else(|| (Arc::from(raw), 0));
+        let chunks = Arc::new(LogChunks { text, start, ends });
         push_log_entry(
             &mut cache,
             LogCacheEntry { len, head, mid, tail, chunks: Arc::clone(&chunks) },
@@ -260,13 +295,38 @@ pub fn visible<S: TimelineHost>(
     linked: bool,
     height: f32,
 ) -> El {
-    rows::<S>(p, raw, font, ink, linked, height).w_full()
+    visible_shared::<S>(p, raw, None, font, ink, linked, height)
+}
+
+/// Like [`visible`], reusing `shared` when it already backs `raw` to avoid copying large outputs.
+pub(super) fn visible_shared<S: TimelineHost>(
+    p: &Pal,
+    raw: &str,
+    shared: Option<Arc<str>>,
+    font: TextStyle,
+    ink: Color,
+    linked: bool,
+    height: f32,
+) -> El {
+    rows_shared::<S>(p, raw, shared, font, ink, linked, height).w_full()
 }
 
 /// Let a folding command stretch its virtual list past the clip's trailing
 /// margin until the open section's width is available.
 pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Color, linked: bool, height: f32) -> El {
-    render::<S>(p, raw, height, move |p, line| {
+    rows_shared::<S>(p, raw, None, font, ink, linked, height)
+}
+
+fn rows_shared<S: TimelineHost>(
+    p: &Pal,
+    raw: &str,
+    shared: Option<Arc<str>>,
+    font: TextStyle,
+    ink: Color,
+    linked: bool,
+    height: f32,
+) -> El {
+    render::<S>(p, raw, shared, height, move |p, line| {
         let line = if linked {
             super::plain::clean(line)
         } else {
@@ -286,18 +346,24 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
 
 pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
     let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
-    render::<S>(p, raw, 20.0, move |p, line| {
+    render::<S>(p, raw, None, 20.0, move |p, line| {
         let words = super::plain::linked::<S>(p, &super::plain::clean(line), crate::style::TOOL_CODE, p.danger);
         readable(p, words).selection_style(picked).w_full().min_h(20.0)
     }).w_full()
 }
 
-fn render<S: TimelineHost>(p: &Pal, raw: &str, height: f32, show: impl Fn(&Pal, &str) -> El + 'static) -> El {
+fn render<S: TimelineHost>(
+    p: &Pal,
+    raw: &str,
+    shared: Option<Arc<str>>,
+    height: f32,
+    show: impl Fn(&Pal, &str) -> El + 'static,
+) -> El {
     let raw = raw.strip_suffix('\n').unwrap_or(raw);
     if raw.len() < 2048 && raw.bytes().filter(|&b| b == b'\n').take(16).count() < 16 {
         return show(p, raw);
     }
-    let chunks = resolve_chunks(raw);
+    let chunks = resolve_chunks(raw, shared);
     let p = *p;
     let row_count = chunks.ends.len();
     col()
@@ -308,8 +374,8 @@ fn render<S: TimelineHost>(p: &Pal, raw: &str, height: f32, show: impl Fn(&Pal, 
             height * 4.0,
             |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
             move |_: &S, i| {
-                let begin = if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
-                let slice = &chunks.text[begin..chunks.ends[i] as usize];
+                let begin = chunks.start + if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
+                let slice = &chunks.text[begin..chunks.start + chunks.ends[i] as usize];
                 show(&p, slice.strip_suffix('\n').unwrap_or(slice))
             },
         )

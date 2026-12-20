@@ -57,19 +57,51 @@ pub fn page<H: AutomationsHost + 'static>(s: &H, p: &Pal, panel_sz: [f32; 2]) ->
 }
 
 fn empty_header(s: &dyn AutomationsHost, p: &Pal) -> El {
-    row()
+    let bar = row()
         .key("automations-header")
         .w_full()
         .h(48.0)
         .px(12.0)
         .gap(8.0)
         .center_y()
-        .window_drag()
         .child(s.collapsed_sidebar_slot())
-        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate());
+    if s.header_window_drag() { bar.window_drag_thresholded() } else { bar }
+}
+
+fn clear_search(s: &mut dyn AutomationsHost, tx: &mut Tx) {
+    let query = &mut s.automations_mut().query;
+    query.replace_text("");
+    query.focused = true;
+    tx.instant();
+}
+
+trait SidebarHeaderOps {
+    fn wire_new(&self, btn: IconButton) -> IconButton;
+    fn wire_search(&self, input: TextInput, has_query: bool) -> TextInput;
+}
+
+const _: Option<&dyn SidebarHeaderOps> = None;
+
+impl<H: AutomationsHost + 'static> SidebarHeaderOps for H {
+    fn wire_new(&self, btn: IconButton) -> IconButton {
+        btn.on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+    }
+
+    fn wire_search(&self, mut input: TextInput, has_query: bool) -> TextInput {
+        if has_query {
+            input = input.clear_button().on_action(|s: &mut H, tx: &mut Tx| clear_search(s, tx));
+        }
+        input.on_edit(|s: &mut H| &mut s.automations_mut().query)
+    }
 }
 
 fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool) -> El {
+    sidebar_header_inner(s, s, p, has_draft)
+}
+
+#[inline(never)]
+fn sidebar_header_inner(s: &dyn AutomationsHost, ops: &dyn SidebarHeaderOps, p: &Pal, has_draft: bool) -> El {
     let st = s.automations();
     let k = &kit(p);
     let mut title_row = row()
@@ -79,16 +111,18 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
         .pl(16.0)
         .pr(10.0)
         .center_y()
-        .window_drag()
         .child(s.collapsed_sidebar_slot())
         .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
         .child(spacer());
+    if s.header_window_drag() {
+        title_row = title_row.window_drag_thresholded();
+    }
     if has_draft {
         let new_btn = IconButton::new(&ic::PLUS)
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Large)
-            .label(t!("automations.new"))
-            .on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+            .label(t!("automations.new"));
+        let new_btn = ops.wire_new(new_btn)
             .build(k)
             .key("automations-new")
             .help(t!("automations.new"))
@@ -97,7 +131,7 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
     }
 
     // Only show the clear glyph when a query is present (packages/app/src/automations/route.tsx).
-    let mut search = TextInput::new(&st.query)
+    let search = TextInput::new(&st.query)
         .placeholder(t!("automations.search"))
         .label(t!("automations.search"))
         .leading_icon(&ic::MAGNIFYING_GLASS)
@@ -106,16 +140,7 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
         .height(28.0)
         .plain()
         .selection_style(p.field_selection);
-    if !st.query.text.is_empty() {
-        search = search.clear_button().on_action(|s: &mut H, tx: &mut Tx| {
-            let query = &mut s.automations_mut().query;
-            query.replace_text("");
-            query.focused = true;
-            tx.instant();
-        });
-    }
-    let search = search
-        .on_edit(|s: &mut H| &mut s.automations_mut().query)
+    let search = ops.wire_search(search, !st.query.text.is_empty())
         .build(k)
         .key("automations-search")
         .radius(6.0)

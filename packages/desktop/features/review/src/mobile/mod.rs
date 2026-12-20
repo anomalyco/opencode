@@ -15,7 +15,7 @@ use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, scroll_bar, 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
-use opencode_ui::style::{HOVER_FADE, INSTANT, UI, UI_MED, UI_SMALL};
+use opencode_ui::style::{HOVER_FADE, UI, UI_MED, UI_SMALL};
 use rune::{Direction, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::ScrollBar;
 use rune_kit::diff::{FileDiff, FileStatus};
@@ -502,7 +502,6 @@ fn toggle_all_button_shell(p: &Pal, empty_open: bool, touch: bool) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&GRABBER, 16.0).color(p.icon))
         .child(text(label).font(BUTTON).color(p.text).truncate().shrink().min_w(0.0))
 }
@@ -659,7 +658,6 @@ fn open_file_button_shell(p: &Pal, path: &str, touch: bool) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&ic::OPEN_FILE, 16.0).color(p.icon))
         .child(text(t!("ui.sessionReview.openFile")).font(BUTTON).color(p.text));
     if touch { button.min_w(TOUCH_TARGET_H) } else { button }

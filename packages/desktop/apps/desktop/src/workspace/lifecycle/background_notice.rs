@@ -294,6 +294,7 @@ impl Feature<App> for BackgroundNoticeFeature {
         builder.register_slot(&NOTICE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
+                .with_is_open(is_open)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view(s, p, cx)

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Za duże, by wyświetlić tutaj ({{size}})",
   "rune.search.draft": "Wersja robocza",
   "rune.search.partial": "Wyniki częściowe podczas indeksowania historii",
+  "rune.search.type": "Typ",
   "rune.send.disconnected": "Brak połączenia z serwerem OpenCode",
   "rune.send.failed": "Nie udało się wysłać",
   "rune.send.nothingSent": "Nic nie zostało wysłane",
@@ -351,5 +352,7 @@
   "rune.automations.edit.title": "Edytuj automatyzację",
   "rune.automations.edit.tooOften": "Uruchamiaj najwyżej raz na minutę",
   "rune.automations.edit.tooOftenCode": "Uruchamiaj najwyżej co 15 sekund",
-  "rune.automations.edit.yourZone": "twoja strefa czasowa ({{zone}})"
+  "rune.automations.edit.yourZone": "twoja strefa czasowa ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Wyszukuj sesje, projekty i polecenia w jednym oknie z kartami oraz zawężaj sesje do wybranego projektu.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Ujednolicone wyszukiwanie"
 }

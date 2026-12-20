@@ -298,8 +298,9 @@ pub struct Question {
     pub dot: Color,
 }
 
-/// OpenCode's default theme, which every other lays its tokens over.
+/// OpenCode's base theme for overlays and pre-merged default `oc-2` theme for startup.
 pub(crate) const THEME: &str = include_str!(concat!(env!("OUT_DIR"), "/theme.min.json"));
+const THEME_OC2: &str = include_str!(concat!(env!("OUT_DIR"), "/theme_oc2.min.json"));
 
 /// Upper bound on cached non-default [`Pal`] and [`Kit`] entries within a single theme generation.
 const MAX_PALETTE_CACHE: usize = 64;
@@ -329,6 +330,7 @@ fn lock_map<K, V>(m: &Mutex<HashMap<K, V>>) -> std::sync::MutexGuard<'_, HashMap
 }
 
 fn is_contrast(theme: usize) -> bool {
+    if theme == 0 && crate::themes::generation() == 0 { return false; }
     crate::themes::all().get(theme).is_some_and(|i| i.id == crate::themes::CONTRAST)
 }
 
@@ -423,22 +425,19 @@ pub(crate) fn parse_theme_value(v: &serde_json::Value, dark: bool) -> Result<The
 }
 
 fn default_theme(dark: bool) -> Option<Theme> {
-    crate::themes::value_for_mode(0, dark)
-        .and_then(|v| parse_theme_value(&v, dark).ok())
-        .or_else(|| crate::themes::base_theme_value().and_then(|v| parse_theme_value(v, dark).ok()))
+    if crate::themes::generation() == 0 { return Theme::from_json(THEME_OC2, dark).ok().or_else(|| Theme::from_json(THEME, dark).ok()); }
+    crate::themes::value_for_mode(0, dark).and_then(|v| parse_theme_value(&v, dark).ok()).or_else(|| Theme::from_json(THEME, dark).ok())
 }
 
 fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
+    use std::io::Write as _;
+    if theme == 0 && crate::themes::generation() == 0 { return default_theme(dark).map(|t| (t, false)); }
     if let Some(v) = crate::themes::value_for_mode(theme, dark) {
         match parse_theme_value(&v, dark) {
             Ok(t) => return Some((t, false)),
-            Err(err) => {
-                use std::io::Write as _;
-                writeln!(std::io::stderr(), "opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default").ok();
-            }
+            Err(err) => { writeln!(std::io::stderr(), "opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default").ok(); }
         }
     } else if theme > 0 {
-        use std::io::Write as _;
         writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default").ok();
     }
     default_theme(dark).map(|t| (t, true))
@@ -732,20 +731,20 @@ fn cached_by_generation<K: Copy + Eq + std::hash::Hash + 'static, V: 'static>(
     value
 }
 
+pub use crate::field_selection::{PalGuard, enter_scoped as enter};
 /// The tokens for an appearance in this thread's theme (`themes::active`), cached per theme
 /// generation and released when themes reload or unload.
 pub fn pal(dark: bool) -> Arc<Pal> {
-    let srgb = rune::theme::blends_srgb();
-    let theme = crate::themes::active();
-    let raised = crate::themes::raised_contrast();
-    let readable = crate::readability::active();
+    let (srgb, theme) = (rune::theme::blends_srgb(), crate::themes::active());
+    let (raised, readable) = (crate::themes::raised_contrast(), crate::readability::active());
+    let generation = if theme == 0 { 0 } else { crate::themes::generation() };
+    if let Some(hit) = crate::field_selection::get_scoped((theme, generation, dark, srgb, raised, readable)) { return hit; }
     let active_sel = crate::field_selection::capture(dark);
     if theme == 0 {
         return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, active_sel, |sel| {
             rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable, sel))
         });
     }
-    let generation = crate::themes::generation();
     let key = (theme, generation, dark, srgb, raised, readable, active_sel.key());
     cached_by_generation(&LOCAL_THEMED, &THEMED, key, generation, |k| k.1, || {
         rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable, active_sel))

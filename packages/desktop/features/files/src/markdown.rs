@@ -8,22 +8,23 @@ mod cache;
 mod index;
 mod pictures;
 mod quote;
+mod render;
 mod tables;
 mod virtualize;
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_code_view::CodeDocState;
-use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{markdown_mark, markdown_style};
-use opencode_ui::widgets::{diagram_frame, zoomable};
-use rune::{Direction, El, Icon, Tx, col, el, memo};
+use opencode_ui::palette::Pal;
+use opencode_ui::style::markdown_style;
+use opencode_ui::widgets::zoomable;
+use rune::{Direction, El, Icon, Tx, el};
 use rune_kit::Markdown;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use serde_json::Value;
 
 pub use actions::{
@@ -37,7 +38,6 @@ pub(crate) use pictures::FilePictures;
 pub(crate) use index::{PrebuiltPlan, precompute_plan};
 
 use crate::{FilesHost, FilesPane, SessionFiles, mermaid};
-use cache::PreparedDoc;
 
 /// Parse dialect for rendered Markdown files: enables clickable HTTP(S) URLs inside inline code
 /// spans while keeping parse caches unified across rendering, block indexing, and ⌘F search.
@@ -530,97 +530,32 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
     opts: MdSliceOpts<(Vec<Range<usize>>, rune_kit::Highlight)>,
 ) -> El {
     let md = configure_markdown_slice::<H>(
-        Markdown::borrowed(),
-        p,
-        read_w,
-        sid,
-        path,
-        base,
-        found,
-        opts.highlights,
-        opts.block_keys,
-        opts.inherited_dir,
-        opts.full_width,
+        Markdown::borrowed(), p, read_w, sid, path, base, found,
+        opts.highlights, opts.block_keys, opts.inherited_dir, opts.full_width,
     );
+    let (pal, row, diagram_shown, pane) = (*p, opts.row, opts.diagram_shown, index::pane_tag(sid, path));
     let md = match opts.pictures {
         Some(pictures) => {
-            let pal = *p;
-            let pictures_read = pictures.clone();
-            let base_read = Rc::clone(base);
-            let base_frame = Rc::clone(base);
-            let sid_frame = sid.to_owned();
-            let path_frame = path.to_owned();
-            let scope = opts.row;
-            let seen = RefCell::new(FxHashMap::<(String, String), usize>::default());
-            md.images(move |src| pictures_read.read(&base_read, src))
-                .image_frame(move |img, f| {
-                    let nth = {
-                        let mut seen = seen.borrow_mut();
-                        let n = seen.entry((f.src.to_owned(), f.alt.to_owned())).or_insert(0);
-                        *n += 1;
-                        *n - 1
-                    };
-                    let id = format!("file-md-image:{sid_frame}:{path_frame}:{scope}:{}:{}:{nth}", f.src, f.alt);
-                    if pictures.is_viewing(&id) {
-                        return el().w_full().child(img.key("image-viewer-held").opacity(0.0));
-                    }
-                    let Some((dir, resolved_src)) = pictures.resolve(&base_frame, f.src) else {
-                        return img;
-                    };
-                    let name = if f.alt.is_empty() {
-                        opencode_i18n::t!("ui.imagePreview.alt").to_owned()
-                    } else {
-                        f.alt.to_owned()
-                    };
-                    let fallback = f.image.clone();
-                    let card = img.key("img").matched(id.clone()).token_motion(pictures.flight()).label(name.clone());
+            let (md, state) = render::prepare_image_binding(md, pictures, base, sid, path, row);
+            md.image_frame(move |img, f| match render::prepare_image_frame(&state, img, f.src, f.alt, f.image) {
+                render::ImageFrameOut::Done(out) => out,
+                render::ImageFrameOut::Zoom { card, id, name, dir, resolved_src, fallback } => {
                     el().w_full().child(zoomable(&pal, card, move |s: &mut H, tx| {
                         s.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
                     }))
-                })
+                }
+            })
         }
         None => md,
     };
-    let pal = *p;
-    let diagram_style = Rc::new(markdown_style(p, p.text, read_w));
-    let pane = index::pane_tag(sid, path);
-    let row = opts.row;
-    let diagram_shown = opts.diagram_shown;
-    let diagram_key = (
-        pal.theme,
-        pal.generation,
-        pal.dark,
-        pal.forced,
-        pal.readable,
-        opencode_ui::readability::stamp(),
-        opencode_i18n::locale().id(),
-        pane,
-        row,
-        diagram_shown,
-    );
-    let md = md
-        .diagram_frame(move |card, d| {
-            let wrap = diagram_frame(card);
-            if d.open {
-                return wrap;
-            }
-            let id = mermaid::Scope::Fence { pane, row, index: d.index }.id(d.source);
-            mermaid::preview::<H>(
-                &pal,
-                wrap.label_static(opencode_i18n::t!("rune.diagram.openFullSize")),
-                id,
-                diagram_shown,
-                Rc::from(d.source),
-                Rc::clone(&diagram_style),
-            )
-        })
-        .diagram_frame_key(diagram_key);
-    let built = md.build_str(&kit(p), src);
-    if opts.join_outer_selection {
-        built.selection_group(false)
-    } else {
-        built
-    }
+    let diagram_style = render::diagram_style(p, read_w);
+    let md = md.diagram_frame(move |card, d| match render::prepare_diagram_frame(card, d.open, pane, row, d.index, d.source) {
+        render::DiagramFrameOut::Done(out) => out,
+        render::DiagramFrameOut::Preview { card, id } => {
+            mermaid::preview::<H>(&pal, card, id, diagram_shown, Rc::from(d.source), Rc::clone(&diagram_style))
+        }
+    });
+    render::finish_markdown_slice(md, p, pane, row, diagram_shown, src, opts.join_outer_selection)
 }
 
 /// The rendered file: the replies' Markdown in a reading column that scrolls, its links
@@ -642,133 +577,17 @@ pub fn rendered<H: FilesHost + 'static>(
     paths: Option<&super::code_paths::CodePaths>,
     page: bool,
 ) -> El {
-    let shown = view.map_or_else(PropertiesShown::default, |v| v.properties);
-    let frame = ReadFrame { page, width: s.files().read_width };
-    let prepared = cache::prepare_doc(sid, path, doc.keys_rev, doc.rev, doc.text());
-
-    let (body, virtual_slot) = match prepared {
-        PreparedDoc::Virtual(slot) => {
-            if let Some(v) = view {
-                v.bind_slot(slot.slot_id);
-            }
-            if slot.doc.math && let Some(m) = s.math_client() {
-                m.hold();
-            }
-            let body = virtualize::build_body::<H>(p, sid, path, shown, paths, &slot, frame);
-            (body, Some(slot))
-        }
-        PreparedDoc::Eager(eager) => {
-            if let Some(v) = view {
-                v.bind_slot(eager.slot_id);
-            }
-            if eager.math && let Some(m) = s.math_client() {
-                m.hold();
-            }
-            let memo_key = &eager.memo_key;
-            let math_ver = eager.math.then(|| math_key_version_tracked(memo_key));
-            let find = view.filter(|_| doc.find_open());
-            let active = find.map(|v| v.active);
-            let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
-            let pal_ver = (p.theme, p.generation, p.dark, p.forced, p.readable);
-            let pictures = if eager.images { FilePictures::new(s, sid) } else { None };
-            let pictures_ver = pictures
-                .as_ref()
-                .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
-            let diagram_shown = shown_diagram(s, doc.text());
-            let a11y_active = opencode_ui::style::a11y_active();
-            let read_w = match frame.width {
-                ReadWidth::Column => READ_W,
-                // No settled-width tracking here as virtualized files have: the scroller's last
-                // laid-out width is close enough to size tables and diagrams.
-                ReadWidth::Full => cache::compute_read_width(
-                    rune::memo::layout_with(&scroll_key(sid, path), |r| r[2]).unwrap_or(0.0),
-                    frame,
-                ),
-            };
-            let body = memo(
-                memo_key,
-                (
-                    doc.keys_rev,
-                    doc.rev,
-                    pal_ver,
-                    opencode_ui::readability::stamp(),
-                    opencode_i18n::locale().id(),
-                    crate::link_tip::version(),
-                    (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
-                    find_ver,
-                    paths.map(|c| c.rev),
-                    shown,
-                    pictures_ver,
-                    (diagram_shown, math_ver, a11y_active, (read_w.to_bits(), frame.width)),
-                ),
-                || {
-                    let split = crate::frontmatter::split(doc.text());
-                    let base: Rc<str> = Rc::from(opencode_kit::path::parent(path));
-                    let found: Rc<FxHashSet<String>> = Rc::new(
-                        paths
-                            .map(|c| c.found().map(str::to_owned).collect())
-                            .unwrap_or_default(),
-                    );
-                    let src: &str = &split.body;
-                    let marks: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = find
-                        .map(|v| {
-                            v.matches
-                                .iter()
-                                .enumerate()
-                                .map(|(i, r)| (r.clone(), markdown_mark(p, i, Some(i) == active)))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let hkeys = eager
-                        .headings
-                        .iter()
-                        .map(|h| (h.body_offset as usize, heading_key(&h.slug)))
-                        .collect();
-                    let build = || {
-                        build_markdown_slice::<H>(
-                            p,
-                            read_w,
-                            sid,
-                            path,
-                            &base,
-                            &found,
-                            src,
-                            MdSliceOpts {
-                                highlights: marks,
-                                block_keys: hkeys,
-                                inherited_dir: None,
-                                join_outer_selection: false,
-                                pictures,
-                                row: 0,
-                                diagram_shown,
-                                full_width: frame.width == ReadWidth::Full,
-                            },
-                        )
-                    };
-                    let text = if eager.math {
-                        rune_kit::math::collect(memo_key, build)
-                    } else {
-                        build()
-                    }
-                    .key(flat_scope_key(sid, path));
-                    let text = if a11y_active {
-                        text.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring()
-                    } else {
-                        text
-                    };
-                    // Always wrap `text` so `memo`'s root key never overwrites `flat_scope_key`.
-                    match eager.properties.as_deref() {
-                        Some(list) => col()
-                            .w_full()
-                            .child(crate::frontmatter::view::<H>(p, sid, path, list, shown))
-                            .child(text),
-                        None => col().w_full().child(text),
-                    }
-                },
-            );
-            (body, None)
-        }
-    };
-
-    virtualize::wrap_scroller::<H>(p, sid, path, body, virtual_slot.as_ref(), frame)
+    render::rendered_inner(
+        s,
+        p,
+        render::RenderedArgs { sid, path, doc, view, paths, page },
+        &render::RenderedHooks {
+            build_virtual: &|shown, slot, frame| virtualize::build_body::<H>(p, sid, path, shown, paths, slot, frame),
+            build_slice: &|read_w, base, found, src, opts| {
+                build_markdown_slice::<H>(p, read_w, sid, path, base, found, src, opts)
+            },
+            frontmatter: &|list, shown| crate::frontmatter::view::<H>(p, sid, path, list, shown),
+            wrap_scroller: &|body, slot, frame| virtualize::wrap_scroller::<H>(p, sid, path, body, slot, frame),
+        },
+    )
 }

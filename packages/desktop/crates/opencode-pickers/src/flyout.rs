@@ -10,7 +10,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Align, Color, El, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Key, KeyEvent, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::hover::ModelHover;
@@ -57,7 +57,7 @@ pub fn anchor<S: PickerHost>(s: &S, key: &str) -> Option<El> {
 fn active_option_key_in(pk: &Pickers) -> Option<String> {
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
-    let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
+    let model = pk.catalog.models.find_first_key(flyout)?;
     Some(match i {
         0 => "effort-default".to_owned(),
         i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
@@ -65,22 +65,90 @@ fn active_option_key_in(pk: &Pickers) -> Option<String> {
 }
 
 /// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-default`,
-/// `effort-<variant>`, or `effort-favorite`), wired as `active_descendant` on `#picker-search`
-/// so VoiceOver and UI Automation announce flyout navigation while focus remains in the search box.
+/// `effort-<variant>`, or `effort-favorite`), wired as `active_descendant` on `#effort-flyout`
+/// while keyboard focus sits on the flyout `menu`.
 #[inline]
 pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
     active_option_key_in(s.pickers())
 }
 
-/// The flyout, when one is open.
-pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
+mod flyout_ops {
+    use opencode_ui::palette::Pal;
+    use opencode_ui::popover::{self as pop, MENU};
+    use rune::{El, Tx};
+
+    use super::super::hover::{self, ModelHover};
+    use super::super::{PickerHost, PickerItems, Pickers};
+    use super::EffortFlyout;
+
+    pub(super) struct ItemSpec<'a> {
+        pub(super) lit: Option<&'a str>,
+        pub(super) id: &'a str,
+        pub(super) role: &'static str,
+        pub(super) checked: Option<bool>,
+        pub(super) label: &'a str,
+        pub(super) end: El,
+    }
+
+    pub(super) enum ItemAction {
+        ChooseEffort { key: String, effort: String },
+        ToggleFavorite { key: String },
+    }
+
+    pub(super) trait FlyoutOps {
+        fn pickers(&self) -> &Pickers;
+        fn picker_items(&self) -> PickerItems;
+        fn model_effort(&self, key: &str) -> Option<String>;
+        fn model_budget(&self, key: &str) -> Option<(String, bool)>;
+        fn item(&self, p: &Pal, spec: ItemSpec<'_>, action: ItemAction) -> El;
+        fn surface(&self, p: &Pal, label: &'static str) -> El;
+        fn wire_menu(&self, menu: El) -> El;
+        fn wrap_flyout(&self, menu: El) -> El;
+    }
+
+    const _: Option<&dyn FlyoutOps> = None;
+
+    impl<S: PickerHost> FlyoutOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
+        fn model_effort(&self, key: &str) -> Option<String> { <S as PickerHost>::model_effort(self, key) }
+        fn model_budget(&self, key: &str) -> Option<(String, bool)> { <S as PickerHost>::model_budget(self, key) }
+        fn item(&self, p: &Pal, spec: ItemSpec<'_>, action: ItemAction) -> El {
+            super::item::<S>(p, spec, move |s: &mut S, tx: &mut Tx| {
+                match &action {
+                    ItemAction::ChooseEffort { key, effort } => s.choose_effort(key, effort, tx),
+                    ItemAction::ToggleFavorite { key } => {
+                        tx.instant();
+                        // The row moves between Favorites and its group, so the flyout would be left beside nothing.
+                        s.toggle_favorite(key, true);
+                        s.model_flyout_dismissed(tx);
+                    }
+                }
+            })
+        }
+        fn surface(&self, p: &Pal, label: &'static str) -> El { pop::surface::<S>(p, MENU, "effort-flyout", label) }
+        fn wire_menu(&self, menu: El) -> El {
+            menu.on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
+                if !focused && <S as PickerHost>::pickers(s).hover.option().is_some() {
+                    s.pickers_mut().hover.clear_option();
+                    tx.instant();
+                }
+            })
+            .on_key(super::menu_key::<S>)
+        }
+        fn wrap_flyout(&self, menu: El) -> El { hover::flyout::<S>(menu) }
+    }
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
     let pk = s.pickers();
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     if !s.picker_items().iter().any(|it| it.key == flyout) {
         return None;
     }
-    let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
-    let keyed = active_option_key(s);
+    let model = pk.catalog.models.find_first_key(flyout)?;
+    let keyed = active_option_key_in(pk);
     let lit = keyed.as_deref().or_else(|| pk.hover.lit());
     let now = s.model_effort(flyout).unwrap_or_default();
     let mut list = col().key("effort-options").w_full().py(MENU.inset);
@@ -100,7 +168,8 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
         let check = icon(&ic::CHECK, pop::SLOT).color(p.icon);
         let indicator = row().key("indicator").size(pop::SLOT, pop::SLOT).center().children(is_checked.then_some(check));
         let key = flyout.to_owned();
-        list = list.child(item::<S>(p, lit, &id, "menuitemradio", Some(is_checked), &label, indicator, move |s: &mut S, tx: &mut Tx| s.choose_effort(&key, &effort, tx)));
+        let spec = flyout_ops::ItemSpec { lit, id: &id, role: "menuitemradio", checked: Some(is_checked), label: &label, end: indicator };
+        list = list.child(s.item(p, spec, flyout_ops::ItemAction::ChooseEffort { key, effort }));
     }
     list = list.child(separator(p, "effort-separator"));
     let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
@@ -108,12 +177,8 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + opencode_ui::keycap::chord_width(&fav_caps, opencode_ui::keycap::Size::Sm));
     let key = flyout.to_owned();
     let fav_lit = lit == Some("effort-favorite");
-    list = list.child(item::<S>(p, lit, "effort-favorite", "menuitem", None, favorite, keycaps(p, fav_caps, fav_lit), move |s: &mut S, tx: &mut Tx| {
-        tx.instant();
-        // The row moves between Favorites and its group, so the flyout would be left beside nothing.
-        s.toggle_favorite(&key, true);
-        s.model_flyout_dismissed(tx);
-    }));
+    let fav_spec = flyout_ops::ItemSpec { lit, id: "effort-favorite", role: "menuitem", checked: None, label: favorite, end: keycaps(p, fav_caps, fav_lit) };
+    list = list.child(s.item(p, fav_spec, flyout_ops::ItemAction::ToggleFavorite { key }));
     list = list.child(separator(p, "details-separator"));
     let context = pk.catalog.limits.get(&model.key).copied().unwrap_or(0);
     let summary = opencode_i18n::t!("model.details.summary", provider = &*model.group, context = compact(context));
@@ -123,7 +188,18 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
         .map_or(MAX_W, |r| MAX_W.min((r[2] - 2.0 * MARGIN).max(0.0)));
     let flyout_w = flyout_w.ceil().clamp(W.min(max_w), max_w);
     list = list.child(details(p, model, summary));
-    let menu = super::hover::flyout::<S>(pop::surface::<S>(p, MENU, "effort-flyout", opencode_i18n::t!("ui.promptInput.chooseVariant")).w(flyout_w).child(list));
+    let mut menu = s.wire_menu(
+        s.surface(p, opencode_i18n::t!("ui.promptInput.chooseVariant"))
+            .w(flyout_w)
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .focus_return("picker-search"),
+    );
+    if let Some(id) = keyed {
+        menu = menu.active_descendant(id);
+    }
+    let menu = s.wrap_flyout(menu.child(list));
     let mut placed = menu.anchored("effort-anchor", Side::Right, Align::Start, GAP).anchored_round();
     // Match Official `placeFlyout` (`select-dialog-machine.ts:554-572`): keep full flyout width
     // and slide inward over the dialog layer when neither side has room (instead of shrinking
@@ -132,6 +208,44 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
         placed = placed.offset(dx, 0.0).offset_motion(rune::Anim::INSTANT);
     }
     Some(placed)
+}
+
+/// The flyout, when one is open.
+pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
+    view_inner(s, p)
+}
+
+/// Routes keys while `#effort-flyout` holds focus: picker/flyout navigation runs first, and plain
+/// typing or Backspace/Delete returns focus to `#picker-search` so filtering works identically.
+fn menu_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let ext = tx.key_modifier_state();
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo && !ext.hyper() && !ext.xkb_meta();
+    if s.pickers().hover.is_composing() {
+        return plain;
+    }
+    if s.picker_key(ev, tx) {
+        return true;
+    }
+    let typing = plain
+        && match &ev.key {
+            Key::Text(t) => !t.is_empty() && !t.chars().any(char::is_control),
+            Key::Backspace | Key::Delete => true,
+            _ => false,
+        };
+    if typing {
+        if s.pickers().hover.option().is_some() {
+            s.flyout_event(super::hover::machine::Event::Keyboard { id: None }, tx);
+            s.pickers_mut().hover.suppress_reopen();
+        }
+        let pk = s.pickers_mut();
+        pk.search.focused = true;
+        pk.search.key(ev, None);
+        pk.query_changed();
+        tx.focus("picker-search", false);
+        tx.instant();
+        return true;
+    }
+    s.picker_search_key(ev, tx)
 }
 
 /// Horizontal slide needed when neither side of `"effort-anchor"` fits `w` inside the dialog
@@ -162,14 +276,10 @@ fn slide_inward_dx(w: f32) -> Option<f32> {
 /// corners, on the hover overlay while the pointer is on it, inside the flyout's 2 pt inset.
 fn item<S: PickerHost>(
     p: &Pal,
-    lit: Option<&str>,
-    id: &str,
-    role: &'static str,
-    checked: Option<bool>,
-    label: &str,
-    end: El,
+    spec: flyout_ops::ItemSpec<'_>,
     press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    let flyout_ops::ItemSpec { lit, id, role, checked, label, end } = spec;
     let option = id.to_owned();
     let lit = lit == Some(id);
     let mut r = row().key(id.to_owned()).role(role).label(label.to_owned()).h(MENU.row_h).w_full().pl(MENU.pad_l).pr(MENU.pad_r).gap(8.0).center_y().radius(MENU.row_radius)

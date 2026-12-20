@@ -49,7 +49,7 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn touch_browser(&self);
     fn browser_cell(&self) -> CellStamp;
     fn effective_browser_cell(&self) -> CellStamp;
-    fn absorb_cdp_only_bump(&self, pre_ver: u64, post_ver: u64);
+    fn absorb_non_semantic_bump(&self, pre_ver: u64, post_ver: u64);
 
     // --- Feature StateSlots access ---
 

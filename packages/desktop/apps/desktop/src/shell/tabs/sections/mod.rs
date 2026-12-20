@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use model::{Doc, Drop, Entry, Laid, Section};
 pub use opencode_runtime::sections::{drag, model, naming, select};
 pub use ops::{
-    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press, hide,
+    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press,
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
     reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
 };
@@ -448,6 +448,16 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
             .then_with(|| a.0.cmp(&b.0))
     });
     g
+}
+
+/// Group by Project's groups in `shown`'s order, in either sort: the groups not shown stay
+/// just above the shown group they were above in `group_order`. Saved.
+pub(crate) fn order_groups(s: &mut App, shown: &[String]) {
+    let order = model::merged_order(&state(s).group_order, shown);
+    if order != state(s).group_order {
+        state_mut(s).group_order = order;
+        save(s);
+    }
 }
 
 /// The tabs as listed, a folded section's hidden (⌘1–9 and ⇧-click run through these).

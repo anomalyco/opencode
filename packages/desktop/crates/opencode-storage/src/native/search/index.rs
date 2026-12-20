@@ -2,7 +2,7 @@
 //! committed entity on a later writer turn. Reading, replacing and acknowledging that exact
 //! revision share a transaction, so deleting or resending cannot resurrect stale postings.
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,9 @@ use crate::native::{boot_record::session_of, schema, sql};
 const DIRTY: &str = "rune.search.dirty";
 const SNIPPET_BYTES: usize = 400;
 const SNIPPET_ZSTD_LEVEL: i32 = 1;
+/// Maximum retained capacity of `FtsScratch::compress_buf` between FTS5 batches
+/// (`SNIPPET_BYTES` is 400 B, so normal compressed frames stay well under 1 KiB).
+const MAX_COMPRESS_BUF_CAP: usize = 8 << 10;
 /// Maximum byte length where an equal `snippet_zstd` guarantees the indexed text was not truncated
 /// (`floor_char_boundary(400)` is always `>= 397` for any valid UTF-8 string longer than 400 B).
 const EXACT_SNIPPET_MAX: usize = SNIPPET_BYTES - 4;
@@ -25,34 +28,86 @@ const MAX_BATCH_OPS: usize = 64;
 /// or fast outbox put+delete); refresh its `updated_at` at most once per minute (or from `<= 0`).
 const DIRTY_TOUCH_COOLDOWN_MS: i64 = 60_000;
 
-/// In-memory hashes of already-indexed bodies on the writer thread so incremental updates (new
-/// turns appended to a session copy, or caret/attachment edits on a draft whose words did not
-/// change) avoid deleting and re-inserting unchanged rows in `search_fts` and `search_meta`.
+/// Reusable zstd contexts and output buffer lent to `FtsWriter` across FTS5 indexing batches so
+/// consecutive transactions avoid repeated C heap allocations. Kept separate from `IndexEntries`
+/// so `consume` can borrow cached hashes immutably while `FtsWriter` holds `&mut FtsScratch`.
+#[derive(Default)]
+struct FtsScratch {
+    compressor: Option<zstd::bulk::Compressor<'static>>,
+    compress_buf: Vec<u8>,
+    decompressor: super::SnippetDecompressor,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MsgKind { User, Assistant }
+
+impl MsgKind {
+    fn parse(s: &str) -> Option<Self> {
+        match s { "user" => Some(Self::User), "assistant" => Some(Self::Assistant), _ => None }
+    }
+    fn as_str(self) -> &'static str {
+        match self { Self::User => "user", Self::Assistant => "assistant" }
+    }
+}
+
+#[derive(Default)]
+struct SessionHashes {
+    user: HashMap<String, u64>,
+    assistant: HashMap<String, u64>,
+}
+
+impl SessionHashes {
+    fn map(&self, k: MsgKind) -> &HashMap<String, u64> {
+        match k { MsgKind::User => &self.user, MsgKind::Assistant => &self.assistant }
+    }
+    fn map_mut(&mut self, k: MsgKind) -> &mut HashMap<String, u64> {
+        match k { MsgKind::User => &mut self.user, MsgKind::Assistant => &mut self.assistant }
+    }
+    fn count(&self) -> usize { self.user.len() + self.assistant.len() }
+}
+
+#[derive(Default)]
+struct IndexEntries {
+    singles: HashMap<String, u64>,
+    sessions: HashMap<String, SessionHashes>,
+}
+
+/// In-memory hashes of already-indexed bodies and reusable zstd scratch state on the writer thread
+/// so incremental updates (new turns appended to a session copy, or caret/attachment edits on a
+/// draft whose words did not change) avoid deleting and re-inserting unchanged rows in
+/// `search_fts` and `search_meta`, and consecutive batches reuse the same zstd contexts.
 #[derive(Default)]
 pub(crate) struct IndexCache {
     tuned: bool,
     yielded_last: bool,
-    singles: HashMap<String, u64>,
-    sessions: HashMap<(String, String), HashMap<(String, String), u64>>,
+    entries: IndexEntries,
+    scratch: FtsScratch,
 }
 
 impl IndexCache {
-    /// Releases in-memory body hashes when the writer enters idle collection or receives
-    /// `Cmd::ShrinkMemory`, keeping `tuned` intact so subsequent batches skip pragma checks.
+    /// Releases in-memory body hashes and cached zstd contexts/scratch when the writer enters idle
+    /// collection, reopens, or receives `Cmd::ShrinkMemory`, keeping `tuned` intact so subsequent
+    /// batches skip pragma checks.
     pub(crate) fn clear_entries(&mut self) {
-        if self.singles.capacity() > 0 {
-            self.singles = HashMap::new();
+        if self.entries.singles.capacity() > 0 {
+            self.entries.singles = HashMap::new();
         }
-        if self.sessions.capacity() > 0 {
-            self.sessions = HashMap::new();
+        if self.entries.sessions.capacity() > 0 {
+            self.entries.sessions = HashMap::new();
         }
+        self.scratch.compressor = None;
+        if self.scratch.compress_buf.capacity() > 0 {
+            self.scratch.compress_buf = Vec::new();
+        }
+        self.scratch.decompressor = super::SnippetDecompressor::Idle;
     }
 }
 
 enum CacheUpdate {
+    Noop,
     Single(String, Option<u64>),
-    Session((String, String), HashMap<(String, String), u64>),
-    RemoveSession((String, String)),
+    Session { key: String, removed: Vec<(String, MsgKind)>, upserted: Vec<(String, MsgKind, u64)> },
+    RemoveSession(String),
 }
 
 struct SingleEntity<'a> {
@@ -100,33 +155,53 @@ impl SeqBatch {
     }
 }
 
-struct FtsWriter<'a> {
-    tx: &'a Connection,
+struct FtsWriter<'tx, 'scratch> {
+    tx: &'tx Connection,
     tuned: bool,
     seq: SeqBatch,
     ops: usize,
-    compressor: Option<zstd::bulk::Compressor<'static>>,
-    compress_buf: Vec<u8>,
-    decompressor: super::SnippetDecompressor,
+    scratch: &'scratch mut FtsScratch,
 }
 
-impl<'a> FtsWriter<'a> {
-    fn new(tx: &'a Connection, tuned: bool) -> Self {
+impl Drop for FtsWriter<'_, '_> {
+    fn drop(&mut self) {
+        self.scratch.compress_buf.clear();
+        if self.scratch.compress_buf.capacity() > MAX_COMPRESS_BUF_CAP {
+            self.scratch.compress_buf = Vec::new();
+        }
+        if matches!(self.scratch.decompressor, super::SnippetDecompressor::Failed) {
+            self.scratch.decompressor = super::SnippetDecompressor::Idle;
+        }
+    }
+}
+
+impl<'tx, 'scratch> FtsWriter<'tx, 'scratch> {
+    fn new(tx: &'tx Connection, tuned: bool, scratch: &'scratch mut FtsScratch) -> Self {
         Self {
             tx,
             tuned,
             seq: SeqBatch::default(),
             ops: 0,
-            compressor: None,
-            compress_buf: Vec::new(),
-            decompressor: super::SnippetDecompressor::default(),
+            scratch,
         }
     }
 
     fn snippet_matches(&mut self, old_snip: &[u8], body: &str) -> bool {
-        self.decompressor
+        self.scratch
+            .decompressor
             .decompress(old_snip)
             .is_some_and(|b| b == snippet_of(body).as_bytes())
+    }
+
+    fn snippet_matches_row(&mut self, id: i64, body: &str) -> rusqlite::Result<bool> {
+        let tx = self.tx;
+        let decompressor = &mut self.scratch.decompressor;
+        let snippet = snippet_of(body).as_bytes();
+        Ok(tx
+            .prepare_cached("SELECT snippet_zstd FROM search_meta WHERE id = ?1")?
+            .query_row([id], |r| Ok(decompressor.decompress(r.get_ref(0)?.as_blob()?).is_some_and(|b| b == snippet)))
+            .optional()?
+            .unwrap_or(false))
     }
 
     fn prepare_write(&mut self) -> rusqlite::Result<()> {
@@ -153,9 +228,9 @@ impl<'a> FtsWriter<'a> {
         let id = self.seq.alloc(self.tx, now)?;
         let src = snippet_of(body).as_bytes();
         let bound = zstd::zstd_safe::compress_bound(src.len());
-        self.compress_buf.clear();
-        self.compress_buf.reserve(bound);
-        let compressor = match &mut self.compressor {
+        self.scratch.compress_buf.clear();
+        self.scratch.compress_buf.reserve(bound);
+        let compressor = match &mut self.scratch.compressor {
             Some(c) => c,
             slot => slot.insert(
                 zstd::bulk::Compressor::new(SNIPPET_ZSTD_LEVEL)
@@ -163,9 +238,9 @@ impl<'a> FtsWriter<'a> {
             ),
         };
         let written = compressor
-            .compress_to_buffer(src, &mut self.compress_buf)
+            .compress_to_buffer(src, &mut self.scratch.compress_buf)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-        let compressed = &self.compress_buf[..written];
+        let compressed = &self.scratch.compress_buf[..written];
         self.tx
             .prepare_cached("INSERT INTO search_meta(id,server,session_id,project_dir,message_id,kind,archived,updated_ms,title,snippet_zstd) VALUES (?1,?2,?3,'',?4,?5,0,?6,'',?7)")?
             .execute(params![id, server, session, entity, kind, now, compressed])?;
@@ -470,8 +545,8 @@ pub(crate) fn step(c: &mut Connection, urgent: &Arc<AtomicU64>, cache: &mut Inde
 }
 
 fn replace_single(
-    writer: &mut FtsWriter<'_>,
-    cache: &IndexCache,
+    writer: &mut FtsWriter<'_, '_>,
+    entries: &IndexEntries,
     meta: SingleEntity<'_>,
     old: Option<(i64, Vec<u8>)>,
     body: Option<&str>,
@@ -481,7 +556,7 @@ fn replace_single(
     let unchanged = match (&old, body, hash) {
         (None, None, _) => true,
         (Some((_, old_snip)), Some(text), Some(h)) => {
-            cache.singles.get(meta.dirty_key) == Some(&h)
+            entries.singles.get(meta.dirty_key) == Some(&h)
                 || (text.len() <= EXACT_SNIPPET_MAX && writer.snippet_matches(old_snip, text))
         }
         _ => false,
@@ -497,32 +572,124 @@ fn replace_single(
     Ok(CacheUpdate::Single(meta.dirty_key.to_owned(), hash))
 }
 
-fn assistant_text(parts: &[opencode_kit::model::Part]) -> Cow<'_, str> {
-    use opencode_kit::model::Part;
-    let mut texts = parts.iter().filter_map(|p| match p {
-        Part::Text { text } => Some(text.as_cow()),
-        _ => None,
-    });
-    let Some(first) = texts.next() else {
-        return Cow::Borrowed("");
-    };
-    let Some(second) = texts.next() else {
-        return first;
-    };
-    let rest: Vec<_> = texts.collect();
-    let total = first.len() + 1 + second.len() + rest.iter().map(|t| 1 + t.len()).sum::<usize>();
-    let mut out = String::with_capacity(total);
-    out.push_str(&first);
-    out.push('\n');
-    out.push_str(&second);
-    for t in rest {
-        out.push('\n');
-        out.push_str(&t);
-    }
-    Cow::Owned(out)
+#[derive(Clone, Copy)]
+struct DesiredEntry {
+    id: (usize, usize),
+    kind: MsgKind,
+    hash: u64,
+    body: Option<(usize, usize)>,
 }
 
-fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: i64) -> rusqlite::Result<CacheUpdate> {
+fn index_session(
+    writer: &mut FtsWriter<'_, '_>,
+    entries: &IndexEntries,
+    key: &str,
+    server: &str,
+    session: &str,
+    now: i64,
+) -> rusqlite::Result<CacheUpdate> {
+    use opencode_kit::model::preview;
+    let tx = writer.tx;
+    let prev = entries.sessions.get(key);
+    let hint = prev.map_or(0, SessionHashes::count);
+    let mut existing_buf = String::with_capacity(hint.saturating_mul(36));
+    let mut existing_rows: Vec<(usize, usize, MsgKind, i64)> = Vec::with_capacity(hint.saturating_add(usize::from(hint > 0)));
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id, message_id, kind FROM search_meta WHERE server=?1 AND session_id=?2 AND kind IN ('user','assistant')",
+        )?;
+        let mut rows = stmt.query([server, session])?;
+        while let Some(r) = rows.next()? {
+            let Some(kind) = MsgKind::parse(r.get_ref(2)?.as_str()?) else { continue };
+            let start = existing_buf.len();
+            existing_buf.push_str(r.get_ref(1)?.as_str()?);
+            existing_rows.push((start, existing_buf.len(), kind, r.get(0)?));
+        }
+    }
+    let mut existing: HashMap<(&str, MsgKind), i64> = HashMap::with_capacity(existing_rows.len());
+    for &(start, end, kind, row_id) in &existing_rows {
+        existing.insert((&existing_buf[start..end], kind), row_id);
+    }
+    let mut id_buf = String::with_capacity(if existing_buf.is_empty() { 0 } else { existing_buf.len().saturating_add(64) });
+    let mut body_buf = String::new();
+    let mut desired: Vec<DesiredEntry> = Vec::with_capacity(if existing_rows.is_empty() { 0 } else { existing_rows.len().saturating_add(1) });
+    let valid = tx
+        .prepare_cached("SELECT data FROM cache WHERE key=?1 AND version BETWEEN ?2 AND ?3")?
+        .query_row(params![key, preview::MIN_VERSION, preview::VERSION], |r| {
+            let bytes = r.get_ref(0)?.as_blob()?;
+            Ok(preview::for_each_search_body(bytes, &mut |msg_id, is_user, body| {
+                if body.is_empty() { return; }
+                let kind = if is_user { MsgKind::User } else { MsgKind::Assistant };
+                let hash = twox_hash::XxHash3_64::oneshot(body.as_bytes());
+                let warm_hit = existing.contains_key(&(msg_id, kind))
+                    && prev.and_then(|m| m.map(kind).get(msg_id)) == Some(&hash);
+                let id_start = id_buf.len();
+                id_buf.push_str(msg_id);
+                let body = (!warm_hit).then(|| {
+                    let start = body_buf.len();
+                    body_buf.push_str(body);
+                    (start, body_buf.len())
+                });
+                desired.push(DesiredEntry { id: (id_start, id_buf.len()), kind, hash, body });
+            }))
+        })
+        .optional()?
+        .unwrap_or(false);
+    if !valid {
+        for row_id in existing.into_values() { writer.remove(row_id)?; }
+        return Ok(if prev.is_some() { CacheUpdate::RemoveSession(key.to_owned()) } else { CacheUpdate::Noop });
+    }
+    let mut seen_pos: HashMap<(&str, MsgKind), usize> = HashMap::with_capacity(desired.len());
+    let mut unique_len = 0usize;
+    for i in 0..desired.len() {
+        let item = desired[i];
+        let mk = (&id_buf[item.id.0..item.id.1], item.kind);
+        if let Some(&pos) = seen_pos.get(&mk) {
+            desired[pos] = item;
+        } else {
+            seen_pos.insert(mk, unique_len);
+            desired[unique_len] = item;
+            unique_len += 1;
+        }
+    }
+    desired.truncate(unique_len);
+    for (&mk, &row_id) in &existing {
+        if !seen_pos.contains_key(&mk) { writer.remove(row_id)?; }
+    }
+    let mut removed = Vec::new();
+    if let Some(prev_map) = prev {
+        for kind in [MsgKind::User, MsgKind::Assistant] {
+            for id in prev_map.map(kind).keys() {
+                if !seen_pos.contains_key(&(id.as_str(), kind)) { removed.push((id.clone(), kind)); }
+            }
+        }
+    }
+    let last_idx = desired.len().saturating_sub(1);
+    let mut upserted = Vec::with_capacity(if prev.is_none() { desired.len() } else { 0 });
+    for (idx, item) in desired.into_iter().enumerate() {
+        let Some((bs, be)) = item.body else { continue };
+        let msg_id = &id_buf[item.id.0..item.id.1];
+        let body = &body_buf[bs..be];
+        let old_id = existing.get(&(msg_id, item.kind)).copied();
+        let unchanged = match old_id {
+            Some(row_id) => (body.len() <= EXACT_SNIPPET_MAX || idx < last_idx) && writer.snippet_matches_row(row_id, body)?,
+            None => false,
+        };
+        if !unchanged {
+            if let Some(row_id) = old_id { writer.remove(row_id)?; }
+            writer.insert(server, session, msg_id, item.kind.as_str(), body, now)?;
+        }
+        if prev.and_then(|m| m.map(item.kind).get(msg_id)) != Some(&item.hash) {
+            upserted.push((msg_id.to_owned(), item.kind, item.hash));
+        }
+    }
+    if prev.is_some() && removed.is_empty() && upserted.is_empty() {
+        return Ok(CacheUpdate::Noop);
+    }
+    Ok(CacheUpdate::Session { key: key.to_owned(), removed, upserted })
+}
+
+fn index_entity(writer: &mut FtsWriter<'_, '_>, entries: &IndexEntries, key: &str, now: i64) -> rusqlite::Result<CacheUpdate> {
     let tx = writer.tx;
     if let Some(doc) = key.strip_prefix("d\n") && let Some((_, tab)) = doc.split_once(".dat:draft:") {
         let (server, session) = session_of(tab).unwrap_or(("", tab));
@@ -533,7 +700,7 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
         let stored = sql::read_document(tx, doc)?;
         let body = stored.as_deref().and_then(words);
         let meta = SingleEntity { dirty_key: key, server, session, entity: doc, kind: "draft", now };
-        replace_single(writer, cache, meta, old, body.as_deref())
+        replace_single(writer, entries, meta, old, body.as_deref())
     } else if let Some((server, id)) = key.strip_prefix("o\n").and_then(|s| s.split_once('\n')) {
         let old: Option<(i64, Vec<u8>)> = tx
             .prepare_cached("SELECT id, snippet_zstd FROM search_meta WHERE server=?1 AND message_id=?2 AND kind='outbox'")?
@@ -544,72 +711,9 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
         let session = row.as_ref().map(|r| r.session.as_str()).unwrap_or("");
         let body = row.as_ref().and_then(|r| words(&r.draft_json));
         let meta = SingleEntity { dirty_key: key, server, session, entity: id, kind: "outbox", now };
-        replace_single(writer, cache, meta, old, body.as_deref())
+        replace_single(writer, entries, meta, old, body.as_deref())
     } else if let Some((server, session)) = key.strip_prefix("rune.copy\n").and_then(|s| s.split_once('\n')) {
-        use opencode_kit::model::{Message, preview};
-        let existing: HashMap<(String, String), (i64, Vec<u8>)> = tx
-            .prepare_cached("SELECT id, message_id, kind, snippet_zstd FROM search_meta WHERE server=?1 AND session_id=?2 AND kind IN ('user','assistant')")?
-            .query_map([server, session], |r| Ok(((r.get(1)?, r.get(2)?), (r.get(0)?, r.get(3)?))))?
-            .collect::<rusqlite::Result<_>>()?;
-        let bytes: Option<Vec<u8>> = tx
-            .prepare_cached("SELECT data FROM cache WHERE key=?1 AND version BETWEEN ?2 AND ?3")?
-            .query_row(params![key, preview::MIN_VERSION, preview::VERSION], |r| r.get(0))
-            .optional()?;
-        let session_key = (server.to_owned(), session.to_owned());
-        if let Some(messages) = bytes.and_then(|b| preview::decode_for_search(&b)) {
-            let mut desired: Vec<(&str, &'static str, Cow<'_, str>, u64)> = Vec::with_capacity(messages.len());
-            let mut seen_pos: HashMap<(&str, &'static str), usize> = HashMap::with_capacity(messages.len());
-            for msg in &messages {
-                // SEARCH's kinds (`opencode_search::fulltext::Kind`): what the user wrote, what came back.
-                let (kind, body): (&'static str, Cow<'_, str>) = match msg {
-                    Message::User { text, .. } => ("user", text.as_cow()),
-                    Message::Note { text, .. } => ("user", Cow::Borrowed(text.as_str())),
-                    Message::Assistant(a) => ("assistant", assistant_text(&a.parts)),
-                    Message::Compaction(c) => ("assistant", Cow::Borrowed(c.summary.as_str())),
-                    Message::Notice(_) => continue,
-                };
-                if body.is_empty() {
-                    continue;
-                }
-                let hash = twox_hash::XxHash3_64::oneshot(body.as_bytes());
-                let mk = (msg.id(), kind);
-                if let Some(&pos) = seen_pos.get(&mk) {
-                    desired[pos] = (mk.0, kind, body, hash);
-                } else {
-                    seen_pos.insert(mk, desired.len());
-                    desired.push((mk.0, kind, body, hash));
-                }
-            }
-            let desired_keys: HashSet<(&str, &str)> = desired.iter().map(|(id, k, _, _)| (*id, *k)).collect();
-            for ((msg_id, kind), (row_id, _)) in &existing {
-                if !desired_keys.contains(&(msg_id.as_str(), kind.as_str())) {
-                    writer.remove(*row_id)?;
-                }
-            }
-            let prev = cache.sessions.get(&session_key);
-            let last_idx = desired.len().saturating_sub(1);
-            let mut next_hashes: HashMap<(String, String), u64> = HashMap::with_capacity(desired.len());
-            for (idx, (msg_id, kind, body, hash)) in desired.into_iter().enumerate() {
-                let lookup_key = (msg_id.to_owned(), kind.to_owned());
-                let unchanged = existing.get(&lookup_key).is_some_and(|(_, old_snip)| {
-                    prev.and_then(|m| m.get(&lookup_key)) == Some(&hash)
-                        || ((body.len() <= EXACT_SNIPPET_MAX || idx < last_idx) && writer.snippet_matches(old_snip, &body))
-                });
-                if !unchanged {
-                    if let Some((old_id, _)) = existing.get(&lookup_key) {
-                        writer.remove(*old_id)?;
-                    }
-                    writer.insert(server, session, &lookup_key.0, kind, &body, now)?;
-                }
-                next_hashes.insert(lookup_key, hash);
-            }
-            Ok(CacheUpdate::Session(session_key, next_hashes))
-        } else {
-            for (_, (row_id, _)) in existing {
-                writer.remove(row_id)?;
-            }
-            Ok(CacheUpdate::RemoveSession(session_key))
-        }
+        index_session(writer, entries, key, server, session, now)
     } else {
         Err(rusqlite::Error::InvalidQuery)
     }
@@ -630,7 +734,7 @@ fn consume(c: &mut Connection, urgent: &AtomicU64, admitted: u64, disarm: &Atomi
     let mut processed: usize = 0;
     let mut interrupted = false;
     let mut updates = Vec::with_capacity(items.len());
-    let mut writer = FtsWriter::new(&tx, cache.tuned);
+    let mut writer = FtsWriter::new(&tx, cache.tuned, &mut cache.scratch);
     for (key, revision, now) in items {
         if processed > 0 && writer.ops >= MAX_BATCH_OPS {
             break;
@@ -642,7 +746,7 @@ fn consume(c: &mut Connection, urgent: &AtomicU64, admitted: u64, disarm: &Atomi
             interrupted = true;
             break;
         }
-        let update = index_entity(&mut writer, cache, &key, now)?;
+        let update = index_entity(&mut writer, &cache.entries, &key, now)?;
         tx.prepare_cached("DELETE FROM state WHERE name=?1 AND key=?2 AND value=?3")?
             .execute(params![DIRTY, &key, &revision])?;
         if first_key.is_none() {
@@ -657,22 +761,30 @@ fn consume(c: &mut Connection, urgent: &AtomicU64, admitted: u64, disarm: &Atomi
     }
     writer.flush_seq()?;
     let tuned = writer.tuned;
+    drop(writer);
     let work = started.elapsed();
     tx.commit()?;
     cache.tuned = tuned;
     for update in updates {
         match update {
             CacheUpdate::Single(k, Some(h)) => {
-                cache.singles.insert(k, h);
+                cache.entries.singles.insert(k, h);
             }
             CacheUpdate::Single(k, None) => {
-                cache.singles.remove(&k);
+                cache.entries.singles.remove(&k);
             }
-            CacheUpdate::Session(k, m) => {
-                cache.sessions.insert(k, m);
+            CacheUpdate::Noop => {}
+            CacheUpdate::Session { key, removed, upserted } => {
+                let entry = cache.entries.sessions.entry(key).or_default();
+                for (id, kind) in removed {
+                    entry.map_mut(kind).remove(&id);
+                }
+                for (id, kind, hash) in upserted {
+                    entry.map_mut(kind).insert(id, hash);
+                }
             }
             CacheUpdate::RemoveSession(k) => {
-                cache.sessions.remove(&k);
+                cache.entries.sessions.remove(&k);
             }
         }
     }

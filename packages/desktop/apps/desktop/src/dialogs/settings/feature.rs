@@ -25,6 +25,9 @@ impl App {
     }
 
     pub fn set_settings_open(&mut self, open: bool) {
+        if self.settings_open() != open {
+            crate::start_location::cancel_pending_new_session(self);
+        }
         self.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(open);
         if open {
             super::split::on_screen_opened_direct(self);

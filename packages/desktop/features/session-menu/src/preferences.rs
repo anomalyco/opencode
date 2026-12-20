@@ -324,6 +324,16 @@ pub fn current_generation() -> u64 {
     PREFS.with_borrow(|state| state.generation().unwrap_or(0))
 }
 
+/// Fast O(1) check whether any session currently carries any hide mark (forever, timed, or until reply).
+pub fn has_hidden() -> bool {
+    PREFS.with_borrow(|state| match state {
+        State::Waiting => false,
+        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => {
+            !prefs.hidden.is_empty() || !prefs.hidden_until.is_empty() || !prefs.hidden_until_reply.is_empty()
+        }
+    })
+}
+
 /// Fast O(1) check whether any session currently carries a `hiddenUntilReply` mark.
 pub fn has_hidden_until_reply() -> bool {
     PREFS.with_borrow(|state| match state {

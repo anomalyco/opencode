@@ -5,6 +5,7 @@ use crate::support::{self, Harness, WAIT, deref_harness};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use opencode_api::generated::{EventKind, SessionID, V2Event};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
@@ -886,7 +887,8 @@ fn vertical_rail_scrolls_only_on_overflow() {
     }
 }
 
-/// The in-memory server, which holds the session list (`--continue`'s read) until [`Held::release`].
+/// The in-memory server, which holds `--continue`'s session list (root sessions only) until [`Held::release`]. A tab's
+/// family read lists the same path and goes through: holding it too would let it take the one permit first.
 struct Held {
     memory: Memory,
     gate: Arc<tokio::sync::Semaphore>,
@@ -900,7 +902,8 @@ impl Held {
 
 impl Transport for Held {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
-        let held = request.url.path() == "/api/session";
+        let held = request.url.path() == "/api/session"
+            && request.url.query().is_some_and(|query| query.split('&').any(|pair| pair == "parentID=null"));
         Box::pin(async move {
             if held {
                 self.gate.acquire().await.map_err(|error| error.to_string())?.forget();
@@ -941,4 +944,43 @@ fn continue_shows_no_tab_and_mounts_no_route_until_it_resolves() {
     held.release();
     h.wait_for("Write the docs");
     h.wait_for("Fix the parser");
+}
+
+/// `StartupLoading`: `--continue` resolving in under 500 ms shows no loading indicator at all; past that, "Loading
+/// session…" shows until the session opens, then "Finishing startup…" until it has shown for 3 s, in the current theme;
+/// `skipInitialLoading` never shows it.
+#[test]
+fn continue_shows_loading_only_once_it_resolves_slowly() {
+    // `skipInitialLoading` (`OPENCODE_FAST_BOOT`) shows none however slowly it resolves.
+    for (slow, skip) in [(false, false), (true, false), (true, true)] {
+        let shown = slow && !skip;
+        let mut routes = routes();
+        let latest = json!({ "data": [support::test_session("ses_b", "Write the docs")], "cursor": {} });
+        routes.insert(0, MemoryRoute::json("GET", "/api/session", 200, &latest));
+        let held = Arc::new(Held { memory: Memory::new(routes), gate: Arc::new(tokio::sync::Semaphore::new(0)) });
+        let deps = Deps { route: Route::Home, continue_: true, events: true, ..support::deps(held.clone()) };
+        let args = opencode_tui::Args { skip_initial_loading: skip, ..opencode_tui::Args::default() };
+        let h = support::mount_on(opentui::testing::TestApp::new(100, 30), deps, args);
+        h.app.advance(Duration::from_millis(if slow { 500 } else { 499 }));
+        assert_eq!(h.app.render().text().contains("Loading session…"), shown, "{}", h.app.text());
+        if shown {
+            // A theme switch repaints it in place.
+            assert!(h.tui.theme.borrow_mut().set("tokyonight"));
+            h.tui.theme_changed();
+            let (x, y) = h.find("Loading session…");
+            let bg = h.app.render().cell(u32::from(x), u32::from(y)).unwrap().bg;
+            assert_eq!(bg, h.tui.page().background.raised.base);
+        }
+        held.release();
+        h.wait_for("Write the docs");
+        let screen = h.app.render().text();
+        assert!(!screen.contains("Loading session…"), "{screen}");
+        assert_eq!(screen.contains("Finishing startup…"), shown, "{screen}");
+        h.app.advance(Duration::from_millis(2999));
+        assert_eq!(h.app.render().text().contains("Finishing startup…"), shown, "{}", h.app.text());
+        h.app.advance(Duration::from_millis(1));
+        assert!(!h.app.render().text().contains("Finishing startup…"), "{}", h.app.text());
+        h.app.advance(Duration::from_secs(5));
+        assert!(!h.app.render().text().contains("startup…"), "{}", h.app.text());
+    }
 }

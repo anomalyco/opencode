@@ -23,7 +23,7 @@ pub mod transcript_edits;
 pub mod types;
 pub mod window;
 
-pub use catalog::{Catalog, CatalogEpochs, CostDelta};
+pub use catalog::{Catalog, CatalogEpochs, CostDelta, RowPush};
 pub use draft::{DehydratedFile, Entry, SavedDraft};
 pub use types::{
     ContextFile, DockPlacement, NotifyKind, NotifyKinds, SendResult, TabStatus, TabSummary,

@@ -616,98 +616,134 @@ fn account_menu(
     overlay.child(item(remove_idx, MENU_KEYS[1], &remove_label, false))
 }
 
-/// The confirmation's small buttons are `button-v2` size small, which only the deprecated `ButtonSize` has.
+fn on_menu_item_hover(s: &mut dyn ConnectHost, idx: usize, key: &'static str, inside: bool, tx: &mut Tx) {
+    if inside { hover_menu(s, idx, key, tx); } else { tx.live_only(); }
+}
+
+fn on_menu_item_focus(s: &mut dyn ConnectHost, idx: usize, focused: bool, tx: &mut Tx) {
+    if focused { sync_menu_active(s, idx, tx); } else { tx.live_only(); }
+}
+
+fn on_menu_item_press(s: &mut dyn ConnectHost, id: &str, is_rename: bool, tx: &mut Tx) {
+    if is_rename { start_rename(s, id, tx); } else { remove_from_menu(s, id, tx); }
+}
+
+mod account_ops {
+    use std::marker::PhantomData;
+
+    use opencode_kit::integration::Connection;
+    use rune::{El, PointerPress, Tx};
+    use rune_kit::{Button, TextInput};
+
+    use super::{
+        add_account, cancel_remove, choose_account, close_menu, confirm_remove, menu_key,
+        on_menu_item_focus, on_menu_item_hover, on_menu_item_press, rename_account, rename_key,
+        toggle_menu, trigger_menu_key,
+    };
+    use crate::ConnectHost;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+    pub(super) const fn wire<H: ConnectHost + 'static>() -> Wire<H> { Wire(PhantomData) }
+
+    pub(super) trait AccountOps: 'static {
+        fn cancel_btn(&self, btn: Button) -> Button;
+        fn remove_btn(&self, btn: Button, id: String) -> Button;
+        fn rename_input(&self, input: TextInput, credential: String) -> TextInput;
+        fn choose(&self, line: El, pick: Connection) -> El;
+        fn options(&self, btn: El, id: String) -> El;
+        fn scrim(&self, el: El) -> El;
+        fn add(&self, btn: El) -> El;
+        fn menu_item(&self, base: El, idx: usize, key: &'static str, id: String, is_rename: bool) -> El;
+        fn menu_overlay(&self, overlay: El) -> El;
+    }
+
+    const _: Option<&dyn AccountOps> = None;
+
+    impl<H: ConnectHost + 'static> AccountOps for Wire<H> {
+        fn cancel_btn(&self, btn: Button) -> Button {
+            btn.on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx))
+        }
+        fn remove_btn(&self, btn: Button, id: String) -> Button {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &id, tx))
+        }
+        fn rename_input(&self, input: TextInput, credential: String) -> TextInput {
+            input
+                .on_edit_opt(|s: &mut H| s.connect_mut().rename_mut())
+                .on_submit(move |s: &mut H, tx: &mut Tx| rename_account(s, &credential, tx))
+                .on_key(|s: &mut H, ev, tx| rename_key(s, ev, tx))
+        }
+        fn choose(&self, line: El, pick: Connection) -> El {
+            line.on_press(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx))
+        }
+        fn options(&self, btn: El, id: String) -> El {
+            let key_id = id.clone();
+            btn.on_key(move |s: &mut H, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &id, tx))
+        }
+        fn scrim(&self, el: El) -> El {
+            el.on_press(|s: &mut H, tx: &mut Tx| { close_menu(s, false, tx); })
+                .on_secondary_press(|s: &mut H, _: PointerPress, tx: &mut Tx| { close_menu(s, false, tx); })
+        }
+        fn add(&self, btn: El) -> El {
+            btn.on_press(|s: &mut H, tx: &mut Tx| add_account(s, tx))
+        }
+        fn menu_item(&self, base: El, idx: usize, key: &'static str, id: String, is_rename: bool) -> El {
+            base.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_menu_item_hover(s, idx, key, inside, tx))
+                .on_focus_change(move |s: &mut H, focused, tx: &mut Tx| on_menu_item_focus(s, idx, focused, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| on_menu_item_press(s, &id, is_rename, tx))
+        }
+        fn menu_overlay(&self, overlay: El) -> El {
+            overlay
+                .on_press(|_: &mut H| {})
+                .on_key(|s: &mut H, ev, tx| menu_key(s, ev, tx))
+                .on_escape(|s: &mut H, tx: &mut Tx| { close_menu(s, true, tx); })
+        }
+    }
+}
+
 #[allow(deprecated)]
-pub(super) fn view<H: ConnectHost + 'static>(
-    s: &H,
+#[inline(never)]
+fn view_dispatch(
+    s: &dyn ConnectHost,
     p: &Pal,
     can_add: bool,
     identity: Option<&str>,
+    ops: &dyn account_ops::AccountOps,
 ) -> El {
     let confirm_cancel = || {
-        ui::button(
-            opencode_i18n::t!("common.cancel"),
-            ButtonVariant::GhostMuted,
+        ops.cancel_btn(
+            ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted)
+                .size(rune_kit::ButtonSize::Small),
         )
-        .size(rune_kit::ButtonSize::Small)
-        .on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx))
         .build(&kit(p))
     };
     let confirm_remove_btn = |confirm: String| {
-        ui::button(
-            opencode_i18n::t!("dialog.provider.accounts.remove"),
-            ButtonVariant::Danger,
+        ops.remove_btn(
+            ui::button(opencode_i18n::t!("dialog.provider.accounts.remove"), ButtonVariant::Danger)
+                .size(rune_kit::ButtonSize::Small),
+            confirm,
         )
-        .size(rune_kit::ButtonSize::Small)
-        .on_press(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &confirm, tx))
         .build(&kit(p))
     };
     let rename_field = |edit: &TextEdit, spellcheck: bool, credential: String| {
         // `account-name.tsx`'s InlineInput is `dir="auto"`.
-        TextInput::new(edit)
+        let input = TextInput::new(edit)
             .label(opencode_i18n::t!("settings.providers.account.name"))
             .width(None)
             .plain()
             .spellcheck(spellcheck)
             .dir(rune::Direction::Auto)
-            .selection_style(p.field_selection)
-            .on_edit_opt(|s: &mut H| s.connect_mut().rename_mut())
-            .on_submit(move |s: &mut H, tx: &mut Tx| rename_account(s, &credential, tx))
-            .on_key(|s: &mut H, ev, tx| rename_key(s, ev, tx))
-            .build(&kit(p))
+            .selection_style(p.field_selection);
+        ops.rename_input(input, credential).build(&kit(p))
     };
-    let choose = |line: El, pick: Connection| {
-        line.on_press(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx))
-    };
-    let options = |btn: El, id: String| {
-        let key_id = id.clone();
-        btn.on_key(move |s: &mut H, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
-            .on_press(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &id, tx))
-    };
-    let scrim = |el: El| {
-        el.on_press(|s: &mut H, tx: &mut Tx| {
-            close_menu(s, false, tx);
-        })
-        .on_secondary_press(|s: &mut H, _: rune::PointerPress, tx: &mut Tx| {
-            close_menu(s, false, tx);
-        })
-    };
-    let add = |btn: El| btn.on_press(|s: &mut H, tx: &mut Tx| add_account(s, tx));
-    let menu_item = |base: El, idx: usize, key: &'static str, id: String, is_rename: bool| {
-        let base = base
-            .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
-                if inside {
-                    hover_menu(s, idx, key, tx);
-                } else {
-                    tx.live_only();
-                }
-            })
-            .on_focus_change(move |s: &mut H, focused, tx: &mut Tx| {
-                if focused {
-                    sync_menu_active(s, idx, tx);
-                } else {
-                    tx.live_only();
-                }
-            });
-        if is_rename {
-            base.on_press(move |s: &mut H, tx: &mut Tx| start_rename(s, &id, tx))
-        } else {
-            base.on_press(move |s: &mut H, tx: &mut Tx| remove_from_menu(s, &id, tx))
-        }
-    };
-    let menu_overlay = |overlay: El| {
-        overlay
-            .on_press(|_: &mut H| {})
-            .on_key(|s: &mut H, ev, tx| menu_key(s, ev, tx))
-            .on_escape(|s: &mut H, tx: &mut Tx| {
-                close_menu(s, true, tx);
-            })
-    };
+    let choose = |line, pick| ops.choose(line, pick);
+    let options = |btn, id| ops.options(btn, id);
+    let scrim = |el| ops.scrim(el);
+    let add = |btn| ops.add(btn);
+    let menu_item = |base, idx, key, id, is_rename| ops.menu_item(base, idx, key, id, is_rename);
+    let menu_overlay = |overlay| ops.menu_overlay(overlay);
     view_inner(
-        s,
-        p,
-        can_add,
-        identity,
+        s, p, can_add, identity,
         &AccountHooks {
             confirm_cancel: &confirm_cancel,
             confirm_remove: &confirm_remove_btn,
@@ -720,4 +756,10 @@ pub(super) fn view<H: ConnectHost + 'static>(
             menu_overlay: &menu_overlay,
         },
     )
+}
+
+/// The confirmation's small buttons are `button-v2` size small, which only the deprecated `ButtonSize` has.
+#[inline]
+pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal, can_add: bool, identity: Option<&str>) -> El {
+    view_dispatch(s, p, can_add, identity, &account_ops::wire::<H>())
 }

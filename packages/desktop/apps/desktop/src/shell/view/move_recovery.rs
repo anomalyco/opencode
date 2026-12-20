@@ -343,6 +343,11 @@ fn dialog(r: &Recovery) -> Option<Attempt> {
     }
 }
 
+/// Whether the move-recovery dialog is currently open.
+pub(crate) fn is_open(s: &App) -> bool {
+    s.location.recovery.as_ref().and_then(dialog).is_some()
+}
+
 /// Keep worktree, Esc, the close cross or a press outside: the worktree stays, and so does the
 /// session. A retry or delete still running toasts if it fails.
 pub(crate) fn keep(s: &mut App, tx: &mut Tx) {
