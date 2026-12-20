@@ -105,6 +105,7 @@ pub mod testing {
     pub struct Sink {
         pub opened: RefCell<Vec<String>>,
         pub copied: RefCell<Vec<String>>,
+        pub primary: RefCell<Vec<String>>,
         pub clipboard: RefCell<std::collections::VecDeque<opentui::native::ClipboardOutcome>>,
     }
 

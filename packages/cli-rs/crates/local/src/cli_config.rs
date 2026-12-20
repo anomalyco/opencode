@@ -167,7 +167,20 @@ literals!(AttentionSoundName {
 literals!(DiffSource { Working = "working", Branch = "branch", Committed = "committed", Turn = "turn" });
 literals!(DiffWrap { Word = "word", None = "none" });
 literals!(DiffView { Auto = "auto", Split = "split", Unified = "unified" });
-literals!(TerminalCopy { Manual = "manual", Select = "select" });
+literals!(TerminalCopy { Manual = "manual", Select = "select", Primary = "primary", Both = "both" });
+
+impl TerminalCopy {
+    /// Platform default when `terminal.copy` is unset (`copyMode({})` in TypeScript).
+    pub const fn default_for_os() -> Self {
+        if cfg!(windows) {
+            Self::Manual
+        } else if cfg!(target_os = "linux") {
+            Self::Both
+        } else {
+            Self::Select
+        }
+    }
+}
 literals!(SpinnerStyle { Auto = "auto", Braille = "braille" });
 literals!(PromptPaste { Compact = "compact", Full = "full" });
 literals!(Sidebar { Auto = "auto", Hide = "hide" });

@@ -471,10 +471,16 @@ pub const SETTINGS: &[Setting] = &[
         "Terminal",
         &["terminal", "copy"],
         "Whether selecting text copies it",
-        if cfg!(windows) { S("manual") } else { S("select") },
-        &[S("manual"), S("select")],
+        if cfg!(windows) {
+            S("manual")
+        } else if cfg!(target_os = "linux") {
+            S("both")
+        } else {
+            S("select")
+        },
+        &[S("manual"), S("select"), S("primary"), S("both")],
         &[],
-        &["selection", "clipboard"],
+        &["selection", "clipboard", "primary selection", "middle click"],
     ),
     choice(
         "Spinner",
