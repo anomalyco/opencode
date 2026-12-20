@@ -194,6 +194,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     ) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
         None
     }
+    /// Whether `session` has an active or parked queued-prompt edit on any server.
+    fn has_queue_edit(&self, _session: &str) -> bool { false }
     /// Whether any cross-server queue drafts are currently parked outside `Restore`.
     fn has_parked_queue_drafts(&self) -> bool { false }
     /// Appends `(server, session, text, mode, parked)` for each parked cross-server queue draft.

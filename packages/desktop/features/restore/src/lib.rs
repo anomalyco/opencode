@@ -707,6 +707,8 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
         return false;
     }
     let old_shown = host.restore().shown.clone();
+    let has_queue_edit = old_shown.as_deref().is_some_and(|k| host.has_queue_edit(k))
+        || key.as_deref().is_some_and(|k| host.has_queue_edit(k));
     if let Some(old) = old_shown.as_deref() {
         host.park_queue_edit(old);
     }
@@ -716,7 +718,7 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
         r.drafts.contains_key(k) || r.parked.contains_key(k) || r.edits.contains_key(k)
             || r.draft_owners.contains_key(k) || r.blobs.has_any_for(k)
     };
-    let clean_empty = old_was_normal
+    let clean_empty = old_was_normal && !has_queue_edit
         && parked::composer_is_clean_empty(host.composer())
         && host.attach_files().is_empty() && host.attach_paths().is_empty() && host.attach_context().is_empty()
         && !host.quote_any() && !parked::has_any_staged() && !host.has_parked_queue_drafts()
@@ -728,15 +730,20 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     if clean_empty {
         let _ = host.take_quotes();
         host.suggest_drop();
-        let shown_unhydrated = key.as_deref().filter(|k| {
-            !host.restore().hydrated()
-                && shown_composer_untouched(host, k)
-                && !written_has_draft(host, k, next_server.as_ref())
-        }).map(str::to_owned);
-        let r = host.restore_mut_untracked();
-        r.shown = key.clone();
-        r.shown_server = next_server;
-        r.shown_unhydrated = shown_unhydrated;
+        {
+            let r = host.restore_mut_untracked();
+            r.shown = key.clone();
+            r.shown_server = next_server;
+            r.shown_unhydrated = None;
+        }
+        let mark_unhydrated = !host.restore().hydrated()
+            && key.as_deref().is_some_and(|k| {
+                shown_composer_untouched(host, k)
+                    && !written_has_draft(host, k, host.restore().shown_server())
+            });
+        if mark_unhydrated {
+            host.restore_mut_untracked().shown_unhydrated = key.clone();
+        }
         if let Some(next) = key.as_deref() {
             host.resume_queue_edit(next);
         }

@@ -218,10 +218,8 @@ impl RestoreHost for App {
         KEPT_PLACES => get: kept_places, mut: kept_places_mut -> places::Kept;
     }
     fn restore_mut_untracked(&mut self) -> &mut Restore { self.kernel.slots.get_or_default_mut_untracked(&RESTORE) }
-    crate::kernel::delegate_app_host_methods!(
-        window_id, stage_active, composer, settings_open, active_server,
-        transcript, toast_fail, toast_succeed,
-    );
+    fn has_queue_edit(&self, session: &str) -> bool { self.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS).is_some_and(|ops| ops.has_edit(session)) }
+    crate::kernel::delegate_app_host_methods!(window_id, stage_active, composer, settings_open, active_server, transcript, toast_fail, toast_succeed);
     crate::kernel::forward_app_methods! {
         fn park_queue_edit(&mut self, session: &str);
         fn resume_queue_edit(&mut self, session: &str);
