@@ -330,6 +330,15 @@ pub(super) fn matches_card_gap(key: &str, card_prefix: &str) -> bool {
     valid && parts.next().is_some() && parts.next().is_some() && parts.next().is_some() && parts.next().is_none()
 }
 
+/// Total expanded unchanged-line count currently open under `card_prefix` (for `sweeps_end`).
+pub(super) fn open_gap_lines(expanded: &crate::disclosure::Disclosures, card_prefix: &str) -> usize {
+    if expanded.none_touched() { return 0; }
+    expanded.iter().filter(|k| matches_card_gap(k, card_prefix)).filter_map(|k| {
+        let (a, b) = k.strip_prefix(card_prefix)?.split(':').nth(1)?.split_once('-')?;
+        Some(b.parse::<usize>().ok()?.saturating_sub(a.parse::<usize>().ok()?))
+    }).sum()
+}
+
 fn gap_key_for(gap_prefix: &str, gap: GapSpan, patch_hash: u64) -> String {
     let suffix = StackRowKey::gap_suffix(gap, patch_hash);
     format!("{gap_prefix}:{}", suffix.as_str())
