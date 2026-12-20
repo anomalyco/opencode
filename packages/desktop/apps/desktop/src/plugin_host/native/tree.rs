@@ -458,7 +458,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let narrow = a.flag("narrow");
         let width = a.number("width").unwrap_or(0.0) as f32;
         if is_workspace {
-            if narrow { cx::read(Dep::Files(sid.clone())); } else { cx::read(Dep::FilesTree(sid.clone())); }
+            if narrow { cx::read(Dep::Files(sid.clone())); }
+            cx::read(Dep::FilesTreeView(sid.clone()));
         }
         let pick = a.press_later("onSelect").map(|press| {
             Rc::new(move |r: El, path: String| press.attach(r, vec![("path", Data::String(path))]))

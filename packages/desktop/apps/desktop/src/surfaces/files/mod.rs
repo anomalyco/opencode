@@ -366,6 +366,18 @@ impl FilesHost for App {
                 || visit_plugin_tree_sessions(self, Some(sid), |_| true))
     }
 
+    fn files_tree_shown_sessions(&self, out: &mut Vec<String>) {
+        if let Some(sid) = builtin_files_tree_shown_session(self) {
+            out.push(sid);
+        }
+        visit_plugin_tree_sessions(self, None, |sid| {
+            if !out.iter().any(|existing| existing == sid) {
+                out.push(sid.to_owned());
+            }
+            false
+        });
+    }
+
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {
         let side = self.kernel.slots.get(&crate::panels::SIDE);
         // A subagent's file tabs are its root's strip's.
@@ -581,7 +593,7 @@ impl FilesHost for App {
 
 fn dep_files_tree_sid(dep: &crate::plugin_host::cx::Dep) -> Option<&str> {
     match dep {
-        crate::plugin_host::cx::Dep::FilesTree(s) | crate::plugin_host::cx::Dep::Files(s) if !s.is_empty() => Some(s.as_str()),
+        crate::plugin_host::cx::Dep::FilesTreeView(s) if !s.is_empty() => Some(s.as_str()),
         _ => None,
     }
 }
@@ -607,8 +619,8 @@ pub(crate) fn sidebar_slots_visible(app: &App) -> bool {
         && (*rune::Tracked::untracked(&app.sidebar_open) || app.peek_state_untracked().shown())
 }
 
-/// Returns `Some(stamp)` when any running non-`file`/non-`review` plugin records `Dep::FilesTree`
-/// or `Dep::Files` in `half.reads`, or `None` otherwise (zero hashing on the common path).
+/// Returns `Some(stamp)` when any running non-`file`/non-`review` plugin records
+/// `Dep::FilesTreeView` in `half.reads`, or `None` otherwise (skips hashing when none does).
 pub(crate) fn plugin_files_tree_stamp(app: &App) -> Option<u64> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher: Option<DefaultHasher> = None;

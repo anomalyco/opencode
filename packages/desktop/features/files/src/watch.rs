@@ -247,8 +247,10 @@ pub fn connected(host: &mut dyn FilesHost) {
             other_sessions.push(sid.clone());
         }
     }
-    if let Some(sid) = host.files_tree_shown_session().filter(|s| (!is_live || host.session_directory(s).is_some()) && !refresh.contains(s)) {
-        refresh.push(sid);
+    let mut shown = Vec::new();
+    host.files_tree_shown_sessions(&mut shown);
+    for sid in shown {
+        if (!is_live || host.session_directory(&sid).is_some()) && !refresh.contains(&sid) { refresh.push(sid); }
     }
     for sid in refresh { crate::ops::refresh_workspace_tree(host, &sid, true); }
     if !other_sessions.is_empty() {
