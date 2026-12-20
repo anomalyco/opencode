@@ -24,7 +24,6 @@ use super::super::cache::{cap_matching, evict_lru_while, is_recent_frame, shrink
 pub(super) enum EvictProtection {
     None,
     MountedBytesOnly,
-    FrameAndMountedBytes,
     FrameAndMounted,
 }
 
@@ -109,17 +108,17 @@ impl MdStore {
         true
     }
 
-    /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings while preserving
-    /// recent-frame entries, mounted memoized rows (`live`), and any open lightbox image (`pin`).
+    /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings without stale frame
+    /// protection, preserving mounted memoized rows' bytes (`live`) and any open lightbox (`pin`).
     pub(in crate::images) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) {
         let pin_src = pin.and_then(|(d, s)| image_source(d, s));
-        self.trim_with_global(
+        self.trim_with_global_protected(
             MD_REST_PIXEL_BUDGET,
             MD_REST_BYTES_BUDGET,
             pin_src.as_ref().map(SourceCow::as_key),
             GLOBAL_MD_REST_PIXEL_BUDGET,
             GLOBAL_MD_REST_BYTES_BUDGET,
-            true,
+            EvictProtection::MountedBytesOnly,
             PeerScope::ParkedOnly,
             true,
         );
@@ -164,14 +163,13 @@ impl MdStore {
         );
     }
 
-    /// Five-minute maintenance: on native, apply rest byte ceilings as well as
-    /// pixel limits. Source keys are pinned by recent frames, mounted rows and the viewer.
+    /// Five-minute maintenance: on native, apply rest byte ceilings as well as pixel limits
+    /// without stale frame protection; mounted rows' bytes (`live`) and the viewer (`pin`) stay pinned.
     pub(in crate::images) fn trim_pixels(
         &self,
         pixel_budget: usize,
         global_px: usize,
         pin: Option<(Option<&str>, &str)>,
-        protect_frame: bool,
         pixel_scope: PeerScope,
     ) {
         let native = !cfg!(target_arch = "wasm32");
@@ -181,18 +179,13 @@ impl MdStore {
             (usize::MAX, usize::MAX)
         };
         let pin_src = pin.and_then(|(dir, src)| image_source(dir, src));
-        let protection = if protect_frame {
-            EvictProtection::FrameAndMountedBytes
-        } else {
-            EvictProtection::None
-        };
         self.trim_with_global_protected(
             pixel_budget,
             local,
             pin_src.as_ref().map(SourceCow::as_key),
             global_px,
             global,
-            protection,
+            EvictProtection::MountedBytesOnly,
             pixel_scope,
             native,
         );
@@ -249,7 +242,7 @@ impl MdStore {
         } else if !is_rest && pixel_budget > 0 {
             EvictProtection::FrameAndMounted
         } else {
-            EvictProtection::FrameAndMountedBytes
+            EvictProtection::MountedBytesOnly
         };
         self.trim_with_global_protected(
             pixel_budget,
@@ -280,10 +273,6 @@ impl MdStore {
         let (cur_frame, protect_live, protect_live_pixels) = match protection {
             EvictProtection::None => (None, false, false),
             EvictProtection::MountedBytesOnly => (None, !parked, false),
-            EvictProtection::FrameAndMountedBytes => {
-                let frame = self.clock.protect_frame();
-                (frame, frame.is_some(), false)
-            }
             EvictProtection::FrameAndMounted => {
                 let frame = self.clock.protect_frame();
                 (frame, frame.is_some(), frame.is_some())

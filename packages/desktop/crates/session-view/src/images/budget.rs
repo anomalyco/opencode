@@ -32,6 +32,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::Attachment;
@@ -293,7 +294,10 @@ impl ResidencyClock {
     pub(super) fn park(&self) -> bool {
         let mut r = self.residency.get();
         let trim = step_residency(&mut r, ResidencyEvent::Park) == ResidencyEffect::ParkTrim;
-        if trim { self.residency.set(r); }
+        if trim {
+            self.residency.set(r);
+            self.frame_armed.set(false);
+        }
         trim
     }
 }
@@ -445,6 +449,7 @@ pub(super) struct StoreSlot {
     pub(super) ref_sizes: RefCell<FxHashMap<String, [u32; 2]>>,
     pub(super) shas: RefCell<FxHashMap<rune::ImageId, String>>,
     pub(super) media_state: Arc<Mutex<FxHashMap<String, Fetched>>>,
+    pub(super) media_version: Arc<AtomicU64>,
     pub(super) markdown: Rc<MdStore>,
 }
 

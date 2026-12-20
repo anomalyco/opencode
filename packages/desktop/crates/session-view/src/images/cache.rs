@@ -388,12 +388,12 @@ impl Upgrades {
 
     pub(super) fn request(&self, key: impl FnOnce() -> TileKey, image: &mut Image, thumb: &mut Thumb, old: &Image, prior: &Thumb) {
         thumb.step(image, ResizeEvent::Request(old, prior));
-        if matches!(thumb.resize, Resize::Replacing(_)) {
-            if image.is_ready() {
+        if image.is_ready() {
+            if matches!(thumb.resize, Resize::Replacing(_)) {
                 thumb.step(image, ResizeEvent::Completed);
-            } else {
-                self.0.borrow_mut().insert(key());
             }
+        } else {
+            self.0.borrow_mut().insert(key());
         }
     }
 
@@ -406,11 +406,11 @@ impl Upgrades {
         keys.retain(|key| {
             let (image, thumb) = match key {
                 TileKey::Inline(key) => {
-                    let Some(entry) = images.get_mut(key) else { return false };
+                    let Some(entry) = images.get_mut(key) else { changed = true; return false; };
                     (&mut entry.prepared.image, &mut entry.prepared.thumb)
                 }
                 TileKey::Ref(hash) => {
-                    let Some(RefSlot::Decoded { image, thumb, .. }) = refs.get_mut(hash) else { return false };
+                    let Some(RefSlot::Decoded { image, thumb, .. }) = refs.get_mut(hash) else { changed = true; return false; };
                     (image, thumb)
                 }
             };
@@ -692,8 +692,8 @@ pub(crate) fn evict_pixels(
     images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
     budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, protect_mounted: bool,
     garbage: &mut MediaGarbage,
-) -> Vec<(String, Arc<[u8]>)> {
-    let (mut total, mut demoted) = (pixel_bytes(images, refs), Vec::new());
+) -> (Vec<(String, Arc<[u8]>)>, bool) {
+    let (mut total, mut demoted, mut cancelled_decode) = (pixel_bytes(images, refs), Vec::new(), false);
     let mut reload = reload_bytes(images, refs);
     let reload_limit = if budget == 0 { 0 } else { super::budget::RELOAD_BYTES };
     while total > budget || reload > reload_limit {
@@ -721,6 +721,7 @@ pub(crate) fn evict_pixels(
             && oldest_ref.as_ref().is_none_or(|(_, tr)| ti <= *tr)
         {
             if let Some(removed) = images.remove(&k) {
+                cancelled_decode |= !removed.prepared.image.is_ready();
                 reload = reload.saturating_sub(removed.prepared.reload_charge());
                 total = total.saturating_sub(removed.weight());
                 garbage.inlines.push(removed);
@@ -729,6 +730,7 @@ pub(crate) fn evict_pixels(
             if let Some(slot) = refs.get_mut(&hash) {
                 reload = reload.saturating_sub(slot.reload_charge());
                 let Some((freed, image)) = slot.demote() else { break };
+                cancelled_decode |= !image.is_ready();
                 total = total.saturating_sub(freed);
                 garbage.images.push(image);
                 demoted.push((hash, slot.bytes().clone()));
@@ -737,7 +739,7 @@ pub(crate) fn evict_pixels(
             break;
         }
     }
-    demoted
+    (demoted, cancelled_decode)
 }
 
 /// Evicts oldest encoded `media:` ref entries once total cached ref bytes exceed `budget`,
@@ -745,8 +747,8 @@ pub(crate) fn evict_pixels(
 pub(crate) fn evict_ref_bytes(
     refs: &mut FxHashMap<String, RefSlot>, budget: usize, pin: super::budget::Pin<'_>,
     cur_frame: Option<u64>, protect_mounted: bool, garbage: &mut MediaGarbage,
-) -> Vec<String> {
-    let (mut total, mut dropped) = (ref_bytes(refs), Vec::new());
+) -> (Vec<String>, bool) {
+    let (mut total, mut dropped, mut cancelled_decode) = (ref_bytes(refs), Vec::new(), false);
     evict_lru_while(
         refs, &mut total, budget,
         |k, s| {
@@ -756,11 +758,14 @@ pub(crate) fn evict_ref_bytes(
                 .then(|| (s.reload_charge() > 0 || s.pixel_weight() > 0, s.last_used()))
         },
         |map, hash| map.remove(&hash).map_or(0, |slot| {
+            if let RefSlot::Decoded { image, .. } = &slot {
+                cancelled_decode |= !image.is_ready();
+            }
             let len = slot.bytes().len();
             garbage.refs.push(slot);
             dropped.push(hash);
             len
         }),
     );
-    dropped
+    (dropped, cancelled_decode)
 }

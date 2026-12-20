@@ -242,7 +242,7 @@ impl RowSpec {
                                 user_images_has_words(s, t, id),
                             ),
                             (model::prompt_extras_generation(), attachments::user_secrets_stamp(id)),
-                            (store.media.version(), store.viewing.as_ref().map(|v| v.id.as_str())),
+                            (store.media.version(), store.viewing.as_ref().map(|v| v.id.as_str()), s.knobs().get(&crate::knobs::IMAGE_FLIGHT).to_bits()),
                             fades.launched_epoch(id),
                         );
                         return self.memo_row(p, shell, stamp_cache::TAG_USER_IMAGES, ver, || {
@@ -261,7 +261,7 @@ impl RowSpec {
                         cx.base,
                         (*start, *end),
                         &**tools,
-                        (store.media.version(), store.viewing.as_ref().map(|v| v.id.as_str())),
+                        (store.media.version(), store.viewing.as_ref().map(|v| v.id.as_str()), s.knobs().get(&crate::knobs::IMAGE_FLIGHT).to_bits()),
                         (transcript_media, media_ver, attachments::tool_images_stamp(slice, tools)),
                     );
                     return self.memo_row(p, shell, stamp_cache::TAG_TOOL_IMAGES, ver, || {
@@ -473,6 +473,7 @@ mod ops {
         fn transcript_media(&self) -> bool;
         fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64;
         fn clock(&self) -> f64;
+        fn knobs(&self) -> &rune_knobs::Knobs;
         fn working_state(&self) -> &Working;
         fn extra_stamp(&self, session: &str, key: &str) -> u64;
         fn line_hold(&self) -> &Hold;
@@ -538,6 +539,7 @@ mod ops {
         fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
         fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64 { crate::media::turn::turn_media_stamp(self, t, idx, media_cfg, detail) }
         fn clock(&self) -> f64 { <S as TimelineHost>::clock(self) }
+        fn knobs(&self) -> &rune_knobs::Knobs { <S as TimelineHost>::knobs(self) }
         fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
         fn extra_stamp(&self, session: &str, key: &str) -> u64 { super::super::tail::extra_stamp(self, session, key) }
         fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }

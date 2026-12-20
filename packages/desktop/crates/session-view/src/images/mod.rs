@@ -77,7 +77,7 @@ impl Default for MediaStore {
     fn default() -> Self {
         let media = Media::default();
         let markdown = Rc::new(markdown::MdStore::default());
-        let slot = StoreSlot::new(media.state.clone(), markdown.clone());
+        let slot = StoreSlot::new(media.state.clone(), media.version.clone(), markdown.clone());
         Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
     }
 }
@@ -390,9 +390,9 @@ impl MediaStore {
             self.upgrades.request(|| TileKey::Inline(key), &mut p.image, &mut p.thumb, &entry.prepared.image, &entry.prepared.thumb);
             entry.live.clone()
         } else {
-            self.upgrades.watch(|| TileKey::Inline(key), &p.image);
             Arc::new(())
         };
+        self.upgrades.watch(|| TileKey::Inline(key), &p.image);
         if images.len() >= 4 {
             images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > e.prepared.self_byte_refs());
         }
