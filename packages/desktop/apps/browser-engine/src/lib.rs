@@ -105,9 +105,14 @@ const AWAKE_SETTLING_PUMP_DELAY: Duration = Duration::from_millis(100);
 /// Steady safety fallback cap while at least one tab is awake and settled (1 Hz across all
 /// platforms); `Event::Pump`-announced work still wakes immediately at 60-120+ fps.
 const AWAKE_IDLE_PUMP_DELAY: Duration = Duration::from_secs(1);
-/// Safety fallback cap when zero tabs are awake while background work (extensions, downloads,
-/// cookie wipes/mirrors/gates, passkey holds, or input-guard probes) is still in flight.
+/// Safety fallback cap when zero tabs are awake while unfrozen hidden tabs or background work
+/// (extensions, downloads, cookie/profile wipes, mirrors, gates, deferred loads, passkey holds,
+/// `ClearSite` requests, or input-guard probes) are still active.
 const DORMANT_PUMP_DELAY: Duration = Duration::from_secs(1);
+/// Finite safety fallback cap when zero tabs are awake (0 tabs or all hidden tabs frozen) and no
+/// background work is pending (~0.03 Hz), honoring CEF 158's requirement to call
+/// `cef_do_message_loop_work` periodically even when no `on_schedule_message_pump_work` arrives.
+const DORMANT_IDLE_PUMP_DELAY: Duration = Duration::from_secs(30);
 /// Poll cadence while a Windows tab waits for the host's release fence to free a texture slot.
 const FRAME_RETRY: Duration = Duration::from_millis(2);
 
@@ -145,10 +150,10 @@ pub enum Event {
 /// 60-120+ fps); this machine bounds only the maximum sleep interval between fallback turns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PumpState {
-    /// Zero awake tabs and no in-flight background work: no fallback cap (block in `rx.recv()`
-    /// when no explicit deadline is armed).
+    /// Zero awake tabs (0 tabs or all hidden tabs frozen) and no in-flight background work:
+    /// finite 30 s safety cap (~0.03 Hz) per CEF 158's external message pump contract.
     Dormant,
-    /// Zero awake tabs with background work still in flight: 1 Hz safety cap.
+    /// Zero awake tabs with unfrozen hidden tabs or background work still in flight: 1 Hz cap.
     DormantPending,
     /// At least one awake tab with no recent burst, still awaiting load/frame/popup settle
     /// (100 ms safety cap on macOS).
@@ -183,15 +188,15 @@ impl PumpState {
         }
     }
 
-    /// Safety fallback pump cap for the current state (`None` when truly dormant).
-    fn cap(self) -> Option<Duration> {
+    /// Safety fallback pump cap for the current state (always finite per CEF 158).
+    fn cap(self) -> Duration {
         match self {
-            Self::Dormant => None,
-            Self::DormantPending => Some(DORMANT_PUMP_DELAY),
+            Self::Dormant => DORMANT_IDLE_PUMP_DELAY,
+            Self::DormantPending => DORMANT_PUMP_DELAY,
             #[cfg(target_os = "macos")]
-            Self::AwakeSettling => Some(AWAKE_SETTLING_PUMP_DELAY),
-            Self::AwakeIdle => Some(AWAKE_IDLE_PUMP_DELAY),
-            Self::Burst { .. } => Some(BURST_PUMP_DELAY),
+            Self::AwakeSettling => AWAKE_SETTLING_PUMP_DELAY,
+            Self::AwakeIdle => AWAKE_IDLE_PUMP_DELAY,
+            Self::Burst { .. } => BURST_PUMP_DELAY,
         }
     }
 
@@ -707,7 +712,7 @@ fn run_browser_inner(
         let has_awake = manager.has_awake_tabs();
         tick_pump_state(&mut pump_state, &manager, now, has_awake);
         let pump_due = pump_at.is_some_and(|at| at <= now);
-        let cap_due = pump_state.cap().is_some_and(|cap| now.saturating_duration_since(last_pump) >= cap);
+        let cap_due = now.saturating_duration_since(last_pump) >= pump_state.cap();
         let cookie_due = manager.next_cookie_wake(now, has_awake).is_some_and(|at| at <= now);
         if pump_due || cap_due || cookie_due {
             if pump_due {
@@ -754,61 +759,31 @@ fn run_browser_inner(
         }
         let has_awake = manager.has_awake_tabs();
         tick_pump_state(&mut pump_state, &manager, now, has_awake);
-        let cap = pump_state.cap();
+        let cap_at = last_pump + pump_state.cap();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let cap_at = if run_loop_hit_cap { cap_at.min(now + BURST_PUMP_DELAY) } else { cap_at };
         let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
         let cookie_wake = manager.next_cookie_wake(now, has_awake);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let wake = {
-            let mut cap_at = cap.map(|c| last_pump + c);
-            if run_loop_hit_cap {
-                let burst_at = now + BURST_PUMP_DELAY;
-                cap_at = Some(cap_at.map_or(burst_at, |at| at.min(burst_at)));
-            }
-            [pump_at, cap_at, quit_at, frame_wake, cookie_wake]
-                .into_iter()
-                .flatten()
-                .min()
-        };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let wake = {
-            let fallback = cap.map(|c| now + c);
-            let pump_wake = if pump_state == PumpState::DormantPending {
-                [pump_at, fallback].into_iter().flatten().min()
-            } else {
-                pump_at.or(fallback)
-            };
-            [pump_wake, quit_at, frame_wake, cookie_wake]
-                .into_iter()
-                .flatten()
-                .min()
-        };
+        let wake = [pump_at, Some(cap_at), quit_at, frame_wake, cookie_wake]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(cap_at);
         #[cfg(windows)]
         high_res_timer.sync(
             pump_state.is_burst(now)
                 || frame_wake.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50))
                 || pump_at.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50)),
         );
-        let event = match wake {
-            Some(wake) => {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                let wait = wake.saturating_duration_since(Instant::now());
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                let wait = wake.saturating_duration_since(now);
-                match rx.recv_timeout(wait) {
-                    Ok(event) => event,
-                    Err(RecvTimeoutError::Timeout) => {
-                        if pump_at.is_none() {
-                            pump_at = Some(Instant::now());
-                        }
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break,
+        let event = match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Timeout) => {
+                if pump_at.is_none() {
+                    pump_at = Some(Instant::now());
                 }
+                continue;
             }
-            None => match rx.recv() {
-                Ok(event) => event,
-                Err(_) => break,
-            },
+            Err(RecvTimeoutError::Disconnected) => break,
         };
         if !dispatch!(event) {
             break;

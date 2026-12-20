@@ -304,6 +304,20 @@ fn apply_render_effect(
     }
 }
 
+fn has_pending_tab_pick_or_clear(t: &ManagedTab) -> bool {
+    if !t.internal_picked.lock().unwrap().is_empty() {
+        return true;
+    }
+    if !t.pending_clears.lock().unwrap().is_empty() {
+        return true;
+    }
+    t.cdp_id_map
+        .lock()
+        .unwrap()
+        .values()
+        .any(|pending| matches!(pending, crate::handlers::CdpPending::ClearSite { .. }))
+}
+
 impl EngineManager {
     pub(super) fn on_hello_lifecycle(&mut self, tab_lifecycle: bool) {
         self.lifecycle_mode = if tab_lifecycle { LifecycleMode::Explicit } else { LifecycleMode::Legacy };
@@ -381,23 +395,24 @@ impl EngineManager {
         self.tabs.values().any(|t| t.render_mode.is_awake())
     }
 
-    /// Whether any background work still requires the 1 Hz dormant fallback pump (held passkey
-    /// commands, active downloads, in-flight cookie wipes/mirrors/gates, queued deferred context
-    /// loads, extension commands/probes, queued picks/clears, or active input-guard probes).
+    /// Whether any background state still requires the 1 Hz dormant fallback pump (unfrozen hidden
+    /// tabs, held passkey commands, active downloads, in-flight cookie/profile wipes, mirrors, or
+    /// sign-in gates, deferred context loads awaiting init or `poll_picks`, extension
+    /// commands/probes, queued picks, pending or in-flight `ClearSite` requests, or active
+    /// input-guard probes).
     pub fn has_dormant_work(&self) -> bool {
         if !self.passkey_held.is_empty()
             || self.downloads.has_active()
             || self.cookies.has_in_flight()
-            || self.contexts.has_ready_loads()
+            || self.contexts.has_pending_loads()
             || self.extensions.as_ref().is_some_and(crate::extensions::ExtensionHost::has_in_flight)
         {
             return true;
         }
         for t in self.tabs.values() {
-            if !t.internal_picked.lock().unwrap().is_empty() {
-                return true;
-            }
-            if !t.pending_clears.lock().unwrap().is_empty() {
+            if matches!(t.render_mode, TabRenderMode::Hidden { frozen: false, .. })
+                || has_pending_tab_pick_or_clear(t)
+            {
                 return true;
             }
             if t.input_guard.lock().unwrap().has_active_probe() {
@@ -409,18 +424,20 @@ impl EngineManager {
 
     /// Whether every awake tab is settled so macOS `PumpState::AwakeIdle` can relax from 100 ms to
     /// 1 s (matching Windows/Linux): no awake tab loading, no extension popup open, no pending
-    /// first-frame acceptance watchdog, and no pending pick, clear, passkey, or resize-settle timer.
+    /// first-frame acceptance watchdog, no in-flight cookie/profile clear work, no deferred
+    /// context loads (pre- or post-init), and no pending pick, `ClearSite` (in-flight or queued),
+    /// passkey hold, or resize-settle timer.
     #[cfg(target_os = "macos")]
     pub fn is_awake_settled(&self) -> bool {
-        if !self.passkey_held.is_empty() || self.contexts.has_ready_loads() {
+        if !self.passkey_held.is_empty()
+            || self.cookies.has_in_flight()
+            || self.contexts.has_pending_loads()
+        {
             return false;
         }
         let software = self.software_mode.is_software();
         for t in self.tabs.values() {
-            if !t.internal_picked.lock().unwrap().is_empty() {
-                return false;
-            }
-            if !t.pending_clears.lock().unwrap().is_empty() {
+            if has_pending_tab_pick_or_clear(t) {
                 return false;
             }
             if !t.render_mode.is_awake() {

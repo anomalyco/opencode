@@ -23,10 +23,10 @@ d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
 112fcc271034c9874a366f50d8a5ba5716d88548 apps/browser-engine/src/clipboard_gate.rs
 7cc6d618cacf96f87c3c9768b7cdb7af97b8ad7f apps/browser-engine/src/context/extensions.rs
 63b7c58b98fe6fe033008911cef2ed636b794662 apps/browser-engine/src/context/isolated.rs
-313483a4b7278d2efcbdca86e51955e8ba5e4294 apps/browser-engine/src/context/mod.rs
+9c3250e0a952cae2a91fd8f7ab3797b620439b86 apps/browser-engine/src/context/mod.rs
 0c32381a847623eee7d5e9f721ae4e7d7604a3fe apps/browser-engine/src/context/prefs.rs
 7c2055de15918e09b79a49f20041ff038acc11bc apps/browser-engine/src/cookie_batch.rs
-c246838ca35a68e979ae695985065c47124fb4b7 apps/browser-engine/src/cookies.rs
+5d76bf2a881a8afbf31ff1b3e7ea24f6917d43b8 apps/browser-engine/src/cookies.rs
 efc6cc28eb94da52274181fa3968d39bd02847b3 apps/browser-engine/src/cpu_transport/mod.rs
 4ae9bdd04bd779c9c56a9cc20947748ad01d67d7 apps/browser-engine/src/cpu_transport/slot.rs
 99c53dc12173f0163b5bb155f7e892b42d372965 apps/browser-engine/src/d3d_frames.rs
@@ -47,11 +47,11 @@ e28239924c8c9d45155552d7807d755856370d91 apps/browser-engine/src/engine/dispatch
 3b6f7f8bef47623fa856d90eac5af07282a80939 apps/browser-engine/src/engine/extensions.rs
 7ff8b9b49b053f7360375a9ff004235d9c7fd1cd apps/browser-engine/src/engine/frames.rs
 f9d27543a7b73c2bd95a9db5f965241f4a5cef96 apps/browser-engine/src/engine/guards.rs
-924ff3901aecfeabe73a2d50e4d239375627d766 apps/browser-engine/src/engine/lifecycle.rs
+61fd51f81508563ec1463e819e520ad7990b4b04 apps/browser-engine/src/engine/lifecycle.rs
 e327908cc0c5b0c99c06a062a661ee7bdd564854 apps/browser-engine/src/engine/nav.rs
-3c38c0bd4dd517e4363c3578f420ddc030cdc5e1 apps/browser-engine/src/engine/open_tab.rs
+200779368ce1146e10638dc57394f39cd7b5fdc4 apps/browser-engine/src/engine/open_tab.rs
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
-71d2437a12eeb7c0a9a85de555552cb982c41398 apps/browser-engine/src/engine/profile_cookies.rs
+b60b31727a37fdfd235190f0b681cc4aa385595f apps/browser-engine/src/engine/profile_cookies.rs
 2c45d2a157b63e58aa14cbdb9479652e3008f83d apps/browser-engine/src/engine/sign_in_gate.rs
 adf8f1af4c9b2a7873aeba9e0d7471caf4bd5160 apps/browser-engine/src/engine/software_mode.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
@@ -91,7 +91,7 @@ ab3769c801a88245c3324628d4aa00a25432ec3f apps/browser-engine/src/host_clipboard/
 028e6577fc2aaf4f547ce7ac4f2dea7942c53cd9 apps/browser-engine/src/input_fps.rs
 0058b1678a7aabb49ff53320c5c0089098d45cbb apps/browser-engine/src/input_guard.rs
 43546b833203538c588a906845d9404e645a5ec0 apps/browser-engine/src/keys.rs
-15c0670a9a648412761c082c4adb8bc74c5c7522 apps/browser-engine/src/lib.rs
+5aee4d9a93d3f72bb2b4dfd405d8090db6f9c47f apps/browser-engine/src/lib.rs
 34b5ee96852f365e1b9027a21c2535f2747f0bcd apps/browser-engine/src/linux_gpu.rs
 293e408f815d73eeb5225e3a25acf96863af2312 apps/browser-engine/src/linux_sandbox.rs
 99d9d01b3a5c96f5221f40659e50b2af2b11e959 apps/browser-engine/src/mac_app.rs

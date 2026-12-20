@@ -545,9 +545,18 @@ impl ContextPool {
         }
     }
 
-    /// Whether any deferred initial tab load or refusal outcome is queued for `poll_picks`.
-    pub fn has_ready_loads(&self) -> bool {
-        !self.ready_loads.lock().unwrap().is_empty()
+    /// Whether any deferred initial tab load is waiting for context initialization or queued as a
+    /// ready outcome for `poll_picks`.
+    pub fn has_pending_loads(&self) -> bool {
+        if !self.ready_loads.lock().unwrap().is_empty() {
+            return true;
+        }
+        for entry in self.entries.values() {
+            if !entry.deferred_loads.lock().unwrap().is_empty() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Drains any initial tab URLs (or fail-closed refusals) whose `RequestContext` finished init.

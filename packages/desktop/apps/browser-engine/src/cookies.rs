@@ -515,7 +515,7 @@ impl Draining {
 
 /// Ends one draining action when dropped (after its callback ran, or with it if it never runs),
 /// waking the engine loop when draining reaches zero so any waiting initial copy starts immediately.
-struct DrainGuard {
+pub(crate) struct DrainGuard {
     count: Arc<AtomicUsize>,
     pump: Sender<crate::Event>,
 }
@@ -558,6 +558,12 @@ impl CookieController {
             last_periodic: Instant::now(),
             pump,
         }
+    }
+
+    /// Tracks an async profile-wide wipe/clear operation until dropped, waking the main loop when
+    /// the last tracked operation finishes.
+    pub(crate) fn track_op(&self) -> DrainGuard {
+        Draining::new(self.pending_ops.clone(), self.pump.clone()).start()
     }
 
     /// Ensures the initial profile -> remote sign-in copy has been armed and started for
@@ -803,7 +809,7 @@ impl CookieController {
         let Some(mgr) = cef::cookie_manager_get_global_manager(None) else {
             return done(false);
         };
-        let op_guard = Draining::new(self.pending_ops.clone(), self.pump.clone()).start();
+        let op_guard = self.track_op();
         let done = Box::new(move |ok| {
             drop(op_guard);
             done(ok);
@@ -941,21 +947,45 @@ impl CookieController {
         self.reconcile_partition(partition, ctx, changed, Some((request_id, out_tx)));
     }
 
-    /// Schedules an immediate mirror pass when tabs wake from dormancy so cookies written while
-    /// periodic polling was paused reconcile right away, without queueing a duplicate pass behind
-    /// already in-flight reconciles (such as a newly created partition's initial copy).
+    /// Reconciles idle remote partitions immediately when tabs wake from dormancy so cookies
+    /// written while periodic polling was paused sync right away, without queueing a duplicate
+    /// pass behind any mirror whose reconcile is already in flight (such as a newly created
+    /// partition's initial copy).
     pub fn flush_on_wake(&mut self, contexts: &ContextPool) {
         if !self.share_sign_ins || !contexts.has_remote_partitions() {
             return;
         }
-        let all_running = !self.mirrors.is_empty()
-            && self.mirrors.values().all(|e| e.in_flight.load(Ordering::Acquire));
-        if !all_running {
-            self.last_periodic = Instant::now()
-                .checked_sub(MIRROR_POLL_INTERVAL)
-                .unwrap_or(self.last_periodic);
+        if self.dirty_all_profile.swap(false, Ordering::AcqRel) {
+            self.on_profile_dirty(contexts);
+            let _ = self.pump.send(crate::Event::Pump(0));
+            return;
         }
-        let _ = self.pump.send(crate::Event::Pump(0));
+        let mut started_any = false;
+        for (partition, ctx) in contexts.remote_partitions() {
+            let busy = self
+                .mirrors
+                .get(&partition)
+                .is_some_and(|e| e.in_flight.load(Ordering::Acquire));
+            if busy {
+                continue;
+            }
+            let waiting_start =
+                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
+            let side = if waiting_start {
+                LinkSide::Profile
+            } else {
+                self.mirrors
+                    .get(&partition)
+                    .and_then(|e| e.pending_side.lock().unwrap().take())
+                    .unwrap_or(LinkSide::Other)
+            };
+            self.reconcile_partition(&partition, ctx, side, None);
+            started_any = true;
+        }
+        self.last_periodic = Instant::now();
+        if started_any || !self.released_loads.is_empty() {
+            let _ = self.pump.send(crate::Event::Pump(0));
+        }
     }
 
     /// Whether any remote cookie mirror, wipe, sign-in copy gate, or deferred dirty flush is
@@ -1035,17 +1065,24 @@ impl CookieController {
             self.last_periodic = now;
         }
         for (partition, ctx) in contexts.remote_partitions() {
-            let waiting_start =
-                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
-            let pending = self
+            let busy = self
                 .mirrors
                 .get(&partition)
-                .and_then(|e| e.pending_side.lock().unwrap().take());
+                .is_some_and(|e| e.in_flight.load(Ordering::Acquire));
+            let waiting_start =
+                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
+            let pending = (!busy)
+                .then(|| {
+                    self.mirrors
+                        .get(&partition)
+                        .and_then(|e| e.pending_side.lock().unwrap().take())
+                })
+                .flatten();
             if waiting_start {
                 self.reconcile_partition(&partition, ctx, LinkSide::Profile, None);
             } else if let Some(side) = pending {
                 self.reconcile_partition(&partition, ctx, side, None);
-            } else if periodic {
+            } else if periodic && !busy {
                 self.reconcile_partition(&partition, ctx, LinkSide::Other, None);
             }
         }

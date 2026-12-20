@@ -114,6 +114,7 @@ impl EngineManager {
         let mut managers: Vec<cef::CookieManager> = cef::cookie_manager_get_global_manager(None).into_iter().collect();
         managers.extend(self.contexts.remote_partitions().into_iter().filter_map(|(_, ctx)| ctx.cookie_manager(None)));
         let global = cef::request_context_get_global_context();
+        let clear_guard = self.cookies.track_op();
         // Each isolated context's storage and cache, the shared profile's storage and cache, and the cookies.
         let join = crate::cookies::Join::new(2 * isolated.len() + 3, Box::new(move |ok| {
             // Then the cookies are counted again: any but the probe left fails the clear.
@@ -123,6 +124,7 @@ impl EngineManager {
                 Box::new(move |all| {
                     let ok = ok && all && left.load(std::sync::atomic::Ordering::Acquire) == 0;
                     let _ = out.send(EngineMsg::ProfileActionDone { request_id, ok });
+                    drop(clear_guard);
                 })
             });
             if managers.is_empty() {
