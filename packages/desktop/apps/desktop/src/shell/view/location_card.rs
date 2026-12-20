@@ -510,7 +510,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     if servers.len() > 1 || !local {
         let (label, hint) = match current {
             Some(e) => (crate::servers::registry::label(&e.conn), crate::servers::registry::hint(&e.conn)),
-            None => (crate::servers::runtime::label(server), None),
+            None => (opencode_kit::servers::redact_url_userinfo(&crate::servers::runtime::label(server)).into_owned(), None),
         };
         let mut row = Item::new("server", label).icon(&ic::SERVER).detail();
         if let Some(hint) = hint {
