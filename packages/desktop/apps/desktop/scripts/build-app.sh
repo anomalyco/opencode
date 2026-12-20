@@ -116,7 +116,7 @@ PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
 # (release-thin), so a change can be sized and timed as that channel ships it.
 case "${GITHUB_HEAD_REF:-}" in *thin-build*) PROFILE=release-thin ;; esac
-# The fonts and sounds are files in the bundle, not bytes in the exe (apps/desktop/build.rs:
+# The fonts, sounds, and plugin catalogs are files in the bundle, not bytes in the exe (apps/desktop/build.rs:
 # cfg(bundle_assets); src/workspace/system/bundle.rs): macOS reads a new exe whole before its
 # first run, and a file in Resources only when the app opens it.
 export OPENCODE_RUNE_BUNDLE_ASSETS=1
@@ -708,6 +708,10 @@ cp -R "$ROOT/apps/desktop/assets/fonts" "$ROOT/apps/desktop/assets/sounds" "$APP
 rm -rf "$APP/Contents/Resources/i18n"
 cp -R "$(dirname "$BIN")/i18n" "$APP/Contents/Resources/i18n"
 ls "$APP/Contents/Resources/i18n"/*.spans > /dev/null || { echo "no language files in $(dirname "$BIN")/i18n" >&2; exit 1; }
+# Built-in plugin message catalogs (apps/desktop/embed_plugins.rs; English stays embedded as fallback).
+rm -rf "$APP/Contents/Resources/plugin-catalogs"
+cp -R "$(dirname "$BIN")/plugin-catalogs" "$APP/Contents/Resources/plugin-catalogs"
+ls "$APP/Contents/Resources/plugin-catalogs"/*.bin > /dev/null || { echo "no plugin catalogs in $(dirname "$BIN")/plugin-catalogs" >&2; exit 1; }
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 

@@ -189,8 +189,28 @@ fn read_dir_builtin(root: &Path, id: &str) -> Option<Found> {
     opencode_plugin_runtime::sources::read(Tier::Bundled, &root.join(id)).filter(|f| f.manifest.id == id)
 }
 
+#[cfg(all(not(disk_builtins), bundle_assets))]
+fn mapped_catalog(id: &str, fallback: &'static [u8]) -> &'static [u8] {
+    use std::sync::OnceLock;
+    static SLOTS: OnceLock<Box<[OnceLock<&'static [u8]>]>> = OnceLock::new();
+    let Some(idx) = embedded::CATALOG_SIZES.iter().position(|(name, _)| *name == id) else {
+        return fallback;
+    };
+    let expected_len = embedded::CATALOG_SIZES[idx].1;
+    let slots = SLOTS.get_or_init(|| {
+        (0..embedded::CATALOG_SIZES.len()).map(|_| OnceLock::new()).collect()
+    });
+    *slots[idx].get_or_init(|| {
+        crate::bundle::map(&format!("plugin-catalogs/{id}.bin"))
+            .filter(|bytes| bytes.len() == expected_len)
+            .unwrap_or(fallback)
+    })
+}
+
 #[cfg(not(disk_builtins))]
 struct EmbeddedBuiltin {
+    #[cfg(bundle_assets)]
+    id: &'static str,
     manifest: opencode_plugin_spec::Manifest,
     files: &'static [(&'static str, &'static str)],
     psbc: &'static [(&'static str, &'static [u8])],
@@ -201,9 +221,13 @@ struct EmbeddedBuiltin {
 #[cfg(not(disk_builtins))]
 impl EmbeddedBuiltin {
     fn to_found(&self) -> Found {
+        #[cfg(bundle_assets)]
+        let catalogs = mapped_catalog(self.id, self.catalogs);
+        #[cfg(not(bundle_assets))]
+        let catalogs = self.catalogs;
         Found {
             manifest: self.manifest.clone(),
-            origin: Origin::Embedded { files: self.files, psbc: self.psbc, catalogs: self.catalogs },
+            origin: Origin::Embedded { files: self.files, psbc: self.psbc, catalogs },
             tier: Tier::Bundled,
             error: self.error.clone(),
             hash: None,
@@ -220,9 +244,19 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
     CACHE.get_or_init(|| {
         embedded::BUILTINS
             .iter()
-            .filter_map(|&(_, files, psbc, catalogs)| {
+            .filter_map(|&(id, files, psbc, catalogs)| {
+                #[cfg(not(bundle_assets))]
+                let _ = id;
                 let found = opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs)?;
-                Some(EmbeddedBuiltin { manifest: found.manifest, files, psbc, catalogs, error: found.error })
+                Some(EmbeddedBuiltin {
+                    #[cfg(bundle_assets)]
+                    id,
+                    manifest: found.manifest,
+                    files,
+                    psbc,
+                    catalogs,
+                    error: found.error,
+                })
             })
             .collect()
     })
@@ -495,8 +529,20 @@ pub fn builtin_message(plugin_id: &str, lang: &str, key: &str) -> Option<&'stati
     {
         disk::message(plugin_id, lang, key)
     }
-    #[cfg(not(disk_builtins))]
+    #[cfg(all(not(disk_builtins), not(bundle_assets)))]
     {
         opencode_plugin_runtime::sources::builtin_message(embedded::BUILTINS, plugin_id, lang, key)
+    }
+    #[cfg(all(not(disk_builtins), bundle_assets))]
+    {
+        if lang == "en" {
+            return opencode_plugin_runtime::sources::builtin_message(embedded::BUILTINS, plugin_id, lang, key);
+        }
+        let &(_, _, _, fallback) = embedded::BUILTINS.iter().find(|(id, _, _, _)| *id == plugin_id)?;
+        let table = opencode_plugin_runtime::catalogs::Catalogs::Table(mapped_catalog(plugin_id, fallback));
+        match table.get(lang, key).or_else(|| table.get("en", key))? {
+            std::borrow::Cow::Borrowed(s) => Some(s),
+            std::borrow::Cow::Owned(_) => None,
+        }
     }
 }
