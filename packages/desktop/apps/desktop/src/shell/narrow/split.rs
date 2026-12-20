@@ -28,12 +28,12 @@ use rune_kit::ButtonVariant;
 use crate::App;
 use crate::palette::{Pal, kit};
 use crate::surfaces::split::{
-    ActionOrigin, LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale,
-    toast_load_failure, wake_app,
+    LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale, toast_load_failure, wake_app,
 };
 use crate::widgets;
 use wake::{
-    NARROW_WAKE_KEY, WakeGate, arm_deadline, backoff_secs, build_poll_waker, schedule_later,
+    NARROW_WAKE_KEY, StampedOrigin, WakeGate, arm_deadline, backoff_secs, build_poll_waker,
+    schedule_later,
 };
 
 const SURFACE_NAME: &str = "mobile navigation";
@@ -83,11 +83,11 @@ mod loader {
 }
 
 enum PendingView {
-    Select { origin: ActionOrigin, session: String, view: String },
-    Place { origin: ActionOrigin, session: String, key: String },
+    Select { origin: StampedOrigin, session: String, view: String },
+    Place { origin: StampedOrigin, session: String, key: String },
 }
 
-enum PendingDrawer { Tabs { origin: ActionOrigin }, More { origin: ActionOrigin } }
+enum PendingDrawer { Tabs { origin: StampedOrigin }, More { origin: StampedOrigin } }
 
 #[derive(Default)]
 struct Pending { view: Option<PendingView>, drawer: Option<PendingDrawer> }
@@ -137,10 +137,18 @@ impl Default for NarrowSplit {
     }
 }
 
+// Keep `NarrowModule` and `Pending` outside `Outcome` to avoid `clippy::large_enum_variant`.
+#[derive(Clone, Copy)]
 enum Outcome {
     Pending { restart_ui: bool },
     Failed { stale: bool, show_toast: bool, transitioned: bool, retry_at: Option<f64> },
-    Ready { module: NarrowModule, became_ready: bool, pending: Pending },
+    Ready { became_ready: bool },
+}
+
+struct PollStep { changed: bool, outcome: Outcome, module: Option<NarrowModule>, pending: Pending }
+
+fn empty_step(changed: bool, outcome: Outcome) -> PollStep {
+    PollStep { changed, outcome, module: None, pending: Pending::default() }
 }
 
 struct RequestResult {
@@ -313,7 +321,7 @@ fn replay_pending(s: &mut App, module: NarrowModule, pending: Pending, tx: &mut 
         Some(_) | None => {}
     }
     match pending.drawer {
-        Some(PendingDrawer::Tabs { origin }) if origin.matches_server(s) => {
+        Some(PendingDrawer::Tabs { origin }) if origin.matches_foreground(s) => {
             (module.tabs_drawer)(s, TabsEvent::Changed { open: true }, tx);
         }
         Some(PendingDrawer::More { origin }) if origin.matches_foreground(s) => {
@@ -440,7 +448,7 @@ fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     if needs_waker { ensure_waker(s); }
-    let (changed, outcome) = {
+    let step = {
         let st = slot_init(s);
         let (mut changed, mut restart_ui) = (false, false);
         if retry_due && matches!(st.phase, LoadPhase::Failed { stale: false }) {
@@ -463,7 +471,7 @@ fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
                 (st.flags.needs_cancel_wake, st.flags.explicit_request, st.flags.failure_toast_shown, st.flags.stale_toast_shown) = (false, false, false, false);
                 (st.retry_at, st.retry_attempt) = (None, 0);
             }
-            (changed || became_ready, Outcome::Ready { module, became_ready, pending: st.pending.take_all() })
+            PollStep { changed: changed || became_ready, outcome: Outcome::Ready { became_ready }, module: Some(module), pending: st.pending.take_all() }
         } else if let Some(stale) = slot_failed_stale(&st.slot) {
             st.wake_gate.disarm();
             st.flags.needs_cancel_wake = false;
@@ -481,13 +489,13 @@ fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
                 st.retry_at = due;
                 (show, had_pending, due)
             };
-            (changed || transitioned || cleared, Outcome::Failed { stale, show_toast, transitioned, retry_at })
+            empty_step(changed || transitioned || cleared, Outcome::Failed { stale, show_toast, transitioned, retry_at })
         } else {
-            (changed, Outcome::Pending { restart_ui })
+            empty_step(changed, Outcome::Pending { restart_ui })
         }
     };
-    if changed { s.kernel.slots.touch(&NARROW_SPLIT); }
-    match outcome {
+    if step.changed { s.kernel.slots.touch(&NARROW_SPLIT); }
+    match step.outcome {
         Outcome::Pending { restart_ui } => {
             let due = slot_ref(s)
                 .filter(|st| st.slot.is_loading() || st.slot.is_waiting_retry())
@@ -502,15 +510,17 @@ fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
             if transitioned { notify_ui(s, Some(tx)); }
             transitioned
         }
-        Outcome::Ready { module, became_ready, pending } => {
-            if became_ready {
-                tx.cancel_wake(NARROW_WAKE_KEY);
-                // Reconcile buffered breakpoint crossings (`on_narrow_entered`), narrow review wrap,
-                // and the current active route/server before replaying pending actions so initial
-                // route sync does not close a freshly queued drawer or reset a pending view.
-                let _polled = (module.poll)(s, *s.clock, tx);
+        Outcome::Ready { became_ready } => {
+            if let Some(module) = step.module {
+                if became_ready {
+                    tx.cancel_wake(NARROW_WAKE_KEY);
+                    // Reconcile buffered breakpoint crossings (`on_narrow_entered`), narrow review wrap,
+                    // and the current active route/server before replaying pending actions so initial
+                    // route sync does not close a freshly queued drawer or reset a pending view.
+                    let _polled = (module.poll)(s, *s.clock, tx);
+                }
+                replay_pending(s, module, step.pending, tx);
             }
-            replay_pending(s, module, pending, tx);
             if became_ready { notify_ui(s, Some(tx)); }
             became_ready
         }
@@ -594,7 +604,7 @@ pub(super) fn enqueue_select_view(s: &mut App, session: &str, view: &str, tx: &m
     }
     if !super::is_narrow_untracked(s) { return; }
     if can_enqueue(s) {
-        let origin = ActionOrigin::capture_for_session(s, Some(session));
+        let origin = StampedOrigin::capture_for_session(s, Some(session));
         slot_init(s).pending.view = Some(PendingView::Select { origin, session: session.to_owned(), view: view.to_owned() });
     }
     let _changed = request_load(s, Some(tx), true);
@@ -602,7 +612,7 @@ pub(super) fn enqueue_select_view(s: &mut App, session: &str, view: &str, tx: &m
 
 pub(super) fn enqueue_place_narrow(s: &mut App, session: &str, key: &str) {
     if can_enqueue(s) {
-        let origin = ActionOrigin::capture_for_session(s, Some(session));
+        let origin = StampedOrigin::capture_for_session(s, Some(session));
         slot_init(s).pending.view = Some(PendingView::Place { origin, session: session.to_owned(), key: key.to_owned() });
     }
     let _changed = request_load(s, None, false);
@@ -613,7 +623,7 @@ pub(super) fn enqueue_tabs(s: &mut App, event: TabsEvent, tx: &mut Tx) {
         TabsEvent::Changed { open: true } => {
             if !super::is_narrow_untracked(s) { return; }
             if can_enqueue(s) {
-                let origin = ActionOrigin::capture(s);
+                let origin = StampedOrigin::capture(s);
                 slot_init(s).pending.drawer = Some(PendingDrawer::Tabs { origin });
             }
             let _changed = request_load(s, Some(tx), true);
@@ -637,7 +647,7 @@ pub(super) fn enqueue_more(s: &mut App, event: MoreEvent, tx: &mut Tx) {
         MoreEvent::Open => {
             if !super::is_narrow_untracked(s) { return; }
             if can_enqueue(s) {
-                let origin = ActionOrigin::capture(s);
+                let origin = StampedOrigin::capture(s);
                 slot_init(s).pending.drawer = Some(PendingDrawer::More { origin });
             }
             let _changed = request_load(s, Some(tx), true);

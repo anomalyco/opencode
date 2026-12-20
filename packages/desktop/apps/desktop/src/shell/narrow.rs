@@ -1,6 +1,6 @@
 //! Desktop host adapter for `opencode-feature-narrow` (`features/narrow`).
 //!
-//! `BREAKPOINT`, `CONVERSATION`, `is_narrow_viewport`, `Narrow` state (held on `App::layout.narrow`),
+//! `machine::{BREAKPOINT, is_narrow_viewport}`, `CONVERSATION`, `Narrow` state (held on `App::layout.narrow`),
 //! `NarrowFeature::register`, and `O(1)` `!s.narrow()` fast paths stay eager on `main.wasm`. On
 //! split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), `opencode-feature-narrow`
 //! views, handlers, and the `<App as NarrowHost>` vtable sit behind `#[rune::split("narrow")]` in
@@ -15,10 +15,7 @@ mod split;
 
 use std::fmt::Write;
 
-pub use opencode_feature_narrow::{
-    BREAKPOINT, CONVERSATION, MoreEvent, Narrow, NarrowHost, TabsEvent, is_narrow_viewport,
-    machine,
-};
+pub use opencode_feature_narrow::{CONVERSATION, MoreEvent, Narrow, NarrowHost, TabsEvent, machine};
 use opencode_feature_narrow::{Kind, NarrowChrome, NarrowTab, NarrowTabStatus, NarrowView};
 use opencode_kernel::{Feature, KernelBuilder};
 use opencode_kit::servers::ServerKey;
