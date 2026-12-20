@@ -158,6 +158,6 @@ fn frame_shell(p: &Pal, bar: El, body: El, touch_bar: Option<El>) -> El {
         .min_h(0.0)
         .fill(p.bg_base)
         .child(bar)
-        .child(el().key("narrow-terminal-body").w_full().grow(1.0).min_h(0.0).child(body))
+        .child(el().key("narrow-terminal-body").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(body))
         .children(touch_bar)
 }

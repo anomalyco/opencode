@@ -121,14 +121,12 @@ impl AttachReady {
 #[derive(Default)]
 struct BufferedCmds {
     queue: VecDeque<WorkerCmd>,
+    last_resize: Option<WorkerCmd>,
 }
 
 impl BufferedCmds {
     fn is_control(cmd: &WorkerCmd) -> bool {
-        matches!(
-            cmd,
-            WorkerCmd::Resize { .. } | WorkerCmd::SetTheme(_) | WorkerCmd::Persist(_) | WorkerCmd::Show(_)
-        )
+        matches!(cmd, WorkerCmd::SetTheme(_) | WorkerCmd::Persist(_) | WorkerCmd::Show(_))
     }
 
     fn push(&mut self, cmd: WorkerCmd) {
@@ -138,10 +136,8 @@ impl BufferedCmds {
                 self.queue.retain(|c| !matches!(c, WorkerCmd::MouseMove(_)));
             }
             WorkerCmd::Resize { .. } => {
-                if let Some(slot) = self.queue.iter_mut().find(|c| matches!(c, WorkerCmd::Resize { .. })) {
-                    *slot = cmd;
-                    return;
-                }
+                self.last_resize = Some(cmd);
+                return;
             }
             WorkerCmd::SetTheme(_) => {
                 if let Some(slot) = self.queue.iter_mut().find(|c| matches!(c, WorkerCmd::SetTheme(_))) {
@@ -173,12 +169,24 @@ impl BufferedCmds {
         }
     }
 
+    /// Keeps the active worker's latest pane size across `pagehide` -> `pageshow` rebuilds.
+    fn preserve_worker_resize(&mut self, worker: &Worker<'_>) {
+        if let Some(cmd) = worker.latest_resize_cmd() {
+            self.last_resize.get_or_insert(cmd);
+        }
+    }
+
     /// Replays all buffered commands in strict FIFO order into `worker` once `socket` is open.
     fn replay_into(&mut self, worker: &mut Worker<'_>, socket: &mut impl Link) -> Flow {
-        if self.queue.is_empty() {
+        if self.last_resize.is_none() && self.queue.is_empty() {
             return Flow::Wait(None);
         }
         let (replay_tx, replay_rx) = channel();
+        if let Some(resize) = self.last_resize.take()
+            && replay_tx.send(resize).is_err()
+        {
+            return Flow::Wait(None);
+        }
         while let Some(cmd) = self.queue.pop_front() {
             if replay_tx.send(cmd).is_err() {
                 break;
@@ -554,6 +562,7 @@ pub(crate) fn start(
                 control.borrow_mut().clear_active_socket();
                 drop(socket);
                 if control.borrow().is_stale(fetch_gen) {
+                    buffered.preserve_worker_resize(&worker);
                     continue 'attach;
                 }
                 if let Some(status) = status {
@@ -563,6 +572,7 @@ pub(crate) fn start(
             }
             let end = loop {
                 if control.borrow().is_stale(fetch_gen) || socket.phase() == PageWsPhase::Suspended {
+                    buffered.preserve_worker_resize(&worker);
                     control.borrow_mut().clear_active_socket();
                     drop(socket);
                     continue 'attach;
@@ -577,6 +587,7 @@ pub(crate) fn start(
             control.borrow_mut().clear_active_socket();
             drop(socket);
             if control.borrow().is_stale(fetch_gen) {
+                buffered.preserve_worker_resize(&worker);
                 continue 'attach;
             }
             if let Some(status) = end {
