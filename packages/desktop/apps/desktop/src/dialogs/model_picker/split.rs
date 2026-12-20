@@ -113,6 +113,25 @@ pub(super) fn init_eager(s: &mut App) {
     s.kernel.slots.get_or_default_mut_untracked(&PICKERS_SPLIT).phase = LoadPhase::Initialized;
 }
 
+/// Returns `true` when `model_picker.split` has no in-flight load, retry backoff timer, deadline,
+/// pending open, failure banner, or direct unloaded picker waiting to start a fetch.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn is_idle(_s: &App) -> bool { true }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn is_idle(s: &App) -> bool {
+    if let Some(st) = s.kernel.slots.try_untracked(&PICKERS_SPLIT) {
+        if st.phase == LoadPhase::Initialized { return true; }
+        if st.needs_poll() || st.slot.is_waiting_retry() || st.slot.next_wake_at().is_some() {
+            return false;
+        }
+    }
+    let (open, manage) = lazy::direct_state_untracked(s);
+    open.is_none() && !manage
+}
+
 /// Tick handler for `"model_picker.hover"`.
 pub(super) fn poll_hover(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]

@@ -390,6 +390,7 @@ pub(crate) fn try_certify_fast_exit(
         && crate::connect::split::is_idle(s)
         && crate::find::split::is_idle(s)
         && crate::glitch::split_is_idle(s)
+        && crate::model_picker::split::is_idle(s)
         && !crate::plugin_host::runtime::engine::needs_poll(s)
         && fast_channels_clean(s)
         && crate::shell::perf::can_fast_exit(s, now)
