@@ -33,7 +33,6 @@ fn wait_win_launch_target(
 ) -> Option<(bool, Option<(i32, u32)>)> {
     use crate::client::{WinStartupTier, win_startup_tier_gate};
     const HANDOVER_TIMEOUT: Duration = Duration::from_secs(10);
-    const POLL_SLICE: Duration = Duration::from_millis(16);
 
     if initial_software {
         return Some((true, None));
@@ -57,16 +56,15 @@ fn wait_win_launch_target(
                 let luid = rune::native_surface::windows::adapter_luid();
                 return Some((luid.is_none(), luid));
             }
-            WinStartupTier::Untracked | WinStartupTier::AwaitingHandover
-                if started.elapsed() >= HANDOVER_TIMEOUT =>
-            {
-                let luid = rune::native_surface::windows::adapter_luid();
-                // Never spawn accelerated D3D11 mode without a settled DX12 adapter LUID.
-                return Some((luid.is_none(), luid));
-            }
             WinStartupTier::Untracked | WinStartupTier::AwaitingHandover => {
+                let remaining = HANDOVER_TIMEOUT.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    let luid = rune::native_surface::windows::adapter_luid();
+                    // Never spawn accelerated D3D11 mode without a settled DX12 adapter LUID.
+                    return Some((luid.is_none(), luid));
+                }
                 let (next, _) = cvar
-                    .wait_timeout(state, POLL_SLICE)
+                    .wait_timeout(state, remaining)
                     .unwrap_or_else(PoisonError::into_inner);
                 state = next;
             }
