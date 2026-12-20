@@ -41,6 +41,12 @@ pub struct Saved {
     legacy_on_disk: HashMap<String, ServerKey>,
     /// Servers permanently forgotten before the initial read landed, preventing resurrection.
     forgotten_servers: Vec<ServerKey>,
+    /// `(server, session)` pairs cleared before the initial read landed; loaded rows are dropped
+    /// and deleted instead of resurrected.
+    cleared_sessions: Vec<(ServerKey, String)>,
+    /// `(server, session, id)` comments deleted before the initial read landed; matching loaded
+    /// comments are filtered out and storage is updated once the read lands.
+    deleted_ids: Vec<(ServerKey, String, String)>,
     phase: Phase,
 }
 
@@ -85,6 +91,20 @@ impl Saved {
             .capacity()
             .saturating_mul(size_of::<ServerKey>())
             .saturating_add(self.forgotten_servers.iter().fold(0usize, |a, srv| a.saturating_add(srv.as_str().len())));
+        let cleared_b = self
+            .cleared_sessions
+            .capacity()
+            .saturating_mul(size_of::<(ServerKey, String)>())
+            .saturating_add(self.cleared_sessions.iter().fold(0usize, |a, (srv, sid)| {
+                a.saturating_add(srv.as_str().len()).saturating_add(sid.capacity())
+            }));
+        let deleted_b = self
+            .deleted_ids
+            .capacity()
+            .saturating_mul(size_of::<(ServerKey, String, String)>())
+            .saturating_add(self.deleted_ids.iter().fold(0usize, |a, (srv, sid, id)| {
+                a.saturating_add(srv.as_str().len()).saturating_add(sid.capacity()).saturating_add(id.capacity())
+            }));
         let phase_b = match &self.phase {
             Phase::Reading(slot) => slot.try_lock().ok().and_then(|g| {
                 g.as_ref().map(|loaded| {
@@ -110,7 +130,7 @@ impl Saved {
             }).unwrap_or(0),
             Phase::Unread | Phase::Read => 0,
         };
-        dirty_b.saturating_add(legacy_b).saturating_add(forgotten_b).saturating_add(phase_b)
+        dirty_b.saturating_add(legacy_b).saturating_add(forgotten_b).saturating_add(cleared_b).saturating_add(deleted_b).saturating_add(phase_b)
     }
 
     /// `(server, sid)`'s list changed.
@@ -138,10 +158,97 @@ impl Saved {
         !matches!(self.phase, Phase::Read) && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
     }
 
+    pub(super) fn has_deleted_ids(&self) -> bool {
+        !self.deleted_ids.is_empty()
+    }
+
+    pub(super) fn needs_clear_fence(
+        &self,
+        server: &ServerKey,
+        sid: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> bool {
+        !matches!(self.phase, Phase::Read)
+            && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            && !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+    }
+
+    pub(super) fn needs_delete_fence(
+        &self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> bool {
+        !matches!(self.phase, Phase::Read)
+            && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            && !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+            && !self.deleted_ids.iter().any(|(ds, dsid, did)| dsid == sid && did == id && same_peer(ds, server))
+    }
+
+    pub(super) fn push_cleared_session(&mut self, server: &ServerKey, sid: &str) {
+        if !matches!(self.phase, Phase::Read) {
+            self.cleared_sessions.push((server.clone(), sid.to_owned()));
+        }
+    }
+
+    pub(super) fn push_deleted_comment(&mut self, server: &ServerKey, sid: &str, id: &str) {
+        if !matches!(self.phase, Phase::Read) {
+            self.deleted_ids.push((server.clone(), sid.to_owned(), id.to_owned()));
+        }
+    }
+
+    pub(super) fn record_cleared_session(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        if matches!(self.phase, Phase::Read)
+            || self.forgotten_servers.iter().any(|f| same_peer(f, server))
+        {
+            return;
+        }
+        self.deleted_ids.retain(|(ds, dsid, _)| !(dsid == sid && same_peer(ds, server)));
+        if !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server)) {
+            self.cleared_sessions.push((server.clone(), sid.to_owned()));
+        }
+    }
+
+    pub(super) fn record_deleted_comment(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        if matches!(self.phase, Phase::Read)
+            || self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            || self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+        {
+            return;
+        }
+        if !self.deleted_ids.iter().any(|(ds, dsid, did)| dsid == sid && did == id && same_peer(ds, server)) {
+            self.deleted_ids.push((server.clone(), sid.to_owned(), id.to_owned()));
+        }
+    }
+
+    pub(super) fn unrecord_deleted_comment(
+        &mut self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) {
+        self.deleted_ids.retain(|(ds, dsid, did)| !(dsid == sid && did == id && same_peer(ds, server)));
+    }
+
     pub(super) fn record_forgotten(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
-        if self.needs_forget_filter(server, same_peer) {
+        if self.needs_forget_filter(server, &same_peer) {
             self.forgotten_servers.push(server.clone());
         }
+        self.cleared_sessions.retain(|(cs, _)| !same_peer(cs, server));
+        self.deleted_ids.retain(|(ds, _, _)| !same_peer(ds, server));
     }
 }
 
@@ -271,17 +378,51 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
         }
         Action::Land(loaded) => {
             let mut delete_keys = Vec::new();
-            let forgotten = std::mem::take(&mut host.line_comments_mut().saved.forgotten_servers);
-            for (server, sid, list) in loaded.scoped {
-                if forgotten.iter().any(|f| host.same_peer_key(f, &server)) {
+            let (forgotten, cleared, deleted) = {
+                let saved = &mut host.line_comments_mut().saved;
+                (
+                    std::mem::take(&mut saved.forgotten_servers),
+                    std::mem::take(&mut saved.cleared_sessions),
+                    std::mem::take(&mut saved.deleted_ids),
+                )
+            };
+            for (server, sid, mut list) in loaded.scoped {
+                let is_forgotten = forgotten.iter().any(|f| host.same_peer_key(f, &server));
+                let is_cleared = !is_forgotten
+                    && cleared.iter().any(|(cs, csid)| csid == &sid && host.same_peer_key(cs, &server));
+                if is_forgotten || is_cleared {
                     delete_keys.push(key(&server, &sid));
                     let norm = host.normalize_peer_key(&server);
                     if norm != server {
                         delete_keys.push(key(&norm, &sid));
                     }
+                    if is_cleared {
+                        let bucket = resolve_bucket(host, &server);
+                        let lc = host.line_comments_mut();
+                        if lc.by_server.get(&bucket).and_then(|m| m.get(&sid)).is_some_and(|s| !s.list.is_empty()) {
+                            lc.saved.touch(&bucket, &sid);
+                        }
+                    }
                     continue;
                 }
+                let before_len = list.len();
+                list.retain(|c| {
+                    !deleted.iter().any(|(ds, dsid, did)| dsid == &sid && did == &c.id && host.same_peer_key(ds, &server))
+                });
+                let filtered = list.len() != before_len;
                 if list.is_empty() {
+                    if filtered {
+                        delete_keys.push(key(&server, &sid));
+                        let norm = host.normalize_peer_key(&server);
+                        if norm != server {
+                            delete_keys.push(key(&norm, &sid));
+                        }
+                        let bucket = resolve_bucket(host, &server);
+                        let lc = host.line_comments_mut();
+                        if lc.by_server.get(&bucket).and_then(|m| m.get(&sid)).is_some_and(|s| !s.list.is_empty()) {
+                            lc.saved.touch(&bucket, &sid);
+                        }
+                    }
                     continue;
                 }
                 let bucket = resolve_bucket(host, &server);
@@ -291,16 +432,25 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                 if bucket != server {
                     lc.saved.touch(&bucket, &sid);
                     delete_keys.push(key(&server, &sid));
+                } else if filtered {
+                    lc.saved.touch(&bucket, &sid);
                 }
             }
             // Server removal drops tabs before `forget_server_state` runs; if any server was
             // permanently removed while this boot read was in flight, leave legacy unscoped rows
             // untouched rather than misassigning a removed server's row to a surviving server.
             if forgotten.is_empty() {
-                for (sid, list) in loaded.legacy {
+                for (sid, mut list) in loaded.legacy {
                     let Some(server) = host.legacy_comment_server(&sid) else {
                         continue;
                     };
+                    if cleared.iter().any(|(cs, csid)| csid == &sid && host.same_peer_key(cs, &server)) {
+                        list.clear();
+                    } else {
+                        list.retain(|c| {
+                            !deleted.iter().any(|(ds, dsid, did)| dsid == &sid && did == &c.id && host.same_peer_key(ds, &server))
+                        });
+                    }
                     let bucket = resolve_bucket(host, &server);
                     let lc = host.line_comments_mut();
                     if !list.is_empty() {

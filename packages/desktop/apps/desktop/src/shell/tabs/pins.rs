@@ -5,6 +5,8 @@
 //! it from its group (pruning empty groups). Persisted globally in `opencode.global.dat` under
 //! `"navigation.pins"` in Desktop's exact JSON shape.
 
+use std::collections::{HashMap, HashSet};
+
 use opencode_i18n::t;
 use opencode_kernel::Slot;
 use opencode_kit::servers::ServerKey;
@@ -59,6 +61,104 @@ pub fn is_current(s: &App, r: &PinRef) -> bool {
         crate::Route::Session { id, server } => *server == r.server && s.root_of(id) == r.session_id,
         _ => false,
     }
+}
+
+/// Zero-allocation equivalent of `r.uid() == uid`.
+///
+/// `PinRef` lives in `opencode-runtime`, so this stays a free helper rather than an inherent method.
+#[inline]
+pub(crate) fn uid_eq(r: &PinRef, uid: &str) -> bool {
+    crate::tabs::session_uid_eq(&r.server, &r.session_id, uid)
+}
+
+fn should_index(pins: usize, tabs: usize) -> bool {
+    pins > 2 && tabs > 8
+}
+
+/// Counts total pinned session references across loose pins and groups in `items`.
+pub(crate) fn item_pin_count(items: &[PinItem]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            PinItem::Session(_) => 1,
+            PinItem::Group(g) => g.sessions.len(),
+        })
+        .sum()
+}
+
+fn find_tab<'a>(tabs: &'a [Tab], r: &PinRef) -> Option<&'a Tab> {
+    tabs.iter().find(|t| !t.is_draft() && t.is(&r.server, &r.session_id))
+}
+
+/// Borrowed non-draft tab lookup keyed by `(server, session_id)` with first-match semantics.
+///
+/// Uses `std::collections::HashMap` (SipHash) and skips allocation when `lookups <= 2` or
+/// `tabs.len() <= 8`.
+pub(crate) enum TabIndex<'a> {
+    Scan(&'a [Tab]),
+    Map(HashMap<(&'a str, &'a str), &'a Tab>),
+}
+
+impl<'a> TabIndex<'a> {
+    pub(crate) fn new(tabs: &'a [Tab], lookups: usize) -> Self {
+        if !should_index(lookups, tabs.len()) {
+            return Self::Scan(tabs);
+        }
+        let count = tabs.iter().filter(|t| !t.is_draft()).count();
+        if count == 0 {
+            return Self::Scan(&[]);
+        }
+        let mut map = HashMap::with_capacity(count);
+        for t in tabs {
+            if !t.is_draft() {
+                map.entry((t.server.as_str(), t.id.as_str())).or_insert(t);
+            }
+        }
+        Self::Map(map)
+    }
+
+    pub(crate) fn get(&self, r: &PinRef) -> Option<&'a Tab> {
+        match self {
+            Self::Scan(tabs) => find_tab(tabs, r),
+            Self::Map(map) => map.get(&(r.server.as_str(), r.session_id.as_str())).copied(),
+        }
+    }
+}
+
+enum Pinned<'a> {
+    Scan(&'a PinsDoc),
+    Set(HashSet<(&'a str, &'a str)>),
+}
+
+/// Allocation-free for small workspaces counterpart to
+/// `s.tabs.iter().any(|t| s.tab_in_strip(t) && !holds(s, t))`, preserving lazy `PINS` subscription
+/// and using a SipHash `HashSet` once both `pins > 2` and `tabs > 8`.
+pub(crate) fn has_unpinned_in_strip(s: &App) -> bool {
+    let tabs = &*s.tabs;
+    let mut pinned: Option<Pinned<'_>> = None;
+    tabs.iter().any(|t| {
+        if !s.tab_in_strip(t) {
+            return false;
+        }
+        if t.is_draft() {
+            return true;
+        }
+        let lookup = pinned.get_or_insert_with(|| {
+            let doc = &state(s).doc;
+            let count = item_pin_count(&doc.items);
+            if should_index(count, tabs.len()) {
+                let mut set = HashSet::with_capacity(count);
+                set.extend(doc.refs().map(|r| (r.server.as_str(), r.session_id.as_str())));
+                Pinned::Set(set)
+            } else {
+                Pinned::Scan(doc)
+            }
+        });
+        match lookup {
+            Pinned::Scan(doc) => !doc.is_pinned_on(&t.server, &t.id),
+            Pinned::Set(set) => !set.contains(&(t.server.as_str(), t.id.as_str())),
+        }
+    })
 }
 
 pub fn holds(s: &App, tab: &Tab) -> bool {
@@ -147,7 +247,7 @@ pub fn open_pin(s: &mut App, r: &PinRef, tx: &mut Tx) {
 pub fn close(s: &mut App, r: &PinRef, tx: &mut Tx) {
     tx.instant();
     update(s, |d| d.unpin(r));
-    let open = s.tabs.iter().find(|t| !t.is_draft() && t.is(&r.server, &r.session_id)).map(Tab::uid);
+    let open = find_tab(&s.tabs, r).map(Tab::uid);
     if let Some(uid) = open {
         s.close_tab(&uid, tx);
     }
@@ -172,7 +272,7 @@ pub enum HiddenMark {
 /// What a collapsed pin group's hidden sessions need (`hiddenMark`, `pinned-area.tsx`): the most
 /// urgent of them, Attention over Failed over Unread. The current session and muted ones' unread
 /// or failed runs don't count.
-pub fn hidden_mark(s: &App, group: &PinGroup) -> Option<HiddenMark> {
+pub(crate) fn hidden_mark_with(s: &App, group: &PinGroup, tabs: &TabIndex<'_>) -> Option<HiddenMark> {
     if !state(s).doc.collapsed.get(&group.id).copied().unwrap_or(false) {
         return None;
     }
@@ -182,8 +282,7 @@ pub fn hidden_mark(s: &App, group: &PinGroup) -> Option<HiddenMark> {
             continue;
         }
         let muted = crate::session_menu::preferences::muted(&r.server, &r.session_id);
-        let status = status_of(s, r);
-        match status {
+        match status_of_tab(s, r, tabs.get(r)) {
             Some(crate::TabStatus::Attention) => return Some(HiddenMark::Attention),
             Some(crate::TabStatus::Failed) if !muted => failed = true,
             Some(crate::TabStatus::Unread) if !muted => unread = true,
@@ -197,8 +296,8 @@ pub fn hidden_mark(s: &App, group: &PinGroup) -> Option<HiddenMark> {
     }
 }
 
-pub fn status_of(s: &App, r: &PinRef) -> Option<crate::TabStatus> {
-    if let Some(tab) = s.tabs.iter().find(|t| !t.is_draft() && t.is(&r.server, &r.session_id)) {
+pub(crate) fn status_of_tab(s: &App, r: &PinRef, tab: Option<&Tab>) -> Option<crate::TabStatus> {
+    if let Some(tab) = tab {
         return s.tab_status_of(tab);
     }
     if r.server == *crate::servers::runtime::active(s) {

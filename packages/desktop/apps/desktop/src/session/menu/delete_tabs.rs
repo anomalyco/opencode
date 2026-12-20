@@ -7,7 +7,7 @@ use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use super::{SessionMenuHost, send_delete, send_deletes, undelete};
+use opencode_feature_session_menu::{SessionMenuHost, send_delete, send_deletes, undelete};
 use crate::archive_trail::TabWas;
 use crate::pickers::PickerHost as _;
 use crate::tabs::{ClosedGroup, ClosedTab, Tab, TabKind};
@@ -117,8 +117,12 @@ fn anchored_uid_index(members: &[String], after_uids: &[String], orig_member_ind
 /// surviving tabs across crashes/restarts. Already-committed `in_flight` deletes are excluded so
 /// clean close/quit (which commits pending undos before flushing tabs) never writes deleted tabs
 /// back to disk.
-pub(crate) fn tabs_with_pending_deletes<'a>(s: &'a App) -> Cow<'a, [Tab]> {
-    let mut pending: Vec<(&'a ClosedTab, &'a [String])> = Vec::new();
+pub(crate) fn tabs_with_pending_deletes(s: &App) -> Cow<'_, [Tab]> {
+    super::split::tabs_with_pending_deletes(s)
+}
+
+pub(super) fn tabs_with_pending_deletes_impl(s: &App) -> Cow<'_, [Tab]> {
+    let mut pending: Vec<(&ClosedTab, &[String])> = Vec::new();
     crate::undo::visit_pending_deleted_tabs(s, |item| {
         if let DeletedTab::Tab { entry, after_uids, .. } = item {
             pending.push((entry, after_uids.as_slice()));
@@ -242,15 +246,7 @@ impl App {
             pending_changed |= slot.in_flight.len() != before_in_flight;
         }
         pending_changed |= crate::undo::prune_pending_deleted(self, server, gone, |item| item.matches(server, gone));
-        if self
-            .kernel
-            .slots
-            .try_untracked(&super::MENUS)
-            .is_some_and(|m| m.has_sent_delete(server, gone))
-        {
-            self.kernel.slots.get_mut(&super::MENUS).prune_sent_deletes(server, gone);
-            pending_changed = true;
-        }
+        pending_changed |= super::split::prune_sent_deletes(self, server, gone);
 
         let shown_uid = self.current_tab().and_then(|uid| {
             self.tab(&uid)
@@ -374,6 +370,10 @@ impl App {
     }
 
     pub(crate) fn send_delete(&mut self, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
+        super::split::send_delete(self, server, session, hidden, tabs, tx);
+    }
+
+    pub(super) fn send_delete_impl(&mut self, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
         let had_tabs = !tabs.is_empty();
         if had_tabs {
             let in_flight = &mut self.kernel.slots.get_mut(&DELETED_TABS).in_flight;
@@ -385,6 +385,10 @@ impl App {
     }
 
     pub(crate) fn send_deletes_bulk(&mut self, all: Vec<DeletedEntry>, tx: &mut Tx) {
+        super::split::send_deletes_bulk(self, all, tx);
+    }
+
+    pub(super) fn send_deletes_bulk_impl(&mut self, all: Vec<DeletedEntry>, tx: &mut Tx) {
         let mut batch = Vec::with_capacity(all.len());
         let mut had_tabs = false;
         {
@@ -405,6 +409,10 @@ impl App {
     }
 
     pub(crate) fn undelete(&mut self, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
+        super::split::undelete(self, server, session, hidden, tabs, tx);
+    }
+
+    pub(super) fn undelete_impl(&mut self, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
         undelete(self, server, session, hidden, tx);
         self.restore_deleted_session_tabs(tabs, true, tx);
     }
@@ -621,6 +629,10 @@ impl App {
     /// Bulk-deletes `targets` (sidebar selection and sections multi-select) through the shared
     /// optimistic tab-close and undoable delete pipeline.
     pub(crate) fn delete_sessions_bulk(&mut self, targets: Vec<(ServerKey, String)>, tx: &mut Tx) {
+        super::split::delete_sessions_bulk(self, targets, tx);
+    }
+
+    pub(super) fn delete_sessions_bulk_impl(&mut self, targets: Vec<(ServerKey, String)>, tx: &mut Tx) {
         let mut deduped: Vec<(ServerKey, String)> = Vec::new();
         for target in targets {
             if !deduped.contains(&target) {

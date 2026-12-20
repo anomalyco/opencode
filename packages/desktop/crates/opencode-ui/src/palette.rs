@@ -242,7 +242,7 @@ pub struct Code {
 
 /// Built-in `rune-highlights` names/aliases (`@pierre/highlights` 0.7.0, pinned Rune `974a6c17c2`)
 /// whose lexers can emit `title` (`Syntax::Heading`), plus disabled `asciidoc`/`rst` if re-enabled.
-const HEADING_LANGS: &[&str] = &[
+static HEADING_LANGS: &[&str] = &[
     "adoc", "asciidoc", "beancount", "cucumber", "feature", "gherkin", "latex", "markdown", "md", "mdc",
     "mdx", "mediawiki", "org", "restructuredtext", "rst", "tex", "typ", "typst", "wiki", "wikitext",
 ];
@@ -299,8 +299,8 @@ pub struct Question {
 }
 
 /// OpenCode's base theme for overlays and pre-merged default `oc-2` theme for startup.
-pub(crate) const THEME: &str = include_str!(concat!(env!("OUT_DIR"), "/theme.min.json"));
-const THEME_OC2: &str = include_str!(concat!(env!("OUT_DIR"), "/theme_oc2.min.json"));
+pub(crate) static THEME: &str = include_str!(concat!(env!("OUT_DIR"), "/theme.min.json"));
+static THEME_OC2: &str = include_str!(concat!(env!("OUT_DIR"), "/theme_oc2.min.json"));
 
 /// Upper bound on cached non-default [`Pal`] and [`Kit`] entries within a single theme generation.
 const MAX_PALETTE_CACHE: usize = 64;

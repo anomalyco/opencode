@@ -173,14 +173,14 @@ impl Snoozed {
                 Vec::new()
             }
             Event::Snoozed(away) => {
-                let uid = away.tab.uid();
-                self.away.retain(|a| a.tab.uid() != uid);
+                let uid = away.tab.uid_str();
+                self.away.retain(|a| !a.tab.uid_eq(uid));
                 self.away.push(away);
                 self.wake = Wake::Idle;
                 vec![Effect::Save]
             }
             Event::Wake { uid, how } => {
-                let Some(at) = self.away.iter().position(|a| a.tab.uid() == uid) else { return Vec::new() };
+                let Some(at) = self.away.iter().position(|a| a.tab.uid_eq(&uid)) else { return Vec::new() };
                 let away = self.away.remove(at);
                 self.wake = Wake::Idle;
                 vec![Effect::Back(away, how), Effect::Save]

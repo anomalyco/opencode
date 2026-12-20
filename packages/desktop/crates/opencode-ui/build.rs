@@ -507,8 +507,8 @@ fn render_themes_index(themes_min: &[u8]) -> Result<String, String> {
     writeln!(code, "const EXPECTED_LEN: usize = {};", themes_min.len()).ok();
     writeln!(code, "const EXPECTED_HASH_HI: u64 = 0x{hash_hi:016x};").ok();
     writeln!(code, "const EXPECTED_HASH_LO: u64 = 0x{hash_lo:016x};").ok();
-    writeln!(code, "const DEFAULT_OC2_JSON: &str = {oc2:?};").ok();
-    code.push_str("const ENTRIES: &[(&str, &str, u32, u32)] = &[\n");
+    writeln!(code, "static DEFAULT_OC2_JSON: &str = {oc2:?};").ok();
+    code.push_str("static ENTRIES: &[(&str, &str, u32, u32)] = &[\n");
     for entry in &entries {
         writeln!(code, "    ({:?}, {:?}, {}, {}),", entry.id, entry.name, entry.offset, entry.len)
             .ok();

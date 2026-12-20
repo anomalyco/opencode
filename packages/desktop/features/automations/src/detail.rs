@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
+use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
-use rune::{Direction, El, Tx, col, el, row, text};
+use rune::{Direction, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
@@ -63,10 +64,18 @@ struct HeaderSpec {
     width: f32,
 }
 
+struct SessionLinkArgs<'a> {
+    key: &'a str,
+    server: ServerKey,
+    id: &'a str,
+    title: String,
+    font: TextStyle,
+}
+
 trait DetailOps {
-    fn action_section(&self, p: &Pal, entry: &Entry) -> El;
+    fn session_link(&self, p: &Pal, args: SessionLinkArgs<'_>) -> El;
+    fn copy_path_button(&self, p: &Pal, id: &str, shown: String, full_path: String) -> El;
     fn render_section(&self, section: Section, p: &Pal, id: &str) -> El;
-    fn details(&self, p: &Pal, entry: &Entry) -> El;
     fn scroll_pane(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El;
     fn scroll_failure(&self, p: &Pal, viewport: El, content: El) -> El;
     fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button;
@@ -75,16 +84,16 @@ trait DetailOps {
 const _: Option<&dyn DetailOps> = None;
 
 impl<H: AutomationsHost + 'static> DetailOps for H {
-    fn action_section(&self, p: &Pal, entry: &Entry) -> El {
-        action_section(p, self, entry)
+    fn session_link(&self, p: &Pal, args: SessionLinkArgs<'_>) -> El {
+        session_link::<H>(p, args.key, args.server, args.id, args.title, args.font)
+    }
+
+    fn copy_path_button(&self, p: &Pal, id: &str, shown: String, full_path: String) -> El {
+        copy_path_button(self, p, id, shown, full_path)
     }
 
     fn render_section(&self, section: Section, p: &Pal, id: &str) -> El {
         section.render(self, p, id)
-    }
-
-    fn details(&self, p: &Pal, entry: &Entry) -> El {
-        details(self, p, entry)
     }
 
     fn scroll_pane(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El {
@@ -112,7 +121,7 @@ fn inspector_inner(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry:
     let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
     let busy = !matches!(s.automations().mutate, MutatePhase::Idle);
     let running = source::is_running(s, entry);
-    let mut definition = col().w_full().child(ops.action_section(p, entry));
+    let mut definition = col().w_full().child(action_section(p, ops, entry));
     if let Some(body) = entry.pretty_args() {
         let args = Section {
             slot: "auto-do-args",
@@ -147,7 +156,7 @@ fn inspector_inner(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry:
     };
     let result = col().w_full()
         .children(output.map(|out| col().w_full().child(out).child(rule(p))))
-        .child(ops.details(p, entry));
+        .child(details(s, ops, p, entry));
     let scroll = |key: &'static str, content: El, weight: f32| {
         let viewport = col().min_w(0.0).min_h(0.0).grow(weight).shrink().scroll_fade(rune::ScrollFade::strength(16.0));
         ops.scroll_pane(key, p, viewport, content)
@@ -336,12 +345,16 @@ fn failure_card(s: &dyn AutomationsHost, p: &Pal, entry: &Rc<Entry>, busy: bool,
         .child(btns)
 }
 
-fn action_section<H: AutomationsHost + 'static>(p: &Pal, s: &H, entry: &Entry) -> El {
+#[inline(never)]
+fn action_section(p: &Pal, ops: &dyn DetailOps, entry: &Entry) -> El {
     let (desc, kind) = match &entry.row.action {
         AutomationAction::Prompt { to, .. } => {
             let desc = match to {
                 AutomationTarget::Session(id) => {
-                    let link = session_link::<H>(p, "auto-recipient-link", entry.server.clone(), id, unknown_session(entry.recipient.clone()), BODY_MED);
+                    let link = ops.session_link(
+                        p,
+                        SessionLinkArgs { key: "auto-recipient-link", server: entry.server.clone(), id, title: unknown_session(entry.recipient.clone()), font: BODY_MED },
+                    );
                     sentence(t!("automations.do.prompt", session = SLOT), link, p.muted)
                 }
                 AutomationTarget::Subagent { agent, .. } => text(t!("automations.do.subagent", agent = agent)).font(BODY).color(p.muted).wrap(),
@@ -357,17 +370,22 @@ fn action_section<H: AutomationsHost + 'static>(p: &Pal, s: &H, entry: &Entry) -
             (desc, Body::Command)
         }
     };
-    Section {
-        slot: DO_BODY,
-        glyph: super::list::action_icon(&entry.row.action),
-        title: t!("automations.action"),
-        description: Some(desc),
-        body: entry.action_body(),
-        kind,
-    }.render(s, p, &entry.key)
+    ops.render_section(
+        Section {
+            slot: DO_BODY,
+            glyph: super::list::action_icon(&entry.row.action),
+            title: t!("automations.action"),
+            description: Some(desc),
+            body: entry.action_body(),
+            kind,
+        },
+        p,
+        &entry.key,
+    )
 }
 
-fn details<H: AutomationsHost + 'static>(s: &H, p: &Pal, entry: &Entry) -> El {
+#[inline(never)]
+fn details(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry: &Entry) -> El {
     let info = &entry.row;
     let mut rows = col().key("auto-detail-meta").w_full().padding(18.0).gap(12.0)
         .child(text(t!("plugin.browser.review.details")).font(BODY_MED).color(p.text));
@@ -387,13 +405,16 @@ fn details<H: AutomationsHost + 'static>(s: &H, p: &Pal, entry: &Entry) -> El {
     rows = rows.child(field(
         p,
         t!("automations.folder"),
-        row().child(copy_path_button(s, p, &entry.key, shown, info.directory.clone())),
+        row().child(ops.copy_path_button(p, &entry.key, shown, info.directory.clone())),
     ));
     if let (Some(id), Some(name)) = (&info.session_id, &entry.creator) {
         rows = rows.child(field(
             p,
             t!("automations.creator"),
-            row().child(session_link::<H>(p, "auto-creator-link", entry.server.clone(), id, name.clone(), META_MED)),
+            row().child(ops.session_link(
+                p,
+                SessionLinkArgs { key: "auto-creator-link", server: entry.server.clone(), id, title: name.clone(), font: META_MED },
+            )),
         ));
     }
     if info.status != AutomationStatus::Done

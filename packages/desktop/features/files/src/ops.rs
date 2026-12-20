@@ -293,18 +293,21 @@ pub fn on_tree_shown(host: &mut dyn FilesHost, session_id: &str) {
 }
 
 pub fn toggle_workspace_dir(host: &mut dyn FilesHost, dir_path: &str) {
-    let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
+    if let Some(sid) = host.active_session_id().map(str::to_owned) { toggle_workspace_dir_in(host, &sid, dir_path); }
+}
+
+pub fn toggle_workspace_dir_in(host: &mut dyn FilesHost, sid: &str, dir_path: &str) {
     let is_live = host.is_live();
     let need_fetch = {
-        let ws = host.files_mut().sessions.entry(sid.clone()).or_default();
+        let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
         let added = !ws.expanded_dirs.remove(dir_path);
         if added { ws.expanded_dirs.insert(dir_path.to_owned()); }
         // `known_files`/`known_dirs` (and `build_workspace_tree` placeholders) are unchanged here.
         if ws.tree_load.is_ready() { ws.set_dir_expanded(dir_path, added); } else { ws.rebuild_tree(); }
         added && is_live && !ws.listed_dirs.contains(dir_path)
     };
-    if need_fetch && let Some((srv, directory)) = live_server_and_dir(host, &sid) {
-        spawn_dir_batch(host, srv, sid, directory, vec![dir_path.to_owned()], false, 0);
+    if need_fetch && let Some((srv, directory)) = live_server_and_dir(host, sid) {
+        spawn_dir_batch(host, srv, sid.to_owned(), directory, vec![dir_path.to_owned()], false, 0);
     }
 }
 
@@ -523,11 +526,15 @@ pub enum OpenOrigin {
 
 /// Opens `path` picked in the Files sidebar (its tree or its filter's results).
 pub fn open_workspace_file_or_page(host: &mut dyn FilesHost, path: &str, preview: bool, tx: &mut Tx) {
-    let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
-    if host.opens_as_page(path) {
-        open_html_in_browser(host, &sid, path, tx);
+    if let Some(sid) = host.active_session_id().map(str::to_owned) { open_workspace_file_or_page_in(host, &sid, path, preview, tx); }
+}
+
+/// Opens `path` picked in `sid`'s workspace tree without querying `opens_as_page` for another session.
+pub fn open_workspace_file_or_page_in(host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, tx: &mut Tx) {
+    if host.active_session_id() == Some(sid) && host.opens_as_page(path) {
+        open_html_in_browser(host, sid, path, tx);
     } else {
-        open_workspace_file_from(host, &sid, path, preview, None, true, OpenOrigin::Sidebar, tx);
+        open_workspace_file_in_viewer(host, sid, path, preview, None, true, false, OpenOrigin::Sidebar, tx);
     }
 }
 

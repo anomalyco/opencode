@@ -58,6 +58,7 @@ impl App {
             && !self.kernel.slots.get(&crate::quote::QUOTE).any()
             && !attach.has_pending_reads_for(server, draft)
             && !attach.has_pending_uploads_for(server, draft)
+            && !attachments::has_pending_for_composer(self)
             && !self.has_pending_draft_blobs()
     }
 
@@ -108,7 +109,7 @@ impl App {
                 .composer_ext
                 .attach
                 .has_pending_uploads_for(active_server, active_draft);
-            if pending_reads || self.has_pending_draft_blobs() {
+            if pending_reads || self.has_pending_draft_blobs() || attachments::has_pending_for_composer(self) {
                 crate::status_toast::say(
                     self,
                     opencode_i18n::t!("rune.send.loadingAttachments.title"),
@@ -218,6 +219,7 @@ impl App {
                 .composer_ext
                 .attach
                 .has_pending_reads_for(active_server, prev_key.as_deref())
+                || attachments::has_pending_for_composer(self)
             {
                 crate::status_toast::say(
                     self,
@@ -279,7 +281,7 @@ impl App {
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
         let is_local_slash = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
-        if self.run_slash(&wire.text, tx) {
+        if self.run_slash_with_mode(&wire.text, mode, tx) {
             if has_slash_args && !is_local_slash && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
