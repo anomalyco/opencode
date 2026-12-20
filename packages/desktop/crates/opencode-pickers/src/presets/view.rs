@@ -103,21 +103,39 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let item = current_model(s).filter(|_| pk.is_model_available(&sel));
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
+    let show_go = crate::go_badge::is_go(item.map_or(sel.provider.as_str(), Model::provider));
+    let variant = cur.as_ref().and_then(|c| c.variant.as_deref());
+    let speed = item.zip(cur.as_ref().and_then(|c| c.speed.as_deref()));
+    let account = item.and_then(trigger_account);
+    let has_trailing = variant.is_some() || speed.is_some() || (chevron && account.is_some());
     let mut current = name.trim().to_owned();
     let mut words = row().key("preset-trigger-words").shrink().min_w(0.0).gap(6.0).center_y();
-    words = words.child(text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade());
-    if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
+    let name_el = text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade();
+    // Wrap without a gap so `words`'s 6 pt gap does not double `go_badge::BEFORE`.
+    let name_el = if show_go {
+        row()
+            .key("model-go")
+            .shrink()
+            .min_w(0.0)
+            .center_y()
+            .child(name_el)
+            .child(crate::go_badge::badge(p, chevron && !has_trailing))
+    } else {
+        name_el
+    };
+    words = words.child(name_el);
+    if let Some(variant) = variant {
         let label = effort_label(variant);
         crate::view::push_label_part(&mut current, &label);
         words = words.child(text(label).key("preset-variant").font(BUTTON).color(effort_ink(p)));
     }
-    if let (Some(item), Some(sp)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
+    if let Some((item, sp)) = speed {
         let offered = pk.speeds_for(&item.key);
         crate::view::push_label_part(&mut current, &speed_name(Some(sp)));
         words = words.child(speed_mark(p, sp, &offered));
     }
     // Fold the account with the chevron before the model name has to truncate.
-    if chevron && let Some(account) = item.and_then(trigger_account) {
+    if chevron && let Some(account) = account {
         crate::view::push_label_part(&mut current, account);
         words = words
             .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
@@ -160,18 +178,25 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
     let item = current_model(s).filter(|_| pk.is_model_available(&sel));
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
+    let show_go = crate::go_badge::is_go(item.map_or(sel.provider.as_str(), Model::provider));
+    let variant = cur.as_ref().and_then(|c| c.variant.as_deref());
+    let speed = item.zip(cur.as_ref().and_then(|c| c.speed.as_deref()));
+    let account = item.and_then(trigger_account);
     let mut w = measure(&name);
-    if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
+    if let Some(variant) = variant {
         w += 6.0 + measure(&effort_label(variant));
     }
-    if let (Some(item), Some(speed)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
+    if let Some((item, speed)) = speed {
         w += 6.0 + SPEED_SIZE;
         if bolts_of(speed, &pk.speeds_for(&item.key)) > 1 {
             w += BOLT_OFFSET;
         }
     }
-    let full = item.and_then(trigger_account).map_or(w, |account| w + 6.0 + measure("·") + 6.0 + measure(account));
-    [w, full]
+    let has_trailing_chev = variant.is_some() || speed.is_some() || account.is_some();
+    let go_no = if show_go { crate::go_badge::room(false) } else { 0.0 };
+    let go_chev = if show_go { crate::go_badge::room(!has_trailing_chev) } else { 0.0 };
+    let full = account.map_or(w, |account| w + 6.0 + measure("·") + 6.0 + measure(account));
+    [w + go_no, full + go_chev]
 }
 
 mod layer_ops {
