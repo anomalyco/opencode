@@ -19,8 +19,144 @@ const NOTICE: rune::TextStyle = rune::TextStyle::new(13.0, 440.0).lh(24.0);
 /// The notice's destination row (`text-12-regular`): 12 px on 20 px lines, muted.
 const NOTICE_TARGET: rune::TextStyle = rune::TextStyle::new(12.0, 440.0).lh(20.0);
 
+fn on_passkey_import(app: &mut dyn BrowserSurfaceHost, tab_id: u64, tx: &mut Tx) {
+    let Some(tab) = app.browser().host.tab(tab_id).filter(|t| t.prompts.blocked_guard_armed()) else {
+        return;
+    };
+    let site = page_site(&tab.url);
+    let choose = !tab.prompts.agent_driven;
+    app.browser_import_site(site, choose, tab_id, tx);
+}
+
+fn on_reopen_controlled(app: &mut dyn BrowserSurfaceHost, tab_id: u64, url: &str) {
+    if !app.browser().host.tab(tab_id).is_some_and(|t| t.prompts.blocked_guard_armed()) {
+        return;
+    }
+    if let Some((_, mut ctx)) = app.browser_context_for_opener(tab_id) {
+        let proxy_ok = match &mut ctx {
+            browser_pane::ContextKind::RemoteServer { server_id, proxy } => {
+                *proxy = app.browser().host.remote_proxy(server_id.trim()).cloned();
+                proxy.is_some()
+            }
+            _ => true,
+        };
+        if proxy_ok && !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
+            let owner = browser_tab_owner(app, tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+            app.open_new_browser_tab_with_context_for(
+                owner.as_ref().map(|(k, _)| k),
+                owner.as_ref().map(|(_, s)| s.as_str()),
+                url, None, true, false, ctx, None,
+            );
+            app.browser_mut().host.dismiss_blocked_guard_notice(tab_id);
+        }
+    }
+}
+
+fn on_open_blocked_popup(app: &mut dyn BrowserSurfaceHost, tab_id: u64) {
+    // `take_blocked_popup_url` enforces the 500 ms activation delay.
+    if let Some(url) = app.browser_mut().host.take_blocked_popup_url(tab_id)
+        && url.len() <= 16_384
+        && browser_pane::policy::destination_origin(&url).is_some()
+        && let Some((driver, ctx)) = app.browser_context_for_opener(tab_id)
+    {
+        let owner = browser_tab_owner(app, tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+        app.open_new_browser_tab_with_context_for(
+            owner.as_ref().map(|(k, _)| k),
+            owner.as_ref().map(|(_, s)| s.as_str()),
+            &url, None, true, false, ctx, driver,
+        );
+    }
+}
+
+mod ops {
+    use browser_pane::PermissionDecision;
+    use opencode_ui::palette::Pal;
+    use rune::{El, Tx};
+    use rune_kit::ButtonVariant;
+
+    use super::{
+        BrowserSurfaceHost, dismiss_icon_btn, on_open_blocked_popup, on_passkey_import,
+        on_reopen_controlled, perm_btn,
+    };
+
+    pub(super) struct PermBtnSpec<'a> {
+        pub k: &'a rune_kit::Kit,
+        pub label: &'a str,
+        pub variant: ButtonVariant,
+        pub key: String,
+        pub tab_id: u64,
+        pub req_id: u64,
+        pub decision: PermissionDecision,
+    }
+
+    pub(super) trait BarsOps: 'static {
+        fn import_btn(&self, k: &rune_kit::Kit, label: &str, key: String, tab_id: u64) -> El;
+        fn reopen_btn(&self, k: &rune_kit::Kit, label: &str, key: String, tab_id: u64, url: String) -> El;
+        fn dismiss_guard_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64) -> El;
+        fn popup_open_btn(&self, k: &rune_kit::Kit, label: &str, key: String, tab_id: u64) -> El;
+        fn dismiss_popup_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64) -> El;
+        fn perm_btn(&self, spec: PermBtnSpec<'_>) -> El;
+        fn dismiss_perm_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64, req_id: u64) -> El;
+    }
+
+    const _: Option<&dyn BarsOps> = None;
+
+    impl<H: BrowserSurfaceHost + 'static> BarsOps for H {
+        #[allow(deprecated)]
+        fn import_btn(&self, k: &rune_kit::Kit, label: &str, key: String, tab_id: u64) -> El {
+            opencode_ui::widgets::button(label, ButtonVariant::Neutral)
+                .size(rune_kit::ButtonSize::Small)
+                // The import opens on the page's site, chosen already only in a tab of the person's;
+                // the notice stays until an import brings cookies (`panel.tsx:603-618`).
+                .on_press(move |app: &mut H, tx: &mut Tx| on_passkey_import(app, tab_id, tx))
+                .build(k)
+                .key(key)
+        }
+        #[allow(deprecated)]
+        fn reopen_btn(&self, k: &rune_kit::Kit, label: &str, key: String, tab_id: u64, url: String) -> El {
+            opencode_ui::widgets::button(label, ButtonVariant::Neutral)
+                .size(rune_kit::ButtonSize::Small)
+                .on_press(move |app: &mut H| on_reopen_controlled(app, tab_id, &url))
+                .build(k)
+                .key(key)
+        }
+        fn dismiss_guard_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64) -> El {
+            dismiss_icon_btn(p, key, label, move |app: &mut H| {
+                app.browser_mut().host.dismiss_blocked_guard_notice(tab_id);
+            })
+        }
+        #[allow(deprecated)]
+        fn popup_open_btn(&self, k: &rune_kit::Kit, label: &str, key: String, tab_id: u64) -> El {
+            opencode_ui::widgets::button(label, ButtonVariant::Neutral)
+                .size(rune_kit::ButtonSize::Small)
+                .on_press(move |app: &mut H| on_open_blocked_popup(app, tab_id))
+                .build(k)
+                .key(key)
+        }
+        fn dismiss_popup_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64) -> El {
+            dismiss_icon_btn(p, key, label, move |app: &mut H| {
+                app.browser_mut().host.dismiss_blocked_popup(tab_id);
+            })
+        }
+        fn perm_btn(&self, spec: PermBtnSpec<'_>) -> El {
+            perm_btn::<H>(spec.k, spec.label, spec.variant, spec.key, spec.tab_id, spec.req_id, spec.decision)
+        }
+        fn dismiss_perm_btn(&self, p: &Pal, key: String, label: &'static str, tab_id: u64, req_id: u64) -> El {
+            dismiss_icon_btn(p, key, label, move |app: &mut H| {
+                app.browser_mut().host.answer_permission(tab_id, req_id, PermissionDecision::Dismiss);
+            })
+        }
+    }
+}
+
 /// Top-of-viewport strips (blocked pop-up notice, site permission bar) rendered above the page.
+#[inline]
 pub fn view_bars<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -> Vec<El> {
+    view_bars_inner(s, s, p, tab_id)
+}
+
+#[inline(never)]
+fn view_bars_inner(s: &dyn BrowserSurfaceHost, ops: &dyn ops::BarsOps, p: &Pal, tab_id: u64) -> Vec<El> {
     let Some(tab) = s.browser().host.tab(tab_id) else { return Vec::new() };
     let mut out = Vec::new();
     let k = &kit(p);
@@ -72,63 +208,12 @@ pub fn view_bars<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -
             && tab.refusal.as_deref() != Some("browser.proxy.required");
         let mut actions = row().gap(4.0).center_y();
         if import_signin {
-            #[allow(deprecated)]
-            let import_btn = opencode_ui::widgets::button(t!("rune.browser.prompt.passkey.import"), ButtonVariant::Neutral)
-                .size(rune_kit::ButtonSize::Small)
-                // The import opens on the page's site, chosen already only in a tab of the person's;
-                // the notice stays until an import brings cookies (`panel.tsx:603-618`).
-                .on_press(move |app: &mut H, tx: &mut Tx| {
-                    let Some(tab) = app.browser().host.tab(tab_id).filter(|t| t.prompts.blocked_guard_armed()) else {
-                        return;
-                    };
-                    let site = page_site(&tab.url);
-                    let choose = !tab.prompts.agent_driven;
-                    app.browser_import_site( site, choose, tab_id, tx);
-                })
-                .build(k)
-                .key(bar_key("browser-passkey-import"));
-            actions = actions.child(import_btn);
+            actions = actions.child(ops.import_btn(k, t!("rune.browser.prompt.passkey.import"), bar_key("browser-passkey-import"), tab_id));
         }
         if can_reopen {
-            #[allow(deprecated)]
-            let reopen_btn = opencode_ui::widgets::button(
-                t!("rune.browser.prompt.controlled.openNewTab"),
-                ButtonVariant::Neutral,
-            )
-            .size(rune_kit::ButtonSize::Small)
-            .on_press(move |app: &mut H| {
-                if !app.browser().host.tab(tab_id)
-                    .is_some_and(|t| t.prompts.blocked_guard_armed())
-                {
-                    return;
-                }
-                if let Some((_, mut ctx)) = app.browser_context_for_opener(tab_id) {
-                    let url = reopen_url.clone();
-                    let proxy_ok = match &mut ctx {
-                        browser_pane::ContextKind::RemoteServer { server_id, proxy } => {
-                            *proxy = app.browser().host.remote_proxy(server_id.trim()).cloned();
-                            proxy.is_some()
-                        }
-                        _ => true,
-                    };
-                    if proxy_ok && !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
-                        let owner = browser_tab_owner(app, tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
-                        app.open_new_browser_tab_with_context_for(
-                            owner.as_ref().map(|(k, _)| k),
-                            owner.as_ref().map(|(_, s)| s.as_str()),
-                            &url, None, true, false, ctx, None,
-                        );
-                        app.browser_mut().host.dismiss_blocked_guard_notice(tab_id);
-                    }
-                }
-            })
-            .build(k)
-            .key(bar_key("browser-controlled-open-new"));
-            actions = actions.child(reopen_btn);
+            actions = actions.child(ops.reopen_btn(k, t!("rune.browser.prompt.controlled.openNewTab"), bar_key("browser-controlled-open-new"), tab_id, reopen_url));
         }
-        let close_btn = dismiss_icon_btn(p, bar_key("browser-controlled-dismiss"), t!("common.close"), move |app: &mut H| {
-            app.browser_mut().host.dismiss_blocked_guard_notice(tab_id);
-        });
+        let close_btn = ops.dismiss_guard_btn(p, bar_key("browser-controlled-dismiss"), t!("common.close"), tab_id);
         actions = actions.child(close_btn);
         out.push(bar_wrap(
             bar_key("browser-controlled-bar"),
@@ -157,29 +242,8 @@ pub fn view_bars<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -
             t!("rune.browser.prompt.popup.blocked").to_owned()
         };
         let target = popup_target(p, url, isolated);
-        #[allow(deprecated)]
-        let open_btn = opencode_ui::widgets::button(t!("rune.browser.prompt.popup.open"), ButtonVariant::Neutral)
-            .size(rune_kit::ButtonSize::Small)
-            .on_press(move |app: &mut H| {
-                // `take_blocked_popup_url` enforces the 500 ms activation delay.
-                if let Some(url) = app.browser_mut().host.take_blocked_popup_url(tab_id)
-                    && url.len() <= 16_384
-                    && browser_pane::policy::destination_origin(&url).is_some()
-                    && let Some((driver, ctx)) = app.browser_context_for_opener(tab_id)
-                {
-                    let owner = browser_tab_owner(app, tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
-                    app.open_new_browser_tab_with_context_for(
-                        owner.as_ref().map(|(k, _)| k),
-                        owner.as_ref().map(|(_, s)| s.as_str()),
-                        &url, None, true, false, ctx, driver,
-                    );
-                }
-            })
-            .build(k)
-            .key(bar_key("browser-popup-open"));
-        let close_btn = dismiss_icon_btn(p, bar_key("browser-popup-dismiss"), t!("common.close"), move |app: &mut H| {
-            app.browser_mut().host.dismiss_blocked_popup(tab_id);
-        });
+        let open_btn = ops.popup_open_btn(k, t!("rune.browser.prompt.popup.open"), bar_key("browser-popup-open"), tab_id);
+        let close_btn = ops.dismiss_popup_btn(p, bar_key("browser-popup-dismiss"), t!("common.close"), tab_id);
         let lines = col()
             .grow(1.0)
             .shrink()
@@ -245,17 +309,15 @@ pub fn view_bars<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, tab_id: u64) -
                 (t!("rune.browser.prompt.block"), "browser-perm-block", t!("rune.browser.prompt.allowSession"), "browser-perm-allow-session")
             };
             actions = actions
-                .child(perm_btn::<H>(k, deny_label, ButtonVariant::Ghost, bar_key(deny_key), tab_id, req_id, PermissionDecision::BlockAlways))
-                .child(perm_btn::<H>(k, t!("rune.browser.prompt.allowOnce"), ButtonVariant::Neutral, bar_key("browser-perm-allow-once"), tab_id, req_id, PermissionDecision::AllowOnce))
-                .child(perm_btn::<H>(k, rem_label, ButtonVariant::Contrast, bar_key(rem_key), tab_id, req_id, PermissionDecision::AllowAlways));
+                .child(ops.perm_btn(ops::PermBtnSpec { k, label: deny_label, variant: ButtonVariant::Ghost, key: bar_key(deny_key), tab_id, req_id, decision: PermissionDecision::BlockAlways }))
+                .child(ops.perm_btn(ops::PermBtnSpec { k, label: t!("rune.browser.prompt.allowOnce"), variant: ButtonVariant::Neutral, key: bar_key("browser-perm-allow-once"), tab_id, req_id, decision: PermissionDecision::AllowOnce }))
+                .child(ops.perm_btn(ops::PermBtnSpec { k, label: rem_label, variant: ButtonVariant::Contrast, key: bar_key(rem_key), tab_id, req_id, decision: PermissionDecision::AllowAlways }));
         } else {
             actions = actions
-                .child(perm_btn::<H>(k, t!("rune.browser.prompt.block"), ButtonVariant::Ghost, bar_key("browser-perm-block"), tab_id, req_id, PermissionDecision::BlockOnce))
-                .child(perm_btn::<H>(k, t!("rune.browser.prompt.allowOnce"), ButtonVariant::Contrast, bar_key("browser-perm-allow-once"), tab_id, req_id, PermissionDecision::AllowOnce));
+                .child(ops.perm_btn(ops::PermBtnSpec { k, label: t!("rune.browser.prompt.block"), variant: ButtonVariant::Ghost, key: bar_key("browser-perm-block"), tab_id, req_id, decision: PermissionDecision::BlockOnce }))
+                .child(ops.perm_btn(ops::PermBtnSpec { k, label: t!("rune.browser.prompt.allowOnce"), variant: ButtonVariant::Contrast, key: bar_key("browser-perm-allow-once"), tab_id, req_id, decision: PermissionDecision::AllowOnce }));
         }
-        actions = actions.child(dismiss_icon_btn(p, bar_key("browser-perm-dismiss"), t!("rune.browser.prompt.dismiss"), move |app: &mut H| {
-            app.browser_mut().host.answer_permission(tab_id, req_id, PermissionDecision::Dismiss);
-        }));
+        actions = actions.child(ops.dismiss_perm_btn(p, bar_key("browser-perm-dismiss"), t!("rune.browser.prompt.dismiss"), tab_id, req_id));
 
         out.push(bar_wrap(
             bar_key("browser-perm-bar"),

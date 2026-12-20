@@ -216,28 +216,33 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
     workspace_tree_view_with_pick::<H>(p, session_id, ws, active_path, kinds, None)
 }
 
-/// Like [`workspace_tree_view`], replacing file-row press handlers with `pick` when provided.
-pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
-    p: &Pal,
-    session_id: &str,
-    ws: &SessionFiles,
-    active_path: Option<&str>,
-    kinds: Option<Rc<HashMap<String, String>>>,
-    pick: Option<Rc<dyn Fn(El, String) -> El>>,
-) -> El {
+struct PreparedTree {
+    visible_indices: Rc<[usize]>,
+    version: u64,
+    sibling_pos: Rc<Vec<(usize, usize)>>,
+}
+
+struct TreeRowCtx<'a> {
+    sid: &'a str,
+    active_path: Option<&'a str>,
+    kinds: Option<&'a HashMap<String, String>>,
+    pal: &'a Pal,
+    sibling_pos: &'a [(usize, usize)],
+}
+
+#[inline(never)]
+fn prepare_tree_view(ws: &SessionFiles) -> PreparedTree {
     // Reuse cached non-placeholder visible row indices & version across redraws.
     let (visible_indices, version) = ws.visible_tree_rows();
     let sibling_pos = cached_sibling_positions(&visible_indices, version, |idx| {
         ws.tree.row(idx).map(|(_, row)| row.depth)
     });
-    let count = visible_indices.len();
-    let idx_keys = Rc::clone(&visible_indices);
-    let sid_keys = session_id.to_owned();
-    let sid_rows = session_id.to_owned();
-    let act_owned = active_path.map(str::to_owned);
-    let pal = *p;
+    PreparedTree { visible_indices, version, sibling_pos }
+}
 
-    let list = col()
+#[inline(never)]
+fn tree_list_shell() -> El {
+    col()
         .key("files-tree-rows")
         .w_full()
         .px(8.0)
@@ -249,64 +254,110 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
         // or step into and out of it, as a native tree does.
         .focus_group()
         .landmark_entry()
-        .on_key({
-            let sid = session_id.to_owned();
-            move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| tree_key(s, &sid, ev, tx)
-        })
+}
+
+#[inline(never)]
+fn emit_tree_row_key(s: &dyn FilesHost, sid: &str, raw: usize, emit: &mut dyn FnMut(&str)) {
+    match s.files().sessions.get(sid).and_then(|w| w.tree.row(raw)) {
+        Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("ft:", tr.id, emit),
+        None => emit("ft:empty"),
+    }
+}
+
+#[inline(never)]
+fn render_tree_row(
+    s: &dyn FilesHost,
+    ctx: &TreeRowCtx<'_>,
+    i: usize,
+    raw: usize,
+    attach_pick: &dyn Fn(El, Rc<str>, bool) -> El,
+    attach_ctx: fn(El, Rc<str>) -> El,
+) -> El {
+    let Some(w) = s.files().sessions.get(ctx.sid) else {
+        return el().h(TREE_ROW_H);
+    };
+    let Some((node, tr)) = w.tree.row(raw) else {
+        return el().h(TREE_ROW_H);
+    };
+    let status = match ctx.kinds {
+        // A folder holding changes shows no letter (Pierre hides its git lane).
+        Some(k) => k.get(tr.id).filter(|_| !node.dir).and_then(|k| kind_status(k)),
+        None if !node.dir => s.review_file_status(ctx.sid, tr.id),
+        None => None,
+    };
+    let active = ctx.active_path == Some(tr.id);
+    let is_dir = node.dir;
+    let id: Rc<str> = Rc::from(tr.id);
+    let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
+    let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
+    let (pos, size) = ctx.sibling_pos.get(i).copied().unwrap_or((1, 1));
+    let r = chrome::tree_row_in(
+        ctx.pal,
+        &node.name,
+        tr.depth,
+        expanded,
+        glyph,
+        active,
+        chrome::PIERRE,
+    )
+    .position_in_set(pos, size);
+    let r = attach_pick(r, Rc::clone(&id), is_dir);
+    let r = r.children(status.map(|st| chrome::change_letter(ctx.pal, st).ml(6.0)));
+    attach_ctx(r, id)
+}
+
+/// Like [`workspace_tree_view`], replacing file-row press handlers with `pick` when provided.
+pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
+    p: &Pal,
+    session_id: &str,
+    ws: &SessionFiles,
+    active_path: Option<&str>,
+    kinds: Option<Rc<HashMap<String, String>>>,
+    pick: Option<Rc<dyn Fn(El, String) -> El>>,
+) -> El {
+    let PreparedTree { visible_indices, version, sibling_pos } = prepare_tree_view(ws);
+    let (count, idx_keys, sid_key, sid_keys, sid_rows) = (
+        visible_indices.len(),
+        Rc::clone(&visible_indices),
+        session_id.to_owned(),
+        session_id.to_owned(),
+        session_id.to_owned(),
+    );
+    let (act_owned, pal) = (active_path.map(str::to_owned), *p);
+    let list = tree_list_shell()
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| tree_key(s, &sid_key, ev, tx))
         .virtual_rows_key_with(
             count,
             TREE_ROW_H,
-            move |s: &H, i, emit| {
-                let raw = idx_keys[i];
-                match s.files().sessions.get(&sid_keys).and_then(|w| w.tree.row(raw)) {
-                    Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("ft:", tr.id, emit),
-                    None => emit("ft:empty"),
-                }
-            },
+            move |s: &H, i, emit| emit_tree_row_key(s, &sid_keys, idx_keys[i], emit),
             move |s: &H, i| {
-                let raw = visible_indices[i];
-                let Some(w) = s.files().sessions.get(&sid_rows) else {
-                    return el().h(TREE_ROW_H);
+                let ctx = TreeRowCtx {
+                    sid: &sid_rows,
+                    active_path: act_owned.as_deref(),
+                    kinds: kinds.as_deref(),
+                    pal: &pal,
+                    sibling_pos: &sibling_pos,
                 };
-                let Some((node, tr)) = w.tree.row(raw) else {
-                    return el().h(TREE_ROW_H);
-                };
-                let status = match &kinds {
-                    // A folder holding changes shows no letter (Pierre hides its git lane).
-                    Some(k) => k.get(tr.id).filter(|_| !node.dir).and_then(|k| kind_status(k)),
-                    None if !node.dir => s.review_file_status(&sid_rows, tr.id),
-                    None => None,
-                };
-                let active = act_owned.as_deref() == Some(tr.id);
-                let is_dir = node.dir;
-                let id: Rc<str> = Rc::from(tr.id);
-                let id_click = Rc::clone(&id);
-                let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
-                let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
-                let (pos, size) = sibling_pos.get(i).copied().unwrap_or((1, 1));
-                let mut r = chrome::tree_row_in(
-                    &pal,
-                    &node.name,
-                    tr.depth,
-                    expanded,
-                    glyph,
-                    active,
-                    chrome::PIERRE,
-                )
-                .position_in_set(pos, size);
-                if !is_dir && let Some(attach) = &pick {
-                    r = attach(r, id_click.to_string());
-                } else {
-                    r = r.on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id_click, is_dir, tx));
-                    if !is_dir {
+                render_tree_row(
+                    s,
+                    &ctx,
+                    i,
+                    visible_indices[i],
+                    &|r, id, is_dir| {
+                        if !is_dir && let Some(attach) = &pick {
+                            return attach(r, id.to_string());
+                        }
                         let id_dbl = Rc::clone(&id);
-                        r = r.on_double_press(move |s: &mut H, tx: &mut Tx| {
+                        let r = r.on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id, is_dir, tx));
+                        if is_dir {
+                            return r;
+                        }
+                        r.on_double_press(move |s: &mut H, tx: &mut Tx| {
                             ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
-                        });
-                    }
-                }
-                let r = r.children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)));
-                attach_open_in_context::<H>(r, id)
+                        })
+                    },
+                    attach_open_in_context::<H>,
+                )
             },
         )
         .virtual_rows_version(version);
