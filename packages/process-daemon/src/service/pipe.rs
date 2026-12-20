@@ -223,6 +223,8 @@ fn start_pipe(
         cancel: Mutex::new(Some(cancel)),
         process: Some(process),
         info,
+        #[cfg(not(windows))]
+        pending_refresh: Mutex::new(None),
         joins: Mutex::new(Some(joins)),
     })
 }
