@@ -87,12 +87,12 @@ impl Log {
     pub fn absorb(&mut self, from: Log) {
         self.restores.extend(from.restores);
         for s in from.sent {
-            if !self.store.cancelled(&s.id) && !self.index.contains_key(&s.id) {
+            if !self.store.cancelled(&s.id) && !self.store.cancelled_session(&s.session) && !self.index.contains_key(&s.id) {
                 self.index.insert(s.id.clone(), self.sent.len());
                 self.sent.push(s);
             }
         }
-        self.sent.retain(|s| !from.store.cancelled(&s.id));
+        self.sent.retain(|s| !from.store.cancelled(&s.id) && !from.store.cancelled_session(&s.session));
         self.sort_by_seq();
         self.store.absorb(from.store);
         self.listened_token.set(None);
@@ -160,7 +160,11 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
     };
     let mut changed = false;
     if read_ready {
-        let (oks, errs): (Vec<_>, Vec<_>) = host.unsent_mut().store.take_ready_reads().into_iter().partition(Result::is_ok);
+        let (reads, deletes) = host.unsent_mut().store.take_ready_reads();
+        for op in deletes {
+            host.with_storage(op);
+        }
+        let (oks, errs): (Vec<_>, Vec<_>) = reads.into_iter().partition(Result::is_ok);
         for rows in oks.into_iter().chain(errs) {
             stored_prompts(host, &server, rows);
             changed = true;
@@ -755,5 +759,6 @@ pub fn drop_session(host: &mut dyn SendFailedHost, session: &str) -> bool {
         .collect();
     let mut dropped = false;
     for id in ids { dropped |= super::drop_cancelled(host, session, &id); }
+    store::cancel_loading_session(host, session);
     dropped
 }
