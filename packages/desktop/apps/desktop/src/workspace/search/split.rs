@@ -30,6 +30,7 @@ use std::sync::OnceLock;
 
 use opencode_feature_switcher::{Scope, SwitcherMode, project};
 use opencode_kernel::Slot;
+use opencode_kit::servers::ServerKey;
 use rune::split::{SplitSlot, slot};
 use rune::{Cx, El, KeyEvent, Tx, Waker};
 use session_view::palette::Pal;
@@ -69,6 +70,8 @@ pub(crate) struct SwitcherModule {
     render: fn(&App, &Pal, &Cx<App>, Target) -> Vec<El>,
     project_action: fn(&mut App, ProjectAction<'_>, &mut Tx),
     restore_replied: fn(&mut App, String, bool, &str, &mut Tx),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    set_archived_on: fn(&mut App, &ServerKey, &ServerKey, &str, Option<i64>),
     poll: fn(&mut App, &mut Tx, bool) -> bool,
     poll_project: fn(&mut App) -> bool,
     poll_session_search: fn(&mut App, f64, &mut Tx) -> bool,
@@ -154,6 +157,8 @@ fn build_module() -> SwitcherModule {
         },
         project_action: project_action_impl,
         restore_replied: |s, id, ok, why, tx| opencode_feature_switcher::restore_replied(s, id, ok, why, tx),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        set_archived_on: set_archived_on_impl,
         poll: |s, tx, local| opencode_feature_switcher::poll(s, tx, local),
         poll_project: |s| project::poll(s),
         poll_session_search: |s, now, tx| opencode_feature_switcher::poll_session_search(s, now, tx),
@@ -171,6 +176,16 @@ fn init_state_impl(s: &mut App) {
     if let Some(waker) = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| st.waker.clone()) {
         s.kernel.slots.get_mut(&SWITCHER).set_waker(waker);
     }
+}
+
+fn set_archived_on_impl(s: &mut App, active: &ServerKey, server: &ServerKey, id: &str, archived: Option<i64>) {
+    opencode_feature_switcher::SwitcherHost::switcher_mut(s).set_archived_on(
+        active,
+        server,
+        id,
+        archived,
+        crate::servers::runtime::same_peer_key,
+    );
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -289,6 +304,15 @@ pub(crate) fn project_action(s: &mut App, action: ProjectAction<'_>, tx: &mut Tx
 }
 
 pub(crate) fn switcher_restore_replied(s: &mut App, id: String, ok: bool, why: &str, tx: &mut Tx) { if let Some(m) = ready_module(s) { (m.restore_replied)(s, id, ok, why, tx); } }
+
+/// Updates cached search-session copies when an archive rollback runs; no-op while the split
+/// `switcher` chunk is unloaded (`SWITCHER.loaded` and `SWITCHER.remotes` are still empty).
+pub(crate) fn set_archived_on(s: &mut App, active: &ServerKey, server: &ServerKey, id: &str, archived: Option<i64>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    set_archived_on_impl(s, active, server, id, archived);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = ready_module(s) { (m.set_archived_on)(s, active, server, id, archived); }
+}
 
 pub(crate) fn poll_switcher(s: &mut App, tx: &mut Tx, local_answers: bool) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
