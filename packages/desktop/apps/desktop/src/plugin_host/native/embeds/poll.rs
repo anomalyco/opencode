@@ -280,14 +280,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 Some(entry) => {
                     let prev_url = entry.phase.url().to_owned();
                     let eff = machine::step(&mut entry.phase, ev);
-                    let url_changed = entry.phase.url() != prev_url;
-                    let is_loading = matches!(entry.phase, EmbedPhase::Loading { .. });
-                    let is_error = matches!(entry.phase, EmbedPhase::Error { .. });
-                    let invalidate = is_loading || url_changed || is_error;
-                    if is_loading || url_changed {
-                        entry.synced_ready = false;
-                    }
+                    let invalidate = entry.phase.url() != prev_url
+                        || matches!(entry.phase, EmbedPhase::Loading { .. } | EmbedPhase::Error { .. });
                     if invalidate {
+                        entry.synced_ready = false;
                         entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
                         entry.pending_inbound.clear();
                     }
@@ -316,7 +312,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 .get(&EMBEDS)
                 .pending_cdp
                 .get(&req_id)
-                .is_some_and(|p| p.deadline.is_some_and(|d| d <= now));
+                .is_some_and(|p| p.deadline <= now);
             let (reply, timed_out) = match app.workspace_panes.browser.host.take_cdp_response(req_id) {
                 Some(r) => (r, false),
                 None if !sidecar_live => {
@@ -365,16 +361,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                             msgs,
                         );
                     }
-                    BridgeReply::Empty if mode == DrainMode::Cancelling => {
-                        finish_cancelled_drain(app, &pending.embed_id, sidecar_live);
+                    BridgeReply::Empty { had_raw } if had_raw || mode == DrainMode::Cancelling => {
+                        reset_bridge_wait(app, &pending.embed_id, sidecar_live);
                     }
                     BridgeReply::Error
-                        if mode == DrainMode::Cancelling
-                            && (timed_out || !super::bridge::has_listener_for_embed(app, &pending.embed_id)) =>
+                        if timed_out
+                            || (mode == DrainMode::Cancelling
+                                && !super::bridge::has_listener_for_embed(app, &pending.embed_id)) =>
                     {
-                        finish_cancelled_drain(app, &pending.embed_id, sidecar_live);
+                        reset_bridge_wait(app, &pending.embed_id, sidecar_live);
                     }
-                    BridgeReply::Empty | BridgeReply::Missing | BridgeReply::Error => {
+                    BridgeReply::Empty { .. } | BridgeReply::Missing | BridgeReply::Error => {
                         if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
                             let still_ready = sidecar_live
                                 && matches!(entry.phase, EmbedPhase::Ready { .. })
@@ -399,7 +396,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
         let (flushed_inbound, bridge_wake) = super::bridge::poll_message_bridges(app, now);
         changed |= flushed_inbound;
-        let cdp_wake = app.kernel.slots.untracked(&EMBEDS).pending_cdp.values().filter_map(|p| p.deadline).min();
+        let cdp_wake = app.kernel.slots.untracked(&EMBEDS).pending_cdp.values().map(|p| p.deadline).min();
         let earliest = match (bridge_wake, cdp_wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -418,7 +415,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn finish_cancelled_drain(app: &mut App, embed_id: &str, sidecar_live: bool) {
+fn reset_bridge_wait(app: &mut App, embed_id: &str, sidecar_live: bool) {
     if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(embed_id) {
         let still_ready = sidecar_live
             && matches!(entry.phase, EmbedPhase::Ready { .. })

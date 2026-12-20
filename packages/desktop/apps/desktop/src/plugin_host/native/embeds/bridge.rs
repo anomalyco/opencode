@@ -4,6 +4,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 use base64::Engine as _;
@@ -49,6 +51,10 @@ const MAX_CAPTURE_SIDE: u32 = 8192;
 /// Maximum decoded RGBA byte footprint for a captured screenshot (64 MiB).
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_CAPTURE_PIXEL_BYTES: usize = 64 * 1024 * 1024;
+/// Quiet safety deadline for an `awaitPromise` message wait (once per minute) so a silently
+/// hibernated or crashed tab cannot wedge `in_flight` indefinitely without a `Loading` event.
+#[cfg(not(target_arch = "wasm32"))]
+const DRAIN_SAFETY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Resolves an embed's optional `ColorSpec` into a linear `rune::Color` for the active color scheme.
 pub(super) fn resolve_bg_color(spec: ColorSpec, dark: bool) -> rune::Color {
@@ -266,7 +272,7 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> (
         eval_fire_and_forget(host, tab_id, BRIDGE_CANCEL_JS.to_owned());
         if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {
             pending.kind = PendingEmbedCdpKind::DrainMessages(DrainMode::Cancelling);
-            pending.deadline = Some(now + EVAL_TIMEOUT);
+            pending.deadline = now + EVAL_TIMEOUT;
         }
     }
     for (embed_id, tab_id, reinstall) in due {
@@ -281,7 +287,7 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> (
                     PendingEmbedCdp {
                         embed_id,
                         tab_id,
-                        deadline: None,
+                        deadline: now + DRAIN_SAFETY_TIMEOUT,
                         kind: PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting),
                     },
                 );
@@ -325,18 +331,19 @@ fn has_message_listener(
 pub(super) enum BridgeReply {
     /// One or more decoded inbound `Embeds.Message` payloads paired with serialized UTF-8 lengths.
     Messages(Vec<(usize, Data)>),
-    /// Empty JSON array (expected when `BRIDGE_CANCEL_JS` cancels a wait; unexpected otherwise).
-    Empty,
+    /// Empty decoded batch: `had_raw == false` for `[]` (expected when `BRIDGE_CANCEL_JS` cancels
+    /// a wait; unexpected while `Awaiting`), `had_raw == true` when a non-empty JSON array had
+    /// every item dropped by decoding or the UTF-8 byte budget.
+    Empty { had_raw: bool },
     /// `window.__opencodeBridge.wait` was absent (`null` sentinel).
     Missing,
-    /// CDP/JS error (e.g. execution context destroyed on navigation), non-array result, or batch
-    /// containing no valid decoded payloads.
+    /// CDP/JS error (e.g. execution context destroyed on navigation) or non-array result.
     Error,
 }
 
-/// Decodes the reply returned by `BRIDGE_WAIT_JS`, distinguishing an empty array, a missing-bridge
-/// `null` sentinel, and CDP/JS errors from a non-empty JSON string array, while enforcing a
-/// cumulative byte budget so a hostile page cannot flood host RAM in a single wait.
+/// Decodes the reply returned by `BRIDGE_WAIT_JS`, distinguishing an empty array, a filtered-empty
+/// non-empty array, a missing-bridge `null` sentinel, and CDP/JS errors from a non-empty JSON
+/// string array, while enforcing a cumulative byte budget so a hostile page cannot flood host RAM.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn decode_drained_messages(reply: Result<serde_json::Value, serde_json::Value>) -> BridgeReply {
     let Ok(v) = reply else { return BridgeReply::Error };
@@ -353,7 +360,7 @@ pub(super) fn decode_drained_messages(reply: Result<serde_json::Value, serde_jso
         return BridgeReply::Error;
     };
     if arr.is_empty() {
-        return BridgeReply::Empty;
+        return BridgeReply::Empty { had_raw: false };
     }
     let mut out = Vec::new();
     let mut total_bytes = 0usize;
@@ -367,7 +374,7 @@ pub(super) fn decode_drained_messages(reply: Result<serde_json::Value, serde_jso
             out.push((raw.len(), json_to_data(&parsed)));
         }
     }
-    if out.is_empty() { BridgeReply::Error } else { BridgeReply::Messages(out) }
+    if out.is_empty() { BridgeReply::Empty { had_raw: true } } else { BridgeReply::Messages(out) }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -585,7 +592,7 @@ pub(super) fn start_capture(
                 PendingEmbedCdp {
                     embed_id,
                     tab_id,
-                    deadline: Some(Instant::now() + EVAL_TIMEOUT),
+                    deadline: Instant::now() + EVAL_TIMEOUT,
                     kind: PendingEmbedCdpKind::Capture {
                         plugin_id: Rc::from(plugin_id),
                         vm_id,

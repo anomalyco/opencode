@@ -385,15 +385,13 @@ impl PendingInbound {
     }
 }
 
-/// Maximum bounded retries when an `awaitPromise` message wait fails, reports a missing bridge, or
-/// returns an unexpected empty batch while still `Ready`, before parking in
-/// [`BridgeWait::AwaitingSync`].
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_BRIDGE_WAIT_RETRIES: u8 = 4;
-/// Base backoff delay before retrying a failed, missing, or empty message wait (250 ms, 500 ms,
-/// 1 s, 2 s).
+/// Base backoff delay before retrying a failed, missing, or unexpected empty message wait
+/// (doubles per attempt: 250 ms, 500 ms, 1 s, 2 s, 4 s, 8 s, 16 s, capped at 30 s).
 #[cfg(not(target_arch = "wasm32"))]
 const BRIDGE_WAIT_RETRY_BASE_MS: u64 = 250;
+/// Maximum backoff delay while retrying a message wait on a still-`Ready` embed.
+#[cfg(not(target_arch = "wasm32"))]
+const BRIDGE_WAIT_RETRY_MAX_SECS: u64 = 30;
 
 /// Explicit arming and retry state for an embed's `awaitPromise` `Embeds.Message` CDP wait.
 #[cfg(not(target_arch = "wasm32"))]
@@ -446,11 +444,9 @@ impl BridgeWait {
                     Self::AwaitingSync | Self::Ready => 0,
                 };
                 let next = prev.saturating_add(1);
-                if next > MAX_BRIDGE_WAIT_RETRIES {
-                    *self = Self::AwaitingSync;
-                    return;
-                }
-                let delay = std::time::Duration::from_millis(BRIDGE_WAIT_RETRY_BASE_MS << prev);
+                let shift = next.saturating_sub(1).min(7);
+                let delay = std::time::Duration::from_millis(BRIDGE_WAIT_RETRY_BASE_MS << shift)
+                    .min(std::time::Duration::from_secs(BRIDGE_WAIT_RETRY_MAX_SECS));
                 *self = Self::Backoff { until: now + delay, attempts: next };
             }
         }
@@ -471,7 +467,7 @@ impl BridgeWait {
 pub struct PendingEmbedCdp {
     pub embed_id: String,
     pub tab_id: u64,
-    pub deadline: Option<Instant>,
+    pub deadline: Instant,
     pub kind: PendingEmbedCdpKind,
 }
 
@@ -479,7 +475,8 @@ pub struct PendingEmbedCdp {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrainMode {
-    /// Passively awaiting the next message from `window.__opencodeBridge.wait()` (no deadline).
+    /// Passively awaiting the next message from `window.__opencodeBridge.wait()` with a quiet
+    /// 60 s safety deadline to recover from silent tab hibernation or renderer crashes.
     Awaiting,
     /// `BRIDGE_CANCEL_JS` was sent after unsubscribe; draining the final reply (with `EVAL_TIMEOUT`)
     /// so any racing message is preserved in `pending_inbound` instead of dropped by `cancel_cdp`.

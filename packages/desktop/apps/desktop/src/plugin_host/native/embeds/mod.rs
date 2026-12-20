@@ -171,6 +171,7 @@ fn step_embed(
             Some(*tab_id)
         } else {
             if matches!(entry.phase, EmbedPhase::Error { .. }) {
+                entry.synced_ready = false;
                 entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
                 entry.pending_inbound.clear();
             }
@@ -324,7 +325,7 @@ fn dispatch_html_injection(host: &mut dyn EmbedsHost, embed_id: &str, tab_id: u6
                 PendingEmbedCdp {
                     embed_id: embed_id.to_owned(),
                     tab_id,
-                    deadline: Some(Instant::now() + EVAL_TIMEOUT),
+                    deadline: Instant::now() + EVAL_TIMEOUT,
                     kind: PendingEmbedCdpKind::HtmlInject,
                 },
             );
