@@ -20109,6 +20109,15 @@
             "maximum": 9007199254740991,
             "exclusiveMinimum": 0
           },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "subagent_model": {
+                "$ref": "#/components/schemas/Model.Ref"
+              }
+            },
+            "additionalProperties": false
+          },
           "permissions": {
             "$ref": "#/components/schemas/Permission.Ruleset"
           }
@@ -21325,6 +21334,23 @@
           "disabled": {
             "type": "boolean"
           },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "subagent_model": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["inherit"]
+                  },
+                  {
+                    "$ref": "#/components/schemas/Config.ModelSelectionEncoded"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
           "permissions": {
             "$ref": "#/components/schemas/Permission.Ruleset"
           }
@@ -21985,6 +22011,9 @@
               "mcp_apps": {
                 "type": "boolean"
               },
+              "orchestrator": {
+                "type": "boolean"
+              },
               "no_project": {
                 "type": "boolean"
               },
@@ -22465,6 +22494,32 @@
         },
         "additionalProperties": false
       },
+      "Config.ModelSelectionEncoded": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Config.ModelShort"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "providerID": {
+                "type": "string",
+                "pattern": "^[^/#]+$"
+              },
+              "model": {
+                "type": "string",
+                "pattern": "^[^#]+$"
+              },
+              "variant": {
+                "type": "string",
+                "pattern": "^[^#]+$"
+              }
+            },
+            "required": ["providerID", "model"],
+            "additionalProperties": false
+          }
+        ]
+      },
       "Config.ModelShort": {
         "type": "string",
         "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
@@ -22500,6 +22555,26 @@
                       "type": "null"
                     }
                   ]
+                },
+                "experimental": {
+                  "type": "object",
+                  "properties": {
+                    "subagent_model": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": ["inherit"]
+                        },
+                        {
+                          "$ref": "#/components/schemas/Config.ModelShort"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
@@ -22519,6 +22594,16 @@
                 ]
               },
               "env_secrets": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "orchestrator": {
                 "anyOf": [
                   {
                     "type": "boolean"
