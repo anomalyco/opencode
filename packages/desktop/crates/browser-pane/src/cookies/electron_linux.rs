@@ -678,10 +678,10 @@ pub(super) fn lookup_silent_all(
 }
 
 /// Two-stage interactive Linux Chromium cookie read across the primary and secondary key backends.
-/// Prompts only when necessary, stops immediately on user denial, silently peeks the secondary
-/// backend when the primary yields keys (opening/unlocking it interactively only if non-probe
-/// `v11` decryption still fails), and falls back to `secret_tool_fallback` only when the D-Bus
-/// session bus itself is unreachable.
+/// Runs the primary backend interactively, silently peeks the secondary backend without activating
+/// dormant daemons, reads the DB once, and only activates/prompts the secondary backend (or runs
+/// `secret_tool_fallback` when the session bus is unreachable) if non-probe `v11` rows still fail
+/// to decrypt. Stops immediately on user denial and preserves readable plain-text cookies.
 pub(super) fn read_chromium_interactive<F>(
     keyring_apps: &[&str],
     kwallet_entries: &[(&str, &str)],
@@ -694,7 +694,6 @@ where
     let peanuts = derive_cbc_key(b"peanuts", 1);
     let [primary, secondary] = backend_order();
     let mut keys: Vec<[u8; 16]> = Vec::new();
-    let mut secondary_locked = false;
     let primary_bus = match lookup_backend(primary, keyring_apps, kwallet_entries, true, None) {
         BackendOutcome::Denied => return Err((ImportFailure::Key, None)),
         BackendOutcome::Keys { keys: found, .. } => {
@@ -703,57 +702,55 @@ where
         }
         BackendOutcome::Unavailable { bus_connected } => bus_connected,
     };
-    if !keys.is_empty() {
+    let primary_empty = keys.is_empty();
+    let mut retry_secondary = false;
+    if primary_bus {
         let peek_dl = Some(Instant::now() + SILENT_BUDGET);
-        if let BackendOutcome::Keys {
-            keys: found,
-            saw_locked,
-        } = lookup_backend(secondary, keyring_apps, kwallet_entries, false, peek_dl)
-        {
-            merge_unique_keys(&mut keys, found);
-            secondary_locked = saw_locked;
-        }
-    } else if primary_bus {
-        match lookup_backend(secondary, keyring_apps, kwallet_entries, true, None) {
-            BackendOutcome::Denied => return Err((ImportFailure::Key, None)),
-            BackendOutcome::Keys { keys: found, .. } => keys = found,
-            BackendOutcome::Unavailable { .. } => {}
-        }
-    } else if let Some(mut key) = secret_tool_fallback() {
-        keys.push(key);
-        zeroize_bytes(&mut key);
-    }
-    let key = ChromiumKey::Cbc {
-        v10: peanuts,
-        v11: keys,
-    };
-    let (mut read, mut stats) = read_with(&key)?;
-    if stats.v11_seen > 0 && stats.v11_decrypted == 0 && secondary_locked {
-        match lookup_backend(secondary, keyring_apps, kwallet_entries, true, None) {
-            BackendOutcome::Denied => return Err((ImportFailure::Key, None)),
-            BackendOutcome::Keys { keys: mut extra, .. } => {
-                let existing = match &key {
-                    ChromiumKey::Cbc { v11, .. } => v11.as_slice(),
-                    ChromiumKey::Gcm(_) => &[],
-                };
-                let fresh: Vec<[u8; 16]> = extra
-                    .iter()
-                    .copied()
-                    .filter(|k| !existing.contains(k))
-                    .collect();
-                zeroize_keys(&mut extra);
-                if !fresh.is_empty() {
-                    let retry_key = ChromiumKey::Cbc {
-                        v10: peanuts,
-                        v11: fresh,
-                    };
-                    (read, stats) = read_with(&retry_key)?;
-                }
+        match lookup_backend(secondary, keyring_apps, kwallet_entries, false, peek_dl) {
+            BackendOutcome::Keys { keys: found, saw_locked } => {
+                merge_unique_keys(&mut keys, found);
+                retry_secondary = saw_locked;
             }
-            BackendOutcome::Unavailable { .. } => {}
+            BackendOutcome::Unavailable { bus_connected } => {
+                retry_secondary = primary_empty && bus_connected;
+            }
+            BackendOutcome::Denied => {}
         }
     }
-    if stats.v11_seen > 0 && stats.v11_decrypted == 0 && stats.v10_decrypted == 0 {
+    let key = ChromiumKey::Cbc { v10: peanuts, v11: keys };
+    let (mut read, mut stats) = read_with(&key)?;
+    if stats.v11_seen > 0 && stats.v11_decrypted == 0 {
+        let mut extra = if primary_bus && retry_secondary {
+            match lookup_backend(secondary, keyring_apps, kwallet_entries, true, None) {
+                BackendOutcome::Denied => return Err((ImportFailure::Key, None)),
+                BackendOutcome::Keys { keys: found, .. } => found,
+                BackendOutcome::Unavailable { .. } => Vec::new(),
+            }
+        } else if !primary_bus {
+            secret_tool_fallback().into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        let existing = match &key {
+            ChromiumKey::Cbc { v11, .. } => v11.as_slice(),
+            ChromiumKey::Gcm(_) => &[],
+        };
+        let fresh: Vec<[u8; 16]> = extra
+            .iter()
+            .copied()
+            .filter(|k| !existing.contains(k))
+            .collect();
+        zeroize_keys(&mut extra);
+        if !fresh.is_empty() {
+            let retry_key = ChromiumKey::Cbc { v10: peanuts, v11: fresh };
+            (read, stats) = read_with(&retry_key)?;
+        }
+    }
+    if stats.v11_seen > 0
+        && stats.v11_decrypted == 0
+        && stats.v10_decrypted == 0
+        && read.cookies.iter().all(super::electron::is_probe_cookie)
+    {
         return Err((ImportFailure::Key, None));
     }
     Ok(read)

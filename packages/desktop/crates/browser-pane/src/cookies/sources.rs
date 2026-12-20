@@ -756,7 +756,11 @@ fn read_chromium_source(
             v11: lookup_linux_keyring(def.keyring).into_iter().collect(),
         };
         let (read, stats) = read_chromium_with_key(database, &key, scratch, chosen_sites)?;
-        if stats.v11_seen > 0 && stats.v11_decrypted == 0 && stats.v10_decrypted == 0 {
+        if stats.v11_seen > 0
+            && stats.v11_decrypted == 0
+            && stats.v10_decrypted == 0
+            && read.cookies.iter().all(is_probe_cookie)
+        {
             return Err((ImportFailure::Key, None));
         }
         Ok(read)

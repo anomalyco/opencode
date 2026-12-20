@@ -239,7 +239,11 @@ pub fn read_electron_cookies_silent(
         match read_chromium_cookies_with_stats::<fn(&str) -> bool>(&source.database, &key, scratch, None) {
             Ok((mut read, stats)) => {
                 read.cookies.retain(|c| !is_probe_cookie(c));
-                if stats.v11_seen > 0 && stats.v11_decrypted == 0 && stats.v10_decrypted == 0 {
+                if stats.v11_seen > 0
+                    && stats.v11_decrypted == 0
+                    && stats.v10_decrypted == 0
+                    && read.cookies.is_empty()
+                {
                     return SilentElectronRead::KeyUnavailable {
                         source_dir: source.user_data,
                         os_status: None,
