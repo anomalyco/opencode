@@ -241,7 +241,7 @@ fn unloaded_events(
     } else {
         0
     };
-    let height = ROW_H + (items as f32) * ROW_H + (items.saturating_sub(1) as f32) * ROW_GAP;
+    let height = ROW_H + (items as f32) * (ROW_H + ROW_GAP);
     unloaded_region(p, &[prefix, ids.0, "-", ids.1], opencode_i18n::t!("ui.tool.shell"), height)
 }
 
