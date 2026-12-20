@@ -4,6 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod headless;
+
 use std::cell::RefCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -372,6 +375,7 @@ impl PluginBootHost for App {
             }
             HostQuery::Headless => crate::headless(),
             HostQuery::Realtime => crate::realtime(),
+            #[cfg(not(target_arch = "wasm32"))] HostQuery::CanPlanHeadless => headless::can_plan(self),
             HostQuery::Narrow => self.narrow(),
             HostQuery::SettingsOpen => self.settings_open(),
             HostQuery::SwitcherOpen => self.kernel.slots.get(&crate::switcher::SWITCHER).is_open(),
@@ -551,7 +555,10 @@ impl PluginBootHost for App {
 
     fn plan_first_screen(&self, builtins: &[Found]) -> FirstScreenPlan {
         let first_screen::Plan { full, app_only } = first_screen::plan(self, builtins);
-        FirstScreenPlan { full, app_only }
+        let plan = FirstScreenPlan { full, app_only };
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::headless() { return headless::extend_loaded_code_blocks(self, builtins, plan); }
+        plan
     }
 
     fn take_dormant_record(&mut self, id: &str, origin: &Origin, tier: Tier) -> Option<Record> {
