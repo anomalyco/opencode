@@ -43,7 +43,7 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     let page = &pages.page;
     let on_extensions = matches!(page, Page::Extensions);
     let on_servers = matches!(page, Page::Servers);
-    let on_local_server = crate::servers::runtime::is_local_sidecar(&pages.server.key);
+    let on_local_server = pages.server.key.is_sidecar();
     let on_active_server = crate::servers::runtime::same_peer_key(&pages.server.key, crate::servers::runtime::active(app));
     let dev = show_dev_untracked(app);
     let mut h = std::hash::DefaultHasher::new();
@@ -107,23 +107,28 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
 /// `Browser`, `Review`), and raw developer telemetry (`Inspect`, VM KB memory) stays hidden.
 pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
     let server = &s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key;
-    let is_local = crate::servers::runtime::is_local_sidecar(server);
+    let is_own = server.is_sidecar();
     let is_active = crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s));
-    if !is_local && !is_active {
+    if !is_own && !is_active {
         return None;
     }
     let plugins = &rune::Tracked::untracked(&s.plugins).list;
     if plugins.is_empty() {
         return None;
     }
+    let own_base = crate::servers::runtime::own_server().map(|srv| srv.base.trim_end_matches('/').to_owned());
+    let target = server.as_str().trim_end_matches('/');
+    let belongs = |lp: &Plugin| match lp.tier {
+        Tier::Package => match lp.half.server.as_deref() {
+            None => is_own,
+            Some(srv) if is_own => own_base.as_deref() == Some(srv.trim_end_matches('/')),
+            Some(srv) => srv.trim_end_matches('/') == target,
+        },
+        _ => true,
+    };
     let dev = show_dev(s);
-    // Built-ins/local tiers stay visible on the own local server; `Tier::Package` rows belong to
-    // the window's active server and only show when Settings is inspecting that server.
-    let visible: Vec<&Plugin> = plugins
-        .iter()
-        .filter(|lp| listed_in_settings(lp, dev) && (is_active || lp.tier != Tier::Package))
-        .collect();
-    let own: Vec<El> = (0..plugins.len()).filter(|&i| is_active || plugins[i].tier != Tier::Package).filter_map(|i| plugin_rows(s, p, i)).collect();
+    let visible: Vec<&Plugin> = plugins.iter().filter(|lp| listed_in_settings(lp, dev) && belongs(lp)).collect();
+    let own: Vec<El> = (0..plugins.len()).filter(|&i| belongs(&plugins[i])).filter_map(|i| plugin_rows(s, p, i)).collect();
     if visible.is_empty() && own.is_empty() {
         return None;
     }
