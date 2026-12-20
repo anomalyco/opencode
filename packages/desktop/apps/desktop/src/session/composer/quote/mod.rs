@@ -14,10 +14,8 @@ mod card_stories;
 mod stories;
 
 pub use opencode_feature_annotations::quote::{
-    OUTLINE_QUOTE, QuoteHost, SelectionUpdate, comment, file_source, machine,
+    OUTLINE_QUOTE, QuoteHost, SelectionUpdate, comment, file_source, machine, quote_text,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use opencode_feature_annotations::quote::quote_text;
 
 pub mod cards {
     pub use opencode_feature_annotations::quote::cards::chip_key;

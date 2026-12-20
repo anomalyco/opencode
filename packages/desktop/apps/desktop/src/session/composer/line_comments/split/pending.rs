@@ -16,12 +16,14 @@ use opencode_code_view::notes::Handoff;
 use opencode_feature_annotations::line_comments::{LineComments, Range, Spot, machine, saved, selection};
 use opencode_i18n::t;
 use opencode_kernel::AppEnv;
+use opencode_kit::model::{CommentOrigin, DiffSide, FileComment, PromptComment};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::popover::{self, MENU};
 use rune::lazy::{LazyError, LazyView};
 use rune::split::SplitError;
 use rune::{Align, Cx, El, Key, KeyEvent, Tracked, Transition, Tx, Waker, col, el, row, text};
 use rune_kit::ButtonVariant;
+use rune_kit::diff::Side;
 use session_view::dialog::DialogSize;
 use session_view::palette::Pal;
 
@@ -245,7 +247,47 @@ pub(super) fn poll_saved_unloaded(s: &mut App) {
     }
 }
 
+fn ordered_selection(selection: Range) -> ((u32, u32), Option<DiffSide>, Option<DiffSide>) {
+    let to_side = |s| match s { Side::Old => DiffSide::Deletions, Side::New => DiffSide::Additions };
+    let (mut start, mut end) = (selection.start, selection.end);
+    let (mut side, mut end_side) = (selection.side.map(to_side), selection.end_side.map(to_side).or_else(|| selection.side.map(to_side)));
+    if start > end { std::mem::swap(&mut start, &mut end); std::mem::swap(&mut side, &mut end_side); }
+    ((start, end), side, end_side.filter(|&s| Some(s) != side))
+}
+
+fn upsert_pending_quote_card(s: &mut App, args: &AddCommentArgs) {
+    if s.active_session_id() != Some(args.sid.as_str()) || !s.is_active_comment_server(&args.server) { return; }
+    let (lines, side, end_side) = ordered_selection(args.selection);
+    let q = s.kernel.slots.get_mut(&crate::quote::QUOTE);
+    for item in &mut q.items {
+        if let PromptComment::File(f) = &mut item.comment && f.id.as_deref() == Some(args.id.as_str()) {
+            f.path.clone_from(&args.file); f.lines = Some(lines); f.side = side; f.end_side = end_side;
+            f.comment.clone_from(&args.comment); f.origin = args.origin.or(Some(CommentOrigin::File));
+            return;
+        }
+    }
+    q.push(FileComment {
+        path: args.file.clone(), lines: Some(lines), side, end_side,
+        comment: args.comment.clone(), preview: None, origin: args.origin.or(Some(CommentOrigin::File)),
+        id: Some(args.id.clone()),
+    });
+}
+
+fn remove_active_quote_card(s: &mut App, server: &ServerKey, sid: &str, id: &str) {
+    if s.active_session_id() != Some(sid) || !s.is_active_comment_server(server) { return; }
+    let removed_key = s.kernel.slots.get(&crate::quote::QUOTE).items.iter()
+        .find(|q| q.comment.file().is_some_and(|f| f.id.as_deref() == Some(id))).map(|q| q.key);
+    if let Some(key) = removed_key {
+        if s.kernel.slots.untracked(&LINE_COMMENTS).active_card_for(server, crate::servers::runtime::same_peer_key) == Some(key) {
+            s.kernel.slots.get_mut(&LINE_COMMENTS).active_card = None;
+        }
+        s.kernel.slots.get_mut(&crate::quote::QUOTE).items.retain(|q| q.comment.file().is_none_or(|f| f.id.as_deref() != Some(id)));
+        cancel_card_if(s, key, false);
+    }
+}
+
 pub(super) fn add_comment_unloaded(s: &mut App, args: AddCommentArgs, tx: &mut Tx) {
+    if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(is_slot_stale) { return; }
     let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
     let resolved = s.checkout.resolve_server(&args.server).unwrap_or_else(|| args.server.clone());
     if s.kernel.slots.try_untracked(&LINE_COMMENTS).is_some_and(LineComments::has_deleted_comment_tombstones) {
@@ -253,31 +295,29 @@ pub(super) fn add_comment_unloaded(s: &mut App, args: AddCommentArgs, tx: &mut T
             &args.server, &args.sid, &args.id, crate::servers::runtime::same_peer_key,
         );
     }
-    let should_load = {
+    upsert_pending_quote_card(s, &args);
+    let (evicted, should_load) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
-        if is_slot_stale(st) {
-            return;
-        }
         let entry = st.lazy.pending_lc_ops.entry_mut(resolved, token, base);
         let sid = args.sid.clone();
+        let mut evicted_out = None;
         if let Some(pos) = entry.adds.iter().position(|a| a.sid == args.sid && a.id == args.id) {
             entry.adds[pos] = args;
         } else {
             if entry.adds.len() >= MAX_PENDING_ACTIONS {
-                let evicted = entry.adds.remove(0);
-                let still_has = entry.adds.iter().any(|a| a.sid == evicted.sid);
+                let ev = entry.adds.remove(0);
+                let still_has = entry.adds.iter().any(|a| a.sid == ev.sid);
                 entry.focused.retain(|(esid, eid)| {
-                    *esid != evicted.sid || match eid {
-                        Some(fid) => *fid != evicted.id,
-                        None => still_has,
-                    }
+                    *esid != ev.sid || match eid { Some(fid) => *fid != ev.id, None => still_has }
                 });
+                evicted_out = Some((ev.server, ev.sid, ev.id));
             }
             entry.adds.push(args);
         }
         entry.focused.retain(|(esid, _)| *esid != sid);
-        st.phase == LoadPhase::Idle && st.slot.is_idle()
+        (evicted_out, st.phase == LoadPhase::Idle && st.slot.is_idle())
     };
+    if let Some((esrv, esid, eid)) = evicted { remove_active_quote_card(s, &esrv, &esid, &eid); }
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     if should_load { request_load(s, false, false, Some(tx)); }
 }
@@ -288,13 +328,22 @@ pub(super) fn update_comment_unloaded(s: &mut App, server: &ServerKey, sid: &str
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
         let Some(entry) = st.lazy.pending_lc_ops.find_mut(server, &token, base.as_deref()) else { return false };
         if let Some(item) = entry.adds.iter_mut().find(|a| a.sid == sid && a.id == id) {
-            item.comment = comment;
+            item.comment.clone_from(&comment);
             true
         } else {
             false
         }
     };
-    if updated { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); }
+    if updated {
+        if s.active_session_id() == Some(sid) && s.is_active_comment_server(server) {
+            for item in &mut s.kernel.slots.get_mut(&crate::quote::QUOTE).items {
+                if let PromptComment::File(f) = &mut item.comment && f.id.as_deref() == Some(id) {
+                    f.comment.clone_from(&comment);
+                }
+            }
+        }
+        s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
+    }
     updated
 }
 
@@ -365,17 +414,7 @@ pub(super) fn remove_comment_unloaded(s: &mut App, server: &ServerKey, sid: &str
         st.lazy.saved_load_requested = true;
         need_load = st.phase == LoadPhase::Idle && st.slot.is_idle();
     }
-    if s.active_session_id() == Some(sid) && s.is_active_comment_server(server) {
-        let removed_key = s.kernel.slots.get(&crate::quote::QUOTE).items.iter()
-            .find(|q| q.comment.file().is_some_and(|f| f.id.as_deref() == Some(id))).map(|q| q.key);
-        if let Some(key) = removed_key {
-            if s.kernel.slots.untracked(&LINE_COMMENTS).active_card_for(server, crate::servers::runtime::same_peer_key) == Some(key) {
-                s.kernel.slots.get_mut(&LINE_COMMENTS).active_card = None;
-            }
-            s.kernel.slots.get_mut(&crate::quote::QUOTE).items.retain(|q| q.comment.file().is_none_or(|f| f.id.as_deref() != Some(id)));
-            cancel_card_if(s, key, false);
-        }
-    }
+    remove_active_quote_card(s, server, sid, id);
     if need_load { request_load(s, false, false, None); }
 }
 

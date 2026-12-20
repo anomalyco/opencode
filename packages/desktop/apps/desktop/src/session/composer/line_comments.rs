@@ -518,9 +518,7 @@ impl Feature<App> for AnnotationsFeature {
             )
             .after("escape.peek"),
         );
-        builder.add_setup("annotations.waker", |s, w| {
-            setup(s, w);
-        });
+        builder.add_setup("annotations.waker", split::setup_waker);
         builder.schedule(crate::tick::stage::INGEST_SESSION_PRE, "quote.poll", |s, now, tx| {
             crate::quote::poll(s, now, tx)
         });

@@ -162,13 +162,51 @@ impl Saved {
         !self.deleted_ids.is_empty()
     }
 
+    pub(super) fn needs_clear_fence(
+        &self,
+        server: &ServerKey,
+        sid: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> bool {
+        !matches!(self.phase, Phase::Read)
+            && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            && !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+    }
+
+    pub(super) fn needs_delete_fence(
+        &self,
+        server: &ServerKey,
+        sid: &str,
+        id: &str,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> bool {
+        !matches!(self.phase, Phase::Read)
+            && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
+            && !self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
+            && !self.deleted_ids.iter().any(|(ds, dsid, did)| dsid == sid && did == id && same_peer(ds, server))
+    }
+
+    pub(super) fn push_cleared_session(&mut self, server: &ServerKey, sid: &str) {
+        if !matches!(self.phase, Phase::Read) {
+            self.cleared_sessions.push((server.clone(), sid.to_owned()));
+        }
+    }
+
+    pub(super) fn push_deleted_comment(&mut self, server: &ServerKey, sid: &str, id: &str) {
+        if !matches!(self.phase, Phase::Read) {
+            self.deleted_ids.push((server.clone(), sid.to_owned(), id.to_owned()));
+        }
+    }
+
     pub(super) fn record_cleared_session(
         &mut self,
         server: &ServerKey,
         sid: &str,
         same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) {
-        if matches!(self.phase, Phase::Read) {
+        if matches!(self.phase, Phase::Read)
+            || self.forgotten_servers.iter().any(|f| same_peer(f, server))
+        {
             return;
         }
         self.deleted_ids.retain(|(ds, dsid, _)| !(dsid == sid && same_peer(ds, server)));
@@ -185,6 +223,7 @@ impl Saved {
         same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) {
         if matches!(self.phase, Phase::Read)
+            || self.forgotten_servers.iter().any(|f| same_peer(f, server))
             || self.cleared_sessions.iter().any(|(cs, csid)| csid == sid && same_peer(cs, server))
         {
             return;
