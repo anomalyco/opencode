@@ -169,13 +169,13 @@ pub(super) mod lazy {
     use std::sync::{Arc, Mutex};
 
     use opencode_i18n::t;
-    use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part};
     use opencode_kit::servers::ServerKey;
     use rune::lazy::{LazyError, LazyView};
     use rune::split::SplitError;
     use rune::{Cx, El, Key, KeyEvent, PointerPress, Tracked, Transition, Tx, Waker, col, el, row, text};
     use rune_kit::ButtonVariant;
 
+    use super::super::{composer_visible, timeline_chip_present, timeline_visible};
     use super::{MENTIONS_SPLIT, MentionsModule, MentionsSplit, ready_module};
     use crate::jobs::Apply;
     use crate::palette::{Pal, kit};
@@ -205,47 +205,13 @@ pub(super) mod lazy {
         fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
     }
 
-    fn composer_visible(s: &App, tracked: bool) -> bool {
-        if tracked { !crate::location_missing::replaces_composer(s) }
-        else { let _paused = rune::tracked::Paused::new(); !crate::location_missing::replaces_composer(s) }
-    }
     fn source_matches_origin(s: &App, origin: &ActionOrigin) -> bool {
         matches!(&*s.source, Source::Live { .. }) == origin.server.is_some()
             && origin.server.as_ref().is_none_or(|k| crate::servers::runtime::same_peer_key(k, crate::servers::runtime::active(s)))
     }
-    fn notice_contains_id(n: &Notice, id: &str) -> bool { matches!(&n.kind, NoticeKind::Finished(f) if f.child.as_deref() == Some(id)) }
-    fn assistant_contains_id(a: &Assistant, id: &str) -> bool {
-        a.parts.iter().any(|part| match part {
-            Part::Text { text } => text.may_have_session_id() && text.as_cow().contains(id),
-            Part::Reasoning { text, .. } => text.may_have_session_id() && text.as_cow().contains(id),
-            Part::Tool(tool) => {
-                let sum = tool.payload.summary();
-                sum.subagent_session() == Some(id) || sum.error().is_some_and(|e| e.contains(id))
-            }
-        })
-    }
-
-    fn timeline_chip_present(s: &App, id: &str, tracked: bool) -> bool {
-        let route = if tracked { &*s.route } else { Tracked::untracked(&s.route) };
-        let Route::Session { id: sid, .. } = route else { return s.session_untracked(id).is_some() };
-        if s.session_untracked(sid).is_some_and(|i| i.fork_source() == Some(id) || i.parent.as_deref() == Some(id)) {
-            return true;
-        }
-        let transcripts = if tracked { &*s.transcripts } else { Tracked::untracked(&s.transcripts) };
-        let in_transcript = transcripts.get(sid.as_str()).is_some_and(|t| {
-            t.messages.iter().any(|msg| match msg {
-                Message::User { text, .. } => text.may_have_session_id() && text.as_cow().contains(id),
-                Message::Assistant(a) => assistant_contains_id(a, id),
-                Message::Note { text, step, .. } => text.contains(id) || assistant_contains_id(step, id),
-                Message::Notice(n) => notice_contains_id(n, id),
-                Message::Compaction(_) => false,
-            })
-        });
-        if in_transcript { return true; }
-        let inboxes = if tracked { &*s.inboxes } else { Tracked::untracked(&s.inboxes) };
-        inboxes.get(sid.as_str()).is_some_and(|ib| {
-            ib.items.iter().any(|item| item.text.contains(id)) || ib.waiting_notices().any(|n| notice_contains_id(n, id))
-        })
+    fn directory_open(s: &App, tracked: bool) -> bool {
+        let open = if tracked { s.kernel.slots.get(&SUGGEST).state.directory().is_some() } else { has_directory_open(s) };
+        open && composer_visible(s, tracked)
     }
 
     struct ModalOrigin { origin: ActionOrigin, route: Route, nav_index: usize, settings_open: bool }
@@ -420,8 +386,12 @@ pub(super) mod lazy {
         if st.phase == LoadPhase::Initialized { return s.kernel.slots.get(&SUGGEST).state.context().is_some(); }
         let ctx_valid = st.lazy.active_context().is_some_and(|ctx| ctx.origin_valid(s, true));
         let chip_valid = st.lazy.pending_chip_menu.as_ref().is_some_and(|m| m.is_valid(s, true));
-        if ctx_valid || chip_valid { return true; }
-        if st.lazy.active_context().is_some() || st.lazy.pending_chip_menu.is_some() { schedule_poll_now(s); }
+        let dir_invalid = st.lazy.active_directory().is_some_and(|o| !directory_open(s, true) || !o.matches_foreground(s));
+        if ctx_valid || chip_valid {
+            if dir_invalid { schedule_poll_now(s); }
+            return true;
+        }
+        if st.lazy.active_context().is_some() || st.lazy.pending_chip_menu.is_some() || dir_invalid { schedule_poll_now(s); }
         false
     }
 
@@ -537,6 +507,11 @@ pub(super) mod lazy {
     }
 
     pub(in super::super) fn on_directory_open(s: &mut App, tx: &mut Tx) {
+        if !composer_visible(s, false) {
+            close_suggest_if_dropped(s, DropFlags { pending_directory: true, ..Default::default() }, Some(tx));
+            cancel_directory(s);
+            return;
+        }
         let already_valid = s.kernel.slots.try_untracked(&MENTIONS_SPLIT)
             .and_then(|st| st.lazy.active_directory()).is_some_and(|origin| origin.matches_foreground(s));
         if already_valid { return; }
@@ -560,6 +535,8 @@ pub(super) mod lazy {
     }
 
     pub(in super::super) fn request_chip_menu(s: &mut App, id: &str, press: PointerPress, tx: &mut Tx, from_composer: bool) {
+        let visible = if from_composer { composer_visible(s, false) } else { timeline_visible(s, false) };
+        if !visible { return; }
         // Flush any same-tick route move before capturing `ActionOrigin::nav_index`.
         s.sync_history();
         let origin = Box::new(ActionOrigin::capture(s));
@@ -602,7 +579,7 @@ pub(super) mod lazy {
         let (any_pending, any_valid) = s.kernel.slots.try_untracked(&MENTIONS_SPLIT).map_or((false, false), |st| {
             let pending = st.lazy.active_context().is_some() || st.lazy.active_directory().is_some() || st.lazy.pending_chip_menu.is_some();
             let valid = st.lazy.active_context().is_some_and(|c| c.origin_valid(s, false))
-                || st.lazy.active_directory().is_some_and(|o| has_directory_open(s) && o.matches_foreground(s))
+                || st.lazy.active_directory().is_some_and(|o| directory_open(s, false) && o.matches_foreground(s))
                 || st.lazy.pending_chip_menu.as_ref().is_some_and(|m| m.is_valid(s, false));
             (pending, valid)
         });
@@ -621,7 +598,7 @@ pub(super) mod lazy {
     }
 
     fn compute_drop_flags(s: &App, st: &MentionsSplit) -> DropFlags {
-        let dir_open = has_directory_open(s);
+        let dir_open = directory_open(s, false);
         DropFlags {
             pending_context: st.lazy.pending_context.as_ref().is_some_and(|p| !p.ctx.origin_valid(s, false)),
             stale_context: st.lazy.stale_context.as_ref().is_some_and(|m| !m.ctx.origin_valid(s, false)),
@@ -702,7 +679,7 @@ pub(super) mod lazy {
                     if open.ctx.origin_valid(s, false) { need_refresh = true; } else { close_flags.pending_context = true; }
                 }
                 if let Some(origin) = step.pending_directory {
-                    if origin.matches_foreground(s) && has_directory_open(s) { need_refresh = true; }
+                    if origin.matches_foreground(s) && directory_open(s, false) { need_refresh = true; }
                     else { close_flags.pending_directory = true; }
                 }
                 if close_flags.any() { close_suggest_if_dropped(s, close_flags, Some(tx)); replayed = true; }
@@ -759,7 +736,8 @@ pub(super) mod lazy {
         if !has_ctx && !has_chip { return Vec::new(); }
         let ctx_valid = split.lazy.active_context().is_some_and(|ctx| ctx.origin_valid(s, true));
         let chip_valid = split.lazy.pending_chip_menu.as_ref().is_some_and(|m| m.is_valid(s, true));
-        if (has_ctx && !ctx_valid) || (has_chip && !chip_valid) || split.slot.value().is_some() { schedule_poll_now(s); }
+        let dir_invalid = split.lazy.active_directory().is_some_and(|o| !directory_open(s, true) || !o.matches_foreground(s));
+        if (has_ctx && !ctx_valid) || (has_chip && !chip_valid) || dir_invalid || split.slot.value().is_some() { schedule_poll_now(s); }
         if !ctx_valid && !chip_valid { return Vec::new(); }
         if !ctx_valid { return vec![dismiss_scrim("mentions-chip-menu-dismiss")]; }
         let width = cx

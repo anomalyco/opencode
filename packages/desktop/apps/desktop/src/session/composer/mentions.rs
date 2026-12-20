@@ -36,6 +36,8 @@ use opencode_kit::client::{Request, Server};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_kit::mention::MentionKind;
 use opencode_kit::mention::UserMention;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part};
 use opencode_kit::model::{SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use rune::{KeyEvent, PointerPress, TextEdit, Tx};
@@ -213,6 +215,118 @@ pub(crate) fn resolve_skill_id<'a>(app: &'a App, name_or_id: &str) -> Option<&'a
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = split::ready_module(app) { (m.resolve_skill_id_for)(app, server, dir, name_or_id) }
     else { skills_for_scope(app, server, dir).iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str()) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn conversation_visible(s: &App) -> bool {
+    !s.window.is_settings()
+        && !s.settings_open()
+        && match &*s.route {
+            Route::Session { id, .. } => {
+                (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+                    && s.displayed_session(id) == Some(id.as_str())
+            }
+            _ => false,
+        }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn timeline_visible(s: &App, tracked: bool) -> bool {
+    if tracked { conversation_visible(s) }
+    else { let _paused = rune::tracked::Paused::new(); conversation_visible(s) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn composer_visible(s: &App, tracked: bool) -> bool {
+    let check = || {
+        !s.window.is_settings()
+            && !s.settings_open()
+            && s.composer_mounted()
+            && !s.dock_shown()
+            && !crate::location_missing::replaces_composer(s)
+            && match &*s.route {
+                Route::Session { .. } => conversation_visible(s),
+                Route::Draft(_) => true,
+                Route::Home | Route::Automations => false,
+            }
+    };
+    if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn text_has_session_link(text: &str, id: &str) -> bool {
+    if !text.contains("://") { return false; }
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("://") {
+        let sep = from + rel;
+        let start = text[..sep]
+            .char_indices()
+            .rfind(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '-'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let tail = sep + 3;
+        let end = text[tail..]
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`'))
+            .map_or(text.len(), |i| tail + i);
+        if crate::deep_links::message_session(&text[start..end]) == Some(id) { return true; }
+        from = tail;
+    }
+    false
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn text_has_session_ref(text: &str, id: &str) -> bool {
+    let chip = text.contains("ses_")
+        && (opencode_kit::mention::session_tokens(text).into_iter().any(|(_, sid)| sid == id)
+            || opencode_kit::mention::find_session_ids(text).into_iter().any(|(_, sid)| sid == id));
+    chip || text_has_session_link(text, id)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn notice_has_session_ref(n: &Notice, id: &str) -> bool {
+    matches!(&n.kind, NoticeKind::Finished(f) if f.child.as_deref() == Some(id))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn assistant_has_session_ref(a: &Assistant, id: &str) -> bool {
+    let need = |may_have: bool| may_have || !id.starts_with("ses_");
+    a.parts.iter().any(|part| match part {
+        Part::Text { text } => need(text.may_have_session_id()) && text_has_session_ref(&text.as_cow(), id),
+        Part::Reasoning { text, .. } => need(text.may_have_session_id()) && text_has_session_ref(&text.as_cow(), id),
+        Part::Tool(tool) => {
+            let sum = tool.payload.summary();
+            sum.subagent_session() == Some(id) || sum.error().is_some_and(|e| text_has_session_ref(e, id))
+        }
+    })
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn timeline_chip_present(s: &App, id: &str, tracked: bool) -> bool {
+    if !timeline_visible(s, tracked) { return false; }
+    let route = if tracked { &*s.route } else { rune::Tracked::untracked(&s.route) };
+    let Route::Session { id: sid, .. } = route else { return false };
+    if s.session_untracked(sid).is_some_and(|i| i.fork_source() == Some(id) || i.parent.as_deref() == Some(id)) {
+        return true;
+    }
+    let need = |may_have: bool| may_have || !id.starts_with("ses_");
+    let transcripts = if tracked { &*s.transcripts } else { rune::Tracked::untracked(&s.transcripts) };
+    let in_transcript = transcripts.get(sid.as_str()).is_some_and(|t| {
+        t.messages.iter().any(|msg| match msg {
+            Message::User { text, .. } => need(text.may_have_session_id()) && text.with_str(|st| {
+                text_has_session_ref(st, id)
+                    || (st.contains("ses_") && opencode_kit::mention::plain_session_ids(st).into_iter().any(|(_, r)| r == id))
+            }),
+            Message::Assistant(a) => assistant_has_session_ref(a, id),
+            Message::Note { text, step, .. } => text_has_session_ref(text, id) || assistant_has_session_ref(step, id),
+            Message::Notice(n) => notice_has_session_ref(n, id),
+            Message::Compaction(_) => false,
+        })
+    });
+    if in_transcript { return true; }
+    let inboxes = if tracked { &*s.inboxes } else { rune::Tracked::untracked(&s.inboxes) };
+    inboxes.get(sid.as_str()).is_some_and(|ib| {
+        ib.items.iter().any(|item| text_has_session_ref(&item.text, id))
+            || ib.waiting_notices().any(|n| notice_has_session_ref(n, id))
+    })
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -577,9 +691,9 @@ impl Feature<App> for MentionsFeature {
         let overlay = overlay
             // `POPUP` band (after `overlay.popup`) lets Escape cancel a pending chip menu or
             // pending/stale `@` overlay before lower-priority dialogs or session actions.
-            .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| split::lazy::overlay_key(s, ev, tx))
+            .with_key_in(crate::overlays::key_band::POPUP, split::lazy::overlay_key)
             .after_key("overlay.popup")
-            .with_dismiss(|s, tx| split::lazy::dismiss_overlay(s, tx));
+            .with_dismiss(split::lazy::dismiss_overlay);
         builder.register_overlay(overlay);
         builder.add_setup("mentions.waker", split::setup_waker);
         builder.schedule(crate::tick::stage::DERIVE_COMPOSER, "mentions.poll", |s, _, tx| s.poll_mentions(tx));
