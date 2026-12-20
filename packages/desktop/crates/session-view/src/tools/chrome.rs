@@ -384,9 +384,90 @@ pub(crate) fn fifo_cache<K, V: Clone>(
 pub(crate) type ByteLruSlot<K, V> =
     std::thread::LocalKey<std::cell::RefCell<VecDeque<(K, usize, V)>>>;
 
+#[derive(Clone, Copy)]
+struct ByteLruLimit {
+    max_len: usize,
+    max_bytes: usize,
+    incoming_bytes: usize,
+}
+
+#[inline(never)]
+fn register_rest_hook_once(
+    registered: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    on_rest: fn(),
+) {
+    registered.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(on_rest);
+        }
+    });
+}
+
+#[inline(never)]
+fn byte_lru_evict_front(
+    mut len: usize,
+    mut total: usize,
+    limit: ByteLruLimit,
+    pop_front: &mut dyn FnMut() -> Option<usize>,
+) {
+    while (len > limit.max_len || total.saturating_add(limit.incoming_bytes) > limit.max_bytes)
+        && let Some(old_b) = pop_front()
+    {
+        len = len.saturating_sub(1);
+        total = total.saturating_sub(old_b);
+    }
+}
+
+#[inline(never)]
+fn desired_deque_shrink_cap(len: usize, cap: usize) -> Option<usize> {
+    if len == 0 {
+        return Some(0);
+    }
+    if cap > len.max(2).saturating_mul(2) {
+        return Some(len);
+    }
+    None
+}
+
+#[inline(never)]
+fn byte_lru_get<K, V: Clone>(
+    cache: &mut VecDeque<(K, usize, V)>,
+    matches: &dyn Fn(&K) -> bool,
+) -> Option<V> {
+    let pos = cache.iter().position(|(k, _, _)| matches(k))?;
+    let entry = cache.remove(pos)?;
+    let out = entry.2.clone();
+    cache.push_back(entry);
+    Some(out)
+}
+
+#[inline(never)]
+fn byte_lru_evict<K, V>(cache: &mut VecDeque<(K, usize, V)>, limit: ByteLruLimit) {
+    let total = cache.iter().fold(0usize, |acc, (_, b, _)| acc.saturating_add(*b));
+    let len = cache.len();
+    byte_lru_evict_front(len, total, limit, &mut || cache.pop_front().map(|(_, b, _)| b));
+}
+
+#[inline(never)]
+fn byte_lru_insert<K, V: Clone>(
+    cache: &mut VecDeque<(K, usize, V)>,
+    cap: usize,
+    max_bytes: usize,
+    (key, bytes, value): (K, usize, V),
+) -> V {
+    if cap == 0 || bytes > max_bytes {
+        return value;
+    }
+    byte_lru_evict(cache, ByteLruLimit { max_len: cap - 1, max_bytes, incoming_bytes: bytes });
+    cache.push_back((key, bytes, value.clone()));
+    value
+}
+
 /// Bounded thread-local LRU lookup helper with both entry-count and byte budgets.
 /// Single entries whose own `bytes > max_bytes` are returned directly without caching or evicting
 /// smaller entries.
+#[inline]
 pub(crate) fn byte_lru_cache<K, V: Clone>(
     slot: &'static ByteLruSlot<K, V>,
     registered: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
@@ -396,38 +477,16 @@ pub(crate) fn byte_lru_cache<K, V: Clone>(
     matches: impl Fn(&K) -> bool,
     make: impl FnOnce() -> (K, usize, V),
 ) -> V {
-    registered.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(on_rest);
-        }
-    });
+    register_rest_hook_once(registered, on_rest);
     slot.with_borrow_mut(|cache| {
-        if let Some(pos) = cache.iter().position(|(k, _, _)| matches(k))
-            && let Some(entry) = cache.remove(pos)
-        {
-            let out = entry.2.clone();
-            cache.push_back(entry);
-            return out;
+        if let Some(hit) = byte_lru_get(cache, &matches) {
+            return hit;
         }
-        let (k, bytes, v) = make();
-        if cap == 0 || bytes > max_bytes {
-            return v;
-        }
-        let mut total: usize = cache
-            .iter()
-            .map(|(_, b, _)| *b)
-            .fold(0, usize::saturating_add);
-        while (cache.len() >= cap || total.saturating_add(bytes) > max_bytes)
-            && let Some((_, old_b, _)) = cache.pop_front()
-        {
-            total = total.saturating_sub(old_b);
-        }
-        cache.push_back((k, bytes, v.clone()));
-        v
+        byte_lru_insert(cache, cap, max_bytes, make())
     })
 }
 
+#[inline(never)]
 pub(crate) fn byte_lru_rest_trim<K, V>(
     slot: &'static ByteLruSlot<K, V>,
     full_rest: bool,
@@ -444,20 +503,11 @@ pub(crate) fn byte_lru_rest_trim<K, V>(
             return;
         }
         cache.retain(|(_, b, _)| *b <= maint_bytes);
-        let mut total: usize = cache
-            .iter()
-            .map(|(_, b, _)| *b)
-            .fold(0, usize::saturating_add);
-        while (cache.len() > maint_cap || total > maint_bytes)
-            && let Some((_, old_b, _)) = cache.pop_front()
-        {
-            total = total.saturating_sub(old_b);
-        }
-        if cache.is_empty() {
-            cache.shrink_to_fit();
-        } else if cache.capacity() > cache.len().max(2).saturating_mul(2) {
-            let len = cache.len();
-            cache.shrink_to(len);
+        byte_lru_evict(&mut cache, ByteLruLimit { max_len: maint_cap, max_bytes: maint_bytes, incoming_bytes: 0 });
+        match desired_deque_shrink_cap(cache.len(), cache.capacity()) {
+            Some(0) => cache.shrink_to_fit(),
+            Some(target) => cache.shrink_to(target),
+            None => {}
         }
     });
 }
