@@ -412,6 +412,7 @@ fn desktop_toast_action_bytes(
                 .saturating_add(btn.url.as_ref().map_or(0, String::capacity))
         }
         DesktopToastAction::Undo
+        | DesktopToastAction::Orchestrator(_)
         | DesktopToastAction::Tip(_)
         | DesktopToastAction::Native(_)
         | DesktopToastAction::Updater(_) => 0,

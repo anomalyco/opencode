@@ -124,6 +124,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         let insert_at = usize::from(rows.first().is_some_and(|(k, _)| *k == "settings-question-composer"));
         rows.insert(insert_at, ("settings-mcp-apps", row));
     }
+    if super::orchestrator::row_visible(s) {
+        rows.insert(0, ("settings-orchestrator", super::orchestrator::experimental_row(s, p)));
+    }
     let developer = s.developer_section(p).map(|section| super::revealable(s, p, "record-glitches", 0.0, section));
     let body = col()
         .w_full()

@@ -3,6 +3,7 @@
 pub use opencode_feature_settings::*;
 
 mod feature;
+pub(crate) mod orchestrator;
 pub(crate) mod split;
 mod updater_fallback;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -221,6 +222,18 @@ impl SettingsHost for App {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (server, enabled, tx);
+    }
+
+    fn orchestrator_flag(&self, server: &ServerKey) -> Option<bool> {
+        crate::session::meta::flags::server_flag_state(self, server, "orchestrator")
+    }
+
+    fn on_orchestrator_loaded(&mut self, server: &ServerKey, _tx: &mut Tx) {
+        orchestrator::loaded(self, server);
+    }
+
+    fn on_orchestrator_changed(&mut self, server: &ServerKey, enabled: Option<bool>, tx: &mut Tx) {
+        orchestrator::changed(self, server, enabled, tx);
     }
 
     fn narrow_sm(&self) -> bool {

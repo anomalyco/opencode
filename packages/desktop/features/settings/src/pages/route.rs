@@ -13,6 +13,8 @@ pub enum Page {
     Providers,
     Models,
     Roles,
+    /// While the server lists the `orchestrator` agent.
+    Orchestrator,
     Secrets,
     Extensions,
     Projects,
@@ -39,6 +41,7 @@ impl Page {
             Page::Providers => "providers",
             Page::Models => "models",
             Page::Roles => "roles",
+            Page::Orchestrator => "orchestrator",
             Page::Secrets => "secrets",
             Page::Extensions => "extensions",
             Page::Projects => "projects",
@@ -62,6 +65,7 @@ impl Page {
             "providers" => Page::Providers,
             "models" => Page::Models,
             "roles" => Page::Roles,
+            "orchestrator" => Page::Orchestrator,
             "secrets" => Page::Secrets,
             "extensions" | "plugins" => Page::Extensions,
             "projects" => Page::Projects,
@@ -85,6 +89,7 @@ impl Page {
             Page::Providers => t!("settings.providers.title"),
             Page::Models => t!("settings.models.title"),
             Page::Roles => t!("settings.roles.title"),
+            Page::Orchestrator => t!("rune.settings.orchestrator.title"),
             Page::Secrets => t!("settings.tab.secrets"),
             Page::Extensions => t!("settings.tab.extensions"),
             Page::Projects => t!("settings.tab.projects"),
@@ -114,7 +119,7 @@ impl Page {
     pub fn per_server(&self) -> bool {
         matches!(
             self,
-            Page::Providers | Page::Models | Page::Roles | Page::Secrets | Page::Extensions | Page::Projects | Page::Worktrees | Page::Project(..)
+            Page::Providers | Page::Models | Page::Roles | Page::Orchestrator | Page::Secrets | Page::Extensions | Page::Projects | Page::Worktrees | Page::Project(..)
         )
     }
 
@@ -124,6 +129,7 @@ impl Page {
             Page::Providers => &ic::PROVIDERS,
             Page::Models => &ic::MODELS,
             Page::Roles => &ic::OUTLINE_BRAIN,
+            Page::Orchestrator => &ic::OUTLINE_STEER,
             Page::Secrets => &ic::LOCK,
             Page::Extensions | Page::Plugin(_) => &ic::EXTENSIONS,
             Page::Projects => &ic::FOLDER,

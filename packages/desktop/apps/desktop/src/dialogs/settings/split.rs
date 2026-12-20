@@ -139,7 +139,7 @@ impl SettingsSplit {
 pub(crate) async fn load_settings_module() -> SettingsModule {
     SettingsModule {
         render_page: |s, p, sz| page(s, p, sz),
-        poll_search_and_models: |s, tx| search::poll(s, tx) | pages::models::poll(s, tx),
+        poll_search_and_models: |s, tx| search::poll(s, tx) | pages::models::poll(s, tx) | pages::orchestrator::poll(s, tx),
         poll_servers_unavailable: |s, tx| pages::servers::unavailable::poll(s, tx),
         poll_worktrees: |s, tx| pages::worktrees::poll(s, tx),
         poll_project: |s, tx| pages::project::poll(s, tx),
@@ -233,6 +233,7 @@ fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
         }
         SettingsInvalidation::ConfigUpdated(loc) => {
             pages::extensions::on_config_updated(s);
+            pages::orchestrator::on_config_updated(s);
             pages::project_extensions::on_updated(s, loc);
         }
         SettingsInvalidation::PluginUpdated(loc) => {

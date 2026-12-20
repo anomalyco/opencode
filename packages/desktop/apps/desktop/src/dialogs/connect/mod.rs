@@ -223,7 +223,10 @@ impl ConnectHost for App {
         crate::plugin_host::services::app_meta::update_from_config(list);
     }
     fn load_models(&mut self, list: &Value) { self.composer_ext.pickers.load_models(list); }
-    fn load_agents(&mut self, list: &Value) { self.composer_ext.pickers.load_agents(list); }
+    fn load_agents(&mut self, list: &Value) {
+        self.composer_ext.pickers.load_agents(list);
+        crate::settings::orchestrator::agents_changed(self);
+    }
 
     fn try_apply_cached_picker_list(&mut self, list: PickerList, content_id: u64) -> bool {
         match list {
@@ -233,7 +236,13 @@ impl ConnectHost for App {
                     && self.composer_ext.pickers.try_apply_cached_config(content_id)
             }
             PickerList::Models => self.composer_ext.pickers.try_apply_cached_models(content_id),
-            PickerList::Agents => self.composer_ext.pickers.try_apply_cached_agents(content_id),
+            PickerList::Agents => {
+                let hit = self.composer_ext.pickers.try_apply_cached_agents(content_id);
+                if hit {
+                    crate::settings::orchestrator::agents_changed(self);
+                }
+                hit
+            }
             PickerList::Integrations => false,
         }
     }
@@ -246,7 +255,10 @@ impl ConnectHost for App {
                 crate::plugin_host::services::app_meta::update_from_config_cached(content_id, value);
             }
             PickerList::Models => self.composer_ext.pickers.apply_cached_models(content_id, value),
-            PickerList::Agents => self.composer_ext.pickers.apply_cached_agents(content_id, value),
+            PickerList::Agents => {
+                self.composer_ext.pickers.apply_cached_agents(content_id, value);
+                crate::settings::orchestrator::agents_changed(self);
+            }
             PickerList::Integrations => {}
         }
     }
@@ -259,7 +271,10 @@ impl ConnectHost for App {
                 crate::plugin_host::services::app_meta::update_from_config_str(content_id, raw);
             }
             PickerList::Models => self.composer_ext.pickers.apply_cached_models_str(content_id, raw),
-            PickerList::Agents => self.composer_ext.pickers.apply_cached_agents_str(content_id, raw),
+            PickerList::Agents => {
+                self.composer_ext.pickers.apply_cached_agents_str(content_id, raw);
+                crate::settings::orchestrator::agents_changed(self);
+            }
             PickerList::Integrations => {}
         }
     }

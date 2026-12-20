@@ -73,6 +73,8 @@ pub enum DesktopToastAction {
     CopyFile(PathBuf),
     /// Plugin toast button.
     Plugin(PluginButton),
+    /// A button of the toasts that introduce Orchestrator (`crate::settings::orchestrator`).
+    Orchestrator(crate::settings::orchestrator::Button),
 }
 
 pub type StatusToast = opencode_ui::toast::StatusToast<DesktopToastAction>;
@@ -154,7 +156,7 @@ impl ToastHost for App {
                 label: tip.install().to_owned(),
                 dedup: tip.install().to_owned(),
             },
-            DesktopToastAction::Native(_) | DesktopToastAction::Plugin(_) | DesktopToastAction::Updater(_) => {
+            DesktopToastAction::Native(_) | DesktopToastAction::Plugin(_) | DesktopToastAction::Updater(_) | DesktopToastAction::Orchestrator(_) => {
                 ActionMeta { key: "toast-action", label: String::new(), dedup: String::new() }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -197,6 +199,7 @@ impl ToastHost for App {
                 NativeButton::ExportLogs => self.export_logs(),
             },
             DesktopToastAction::Updater(button) => crate::updater::toast_pressed(self, id, button, tx),
+            DesktopToastAction::Orchestrator(button) => crate::settings::orchestrator::pressed(self, id, button, tx),
             #[cfg(not(target_arch = "wasm32"))]
             DesktopToastAction::RestartLocalServer => crate::servers::sidecar::restart_from_toast(self, tx),
             #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]

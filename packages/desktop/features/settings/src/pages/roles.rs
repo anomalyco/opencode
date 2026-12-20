@@ -144,7 +144,9 @@ fn build_snapshot(agents: HashMap<String, RawAgent>) -> Snapshot {
     Snapshot { models, subagents }
 }
 
-struct WireModelValue(String);
+/// A config or `/api/agent` model: `provider/model[#variant]`, or the object form with `model`
+/// (config) or `id` (`/api/agent`); empty for `null` and anything else.
+pub(crate) struct WireModelValue(pub(crate) String);
 
 impl<'de> Deserialize<'de> for WireModelValue {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -172,7 +174,7 @@ impl<'de> Deserialize<'de> for WireModelValue {
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
                         "providerID" => provider = map.next_value::<StrictLenientString>()?.0,
-                        "model" => model = map.next_value::<StrictLenientString>()?.0,
+                        "model" | "id" => model = map.next_value::<StrictLenientString>()?.0,
                         "variant" => variant = map.next_value::<StrictLenientString>()?.0,
                         _ => {
                             map.next_value::<StrictIgnored>()?;

@@ -158,6 +158,26 @@ map_fields!('de, WireAgent, |map, out| {
     "model" => out.model = map.next_value::<WireAgentModel>()?.0,
 });
 
+/// A fixture's agent: its id alone (`"build"`), or an object shaped like `/api/agent`'s, which
+/// may name the agent's `model`.
+struct FixtureAgent(WireAgent);
+impl<'de> de::Deserialize<'de> for FixtureAgent {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FixtureAgent;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("an agent id or object") }
+            fn visit_str<E: de::Error>(self, id: &str) -> Result<FixtureAgent, E> {
+                Ok(FixtureAgent(WireAgent { id: Some(tight_string(id)), ..WireAgent::default() }))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<FixtureAgent, A::Error> {
+                de::Deserialize::deserialize(de::value::MapAccessDeserializer::new(map)).map(FixtureAgent)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum AgentParseMode { Live, Fixture }
 
@@ -171,20 +191,16 @@ impl<'de> Visitor<'de> for AgentsVisitor {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut list = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         let mut agent_models = HashMap::new();
-        match self.0 {
-            AgentParseMode::Live => {
-                while let Some(a) = seq.next_element::<WireAgent>()? {
-                    if a.subagent || a.hidden { continue; }
-                    let Some(id) = a.id.or(a.name) else { continue };
-                    if let Some(model) = a.model { agent_models.insert(id.clone(), model); }
-                    list.push(id);
-                }
-            }
-            AgentParseMode::Fixture => {
-                while let Some(atom) = seq.next_element::<Atom<'de>>()? {
-                    if let Some(id) = atom.as_str() { list.push(tight_string(id)); }
-                }
-            }
+        loop {
+            let next = match self.0 {
+                AgentParseMode::Live => seq.next_element::<WireAgent>()?,
+                AgentParseMode::Fixture => seq.next_element::<FixtureAgent>()?.map(|a| a.0),
+            };
+            let Some(a) = next else { break };
+            if a.subagent || a.hidden { continue; }
+            let Some(id) = a.id.or(a.name) else { continue };
+            if let Some(model) = a.model { agent_models.insert(id.clone(), model); }
+            list.push(id);
         }
         Ok((list.into_boxed_slice(), agent_models))
     }

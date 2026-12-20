@@ -153,6 +153,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// First-quit background-service notice answered/skipped (`background-notice-machine.ts`).
     pub background_notice_shown: bool,
+    /// The "Orchestrator is ready" toast was shown (`pages::orchestrator`).
+    pub orchestrator_notice_shown: bool,
     /// Disable the local "This computer" OpenCode server (`rune.settings`: `disableLocalServer`).
     pub disable_local_server: bool,
     /// The dictionaries a text field's Spellcheck Languages menu chose (Desktop's
@@ -236,6 +238,7 @@ impl Default for Settings {
             keep_service_running: true,
             close_to_tray: false,
             background_notice_shown: false,
+            orchestrator_notice_shown: false,
             disable_local_server: false,
             spellcheck_languages: Vec::new(),
             // The Review plugin's store starts wrapping (`gui-plugins/src/review/index.ts:46-48`).
@@ -264,6 +267,7 @@ impl Settings {
             m.insert("closeToTray".into(), json!(self.close_to_tray));
             m.insert("keepServiceRunning".into(), json!(self.keep_service_running));
             m.insert("backgroundNoticeShown".into(), json!(self.background_notice_shown));
+            m.insert("orchestratorNoticeShown".into(), json!(self.orchestrator_notice_shown));
             m.insert("disableLocalServer".into(), json!(self.disable_local_server));
             if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
@@ -399,6 +403,7 @@ impl Settings {
             close_to_tray: v["closeToTray"].as_bool().unwrap_or(d.close_to_tray),
             keep_service_running: v["keepServiceRunning"].as_bool().unwrap_or(d.keep_service_running),
             background_notice_shown: v["backgroundNoticeShown"].as_bool().unwrap_or(d.background_notice_shown),
+            orchestrator_notice_shown: v["orchestratorNoticeShown"].as_bool().unwrap_or(d.orchestrator_notice_shown),
             disable_local_server: v["disableLocalServer"].as_bool().unwrap_or(d.disable_local_server),
             mobile_diff_wrap: v["mobileDiffWrap"].as_bool().unwrap_or(d.mobile_diff_wrap),
             mobile_titlebar: TitlebarPosition::parse(v["mobileTitlebarPosition"].as_str()),

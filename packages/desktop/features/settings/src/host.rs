@@ -55,6 +55,15 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Invoked after updating the global `experimental.mcp_apps` flag and reloading locations.
     fn on_mcp_apps_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
+    /// State of the `orchestrator` server flag for `server`, like [`Self::mcp_apps_flag`].
+    fn orchestrator_flag(&self, _server: &ServerKey) -> Option<bool> {
+        None
+    }
+    /// `server`'s Orchestrator config and agent were read (`pages::orchestrator::Snapshot`).
+    fn on_orchestrator_loaded(&mut self, _server: &ServerKey, _tx: &mut Tx) {}
+    /// Invoked after writing global `experimental.orchestrator` and its agent list followed; `enabled`
+    /// is `None` when the write failed or something else decides.
+    fn on_orchestrator_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None
