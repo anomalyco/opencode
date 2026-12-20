@@ -251,8 +251,11 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         if super::state(s).layout_editor.is_none() {
             return Vec::new();
         }
-        let blocked = !crate::view::move_recovery::split::is_settings_open(s, true)
-            || crate::view::move_recovery::split::dock_shown(s, true);
+        if !crate::view::move_recovery::split::is_settings_open(s, true) {
+            crate::view::move_recovery::split::schedule_layout_close(s);
+            return Vec::new();
+        }
+        let blocked = crate::view::move_recovery::split::dock_shown(s, true);
         crate::view::move_recovery::split::maybe_sync_layout_escape(s, blocked);
         if blocked {
             return Vec::new();

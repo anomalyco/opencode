@@ -174,8 +174,9 @@ fn is_slot_stale(st: &ShellDialogsSplit) -> bool {
 fn failure_surface(move_open: bool, pending_layout: bool) -> &'static str {
     match (move_open, pending_layout) { (true, false) => "move recovery", (false, true) => "row layout editor", _ => "shell dialogs" }
 }
-fn clear_layout_draft(s: &mut App) {
-    if layout_has_draft(s, false) { s.kernel.slots.get_mut(&NEW_NAV).layout_editor = None; }
+fn move_blocked(s: &App) -> bool { is_settings_open(s, false) || dock_shown(s, false) }
+fn close_layout_now(s: &mut App, tx: &mut Tx) {
+    layout_editor::close(s, tx);
     AppOverlays::on_overlay_closed(s, layout_editor::OVERLAY_ID);
 }
 fn push_overlay(s: &mut App, id: &'static str, dismiss_on_escape: bool) {
@@ -189,6 +190,7 @@ fn sync_overlay_escape(s: &mut App, id: &'static str, allow: bool) {
 pub(crate) fn maybe_sync_layout_escape(s: &App, blocked: bool) {
     if s.kernel.overlays.top().is_some_and(|t| t.id == layout_editor::OVERLAY_ID && t.dismiss_on_escape == blocked) { schedule_poll_now(s); }
 }
+pub(crate) fn schedule_layout_close(s: &App) { schedule_poll_now(s); }
 fn sync_layout_overlay(s: &mut App) {
     let (has_pending, has_draft) = (slot_ref(s).is_some_and(|st| st.lazy.has_layout()), layout_has_draft(s, false));
     if !has_pending && !has_draft { return; }
@@ -297,7 +299,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         (move_dialog_open(s), layout_valid(s, false), layout_clear(s, false), layout_has_draft(s, false), tx.clock());
     let Some((needs_step, drop_layout, orphan_layout)) = slot_ref(s).map(|st| {
         let drop_layout = st.lazy.has_layout() && !layout_ok_valid;
-        let orphan_layout = st.phase != LoadPhase::Initialized && !st.lazy.has_layout() && has_draft;
+        let orphan_layout = !st.lazy.has_layout() && has_draft && (st.phase != LoadPhase::Initialized || !layout_ok_valid);
         let has_intent = move_open || (st.lazy.pending_layout && !drop_layout);
         let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
         let backoff_due = st.slot.is_waiting_retry() && st.slot.next_wake_at().is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d));
@@ -306,17 +308,14 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
             || (st.phase == LoadPhase::Initialized && layout_ok_clear && st.lazy.pending_layout && !drop_layout);
         (needs_step, drop_layout, orphan_layout)
-    }) else { tx.cancel_wake(SHELL_DIALOGS_WAKE_KEY); return false; };
+    }) else {
+        if has_draft && !layout_ok_valid { close_layout_now(s, tx); }
+        tx.cancel_wake(SHELL_DIALOGS_WAKE_KEY);
+        return has_draft && !layout_ok_valid;
+    };
     if !needs_step {
-        let dropped = drop_layout && slot_mut(s).is_some_and(|st| {
-            st.lazy.pending_layout = false;
-            st.lazy.stale_layout = false;
-            restore_phase_if_idle(st, move_open);
-            true
-        });
-        if dropped { s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT); }
         let changed = drop_layout || orphan_layout;
-        if changed { clear_layout_draft(s); }
+        if changed { close_layout_now(s, tx); }
         let rearm = slot_ref(s).filter(|st| (move_open || st.lazy.pending_layout) && st.slot.is_waiting_retry()).and_then(|st| st.slot.next_wake_at());
         sync_wake(s, tx, rearm, now);
         return changed;
@@ -350,7 +349,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             (changed, close_layout, Outcome::Pending { loading }, None, false)
         }
     };
-    if close_layout { clear_layout_draft(s); }
+    if close_layout { close_layout_now(s, tx); }
     if changed { s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT); }
     match outcome {
         Outcome::Pending { loading } => {
@@ -367,7 +366,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             if became_ready { tx.cancel_wake(SHELL_DIALOGS_WAKE_KEY); }
             let Some(m) = module else { return changed };
             let replayed = if !replay_layout { false }
-                else if !layout_valid(s, false) { clear_layout_draft(s); false }
+                else if !layout_valid(s, false) { close_layout_now(s, tx); false }
                 else if dock_shown(s, false) {
                     if slot_mut(s).is_some_and(|st| { st.lazy.pending_layout = true; true }) { s.kernel.slots.touch(&SHELL_DIALOGS_SPLIT); }
                     false
@@ -446,15 +445,19 @@ fn retry_layout(s: &mut App, tx: &mut Tx) {
 }
 
 pub(super) fn move_pending_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !move_dialog_open(s) { return false; }
-    if ev.key == Key::Escape { super::keep(s, tx); return true; }
-    let on_btn = tx.focused().is_some_and(|k| MOVE_BUTTON_KEYS.contains(&k));
-    let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo);
-    match &ev.key {
-        Key::Enter => !(ev.mods.alt || ev.mods.logo) && !(on_btn && plain && !ev.mods.shift),
-        Key::Text(txt) => plain && !(on_btn && txt == " ") && txt.chars().any(|c| !c.is_control()),
-        _ => false,
+    if !move_dialog_open(s) || move_blocked(s) || s.kernel.overlays.top().is_some_and(|t| t.id != super::OVERLAY_ID) {
+        return false;
     }
+    if ev.key == Key::Escape { super::keep(s, tx); return true; }
+    let no_accel = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo);
+    if ev.key == Key::Tab && no_accel { return false; }
+    let on_btn = tx.focused().is_some_and(|k| MOVE_BUTTON_KEYS.contains(&k));
+    let activate = on_btn && no_accel && !ev.mods.shift && match &ev.key {
+        Key::Enter => true,
+        Key::Text(txt) => txt == " ",
+        _ => false,
+    };
+    !activate
 }
 
 struct ModalSpec {

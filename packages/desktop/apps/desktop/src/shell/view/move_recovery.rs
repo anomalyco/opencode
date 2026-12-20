@@ -192,8 +192,7 @@ fn sync_overlay(s: &mut App, was_open: bool) {
         split::request_move_load(s);
     } else if was_open && !now_open {
         opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        split::on_move_closed(s, None);
+        on_move_closed(s, None);
     }
 }
 
@@ -209,8 +208,7 @@ fn clear_for(s: &mut App, server: &ServerKey) {
     s.location.recovery = None;
     if was_open {
         opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        split::on_move_closed(s, None);
+        on_move_closed(s, None);
     }
 }
 
@@ -372,9 +370,19 @@ pub(crate) fn keep(s: &mut App, tx: &mut Tx) {
     let Some(attempt) = s.location.recovery.as_ref().and_then(dialog) else { return };
     tx.instant();
     recovery_step(s, Event::Dismissed { attempt });
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    split::on_move_closed(s, Some(tx));
+    on_move_closed(s, Some(tx));
 }
+
+/// Cancels any pending `shell_dialogs` split wake after external recovery teardown (such as server removal).
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn on_move_closed(s: &mut App, tx: Option<&mut Tx>) {
+    split::on_move_closed(s, tx);
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn on_move_closed(_s: &mut App, _tx: Option<&mut Tx>) {}
 
 /// Retry: moves the session into the worktree again, unless it's running or busy.
 fn retry(s: &mut App, tx: &mut Tx) {

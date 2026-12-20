@@ -282,6 +282,7 @@ impl App {
             && self.location.forget_server(key)
         {
             opencode_kernel::AppOverlays::on_overlay_closed(self, crate::view::move_recovery::OVERLAY_ID);
+            crate::view::move_recovery::on_move_closed(self, Some(tx));
         }
         if rune::Tracked::untracked(&self.sidebar_inbox.branches).has_server(key) {
             self.sidebar_inbox.branches.forget_server(key);
