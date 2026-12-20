@@ -429,6 +429,48 @@ async fn maps_failures_to_acp_errors() {
     type Failure = fn(&str) -> Value;
     let rows: Vec<(&str, Failure, Value)> = vec![
         (
+            "an execution quota failure",
+            |session| {
+                failed(
+                    session,
+                    json!({
+                        "type": "provider.quota",
+                        "message": "Weekly limit reached",
+                        "status": 429,
+                        "retryAfterMs": 3_600_000,
+                    }),
+                )
+            },
+            json!({
+                "code": -32003,
+                "message": "Weekly limit reached",
+                "data": {
+                    "service": "session",
+                    "errorName": "provider.quota",
+                    "status": 429,
+                    "retryAfterMs": 3_600_000,
+                },
+            }),
+        ),
+        (
+            "a step quota failure",
+            |session| {
+                durable_event(
+                    "session.step.failed",
+                    json!({
+                        "sessionID": session,
+                        "assistantMessageID": "msg_quota",
+                        "error": { "type": "provider.quota", "message": "Monthly limit reached", "status": 429 },
+                    }),
+                )
+            },
+            json!({
+                "code": -32003,
+                "message": "Monthly limit reached",
+                "data": { "service": "session", "errorName": "provider.quota", "status": 429 },
+            }),
+        ),
+        (
             "an execution auth failure",
             |session| failed(session, json!({ "type": "provider.auth", "message": "missing key" })),
             json!({ "code": -32000 }),

@@ -18,6 +18,54 @@ fn wraps_unknown_defects_without_leaking_raw_details() {
     assert!(!serialized.contains("stack"));
 }
 
+#[test]
+fn classifies_only_session_provider_quota_separately() {
+    let case = |service: Option<&str>, error_name: Option<&str>, status, retry_after_ms| {
+        opencode_acp::error::Failure::ServiceFailure {
+            safe_message: "Limit reached".to_owned(),
+            service: service.map(str::to_owned),
+            error_name: error_name.map(str::to_owned),
+            status,
+            retry_after_ms,
+        }
+        .to_rpc()
+        .to_json()
+    };
+
+    assert_eq!(
+        case(Some("session"), Some("provider.quota"), Some(429), Some(3_600_000)),
+        json!({
+            "code": -32003,
+            "message": "Limit reached",
+            "data": { "service": "session", "errorName": "provider.quota", "status": 429, "retryAfterMs": 3_600_000 },
+        }),
+    );
+    assert_eq!(
+        case(Some("session"), Some("provider.quota"), None, None),
+        json!({
+            "code": -32003,
+            "message": "Limit reached",
+            "data": { "service": "session", "errorName": "provider.quota" },
+        }),
+    );
+    assert_eq!(
+        case(Some("session"), Some("provider.overloaded"), Some(529), None),
+        json!({
+            "code": -32603,
+            "message": "Internal error: Limit reached",
+            "data": { "service": "session", "errorName": "provider.overloaded", "status": 529 },
+        }),
+    );
+    assert_eq!(
+        case(Some("catalog"), Some("provider.quota"), Some(429), None),
+        json!({
+            "code": -32603,
+            "message": "Internal error: Limit reached",
+            "data": { "service": "catalog", "errorName": "provider.quota", "status": 429 },
+        }),
+    );
+}
+
 async fn unavailable(lose: fn(&Server)) {
     let acp = start_session(
         WireOptions {
