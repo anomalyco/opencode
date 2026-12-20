@@ -86,6 +86,7 @@ pub fn forget_server(app: &App, server: &ServerKey) {
 
 struct CommentsHost {
     plugin: Rc<str>,
+    server: Option<std::sync::Arc<str>>,
 }
 
 impl binding::Service for CommentsHost {
@@ -97,6 +98,7 @@ impl binding::Service for CommentsHost {
         cx::read(Dep::Routed);
         cx::read(Dep::Server);
         let list = with_app("Comments.List", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(Vec::new()); }
             let Some((server, sid)) = active_target_ref(app) else {
                 return Ok(Vec::new());
             };
@@ -138,7 +140,7 @@ impl binding::Service for CommentsHost {
             return Ok(None);
         }
         with_app("Comments.Add", |app| {
-            if !app.has_composer() || app.settings_open() {
+            if !super::origin_matches_app(self.server.as_deref(), app) || !app.has_composer() || app.settings_open() {
                 return Ok(None);
             }
             let Some(sid) = crate::quote::QuoteHost::quote_session(app).map(str::to_owned) else {
@@ -163,6 +165,7 @@ impl binding::Service for CommentsHost {
             return Ok(false);
         }
         with_app("Comments.Update", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(false); }
             let Some((server, sid)) = active_target(app) else {
                 return Ok(false);
             };
@@ -179,6 +182,7 @@ impl binding::Service for CommentsHost {
             return Ok(false);
         }
         with_app("Comments.Remove", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(false); }
             let Some((server, sid)) = active_target(app) else {
                 return Ok(false);
             };
@@ -197,6 +201,7 @@ impl binding::Service for CommentsHost {
         cx::read(Dep::Routed);
         cx::read(Dep::Server);
         with_app("Comments.Focused", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(None); }
             let Some((server, sid)) = active_target_ref(app) else {
                 return Ok(None);
             };
@@ -208,6 +213,7 @@ impl binding::Service for CommentsHost {
 
     fn set_focused(&self, _ctx: &mut HostCtx<'_>, id: Option<String>) -> JsResult<()> {
         with_app("Comments.SetFocused", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(()); }
             let Some((server, sid)) = active_target(app) else {
                 return Ok(());
             };
@@ -223,7 +229,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(CommentsHost { plugin: vmx.half.id.clone() }),
+        Rc::new(CommentsHost { plugin: vmx.half.id.clone(), server: vmx.half.server.clone() }),
     )?;
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }

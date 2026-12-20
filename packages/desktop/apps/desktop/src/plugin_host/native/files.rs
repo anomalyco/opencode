@@ -360,7 +360,12 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "OpenFileSource", |ctx, args| {
         let sid = arg_str(ctx, args, 0)?;
         let path = arg_str(ctx, args, 1)?;
-        let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
+        let caller_vmx = vmx_of(ctx);
+        super::super::services::require_active_server(
+            caller_vmx.as_ref().and_then(|v| v.half.server.as_deref()),
+            "Workspace.OpenFileSource",
+        )?;
+        let caller = caller_vmx.map(|v| v.half.id.to_string());
         let scope = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
             let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;

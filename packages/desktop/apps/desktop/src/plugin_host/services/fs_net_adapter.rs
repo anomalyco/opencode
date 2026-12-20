@@ -190,22 +190,7 @@ impl WorkspaceHost {
     }
 
     fn check_server_scope(&self, api: &str) -> JsResult<()> {
-        let Some(origin) = self.vmx.half.server.as_deref() else {
-            return Ok(());
-        };
-        let allowed = super::with_app(api, |app| {
-            Ok(super::session_peer::origin_matches_key(
-                origin,
-                crate::servers::runtime::active(app),
-            ))
-        })
-        .unwrap_or(false);
-        if !allowed {
-            return Err(super::JsError::runtime(format!(
-                "{api}: remote plugin cannot access another server's workspace"
-            )));
-        }
-        Ok(())
+        super::require_active_server(self.vmx.half.server.as_deref(), api)
     }
 }
 
@@ -274,6 +259,7 @@ impl binding::Service for WorkspaceHost {
         path: String,
         directory: String,
     ) -> JsResult<Option<String>> {
+        self.check_server_scope("Workspace.Relative")?;
         super::net::relative_path(path, directory)
     }
 

@@ -5,7 +5,7 @@ use rune_psychoscript::Data;
 use super::{SessionInputs, observe_payload, observe_version, session_data, with_session_sweep};
 use crate::App;
 use crate::plugin_host::fire_named;
-use crate::plugin_host::services::{app_meta, map, session};
+use crate::plugin_host::services::{self, app_meta, map, session};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::{aux_windows, native};
 
@@ -72,6 +72,23 @@ fn diff_prefixed(
     }
 }
 
+fn is_server_scoped_signal(name: &str) -> bool {
+    matches!(
+        name,
+        "Sessions.RoutedChanged"
+            | "Models.Changed"
+            | "Composer.PickerChanged"
+            | "Composer.TextChanged"
+            | "Composer.FocusChanged"
+            | "Timeline.Changed"
+            | "Timeline.ActiveMessageChanged"
+            | "Comments.Changed"
+            | "Diff.Changed"
+            | "App.RouteChanged"
+            | "Server.Connected"
+    ) || (name.starts_with("Diff.") && name.ends_with(".Changed") && !name.starts_with("Diff.custom."))
+}
+
 /// Fires plugin `i`'s watched signals whose state moved. True when any fired.
 pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
     #[cfg(feature = "frame-profile")]
@@ -84,9 +101,13 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
             return false;
         };
         let mut seen = half.seen.borrow_mut();
+        let same_server = services::origin_matches_app(half.server.as_deref(), app);
         let mut key_buf = String::new();
         for name in vm_signals.keys() {
             if name == "Sessions.Changed" {
+                if !same_server {
+                    continue;
+                }
                 let inputs = SessionInputs::read(app);
                 let previous = half.sessions_read.take();
                 if previous.as_ref().is_some_and(|p| p.same_effective(&inputs)) {
@@ -180,7 +201,8 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
             if name == "Workspace.Removed" {
                 let (seq, items) = app_meta::workspace_removed_since(half.workspace_removed_seq.get());
                 half.workspace_removed_seq.set(seq);
-                for (server, directory) in items {
+                let origin = half.server.as_deref();
+                for (server, directory) in items.into_iter().filter(|(s, _)| services::origin_allows_server(origin, s)) {
                     to_fire.push((
                         name.clone(),
                         map([("server", Data::String(server)), ("directory", Data::String(directory))]),
@@ -206,6 +228,9 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
                     aux_windows::changes(app, &half.id)
                 };
                 diff_prefixed(&mut seen, name, prefix, items, &mut key_buf, &mut to_fire);
+                continue;
+            }
+            if !same_server && is_server_scoped_signal(name) {
                 continue;
             }
             let Some(ver) = observe_version(app, &half.id, name) else { continue };
