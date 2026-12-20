@@ -150,6 +150,7 @@ pub(crate) fn tab_preview_scroll_wheel(s: &mut App, tx: &mut Tx) {
     (eager_module().tp_scroll_wheel)(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
+        actions::clear_pending_hover(s, None);
         (m.tp_scroll_wheel)(s, tx);
     } else {
         actions::on_scroll_wheel(s, tx);
@@ -172,6 +173,7 @@ pub(crate) fn tab_preview_pointer_pressed(s: &mut App, tx: &mut Tx) {
     (eager_module().tp_pointer_pressed)(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
+        actions::clear_pending_hover(s, None);
         (m.tp_pointer_pressed)(s, tx);
     } else {
         actions::on_pointer_pressed(s);
@@ -183,6 +185,7 @@ pub(crate) fn tab_preview_hover(s: &mut App, id: &str, inside: bool, tx: &mut Tx
     (eager_module().tp_hover)(s, id, inside, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
+        actions::clear_pending_hover(s, (!inside).then_some(id));
         (m.tp_hover)(s, id, inside, tx);
     } else {
         let anchor = format!("t-{id}");
@@ -195,6 +198,7 @@ pub(crate) fn tab_preview_hover_at(s: &mut App, id: &str, anchor: &str, inside: 
     (eager_module().tp_hover_at)(s, id, anchor, inside, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
+        actions::clear_pending_hover(s, (!inside).then_some(id));
         (m.tp_hover_at)(s, id, anchor, inside, tx);
     } else {
         actions::request_hover_at(s, id, anchor, inside, tx);
@@ -206,6 +210,7 @@ pub(crate) fn tab_preview_clear(s: &mut App, tx: &mut Tx) {
     (eager_module().tp_clear)(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
+        actions::clear_pending_hover(s, None);
         (m.tp_clear)(s, tx);
     } else {
         actions::on_clear_preview(s);

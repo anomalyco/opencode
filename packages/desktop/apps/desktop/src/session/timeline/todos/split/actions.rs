@@ -3,7 +3,6 @@
 
 #![deny(unsafe_code)]
 
-use opencode_kit::model::SessionInfo;
 use rune::{Cx, El, Tracked, Tx};
 use session_view::ChangedFile;
 
@@ -15,7 +14,7 @@ use super::pending::{
     PendingHover, PendingTodoPanel, PendingToolOpen, ServerOrigin, SessionSnapshot, StaleTodoPanel,
     ToolOpenKind, UiOrigin, clone_changed_file, surface_is_clear,
 };
-use super::unloaded::{self, SeenEmpty};
+use super::unloaded;
 use super::{SESSION_OVERLAYS_SPLIT, ready_module};
 use crate::pill_menu::PillMenu;
 use crate::surfaces::split::{LoadPhase, toast_load_failure};
@@ -26,6 +25,20 @@ const SCROLL_SETTLE_SECS: f64 = 0.14;
 
 // ---------------------------------------------------------------------------------------------
 // Tab preview (unloaded)
+
+/// Drops any deferred `pending_hover` (e.g., queued while blocked by a popup/overlay/dock)
+/// even after initialization so a subsequent leave, hover, press, scroll, or clear supersedes it.
+pub(super) fn clear_pending_hover(s: &mut App, only_tab: Option<&str>) {
+    let Some(st) = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT) else { return };
+    let should_clear = match (only_tab, st.lazy.pending_hover.as_ref()) {
+        (Some(id), Some(hover)) => hover.tab == id,
+        (None, Some(_)) => true,
+        (_, None) => false,
+    };
+    if should_clear {
+        st.lazy.pending_hover = None;
+    }
+}
 
 pub(super) fn on_scroll_wheel(s: &mut App, tx: &mut Tx) {
     App::clear_hover_prefetch(s, tx);
@@ -107,26 +120,38 @@ pub(super) fn request_hover_at(s: &mut App, id: &str, anchor: &str, inside: bool
         tx.live_only();
         return;
     }
+    let blocked_by_failure = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(|st| {
+        is_slot_stale(st)
+            || (matches!(st.phase, LoadPhase::Failed { stale: false }) && !can_bg_retry(st, now))
+    });
+    if blocked_by_failure {
+        clear_pending_hover(s, None);
+        tx.live_only();
+        return;
+    }
     let ui = UiOrigin::capture(s);
     let warm = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
         st.lazy.resting_hover = None;
-        if is_slot_stale(st) {
-            None
+        let (install, retry) = if is_slot_stale(st) {
+            (false, None)
+        } else if st.phase == LoadPhase::Idle {
+            (true, Some(false))
+        } else if can_bg_retry(st, now) {
+            (true, Some(true))
+        } else if st.phase.is_requested() || st.slot.is_loading() || st.slot.is_waiting_retry() {
+            (true, None)
         } else {
-            st.lazy.pending_hover = Some(PendingHover {
-                ui,
-                tab: id.to_owned(),
-                anchor: anchor.to_owned(),
-            });
-            if st.phase == LoadPhase::Idle {
-                Some(false)
-            } else if can_bg_retry(st, now) {
-                Some(true)
-            } else {
-                None
-            }
+            // Suppressed by the 15 s retry cooldown: drop instead of retaining an unscheduled hover.
+            (false, None)
+        };
+        if install {
+            st.lazy.pending_hover =
+                Some(PendingHover { ui, tab: id.to_owned(), anchor: anchor.to_owned() });
+        } else {
+            st.lazy.pending_hover = None;
         }
+        retry
     };
     if let Some(allow_retry) = warm {
         request_load(s, false, allow_retry, tx);
@@ -241,17 +266,20 @@ pub(super) fn todos_overlay_is_open(s: &App) -> bool {
     if split.phase == LoadPhase::Initialized {
         return true;
     }
+    if s.settings_open() {
+        return false;
+    }
     if let Some(valid) = split.lazy.check_todo_panel(s, true) {
         if !valid || split.slot.value().is_some() {
             schedule_poll_now(s);
         }
         return valid;
     }
-    !unloaded::shown_todos(s, id).is_empty()
+    unloaded::has_active_todos(s, id)
 }
 
 pub(super) fn render_pending_todos_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
-    if !crate::pill_menu::is_open(s, PillMenu::Todos) {
+    if !crate::pill_menu::is_open(s, PillMenu::Todos) || s.settings_open() {
         return Vec::new();
     }
     let Route::Session { id, .. } = &*s.route else {
@@ -268,7 +296,7 @@ pub(super) fn render_pending_todos_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
         }
         return unloaded::render_pending_popover(s, cx, id);
     }
-    if !unloaded::shown_todos(s, id).is_empty() {
+    if unloaded::has_active_todos(s, id) {
         maybe_schedule_background_load(s);
         return unloaded::render_pending_popover(s, cx, id);
     }
@@ -283,43 +311,7 @@ pub(super) fn sync_todos_unloaded(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     };
     let id = id_owned.as_str();
-    let has_t = Tracked::untracked(&s.running).contains(id)
-        && Tracked::untracked(&s.transcripts).contains_key(id);
-    if !has_t {
-        if *s.kernel.slots.untracked(&crate::pill_menu::PILL_MENU) == PillMenu::Todos {
-            dismiss_todos(s);
-            return true;
-        }
-        return false;
-    }
-    let scope_ref = crate::agent_rows::active_server_scope(s);
-    let summary_ver = s.own_transcript_summary_version(id);
-    let revert_ref = s.session_untracked(id).and_then(SessionInfo::revert);
-    let cached = s
-        .kernel
-        .slots
-        .try_untracked(&SESSION_OVERLAYS_SPLIT)
-        .and_then(|st| st.lazy.todos_seen.as_ref())
-        .filter(|seen| seen.matches(scope_ref, id, summary_ver, revert_ref))
-        .map(|seen| seen.has_active);
-    let has_active = match cached {
-        Some(active) => active,
-        None => {
-            let active = !unloaded::shown_todos(s, id).is_empty();
-            let scope = scope_ref.to_owned();
-            let revert = revert_ref.map(str::to_owned);
-            let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_OVERLAYS_SPLIT);
-            st.lazy.todos_seen = Some(SeenEmpty {
-                scope,
-                session: id_owned.clone(),
-                summary_ver,
-                revert,
-                has_active: active,
-            });
-            active
-        }
-    };
-    if !has_active {
+    if !unloaded::has_active_todos(s, id) {
         if *s.kernel.slots.untracked(&crate::pill_menu::PILL_MENU) == PillMenu::Todos {
             dismiss_todos(s);
             return true;

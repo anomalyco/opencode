@@ -12,6 +12,7 @@ use opencode_kit::model::{Message, Part, SessionInfo, ToolPart, ToolStatus, Tran
 use opencode_ui::popover::{self, LIST};
 use rune::lazy::{LazyError, LazyView};
 use rune::split::SplitError;
+use rune::tracked::Paused;
 use rune::{
     Align, Cx, Direction, El, Icon, Shadow, Side, TextStyle, Tracked, Transition, Tx, col, el,
     icon, row, text,
@@ -47,28 +48,89 @@ static CANCELLED: Icon = Icon {
 };
 const BADGE: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\"");
 
-/// Last checked running session snapshot while `session_overlays` is unloaded so `todos::sync`
-/// does not rescan unchanged transcripts on every tick.
+/// Last checked running session snapshot while `session_overlays` is unloaded, shared across
+/// `shown_todos`, `pill`, `todo_pill_stamp`, and `sync` so unchanged transcripts skip rescanning.
 pub(super) struct SeenEmpty {
-    pub(super) scope: String,
-    pub(super) session: String,
-    pub(super) summary_ver: u64,
-    pub(super) revert: Option<String>,
-    pub(super) has_active: bool,
+    scope: String,
+    session: String,
+    summary_ver: u64,
+    revert: Option<String>,
+    has_active: bool,
 }
 
 impl SeenEmpty {
-    pub(super) fn matches(
-        &self,
-        scope: &str,
-        session: &str,
-        summary_ver: u64,
-        revert: Option<&str>,
-    ) -> bool {
+    fn matches(&self, scope: &str, session: &str, summary_ver: u64, revert: Option<&str>) -> bool {
         self.scope == scope
             && self.session == session
             && self.summary_ver == summary_ver
             && self.revert.as_deref() == revert
+    }
+
+    fn update(
+        slot: &mut Option<Self>,
+        scope: &str,
+        session: &str,
+        summary_ver: u64,
+        revert: Option<&str>,
+        has_active: bool,
+    ) {
+        if let Some(seen) = slot {
+            if seen.scope != scope {
+                scope.clone_into(&mut seen.scope);
+            }
+            if seen.session != session {
+                session.clone_into(&mut seen.session);
+            }
+            seen.summary_ver = summary_ver;
+            if seen.revert.as_deref() != revert {
+                seen.revert = revert.map(str::to_owned);
+            }
+            seen.has_active = has_active;
+        } else {
+            *slot = Some(Self {
+                scope: scope.to_owned(),
+                session: session.to_owned(),
+                summary_ver,
+                revert: revert.map(str::to_owned),
+                has_active,
+            });
+        }
+    }
+}
+
+fn cached_has_active(
+    s: &App,
+    scope: &str,
+    session: &str,
+    summary_ver: u64,
+    revert: Option<&str>,
+) -> Option<bool> {
+    let st = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT)?;
+    st.lazy
+        .todos_seen
+        .borrow()
+        .as_ref()
+        .filter(|seen| seen.matches(scope, session, summary_ver, revert))
+        .map(|seen| seen.has_active)
+}
+
+fn record_has_active(
+    s: &App,
+    scope: &str,
+    session: &str,
+    summary_ver: u64,
+    revert: Option<&str>,
+    has_active: bool,
+) {
+    if let Some(st) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT) {
+        SeenEmpty::update(
+            &mut st.lazy.todos_seen.borrow_mut(),
+            scope,
+            session,
+            summary_ver,
+            revert,
+            has_active,
+        );
     }
 }
 
@@ -106,24 +168,49 @@ fn parse_todos(input: &Value) -> Vec<Todo> {
 }
 
 /// Returns active unfinished todos for a running session without loading `session_overlays` or
-/// forming `<App as TodosHost>`.
+/// forming `<App as TodosHost>`. Reuses `SeenEmpty` to return immediately on unchanged empty
+/// transcripts; on a cache miss for a running session, scans backwards to the latest completed
+/// `todowrite` call without decompressing non-`todowrite` payloads.
 pub(super) fn shown_todos(s: &App, id: &str) -> Vec<Todo> {
+    let _paused = Paused::new();
     if !Tracked::untracked(&s.running).contains(id) {
         return Vec::new();
     }
     let Some(transcript) = Tracked::untracked(&s.transcripts).get(id) else {
         return Vec::new();
     };
+    let scope = crate::agent_rows::active_server_scope(s);
+    let summary_ver = s.own_transcript_summary_version(id);
     let revert = s.session_untracked(id).and_then(SessionInfo::revert);
+    if cached_has_active(s, scope, id, summary_ver, revert) == Some(false) {
+        return Vec::new();
+    }
     let Some(tool) = latest_todowrite(transcript, revert) else {
+        record_has_active(s, scope, id, summary_ver, revert, false);
         return Vec::new();
     };
     let todos = parse_todos(&tool.payload.input());
-    if todos.iter().any(|item| !item.finished()) {
-        todos
-    } else {
-        Vec::new()
+    let has_active = todos.iter().any(|item| !item.finished());
+    record_has_active(s, scope, id, summary_ver, revert, has_active);
+    if has_active { todos } else { Vec::new() }
+}
+
+/// Returns whether running session `id` has at least one unfinished todo, checking the shared
+/// `SeenEmpty` cache first before falling back to [`shown_todos`].
+pub(super) fn has_active_todos(s: &App, id: &str) -> bool {
+    let _paused = Paused::new();
+    if !Tracked::untracked(&s.running).contains(id)
+        || !Tracked::untracked(&s.transcripts).contains_key(id)
+    {
+        return false;
     }
+    let scope = crate::agent_rows::active_server_scope(s);
+    let summary_ver = s.own_transcript_summary_version(id);
+    let revert = s.session_untracked(id).and_then(SessionInfo::revert);
+    if let Some(active) = cached_has_active(s, scope, id, summary_ver, revert) {
+        return active;
+    }
+    !shown_todos(s, id).is_empty()
 }
 
 fn pill_glyph(p: &Pal, status: Status) -> El {

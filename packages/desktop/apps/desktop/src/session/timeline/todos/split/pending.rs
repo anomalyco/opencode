@@ -15,7 +15,8 @@ use crate::servers::runtime::{same_peer_key, signed_out, with_server_no_snap};
 use crate::tool_open::Target;
 use crate::{App, Route, Source};
 
-/// Server checkout identity and connection generation (`token_alive() && same_peer_key`),
+/// Server checkout identity and connection generation (`token_alive() && Weak::ptr_eq &&
+/// same_peer_key`),
 /// preserving the exact original requested key alongside the resolved checkout key without alias
 /// rewriting and checking `!signed_out` on both keys.
 #[derive(Clone)]
@@ -84,6 +85,7 @@ impl ServerOrigin {
             && *active == self.requested
             && *active == self.resolved
             && same_peer_key(&self.resolved, active)
+            && Weak::ptr_eq(&self.token, &s.server_jobs_token())
     }
 
     pub(super) fn matches_server(&self, s: &mut App) -> bool {
@@ -143,7 +145,6 @@ pub(super) struct UiOrigin {
     server: ServerOrigin,
     route: Route,
     nav_index: usize,
-    settings_open: bool,
     draft_dir: Option<String>,
     session_dir: Option<String>,
 }
@@ -156,47 +157,53 @@ impl UiOrigin {
             server: ServerOrigin::capture_active(s),
             route: Tracked::untracked(&s.route).clone(),
             nav_index: Tracked::untracked(&s.nav).index(),
-            settings_open: s
-                .kernel
-                .slots
-                .try_untracked(&crate::settings::SETTINGS_SCREEN)
-                .is_some_and(|st| st.is_open()),
             draft_dir: active_draft_dir(s, false),
             session_dir: active_session_dir(s, false),
         })
     }
 
+    /// Allows Settings open/close round-trips on the same underlying route: opening Settings
+    /// pushes a `Place { route, settings: Some(_) }` entry, and closing via `close_settings` /
+    /// `Escape` pushes a new `Place { route, settings: None }` entry instead of stepping back.
+    fn nav_matches_origin(&self, s: &App) -> bool {
+        if s.settings_open() {
+            return true;
+        }
+        let cur = s.nav.index();
+        if cur == self.nav_index {
+            return true;
+        }
+        let places = s.nav.places();
+        let (lo, hi) = (self.nav_index.min(cur), self.nav_index.max(cur));
+        places.get(lo..=hi).is_some_and(|span| {
+            span.iter().any(|p| p.settings.is_some())
+                && span.iter().all(|p| p.route == self.route)
+        })
+    }
+
+    /// Permanent origin check only: temporary Settings visibility is deferred via
+    /// [`surface_is_clear`] and skipped in [`Self::nav_matches_origin`] while still enforcing
+    /// server, token, sign-out, route, draft directory, and session directory.
     pub(super) fn matches(&self, s: &App, tracked: bool) -> bool {
+        let check = || {
+            if tracked {
+                let _src = &*s.source;
+                let _act = crate::servers::runtime::active(s);
+            }
+            if !self.server.matches_active(s) || !self.nav_matches_origin(s) {
+                return false;
+            }
+            let cur_route = if tracked { &*s.route } else { Tracked::untracked(&s.route) };
+            cur_route == &self.route
+                && active_draft_dir(s, tracked) == self.draft_dir
+                && active_session_dir(s, tracked) == self.session_dir
+        };
         if tracked {
-            let _src = &*s.source;
-            let _act = crate::servers::runtime::active(s);
+            check()
+        } else {
+            let _paused = rune::tracked::Paused::new();
+            check()
         }
-        if !self.server.matches_active(s) {
-            return false;
-        }
-        let same_route = if tracked {
-            *s.route == self.route
-        } else {
-            *Tracked::untracked(&s.route) == self.route
-        };
-        let nav_index = if tracked {
-            s.nav.index()
-        } else {
-            Tracked::untracked(&s.nav).index()
-        };
-        let settings_open = if tracked {
-            s.settings_open()
-        } else {
-            s.kernel
-                .slots
-                .try_untracked(&crate::settings::SETTINGS_SCREEN)
-                .is_some_and(|st| st.is_open())
-        };
-        same_route
-            && nav_index == self.nav_index
-            && settings_open == self.settings_open
-            && active_draft_dir(s, tracked) == self.draft_dir
-            && active_session_dir(s, tracked) == self.session_dir
     }
 }
 
@@ -303,9 +310,14 @@ impl DropFlags {
     }
 }
 
-/// Eligibility gate for deferred replay: false while a popup menu or top-level overlay is open.
+/// Eligibility gate for deferred replay: false while a popup menu, top-level overlay,
+/// permission/question dock, or Settings screen is open.
 pub(super) fn surface_is_clear(s: &App) -> bool {
-    !Tracked::untracked(&s.popup).is_open() && s.kernel.overlays.top().is_none()
+    let _paused = rune::tracked::Paused::new();
+    !s.popup.is_open()
+        && s.kernel.overlays.top().is_none()
+        && !s.dock_shown()
+        && !s.settings_open()
 }
 
 pub(super) fn clone_changed_file(file: &ChangedFile) -> ChangedFile {

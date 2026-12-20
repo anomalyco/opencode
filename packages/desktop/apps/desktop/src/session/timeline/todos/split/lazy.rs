@@ -8,7 +8,7 @@
 
 #![deny(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use rune::{Tracked, Tx, Waker};
@@ -40,7 +40,7 @@ pub(super) struct State {
     pub(super) scroll_hold_until: f64,
     pub(super) scroll_still_pointer: Cell<bool>,
     pub(super) last_pointer: Cell<Option<[f32; 2]>>,
-    pub(super) todos_seen: Option<SeenEmpty>,
+    pub(super) todos_seen: RefCell<Option<SeenEmpty>>,
     queued_bg_load: Cell<bool>,
     last_bg_retry_clock: Option<f64>,
     explicit_request: bool,
@@ -233,7 +233,7 @@ pub(super) fn on_close(s: &mut App) {
     st.lazy.pending_tool_open = None;
     st.lazy.pending_hover = None;
     st.lazy.resting_hover = None;
-    st.lazy.todos_seen = None;
+    *st.lazy.todos_seen.borrow_mut() = None;
     st.lazy.scroll_hold_until = 0.0;
     st.lazy.scroll_still_pointer.set(false);
     st.lazy.queued_bg_load.set(false);
@@ -378,7 +378,7 @@ fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) ->
             st.lazy.failure_toast_shown = false;
             st.lazy.queued_bg_load.set(false);
             st.lazy.wake_gate.disarm();
-            st.lazy.todos_seen = None;
+            *st.lazy.todos_seen.borrow_mut() = None;
             #[cfg(feature = "perf-monitor")]
             {
                 let _cached = super::PLAN_CACHE_BYTES.get_or_init(|| module.todos_plan_cache_bytes);
