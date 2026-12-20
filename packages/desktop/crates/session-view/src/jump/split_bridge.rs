@@ -42,9 +42,11 @@ struct PendingCopy {
     until: f64,
 }
 
+type ControlsCountedFn = fn(&dyn Any, &Pal, &str, usize, Vec<El>) -> (El, Option<El>);
+
 #[derive(Clone, Copy)]
 struct TimelineJumpHooks {
-    controls_counted: fn(&dyn Any, &Pal, &str, usize, Vec<El>) -> (El, Option<El>),
+    controls_counted: ControlsCountedFn,
     face: fn(&Pal, &Knobs) -> El,
     older_loading_pill: fn(&Pal, bool) -> El,
     watch_glide: fn(&dyn Any, &str, &mut Tx),
@@ -187,7 +189,9 @@ impl DetailsSplitBridge {
 
     #[doc(hidden)]
     pub fn timeline_jump_set_failed(stale: bool) {
-        clear_all_pending();
+        if stale {
+            clear_all_pending();
+        }
         set_load_state(LoadState::Failed { stale });
     }
 

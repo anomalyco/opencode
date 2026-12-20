@@ -427,7 +427,9 @@ fn poll(s: &mut App, tx: &mut Tx) {
             if changed {
                 if DetailsSplitBridge::timeline_jump_has_deferred() {
                     refresh_jump_regions(s, tx);
-                    tx.instant();
+                    if !Tracked::untracked(&s.timeline_fx.ends).has_gliding() {
+                        tx.instant();
+                    }
                 }
                 wake_app(s);
             }
