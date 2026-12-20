@@ -283,6 +283,8 @@ impl SharedOutput<'_> {
 pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let exp = s.expanded();
     if exp.none_touched() {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split_bridge::forget_call_event_keys(s, c);
         return false;
     }
     let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty()) else {
@@ -553,6 +555,12 @@ mod split_bridge {
         if HOOKS.get().is_some() || !log::split_bridge::has_seen() {
             return;
         }
+        if s.expanded().none_touched()
+            && let Some(sid) = session.filter(|v| !v.is_empty())
+            && let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty())
+        {
+            forget_event_keys(sid, shell_id);
+        }
         if call_is_open(s, c) {
             log::split_bridge::forget_seen(log::split_bridge::hash_key(b'm', "", c.id));
         } else {
@@ -582,6 +590,17 @@ mod split_bridge {
             b'e', session, shell_id,
         ));
         false
+    }
+
+    pub(super) fn forget_call_event_keys<S: TimelineHost>(s: &S, c: &Call<'_>) {
+        if HOOKS.get().is_some() || !log::split_bridge::has_seen() {
+            return;
+        }
+        if let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty())
+            && let Some(session) = s.active_session_id()
+        {
+            forget_event_keys(session, shell_id);
+        }
     }
 
     pub(super) fn forget_event_keys(session: &str, shell_id: &str) {
