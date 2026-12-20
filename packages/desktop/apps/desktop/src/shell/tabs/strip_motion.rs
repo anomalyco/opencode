@@ -170,13 +170,12 @@ fn open_page(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
 
 /// Whether `tab` is back in the list but not yet in the strip.
 pub(crate) fn coming(s: &App, tab: &Tab) -> bool {
-    let pending = s.kernel.slots.get(&STRIP_MOTION);
-    !pending.coming.is_empty() && pending.coming.contains(&tab.uid())
+    s.kernel.slots.get(&STRIP_MOTION).coming.iter().any(|u| tab.uid_eq(u))
 }
 
 /// Whether `tab` is waiting to close: still in the list, but no longer a tab to go to.
 pub(crate) fn closing(s: &App, tab: &Tab) -> bool {
-    closing_uid(s, &tab.uid())
+    closing_uid(s, tab.uid_str())
 }
 
 pub(crate) fn closing_uid(s: &App, uid: &str) -> bool {
@@ -243,7 +242,7 @@ fn apply_pending_closes(s: &mut App, close: Vec<PendingClose>, coming: &[String]
     let (shown, behind): (Vec<PendingClose>, Vec<PendingClose>) =
         close.into_iter().partition(|c| Some(&c.uid) == current.as_ref());
     for entry in behind.into_iter().chain(shown) {
-        let Some((server, id)) = s.tabs.iter().find(|t| t.uid() == entry.uid).map(|t| (t.server.clone(), t.id.clone())) else {
+        let Some((server, id)) = s.tabs.iter().find(|t| t.uid_eq(&entry.uid)).map(|t| (t.server.clone(), t.id.clone())) else {
             continue;
         };
         let was_shown = s.current_tab().as_deref() == Some(entry.uid.as_str());
