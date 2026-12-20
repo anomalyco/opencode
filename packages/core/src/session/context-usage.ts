@@ -163,6 +163,7 @@ const resolvePrompt = Effect.fnUntraced(function* (
   const info = model && catalog ? yield* catalog.get(model.providerID, model.id) : undefined
   const modelName = info?.name ?? model?.id
   const sel = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
+  const sentTools = sel ? sc!.request.lastTools(sessionID) : undefined
 
   let values = rawValues
   if (sel && Object.keys(values).length === 0) {
@@ -187,7 +188,11 @@ const resolvePrompt = Effect.fnUntraced(function* (
   const baseText =
     sel?.agent.info.system || !model
       ? rawBase
-      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family }, toolNames)
+      : OptimizePlugin.apply(
+          rawBase,
+          { id: model.id, name: modelName, family: info?.family },
+          sentTools?.map((t) => t.name) ?? toolNames,
+        )
   const baseSrc = sel?.agent.info.system
     ? `agent/${sel.agent.id}`
     : baseText !== rawBase
@@ -254,7 +259,7 @@ const resolvePrompt = Effect.fnUntraced(function* (
     }
   }
 
-  const defs: readonly ToolDefinition[] = sel?.tools.definitions ?? []
+  const defs: readonly ToolDefinition[] = sentTools ?? sel?.tools.definitions ?? []
   const tools = defs.flatMap((t): SCU.PromptPart[] => {
     const text = safeJson({ name: t.name, description: t.description, inputSchema: t.inputSchema })
     if (!text) return []
