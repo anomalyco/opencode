@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kit::client::Server;
@@ -133,7 +134,27 @@ fn same_endpoint(a: &Server, b: &Server) -> bool {
 }
 fn strip_scheme(url: &str) -> String { url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned() }
 
+/// Above this length, exact `ServerKey` scans switch to a SipHash `HashMap`/`HashSet`.
+const INDEX_THRESHOLD: usize = 8;
+
+/// First-occurrence SipHash index for exact `ServerKey` lookups (never `FxHash` on user/plugin keys).
+fn key_index<T>(items: &[T], key_of: impl Fn(&T) -> ServerKey) -> HashMap<ServerKey, usize> {
+    let mut index = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        index.entry(key_of(item)).or_insert(idx);
+    }
+    index
+}
+
 fn sort_listed(listed: &mut [Listed], inputs: &[(ServerConn, String)]) {
+    if listed.len() <= 1 {
+        return;
+    }
+    if inputs.len() > INDEX_THRESHOLD {
+        let order = key_index(inputs, |(c, _)| c.key());
+        listed.sort_by_key(|l| order.get(&l.key).copied());
+        return;
+    }
     let order: Vec<ServerKey> = inputs.iter().map(|(c, _)| c.key()).collect();
     listed.sort_by_key(|l| order.iter().position(|k| *k == l.key));
 }
@@ -326,9 +347,15 @@ fn sync(host: &dyn ServerRuntimeHost) {
         apply(r, fx, own.as_ref());
         // A server that keeps its controller may still move (the sidecar, a plugin's port): its
         // connection follows, and the copy starts again on the new address.
+        let listed_idx = (r.listed.len() > INDEX_THRESHOLD && inputs.len() > 1)
+            .then(|| key_index(&r.listed, |l| l.key.clone()));
         for (conn, name) in &inputs {
             let key = conn.key();
-            let Some(l) = r.listed.iter_mut().find(|l| l.key == key) else { continue };
+            let pos = match &listed_idx {
+                Some(map) => map.get(&key).copied(),
+                None => r.listed.iter().position(|l| l.key == key),
+            };
+            let Some(l) = pos.and_then(|idx| r.listed.get_mut(idx)) else { continue };
             let server = server_for(conn, own.as_ref());
             if !same_endpoint(&server, &l.server) {
                 r.peers.remove(&key);
@@ -346,6 +373,8 @@ fn sync(host: &dyn ServerRuntimeHost) {
 /// Runs the controllers' effects: a disposed server leaves the listing and drops its copy (one
 /// that refused our credentials stays, signed out); a created one joins it.
 fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: Option<&Server>) {
+    let mut input_idx: Option<HashMap<ServerKey, usize>> = None;
+    let mut creates = 0usize;
     for effect in fx {
         match effect {
             // One that refused our credentials stays listed, signed out (Home's lock, the tab's
@@ -359,7 +388,13 @@ fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: 
                 }
             }
             controllers::Effect::Create { key, attempt, conn } => {
-                let name = r.inputs.iter().find(|(c, _)| c.key() == key).map(|(_, n)| n.clone()).unwrap_or_default();
+                creates = creates.saturating_add(1);
+                let pos = if r.inputs.len() > INDEX_THRESHOLD && creates > 1 {
+                    input_idx.get_or_insert_with(|| key_index(&r.inputs, |(c, _)| c.key())).get(&key).copied()
+                } else {
+                    r.inputs.iter().position(|(c, _)| c.key() == key)
+                };
+                let name = pos.and_then(|idx| r.inputs.get(idx)).map(|(_, n)| n.clone()).unwrap_or_default();
                 r.listed.retain(|l| l.key != key);
                 r.listed.push(Listed { key: key.clone(), attempt, server: server_for(&conn, own), conn, name, signed_out: false });
                 controllers::step(&mut r.controllers, controllers::Event::ControllerCreated { key, attempt });
