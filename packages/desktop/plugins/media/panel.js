@@ -146,9 +146,9 @@ function chunk(rows, items, columns) {
 // Project user turns to minimal records so assistant strings release immediately for GC.
 // Keep a strictly increasing frontier of truthy timestamps so binary search matches the
 // backward scan bit-for-bit across missing (0), duplicate, and out-of-order timestamps.
-function loadPrompts(env, sessionId, collectId) {
+function loadPrompts(env, sessionId, promptStamp) {
     const state = env.state;
-    if (state.prompts && state.prompts.collectId === collectId) return state.prompts.data;
+    if (state.prompts && sameParts(state.prompts.stamp, promptStamp)) return state.prompts.data;
     const turns = env.Timeline.Turns(sessionId);
     const list = [];
     const firstById = new Map();
@@ -170,7 +170,7 @@ function loadPrompts(env, sessionId, collectId) {
     const data = { list, firstById, lastById, timed };
     // Defer caching while the transcript is empty/unloaded so `Dep::TimelineTurns` stays
     // registered until turns arrive; once populated, the next render drops it.
-    state.prompts = turns.length ? { collectId, data } : null;
+    state.prompts = turns.length ? { stamp: promptStamp, data } : null;
     return data;
 }
 
@@ -197,8 +197,8 @@ function findPrompt(prompts, item) {
 }
 
 // Earlier messages have no loaded turn to jump to.
-function grouped(env, props, items, columns, collectId) {
-    const prompts = loadPrompts(env, props.sessionId, collectId);
+function grouped(env, props, items, columns, promptStamp) {
+    const prompts = loadPrompts(env, props.sessionId, promptStamp);
     const turn = env.state.turn;
     const found = turn ? prompts.firstById.get(turn.id) : undefined;
     const selected = found === undefined ? -1 : found;
@@ -288,16 +288,22 @@ function collect(env, props) {
 function project(env, props, collected, columns, cardHeight) {
     const state = env.state;
     const byTurn = Boolean(state.turn || state.group);
+    // Read `Sessions.Get` before the cache check in turn-grouped modes so `Dep::Session` stays
+    // subscribed (invariant across intra-step streaming text deltas, unlike `Dep::TimelineTurns`)
+    // and older history prepends invalidate cached turn grouping and indices.
+    const session = byTurn ? env.Sessions.Get(props.sessionId) : null;
+    const messageCount = session && session.messages !== undefined && session.messages !== null ? session.messages : null;
+    const windowStart = session && session.windowStart !== undefined && session.windowStart !== null ? session.windowStart : null;
     const turnKey = state.turn ? state.turn.id : "";
     const directory = props.directory || "";
-    const stamp = [collected.id, directory, byTurn, turnKey, columns, cardHeight];
+    const stamp = [collected.id, messageCount, windowStart, directory, byTurn, turnKey, columns, cardHeight];
     if (state.view && sameParts(state.view.stamp, stamp)) return state.view.data;
     if (!byTurn) state.prompts = null;
     const list = collected.result;
     const items = list.items.map((item) => ({ ...item, file: file(env, props, item) }));
     // Keep the loaded image order across turn headings, even if the index refreshes while open.
     const images = items.filter((item) => item.file.preview).map((item) => item.file);
-    const rows = byTurn ? grouped(env, props, items, columns, collected.id) : [];
+    const rows = byTurn ? grouped(env, props, items, columns, [collected.id, messageCount, windowStart]) : [];
     if (!byTurn) chunk(rows, items, columns);
     if (list.more || list.status !== "ready") rows.push({ key: "footer", footer: true });
 
