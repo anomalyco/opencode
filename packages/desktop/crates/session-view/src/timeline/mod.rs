@@ -24,6 +24,7 @@ mod projection;
 pub mod rhythm;
 mod row_build;
 mod row_height;
+mod shell_shape;
 mod span;
 mod spec;
 mod stamp_cache;
@@ -46,6 +47,7 @@ pub use projection::{
 pub(crate) use row_height::{
     held_width, hold_layout_rects, keep_layout_rect, math_version_tracked, note_math_changed,
 };
+pub(crate) use shell_shape::{ShellEventRowShape, shell_event_row_shape, steps_render_solo};
 pub use spec::*;
 pub use tail::*;
 pub use tls::tls_cache_bytes;

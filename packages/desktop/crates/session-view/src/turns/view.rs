@@ -197,8 +197,8 @@ mod ops {
         fn work_event_row(&self, p: &Pal, session: &str, prep: &WorkGroupPrep, open: bool) -> El {
             let (rk, hk, dk, hint) = (Rc::clone(&prep.rk), Rc::clone(&prep.hk), Rc::clone(&prep.dk), prep.hint);
             let (rk2, hk2, dk2) = (Rc::clone(&rk), Rc::clone(&hk), Rc::clone(&dk));
-            event_row::view(
-                self, p, session, &prep.dk, &prep.work, open,
+            event_row::view_in_row(
+                self, p, session, &prep.dk, &prep.rk, &prep.work, open,
                 move |s: &mut S, tx: &mut rune::Tx| { crate::disclosure::press_fold(s, tx, &dk, &rk, &hk, hint); },
                 move |s: &mut S, tx: &mut rune::Tx| {
                     if <S as TimelineHost>::expanded(s).contains(&dk2) && !crate::disclosure::is_shutting(s, &dk2) {

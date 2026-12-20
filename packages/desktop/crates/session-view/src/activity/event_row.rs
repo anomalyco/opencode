@@ -10,11 +10,11 @@ use opencode_ui::virtual_key::{format_index_key, with_stack_key_parts};
 use rune::{Color, El, Icon, Spring, Transition, Tx, col, el, icon, row, text};
 
 use super::events::{self, Event, Verb};
-use super::tiles::{self, RightWord, SubagentStage, SubagentTimer, TileKind, TileOpts, TileState, TimeSpec};
+use super::tiles::{self, SubagentStage, SubagentTimer, TileKind, TileOpts, TileState, TimeSpec};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{ROW_GAP, TOOL_CODE, UI, UI_MED, arrow, readable};
+use crate::style::{ROW_GAP, UI, UI_MED, arrow};
 
 const GLYPH_IN: f32 = 0.12;
 const GLYPH_OUT: f32 = 0.07;
@@ -75,39 +75,63 @@ fn counted_detail(odo_key: &str, phrase: &str, count: usize, color: Color, anima
         .children(part_el("post", after))
 }
 
+fn default_row_key(key: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((group, _)) = key.split_once(":events:") {
+        std::borrow::Cow::Borrowed(group)
+    } else if let Some(id) = key.strip_prefix("ev-") {
+        std::borrow::Cow::Owned(format!("n-{id}"))
+    } else {
+        std::borrow::Cow::Borrowed(key)
+    }
+}
+
 /// The row of `events` in session `session` under disclosure `key`; `open` lists them, a press on
 /// the label runs `press`, and clicking the nested rail runs `collapse` (which only collapses and
 /// never re-opens mid-fold). Nothing when nothing in it has happened yet.
 #[allow(clippy::too_many_arguments)]
 pub fn view<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    events: &[Event],
-    open: bool,
+    s: &S, p: &Pal, session: &str, key: &str, events: &[Event], open: bool,
+    press: impl Fn(&mut S, &mut Tx) + 'static,
+    collapse: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let row_key = default_row_key(key);
+    view_in_row(s, p, session, key, &row_key, events, open, press, collapse)
+}
+
+/// Like [`view`], passing the owning timeline `row_key` so nested shell sub-disclosures anchor to
+/// the rendered row (e.g. `c-ev-{id}` for pending notices rather than `n-{id}`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_in_row<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, key: &str, row_key: &str, events: &[Event], open: bool,
     press: impl Fn(&mut S, &mut Tx) + 'static,
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     if s.timeline_tiles() {
-        return view_tiles(s, p, (session, key), events, open, (press, collapse));
+        return view_tiles(s, p, (session, key, row_key), events, open, (press, collapse));
     }
-    grouped_view(s, p, session, key, events, open, press, collapse)
+    grouped_view_in_row(s, p, (session, key, row_key), events, (open, false), (press, collapse))
 }
 
 /// Compact bare-mark events row used inside an expanded `ContextGroup`'s `14 pt` nested rail
 /// (and as the standalone events row when `Timeline icon tiles` is off).
 #[allow(clippy::too_many_arguments)]
 pub fn grouped_view<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    events: &[Event],
-    open: bool,
+    s: &S, p: &Pal, session: &str, key: &str, events: &[Event], open: bool,
     press: impl Fn(&mut S, &mut Tx) + 'static,
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    let row_key = default_row_key(key);
+    grouped_view_in_row(s, p, (session, key, &row_key), events, (open, true), (press, collapse))
+}
+
+fn grouped_view_in_row<S: TimelineHost, P, C>(
+    s: &S, p: &Pal, ids: (&str, &str, &str), events: &[Event], (open, nested): (bool, bool), (press, collapse): (P, C),
+) -> El
+where
+    P: Fn(&mut S, &mut Tx) + 'static,
+    C: Fn(&mut S, &mut Tx) + 'static,
+{
+    let (session, key, _) = ids;
     let (buckets, failed) = events::summarize_shells(events);
     if buckets.is_empty() {
         return col();
@@ -123,7 +147,7 @@ pub fn grouped_view<S: TimelineHost>(
     };
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
     let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
-    append_event_items(s, p, key, open, c, items, collapse, |k, e| item(p, k, e))
+    append_event_items(s, p, key, open, c, items, collapse, |k, e| super::shell_event::classic_item(s, p, ids, nested, k, e))
 }
 
 fn build_grouped_words<'a>(
@@ -200,11 +224,6 @@ fn bucket_phrases(buckets: &[events::Bucket], failed: usize, total: usize) -> Bu
     (parts, fail, label.join(" · "))
 }
 
-fn shell_command_line(p: &Pal, command: &str, font: rune::TextStyle) -> El {
-    let line = text(crate::tools::plain::one_line(command)).key("title").dir(rune::Direction::Ltr).font(font).color(p.text).truncate_fade();
-    crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, font)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn append_event_items<'a, S: TimelineHost>(
     s: &S, p: &Pal, key: &str, open: bool, c: El, items: Vec<&'a Event>,
@@ -217,24 +236,6 @@ fn append_event_items<'a, S: TimelineHost>(
     let list = items.into_iter().enumerate().fold(col().key("items").w_full().gap(ROW_GAP), |l, (k, e)| l.child(render_item(k, e)));
     let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, ROW_GAP, list, collapse));
     c.child(crate::disclosure::body_slot(body, shutting))
-}
-
-/// One shell an events row lists (`TimelineEventItem`): "Shell", its command on one line as a
-/// Shell call's row shows it, and a cross when it failed. A command over several lines keeps
-/// all of them in its tooltip and accessible name.
-fn item(p: &Pal, k: usize, e: &Event) -> El {
-    let shell = opencode_i18n::t!("ui.tool.shell");
-    let command = e.title.clone().unwrap_or_default();
-    let failed = opencode_i18n::t!("ui.toolErrorCard.failed");
-    let said = if e.failed { format!("{shell} {command}, {failed}") } else { format!("{shell} {command}") };
-    let line = shell_command_line(p, &command, TOOL_CODE);
-    let mut key_buf = [0u8; 32];
-    let key = format_index_key(b"item-", k, &mut key_buf);
-    row().key(&*key).h(28.0).w_full().gap(6.0).center_y().shrink().min_w(0.0).role("group").label(said).help(command)
-        .child(text(shell).key("name").font(UI).color(p.muted))
-        .child(line)
-        .children(crate::tools::codemode::repeat_badge(p, e.count))
-        .children(e.failed.then(|| mark(p, Mark::Failed, failed)))
 }
 
 /// What an event's mark shows. The timeline is a set of events, so a Started ring never spins
@@ -406,38 +407,32 @@ fn shell_activity(s: &dyn ops::ShellOps, session: &str, e: &Event) -> crate::too
     CallActivity::shell(owner, job, handed_off, !e.running && !handed_off && !job)
 }
 
-#[inline(never)]
-fn shell_tile_state(s: &dyn ops::ShellOps, p: &Pal, session: &str, e: &Event) -> (TileState, Option<RightWord>) {
-    let activity = shell_activity(s, session, e);
-    if e.failed {
-        (TileState::Failed, Some(RightWord::Alert(opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)))
-    } else if e.verb == Verb::Stopped || activity == crate::tools::CallActivity::Orphan {
-        (TileState::Stopped, Some(RightWord::Status(opencode_i18n::t!("ui.timeline.event.stopped"), p.muted)))
-    } else if activity.live() {
-        (TileState::Running, None)
-    } else if e.verb == Verb::Started {
-        (TileState::Idle, None)
-    } else {
-        (TileState::Done, None)
-    }
+pub(super) fn shell_live_activity<S: TimelineHost>(s: &S, session: &str, e: &Event) -> crate::tools::CallActivity {
+    shell_activity(s, session, e)
 }
 
 enum TilesBuilt<'a> { Done(El), Group(El, Vec<&'a Event>) }
 
 #[inline]
 fn view_tiles<S: TimelineHost, P, C>(
-    s: &S, p: &Pal, (session, key): (&str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
+    s: &S, p: &Pal, ids: (&str, &str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
 ) -> El
 where
     P: Fn(&mut S, &mut Tx) + 'static,
     C: Fn(&mut S, &mut Tx) + 'static,
 {
+    let (session, key, _) = ids;
+    if let [e] = events && e.kind == events::Kind::Shell && let Some(command) = &e.title {
+        return super::shell_event::single_tile(s, p, ids, e, command, open, press, collapse);
+    }
     let tile_opts = || TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced());
     match build_view_tiles(s, p, session, events, open, &tile_opts) {
         TilesBuilt::Done(out) => out,
         TilesBuilt::Group(trigger, items) => {
             let trigger = if items.is_empty() { trigger } else { trigger.on_press(press) };
-            append_event_items(s, p, key, open, col().w_full().child(trigger), items, collapse, |k, e| item_tile(p, k, e))
+            append_event_items(s, p, key, open, col().w_full().child(trigger), items, collapse, |k, e| {
+                super::shell_event::tile_item(s, p, ids, k, e)
+            })
         }
     }
 }
@@ -452,18 +447,6 @@ fn build_view_tiles<'a>(
         return TilesBuilt::Done(col());
     }
     let opts = tile_opts();
-    if let [e] = events && e.kind == events::Kind::Shell && let Some(command) = &e.title {
-        let (st, word) = shell_tile_state(s, p, session, e);
-        let (shell, verb) = (opencode_i18n::t!("ui.tool.shell"), events::verb_word(e.verb));
-        let said = match word { Some(w) => format!("{verb} {shell} {command}, {}", w.text()), None => format!("{verb} {shell} {command}") };
-        let left = row().key("left").gap(6.0).center_y().shrink().min_w(0.0)
-            .child(shell_command_line(p, command, tiles::CODE_LINE))
-            .children(crate::tools::codemode::repeat_badge(p, e.count));
-        return TilesBuilt::Done(col().w_full().child(
-            tiles::row_line("trigger", tiles::slot(p, opts, TileKind::Shell, st), left, tiles::right_meta(p, word, None, None))
-                .role("group").label(said).help(command.clone()),
-        ));
-    }
     let st = if failed > 0 { TileState::Failed }
         else if events.iter().any(|e| shell_activity(s, session, e).live()) { TileState::Running }
         else if buckets.iter().all(|b| b.verb == Verb::Started) { TileState::Idle }
@@ -496,30 +479,6 @@ fn build_view_tiles<'a>(
         tiles::hoverable_row_line(p, "trigger", slot_el, left, None).role("button").label(label).expanded(open)
     };
     TilesBuilt::Group(trigger, items)
-}
-
-fn item_tile(p: &Pal, k: usize, e: &Event) -> El {
-    let shell = opencode_i18n::t!("ui.tool.shell");
-    let command = e.title.clone().unwrap_or_default();
-    let word = if e.failed {
-        Some((opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger))
-    } else if e.verb == Verb::Stopped {
-        Some((opencode_i18n::t!("ui.timeline.event.stopped"), p.muted))
-    } else {
-        None
-    };
-    let said = match word { Some((w, _)) => format!("{shell} {command}, {w}"), None => format!("{shell} {command}") };
-    let line = shell_command_line(p, &command, tiles::CODE_LINE);
-    let mut key_buf = [0u8; 32];
-    let key = format_index_key(b"item-", k, &mut key_buf);
-    let mut r = row().key(&*key).h(tiles::ROW_H).w_full().gap(6.0).center_y().shrink().min_w(0.0)
-        .role("group").label(said).help(command)
-        .child(line)
-        .children(crate::tools::codemode::repeat_badge(p, e.count));
-    if let Some((w, ink)) = word {
-        r = r.child(el().grow(1.0)).child(text(w).key("status").font(UI).color(ink));
-    }
-    r
 }
 
 /// A subagent's event, a row of its own (`TimelineEventItem`, anomalyco/opencode #65164):

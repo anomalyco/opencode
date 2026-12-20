@@ -1,7 +1,13 @@
 //! Shell: "Shell" and its command; open, Desktop's console card (`ConsoleOutput`) of the command
 //! over its output, which Execute's output row opens too.
 
+mod shell_notice;
 mod slot;
+pub(crate) use shell_notice::{
+    FinishedShellStamp, ResolvedShellOutput, finished_stamp as finished_shell_stamp,
+    item_key_visible as shell_event_key_visible, lookup_finished as lookup_finished_shell,
+    resolve_output as resolve_shell_output, shell_console,
+};
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -45,7 +51,7 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, true);
     let sum = c.summary();
     let command = sum.command().unwrap_or("");
-    let out_len = current_output_len(s, c);
+    let out_len = shell_notice::current_output_len(s, Some(cx.session), c);
     // packages/session-ui/src/timeline-next/tools/shell.tsx:46: while open with
     // an inline console, the command moves from the trigger into the console.
     let inline = out_len <= log::INLINE;
@@ -65,7 +71,7 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         let action = large_output_action_face(p, partial).on_press(move |s: &mut S, tx: &mut Tx| {
             if partial { if let Some(value) = super::raw_output(s, &session, &id) { tx.copy(value); } } else { s.save_tool_output(&session, &id, tx) }
         });
-        let excerpt = d.mounted().then(|| large_output_excerpt(p, s.knobs(), &current_output(s, c), d.shutting)).flatten();
+        let excerpt = d.mounted().then(|| large_output_excerpt(p, s.knobs(), &shell_notice::current_output(s, Some(cx.session), c), d.shutting)).flatten();
         let card = large_output_card(p, out_len, partial, action, excerpt);
         return shell_hover_wrap(trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None), card);
     }
@@ -74,14 +80,14 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let (line, decorated) = super::trigger_line(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
     if command.is_empty() {
         return disclosure(s, line, d, || {
-            let (out, shared) = current_output_shared(s, c);
-            body(console(s, p, cx.session, c.id, None, &out, shared), false, GAP)
+            let out = shell_notice::current_output_shared(s, Some(cx.session), c);
+            body(console(s, p, cx.session, c.id, None, out.as_str(), out.arc()), false, GAP)
         });
     }
     // Keep the command's path through the viewport even when folded. Only the open
     // or closing card needs output, scrolling, copy buttons or a ring.
-    let (out, shared) = if d.mounted() { current_output_shared(s, c) } else { (Cow::Borrowed(""), None) };
-    let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), &out, shared);
+    let out = if d.mounted() { shell_notice::current_output_shared(s, Some(cx.session), c) } else { shell_notice::SharedOutput::EMPTY };
+    let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), out.as_str(), out.arc());
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
     shell_hover_wrap(line.paint_order(1), slot)
@@ -255,7 +261,7 @@ pub fn follow<'a>(c: &Call<'a>, running: impl Fn(&str) -> bool) -> Option<(&'a s
 /// Whether shell call `c`'s console shows: Desktop reads a shell's output only while its
 /// console is mounted, as its card is open.
 pub fn console_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
-    crate::disclosure::is_open(s, &super::key(c.id), super::default_open(s, c))
+    crate::disclosure::is_open(s, &super::key(c.id), super::default_open(s, c)) || shell_notice::event_open(s, c)
 }
 
 /// Shell output inset (`timeline-next.css:745`, `opencode#67341`): `padding: 10px 12px`.
@@ -382,11 +388,11 @@ pub(super) fn highlight_cache_bytes() -> usize {
                     .saturating_add(c.iter().map(HighlightEntry::retained_bytes).sum::<usize>())
             })
             .unwrap_or(0)
-    }).saturating_add(slot::cache_bytes())
+    }).saturating_add(slot::cache_bytes()).saturating_add(shell_notice::cache_bytes())
 }
 
 pub(super) fn rest_trim(full_rest: bool) {
-    if full_rest { slot::clear_on_rest(); }
+    if full_rest { slot::clear_on_rest(); shell_notice::clear_on_rest(); }
     HIGHLIGHT_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return };
         if full_rest {
@@ -607,7 +613,7 @@ fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, (out
         // A line break that ends the output opens no empty line, as in a `pre`.
         let words = output_view_opt::<S>(p, session, Some(id), out, shared, true);
         let (sess, cid) = (session.to_owned(), id.to_owned());
-        let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| super::plain::clean(&current_output(s, &c)).into_owned());
+        let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| super::plain::clean(&shell_notice::current_output(s, Some(&sess), &c)).into_owned());
         let rule = matches!(fold, ConsoleFold::Command(_));
         let result = section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule }, words, copy);
         stack = stack.child(if matches!(fold, ConsoleFold::Job(_)) { result.fill(Color::TRANSPARENT) } else { result });
@@ -678,25 +684,12 @@ pub fn with_call<S: TimelineHost, R>(s: &S, session: &str, id: &str, f: impl FnO
 }
 
 pub fn current_output<'a, S: TimelineHost>(s: &'a S, c: &Call<'a>) -> Cow<'a, str> {
-    match follow(c, |_| false).and_then(|(id, _)| s.shell_output(id)).filter(|s| !s.is_empty()) {
-        Some(live) => Cow::Borrowed(live),
-        None => output(c),
-    }
+    shell_notice::current_output(s, s.active_session_id(), c)
 }
 
-fn current_output_shared<'a, S: TimelineHost>(s: &'a S, c: &Call<'a>) -> (Cow<'a, str>, Option<Arc<str>>) {
-    match follow(c, |_| false).and_then(|(id, _)| s.shell_output(id)).filter(|s| !s.is_empty()) {
-        Some(live) => (Cow::Borrowed(live), None),
-        None => (output(c), c.payload.output_arc(c.status)),
-    }
-}
-
-/// O(1) uncompressed byte length of [`current_output`] without decompressing cold payloads.
+/// Uncompressed byte length of [`current_output`] without decompressing cold payloads.
 pub fn current_output_len<S: TimelineHost>(s: &S, c: &Call<'_>) -> usize {
-    match follow(c, |_| false).and_then(|(id, _)| s.shell_output(id)).filter(|s| !s.is_empty()) {
-        Some(live) => live.len(),
-        None => super::output_len(c),
-    }
+    shell_notice::current_output_len(s, s.active_session_id(), c)
 }
 
 pub fn output_view<S: TimelineHost>(p: &Pal, session: &str, id: &str, raw: &str, shell: bool) -> El {

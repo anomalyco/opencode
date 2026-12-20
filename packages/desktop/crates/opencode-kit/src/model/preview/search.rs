@@ -237,7 +237,7 @@ fn skip_notice(r: &mut R<'_>) -> Option<()> {
             }
         }
         4 | 7 => {}
-        5 => {
+        tag @ (5 | 14) => {
             skip_opt_str(r)?;
             r.b()?;
             r.u8()?;
@@ -245,6 +245,12 @@ fn skip_notice(r: &mut R<'_>) -> Option<()> {
             r.b()?;
             skip_opt_str(r)?;
             skip_opt_str(r)?;
+            if tag == 14 {
+                skip_opt_str(r)?;
+                r.oi()?;
+                skip_opt_str(r)?;
+                r.u8()?;
+            }
         }
         8 | 10 | 11 => {
             r.str_slice()?;

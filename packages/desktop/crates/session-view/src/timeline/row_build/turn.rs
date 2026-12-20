@@ -70,8 +70,8 @@ mod ops {
                 group_hash::of(self, c.t, range, has_group, &c.ctx.detail, c.ctx.script_diffs, c.ctx.flatten_cm)
             }
         }
-        fn tile_ver(&self, c: &TurnCall<'_>, group: &[Loc], range_end: usize) -> Option<u64> {
-            group_hash::events_tile_stamp(self, group, &c.t.messages[c.span.start..range_end], c.ctx.script_diffs)
+        fn tile_ver(&self, c: &TurnCall<'_>, row_key: &str, open: bool, group: &[Loc], range_end: usize) -> Option<u64> {
+            group_hash::events_tile_stamp(self, &c.t.session, row_key, open, group, &c.t.messages[c.span.start..range_end], c.ctx.script_diffs)
         }
         fn group_settling(&self, key: &str, closed_hash: Option<u64>) -> bool {
             turns::group_settling(self, key, closed_hash)
@@ -203,7 +203,7 @@ impl RowSpec {
     }
 }
 
-pub(super) fn fold_span<'a, S: TimelineHost>(
+pub(in crate::timeline) fn fold_span<'a, S: TimelineHost>(
     s: &S,
     t: &'a Transcript,
     visible: &'a [Message],
