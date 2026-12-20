@@ -111,6 +111,27 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
 }
 
 pub(crate) fn results_with<H: SettingsHost + 'static>(s: &H, p: &Pal, snap: &Snapshot<'_>) -> El {
+    let wire_row = |row_el: El, id: String, entry: Entry| {
+        row_el
+            .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| hover_result(s, &id, inside, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| open(s, &entry, tx))
+    };
+    let wrap_scroll = |viewport: El, body: El| {
+        opencode_ui::scroller::scroller("settings-results-scroll")
+            .bar(opencode_ui::scroller::Bar::MenuScroll)
+            .build::<H>(p, viewport, body)
+    };
+    results_with_inner(s, p, snap, &wire_row, &wrap_scroll)
+}
+
+#[inline(never)]
+fn results_with_inner(
+    s: &dyn SettingsHost,
+    p: &Pal,
+    snap: &Snapshot<'_>,
+    wire_row: &dyn Fn(El, String, Entry) -> El,
+    wrap_scroll: &dyn Fn(El, El) -> El,
+) -> El {
     let (list, more) = shown_with(s, snap);
     let query = s.settings_pages().find.query.text.trim().to_owned();
     if list.is_empty() {
@@ -153,21 +174,21 @@ pub(crate) fn results_with<H: SettingsHost + 'static>(s: &H, p: &Pal, snap: &Sna
                     .child(text(category_label(group)).font(ROW).color(p.muted)),
             );
         for e in entries {
-            let entry = e.clone();
-            let id = e.id.clone();
-            let mut r = row()
-                .key(format!("settings-result-{at}"))
-                .role("option")
-                .label(e.title.clone())
-                .focus_selected(at == active)
-                .w_full()
-                .h(36.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .radius(6.0)
-                .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| hover_result(s, &id, inside, tx))
-                .on_press(move |s: &mut H, tx: &mut Tx| open(s, &entry, tx));
+            let mut r = wire_row(
+                row()
+                    .key(format!("settings-result-{at}"))
+                    .role("option")
+                    .label(e.title.clone())
+                    .focus_selected(at == active)
+                    .w_full()
+                    .h(36.0)
+                    .px(12.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(6.0),
+                e.id.clone(),
+                e.clone(),
+            );
             if !e.where_.is_empty() {
                 r = r.help(e.where_.clone());
             }
@@ -203,11 +224,10 @@ pub(crate) fn results_with<H: SettingsHost + 'static>(s: &H, p: &Pal, snap: &Sna
         .key("settings-results")
         .w_full()
         .min_h(0.0)
-        .child(
-            opencode_ui::scroller::scroller("settings-results-scroll")
-                .bar(opencode_ui::scroller::Bar::MenuScroll)
-                .build::<H>(p, col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 24.0).scroll_margin(24.0), body),
-        )
+        .child(wrap_scroll(
+            col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 24.0).scroll_margin(24.0),
+            body,
+        ))
         .children(footer)
 }
 
