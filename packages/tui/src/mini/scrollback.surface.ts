@@ -182,8 +182,11 @@ export class RunScrollbackStream {
   }
 
   private createEntry(commit: StreamCommit, body: ActiveBody): ActiveEntry {
+    const pendingSpacerRows = separatorRows(this.rendered, commit, body) || (!this.rendered && this.wrote ? 1 : 0)
     const surface = this.renderer.createScrollbackSurface({
-      startOnNewLine: entryFlags(commit).startOnNewLine,
+      // The surface wraps its first line around the column the last row ended at, but a pending spacer moves this
+      // entry to a fresh row before it commits.
+      startOnNewLine: pendingSpacerRows > 0 || entryFlags(commit).startOnNewLine,
     })
     const style = entryLook(commit, this.theme.entry)
     const syntax = body.type === "text" ? undefined : entrySyntax(this.theme, surface.renderContext.nativeScene)
@@ -222,8 +225,6 @@ export class RunScrollbackStream {
     if (this.mono && renderable instanceof MarkdownRenderable) monoMarkdownRenderable(renderable)
     surface.root.add(renderable)
 
-    const rows = separatorRows(this.rendered, commit, body)
-
     return {
       body,
       commit,
@@ -233,7 +234,7 @@ export class RunScrollbackStream {
       content: "",
       committedRows: 0,
       committedBlocks: 0,
-      pendingSpacerRows: rows || (!this.rendered && this.wrote ? 1 : 0),
+      pendingSpacerRows,
       rendered: false,
     }
   }

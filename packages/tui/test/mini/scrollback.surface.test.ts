@@ -157,6 +157,28 @@ test("turn summary starts at the left edge", async () => {
   }
 })
 
+test.each([
+  ["answer", assistant],
+  ["reasoning", reasoning],
+])("%s after a separator wraps its first line at the full width", async (_, entry) => {
+  const out = await setup({ width: 40 })
+
+  try {
+    await out.scrollback.append({ kind: "user", text: "a prompt of some length", phase: "start", source: "system" })
+    await out.scrollback.append(entry("alpha bravo charlie delta echo foxtrot golf hotel"))
+    await out.scrollback.complete()
+
+    const commits = claim(out.renderer)
+    try {
+      expect(render(commits)).toContain("alpha bravo charlie delta echo foxtrot\ngolf hotel")
+    } finally {
+      destroy(commits)
+    }
+  } finally {
+    out.scrollback.destroy()
+  }
+})
+
 test("theme swaps restyle active reasoning without resetting the stream", async () => {
   const owner = new ResourceContext({ objectCapacity: 8, renderCellsMax: 1 })
   const previousSyntax = SyntaxStyle.fromStyles({ default: { fg: "#123456" } }, owner)
