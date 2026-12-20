@@ -33,94 +33,196 @@ pub fn new_id() -> String {
 /// Maximum number of inactive per-tab browser window namespaces retained per server before pruning.
 #[cfg(target_arch = "wasm32")]
 const MAX_WEB_TAB_WINDOWS: usize = 8;
-/// How long a browser tab's live heartbeat stays valid in `localStorage` before considered dead.
-#[cfg(target_arch = "wasm32")]
-const LIVE_TAB_TTL_MS: i64 = 15_000;
-/// Heartbeat interval refreshing this tab's live-tab entry in `localStorage`.
-#[cfg(target_arch = "wasm32")]
-const LIVE_TAB_HEARTBEAT_MS: i32 = 5_000;
 /// Grace window before an inactive sub-tab namespace is eligible for cleanup.
 #[cfg(target_arch = "wasm32")]
 const STALE_TAB_GRACE_MS: i64 = 60_000;
-
 #[cfg(target_arch = "wasm32")]
-fn js_storage(prop: &str) -> Option<wasm_bindgen::JsValue> {
-    let win = web_sys::window()?;
-    let store = js_sys::Reflect::get(&win, &prop.into()).ok()?;
-    (!store.is_null() && !store.is_undefined()).then_some(store)
-}
+use tab_liveness::{claim_live_tab, install_live_tab_lifecycle, js_storage_get, js_storage_set, read_live_tabs};
 
+/// Event-driven browser tab liveness backed by exclusive Web Locks (`navigator.locks`), releasing
+/// automatically on crash or unload and falling back to a 5 s `setInterval` heartbeat when unavailable.
 #[cfg(target_arch = "wasm32")]
-fn js_storage_get(prop: &str, key: &str) -> Option<String> {
-    use wasm_bindgen::JsCast;
-    let store = js_storage(prop)?;
-    let f: js_sys::Function = js_sys::Reflect::get(&store, &"getItem".into()).ok()?.dyn_into().ok()?;
-    f.call1(&store, &key.into()).ok()?.as_string()
-}
+mod tab_liveness {
+    use std::{cell::RefCell, rc::Rc};
+    use js_sys::{Array, Date, Function, Object, Promise, Reflect};
+    use serde_json::{Map, Value};
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+    use web_sys::EventTarget;
 
-#[cfg(target_arch = "wasm32")]
-fn js_storage_set(prop: &str, key: &str, value: &str) {
-    use wasm_bindgen::JsCast;
-    let Some(store) = js_storage(prop) else { return };
-    if let Ok(f) = js_sys::Reflect::get(&store, &"setItem".into()).and_then(JsCast::dyn_into::<js_sys::Function>) {
-        let _ = f.call2(&store, &key.into(), &value.into());
+    const LIVE_TAB_TTL_MS: i64 = 15_000;
+    const LIVE_TAB_HEARTBEAT_MS: i32 = 5_000;
+    const LIVE_TAB_LOCK_PREFIX: &str = "opencode:tab:";
+
+    struct TabLockState { active: bool, epoch: u32, abort: Option<JsValue>, release: Option<Function>, interval: Option<i32>, hb: Option<Closure<dyn FnMut()>> }
+    struct TabLiveness { live_key: String, window_id: String, instance_id: String, noop: JsValue, inner: RefCell<TabLockState> }
+
+    fn now_ms() -> i64 { Date::now() as i64 }
+    fn get_fn(obj: &JsValue, name: &str) -> Option<Function> { Reflect::get(obj, &name.into()).ok()?.dyn_into().ok() }
+    fn listen(target: &EventTarget, event: &str, cb: JsValue) { drop(target.add_event_listener_with_callback(event, cb.unchecked_ref())); }
+    fn is_locked_tab(entry: &Value) -> bool { entry.get("lock").and_then(Value::as_bool) == Some(true) }
+    fn tab_owner(entry: &Value) -> Option<&str> { entry.get("owner").and_then(Value::as_str) }
+    fn claim_self(tab: &TabLiveness, locked: bool) { claim_live_tab(&tab.live_key, &tab.window_id, &tab.instance_id, now_ms(), locked); }
+    fn write_live_tabs(live_key: &str, map: &Map<String, Value>) { if let Ok(s) = serde_json::to_string(map) { js_storage_set("localStorage", live_key, &s); } }
+    fn stop_heartbeat(id: Option<i32>, hb: Option<Closure<dyn FnMut()>>) { if let Some(id) = id && let Some(w) = web_sys::window() { w.clear_interval_with_handle(id); } drop(hb); }
+    fn call_method(this: &JsValue, f: &Function, args: &[&JsValue]) -> Result<JsValue, JsValue> {
+        let list = Array::new();
+        for &a in args { list.push(a); }
+        Reflect::apply(f, this, &list)
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn read_live_tabs(live_key: &str, now: i64) -> serde_json::Map<String, Value> {
-    let mut map = js_storage_get("localStorage", live_key)
-        .and_then(|raw| serde_json::from_str::<serde_json::Map<String, Value>>(&raw).ok())
-        .unwrap_or_default();
-    map.retain(|_, v| {
-        let seen = v.get("seen").and_then(Value::as_i64).unwrap_or(0);
-        now.saturating_sub(seen) <= LIVE_TAB_TTL_MS
-    });
-    map
-}
-
-#[cfg(target_arch = "wasm32")]
-fn claim_live_tab(live_key: &str, window_id: &str, instance_id: &str, now: i64) {
-    let mut map = read_live_tabs(live_key, now);
-    map.insert(window_id.to_owned(), serde_json::json!({ "owner": instance_id, "seen": now }));
-    if let Ok(encoded) = serde_json::to_string(&map) {
-        js_storage_set("localStorage", live_key, &encoded);
+    fn js_storage(prop: &str) -> Option<JsValue> { Reflect::get(&web_sys::window()?, &prop.into()).ok().filter(|s| !s.is_null() && !s.is_undefined()) }
+    pub(super) fn js_storage_get(prop: &str, key: &str) -> Option<String> { let s = js_storage(prop)?; get_fn(&s, "getItem")?.call1(&s, &key.into()).ok()?.as_string() }
+    pub(super) fn js_storage_set(prop: &str, key: &str, value: &str) { if let Some(s) = js_storage(prop) && let Some(f) = get_fn(&s, "setItem") { drop(f.call2(&s, &key.into(), &value.into())); } }
+    fn web_locks() -> Option<(JsValue, Function, Function)> {
+        let nav = Reflect::get(&web_sys::window()?, &"navigator".into()).ok().filter(JsValue::is_object)?;
+        let mgr = Reflect::get(&nav, &"locks".into()).ok().filter(|v| v.is_object() && !v.is_null())?;
+        let (req, query) = (get_fn(&mgr, "request")?, get_fn(&mgr, "query")?);
+        Some((mgr, req, query))
     }
-}
+    pub(super) fn read_live_tabs(live_key: &str, now: i64) -> Map<String, Value> {
+        let trust_locks = web_locks().is_some();
+        let mut map = js_storage_get("localStorage", live_key).and_then(|raw| serde_json::from_str::<Map<String, Value>>(&raw).ok()).unwrap_or_default();
+        map.retain(|_, v| (trust_locks && is_locked_tab(v)) || now.saturating_sub(v.get("seen").and_then(Value::as_i64).unwrap_or(0)) <= LIVE_TAB_TTL_MS);
+        map
+    }
+    pub(super) fn claim_live_tab(live_key: &str, window_id: &str, instance_id: &str, now: i64, locked: bool) {
+        let mut map = read_live_tabs(live_key, now);
+        let entry = if locked { serde_json::json!({ "owner": instance_id, "seen": now, "lock": true }) } else { serde_json::json!({ "owner": instance_id, "seen": now }) };
+        map.insert(window_id.to_owned(), entry);
+        write_live_tabs(live_key, &map);
+    }
+    fn release_live_tab(tab: &TabLiveness) {
+        let mut map = read_live_tabs(&tab.live_key, now_ms());
+        if map.get(&tab.window_id).and_then(tab_owner) == Some(tab.instance_id.as_str()) { map.remove(&tab.window_id); write_live_tabs(&tab.live_key, &map); }
+    }
+    fn start_fallback(tab: &Rc<TabLiveness>) {
+        let Some(win) = web_sys::window() else { return };
+        let skip = { let s = tab.inner.borrow(); !s.active || s.release.is_some() || s.interval.is_some() };
+        if skip { return; }
+        let ht = Rc::clone(tab);
+        let hb = Closure::<dyn FnMut()>::new(move || claim_self(&ht, false));
+        let Ok(id) = win.set_interval_with_callback_and_timeout_and_arguments_0(hb.as_ref().unchecked_ref(), LIVE_TAB_HEARTBEAT_MS) else { return };
+        let mut s = tab.inner.borrow_mut();
+        if !s.active || s.release.is_some() || s.interval.is_some() { drop(s); stop_heartbeat(Some(id), Some(hb)); return; }
+        (s.interval, s.hb) = (Some(id), Some(hb));
+    }
+    fn abort_controller() -> Option<(JsValue, JsValue)> {
+        let ctrl = Reflect::construct(&get_fn(&web_sys::window()?, "AbortController")?, &Array::new()).ok()?;
+        Reflect::get(&ctrl, &"signal".into()).ok().filter(|s| !s.is_null() && !s.is_undefined()).map(|sig| (ctrl, sig))
+    }
 
-#[cfg(target_arch = "wasm32")]
-fn release_live_tab(live_key: &str, window_id: &str, instance_id: &str) {
-    let now = js_sys::Date::now() as i64;
-    let mut map = read_live_tabs(live_key, now);
-    if map.get(window_id).and_then(|v| v.get("owner")).and_then(Value::as_str) == Some(instance_id) {
-        map.remove(window_id);
-        if let Ok(encoded) = serde_json::to_string(&map) {
-            js_storage_set("localStorage", live_key, &encoded);
+    fn begin_tracking(tab: &Rc<TabLiveness>) {
+        let Some((mgr, req, _)) = web_locks() else { start_fallback(tab); return };
+        let abort_pair = abort_controller();
+        let epoch = {
+            let mut s = tab.inner.borrow_mut();
+            if !s.active { return; }
+            s.epoch = s.epoch.wrapping_add(1);
+            s.abort = abort_pair.as_ref().map(|(ctrl, _)| ctrl.clone());
+            s.epoch
+        };
+        let gt = Rc::clone(tab);
+        let on_grant = Closure::once_into_js(move |_: JsValue| -> JsValue {
+            let stale = { let s = gt.inner.borrow(); !s.active || s.epoch != epoch };
+            if stale { return JsValue::UNDEFINED; }
+            let mut resolve_fn = None;
+            let promise = Promise::new(&mut |resolve, _| resolve_fn = Some(resolve));
+            let Some(resolve) = resolve_fn else { return JsValue::UNDEFINED };
+            let (old_id, old_hb) = {
+                let mut s = gt.inner.borrow_mut();
+                if !s.active || s.epoch != epoch { return JsValue::UNDEFINED; }
+                (s.abort, s.release) = (None, Some(resolve));
+                (s.interval.take(), s.hb.take())
+            };
+            stop_heartbeat(old_id, old_hb);
+            claim_self(&gt, true);
+            JsValue::from(promise)
+        });
+        let name = JsValue::from_str(&format!("{LIVE_TAB_LOCK_PREFIX}{}", tab.window_id));
+        let promise = match abort_pair {
+            Some((_, sig)) => { let opts = Object::new(); drop(Reflect::set(&opts, &"signal".into(), &sig)); call_method(&mgr, &req, &[&name, &JsValue::from(opts), &on_grant]) }
+            None => call_method(&mgr, &req, &[&name, &on_grant]),
+        };
+        if let Ok(p) = promise && let Some(catch_fn) = get_fn(&p, "catch") {
+            let rt = Rc::clone(tab);
+            let on_reject = Closure::once_into_js(move |_: JsValue| {
+                { let mut s = rt.inner.borrow_mut(); if !s.active || s.epoch != epoch { return; } (s.abort, s.release) = (None, None); }
+                claim_self(&rt, false);
+                start_fallback(&rt);
+            });
+            if call_method(&p, &catch_fn, &[&on_reject]).is_ok() { return; }
+        }
+        let mut s = tab.inner.borrow_mut();
+        if s.epoch == epoch { s.abort = None; }
+        let fallback = s.active && s.epoch == epoch && s.release.is_none();
+        drop(s);
+        if fallback { start_fallback(tab); }
+    }
+
+    fn reconcile_locked_tabs(tab: &TabLiveness) {
+        let Some((mgr, _, query)) = web_locks() else { return };
+        // Snapshot `(id, owner)` before `query()` so a tab acquired while `query()` is in flight is never pruned.
+        let candidates: Vec<(String, Option<String>)> = read_live_tabs(&tab.live_key, now_ms())
+            .into_iter()
+            .filter(|(id, v)| id != &tab.window_id && is_locked_tab(v))
+            .map(|(id, v)| (id, tab_owner(&v).map(str::to_owned)))
+            .collect();
+        if candidates.is_empty() { return; }
+        let Ok(promise) = Reflect::apply(&query, &mgr, &Array::new()) else { return };
+        let Some(then_fn) = get_fn(&promise, "then") else { return };
+        let live_key = tab.live_key.clone();
+        let on_ok = Closure::once_into_js(move |snapshot: JsValue| {
+            let Ok(held) = Reflect::get(&snapshot, &"held".into()).and_then(JsCast::dyn_into::<Array>) else { return };
+            let held_ids: Vec<String> = (0..held.length()).filter_map(|i| {
+                let s = Reflect::get(&held.get(i), &"name".into()).ok()?.as_string()?;
+                s.strip_prefix(LIVE_TAB_LOCK_PREFIX).map(str::to_owned)
+            }).collect();
+            let mut map = read_live_tabs(&live_key, now_ms());
+            let before = map.len();
+            map.retain(|id, v| !is_locked_tab(v) || held_ids.iter().any(|h| h == id) || !candidates.iter().any(|(cid, co)| cid == id && co.as_deref() == tab_owner(v)));
+            if map.len() != before { write_live_tabs(&live_key, &map); }
+        });
+        drop(call_method(&promise, &then_fn, &[&on_ok, &tab.noop]));
+    }
+
+    pub(super) fn install_live_tab_lifecycle(live_key: String, window_id: String, instance_id: String) {
+        let Some(win) = web_sys::window() else { return };
+        let tab = Rc::new(TabLiveness {
+            live_key, window_id, instance_id,
+            noop: Closure::<dyn FnMut(JsValue)>::new(|_| {}).into_js_value(),
+            inner: RefCell::new(TabLockState { active: true, epoch: 0, abort: None, release: None, interval: None, hb: None }),
+        });
+        begin_tracking(&tab);
+        reconcile_locked_tabs(&tab);
+        let ht = Rc::clone(&tab);
+        listen(&win, "pagehide", Closure::<dyn FnMut()>::new(move || {
+            let (abort, release, id, hb) = { let mut s = ht.inner.borrow_mut(); (s.active, s.epoch) = (false, s.epoch.wrapping_add(1)); (s.abort.take(), s.release.take(), s.interval.take(), s.hb.take()) };
+            stop_heartbeat(id, hb);
+            release_live_tab(&ht);
+            if let Some(ctrl) = abort && let Some(f) = get_fn(&ctrl, "abort") { drop(f.call0(&ctrl)); }
+            if let Some(rel) = release { drop(rel.call0(&JsValue::UNDEFINED)); }
+        }).into_js_value());
+        let st = Rc::clone(&tab);
+        listen(&win, "pageshow", Closure::<dyn FnMut()>::new(move || {
+            { let mut s = st.inner.borrow_mut(); if s.active { return; } s.active = true; }
+            claim_self(&st, false);
+            begin_tracking(&st);
+            reconcile_locked_tabs(&st);
+        }).into_js_value());
+        let et = Rc::clone(&tab);
+        listen(&win, "storage", Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+            if !Reflect::get(&ev, &"key".into()).is_ok_and(|k| k.is_null() || k.as_string().as_deref() == Some(et.live_key.as_str())) { return; }
+            let (active, locked) = { let s = et.inner.borrow(); (s.active, s.release.is_some()) };
+            if !active { return; }
+            if locked && read_live_tabs(&et.live_key, now_ms()).get(&et.window_id).is_none_or(|v| !is_locked_tab(v) || tab_owner(v) != Some(et.instance_id.as_str())) { claim_self(&et, true); }
+            reconcile_locked_tabs(&et);
+        }).into_js_value());
+        if let Ok(doc) = Reflect::get(&win, &"document".into()).and_then(JsCast::dyn_into::<EventTarget>) {
+            let vd = doc.clone();
+            listen(&doc, "visibilitychange", Closure::<dyn FnMut()>::new(move || {
+                if Reflect::get(&vd, &"visibilityState".into()).ok().and_then(|v| v.as_string()).as_deref() == Some("visible") && tab.inner.borrow().active { reconcile_locked_tabs(&tab); }
+            }).into_js_value());
         }
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn install_live_tab_lifecycle(live_key: String, window_id: String, instance_id: String) {
-    use wasm_bindgen::{JsCast, closure::Closure};
-    let Some(win) = web_sys::window() else { return };
-    let (hb_key, hb_win, hb_inst) = (live_key.clone(), window_id.clone(), instance_id.clone());
-    let hb = Closure::<dyn FnMut()>::new(move || {
-        claim_live_tab(&hb_key, &hb_win, &hb_inst, js_sys::Date::now() as i64);
-    });
-    let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(hb.as_ref().unchecked_ref(), LIVE_TAB_HEARTBEAT_MS);
-    hb.forget();
-    let (hide_key, hide_win, hide_inst) = (live_key.clone(), window_id.clone(), instance_id.clone());
-    let on_hide = Closure::<dyn FnMut()>::new(move || {
-        release_live_tab(&hide_key, &hide_win, &hide_inst);
-    });
-    let _ = win.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref());
-    on_hide.forget();
-    let on_show = Closure::<dyn FnMut()>::new(move || {
-        claim_live_tab(&live_key, &window_id, &instance_id, js_sys::Date::now() as i64);
-    });
-    let _ = win.add_event_listener_with_callback("pageshow", on_show.as_ref().unchecked_ref());
-    on_show.forget();
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -181,7 +283,7 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
                 }
             }
         }
-        claim_live_tab(&live_key, &target, &instance_id, now);
+        claim_live_tab(&live_key, &target, &instance_id, now, false);
         install_live_tab_lifecycle(live_key, target.clone(), instance_id);
         return target;
     }
@@ -190,7 +292,7 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     //    legacy `browser.<hash>` ID so existing users keep all legacy IndexedDB drafts seamlessly.
     if ss_existing.is_none() && !live.contains_key(&base_id) {
         js_storage_set("sessionStorage", &ss_key, &base_id);
-        claim_live_tab(&live_key, &base_id, &instance_id, now);
+        claim_live_tab(&live_key, &base_id, &instance_id, now, false);
         install_live_tab_lifecycle(live_key, base_id.clone(), instance_id);
         return base_id;
     }
@@ -200,7 +302,7 @@ pub(super) fn web_tab_window_id(canonical_server: &str) -> String {
     let suffix = &raw[raw.len().saturating_sub(8)..];
     let tab_id = format!("{base_id}.{suffix}");
     js_storage_set("sessionStorage", &ss_key, &tab_id);
-    claim_live_tab(&live_key, &tab_id, &instance_id, now);
+    claim_live_tab(&live_key, &tab_id, &instance_id, now, false);
     install_live_tab_lifecycle(live_key.clone(), tab_id.clone(), instance_id);
 
     // Seed initial tabs/layout from the duplicated tab (if Duplicate Tab) or last active server tab.
