@@ -563,11 +563,10 @@ pub(super) fn bulk_delete_valid_shallow(s: &App, bulk: &PendingBulkDelete) -> bo
         && bulk.targets.iter().any(|t| t.server_origin.is_live_and_signed_in())
 }
 
+/// True while a queued command's originating UI/server context still holds.
+/// An open popup or overlay defers replay instead of invalidating the command.
 pub(super) fn command_valid_shallow(s: &App, cmd: &PendingCommand) -> bool {
-    cmd.ui.matches(s, false)
-        && cmd.server_origin.is_live_and_signed_in()
-        && !Tracked::untracked(&s.popup).is_open()
-        && s.kernel.overlays.top().is_none()
+    cmd.ui.matches(s, false) && cmd.server_origin.is_live_and_signed_in()
 }
 
 pub(super) fn replay_modal(s: &mut App, m: SessionMenuModule, pm: PendingModal) -> bool {
@@ -680,6 +679,9 @@ pub(super) fn replay_bulk_deletes(
 }
 
 pub(super) fn replay_commands(s: &mut App, m: SessionMenuModule, commands: VecDeque<PendingCommand>) -> bool {
+    if !surface_is_clear(s) {
+        return false;
+    }
     let mut replayed = false;
     for cmd in commands {
         if !command_valid_shallow(s, &cmd) {

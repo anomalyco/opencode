@@ -188,17 +188,13 @@ fn drop_invalid(st: &mut SessionMenuSplit, flags: DropFlags) -> (bool, Option<Mo
     (changed, closed_a, closed_b)
 }
 
-fn clear_transient_pending(st: &mut SessionMenuSplit) -> bool {
-    let had_interactive = st.lazy.pending_interactive.take().is_some();
-    let had_cmds = !st.lazy.pending_commands.is_empty();
-    st.lazy.pending_commands.clear();
-    had_interactive || had_cmds
-}
-
 fn clear_all_non_modal_pending(st: &mut SessionMenuSplit) -> bool {
+    let had_interactive = st.lazy.pending_interactive.take().is_some();
     let had_bulk = !st.lazy.pending_bulk_deletes.is_empty();
+    let had_cmds = !st.lazy.pending_commands.is_empty();
     st.lazy.pending_bulk_deletes.clear();
-    clear_transient_pending(st) || had_bulk
+    st.lazy.pending_commands.clear();
+    had_interactive || had_bulk || had_cmds
 }
 
 fn mark_stale(st: &mut SessionMenuSplit) -> (bool, Option<ModalKind>) {
@@ -322,7 +318,7 @@ fn install_modal(s: &mut App, ui: Box<UiOrigin>, request: ModalRequest, tx: Opti
         let already = prev == Some(kind);
         st.lazy.pending_modal = None;
         st.lazy.stale_modal = None;
-        let _cleared = clear_transient_pending(st);
+        st.lazy.pending_interactive = None;
         if stale {
             st.lazy.stale_modal = Some(StaleModal { ui, kind });
             let (_, _) = mark_stale(st);
@@ -434,10 +430,7 @@ fn enqueue_command(
     kind: CommandKind,
     tx: Option<&mut Tx>,
 ) {
-    if !server_origin.is_live_and_signed_in()
-        || Tracked::untracked(&s.popup).is_open()
-        || s.kernel.overlays.top().is_some()
-    {
+    if !server_origin.is_live_and_signed_in() {
         return;
     }
     let ui = UiOrigin::capture(s);
@@ -598,14 +591,14 @@ pub(super) fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape {
         if !surface_is_clear(s) { return false; }
-        let (any_transient, any_valid) = s.kernel.slots.try_untracked(&SESSION_MENU_SPLIT).map_or((false, false), |st| {
-            let transient = st.lazy.pending_interactive.is_some() || !st.lazy.pending_commands.is_empty();
+        let (has_interactive, any_valid) = s.kernel.slots.try_untracked(&SESSION_MENU_SPLIT).map_or((false, false), |st| {
+            let has = st.lazy.pending_interactive.is_some();
             let valid = st.lazy.pending_interactive.as_ref().is_some_and(|i| interactive_valid_shallow(s, i));
-            (transient, valid)
+            (has, valid)
         });
-        if !any_transient { return false; }
+        if !has_interactive { return false; }
         if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SESSION_MENU_SPLIT) {
-            let _cleared = clear_transient_pending(st);
+            st.lazy.pending_interactive = None;
             restore_phase_if_idle(st);
         }
         s.kernel.slots.touch(&SESSION_MENU_SPLIT);
