@@ -1,3 +1,4 @@
+import { Flag } from "@opencode/core/flag"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginUpdate } from "@opencode/core/plugin/update"
 import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
@@ -15,9 +16,15 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
     )
     .handle("plugin.gui", (ctx) =>
       Effect.gen(function* () {
+        const includeFiles = ctx.query.include === "files"
+        if (includeFiles && !(yield* Flag.enabled("remote_gui_plugins")))
+          return yield* new PluginNotFoundError({
+            pluginID: ctx.query.id,
+            message: `Remote GUI plugin file serving is disabled: ${ctx.query.id}`,
+          })
         const plugins = yield* Plugin.Service
         const bundle = yield* plugins.gui(ctx.query.id, {
-          includeFiles: ctx.query.include === "files",
+          includeFiles,
           revision: ctx.query.revision,
         })
         if (!bundle)

@@ -89,9 +89,6 @@ impl binding::Service for DiagnosticsHost {
     }
 
     fn plugins(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<String>>> {
-        if !self.is_privileged {
-            return Ok(vec![self.own.to_string()].into());
-        }
         with_app("Diagnostics.Plugins", |app| {
             let ids: Vec<String> =
                 app.plugins.running().map(|(_, p)| p.manifest.id.clone()).collect();
@@ -105,9 +102,6 @@ impl binding::Service for DiagnosticsHost {
     }
 
     fn set(&self, ctx: &mut HostCtx<'_>, name: String, value: Val) -> JsResult<()> {
-        if !self.is_privileged {
-            return Ok(());
-        }
         let value = Data::from_val(ctx, value);
         if name == "memoryLog" {
             let now_ms = with_app("Diagnostics.Set", |app| Ok(*app.now_ms))?;
@@ -126,13 +120,6 @@ impl binding::Service for DiagnosticsHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<spec::SaveResult>,
     ) -> JsResult<()> {
-        if !self.is_privileged {
-            done.resolve(spec::SaveResult {
-                path: None,
-                error: Some("HeapSnapshotAsync requires a privileged or dev plugin tier".into()),
-            });
-            return Ok(());
-        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             heap::heap_snapshot(done)

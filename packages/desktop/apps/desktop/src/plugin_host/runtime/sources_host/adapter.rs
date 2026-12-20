@@ -20,7 +20,7 @@ use super::super::lifecycle::{self, reap, sync};
 use super::super::{app_half, poll_state, sources};
 use super::{
     PackageReplaceState, PackageUpdateKind, PluginSourcesEnv, PluginSourcesHost, ResolvedServer,
-    TrustPrompt, TrustSaveCallback, WindowSidecarSync,
+    TrustSaveCallback, WindowSidecarSync,
 };
 use crate::plugin_host::{Life, LifeEvent, Origin, PluginHost, Tier, Trust, console};
 use crate::{App, Route};
@@ -127,23 +127,6 @@ impl PluginSourcesHost for App {
         &self.plugins.list[index].manifest.id
     }
 
-    fn effective_zoom(&self) -> f32 {
-        App::effective_zoom(self)
-    }
-
-    fn pending_trust_prompt(&self) -> Option<TrustPrompt<'_>> {
-        let plugin = self.plugins.list.iter().find(|p| {
-            matches!(p.life, Life::AwaitingTrust) && matches!(p.trust, Trust::Unknown { .. })
-        })?;
-        Some(TrustPrompt {
-            manifest: &plugin.manifest,
-            origin: &plugin.origin,
-            tier: plugin.tier,
-            provenance: plugin.half.provenance.borrow().clone(),
-            remote_server: plugin.half.server.as_deref().map(str::to_owned),
-        })
-    }
-
     fn take_trust(&mut self, index: usize) -> Trust {
         std::mem::replace(&mut self.plugins.list[index].trust, Trust::NotNeeded)
     }
@@ -215,6 +198,10 @@ impl PluginSourcesHost for App {
 
     fn active_server_key(&self) -> ServerKey {
         self.checkout.active_untracked().clone()
+    }
+
+    fn remote_gui_plugins_enabled(&self, key: &ServerKey) -> bool {
+        crate::session::meta::flags::server_flag_untracked(self, key, "remote_gui_plugins")
     }
 
     fn project_scope_version(&self) -> u64 {
