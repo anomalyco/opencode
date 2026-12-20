@@ -131,8 +131,13 @@ const normalizePath = (value: string, environment: Environment.Interface) => {
   return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
 }
 
+// ripgrep also rejects patterns that parse but cannot be built: a literal newline outside multiline mode, or a
+// regex that compiles past its size limit. All of them exit 2 before searching anything.
 const isInvalidPattern = (stderr: string) =>
-  stderr.includes("regex parse error") || stderr.includes("error parsing regex")
+  stderr.includes("regex parse error") ||
+  stderr.includes("error parsing regex") ||
+  stderr.includes("is not allowed in a regex") ||
+  stderr.includes("exceeds size limit")
 
 const layer = Layer.effect(
   Service,
