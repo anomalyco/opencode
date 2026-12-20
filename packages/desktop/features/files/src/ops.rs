@@ -510,6 +510,7 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
 
 /// Opens workspace-relative `path` (local or remote) as an isolated `oc-preview://` tab.
 pub fn open_html_in_browser(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
+    if let Some(ws) = host.files_mut().sessions.get_mut(sid) { ws.reveal.step(crate::tree_machine::RevealEvent::Cancel); }
     host.open_workspace_preview(sid, path, tx);
 }
 
@@ -561,7 +562,7 @@ fn open_workspace_file_from(
 ) {
     // A skill's or a machine's file is no file of the folder the browser pane can show.
     if lines.is_none() && !crate::data::is_virtual(path) && host.opens_as_page(path) {
-        host.open_workspace_preview(sid, path, tx);
+        open_html_in_browser(host, sid, path, tx);
         return;
     }
     open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, origin, tx);

@@ -132,7 +132,7 @@ pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_
 
 fn list_ancestors(host: &dyn FilesHost, sid: &str, dir: &str) -> bool {
     if !host.is_live() { return false; }
-    let Some(ws) = host.files().sessions.get(sid) else { return false };
+    let Some(ws) = host.files_untracked().sessions.get(sid) else { return false };
     let dirs: Vec<_> = ancestors(dir)
         .filter(|p| !ws.listed_dirs.contains(*p))
         .map(str::to_owned)
@@ -144,38 +144,36 @@ fn list_ancestors(host: &dyn FilesHost, sid: &str, dir: &str) -> bool {
     false
 }
 
-impl crate::SessionFiles {
-    /// Only the unfiltered workspace tree renders `ft:` rows. A cold root listing
-    /// may finish before a nested file's parent folders have been requested.
-    pub fn pending_tree_link(&self) -> Option<&str> {
-        if !self.tree_load.is_ready() { return None; }
-        let path = self.reveal.path()?;
-        (matches!(self.reveal, TreeReveal::File(_)) || self.tree.visible_row(path).is_some()).then_some(path)
-    }
-}
-
-pub fn reveal_tree_link(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
-    let Some(ws) = host.files_untracked().sessions.get(sid) else { return };
-    if ws.pending_tree_link() != Some(path) || !host.files_tree_shown_for(sid) { return; }
-    let Some((active, file)) = host.active_file_tab() else { return };
-    if active != sid { return; }
+pub(crate) fn reveal_tree_link(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
+    let pane = host.files_untracked();
+    let Some(sid) = pane.shown_session.as_deref() else { return false };
+    let Some(ws) = pane.sessions.get(sid) else { return false };
+    let Some(path) = ws.reveal.path() else { return false };
+    if !ws.tree_load.is_ready() || !host.unfiltered_files_tree_shown(sid) { return false; }
+    // Narrow All files has no side tab. Its session and browse state determine visibility.
     let directory = matches!(ws.reveal, TreeReveal::Directory(_));
     let expected = if directory { None } else { Some(path) };
-    let event = if file.as_deref() != expected {
+    let file = pane.shown.as_ref().filter(|(s, _)| s == sid).map(|(_, p)| p.as_str());
+    let event = if pane.shown_side_open && file != expected {
         RevealEvent::Cancel
     } else if ws.tree.visible_row(path).is_some() {
         RevealEvent::Shown
+    } else if !matches!(ws.reveal, TreeReveal::File(_)) {
+        return false;
     } else if let Some((parent, _)) = path.rsplit_once('/') && list_ancestors(host, sid, parent) {
         RevealEvent::Listing
     } else {
         RevealEvent::Cancel
     };
-    if let Some(ws) = host.files_mut().sessions.get_mut(sid)
+    let sid = sid.to_owned();
+    if let Some(ws) = host.files_mut().sessions.get_mut(&sid)
         && let Some(target) = ws.reveal.step(event)
     {
         if !directory { ws.tree.select(&target); }
         tx.scroll_into_view_in("files-tree", format!("ft:{target}"));
+        return true;
     }
+    false
 }
 
 /// A workspace read returns 404 when a directory symlink leads outside the physical root.
