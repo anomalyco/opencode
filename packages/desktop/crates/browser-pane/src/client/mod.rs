@@ -486,27 +486,27 @@ impl BrowserHost {
         }
     }
 
-    /// Records the window's settled Rune render tier so sidecar launches negotiate software OSR
-    /// (`--cpu-frames`) on settled software tiers (`SoftwareCpu` / `SoftwareGpu`) and pure-CPU
-    /// windows render BGRA frames via retained `Pixels` instead of `El::native_surface`.
-    /// Cheap to call every frame (one atomic load when unchanged).
-    pub fn set_render_tier(&self, tier: Option<rune::RenderTier>) {
+    /// Records the window's settled Rune render tier for `--cpu-frames` negotiation, and selects
+    /// retained `Pixels` (over `El::native_surface`) on `SoftwareCpu` or unsettled CPU frames.
+    /// Cheap to call every frame (relaxed atomic loads when unchanged).
+    pub fn set_render_tier(&self, tier: Option<rune::RenderTier>, cpu_frame: bool) {
         use std::sync::atomic::Ordering;
         #[cfg(all(feature = "engine", windows))]
         win_startup_luid::note_render_tier(tier);
-        let encoded = rune::RenderTier::encode_opt(tier);
-        if self.render_tier.load(Ordering::Relaxed) == encoded {
-            return;
-        }
-        self.render_tier.store(encoded, Ordering::Release);
-        let want_cpu_pixels = tier.is_some_and(rune::RenderTier::is_cpu);
-        let prev = self.cpu_pixels_mode.swap(want_cpu_pixels, Ordering::AcqRel);
-        if prev != want_cpu_pixels {
+        let want_cpu_pixels = tier.map_or(cpu_frame, rune::RenderTier::is_cpu);
+        if self.cpu_pixels_mode.load(Ordering::Relaxed) != want_cpu_pixels
+            && self.cpu_pixels_mode.swap(want_cpu_pixels, Ordering::AcqRel) != want_cpu_pixels
+        {
             let surfaces = self.surfaces.lock().unwrap_or_else(PoisonError::into_inner);
             for surface in surfaces.values() {
                 surface.clear_inactive_backing(want_cpu_pixels);
             }
         }
+        let encoded = rune::RenderTier::encode_opt(tier);
+        if self.render_tier.load(Ordering::Relaxed) == encoded {
+            return;
+        }
+        self.render_tier.store(encoded, Ordering::Release);
         if tier.is_some_and(rune::RenderTier::is_software)
             && (self.is_connected() || matches!(self.status(), EngineStatus::Connecting))
         {
