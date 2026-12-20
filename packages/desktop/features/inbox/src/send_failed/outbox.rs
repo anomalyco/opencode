@@ -121,7 +121,7 @@ pub fn open_outbox(host: &mut dyn SendFailedHost) {
     *host.unsent_mut() = Log::default();
     if !host.persists() { return; }
     let window = host.window_id().to_owned();
-    let (adopt_urls, adopt_default_hash) = if is_sidecar || base.starts_with("sidecar:") { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
+    let (adopt_urls, adopt_default_hash) = if is_sidecar || base.starts_with("sidecar:") || base.contains("://") { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
     store::listen(&base, waker);
     if has_waker { note_listened(host.unsent_untracked(), &base, token); }
     let op = host.unsent_mut().store.start_read(base, &adopt_urls, adopt_default_hash, &window);

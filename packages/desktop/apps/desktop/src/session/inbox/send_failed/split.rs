@@ -268,7 +268,7 @@ pub(crate) fn open_outbox(s: &mut App) {
         })
     };
     if let Some((base, hit, schedule)) = probe {
-        let adopt = if base == ServerKey::SIDECAR || base.starts_with("sidecar:") { SendFailedHost::outbox_sidecar_adopt(s).0 } else { Vec::new() };
+        let adopt = if base == ServerKey::SIDECAR || base.starts_with("sidecar:") || base.contains("://") { SendFailedHost::outbox_sidecar_adopt(s).0 } else { Vec::new() };
         let settle = base.strip_prefix("sidecar:").filter(|_| !adopt.is_empty()).map(str::to_owned);
         let deliver = Mutex::new(s.deliverer());
         probe_outbox_non_empty(base, adopt, move |non_empty| {

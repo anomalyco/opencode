@@ -286,22 +286,26 @@ pub(crate) fn canonical_outbox_endpoint(key: &ServerKey, fallback_base: &str) ->
     })
 }
 
-/// Checks saved `servers.json` entries targeting `server`'s endpoint: returns `None` if any has
-/// different `auth_header()` credentials, else `Some` with their trimmed URLs.
-pub(crate) fn same_auth_saved_urls(server: &Server) -> Option<Vec<String>> {
+/// Collects trimmed URLs of saved `servers.json` entries targeting `server`'s endpoint with
+/// identical `auth_header()` credentials, plus whether any entry targets it with different auth.
+pub(crate) fn same_auth_saved_urls(server: &Server) -> (Vec<String>, bool) {
     let mut urls = Vec::new();
-    let conflict = super::any(|entry| {
+    let mut conflict = false;
+    let _ = super::any(|entry| {
         if !same_endpoint_base(&entry.url, &server.base) { return false; }
         let resolved = match entry.password.as_deref().filter(|p| !p.is_empty()) {
             Some(pw) => Server::anonymous(&entry.url).with_basic_auth(entry.username.as_deref(), pw),
             None => Server::anonymous(&entry.url),
         };
-        if resolved.auth_header() != server.auth_header() { return true; }
-        let clean = entry.url.trim_end_matches('/');
-        if !clean.is_empty() && !urls.iter().any(|u| u == clean) { urls.push(clean.to_owned()); }
+        if resolved.auth_header() != server.auth_header() {
+            conflict = true;
+        } else {
+            let clean = entry.url.trim_end_matches('/');
+            if !clean.is_empty() && !urls.iter().any(|u| u == clean) { urls.push(clean.to_owned()); }
+        }
         false
     });
-    (!conflict).then_some(urls)
+    (urls, conflict)
 }
 
 /// Whether `a` and `b` resolve to the same shared peer (alias-aware on `wasm32`).

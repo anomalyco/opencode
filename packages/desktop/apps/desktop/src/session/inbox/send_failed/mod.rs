@@ -153,14 +153,20 @@ impl SendFailedHost for App {
 
     fn outbox_sidecar_adopt(&self) -> (Vec<String>, bool) {
         let Source::Live { server, .. } = &*self.source else { return (Vec::new(), false) };
-        let (_, Some(canonical)) = crate::servers::runtime::canonical_outbox_endpoint(self.checkout.active_untracked(), &server.base) else { return (Vec::new(), false) };
+        let (active, sidecar_base) = crate::servers::runtime::canonical_outbox_endpoint(self.checkout.active_untracked(), &server.base);
+        let Some(canonical) = sidecar_base else {
+            if !active.as_str().contains("://") { return (Vec::new(), false); }
+            let (target, raw) = (active.as_str().trim_end_matches('/'), server.base.trim_end_matches('/'));
+            let (mut urls, _) = crate::servers::runtime::same_auth_saved_urls(server);
+            if !raw.is_empty() && crate::servers::runtime::same_endpoint_base(raw, target) && !urls.iter().any(|u| u == raw) { urls.push(raw.to_owned()); }
+            urls.retain(|u| u != target && u != ServerKey::SIDECAR);
+            return (urls, false);
+        };
         if crate::servers::local_server_disabled() { return (Vec::new(), false); }
         if !crate::servers::has_local_server_slot() || !server.is_local() {
             if canonical.is_empty() || canonical == ServerKey::SIDECAR || is_outbox_sidecar_settled(&canonical) { return (Vec::new(), false); }
-            let Some(saved) = crate::servers::runtime::same_auth_saved_urls(server) else {
-                if self.persists() { mark_outbox_sidecar_settled(&canonical); }
-                return (Vec::new(), false);
-            };
+            let (saved, conflict) = crate::servers::runtime::same_auth_saved_urls(server);
+            if conflict { if self.persists() { mark_outbox_sidecar_settled(&canonical); } return (Vec::new(), false); }
             let mut urls = Vec::new();
             for raw in [server.base.as_str(), canonical.as_str()].into_iter().chain(saved.iter().map(String::as_str)) {
                 let clean = raw.trim_end_matches('/');
