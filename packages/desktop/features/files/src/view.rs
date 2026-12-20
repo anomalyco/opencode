@@ -60,10 +60,11 @@ fn on_filter_clear(host: &mut dyn FilesHost, tx: &mut Tx) {
 
 fn on_filter_key(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     host.side_quiet_clear();
-    [Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext]
+    ([Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext]
         .iter()
         .any(|b| b.matches_tx(ev, tx))
-        && host.handle_panels_key(ev, tx)
+        && host.handle_panels_key(ev, tx))
+        || (opencode_ui::popover::nav_step_tx(ev, false, tx).is_some() && crate::key_files(host, ev, tx))
 }
 
 fn on_tree_row_press(host: &mut dyn FilesHost, id: &str, is_dir: bool, tx: &mut Tx) {

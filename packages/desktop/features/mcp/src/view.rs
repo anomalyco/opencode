@@ -58,14 +58,16 @@ pub fn list_key(host: &mut dyn McpHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(open.detail, Detail::Closed) {
         return false;
     }
-    match ev.key {
-        Key::Down | Key::Up if !names.is_empty() => {
-            let at = open.active.as_ref().and_then(|a| names.iter().position(|n| n == a)).unwrap_or(0);
-            let n = names.len();
-            open.active = Some(names[if ev.key == Key::Down { (at + 1) % n } else { (at + n - 1) % n }].clone());
-            tx.instant();
-            true
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if names.is_empty() {
+            return false;
         }
+        let at = open.active.as_ref().and_then(|a| names.iter().position(|n| n == a));
+        open.active = Some(names[opencode_ui::popover::cycle(names.len(), at, step)].clone());
+        tx.instant();
+        return true;
+    }
+    match ev.key {
         Key::Enter => {
             let Some(name) = open.active.clone().or_else(|| names.first().cloned()) else { return false };
             select(host, &name, tx);
