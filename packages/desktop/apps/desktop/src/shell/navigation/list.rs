@@ -15,7 +15,7 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row::{ROW_GAP, Shown, render_row, render_section_rows};
+use super::row::{Design, LINE_GAP, ROW_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -311,11 +311,12 @@ pub fn view(s: &App, p: &Pal) -> El {
         // Drawn as side tabs' sections are: each section one block, its header over its rows'
         // group, so a fold wipes the group shut as one and the blocks below glide up.
         let actions: &[RowAction] = settings.row_actions.as_slice();
-        // Past side tabs' threshold, only rows near the viewport are built; the rest are spacers
-        // of their estimated height. The selected row always is, so focus and reveal find it.
-        let row_count = lines.iter().filter(|l| matches!(l, NavLine::Row { .. })).count();
-        let band = (row_count > rune_kit::shell::BAND_PAST)
+        // Past side tabs' threshold, only sections and rows near the viewport are built; the rest
+        // are spacers of their estimated height. First/last sections plus any selected, active-menu,
+        // renaming, dragged, or deferred-focus entry stay mounted.
+        let band = (lines.len() > rune_kit::shell::BAND_PAST)
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
+        group_drag::set_banded(s, band.is_some());
         // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
         // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
         // session list via `App::nav_order`.
@@ -338,6 +339,30 @@ pub fn view(s: &App, p: &Pal) -> El {
         // The list's Sessions header holds List options, below the pins, as side tabs' does.
         let mut first_block = true;
         let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);
+        let selected_key = input.selected.as_deref();
+        let editing_section = band.and_then(|_| crate::tabs::sections::state(s).naming.editing().map(|(id, _)| id));
+        let menu_on = band.and_then(|_| s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref());
+        let deferred_focus = band.and_then(|_| match &*super::state(s).deferred_focus.borrow() {
+            DeferredFocus::Row(k) => Some(k.clone()),
+            DeferredFocus::Idle => None,
+        });
+        let last_block_line = band.and_then(|_| {
+            lines.iter().rposition(|l| list_view.sections[l.sec() as usize].kind != SectionKind::Pinned)
+        });
+        let keep_row = |r: &Row, selected: bool| -> bool {
+            selected
+                || menu_on.is_some_and(|m| match r {
+                    Row::Session(sr) => sr.session.id.as_str() == m.id.as_str() && sr.session.server == m.server,
+                    Row::Draft(_) => false,
+                })
+                || deferred_focus.as_deref().is_some_and(|k| row_matches_deferred(r, k))
+        };
+        let flush_blocks = |blocks: El, run: &mut Option<(u32, f32)>| -> El {
+            match run.take() {
+                Some((from, h)) if h > 0.0 => blocks.child(crate::view::sidebar::sections::band_spacer(format!("nav-sec-gap-{from}"), h)),
+                _ => blocks,
+            }
+        };
         let mut blocks = col()
             .key("nav-sessions-body")
             .w_full()
@@ -345,24 +370,72 @@ pub fn view(s: &App, p: &Pal) -> El {
             .motion(crate::view::sidebar::row_motion::GLIDE)
             .children(pinned)
             .child(crate::view::sidebar::section_head::list_header(s, p));
+        let mut block_gap_run: Option<(u32, f32)> = None;
         let mut i = 0;
         while i < lines.len() {
             let sec_idx = lines[i].sec();
             let section = &list_view.sections[sec_idx as usize];
+            let sec_end = section_end(lines, i, sec_idx);
             if section.kind == SectionKind::Pinned {
-                while i < lines.len() && lines[i].sec() == sec_idx {
-                    i += 1;
-                }
+                i = sec_end;
                 continue;
             }
-            let above = if first_block { 0.0 } else { section_head::GROUP_GAP };
+            let is_first = first_block;
+            let above = if is_first { 0.0 } else { section_head::GROUP_GAP };
             first_block = false;
+            let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
+            let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+            let design = Design::of(shown, under_project, under_server);
+            let header_h = section_header_height(section);
+            if let Some((lo, hi)) = band
+                && !is_first
+                && last_block_line != Some(sec_end - 1)
+                && !editing_section.is_some_and(|eid| matches!(&section.heading, Some(SectionHeading::User { id, .. }) if id.as_str() == eid))
+                && !deferred_focus.as_deref().is_some_and(|k| k.strip_prefix("nav-sec-hdr-") == Some(section.id.as_str()))
+                && !section_dragged(groups_drag, &section.id)
+            {
+                let sec_top = y + above;
+                let mut sec_h = 0.0_f32;
+                let mut has_header = false;
+                let mut scan_first_row = true;
+                let mut keep_section = false;
+                for &line in &lines[i..sec_end] {
+                    match line {
+                        NavLine::Header { .. } => {
+                            has_header = true;
+                            sec_h += header_h;
+                        }
+                        NavLine::Row { row, .. } => {
+                            let r = &section.rows[row as usize];
+                            let gap = row_gap(scan_first_row, has_header, under_project);
+                            scan_first_row = false;
+                            sec_h += gap + row_height(r, design);
+                            if keep_row(r, selected_key == Some(r.selection_key())) {
+                                keep_section = true;
+                                break;
+                            }
+                        }
+                    }
+                    if sec_top < hi && sec_top + sec_h > lo {
+                        keep_section = true;
+                        break;
+                    }
+                }
+                if !keep_section && (sec_top + sec_h <= lo || sec_top >= hi) {
+                    let (from, run) = block_gap_run.unwrap_or((sec_idx, 0.0));
+                    block_gap_run = Some((from, run + above + sec_h));
+                    y = sec_top + sec_h;
+                    i = sec_end;
+                    continue;
+                }
+            }
+            blocks = flush_blocks(blocks, &mut block_gap_run);
             y += above;
             let mut header = None;
             let mut rows = Vec::new();
             let mut gap_run: Option<(usize, f32)> = None;
             let mut first_row = true;
-            while i < lines.len() && lines[i].sec() == sec_idx {
+            while i < sec_end {
                 match lines[i] {
                     NavLine::Header { .. } => {
                         let el = match &section.heading {
@@ -370,31 +443,22 @@ pub fn view(s: &App, p: &Pal) -> El {
                             _ => render_section_header(s, p, section),
                         };
                         header = Some(el.focus_return("nav-sessions-panes"));
-                        y += crate::view::sidebar::section_head::H;
+                        y += header_h;
                     }
                     NavLine::Row { row, pos, size, .. } => {
                         let row_idx = row as usize;
                         let next_depth = section.rows.get(row_idx + 1).and_then(|r| match r {
-                            super::view_model::Row::Session(sr) => Some(sr.depth),
-                            super::view_model::Row::Draft(_) => None,
+                            Row::Session(sr) => Some(sr.depth),
+                            Row::Draft(_) => None,
                         });
-                        let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
-                        let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
                         let r = &section.rows[row_idx];
-                        let gap = if first_row {
-                            if header.is_none() { 0.0 } else if under_project { section_head::GROUP_BODY_GAP } else { ROW_GAP }
-                        } else {
-                            ROW_GAP
-                        };
+                        let gap = row_gap(first_row, header.is_some(), under_project);
                         first_row = false;
-                        let h = match r {
-                            super::view_model::Row::Session(_) => super::row::Design::of(shown, under_project, under_server).height(),
-                            super::view_model::Row::Draft(_) => 28.0,
-                        };
-                        let selected = input.selected.as_deref() == Some(r.selection_key());
+                        let h = row_height(r, design);
+                        let selected = selected_key == Some(r.selection_key());
                         let row_y = y;
                         y += gap + h;
-                        if !selected && band.is_some_and(|(lo, hi)| row_y + gap + h <= lo || row_y >= hi) {
+                        if !keep_row(r, selected) && band.is_some_and(|(lo, hi)| row_y + gap + h <= lo || row_y >= hi) {
                             let (from, run) = gap_run.unwrap_or((row_idx, 0.0));
                             gap_run = Some((from, run + gap + h));
                             i += 1;
@@ -420,7 +484,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                 _ => block,
             });
         }
-        blocks
+        flush_blocks(blocks, &mut block_gap_run)
     };
 
     // The clip reaches into the sidebar's start padding, as side tabs' sections' does. No scroll
@@ -477,6 +541,118 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(actions)
         .child(el().key("nav-actions-gap").w_full().h(section_head::NAV_GAP))
         .child(panes)
+}
+
+#[inline]
+fn section_end(lines: &[NavLine], start: usize, sec_idx: u32) -> usize {
+    let mut end = start + 1;
+    while end < lines.len() && lines[end].sec() == sec_idx {
+        end += 1;
+    }
+    end
+}
+
+#[inline]
+fn section_header_height(section: &Section) -> f32 {
+    if matches!(section.heading, Some(SectionHeading::Running)) { 32.0 } else { section_head::H }
+}
+
+#[inline]
+fn row_gap(first_row: bool, has_header: bool, under_project: bool) -> f32 {
+    if first_row && !has_header {
+        0.0
+    } else if first_row && under_project {
+        section_head::GROUP_BODY_GAP
+    } else {
+        ROW_GAP
+    }
+}
+
+/// Matches `render_row`'s vertical height: `Design::height()` (or `TWO_LINE_H` /
+/// `TWO_LINE_H + LINE_GAP + 16.0` when `sr.hidden_until_reply` adds a 16 pt `SUB_META` line),
+/// plus `ROW_GAP + 28.0` for each `sr.more` subagent-toggle button.
+#[inline]
+fn row_height(r: &Row, design: Design) -> f32 {
+    match r {
+        Row::Draft(_) => 28.0,
+        Row::Session(sr) => {
+            let base = if sr.hidden_until_reply {
+                if design.two_line() { TWO_LINE_H + LINE_GAP + 16.0 } else { TWO_LINE_H }
+            } else {
+                design.height()
+            };
+            base + sr.more.len() as f32 * (ROW_GAP + 28.0)
+        }
+    }
+}
+
+/// List-local `(section_id, [top, height])` spans for every project group in rendered order,
+/// including band-culled sections. Called by `group_drag` only when lifting a drag so culled
+/// groups stay in the saved order and previously visited offscreen rects cannot go stale.
+fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
+    let (input, list_view) = super::cached_view(s);
+    let settings = &s.settings.new_navigation;
+    let shown = Shown::of(settings, input.servers.len());
+    let lines = if settings.running_tray() { &list_view.lines_shelf.0 } else { &list_view.lines_inline.0 };
+    let mut out = Vec::new();
+    let mut y = 0.0_f32;
+    let mut first_block = true;
+    let mut i = 0;
+    while i < lines.len() {
+        let sec_idx = lines[i].sec();
+        let section = &list_view.sections[sec_idx as usize];
+        let sec_end = section_end(lines, i, sec_idx);
+        if section.kind == SectionKind::Pinned {
+            i = sec_end;
+            continue;
+        }
+        let above = if first_block { 0.0 } else { section_head::GROUP_GAP };
+        first_block = false;
+        let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
+        let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+        let design = Design::of(shown, under_project, under_server);
+        let header_h = section_header_height(section);
+        let sec_top = y + above;
+        let mut sec_h = 0.0_f32;
+        let mut has_header = false;
+        let mut first_row = true;
+        for &line in &lines[i..sec_end] {
+            match line {
+                NavLine::Header { .. } => {
+                    has_header = true;
+                    sec_h += header_h;
+                }
+                NavLine::Row { row, .. } => {
+                    sec_h += row_gap(first_row, has_header, under_project) + row_height(&section.rows[row as usize], design);
+                    first_row = false;
+                }
+            }
+        }
+        if under_project {
+            out.push((section.id.clone(), [sec_top, sec_h]));
+        }
+        y = sec_top + sec_h;
+        i = sec_end;
+    }
+    out
+}
+
+fn section_dragged(drag: &group_drag::GroupDrag, section_id: &str) -> bool {
+    match drag {
+        group_drag::GroupDrag::Idle => false,
+        group_drag::GroupDrag::Pressed { id, .. } | group_drag::GroupDrag::Dropped { id } => id.as_str() == section_id,
+        group_drag::GroupDrag::Lifted { id, .. } => id.as_str() == section_id || drag.offset(section_id) != 0.0,
+    }
+}
+
+fn row_matches_deferred(r: &Row, key: &str) -> bool {
+    match r {
+        Row::Session(sr) => {
+            key.strip_prefix("nav-row-") == Some(sr.uid())
+                || (key.starts_with("nav-sub-more-") && sr.more.iter().any(|m| m.element_key() == key))
+        }
+        Row::Draft(d) => key.strip_prefix("nav-draft-") == Some(d.draft.id.as_ref()),
+    }
 }
 
 /// A person's own section's header: side tabs' header, folded by this list.

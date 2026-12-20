@@ -90,8 +90,10 @@ fn block_transition(reduced_motion: bool) -> rune::Transition {
 pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let laid = sec::laid(s);
     let st = sec::state(s);
-    let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
+    // Shortcut numbers (1..=9) are only visible while Mod hints are active; skip `s.nav_order()`
+    // and its `Vec` allocation/clones whenever `!show_hints`.
+    let nav_order = if show_hints { s.nav_order() } else { Vec::new() };
     let row_ctx = row::RowCtx::new(s, p, show_hints);
     let style = look::section_style(s);
     let preview_on = st.drag.shows_preview() && preview::surface_open(s);
