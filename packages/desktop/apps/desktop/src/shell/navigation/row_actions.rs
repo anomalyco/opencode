@@ -263,14 +263,17 @@ pub(super) fn open_session_menu(
     crate::session_menu::hydrate(s);
     let target = Target::on(server, id, Spot::Row);
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
-    let read = crate::servers::runtime::with_server(s, server, |s| {
-        crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
-            crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),
-            _ => None,
-        })
+    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
+        (
+            crate::session_menu::read_toggle_line(s, &target).and_then(|line| match line {
+                crate::session_menu::Line::Item(i) => Some(Item::new(i.id, i.title)),
+                _ => None,
+            }),
+            crate::session_menu::copy::submenu(s, server, id),
+            crate::session_menu::plugin_items(s, id),
+        )
     })
-    .flatten();
-    let copy_sub = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::copy::submenu(s, server, id)).flatten();
+    .unwrap_or_default();
     let muted = crate::session_menu::preferences::muted(server, id);
     // Rename, Copy and Export first, then everything else.
     let mut menu = Menu::new(t!("command.category.session")).item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
@@ -279,7 +282,6 @@ pub(super) fn open_session_menu(
     }
     menu = menu
         .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)));
-    let plugins = crate::session_menu::plugin_items(s, id);
     if !plugins.is_empty() {
         menu = menu.separator().items(plugins);
     }
