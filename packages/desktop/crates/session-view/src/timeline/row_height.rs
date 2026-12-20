@@ -16,7 +16,7 @@ use super::RowSpec;
 
 pub(super) use text_scan::{
     FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
-    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, thought_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
+    FLAG_SES, FLAG_SES_RAW, FLAG_TABLE, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, thought_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
 };
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
