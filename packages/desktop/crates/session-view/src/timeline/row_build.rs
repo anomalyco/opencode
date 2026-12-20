@@ -39,6 +39,33 @@ pub(super) fn hold_math_if<S: TimelineHost>(s: &S, has_math: bool) {
 
 use super::notice_hash::{notice_at, notice_memo_ver};
 
+fn tool_images_slice<'a>(t: &'a Transcript, proj: &Projection, start: u32, end: u32) -> &'a [Message] {
+    let (start, end) = (start as usize, proj.turn_bounds(start as usize, end as usize, false).0);
+    &t.messages[start..end]
+}
+
+fn user_images_has_words(s: &dyn ops::RowBuildOps, t: &Transcript, id: &str) -> bool {
+    match t.hot_index_of(id).and_then(|i| t.messages.get(i)) {
+        Some(Message::User { text, .. }) => !text.is_blank(),
+        _ => s.inbox_for(&t.session).is_some_and(|inbox| {
+            inbox.steering().any(|item| item.id == id && !item.text.trim().is_empty())
+        }),
+    }
+}
+
+fn build_user_images(s: &dyn ops::RowBuildOps, p: &Pal, t: &Transcript, proj: &Projection, id: &str, pt: f32) -> El {
+    let images = s.attachments_view(p, id).map_or_else(col, |a| col().w_full().child(a)).pt(pt);
+    if let Some(status) = s.user_status(p, id)
+        && parts::pending_tail(proj) != Some(id)
+        && model::user_comments(id).is_empty()
+        && !user_images_has_words(s, t, id)
+    {
+        images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
+    } else {
+        images
+    }
+}
+
 /// Virtual-row root modifiers applied inside `rune::memo` so placeholders stay unmodified.
 #[derive(Clone, Copy)]
 pub(super) struct RowShell<'a> {
@@ -201,6 +228,46 @@ impl RowSpec {
                     if let Some(el) = s.memo_pending(p, &mc, id, layout, pending::position(proj, id)) { return el; }
                 }
                 RowContent::PendingFooter => return s.memo_pending_footer(p, &mc, parts::pending_tail(proj)),
+                RowContent::UserImages { id, pt } => {
+                    let fades = &s.working_state().fades;
+                    if ctx.reduced_motion || !fades.has_active_file_delivery(id, || s.clock()) {
+                        let store = s.media_store();
+                        let ver = (
+                            cx.base,
+                            id.as_str(),
+                            pt.to_bits(),
+                            (
+                                s.user_status_version(id),
+                                parts::pending_tail(proj) == Some(id.as_str()),
+                                user_images_has_words(s, t, id),
+                            ),
+                            (model::prompt_extras_generation(), attachments::user_secrets_stamp(id)),
+                            (store.media.version(), store.viewing.as_ref().map(|v| v.id.as_str()), s.knobs().get(&crate::knobs::IMAGE_FLIGHT).to_bits()),
+                            fades.launched_epoch(id),
+                        );
+                        return self.memo_row(p, shell, stamp_cache::TAG_USER_IMAGES, ver, || {
+                            s.wrap(self, build_user_images(s, p, t, proj, id, *pt))
+                        });
+                    }
+                }
+                RowContent::ToolImages { start, end, tools } => {
+                    let slice = tool_images_slice(t, proj, *start, *end);
+                    let store = s.media_store();
+                    let transcript_media = s.transcript_media();
+                    let media_ver = transcript_media.then(|| {
+                        (slice.len(), crate::media::turn::tool_media_stamp(t, *start as usize, ctx.media_cfg))
+                    });
+                    let ver = (
+                        cx.base,
+                        (*start, *end),
+                        &**tools,
+                        (store.media.version(), store.viewing.as_ref().map(|v| v.id.as_str()), s.knobs().get(&crate::knobs::IMAGE_FLIGHT).to_bits()),
+                        (transcript_media, media_ver, attachments::tool_images_stamp(slice, tools)),
+                    );
+                    return self.memo_row(p, shell, stamp_cache::TAG_TOOL_IMAGES, ver, || {
+                        s.wrap(self, s.tool_images(p, slice, tools))
+                    });
+                }
                 RowContent::TurnFooter { reply, anchor, interrupted, sources, extra } => {
                     let (reply, anchor) = (reply.map(|i| i as usize), *anchor as usize);
                     let keep_copy = reply.is_some() && ctx.latest_copy == reply;
@@ -334,25 +401,9 @@ impl RowSpec {
                 let reply = reply.map(|i| i as usize);
                 s.sealed_row(p, t, &self.key, SealedRowArgs { reply, anchor: *anchor as usize, interrupted: *interrupted, sources: *sources, keep_copy: reply.is_some() && latest_copy == reply, extra: *extra })
             }
-            RowContent::UserImages { id, pt } => {
-                let images = s.attachments_view(p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt);
-                let has_words = || match t.hot_index_of(id).and_then(|i| t.messages.get(i)) {
-                    Some(Message::User { text, .. }) => !text.is_blank(),
-                    _ => s.inbox_for(&t.session).is_some_and(|inbox| {
-                        inbox.steering().any(|item| item.id == *id && !item.text.trim().is_empty())
-                    }),
-                };
-                if let Some(status) = s.user_status(p, id)
-                    && parts::pending_tail(proj) != Some(id)
-                    && model::user_comments(id).is_empty()
-                    && !has_words()
-                {
-                    images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
-                } else { images }
-            }
+            RowContent::UserImages { id, pt } => build_user_images(s, p, t, proj, id, *pt),
             RowContent::ToolImages { start, end, tools } => {
-                let (start, end) = (*start as usize, proj.turn_bounds(*start as usize, *end as usize, false).0);
-                s.tool_images(p, &t.messages[start..end], tools)
+                s.tool_images(p, tool_images_slice(t, proj, *start, *end), tools)
             }
             RowContent::TurnText { message, part, live, pt } => {
                 return s.build_turn_text_unmemoized(self, p, t, proj, fade, (*message, *part, *live, *pt));
@@ -421,6 +472,8 @@ mod ops {
         fn message_footer_version(&self) -> u64;
         fn transcript_media(&self) -> bool;
         fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64;
+        fn clock(&self) -> f64;
+        fn knobs(&self) -> &rune_knobs::Knobs;
         fn working_state(&self) -> &Working;
         fn extra_stamp(&self, session: &str, key: &str) -> u64;
         fn line_hold(&self) -> &Hold;
@@ -485,6 +538,8 @@ mod ops {
         fn message_footer_version(&self) -> u64 { <S as TimelineHost>::message_footer_version(self) }
         fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
         fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64 { crate::media::turn::turn_media_stamp(self, t, idx, media_cfg, detail) }
+        fn clock(&self) -> f64 { <S as TimelineHost>::clock(self) }
+        fn knobs(&self) -> &rune_knobs::Knobs { <S as TimelineHost>::knobs(self) }
         fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
         fn extra_stamp(&self, session: &str, key: &str) -> u64 { super::super::tail::extra_stamp(self, session, key) }
         fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
