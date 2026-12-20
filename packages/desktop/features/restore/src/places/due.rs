@@ -8,7 +8,7 @@ use super::value::arm_wake;
 use crate::RestoreHost;
 use crate::host::{PLACE_WAIT_WAKE_KEY, cancel_place_wait_wake};
 
-pub(super) fn poll_due(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) -> bool {
+pub fn poll_due(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) -> bool {
     let Some(id) = host
         .active_session_id()
         .filter(|id| host.place_due(id))

@@ -15,7 +15,7 @@ pub(super) type StructStamp = (u64, u64, u64, u64, bool);
 
 /// Rounds a timeline row offset to whole logical pixels so sub-pixel HiDPI / momentum tails
 /// and `-0.0`/`+0.0` jitter do not trigger redundant `rune.timeline` writes.
-pub(super) fn round_at(at: f32) -> i64 {
+pub fn round_at(at: f32) -> i64 {
     if !at.is_finite() {
         return 0;
     }

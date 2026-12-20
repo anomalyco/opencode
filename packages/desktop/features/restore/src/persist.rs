@@ -713,6 +713,30 @@ pub fn poll_restore_now(host: &mut dyn RestoreHost) {
     poll_restore_mode(host, true);
 }
 
+fn flush_persisted_with(host: &mut dyn RestoreHost, flush_snapshots: fn(&mut dyn RestoreHost)) {
+    if !host.persists() { return; }
+    host.leave_queue_edits();
+    let _shown = crate::show_draft(host);
+    let _hydrated = crate::hydrate_restore(host);
+    poll_restore_now(host);
+    crate::places::flush_places(host);
+    flush_snapshots(host);
+    host.flush_persisted_terminals();
+}
+
+/// Flushes persisted state on window close, running `flush_snapshots` when `host.persists()`.
+pub fn save_on_close_with(host: &mut dyn RestoreHost, flush_snapshots: fn(&mut dyn RestoreHost)) {
+    host.before_close(); host.commit_pending_undos();
+    flush_persisted_with(host, flush_snapshots);
+    host.after_close(); host.storage_flush(opencode_storage::FlushReason::Close, false);
+}
+
+/// Flushes persisted state on app quit, running `flush_snapshots` when `host.persists()`.
+pub fn save_on_quit_with(host: &mut dyn RestoreHost, flush_snapshots: fn(&mut dyn RestoreHost)) {
+    host.commit_pending_undos(); flush_persisted_with(host, flush_snapshots);
+    host.notify_quitting(); host.after_quit();
+}
+
 fn poll_restore_mode(host: &mut dyn RestoreHost, now: bool) {
     mark_debounce_flushed(host.restore());
     if host.persists() && draft_doc::poll_draft_files(host) {
