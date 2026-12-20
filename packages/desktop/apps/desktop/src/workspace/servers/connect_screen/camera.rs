@@ -241,6 +241,7 @@ export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onRea
     let lastInvalid = '';
     let lastInvalidAt = 0;
     let lastScan = -Infinity;
+    let lastPresented = null;
     let lastTime = null;
     const reportRaw = (raw) => {
       if (session.stopped || typeof raw !== 'string') return;
@@ -290,14 +291,30 @@ export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onRea
       const onFrame = async (now, meta) => {
         session.rvfcId = null;
         if (session.stopped) return;
-        const ts = typeof now === 'number' ? now : performance.now();
-        const frameTime = meta && typeof meta.mediaTime === 'number' ? meta.mediaTime : video.currentTime;
+        const ts = typeof now === 'number' && Number.isFinite(now) ? now : performance.now();
         const ready = !video.paused && !video.ended && video.readyState >= 2;
-        if (ready && ts - lastScan >= SCAN_INTERVAL_MS && frameTime !== lastTime) {
+        const presented = meta && typeof meta.presentedFrames === 'number' && Number.isFinite(meta.presentedFrames)
+          ? meta.presentedFrames
+          : null;
+        const mediaTime = presented !== null
+          ? null
+          : meta && Number.isFinite(meta.mediaTime)
+            ? meta.mediaTime
+            : Number.isFinite(video.currentTime)
+              ? video.currentTime
+              : null;
+        const isDuplicate = presented !== null
+          ? presented === lastPresented
+          : mediaTime !== null && mediaTime === lastTime;
+        if (ready && ts - lastScan >= SCAN_INTERVAL_MS && !isDuplicate) {
           try {
             if (await scanFrame()) {
               lastScan = ts;
-              lastTime = frameTime;
+              if (presented !== null) {
+                lastPresented = presented;
+              } else if (mediaTime !== null) {
+                lastTime = mediaTime;
+              }
             }
           } catch {
             failDecode(false);
@@ -312,12 +329,15 @@ export function startCameraScanner(hostEl, onNeedSoftware, decodeSoftware, onRea
       const onTick = async () => {
         session.timer = null;
         if (session.stopped) return;
-        const frameTime = video.currentTime;
+        const frameTime = Number.isFinite(video.currentTime) ? video.currentTime : null;
         const ready = !video.paused && !video.ended && video.readyState >= 2;
-        if (ready && frameTime !== lastTime) {
+        const isDuplicate = frameTime !== null && frameTime === lastTime;
+        if (ready && !isDuplicate) {
           try {
             if (await scanFrame()) {
-              lastTime = frameTime;
+              if (frameTime !== null) {
+                lastTime = frameTime;
+              }
             }
           } catch {
             failDecode(false);
