@@ -186,7 +186,7 @@ impl Drop for DigestState {
     fn drop(&mut self) {
         // CEF skips `visit` entirely and drops the visitor immediately when a jar has 0 cookies,
         // so firing `on_done` in `Drop` guarantees completion for empty jars as well as errors.
-        if let Some(cb) = self.on_done.lock().unwrap().take() {
+        if let Some(cb) = self.on_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
             if self.failed.load(Ordering::Acquire) {
                 cb(Err("visit_all_cookies_rejected"));
             } else {
@@ -258,11 +258,11 @@ struct VisitDone {
 
 impl Drop for VisitDone {
     fn drop(&mut self) {
-        if let Some(cb) = self.on_done.lock().unwrap().take() {
+        if let Some(cb) = self.on_done.lock().unwrap_or_else(|e| e.into_inner()).take() {
             if self.failed.load(Ordering::Acquire) {
                 cb(Err("visit_all_cookies_rejected"));
             } else {
-                let collected = std::mem::take(&mut *self.collected.lock().unwrap());
+                let collected = std::mem::take(&mut *self.collected.lock().unwrap_or_else(|e| e.into_inner()));
                 cb(Ok(collected));
             }
         }
@@ -291,7 +291,7 @@ wrap_cookie_visitor! {
                     return 1;
                 }
                 let wire = from_cef_cookie(c);
-                let mut collected = self.state.collected.lock().unwrap();
+                let mut collected = self.state.collected.lock().unwrap_or_else(|e| e.into_inner());
                 if self.state.exclude_loopback {
                     collected.1.update(c, domain, name);
                 }

@@ -38,13 +38,19 @@ pub struct TabFavicon {
 }
 
 impl TabFavicon {
+    /// Returns the current document generation so callers deferring `fetch_candidates` across a
+    /// posted UI task can drop stale favicon lists if a navigation landed in between.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     /// Called on main-frame address changes to clear any stale favicon and invalidate in-flight loads.
     pub fn on_navigation(&self, snap: &mut TabSnapshot, origin_changed: bool) {
         self.generation.fetch_add(1, Ordering::Release);
         if origin_changed {
             self.origin_token.fetch_add(1, Ordering::Release);
             snap.favicon = None;
-            *self.settled_url.lock().unwrap() = None;
+            *self.settled_url.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 
@@ -56,10 +62,14 @@ impl TabFavicon {
         self: &Arc<Self>,
         browser: &Browser,
         candidates: Vec<String>,
+        expected_gen: u64,
         preview: Option<&Arc<crate::preview::PreviewGrant>>,
         snap: Arc<Mutex<TabSnapshot>>,
         out_tx: Output,
     ) {
+        if self.generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
         if preview.is_some_and(|g| g.is_artifact()) {
             return;
         }
@@ -71,22 +81,23 @@ impl TabFavicon {
         let Some(primary) = allowed.first() else {
             return;
         };
-        let generation = {
-            let s = snap.lock().unwrap();
-            let token = self.origin_token.load(Ordering::Acquire);
-            if s.favicon.is_some()
-                && self
-                    .settled_url
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|(t, u)| *t == token && u == primary)
-            {
-                return;
-            }
-            self.generation.load(Ordering::Acquire)
-        };
-        self.try_next(browser, allowed, 0, generation, snap, out_tx);
+        let s = snap.lock().unwrap_or_else(|e| e.into_inner());
+        if self.generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let token = self.origin_token.load(Ordering::Acquire);
+        if s.favicon.is_some()
+            && self
+                .settled_url
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|(t, u)| *t == token && u == primary)
+        {
+            return;
+        }
+        drop(s);
+        self.try_next(browser, allowed, 0, expected_gen, snap, out_tx);
     }
 
     fn try_next(
@@ -198,10 +209,23 @@ wrap_download_image_callback! {
                     s.favicon = Some(data_url);
                     let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
                 }
-                if let Some(primary) = self.candidates.first() {
-                    let token = self.favicon.origin_token.load(Ordering::Acquire);
-                    *self.favicon.settled_url.lock().unwrap() = Some((token, primary.clone()));
-                }
+                // Only cache when the primary candidate succeeded; otherwise a fallback [A, B] -> B
+                // would cause a later [A, C] candidate list to be skipped.
+                let settled = if self.index == 0
+                    && let Some(primary) = self.candidates.first()
+                {
+                    Some((
+                        self.favicon.origin_token.load(Ordering::Acquire),
+                        primary.clone(),
+                    ))
+                } else {
+                    None
+                };
+                *self
+                    .favicon
+                    .settled_url
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = settled;
                 return;
             }
             if self.index + 1 < self.candidates.len() {

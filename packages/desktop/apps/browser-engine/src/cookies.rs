@@ -453,9 +453,11 @@ fn finish_reconcile(
     drop(in_flight);
     drop(initial_guard);
     drop(batch);
-    if let Some((request_id, out_tx)) = notify {
-        let _ = out_tx.send(EngineMsg::ProfileActionDone { request_id, ok });
-    }
+    if let Some((request_id, out_tx)) = notify
+        && out_tx
+            .send(EngineMsg::ProfileActionDone { request_id, ok })
+            .is_err()
+    {}
 }
 
 struct ReconcileCtx {
@@ -795,7 +797,7 @@ impl CookieController {
         // the next reconcile starts a fresh one.
         for entry in self.mirrors.values() {
             entry.cancel.store(SIGNED_OUT, Ordering::Release);
-            *entry.last_settled_digests.lock().unwrap() = None;
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.mirrors.clear();
         let released = self.gates.settle_all();
@@ -876,7 +878,7 @@ impl CookieController {
         // HTTP sign-ins now.
         for entry in self.mirrors.values() {
             entry.cancel.store(STOPPED, Ordering::Release);
-            *entry.last_settled_digests.lock().unwrap() = None;
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.mirrors.clear();
         let released = self.gates.settle_all();
@@ -904,7 +906,7 @@ impl CookieController {
         let partition = partition.trim();
         if let Some(entry) = self.mirrors.remove(partition) {
             entry.cancel.store(STOPPED, Ordering::Release);
-            *entry.last_settled_digests.lock().unwrap() = None;
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.gates.drop_partition(partition);
     }
@@ -923,7 +925,7 @@ impl CookieController {
             return;
         }
         for entry in self.mirrors.values() {
-            *entry.last_settled_digests.lock().unwrap() = None;
+            *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         self.last_periodic = Instant::now();
         for (partition, ctx) in contexts.remote_partitions() {
@@ -1141,8 +1143,9 @@ impl CookieController {
             }
             return;
         }
+        let in_flight = InFlightGuard::new(entry.in_flight.clone());
         let expected_digests = (notify.is_none() && entry.initial_settled.load(Ordering::Acquire))
-            .then(|| *entry.last_settled_digests.lock().unwrap())
+            .then(|| *entry.last_settled_digests.lock().unwrap_or_else(|e| e.into_inner()))
             .flatten();
         // Held by this batch until its last callback: an ended mirror's batch keeps the partition draining.
         let ctx = ReconcileCtx {
@@ -1151,13 +1154,13 @@ impl CookieController {
             base: entry.base.clone(),
             settled_digests: entry.last_settled_digests.clone(),
             cancel: entry.cancel.clone(),
+            in_flight,
             initial_guard: (!entry.initial_settled.load(Ordering::Acquire)).then(|| {
                 InitialCopyGuard {
                     settled: entry.initial_settled.clone(),
                     pump: self.pump.clone(),
                 }
             }),
-            in_flight: InFlightGuard::new(entry.in_flight.clone()),
             batch: Draining::new(drain, self.pump.clone()).start(),
             pump: self.pump.clone(),
             changed,
@@ -1176,7 +1179,7 @@ impl CookieController {
                 return;
             };
             if profile_digest != expected_profile {
-                *ctx.settled_digests.lock().unwrap() = None;
+                *ctx.settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 Self::run_full_reconcile(ctx);
                 return;
             }
@@ -1189,7 +1192,7 @@ impl CookieController {
                     return;
                 };
                 if remote_digest != expected_remote {
-                    *ctx.settled_digests.lock().unwrap() = None;
+                    *ctx.settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     Self::run_full_reconcile(ctx);
                 }
             });
@@ -1273,12 +1276,12 @@ impl CookieController {
 
                 if ops.is_empty() {
                     if cancel.load(Ordering::Acquire) == LIVE {
-                        *settled_digests.lock().unwrap() = Some((profile_digest, remote_digest));
+                        *settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = Some((profile_digest, remote_digest));
                     }
                     return finish_reconcile(in_flight, initial_guard, batch, notify, true);
                 }
 
-                *settled_digests.lock().unwrap() = None;
+                *settled_digests.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let batch = Arc::new(batch);
                 let initial_guard = initial_guard.map(Arc::new);
                 let in_flight = Arc::new(in_flight);
