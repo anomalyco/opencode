@@ -450,14 +450,24 @@ fn skipped_dir_name(name: &str) -> bool {
 /// app's thread. Skips `node_modules`, `target`, dot-directories, symlink escapes outside `dir`,
 /// and enforces file-count / byte caps.
 pub fn read_files(dir: &Path) -> Vec<(String, String)> {
+    read_files_matching(dir, |_| true, |_| true)
+}
+
+/// Like [`read_files`], skipping subdirectories where `visit_dir(rel)` is `false` and files where
+/// `keep(rel)` is `false` (in addition to `skipped_dir_name` and [`kept`]).
+pub fn read_files_matching(
+    dir: &Path,
+    visit_dir: impl Fn(&str) -> bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = dir;
+        let _ = (dir, visit_dir, keep);
         Vec::new()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        read_files_checked(dir).unwrap_or_default()
+        read_files_checked_with(dir, &visit_dir, &keep).unwrap_or_default()
     }
 }
 
@@ -465,56 +475,91 @@ pub fn read_files(dir: &Path) -> Vec<(String, String)> {
 /// returning `Err(reason)` if the folder exceeds file-count or byte limits.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_files_checked(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let all = |_: &str| true;
+    read_files_checked_with(dir, &all, &all)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_files_checked_with(
+    dir: &Path,
+    visit_dir: &dyn Fn(&str) -> bool,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<Vec<(String, String)>, String> {
     let Ok(canon_root) = std::fs::canonicalize(dir) else {
         return Ok(Vec::new());
     };
     let mut state = WalkState {
         canon_root: canon_root.clone(),
-        visited_dirs: std::collections::HashSet::from([canon_root]),
+        visited_dirs: std::collections::HashSet::from([canon_root.clone()]),
+        visit_dir,
+        keep,
         out: Vec::new(),
         total_bytes: 0,
     };
-    walk(dir, dir, 0, &mut state)?;
+    walk(&canon_root, &canon_root, 0, &mut state)?;
     state.out.sort_unstable();
     Ok(state.out)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct WalkState {
+struct WalkState<'a> {
     canon_root: PathBuf,
     visited_dirs: std::collections::HashSet<PathBuf>,
+    visit_dir: &'a dyn Fn(&str) -> bool,
+    keep: &'a dyn Fn(&str) -> bool,
     out: Vec<(String, String)>,
     total_bytes: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt as _;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 { return true; }
     }
-    false
+    meta.file_type().is_symlink()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
+enum EntryKind { Link, Dir, File }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn entry_kind(entry: &std::fs::DirEntry, path: &Path) -> Option<EntryKind> {
+    #[cfg(windows)]
+    let ft = {
+        let meta = entry.metadata().or_else(|_| std::fs::symlink_metadata(path)).ok()?;
+        if is_reparse_point(&meta) { return Some(EntryKind::Link); }
+        meta.file_type()
+    };
+    #[cfg(not(windows))]
+    let ft = entry.file_type().or_else(|_| std::fs::symlink_metadata(path).map(|m| m.file_type())).ok()?;
+    if ft.is_symlink() { Some(EntryKind::Link) }
+    else if ft.is_dir() { Some(EntryKind::Dir) }
+    else if ft.is_file() { Some(EntryKind::File) }
+    else { None }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_bounded_utf8(path: &Path, max_bytes: u64, no_follow: bool) -> Result<Option<String>, String> {
     use std::io::Read as _;
-    let Ok(file) = std::fs::File::open(path) else {
-        return Ok(None);
-    };
-    let Ok(meta) = file.metadata() else {
-        return Ok(None);
-    };
-    if !meta.is_file() {
-        return Ok(None);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    if no_follow {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(windows)]
+    if no_follow {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let Ok(file) = opts.open(path) else { return Ok(None) };
+    let Ok(meta) = file.metadata() else { return Ok(None) };
+    if !meta.is_file() || (no_follow && is_reparse_point(&meta)) { return Ok(None); }
     if meta.len() > max_bytes {
         return Err(format!(
             "plugin file exceeds {} MiB limit",
@@ -535,45 +580,34 @@ fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<Option<String>, Stri
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn walk(root: &Path, dir: &Path, depth: usize, state: &mut WalkState) -> Result<(), String> {
-    if depth >= MAX_WALK_DEPTH {
-        return Ok(());
-    }
+fn walk(root: &Path, dir: &Path, depth: usize, state: &mut WalkState<'_>) -> Result<(), String> {
+    if depth >= MAX_WALK_DEPTH { return Ok(()); }
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
         let path = entry.path();
-        let Ok(link_meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        let is_link = is_reparse_point(&link_meta);
-        let (target_path, meta) = if is_link {
-            let Ok(canon) = std::fs::canonicalize(&path) else {
-                continue;
-            };
-            if !canon.starts_with(&state.canon_root) {
-                // Symlink escapes the plugin root: ignore it.
-                continue;
-            }
-            let Ok(target_meta) = std::fs::metadata(&canon) else {
-                continue;
-            };
-            (canon, target_meta)
-        } else {
-            (path.clone(), link_meta)
-        };
-        if meta.is_dir() {
-            if skipped_dir_name(&name_str) {
-                continue;
-            }
-            let canon_dir = if is_link {
-                target_path
-            } else {
-                match std::fs::canonicalize(&path) {
-                    Ok(c) if c.starts_with(&state.canon_root) => c,
-                    _ => continue,
+        let Some(kind) = entry_kind(&entry, &path) else { continue };
+        let (is_dir, canon) = match kind {
+            EntryKind::Dir => (true, None),
+            EntryKind::File => (false, None),
+            EntryKind::Link => {
+                let Ok(canon) = std::fs::canonicalize(&path) else { continue };
+                if !canon.starts_with(&state.canon_root) {
+                    // Symlink escapes the plugin root: ignore it.
+                    continue;
                 }
-            };
+                let Ok(meta) = std::fs::metadata(&canon) else { continue };
+                if meta.is_dir() { (true, Some(canon)) }
+                else if meta.is_file() { (false, Some(canon)) }
+                else { continue }
+            }
+        };
+        if is_dir {
+            if skipped_dir_name(&entry.file_name().to_string_lossy()) { continue; }
+            let Some(rel) = relative(root, &path) else { continue };
+            if !(state.visit_dir)(&rel) { continue; }
+            // Re-canonicalize before recursing so stale `DirEntry` type metadata cannot escape on swap.
+            let Some(canon_dir) = canon.or_else(|| {
+                std::fs::canonicalize(&path).ok().filter(|c| c.starts_with(&state.canon_root))
+            }) else { continue };
             if !state.visited_dirs.insert(canon_dir) {
                 // Prevent symlink loops within the plugin folder.
                 continue;
@@ -581,21 +615,13 @@ fn walk(root: &Path, dir: &Path, depth: usize, state: &mut WalkState) -> Result<
             walk(root, &path, depth + 1, state)?;
             continue;
         }
-        if !meta.is_file() {
-            continue;
-        }
-        let Some(rel) = relative(root, &path) else {
-            continue;
-        };
-        if !kept(&rel) {
-            continue;
-        }
+        let Some(rel) = relative(root, &path) else { continue };
+        if !kept(&rel) || !(state.keep)(&rel) { continue; }
         if state.out.len() >= MAX_PLUGIN_FILES {
             return Err(format!("plugin folder exceeds {MAX_PLUGIN_FILES} file limit"));
         }
-        let Some(text) = read_bounded_utf8(&target_path, MAX_PLUGIN_FILE_BYTES)? else {
-            continue;
-        };
+        let target = canon.as_deref().unwrap_or(&path);
+        let Some(text) = read_bounded_utf8(target, MAX_PLUGIN_FILE_BYTES, canon.is_none())? else { continue };
         state.total_bytes = state.total_bytes.saturating_add(text.len() as u64);
         if state.total_bytes > MAX_PLUGIN_TOTAL_BYTES {
             return Err(format!(

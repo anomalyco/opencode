@@ -100,17 +100,16 @@ pub(in crate::plugin_host::runtime) fn plugin_folder(origin: &Origin, id: &str) 
         .map_or_else(|| id.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Compiles `sources`, reusing `prev` when present and decoding `.psbc` lazily for embedded plugins.
+/// Compiles `sources` lazily (entry module immediately, secondary modules on first `require()`),
+/// reusing unchanged compiled or lazy module slots from `prev` when present.
 pub(in crate::plugin_host::runtime) fn compile_sources(
     sources: &Sources,
-    embedded: bool,
+    _embedded: bool,
     prev: Option<&Compiled>,
 ) -> Option<Compiled> {
-    match (embedded, prev) {
-        (true, Some(p)) => sources.compile_lazy_from(p).ok(),
-        (true, None) => sources.compile_lazy().ok(),
-        (false, Some(p)) => sources.compile_from(p).ok(),
-        (false, None) => sources.compile().ok(),
+    match prev {
+        Some(p) => sources.compile_lazy_from(p).ok(),
+        None => sources.compile_lazy().ok(),
     }
 }
 
