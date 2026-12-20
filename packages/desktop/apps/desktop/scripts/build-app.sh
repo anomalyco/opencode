@@ -34,7 +34,8 @@
 #                                 build waits for the largest file and not for all the code; so does a pull
 #                                 request from a branch with "code-layers" in its name. 0 until the release's
 #                                 signing step signs every Contents/Frameworks/*.dylib.)
-#   OPENCODE_RUNE_COMPACT_UNWIND (0 keeps a DWARF unwind entry per function; see rustc-compact-unwind.sh)
+#   OPENCODE_RUNE_COMPACT_UNWIND (0 disables compact/sync unwind flags unless OPENCODE_RUNE_SYNC_UNWIND=1; see rustc-compact-unwind.sh)
+#   OPENCODE_RUNE_SYNC_UNWIND    (0 disables -Zuse-sync-unwind=yes on macOS; defaults to OPENCODE_RUNE_COMPACT_UNWIND)
 #   OPENCODE_RUNE_SHARE_GENERICS (0 disables -Zshare-generics=yes on non-fat-LTO units; see rustc-compact-unwind.sh)
 #   OPENCODE_RUNE_LINK_ORDER     (0 links without apps/desktop/pgo/startup-order.txt; see link-order.sh)
 #   OPENCODE_RUNE_EXPORT_ALL     (1 keeps all main-executable exports instead of __mh_execute_header; see link-order.sh)
@@ -375,14 +376,20 @@ if [ "$pgo_mode" = use ]; then
 fi
 
 # Wrap rustc for packaged macOS builds (rustc-compact-unwind.sh):
-#   - Apple silicon: compact unwind (__unwind_info) instead of per-function DWARF __eh_frame
-#     (9.5 MiB of a thin-LTO build; checked by `--unwind-check` in smoke-app.sh). Intel keeps DWARF.
-#   - All macOS targets: `-Zshare-generics=yes` on non-fat-LTO units.
+#   - All macOS targets: `-Zuse-sync-unwind=yes` (call-site unwind rows instead of per-instruction
+#     async DWARF rows) and `-Zshare-generics=yes` on non-fat-LTO units.
+#   - Apple silicon only: `-Cllvm-args=--emit-compact-unwind-non-canonical` for compact unwind
+#     (__unwind_info) on Rust landing-pad frames (9.5 MiB saved on thin-LTO); Intel keeps DWARF for
+#     non-canonical landing pads.
 # Respect caller-supplied RUSTC_WRAPPER (including empty `RUSTC_WRAPPER=""`) and
-# CARGO_BUILD_RUSTC_WRAPPER; opt out via OPENCODE_RUNE_COMPACT_UNWIND=0 and/or
-# OPENCODE_RUNE_SHARE_GENERICS=0.
+# CARGO_BUILD_RUSTC_WRAPPER; opt out via OPENCODE_RUNE_COMPACT_UNWIND=0,
+# OPENCODE_RUNE_SYNC_UNWIND=0, and/or OPENCODE_RUNE_SHARE_GENERICS=0.
 if [ -z "${RUSTC_WRAPPER+x}" ] && [ -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]; then
-  if [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = 1 ] || { [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = 1 ] && [ "$target_triple" = aarch64-apple-darwin ]; }; then
+  compact_unwind=${OPENCODE_RUNE_COMPACT_UNWIND:-1}
+  sync_unwind=${OPENCODE_RUNE_SYNC_UNWIND:-$compact_unwind}
+  if [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = 1 ] \
+    || { [ "$compact_unwind" = 1 ] && [ "$target_triple" = aarch64-apple-darwin ]; } \
+    || { [ "$sync_unwind" = 1 ] && { [ "$target_triple" = aarch64-apple-darwin ] || [ "$target_triple" = x86_64-apple-darwin ]; }; }; then
     export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
   fi
 fi
