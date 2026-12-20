@@ -69,13 +69,7 @@ impl ClosedHandles {
         if self.contains(id) {
             return;
         }
-        let prev_start = id.checked_sub(1).and_then(|prev| {
-            self.ranges
-                .range(..=prev)
-                .next_back()
-                .filter(|&(_, &end)| end == prev)
-                .map(|(&start, _)| start)
-        });
+        let prev_start = id.checked_sub(1).and_then(|prev| self.ranges.range(..=prev).next_back().filter(|&(_, &end)| end == prev).map(|(&start, _)| start));
         let next_end = id.checked_add(1).and_then(|next| self.ranges.remove(&next));
         self.ranges.insert(prev_start.unwrap_or(id), next_end.unwrap_or(id));
     }
@@ -113,35 +107,22 @@ pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
         slot.handles.borrow().values().any(|v| is_reaped_vm(&v.owner, v.vm, plugin, keep_vm))
             || slot.closed.keys().any(|(owner, vm)| is_reaped_vm(owner, Some(*vm), plugin, keep_vm))
     });
-    if !has_match {
-        return;
-    }
+    if !has_match { return; }
     let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
     let handles = slot.handles.get_mut();
     handles.retain(|_, v| !is_reaped_vm(&v.owner, v.vm, plugin, keep_vm));
-    if handles.is_empty() {
-        handles.shrink_to_fit();
-    }
+    if handles.is_empty() { handles.shrink_to_fit(); }
     slot.closed.retain(|(owner, vm), _| !is_reaped_vm(owner, Some(*vm), plugin, keep_vm));
-    if slot.closed.is_empty() {
-        slot.closed.shrink_to_fit();
-    }
+    if slot.closed.is_empty() { slot.closed.shrink_to_fit(); }
 }
 
 pub fn estimated_bytes(app: &App) -> usize {
     let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES) else { return 0 };
     let map = slot.handles.borrow();
     let mut total = map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<TreeHandleState>() + 1);
-    for st in map.values() {
-        total = total.saturating_add(st.owner.capacity()).saturating_add(st.filter.capacity());
-    }
-    total = total.saturating_add(slot.closed.capacity().saturating_mul(
-        std::mem::size_of::<(String, u64)>() + std::mem::size_of::<ClosedHandles>() + 1,
-    ));
-    for ((owner, _), set) in &slot.closed {
-        total = total.saturating_add(owner.capacity()).saturating_add(set.estimated_bytes());
-    }
-    total
+    total += map.values().map(|st| st.owner.capacity() + st.filter.capacity()).sum::<usize>();
+    total += slot.closed.capacity().saturating_mul(std::mem::size_of::<(String, u64)>() + std::mem::size_of::<ClosedHandles>() + 1);
+    total + slot.closed.iter().map(|((owner, _), set)| owner.capacity() + set.estimated_bytes()).sum::<usize>()
 }
 
 /// Per-window slot holding `FileTreeModel` active filter and closed state (zero `struct App` fields).
