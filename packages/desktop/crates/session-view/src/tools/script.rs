@@ -203,7 +203,7 @@ fn blocks<Id>(
 
 fn blocks_by(list: &[ScriptChange<'_>], has_any: bool, contains: &dyn Fn(&str) -> bool) -> Vec<std::ops::Range<usize>> {
     if !has_any {
-        return if list.is_empty() { Vec::new() } else { vec![0..list.len()] };
+        return if list.is_empty() { Vec::new() } else { std::iter::once(0..list.len()).collect() };
     }
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let mut start = 0;
