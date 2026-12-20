@@ -12,7 +12,9 @@ import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
+import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { CrossSession } from "../../session/cross-session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toolFailure } from "../runtime.js"
 
@@ -45,6 +47,8 @@ export const Plugin = {
   id: "opencode.tool.cross-session",
   effect: Effect.fn("CrossSessionTools.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
+    const access = yield* FileAccess.Service
+    const permission = yield* Permission.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
     const models = yield* Model.Service
@@ -74,12 +78,12 @@ export const Plugin = {
     const caller = (sessionID: Session.ID) =>
       Effect.gen(function* () {
         const session = yield* sessions.get(sessionID)
-        const limit = yield* SubagentDepth.reached(session, sessions, config)
-        if (limit !== undefined)
+        const { depth, limit } = yield* SubagentDepth.check(session, sessions, config)
+        if (depth >= limit)
           return yield* new ToolFailure({
             message: `Subagent depth limit reached (${limit}), so this session can't reach other sessions. Put the result in your final response instead.`,
           })
-        return session
+        return { session, depth }
       })
     const metadata = (sessionID: Session.ID) => ({ [originKey]: { sessionID } })
 
@@ -96,10 +100,20 @@ export const Plugin = {
           options: { namespace: "opencode.session", codemode: { pinned: true } },
           execute: (input, context) =>
             Effect.gen(function* () {
-              const from = yield* caller(context.sessionID)
-              const directory = AbsolutePath.make(
-                FileAccess.resolvePath(from.location.directory, input.directory?.trim() ?? "."),
-              )
+              const { session: from, depth } = yield* caller(context.sessionID)
+              const target = yield* access.resolve({
+                path: input.directory?.trim() ?? ".",
+                base: { absolute: from.location.directory, environment },
+                kind: "directory",
+              })
+              const directory = target.absolute
+              yield* access.authorizeExternal([target], context)
+              yield* permission.assert({
+                action: "opencode_session_create",
+                resources: [target.resource],
+                save: [FileAccess.always(target)],
+                ...Permission.invocation(context),
+              })
               if (!(yield* fs.isDir(directory)))
                 return yield* new ToolFailure({ message: `Directory does not exist: ${directory}` })
               const agent = yield* agents.resolve(input.agent)
@@ -111,12 +125,14 @@ export const Plugin = {
                   : yield* Model.resolveRef(models, input.model).pipe(
                       Effect.mapError((error) => new ToolFailure({ message: error.reason })),
                     )
+              const requester = yield* agents.get(context.agent)
+              if (!requester) return yield* new ToolFailure({ message: `Unknown calling agent: ${context.agent}` })
               const session = yield* sessions.create({
                 location: Location.Ref.make({ directory }),
                 agent: agent.id,
                 ...(input.title === undefined ? {} : { title: input.title }),
                 ...(model === undefined ? {} : { model }),
-                // A session with restricted permissions can't create an unrestricted one.
+                metadata: CrossSession.create(from, requester.permissions, depth + 1),
                 ...(from.permissions === undefined ? {} : { permissions: from.permissions }),
               })
               if (input.prompt !== undefined)
@@ -136,7 +152,7 @@ export const Plugin = {
           options: { namespace: "opencode.session", codemode: true },
           execute: (input, context) =>
             Effect.gen(function* () {
-              const from = yield* caller(context.sessionID)
+              const { session: from } = yield* caller(context.sessionID)
               const target = yield* sessions.get(input.sessionID)
               yield* sessions.prompt({
                 sessionID: target.id,

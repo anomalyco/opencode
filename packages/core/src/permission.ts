@@ -236,7 +236,7 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+      return PermissionPolicy.forSession(session, agent?.permissions ?? missingAgentPermissions)
     })
 
     const nested: Interface["nested"] = (call, parent) =>

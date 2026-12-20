@@ -1,5 +1,6 @@
 export * as Session from "./session.js"
 
+import { CrossSession } from "./cross-session.js"
 import { DateTime, Effect, Fiber, Scope } from "effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
@@ -96,8 +97,11 @@ export const make = Effect.fn("Session.make")(function* () {
     sessionID: SessionSchema.ID,
     input: { metadata: SessionSchema.Metadata },
   ) {
-    yield* get(sessionID)
-    yield* bus.publish(SessionEvent.MetadataUpdated, { sessionID, metadata: input.metadata })
+    const session = yield* get(sessionID)
+    yield* bus.publish(SessionEvent.MetadataUpdated, {
+      sessionID,
+      metadata: CrossSession.preserve(input.metadata, session.metadata),
+    })
   })
   const setPermissions = Effect.fn("Session.setPermissions")(function* (
     sessionID: SessionSchema.ID,
