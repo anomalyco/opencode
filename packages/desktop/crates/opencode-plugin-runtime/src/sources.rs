@@ -152,8 +152,8 @@ pub fn parse(src: &str) -> Result<Manifest, String> {
     // `rune-toml` parses TOML 1.0, so TOML 1.1-only `\xHH` and `\e` escapes are not accepted.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
-    let m: Manifest = serde_json::from_value(toml_to_json(value)).map_err(|e| e.to_string())?;
-    validate_manifest(m)
+    // Reuse Manifest's existing StrRead deserializer instead of instantiating a Value tree one.
+    parse_json(&toml_to_json(value).to_string())
 }
 
 /// Reads and checks a pre-converted JSON manifest (`plugin.manifest.json`) against the contract
