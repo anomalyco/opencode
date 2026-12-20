@@ -117,7 +117,7 @@ fn anchored_uid_index(members: &[String], after_uids: &[String], orig_member_ind
 /// surviving tabs across crashes/restarts. Already-committed `in_flight` deletes are excluded so
 /// clean close/quit (which commits pending undos before flushing tabs) never writes deleted tabs
 /// back to disk.
-pub(crate) fn tabs_with_pending_deletes<'a>(s: &'a App) -> Cow<'a, [Tab]> {
+pub(crate) fn tabs_with_pending_deletes(s: &App) -> Cow<'_, [Tab]> {
     super::split::tabs_with_pending_deletes(s)
 }
 

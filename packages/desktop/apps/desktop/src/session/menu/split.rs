@@ -18,6 +18,8 @@ pub(super) mod facades;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod lazy;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod modal;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod pending;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod unloaded;
@@ -431,7 +433,7 @@ pub(super) fn render_delete(s: &App, cx: &Cx<App>) -> Vec<El> {
         let p = &crate::palette::pal(s.dark(cx));
         (m.view_confirm)(s, p, cx)
     } else {
-        lazy::render_pending_modal(s, cx, pending::ModalKind::Delete)
+        modal::render_pending_modal(s, cx, pending::ModalKind::Delete)
     }
 }
 
@@ -446,7 +448,7 @@ pub(super) fn render_rename(s: &App, cx: &Cx<App>) -> Vec<El> {
         let p = &crate::palette::pal(s.dark(cx));
         (m.view_rename_dialog)(s, p, cx)
     } else {
-        lazy::render_pending_modal(s, cx, pending::ModalKind::Rename)
+        modal::render_pending_modal(s, cx, pending::ModalKind::Rename)
     }
 }
 

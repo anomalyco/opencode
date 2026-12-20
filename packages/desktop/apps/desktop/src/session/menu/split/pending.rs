@@ -17,6 +17,9 @@ use super::SessionMenuModule;
 use crate::servers::runtime::{same_peer_key, signed_out, with_server_no_snap};
 use crate::{App, Route, Source};
 
+/// Maximum confirmed bulk-delete batches queued while `session_menu` downloads (fits in `u16` mask).
+pub(super) const MAX_PENDING_BULK_DELETES: usize = 16;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuMode {
     Standard,
@@ -86,33 +89,46 @@ impl ModalKind {
 }
 
 /// Route-independent server checkout identity and connection generation (`token_alive() &&
-/// same_peer_key`), ensuring deferred actions—especially destructive deletes—never execute
-/// across a server switch, reconnect/refit, peer removal, or sign-out.
+/// same_peer_key`), preserving the exact original requested key alongside the resolved checkout key
+/// so deferred actions—especially destructive deletes—never rewrite keys to aliases or execute
+/// across a server switch, reconnect/refit, peer removal, rekey, or sign-out.
 #[derive(Clone)]
 pub(super) struct ServerOrigin {
-    pub(super) server: ServerKey,
+    pub(super) requested: ServerKey,
+    resolved: ServerKey,
     base: Option<String>,
     token: Weak<()>,
 }
 
 impl ServerOrigin {
-    pub(super) fn capture_active(s: &App) -> Self {
+    fn capture_checked_out(s: &App, requested: ServerKey, resolved: ServerKey) -> Self {
         let base = match Tracked::untracked(&s.source) {
             Source::Live { server, .. } => Some(server.base.clone()),
             Source::Fixture => None,
         };
-        Self { server: s.checkout.active_untracked().clone(), base, token: s.server_jobs_token() }
+        Self { requested, resolved, base, token: s.server_jobs_token() }
+    }
+
+    pub(super) fn capture_active(s: &App) -> Self {
+        let active = s.checkout.active_untracked().clone();
+        Self::capture_checked_out(s, active.clone(), active)
     }
 
     pub(super) fn capture_for(s: &mut App, server: &ServerKey) -> Option<Self> {
-        let resolved = s.checkout.resolve_server(server)?;
-        if signed_out(&resolved) {
+        // Check sign-out on the original requested key before resolving aliases.
+        if signed_out(server) {
             return None;
         }
-        if same_peer_key(s.checkout.active_untracked(), &resolved) {
-            return Some(Self::capture_active(s));
+        let resolved = s.checkout.resolve_server(server)?;
+        if signed_out(&resolved) || !same_peer_key(server, &resolved) || *server != resolved {
+            return None;
         }
-        with_server_no_snap(s, &resolved, Self::capture_active)
+        let requested = server.clone();
+        if *s.checkout.active_untracked() == resolved {
+            return Some(Self::capture_checked_out(s, requested, resolved));
+        }
+        let resolved_copy = resolved.clone();
+        with_server_no_snap(s, &resolved, move |app| Self::capture_checked_out(app, requested, resolved_copy))
     }
 
     pub(super) fn token_alive(&self) -> bool {
@@ -120,11 +136,16 @@ impl ServerOrigin {
     }
 
     pub(super) fn is_live_and_signed_in(&self) -> bool {
-        self.token_alive() && !signed_out(&self.server)
+        self.token_alive()
+            && !signed_out(&self.requested)
+            && !signed_out(&self.resolved)
+            && self.requested == self.resolved
+            && same_peer_key(&self.requested, &self.resolved)
     }
 
     pub(super) fn matches_active(&self, s: &App) -> bool {
-        if !self.is_live_and_signed_in() {
+        let active = s.checkout.active_untracked();
+        if !self.is_live_and_signed_in() || signed_out(active) {
             return false;
         }
         let cur_base = match Tracked::untracked(&s.source) {
@@ -132,24 +153,55 @@ impl ServerOrigin {
             Source::Fixture => None,
         };
         cur_base.map(|b| b.trim_end_matches('/')) == self.base.as_deref().map(|b| b.trim_end_matches('/'))
-            && same_peer_key(&self.server, s.checkout.active_untracked())
+            && *active == self.requested
+            && *active == self.resolved
+            && same_peer_key(&self.resolved, active)
     }
 
-    pub(super) fn matches_server(&self, s: &mut App) -> Option<ServerKey> {
+    pub(super) fn matches_server(&self, s: &mut App) -> bool {
         if !self.is_live_and_signed_in() {
-            return None;
+            return false;
         }
-        let resolved = s.checkout.resolve_server(&self.server)?;
-        if signed_out(&resolved) {
-            return None;
+        let Some(current) = s.checkout.resolve_server(&self.requested) else {
+            return false;
+        };
+        if signed_out(&current)
+            || current != self.requested
+            || current != self.resolved
+            || !same_peer_key(&self.requested, &current)
+        {
+            return false;
         }
-        let ok = if same_peer_key(s.checkout.active_untracked(), &resolved) {
+        if *s.checkout.active_untracked() == current {
             self.matches_active(s)
         } else {
-            with_server_no_snap(s, &resolved, |app| self.matches_active(app)).unwrap_or(false)
-        };
-        ok.then_some(resolved)
+            with_server_no_snap(s, &current, |app| self.matches_active(app)).unwrap_or(false)
+        }
     }
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+fn active_draft_dir(s: &App, tracked: bool) -> Option<String> {
+    let route = if tracked { &*s.route } else { Tracked::untracked(&s.route) };
+    let Route::Draft(id) = route else { return None };
+    let tabs = if tracked { &*s.tabs } else { Tracked::untracked(&s.tabs) };
+    let dir = tabs.iter().find(|t| t.is_draft() && t.id == *id).map_or_else(
+        || if tracked { s.default_dir.as_str() } else { Tracked::untracked(&s.default_dir).as_str() },
+        |t| t.directory.as_str(),
+    );
+    Some(dir.to_owned())
+}
+
+fn active_session_dir(s: &App, tracked: bool) -> Option<String> {
+    let route = if tracked { &*s.route } else { Tracked::untracked(&s.route) };
+    let Route::Session { server, id } = route else { return None };
+    if *server != *s.checkout.active_untracked() {
+        return None;
+    }
+    s.session_untracked(id).and_then(|info| non_empty(info.directory.as_str()))
 }
 
 pub(super) struct UiOrigin {
@@ -157,11 +209,13 @@ pub(super) struct UiOrigin {
     route: Route,
     nav_index: usize,
     settings_open: bool,
+    draft_dir: Option<String>,
+    session_dir: Option<String>,
 }
 
 impl UiOrigin {
     pub(super) fn capture(s: &mut App) -> Box<Self> {
-        // Flush any same-tick route move before capturing `nav_index`.
+        // Flush any same-tick route move before capturing `nav_index` and active directories.
         s.sync_history();
         Box::new(Self {
             server: ServerOrigin::capture_active(s),
@@ -172,6 +226,8 @@ impl UiOrigin {
                 .slots
                 .try_untracked(&crate::settings::SETTINGS_SCREEN)
                 .is_some_and(|st| st.is_open()),
+            draft_dir: active_draft_dir(s, false),
+            session_dir: active_session_dir(s, false),
         })
     }
 
@@ -193,13 +249,189 @@ impl UiOrigin {
                 .try_untracked(&crate::settings::SETTINGS_SCREEN)
                 .is_some_and(|st| st.is_open())
         };
-        same_route && nav_index == self.nav_index && settings_open == self.settings_open
+        same_route
+            && nav_index == self.nav_index
+            && settings_open == self.settings_open
+            && active_draft_dir(s, tracked) == self.draft_dir
+            && active_session_dir(s, tracked) == self.session_dir
+    }
+}
+
+/// Snapshot of a targeted session or tab (exact server key, directory, and record source) so
+/// replay rejects cross-server cache hits, stale checkout snapshots, or moved/removed targets.
+#[derive(Clone)]
+pub(super) enum TargetOrigin {
+    Session {
+        server: ServerKey,
+        session: String,
+        directory: Option<String>,
+        from_session_record: bool,
+    },
+    SessionTab {
+        server: ServerKey,
+        session: String,
+        directory: Option<String>,
+        from_session_record: bool,
+        tab_directory: String,
+    },
+    DraftTab {
+        id: String,
+        directory: String,
+    },
+    UnloadedSessionTab {
+        server: ServerKey,
+        id: String,
+        tab_directory: String,
+    },
+}
+
+fn lookup_session_record(s: &App, server: &ServerKey, id: &str) -> Option<(Option<String>, bool)> {
+    if *s.checkout.active_untracked() != *server {
+        return None;
+    }
+    if let Some(info) = s.session_untracked(id) {
+        return Some((non_empty(info.directory.as_str()), true));
+    }
+    let _paused = rune::tracked::Paused::new();
+    if let Some(info) = s
+        .sidebar_inbox
+        .archives
+        .get(server)
+        .and_then(|a| a.list.iter().find(|item| item.id.as_str() == id))
+    {
+        return Some((non_empty(info.directory.as_str()), true));
+    }
+    if let Some(info) = s
+        .kernel
+        .slots
+        .try_untracked(&crate::home_search::HOME_SEARCH)
+        .and_then(|hs| hs.project_sessions.affects(server).then(|| hs.project_sessions.session(id)).flatten())
+    {
+        return Some((non_empty(info.directory.as_str()), true));
+    }
+    if s.checkout.known(server, id) {
+        let dir = s.checkout.project(server, id).and_then(|p| non_empty(&p.directory));
+        return Some((dir, false));
+    }
+    None
+}
+
+fn lookup_session_on(s: &mut App, server: &ServerKey, id: &str) -> Option<(Option<String>, bool)> {
+    if *s.checkout.active_untracked() == *server {
+        lookup_session_record(s, server, id)
+    } else {
+        with_server_no_snap(s, server, |app| lookup_session_record(app, server, id)).flatten()
+    }
+}
+
+fn session_record_matches(
+    s: &mut App,
+    server: &ServerKey,
+    session: &str,
+    expected_dir: Option<&str>,
+    expected_is_record: bool,
+) -> bool {
+    let Some((cur_dir, cur_is_record)) = lookup_session_on(s, server, session) else {
+        return false;
+    };
+    if expected_is_record && !cur_is_record {
+        return false;
+    }
+    cur_dir.as_deref() == expected_dir
+}
+
+fn session_tab_matches(s: &App, server: &ServerKey, id: &str, expected_dir: &str) -> bool {
+    Tracked::untracked(&s.tabs)
+        .iter()
+        .any(|t| !t.is_draft() && t.server == *server && t.id == id && t.directory == expected_dir)
+}
+
+fn draft_tab_matches(s: &App, id: &str, expected_dir: &str) -> bool {
+    Tracked::untracked(&s.tabs)
+        .iter()
+        .any(|t| t.is_draft() && t.id == id && t.directory == expected_dir)
+}
+
+impl TargetOrigin {
+    pub(super) fn capture_session(s: &mut App, server: &ServerKey, id: &str) -> Option<Self> {
+        if id.is_empty() {
+            return None;
+        }
+        let (directory, from_session_record) = lookup_session_on(s, server, id)?;
+        Some(Self::Session {
+            server: server.clone(),
+            session: id.to_owned(),
+            directory,
+            from_session_record,
+        })
+    }
+
+    pub(super) fn capture_menu_target(s: &mut App, target: &Target) -> Option<Self> {
+        if target.spot != Spot::Tab {
+            return Self::capture_session(s, &target.server, &target.id);
+        }
+        let tab_info = Tracked::untracked(&s.tabs)
+            .iter()
+            .find(|t| t.id == target.id && (t.is_draft() || t.server == target.server))
+            .map(|t| (t.is_draft(), t.directory.clone()))?;
+        if tab_info.0 {
+            return Some(Self::DraftTab { id: target.id.clone(), directory: tab_info.1 });
+        }
+        if let Some((directory, from_session_record)) =
+            (!target.id.is_empty()).then(|| lookup_session_on(s, &target.server, &target.id)).flatten()
+        {
+            return Some(Self::SessionTab {
+                server: target.server.clone(),
+                session: target.id.clone(),
+                directory,
+                from_session_record,
+                tab_directory: tab_info.1,
+            });
+        }
+        Some(Self::UnloadedSessionTab {
+            server: target.server.clone(),
+            id: target.id.clone(),
+            tab_directory: tab_info.1,
+        })
+    }
+
+    pub(super) fn is_draft(&self) -> bool {
+        matches!(self, Self::DraftTab { .. })
+    }
+
+    pub(super) fn matches_tab_shallow(&self, s: &App) -> bool {
+        match self {
+            Self::Session { .. } => true,
+            Self::SessionTab { server, session, tab_directory, .. } => {
+                session_tab_matches(s, server, session, tab_directory)
+            }
+            Self::DraftTab { id, directory } => draft_tab_matches(s, id, directory),
+            Self::UnloadedSessionTab { server, id, tab_directory } => {
+                session_tab_matches(s, server, id, tab_directory)
+            }
+        }
+    }
+
+    pub(super) fn matches_on(&self, s: &mut App) -> bool {
+        match self {
+            Self::Session { server, session, directory, from_session_record } => {
+                session_record_matches(s, server, session, directory.as_deref(), *from_session_record)
+            }
+            Self::SessionTab { server, session, directory, from_session_record, tab_directory } => {
+                session_tab_matches(s, server, session, tab_directory)
+                    && session_record_matches(s, server, session, directory.as_deref(), *from_session_record)
+            }
+            Self::DraftTab { id, directory } => draft_tab_matches(s, id, directory),
+            Self::UnloadedSessionTab { server, id, tab_directory } => {
+                session_tab_matches(s, server, id, tab_directory)
+            }
+        }
     }
 }
 
 pub(super) enum ModalRequest {
-    Delete { server_origin: ServerOrigin, session: String },
-    Rename { server_origin: ServerOrigin, target: Target },
+    Delete { server_origin: ServerOrigin, target_origin: TargetOrigin, session: String },
+    Rename { server_origin: ServerOrigin, target_origin: TargetOrigin, target: Target },
 }
 
 impl ModalRequest {
@@ -238,11 +470,13 @@ pub(super) enum InteractiveKind {
 pub(super) struct PendingInteractive {
     pub(super) ui: Box<UiOrigin>,
     pub(super) server_origin: ServerOrigin,
+    pub(super) target_origin: TargetOrigin,
     pub(super) kind: InteractiveKind,
 }
 
 pub(super) struct PendingDeleteTarget {
     pub(super) server_origin: ServerOrigin,
+    pub(super) target_origin: TargetOrigin,
     pub(super) session: String,
 }
 
@@ -258,8 +492,9 @@ pub(super) enum CommandKind {
 }
 
 pub(super) struct PendingCommand {
-    pub(super) fg_server: ServerOrigin,
+    pub(super) ui: Box<UiOrigin>,
     pub(super) server_origin: ServerOrigin,
+    pub(super) target_origin: TargetOrigin,
     pub(super) kind: CommandKind,
 }
 
@@ -268,84 +503,88 @@ pub(super) struct DropFlags {
     pub(super) modal: bool,
     pub(super) stale_modal: bool,
     pub(super) interactive: bool,
-    pub(super) bulk_delete: bool,
+    pub(super) dead_bulk: u16,
+    pub(super) dead_cmds: u32,
 }
 
 impl DropFlags {
     pub(super) fn any(self) -> bool {
-        self.modal || self.stale_modal || self.interactive || self.bulk_delete
+        self.modal || self.stale_modal || self.interactive || self.dead_bulk != 0 || self.dead_cmds != 0
     }
 }
 
-pub(super) fn tab_exists_on(s: &App, target: &Target) -> bool {
+pub(super) fn modal_owns_top(s: &App, kind: ModalKind, tracked: bool) -> bool {
+    let popup_open = if tracked { s.popup.is_open() } else { Tracked::untracked(&s.popup).is_open() };
+    !popup_open && s.kernel.overlays.top().is_some_and(|e| e.id == kind.meta().overlay_id)
+}
+
+pub(super) fn modal_valid_shallow(s: &App, modal: &PendingModal, tracked: bool) -> bool {
+    modal.ui.matches(s, tracked)
+        && modal.request.server_alive()
+        && modal_owns_top(s, modal.request.kind(), tracked)
+}
+
+pub(super) fn stale_modal_valid(s: &App, modal: &StaleModal, tracked: bool) -> bool {
+    modal.ui.matches(s, tracked) && modal_owns_top(s, modal.kind, tracked)
+}
+
+fn tab_exists_exact(s: &App, target: &Target) -> bool {
     Tracked::untracked(&s.tabs)
         .iter()
-        .any(|t| t.id == target.id && (t.is_draft() || same_peer_key(&t.server, &target.server)))
-}
-
-fn session_exists_active(s: &App, server: &ServerKey, id: &str) -> bool {
-    !id.is_empty()
-        && (s.session_untracked(id).is_some()
-            || s.inbox_archived().iter().any(|a| a.id == id)
-            || s.kernel
-                .slots
-                .try_untracked(&crate::home_search::HOME_SEARCH)
-                .is_some_and(|hs| hs.project_sessions.session(id).is_some())
-            || s.checkout.known(server, id))
-}
-
-fn session_exists_on(s: &mut App, resolved: &ServerKey, id: &str) -> bool {
-    if id.is_empty() {
-        return false;
-    }
-    if same_peer_key(s.checkout.active_untracked(), resolved) {
-        return session_exists_active(s, resolved, id);
-    }
-    with_server_no_snap(s, resolved, |app| session_exists_active(app, resolved, id)).unwrap_or(false)
+        .any(|t| t.id == target.id && (t.is_draft() || t.server == target.server))
 }
 
 pub(super) fn interactive_valid_shallow(s: &App, item: &PendingInteractive) -> bool {
-    if !item.ui.matches(s, false) || !item.server_origin.is_live_and_signed_in() {
+    if !item.ui.matches(s, false)
+        || !item.server_origin.is_live_and_signed_in()
+        || !item.target_origin.matches_tab_shallow(s)
+        || Tracked::untracked(&s.popup).is_open()
+        || s.kernel.overlays.top().is_some()
+    {
         return false;
     }
     match &item.kind {
-        InteractiveKind::OpenMenu { target, .. } | InteractiveKind::BeginRename { target } => {
-            !Tracked::untracked(&s.popup).is_open()
-                && s.kernel.overlays.top().is_none()
-                && (target.spot != Spot::Tab || tab_exists_on(s, target))
-        }
-        InteractiveKind::Run { target, .. } => target.spot != Spot::Tab || tab_exists_on(s, target),
+        InteractiveKind::OpenMenu { target, .. }
+        | InteractiveKind::BeginRename { target }
+        | InteractiveKind::Run { target, .. } => target.spot != Spot::Tab || tab_exists_exact(s, target),
     }
 }
 
 pub(super) fn bulk_delete_valid_shallow(s: &App, bulk: &PendingBulkDelete) -> bool {
     bulk.ui.matches(s, false)
         && !Tracked::untracked(&s.popup).is_open()
+        && s.kernel.overlays.top().is_none()
         && bulk.targets.iter().any(|t| t.server_origin.is_live_and_signed_in())
+}
+
+pub(super) fn command_valid_shallow(s: &App, cmd: &PendingCommand) -> bool {
+    cmd.ui.matches(s, false)
+        && cmd.server_origin.is_live_and_signed_in()
+        && !Tracked::untracked(&s.popup).is_open()
+        && s.kernel.overlays.top().is_none()
 }
 
 pub(super) fn replay_modal(s: &mut App, m: SessionMenuModule, pm: PendingModal) -> bool {
     let kind = pm.request.kind();
+    let owns_top = modal_owns_top(s, kind, false);
     AppOverlays::on_overlay_closed(s, kind.meta().overlay_id);
-    if !pm.ui.matches(s, false) {
+    if !owns_top || !pm.ui.matches(s, false) {
         return false;
     }
     match pm.request {
-        ModalRequest::Delete { server_origin, session } => {
-            if let Some(resolved) = server_origin.matches_server(s)
-                && session_exists_on(s, &resolved, &session)
-            {
-                (m.ask_delete_on)(s, &resolved, &session);
+        ModalRequest::Delete { server_origin, target_origin, session } => {
+            if server_origin.matches_server(s) && target_origin.matches_on(s) {
+                (m.ask_delete_on)(s, &server_origin.requested, &session);
                 return true;
             }
             false
         }
-        ModalRequest::Rename { server_origin, mut target } => {
-            if let Some(resolved) = server_origin.matches_server(s)
-                && session_exists_on(s, &resolved, &target.id)
-                && !s.kernel.slots.untracked(&MENUS).generating(&resolved, &target.id)
+        ModalRequest::Rename { server_origin, target_origin, target } => {
+            if target.server == server_origin.requested
+                && server_origin.matches_server(s)
+                && target_origin.matches_on(s)
+                && !s.kernel.slots.untracked(&MENUS).generating(&target.server, &target.id)
             {
-                target.server = resolved;
                 (m.open_rename_dialog)(s, &target);
                 return true;
             }
@@ -358,23 +597,19 @@ pub(super) fn replay_interactive(s: &mut App, m: SessionMenuModule, item: Pendin
     if !interactive_valid_shallow(s, &item) {
         return false;
     }
-    let is_draft = match &item.kind {
-        InteractiveKind::OpenMenu { target, .. } | InteractiveKind::Run { target, .. } => {
-            target.spot == Spot::Tab && Tracked::untracked(&s.tabs).iter().any(|t| t.id == target.id && t.is_draft())
+    let is_draft = item.target_origin.is_draft();
+    let target_server_ok = |target: &Target| is_draft || target.server == item.server_origin.requested;
+    let server_ok = |app: &mut App| {
+        if is_draft {
+            item.server_origin.matches_active(app)
+        } else {
+            item.server_origin.matches_server(app)
         }
-        InteractiveKind::BeginRename { .. } => false,
     };
-    let resolved = item.server_origin.matches_server(s);
-    if resolved.is_none() && !is_draft {
-        return false;
-    }
     match item.kind {
-        InteractiveKind::OpenMenu { mut target, anchor, mode } => {
-            if let Some(srv) = resolved {
-                if !is_draft && target.spot != Spot::Tab && !session_exists_on(s, &srv, &target.id) {
-                    return false;
-                }
-                target.server = srv;
+        InteractiveKind::OpenMenu { target, anchor, mode } => {
+            if !target_server_ok(&target) || !server_ok(s) || !item.target_origin.matches_on(s) {
+                return false;
             }
             match mode {
                 MenuMode::Standard => (m.open)(s, target, anchor, tx),
@@ -383,18 +618,20 @@ pub(super) fn replay_interactive(s: &mut App, m: SessionMenuModule, item: Pendin
             }
             true
         }
-        InteractiveKind::BeginRename { mut target } => {
-            let Some(srv) = resolved else { return false };
-            if !session_exists_on(s, &srv, &target.id) || s.kernel.slots.untracked(&MENUS).generating(&srv, &target.id) {
+        InteractiveKind::BeginRename { target } => {
+            if target.server != item.server_origin.requested
+                || !item.server_origin.matches_server(s)
+                || !item.target_origin.matches_on(s)
+                || s.kernel.slots.untracked(&MENUS).generating(&target.server, &target.id)
+            {
                 return false;
             }
-            target.server = srv;
             (m.begin_rename)(s, &target);
             true
         }
-        InteractiveKind::Run { mut target, id } => {
-            if let Some(srv) = resolved {
-                target.server = srv;
+        InteractiveKind::Run { target, id } => {
+            if !target_server_ok(&target) || !server_ok(s) || !item.target_origin.matches_on(s) {
+                return false;
             }
             (m.run)(s, &target, &id, tx);
             true
@@ -402,15 +639,31 @@ pub(super) fn replay_interactive(s: &mut App, m: SessionMenuModule, item: Pendin
     }
 }
 
-pub(super) fn replay_bulk_delete(s: &mut App, m: SessionMenuModule, bulk: PendingBulkDelete, tx: &mut Tx) -> bool {
-    if !bulk.ui.matches(s, false) || Tracked::untracked(&s.popup).is_open() {
+pub(super) fn replay_bulk_deletes(
+    s: &mut App,
+    m: SessionMenuModule,
+    batches: VecDeque<PendingBulkDelete>,
+    tx: &mut Tx,
+) -> bool {
+    if Tracked::untracked(&s.popup).is_open() || s.kernel.overlays.top().is_some() {
         return false;
     }
-    let mut verified = Vec::with_capacity(bulk.targets.len());
-    for target in bulk.targets {
-        let Some(resolved) = target.server_origin.matches_server(s) else { continue };
-        if session_exists_on(s, &resolved, &target.session) {
-            verified.push((resolved, target.session));
+    // Validate every queued batch against pre-replay state before removing any tabs so an earlier
+    // batch's route move does not discard a concurrently confirmed batch, and merge into one undo
+    // offer so earlier batches keep their full undo window.
+    let mut verified: Vec<(ServerKey, String)> = Vec::new();
+    for bulk in batches {
+        if !bulk_delete_valid_shallow(s, &bulk) {
+            continue;
+        }
+        for target in bulk.targets {
+            if !target.server_origin.matches_server(s) || !target.target_origin.matches_on(s) {
+                continue;
+            }
+            let entry = (target.server_origin.requested, target.session);
+            if !verified.contains(&entry) {
+                verified.push(entry);
+            }
         }
     }
     if verified.is_empty() {
@@ -423,28 +676,24 @@ pub(super) fn replay_bulk_delete(s: &mut App, m: SessionMenuModule, bulk: Pendin
 pub(super) fn replay_commands(s: &mut App, m: SessionMenuModule, commands: VecDeque<PendingCommand>) -> bool {
     let mut replayed = false;
     for cmd in commands {
-        if !cmd.fg_server.matches_active(s) {
+        if !command_valid_shallow(s, &cmd) {
             continue;
         }
         match cmd.kind {
             CommandKind::Export { session } => {
-                if let Some(resolved) = cmd.server_origin.matches_server(s)
-                    && session_exists_on(s, &resolved, &session)
-                {
-                    (m.export_session_on)(s, &resolved, &session);
+                if cmd.server_origin.matches_server(s) && cmd.target_origin.matches_on(s) {
+                    (m.export_session_on)(s, &cmd.server_origin.requested, &session);
                     replayed = true;
                 }
             }
             CommandKind::RegenerateTitle { session } => {
-                if let Some(resolved) = cmd.server_origin.matches_server(s)
-                    && session_exists_on(s, &resolved, &session)
-                {
-                    (m.regenerate_title)(s, &resolved, &session);
+                if cmd.server_origin.matches_server(s) && cmd.target_origin.matches_on(s) {
+                    (m.regenerate_title)(s, &cmd.server_origin.requested, &session);
                     replayed = true;
                 }
             }
             CommandKind::SetTitle { session, words } => {
-                if cmd.server_origin.matches_active(s) {
+                if cmd.server_origin.matches_active(s) && cmd.target_origin.matches_on(s) {
                     (m.set_title)(s, &session, &words);
                     replayed = true;
                 }
