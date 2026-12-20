@@ -236,6 +236,8 @@ pub(crate) struct JsonScanner<'a> {
     pos: usize,
 }
 
+type EnvelopeArr<'s, 'a> = dyn FnMut(Option<&mut JsonScanner<'a>>, usize) -> Result<(), String> + 's;
+
 impl<'a> JsonScanner<'a> {
     fn new(src: &'a str) -> Self { Self { src, pos: 0 } }
     #[inline] fn bytes(&self) -> &'a [u8] { self.src.as_bytes() }
@@ -496,7 +498,7 @@ impl<'a> JsonScanner<'a> {
     }
 
     #[inline(never)]
-    fn read_envelope_dyn(&mut self, parse_arr: &mut dyn FnMut(Option<&mut Self>, usize) -> Result<(), String>) -> Result<Option<String>, String> {
+    fn read_envelope_dyn(&mut self, parse_arr: &mut EnvelopeArr<'_, 'a>) -> Result<Option<String>, String> {
         self.skip_ws();
         let mut canon = None;
         match self.peek() {
