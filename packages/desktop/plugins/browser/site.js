@@ -240,7 +240,7 @@ site.render = function (env, view, url) {
         if (state.status === "failed") {
             detail = env.I18n.T("site.cookies.failed");
         } else if (state.status === "ready") {
-            detail = env.I18n.T(state.cookies === 1 ? "site.cookies.count.one" : "site.cookies.count.other", { count: state.cookies });
+            detail = env.I18n.T("site.cookies.count", { count: state.cookies });
         }
         const failed = state.status === "failed";
         const enabled = state.status === "ready" || failed;
