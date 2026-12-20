@@ -45,23 +45,13 @@ pub fn try_block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
 /// waker (zero per-call heap allocation on the non-reentrant fast path).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
-    // Acquire `restore` before `fut` is pinned in the inner block so `fut` drops (including on
-    // unwind) before `Restore` returns the waker to `SIGNAL`.
-    let restore = native_signal::block_on_enter();
     let mut out = None;
     {
-        let mut fut = std::pin::pin!(fut);
-        let poll = std::pin::pin!(std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
-            Poll::Ready(value) => {
-                out = Some(value);
-                Poll::Ready(())
-            }
-            Poll::Pending => Poll::Pending,
-        }));
-        native_signal::block_on_dyn(&restore, poll);
+        let fut = std::pin::pin!(Some(fut));
+        native_signal::block_on_dyn(&mut native_signal::Task { fut, out: &mut out });
     }
     let Some(value) = out else {
-        unreachable!("block_on_dyn completed without output");
+        native_signal::missing_output();
     };
     value
 }
@@ -98,11 +88,47 @@ mod native_signal {
         static SIGNAL: Cell<Option<Cached>> = const { Cell::new(None) };
     }
 
+    pub(super) trait DynTask {
+        fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+        fn clear(&mut self);
+    }
+
+    pub(super) struct Task<'a, F: Future> {
+        pub(super) fut: Pin<&'a mut Option<F>>,
+        pub(super) out: &'a mut Option<F::Output>,
+    }
+
+    impl<F: Future> DynTask for Task<'_, F> {
+        fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+            let Some(fut) = self.fut.as_mut().as_pin_mut() else {
+                return Poll::Ready(());
+            };
+            match fut.poll(cx) {
+                Poll::Ready(value) => {
+                    *self.out = Some(value);
+                    Poll::Ready(())
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+
+        fn clear(&mut self) {
+            self.fut.set(None);
+        }
+    }
+
+    struct Clear<'a>(&'a mut dyn DynTask);
+
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            self.0.clear();
+        }
+    }
+
     #[must_use]
-    pub(super) struct Restore(Option<Cached>);
+    struct Restore(Option<Cached>);
 
     impl Drop for Restore {
-        #[inline(never)]
         fn drop(&mut self) {
             if let Some(entry) = self.0.take() {
                 SIGNAL.try_with(|cell| drop(cell.replace(Some(entry)))).ok();
@@ -110,8 +136,7 @@ mod native_signal {
         }
     }
 
-    #[inline(never)]
-    pub(super) fn block_on_enter() -> Restore {
+    fn block_on_enter() -> Restore {
         let cached = SIGNAL.try_with(Cell::take).ok().flatten().unwrap_or_else(|| {
             let signal = Arc::new(ThreadSignal {
                 thread: std::thread::current(),
@@ -123,16 +148,26 @@ mod native_signal {
         Restore(Some(cached))
     }
 
+    #[cold]
     #[inline(never)]
-    pub(super) fn block_on_dyn(guard: &Restore, mut fut: Pin<&mut dyn Future<Output = ()>>) {
-        let Some((signal, waker)) = guard.0.as_ref() else {
+    pub(super) fn missing_output() -> ! {
+        unreachable!("block_on_dyn completed without output");
+    }
+
+    #[inline(never)]
+    pub(super) fn block_on_dyn(task: &mut dyn DynTask) {
+        // Acquire `restore` before `clear` so `task.clear()` drops the pinned future (including on
+        // unwind) before `Restore` returns the waker to `SIGNAL`.
+        let restore = block_on_enter();
+        let clear = Clear(task);
+        let Some((signal, waker)) = restore.0.as_ref() else {
             unreachable!("Restore initialized with Some");
         };
         // Clear any stale notification once with Acquire ordering before entering the poll loop.
         signal.notified.swap(false, Ordering::Acquire);
         let mut cx = Context::from_waker(waker);
         loop {
-            match fut.as_mut().poll(&mut cx) {
+            match clear.0.poll(&mut cx) {
                 Poll::Ready(()) => return,
                 Poll::Pending => {
                     while !signal.notified.swap(false, Ordering::Acquire) {
