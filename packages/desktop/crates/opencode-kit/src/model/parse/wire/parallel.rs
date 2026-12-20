@@ -102,7 +102,7 @@ mod native {
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-    use std::thread::{Builder, JoinHandle, ScopedJoinHandle};
+    use std::thread::{Builder, JoinHandle};
     use std::time::Duration;
 
     use rune_core::time::Instant;
@@ -220,94 +220,27 @@ mod native {
         Some(())
     }
 
-    /// Decodes `ranges` within already-UTF-8-validated, surrogate-sanitized `text` in parallel
-    /// (zero copy of `text`). Returns `None` without calling `emit` or hydrating any `"user"`
-    /// envelope when the page is below the parallel threshold or when any element fails to parse,
-    /// letting `parse_wire_page` fall back to sequential `PageVisitor` with original coordinates.
+    /// Decodes `ranges` within already-UTF-8-validated, surrogate-sanitized `text` on the
+    /// process-wide elastic `SHARED_POOL` worker pool (zero `unsafe`, zero transient OS thread
+    /// spawns once warm). Clones the borrowed `text` into an owned `Arc<Vec<u8>>` only after
+    /// confirming the parallel threshold and worker availability; callers that already own an
+    /// `Arc<Vec<u8>>` use [`decode_shared_slice`] directly with zero copy. Returns `None` without
+    /// calling `emit` or hydrating any `"user"` envelope when below threshold, when no workers are
+    /// available, or if any element fails or a worker panics, letting `parse_wire_page` fall back
+    /// to sequential `PageVisitor` with original coordinates.
     pub(crate) fn decode_str_slice(
         text: &str,
-        ranges: &[(usize, usize)],
+        ranges: Vec<(usize, usize)>,
         emit: impl FnMut(Option<ParsedEnvelope>),
     ) -> Option<()> {
-        let want_workers = parallel_worker_count(ranges);
-        if want_workers == 0 { return None; }
-        let mut permits = WorkerPermits::try_acquire(want_workers);
-        if permits.0 == 0 { return None; }
-
-        let mut order = Vec::with_capacity(ranges.len());
-        build_lpt_order(ranges, &mut order);
-        let next = AtomicUsize::new(0);
-        let collected = Mutex::new(Vec::with_capacity(ranges.len()));
-
-        let drain = || {
-            let mut local = Vec::new();
-            let mut scratch = Vec::new();
-            let mut header_buf = Vec::new();
-            loop {
-                let pos = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&idx) = order.get(pos) else {
-                    break;
-                };
-                let (start, end) = ranges[idx];
-                let slice = &text[start..end];
-                let res = super::super::fast_env::try_parse_assistant_envelope(
-                    slice.as_bytes(),
-                    &mut scratch,
-                    &mut header_buf,
-                )
-                .unwrap_or_else(|| parse_envelope_parallel(slice));
-                local.push((idx, res));
-            }
-            if !local.is_empty() {
-                collected.lock().unwrap_or_else(PoisonError::into_inner).extend(local);
-            }
-        };
-
-        // Explicitly `join()` every `ScopedJoinHandle` (including while unwinding) so OS thread
-        // teardown and TLS `zstd` compressor destructors finish before `permits` are released.
-        // Rust's implicit `thread::scope` wait on dropped handles can return before TLS drop.
-        struct JoinAllOnDrop<'scope>(Vec<ScopedJoinHandle<'scope, ()>>);
-        impl Drop for JoinAllOnDrop<'_> {
-            fn drop(&mut self) {
-                for handle in self.0.drain(..) {
-                    drop(handle.join());
-                }
-            }
+        if parallel_worker_count(&ranges) == 0 {
+            return None;
         }
-
-        let want_workers = permits.0;
-        std::thread::scope(|scope| {
-            let mut handles = JoinAllOnDrop(Vec::with_capacity(want_workers));
-            for _ in 0..want_workers {
-                if let Ok(handle) =
-                    Builder::new().name("opencode-wire".to_owned()).spawn_scoped(scope, drain)
-                {
-                    handles.0.push(handle);
-                } else {
-                    break;
-                }
-            }
-            permits.release_count(want_workers - handles.0.len());
-            drain();
-            let mut first_panic = None;
-            for handle in handles.0.drain(..) {
-                if let Err(payload) = handle.join()
-                    && first_panic.is_none()
-                {
-                    first_panic = Some(payload);
-                }
-            }
-            if let Some(payload) = first_panic {
-                std::panic::resume_unwind(payload);
-            }
-        });
-        drop(permits);
-
-        let ordered = scatter_results(
-            ranges.len(),
-            collected.into_inner().unwrap_or_else(PoisonError::into_inner),
-        );
-        emit_ordered_str(text, ranges, ordered, emit)
+        let live = lock(&shared_pool().state).live;
+        if live == 0 && ACTIVE_WORKERS.load(Ordering::Acquire) >= MAX_WORKERS {
+            return None;
+        }
+        decode_shared_slice(Arc::new(text.as_bytes().to_vec()), text, ranges, emit)
     }
 
     /// Idle lifetime after which an unused `opencode-wire` worker exits back to `0` OS threads
