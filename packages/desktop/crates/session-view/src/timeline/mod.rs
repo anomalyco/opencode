@@ -393,14 +393,12 @@ fn timeline_inner<S: TimelineHost>(
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
     let _ = marks.take_clamped_dirty();
-    let sticky_fade = top > 0.0 && header.is_none() && marks.has_clamped_sticky();
     chrome::record_scroll_facts(
         &marks,
         chrome::ScrollFactsInput {
             sticky,
             top,
             has_inline_header: header.is_some(),
-            sticky_fade,
             t_eager: t.map(|_| eager),
             nested,
             more_above,
@@ -637,7 +635,7 @@ fn timeline_inner<S: TimelineHost>(
         }
     }
     let near_id = session_id;
-    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, sticky_fade, more_above, stack)
+    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {
             s.on_timeline_near_top(&near_id, near)
