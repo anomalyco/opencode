@@ -62,7 +62,7 @@ fn failure(error: &TargetError) -> Value {
     let kind = match error {
         TargetError::SessionNotFound => "not-found",
         TargetError::Mutation(_) => "mutation",
-        TargetError::Request(_) | TargetError::Prepare(_) => "request",
+        TargetError::Request(_) | TargetError::Prepare(_) | TargetError::InvalidSessionId => "request",
     };
     json!({ "error": { "kind": kind } })
 }
@@ -116,6 +116,33 @@ async fn session_targets_match_the_typescript_resolver() {
         assert_eq!(*prepared.lock().unwrap(), expected["prepared"], "{name}: prepare");
         assert_eq!(outcome, expected["outcome"], "{name}: outcome");
     }
+}
+
+#[tokio::test(flavor = "local")]
+async fn rejects_unsafe_explicit_session_ids_before_requesting_a_session() {
+    let requests = Log::<Value>::default();
+    let client = serve(&json!([]), &requests);
+    for id in [
+        "ses_abc\nses_abc",
+        "ses_abc def",
+        "ses_abc\tdef",
+        "ses_abc\0def",
+        "ses_abc\u{7f}def",
+        "ses_abc\u{85}def",
+        "ses_abc\u{a0}def",
+        "ses_abc\u{feff}def",
+    ] {
+        let error = resolve_session_target(
+            &client,
+            TargetInput { session: Some(SessionID(id.to_owned())), ..Default::default() },
+            |_| async { panic!("must not prepare a session with an unsafe ID") },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(&error, TargetError::InvalidSessionId));
+        assert_eq!(error.to_string(), "Session ID must not contain whitespace or control characters");
+    }
+    assert!(requests.get().is_empty());
 }
 
 #[tokio::test(flavor = "local")]
