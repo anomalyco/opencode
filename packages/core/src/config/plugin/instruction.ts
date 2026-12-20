@@ -14,6 +14,7 @@ import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Instructions } from "../../instructions/index.js"
 import { Location } from "../../location.js"
 import { SessionInstructions } from "../../session/instructions.js"
+import { fileReloadSettle } from "../reload-settle.js"
 
 const decoder = new TextDecoder()
 
@@ -228,7 +229,7 @@ export const Plugin = define({
       // before debouncing so no update slips through while the debounce starts its pull.
       const updates = yield* PubSub.subscribe(changes)
       yield* Stream.fromSubscription(updates).pipe(
-        Stream.debounce("100 millis"),
+        Stream.debounce(fileReloadSettle()),
         Stream.runForEach((file) => refresh(file).pipe(Effect.andThen(discovery.reload()))),
         Effect.forkScoped({ startImmediately: true }),
       )

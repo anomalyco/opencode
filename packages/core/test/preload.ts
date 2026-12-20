@@ -4,6 +4,8 @@ import path from "path"
 import { leaksCredentials } from "./fixture/credentials"
 
 process.env.OPENCODE_DB = ":memory:"
+// Production settles file-triggered reloads for 5 s; tests that save a file and wait for the reload keep a 100 ms window.
+process.env.OPENCODE_PLUGIN_RELOAD_DEBOUNCE_MS ??= "100"
 // Git Bash exports SHELL=/usr/bin/bash. Windows tests expect the platform default shell, PowerShell.
 if (process.platform === "win32") delete process.env.SHELL
 
