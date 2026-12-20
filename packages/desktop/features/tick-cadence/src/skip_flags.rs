@@ -56,6 +56,7 @@ pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 =
 /// registered unflagged system absent from this list causes fast-exit certification to fail closed.
 pub const FAST_EXIT_KNOWN_UNFLAGGED: &[&str] = &[
     "connect.split",
+    "find.split",
     "glitch.split",
     "inbox.sends",
     "jobs.poll",
