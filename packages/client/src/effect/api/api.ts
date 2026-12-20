@@ -3382,7 +3382,7 @@ export type ExperimentalConfigUpdateInput = {
     | {
         readonly [x: string]: {
           readonly model?: string | null | undefined
-          readonly experimental?: { readonly subagent_model?: string | null | undefined } | undefined
+          readonly experimental?: { readonly subagent_model?: "inherit" | string | null | undefined } | undefined
         }
       }
     | undefined

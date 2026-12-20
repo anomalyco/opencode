@@ -652,7 +652,7 @@ it.live("preserves V1 agent and mode sibling fields when setting or clearing the
         agents: {
           reviewer: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash#max" } },
           explore: { experimental: { subagent_model: "opencode/deepseek-v4.1-flash" } },
-          audit: { experimental: { subagent_model: "opencode-go/glm-5.4" } },
+          audit: { experimental: { subagent_model: "inherit" } },
         },
       })).status,
     ).toBe(204)
@@ -679,7 +679,7 @@ it.live("preserves V1 agent and mode sibling fields when setting or clearing the
       mode: "primary",
       system: "Audit security",
       model: { providerID: "legacy", model: "audit" },
-      experimental: { subagent_model: { providerID: "opencode-go", model: "glm-5.4" } },
+      experimental: { subagent_model: "inherit" },
     })
 
     const afterSetText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
@@ -767,6 +767,48 @@ it.live("preserves the legacy small_model when setting or clearing title's subag
     expect(text).toContain("// keep comment")
     expect(text).toContain('"small_model": "legacy/small"')
     expect(text).not.toContain('"agents"')
+  }),
+)
+
+it.live("writes inherit for a worker model and clears it with null", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-inherit-worker-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep comment
+  "agents": {
+    "orchestrator": { "model": "opencode-go/kimi-k3.1-pro" }
+  }
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+    const patch = (subagent_model: string | null) =>
+      Effect.promise(() =>
+        fetch(new URL("/api/experimental/config", server.base), {
+          method: "PATCH",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify({ agents: { orchestrator: { experimental: { subagent_model } } } }),
+        }),
+      )
+
+    expect((yield* patch("inherit")).status).toBe(204)
+    const afterSet = yield* readConfigDoc(server, config)
+    expect(afterSet?.info.agents?.orchestrator?.experimental?.subagent_model).toBe("inherit")
+    expect(afterSet?.info.agents?.orchestrator?.model).toMatchObject({ providerID: "opencode-go", model: "kimi-k3.1-pro" })
+    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).toContain("// keep comment")
+
+    expect((yield* patch(null)).status).toBe(204)
+    const afterClear = yield* readConfigDoc(server, config)
+    expect(afterClear?.info.agents?.orchestrator?.experimental).toBeUndefined()
+    expect(afterClear?.info.agents?.orchestrator?.model).toMatchObject({ providerID: "opencode-go", model: "kimi-k3.1-pro" })
+    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).not.toContain('"experimental"')
   }),
 )
 

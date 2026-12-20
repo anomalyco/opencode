@@ -399,6 +399,21 @@ describe("OrchestratorPlugin", () => {
     }),
   )
 
+  it.effect("removes the built-in Go worker default when config sets subagent_model to inherit", () =>
+    Effect.gen(function* () {
+      const config = [
+        configDocument({
+          agents: { orchestrator: { experimental: { subagent_model: "inherit" } } },
+        }),
+      ]
+      const { agents } = yield* run({ models: () => [goKimi(), goWorker(), zenWorker()], config, withConfigAgent: true })
+      const agent = yield* agents.get(orchestrator)
+      if (agent === undefined) return yield* Effect.die("expected Orchestrator agent")
+      expect(agent.model).toEqual(Model.Ref.parse("opencode-go/kimi-k3.1-pro"))
+      expect(agent.experimental).toBeUndefined()
+    }),
+  )
+
   it.effect("lets experimental-only config adjust an existing built-in Orchestrator", () =>
     Effect.gen(function* () {
       const config = [

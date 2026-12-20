@@ -128,7 +128,7 @@ export class Info extends Schema.Class<Info>("Config.Info")({
 const AgentPatch = Schema.Struct({
   model: Schema.NullOr(ConfigModel.Short).pipe(optional),
   experimental: Schema.Struct({
-    subagent_model: Schema.NullOr(ConfigModel.Short).pipe(optional),
+    subagent_model: Schema.NullOr(Schema.Union([Schema.Literal("inherit"), ConfigModel.Short])).pipe(optional),
   }).pipe(optional),
 })
 

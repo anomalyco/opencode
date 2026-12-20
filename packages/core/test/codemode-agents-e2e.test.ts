@@ -11,6 +11,7 @@ import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Config } from "@opencode/core/config"
+import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -40,10 +41,12 @@ import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { Document, Info } from "@opencode/schema/config"
 import { VideoID } from "@opencode/schema/generate"
 import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Ref, Result, Schema, Stream } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
@@ -51,6 +54,7 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { noToolCalls, registerToolPlugin } from "./lib/tool"
+import { agentHost, host } from "./plugin/host"
 import { languageModel } from "../../ai/test/lib/model"
 
 const e2e = testEffect(Layer.empty)
@@ -482,6 +486,48 @@ return [worker, own, override]`,
       expect(children.find((child) => child.title === "A")?.model).toMatchObject(workerModel)
       expect(children.find((child) => child.title === "B")?.model).toMatchObject(ownModel)
       expect(children.find((child) => child.title === "C")?.model).toMatchObject(overrideModel)
+    }),
+  )
+
+  e2e.live("uses the session model for agent() when config resolves the caller's subagent model to inherit", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const workerModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("worker") })
+      const document = new Document({
+        type: "document",
+        info: Schema.decodeUnknownSync(Info)({
+          agents: { build: { experimental: { subagent_model: "inherit" } } },
+        }),
+      })
+      const pluginServices = yield* Effect.scoped(
+        Layer.build(
+          AppNodeBuilder.build(LayerNode.group([FSUtil.node, Global.node]), [
+            Global.node.replace(tempGlobalLayer),
+          ]),
+        ),
+      )
+      yield* Agent.Service.use((agents) =>
+        Effect.gen(function* () {
+          yield* agents.transform((editor) => {
+            editor.update(Agent.ID.make("build"), (agent) => {
+              agent.experimental = { subagent_model: workerModel }
+            })
+          })
+          yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+            Effect.provide(Config.testLayer([document])),
+            Effect.provide(pluginServices),
+          )
+        }),
+      ).pipe(Effect.provide(h.locations.get(h.location)))
+
+      yield* h.run(`return await agent("A", { agent: "reviewer" })`, {
+        reviewer: [TestLLM.text("A", "reviewer-done")],
+      })
+      const children = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(children.find((child) => child.title === "A")?.model).toMatchObject({
+        providerID: "test",
+        id: "build",
+      })
     }),
   )
 

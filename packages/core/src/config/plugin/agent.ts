@@ -107,14 +107,20 @@ export const Plugin = define({
             if (item.hidden !== undefined) agent.hidden = item.hidden
             if (item.color !== undefined) agent.color = item.color
             if (item.steps !== undefined) agent.steps = item.steps
-            if (item.experimental?.subagent_model !== undefined) {
-              const selection = item.experimental.subagent_model
+            const subagentModel = item.experimental?.subagent_model
+            if (subagentModel === "inherit") {
+              if (agent.experimental !== undefined) {
+                delete agent.experimental.subagent_model
+                if (Object.keys(agent.experimental).length === 0) agent.experimental = undefined
+              }
+            }
+            if (subagentModel !== undefined && subagentModel !== "inherit") {
               agent.experimental = {
                 ...agent.experimental,
                 subagent_model: {
-                  id: selection.model,
-                  providerID: selection.providerID,
-                  ...(selection.variant === undefined ? {} : { variant: selection.variant }),
+                  id: subagentModel.model,
+                  providerID: subagentModel.providerID,
+                  ...(subagentModel.variant === undefined ? {} : { variant: subagentModel.variant }),
                 },
               }
             }

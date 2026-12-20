@@ -39,6 +39,25 @@ function migrateV1(input: unknown) {
 }
 const defaultPermissions = Agent.Info.default(Agent.ID.make("test")).permissions
 
+test("migrates legacy agent experimental settings including inherit", () => {
+  const info = decode(
+    migrateV1({
+      agent: {
+        reviewer: {
+          prompt: "Review changes",
+          model: "legacy/old",
+          experimental: { subagent_model: "inherit" },
+        },
+      },
+    }),
+  )
+  expect(info.agents?.reviewer).toMatchObject({
+    system: "Review changes",
+    model: { providerID: "legacy", model: "old" },
+    experimental: { subagent_model: "inherit" },
+  })
+})
+
 test("ignores named agent color tokens", () => {
   expect(decode({ agents: { reviewer: { description: "Reviews", color: "warning" } } }).agents?.reviewer).toEqual({
     description: "Reviews",
@@ -370,6 +389,31 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
         { action: "edit", resource: "*", effect: "allow" },
       ])
       expect(yield* agents.get(Agent.ID.make("removed"))).toBeUndefined()
+    }),
+  )
+
+  it.effect("removes an earlier subagent model default when config sets inherit", () =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const reviewer = Agent.ID.make("reviewer")
+      yield* agents.transform((editor) =>
+        editor.update(reviewer, (agent) => {
+          agent.mode = "subagent"
+          agent.experimental = { subagent_model: Model.Ref.parse("opencode-go/deepseek-v4.1-flash") }
+        }),
+      )
+      const entries = [
+        new Document({
+          type: "document",
+          info: decode({ agents: { reviewer: { experimental: { subagent_model: "inherit" } } } }),
+        }),
+      ]
+      yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+        Effect.provide(Config.testLayer(entries)),
+      )
+      const info = yield* agents.get(reviewer)
+      expect(info?.experimental).toBeUndefined()
+      expect(info).toMatchObject({ mode: "subagent" })
     }),
   )
 

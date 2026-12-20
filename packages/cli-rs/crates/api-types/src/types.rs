@@ -14097,10 +14097,41 @@ pub struct ConfigEntryDocumentInfoAgentsValueRequest {
     pub body: Option<IndexMap<String, serde_json::Value>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel {
+    String(String),
+    String2(ConfigModelShort),
+    Object(ConfigEntryDocumentInfoModelObject),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String2(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoAgentsValueExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subagent_model: Option<ConfigEntryDocumentInfoModel>,
+    pub subagent_model: Option<ConfigEntryDocumentInfoAgentsValueExperimentalSubagentModel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -15180,7 +15211,7 @@ pub type ConfigShellsOutput = Vec<ConfigShellOption>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalConfigUpdateInputAgentsValueExperimental {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
-    pub subagent_model: Option<Option<ConfigModelShort>>,
+    pub subagent_model: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

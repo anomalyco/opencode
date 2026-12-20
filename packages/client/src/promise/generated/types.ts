@@ -3006,7 +3006,7 @@ export type ConfigEntry =
             steps?: number
             disabled?: boolean
             experimental?: {
-              subagent_model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
+              subagent_model?: "inherit" | ConfigModelShort | { providerID: string; model: string; variant?: string }
             }
             permissions?: PermissionRuleset
           }
@@ -5962,7 +5962,7 @@ export type ExperimentalConfigUpdateInput = {
     | {
         readonly [x: string]: {
           readonly model?: string | null
-          readonly experimental?: { readonly subagent_model?: string | null }
+          readonly experimental?: { readonly subagent_model?: "inherit" | string | null }
         }
       }
     | undefined

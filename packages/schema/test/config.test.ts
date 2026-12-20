@@ -247,4 +247,23 @@ describe("Config.Patch", () => {
     expect(() => decode({ agents: { orchestrator: { experimental: { subagent_model: "bad" } } } })).toThrow()
     expect(() => decode({ experimental: { orchestrator: "yes" } })).toThrow()
   })
+
+  test("accepts inherit as a subagent model in config and patches", () => {
+    const info = Schema.decodeUnknownSync(Config.Info)({
+      agents: { orchestrator: { experimental: { subagent_model: "inherit" } } },
+    })
+    expect(info.agents?.orchestrator?.experimental?.subagent_model).toBe("inherit")
+    expect(Schema.encodeSync(Config.Info)(info)).toEqual({
+      agents: { orchestrator: { experimental: { subagent_model: "inherit" } } },
+    })
+
+    const decodePatch = Schema.decodeUnknownSync(Config.Patch)
+    const set = decodePatch({ agents: { orchestrator: { experimental: { subagent_model: "inherit" } } } })
+    expect(set.agents?.orchestrator?.experimental?.subagent_model).toBe("inherit")
+    expect(Schema.encodeSync(Config.Patch)(set)).toEqual({
+      agents: { orchestrator: { experimental: { subagent_model: "inherit" } } },
+    })
+    const clear = decodePatch({ agents: { orchestrator: { experimental: { subagent_model: null } } } })
+    expect(clear.agents?.orchestrator?.experimental?.subagent_model).toBeNull()
+  })
 })
