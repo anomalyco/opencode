@@ -206,9 +206,7 @@ pub(super) fn fold_bracket_cached(
     wrap_code: bool,
     compute: impl FnOnce() -> Option<(f32, f32)>,
 ) -> Option<(f32, f32)> {
-    let Some(h) = HOOKS.get() else {
-        return None;
-    };
+    let h = HOOKS.get()?;
     let mut compute = Some(compute);
     let mut run = || compute.take().and_then(|f| f());
     (h.fold_bracket_cached)(hash, len, wrap_code, &mut run)
@@ -238,19 +236,114 @@ pub(super) fn lines_with_scan(
     super::plain_lines(text, width)
 }
 
+fn has_over_hard_lines(trimmed: &str) -> bool {
+    trimmed.bytes().filter(|&b| b == b'\n').nth(OVER - 1).is_some()
+}
+
+fn is_atx_heading(line: &str) -> bool {
+    let rest = line.trim_start_matches(' ');
+    let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+    (1..=6).contains(&hashes)
+        && rest.as_bytes().get(hashes).is_none_or(|&b| b == b' ' || b == b'\t')
+}
+
+fn is_list_or_quote(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    if rest.starts_with('>')
+        || rest.starts_with("- ")
+        || rest.starts_with("* ")
+        || rest.starts_with("+ ")
+    {
+        return true;
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && matches!(rest.as_bytes().get(digits).copied(), Some(b'.' | b')'))
+}
+
+fn is_fence(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    if let Some(after) = rest.strip_prefix("```") {
+        return !after.trim_start_matches('`').contains('`');
+    }
+    rest.starts_with("~~~")
+}
+
+fn char_units(c: char) -> usize {
+    if !c.is_ascii() || c.is_ascii_uppercase() || matches!(c, 'm' | 'w' | '@' | '%') {
+        return 2;
+    }
+    1
+}
+
+fn line_units(line: &str, cap: usize) -> usize {
+    if line.len().div_ceil(4) > cap {
+        return cap.saturating_add(1);
+    }
+    let mut units = 0usize;
+    for c in line.chars() {
+        units = units.saturating_add(char_units(c));
+        if units > cap {
+            return units;
+        }
+    }
+    units
+}
+
+fn estimate_markdown_lines(trimmed: &str, width: f32) -> usize {
+    if trimmed.is_empty() || !width.is_finite() || width <= 0.0 {
+        return 0;
+    }
+    // Conservative upper-bound unit width (`0.6 * em`, matching `CODE.size * 0.6` in
+    // `user_markdown/height.rs`; `2` units for wide ASCII and non-ASCII/CJK/emoji) so `cpl` is a
+    // lower bound on characters per line and wrapped bold/CJK/heading lines are never missed.
+    let cell_w = (crate::style::bubble_font(true).size.max(1.0) * 0.6).max(1.0);
+    let cpl = ((width / cell_w).floor() as usize).max(1);
+    let unit_cap = cpl.saturating_mul(OVER.saturating_add(1));
+    let mut est = 0usize;
+    let mut in_fence = false;
+    for line in trimmed.split('\n') {
+        if is_fence(line) {
+            in_fence = !in_fence;
+            est = est.saturating_add(2);
+        } else if in_fence {
+            est = est.saturating_add(line_units(line, unit_cap).div_ceil(cpl).max(1));
+        } else if line.trim().is_empty() {
+            est = est.saturating_add(1);
+        } else {
+            let wrapped = line_units(line, unit_cap).div_ceil(cpl).max(1);
+            let add = if is_atx_heading(line) || line.contains('|') {
+                wrapped.saturating_mul(2)
+            } else if is_list_or_quote(line) {
+                wrapped.saturating_add(1)
+            } else {
+                wrapped
+            };
+            est = est.saturating_add(add);
+        }
+        if est > OVER {
+            return est;
+        }
+    }
+    est
+}
+
 fn may_fold_unloaded(shown: &str, viewport: f32, quotes: bool) -> bool {
     let trimmed = shown.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let width = super::text_width(viewport, quotes);
+    if !width.is_finite() || width <= 0.0 {
+        return has_over_hard_lines(trimmed);
+    }
     let scan = crate::user_markdown::scan_str(shown);
-    if scan.is_active() && scan.has_block() {
+    if !scan.is_active() {
+        return super::plain_lines(shown, width) > OVER;
+    }
+    if scan.has_mermaid() || scan.has_media() {
         return true;
     }
-    if trimmed.len() <= 30 * OVER {
-        return trimmed.split('\n').count() > OVER;
-    }
-    if scan.is_active() {
-        return true;
-    }
-    super::plain_lines(shown, super::text_width(viewport, quotes)) > OVER
+    estimate_markdown_lines(trimmed, width) > OVER
 }
 
 #[allow(clippy::too_many_arguments)]
