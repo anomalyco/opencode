@@ -458,8 +458,8 @@ fn header_in_with_toggle(
         .child(actions)
         .children(scope.is_empty().then(|| el().key(ANCHOR).size(0.0, 28.0).pin(None, Some(10.0), Some(inset_end), None)));
     let bar = if super::chrome::chrome().sidebar_header() { bar.window_drag_thresholded() } else { bar };
-    // Mounted as a pinned top overlay sibling of `timeline-area` (while `header-sticky-spacer`
-    // holds `.sticky_top(0.0)` inside the scroll view for `below_sticky` fade and 48 pt clearance).
+    // Mounted as a pinned top overlay sibling of `timeline-area` (while non-sticky `header-spacer`
+    // holds 48 pt clearance inside `scroll-{id}`; clamped sticky headers carry their own backdrop).
     bar
 }
 

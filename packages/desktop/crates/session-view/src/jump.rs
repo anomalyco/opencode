@@ -591,10 +591,10 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         );
     }
     scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
-    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header. Only when a sticky
-    // disclosure header is physically clamped at the top edge does `timeline_with_top` swap to a
-    // sticky-exempt `ScrollFade::below_sticky()` inside `scroll-{id}`; otherwise this stationary
-    // sibling overlay stays `PoseOnly`-safe while offscreen disclosures remain expanded.
+    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header. Hidden while a
+    // sticky disclosure header is clamped at the top edge so it does not wash over the header;
+    // clamped headers carry their own opaque `p.bg_base` backdrop and `stuck_shadow` or `pad`,
+    // keeping `scroll-{id}` free of `ScrollFade` while offscreen disclosures remain expanded.
     let fade_top = top > 0.0 && !s.ends().recall.marks(id).has_clamped_sticky();
     // A lifted image paints above the overlay. Let it inherit the ramp until it lands,
     // then return to the fixed overlay so scrolling can reuse the retained layer.
