@@ -39,7 +39,7 @@ const CTX = {
   BRACE_FN_EXPR: 7,
   TEMPLATE: 8,
 }
-const MOD = { NONE: 0, IMPORT: 1, EXPORT: 2, CLAUSE: 3, EXPECT_FROM: 4, FROM: 5 }
+const MOD = { NONE: 0, IMPORT: 1, EXPORT: 2, CLAUSE: 3, EXPECT_FROM: 4, FROM: 5, AS: 6 }
 const REGEX_KEYWORDS = new Set(
   "await case debugger default delete do else extends in instanceof new return throw typeof void yield".split(" "),
 )
@@ -290,9 +290,9 @@ function minifyJs(src) {
     if (c === 34 || c === 39) {
       const j = scanString(src, i, c)
       const isModuleSpec = stack.length === 0 && (modState === MOD.IMPORT || modState === MOD.FROM)
-      const keepClause = stack.length === 0 && modState === MOD.CLAUSE && prevWord === "as"
+      const isAsAlias = stack.length === 0 && modState === MOD.AS
       emit(src.slice(i, j), isModuleSpec, false)
-      if (keepClause) modState = MOD.CLAUSE
+      if (isAsAlias) modState = MOD.EXPECT_FROM
       i = j
       continue
     }
@@ -328,7 +328,9 @@ function minifyJs(src) {
       const wasPrevWord = prevWord
       const wasMod = stack.length === 0 ? modState : MOD.NONE
       emit(word, false, false)
-      if (!wasAfterDot) {
+      if (!wasAfterDot && wasMod === MOD.AS) {
+        modState = MOD.EXPECT_FROM
+      } else if (!wasAfterDot) {
         const isFnExpr =
           (word === "function" || word === "class") &&
           (wasBraceIsObj || wasAfterArrow || (word === "function" && wasAsyncExpr)) &&
@@ -371,10 +373,8 @@ function minifyJs(src) {
           if (word === "import") modState = MOD.IMPORT
           else if (word === "export") modState = MOD.EXPORT
           else if (wasMod === MOD.IMPORT) modState = MOD.CLAUSE
-          else if (wasMod === MOD.CLAUSE) {
-            modState = word === "from" && wasPrevWord !== "as" ? MOD.FROM : MOD.CLAUSE
-            if (word === "as") prevWord = "as"
-          } else if (wasMod === MOD.EXPECT_FROM && word === "from") modState = MOD.FROM
+          else if (wasMod === MOD.CLAUSE) modState = word === "from" ? MOD.FROM : word === "as" ? MOD.AS : MOD.CLAUSE
+          else if (wasMod === MOD.EXPECT_FROM && word === "from") modState = MOD.FROM
         }
       }
       i = j
