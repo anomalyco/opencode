@@ -347,15 +347,15 @@ pub trait PickerHost: Sized + 'static {
         // Nothing picked here: the session goes on with its own model and effort. The Model
         // favorites composer shows a session on its model's default effort at the model's
         // starting effort (`with_inherited`), which is only a label and never switches it.
-        // An accepted switch still awaiting its `session.model.selected` echo (`last_switched`)
-        // is what the session runs with next, not the stale `running_model`.
+        // A switch awaiting its `session.model.selected` echo (`last_switched`) is preserved when
+        // nothing new is picked, while `model_matches` still compares against `running_model` so a
+        // failed switch (where `last_switched` was recorded before acceptance) is retried.
         let switched = pk.last_switched.get(&scope);
-        let current = switched.or(running_model);
-        let wanted = match current {
+        let wanted = match switched.or(running_model) {
             Some(cur) if !has_override => cur.clone(),
             _ => picked.model,
         };
-        let model_matches = current.is_some_and(|cur| super::same_model(cur, &wanted));
+        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &wanted));
         let lag = switched.is_some_and(|last| !super::same_model(last, &wanted));
         let model = (agent.is_some() || self.picker_reverted() || !model_matches || lag)
             .then_some(wanted)
