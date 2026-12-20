@@ -1,0 +1,756 @@
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("switcher")]`) for
+//! `opencode-feature-switcher` (unified Search / Command Palette, shared session search index
+//! driver, and Project / Worktree / Branch switcher).
+//!
+//! Lightweight helpers and data (`app.session_search: SessionSearch` invalidation/version,
+//! `encode`, `parse_session_id`, `snippet_line_parts`, `OVERLAY_ID`, `PROJECT_OVERLAY_ID`,
+//! `ARCHIVED_SEARCH_ID`, `SwitcherMode`, `SwitcherPhase`, and `WorktreePick`) remain in
+//! `main.wasm`. `SWITCHER` and `PROJECT_SWITCHER` remain registered in `StateSlots` at startup
+//! (matching `CONNECT` and `SETTINGS_SCREEN` / `SETTINGS_PAGES`) because untouched callers across
+//! `apps/desktop` (including `session/timeline/{fork,message_nav}.rs`, `fulltext.rs`,
+//! `type_to_compose.rs`, `shown.rs`, and `moves.rs`) read them via panicking `StateSlots::get` or
+//! `SwitcherHost::switcher_mut`; `PALETTE_COMMANDS_CACHE` and `REMOTE_SEEDS_CACHE` are inserted
+//! lazily when this chunk initializes, and no `dyn SwitcherHost` or `dyn ProjectSwitcherHost`
+//! vtable is referenced from `main.wasm`.
+//!
+//! On native desktop and unsplit `-Dev` web builds, [`ready_module`] returns the eagerly built
+//! `Copy` vtable synchronously in zero frames.
+
+// `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
+// `link_section` / `extern "C"` glue under `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use std::sync::OnceLock;
+
+use opencode_feature_switcher::{Scope, SwitcherMode, project};
+use opencode_kernel::Slot;
+use rune::split::{SplitSlot, slot};
+use rune::{Cx, El, KeyEvent, Tx, Waker};
+use session_view::palette::Pal;
+
+use super::project_switcher::PROJECT_SWITCHER;
+use super::switcher::SWITCHER;
+use crate::App;
+use crate::surfaces::split::LoadPhase;
+
+/// Per-window split slot and pending open state for the `switcher` Wasm chunk (`0` new `App` fields).
+pub(crate) static SWITCHER_SPLIT: Slot<SwitcherSplit> = Slot::new_untracked_mut();
+
+/// Which modal dialog in the `switcher` split chunk a lifecycle hook addresses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Switcher,
+    Project,
+}
+
+/// Interactive `project_switcher` entrypoint dispatched with a transaction.
+pub(crate) enum ProjectAction<'a> {
+    Toggle,
+    Worktrees(&'a str),
+    WorktreeDialog { project: &'a str, omit: String },
+    DrillWorktrees(&'a str),
+    GitLocation(bool),
+}
+
+/// `Copy` vtable of plain function pointers returned across `#[rune::split("switcher")]`.
+#[derive(Clone, Copy)]
+pub(crate) struct SwitcherModule {
+    init_state: fn(&mut App),
+    open_now: fn(&mut App, Target),
+    open_mode: fn(&mut App, SwitcherMode, &mut Tx),
+    close: fn(&mut App, bool, Target),
+    close_with_tx: fn(&mut App, bool, &mut Tx, Target),
+    key: fn(&mut App, &KeyEvent, &mut Tx, Target) -> bool,
+    render: fn(&App, &Pal, &Cx<App>, Target) -> [El; 2],
+    project_action: fn(&mut App, ProjectAction<'_>, &mut Tx),
+    restore_replied: fn(&mut App, String, bool, &str, &mut Tx),
+    poll: fn(&mut App, &mut Tx, bool) -> bool,
+    poll_project: fn(&mut App) -> bool,
+    poll_session_search: fn(&mut App, f64, &mut Tx) -> bool,
+    rest_session_search: fn(&mut App),
+    find_sessions: fn(&App, Scope, &str, usize) -> Vec<(i32, i64, Box<str>)>,
+    session_search_building: fn(&App) -> bool,
+    #[cfg(target_arch = "wasm32")]
+    blur: fn(&mut App, Target) -> bool,
+}
+
+/// Per-window loader slot, deferred open request, and wake state stored in [`SWITCHER_SPLIT`].
+pub(crate) struct SwitcherSplit {
+    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    slot: SplitSlot<SwitcherModule>,
+    waker: Option<Waker>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    lazy: lazy::State,
+    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    phase: LoadPhase,
+}
+
+impl Default for SwitcherSplit {
+    fn default() -> Self {
+        Self {
+            slot: slot(load_switcher_module),
+            waker: None,
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            lazy: lazy::State::default(),
+            phase: LoadPhase::Idle,
+        }
+    }
+}
+
+#[rune::split("switcher")]
+pub(crate) async fn load_switcher_module() -> SwitcherModule {
+    build_module()
+}
+
+fn open_mode_impl(s: &mut App, mode: SwitcherMode, tx: &mut Tx) {
+    match mode {
+        SwitcherMode::All => opencode_feature_switcher::open_file_search(s, tx),
+        SwitcherMode::Sessions => opencode_feature_switcher::open_session_search(s, tx),
+        SwitcherMode::Commands => opencode_feature_switcher::open_command_search(s, tx),
+        SwitcherMode::QuickOpen => opencode_feature_switcher::open_quick_open(s, tx),
+        SwitcherMode::Archived => opencode_feature_switcher::open_archived_search(s, tx),
+    }
+}
+
+fn project_action_impl(s: &mut App, action: ProjectAction<'_>, tx: &mut Tx) {
+    match action {
+        ProjectAction::Toggle => project::toggle(s, tx),
+        ProjectAction::Worktrees(id) => project::open_worktrees(s, id, tx),
+        ProjectAction::WorktreeDialog { project: id, omit } => project::open_worktree_dialog(s, id, omit, tx),
+        ProjectAction::DrillWorktrees(id) => project::drill_worktrees(s, id, tx),
+        ProjectAction::GitLocation(base) => project::open_git_location(s, base, tx),
+    }
+}
+
+fn build_module() -> SwitcherModule {
+    SwitcherModule {
+        init_state: init_state_impl,
+        open_now: |s, t| match t { Target::Switcher => opencode_feature_switcher::open(s), Target::Project => project::open(s) },
+        open_mode: open_mode_impl,
+        close: |s, r, t| match t { Target::Switcher => opencode_feature_switcher::close(s, r), Target::Project => project::close(s, r) },
+        close_with_tx: |s, r, tx, t| match t { Target::Switcher => opencode_feature_switcher::close_with_tx(s, r, tx), Target::Project => project::close_with_tx(s, r, tx) },
+        key: |s, ev, tx, t| match t { Target::Switcher => opencode_feature_switcher::key(s, ev, tx), Target::Project => project::key(s, ev, tx) },
+        render: |s, p, cx, t| match t { Target::Switcher => opencode_feature_switcher::view(s, p, cx), Target::Project => project::view(s, p, cx) },
+        project_action: project_action_impl,
+        restore_replied: |s, id, ok, why, tx| opencode_feature_switcher::restore_replied(s, id, ok, why, tx),
+        poll: |s, tx, local| opencode_feature_switcher::poll(s, tx, local),
+        poll_project: |s| project::poll(s),
+        poll_session_search: |s, now, tx| opencode_feature_switcher::poll_session_search(s, now, tx),
+        rest_session_search: |s| opencode_feature_switcher::rest_session_search(s),
+        find_sessions: |s, scope, q, limit| opencode_feature_switcher::find_sessions(s, scope, q, limit),
+        session_search_building: |s| opencode_feature_switcher::session_search_building(s),
+        #[cfg(target_arch = "wasm32")]
+        blur: blur_impl,
+    }
+}
+
+fn init_state_impl(s: &mut App) {
+    super::switcher::init_caches(s);
+    if let Some(waker) = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| st.waker.clone()) {
+        s.kernel.slots.get_mut(&SWITCHER).set_waker(waker);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn blur_impl(s: &mut App, target: Target) -> bool {
+    match target {
+        Target::Switcher if s.kernel.slots.try_untracked(&SWITCHER).is_some_and(|sw| sw.search.focused) => {
+            s.kernel.slots.try_get_mut(&SWITCHER).is_some_and(|sw| { sw.search.focused = false; true })
+        }
+        Target::Project if s.kernel.slots.try_untracked(&PROJECT_SWITCHER).is_some_and(|ps| ps.search.focused) => {
+            s.kernel.slots.try_get_mut(&PROJECT_SWITCHER).is_some_and(|ps| { ps.search.focused = false; true })
+        }
+        Target::Switcher | Target::Project => false,
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+fn eager_module() -> SwitcherModule {
+    static MOD: OnceLock<SwitcherModule> = OnceLock::new();
+    *MOD.get_or_init(build_module)
+}
+
+/// Wires the window waker (and, on split `wasm32`, a `jobs.poll`-backed poll wake so chunk
+/// completion and deadlines run even when `switcher.poll` is gated by `SKIP_SWITCHER_IDLE`).
+pub(crate) fn setup_waker(s: &mut App, w: Waker) {
+    rune::split::set_stale_build_waker(w.clone());
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    lazy::setup_waker(s, w);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
+        st.waker = Some(w.clone());
+        st.slot.set_waker(w);
+        (eager_module().init_state)(s);
+        s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT).phase = LoadPhase::Initialized;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn ready_module(s: &App) -> Option<SwitcherModule> {
+    let st = s.kernel.slots.try_untracked(&SWITCHER_SPLIT)?;
+    (st.phase == LoadPhase::Initialized).then(|| st.slot.value().copied()).flatten()
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn ready_module(_s: &App) -> Option<SwitcherModule> {
+    Some(eager_module())
+}
+
+fn direct_open(s: &App, target: Target) -> bool {
+    match target {
+        Target::Switcher => s.kernel.slots.get(&SWITCHER).is_open(),
+        Target::Project => s.kernel.slots.get(&PROJECT_SWITCHER).is_open(),
+    }
+}
+
+pub(crate) fn is_open(s: &App, target: Target) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { direct_open(s, target) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let split = s.kernel.slots.get(&SWITCHER_SPLIT);
+        if split.phase == LoadPhase::Initialized { direct_open(s, target) } else { split.lazy.pending_target() == Some(target) }
+    }
+}
+
+pub(crate) fn render(s: &App, cx: &mut Cx<App>, target: Target) -> Vec<El> {
+    if let Some(m) = ready_module(s) {
+        return if direct_open(s, target) { (m.render)(s, &crate::palette::pal(s.dark(cx)), cx, target).into() } else { Vec::new() };
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { lazy::render_pending_modal(s, cx, target) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { Vec::new() }
+}
+
+pub(crate) fn dismiss(s: &mut App, tx: &mut Tx, target: Target) {
+    tx.instant();
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (eager_module().close_with_tx)(s, true, tx, target);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = ready_module(s) { (m.close_with_tx)(s, true, tx, target); } else { lazy::cancel_pending(s, target, true, Some(tx)); }
+}
+
+pub(crate) fn open_now(s: &mut App, target: Target) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (eager_module().open_now)(s, target);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = ready_module(s) { (m.open_now)(s, target); } else { lazy::request_open(s, lazy::PendingKind::OpenNow(target), None); }
+}
+
+pub(crate) fn open_mode(s: &mut App, mode: SwitcherMode, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (eager_module().open_mode)(s, mode, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = ready_module(s) { (m.open_mode)(s, mode, tx); } else { tx.instant(); lazy::request_open(s, lazy::PendingKind::Switcher(mode), Some(tx)); }
+}
+
+pub(crate) fn close(s: &mut App, restore: bool, target: Target) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (eager_module().close)(s, restore, target);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = ready_module(s) { (m.close)(s, restore, target); } else { lazy::cancel_pending(s, target, restore, None); }
+}
+
+pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, target: Target) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (eager_module().key)(s, ev, tx, target) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { ready_module(s).map_or_else(|| lazy::key(s, ev, tx, target), |m| (m.key)(s, ev, tx, target)) }
+}
+
+pub(crate) fn project_action(s: &mut App, action: ProjectAction<'_>, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (eager_module().project_action)(s, action, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = ready_module(s) { (m.project_action)(s, action, tx); } else { lazy::project_action(s, action, tx); }
+}
+
+pub(crate) fn switcher_restore_replied(s: &mut App, id: String, ok: bool, why: &str, tx: &mut Tx) {
+    if let Some(m) = ready_module(s) { (m.restore_replied)(s, id, ok, why, tx); }
+}
+
+pub(crate) fn poll_switcher(s: &mut App, tx: &mut Tx, local_answers: bool) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (eager_module().poll)(s, tx, local_answers) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let mut changed = lazy::poll(s, tx) | local_answers;
+        if let Some(m) = ready_module(s) { changed |= (m.poll)(s, tx, local_answers); }
+        changed
+    }
+}
+
+pub(crate) fn poll_session_search(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (eager_module().poll_session_search)(s, now, tx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let mut changed = lazy::poll(s, tx);
+        if let Some(m) = ready_module(s) { changed |= (m.poll_session_search)(s, now, tx); }
+        else if super::switcher::is_search_open(s) || s.session_search.has_pending_work() { lazy::ensure_loaded(s, tx); }
+        changed
+    }
+}
+
+pub(crate) fn rest_session_search(s: &mut App) {
+    if let Some(m) = ready_module(s) { (m.rest_session_search)(s); }
+}
+
+pub(crate) fn find_sessions(s: &App, scope: Scope, q: &str, limit: usize) -> Vec<(i32, i64, Box<str>)> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (eager_module().find_sessions)(s, scope, q, limit) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = ready_module(s) { return (m.find_sessions)(s, scope, q, limit); }
+        let st = s.kernel.slots.get(&SWITCHER_SPLIT);
+        if st.phase == LoadPhase::Idle && st.slot.is_idle() && !q.trim().is_empty() { s.later(Box::new(lazy::ensure_loaded)); }
+        Vec::new()
+    }
+}
+
+pub(crate) fn session_search_building(s: &App) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (eager_module().session_search_building)(s) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { ready_module(s).map_or_else(|| !s.kernel.slots.get(&SWITCHER_SPLIT).phase.is_failed(), |m| (m.session_search_building)(s)) }
+}
+
+pub(crate) fn poll_project_switcher(s: &mut App) -> bool {
+    ready_module(s).is_some_and(|m| (m.poll_project)(s))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn blur(s: &mut App, target: Target) -> bool {
+    ready_module(s).is_some_and(|m| (m.blur)(s, target))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod lazy {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use opencode_feature_switcher::{OVERLAY_ID, PROJECT_OVERLAY_ID, SwitcherMode};
+    use opencode_i18n::t;
+    use opencode_kernel::{AppEnv, AppOverlays};
+    use rune::lazy::{LazyError, LazyView};
+    use rune::split::SplitError;
+    use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker, col, row, text};
+    use rune_kit::ButtonVariant;
+    use session_view::dialog::DialogSize;
+    use session_view::palette::Pal;
+
+    use super::{ProjectAction, SWITCHER_SPLIT, SwitcherModule, Target, dismiss, open_mode, ready_module};
+    use crate::jobs::Apply;
+    use crate::keymap::Bind;
+    use crate::palette::kit;
+    use crate::surfaces::split::{
+        ActionOrigin, LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale, toast_load_failure, wake_app,
+    };
+    use crate::widgets::{self, DialogKind, Fit};
+    use crate::{App, Route};
+
+    #[derive(Default)]
+    pub(super) struct State {
+        schedule_poll: Option<Waker>,
+        armed_wake_bits: Option<u64>,
+        pending_open: Option<PendingOpen>,
+        explicit_request: bool,
+        failure_toast_shown: bool,
+    }
+
+    impl State {
+        pub(super) fn pending_target(&self) -> Option<Target> { self.pending_open.as_ref().map(|p| p.kind.target()) }
+    }
+
+    pub(super) enum PendingKind {
+        OpenNow(Target),
+        Switcher(SwitcherMode),
+        ToggleProject,
+        Worktrees(String),
+        WorktreeDialog { project: String, omit: String },
+        GitLocation(bool),
+    }
+
+    impl PendingKind {
+        const fn target(&self) -> Target {
+            match self {
+                Self::OpenNow(target) => *target,
+                Self::Switcher(_) => Target::Switcher,
+                Self::ToggleProject | Self::Worktrees(_) | Self::WorktreeDialog { .. } | Self::GitLocation(_) => Target::Project,
+            }
+        }
+
+        const fn switcher_mode(&self) -> Option<SwitcherMode> {
+            match self { Self::OpenNow(Target::Switcher) => Some(SwitcherMode::All), Self::Switcher(mode) => Some(*mode), _ => None }
+        }
+    }
+
+    struct PendingOpen {
+        origin: ActionOrigin,
+        route: Route,
+        nav_index: usize,
+        settings_open: bool,
+        kind: PendingKind,
+        restore_composer: bool,
+        restore_focus: Option<String>,
+    }
+
+    impl PendingOpen {
+        fn origin_valid(&self, s: &App, tracked: bool) -> bool {
+            let same_route = if tracked { *s.route == self.route } else { *Tracked::untracked(&s.route) == self.route };
+            let nav_index = if tracked { s.nav.index() } else { Tracked::untracked(&s.nav).index() };
+            let settings_open = if tracked {
+                s.settings_open()
+            } else {
+                s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open())
+            };
+            if !self.origin.matches_server(s) || !same_route || nav_index != self.nav_index || settings_open != self.settings_open {
+                return false;
+            }
+            if !tracked { return true; }
+            matches!(&*s.source, crate::Source::Live { .. }) == self.origin.server.is_some()
+                && self.origin.server.as_ref().is_none_or(|k| crate::servers::runtime::same_peer_key(k, crate::servers::runtime::active(s)))
+        }
+    }
+
+    const fn overlay_id(target: Target) -> &'static str {
+        match target { Target::Switcher => OVERLAY_ID, Target::Project => PROJECT_OVERLAY_ID }
+    }
+
+    fn meta(target: Target) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+        match target {
+            Target::Switcher => ("switcher", "switcher-split-dialog", "switcher-split-region", t!("command.session.search"), "Search"),
+            Target::Project => ("project-switcher", "project-switcher-split-dialog", "project-switcher-split-region", t!("session.new.project.search"), "Project switcher"),
+        }
+    }
+
+    pub(super) fn setup_waker(s: &mut App, w: Waker) {
+        let queued = Arc::new(AtomicBool::new(false));
+        let deliver = Mutex::new(s.deliverer());
+        let schedule: Waker = Arc::new(move || {
+            if queued.swap(true, Ordering::AcqRel) { return; }
+            let clear = Arc::clone(&queued);
+            let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| { clear.store(false, Ordering::Release); poll(app, tx); });
+            match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
+        });
+        let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
+        st.waker = Some(w);
+        st.lazy.schedule_poll = Some(Arc::clone(&schedule));
+        st.slot.set_waker(schedule);
+    }
+
+    fn pending_target(s: &App) -> Option<Target> {
+        s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| st.lazy.pending_target())
+    }
+
+    fn schedule_poll_now(s: &App) {
+        if let Some(schedule) = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) {
+            schedule();
+        } else {
+            s.later(Box::new(|app: &mut App, tx: &mut Tx| { poll(app, tx); }));
+        }
+    }
+
+    fn sync_wake_timer(s: &mut App, now: f64) {
+        let arm = {
+            let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) else { return };
+            match st.slot.next_wake_at() {
+                Some(due) if due.is_finite() && st.lazy.armed_wake_bits != Some(due.to_bits()) => {
+                    st.lazy.armed_wake_bits = Some(due.to_bits());
+                    st.lazy.schedule_poll.clone().map(|schedule| (due, schedule))
+                }
+                Some(due) if due.is_finite() => None,
+                _ => { st.lazy.armed_wake_bits = None; None }
+            }
+        };
+        let (Some((due, schedule)), Some(window)) = (arm, web_sys::window()) else { return };
+        let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
+        let promise = js_sys::Promise::new(&mut |resolve, _| {
+            if let Ok(st) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
+                && let Ok(st_fn) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(st)
+                && st_fn.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
+            {
+                return;
+            }
+            if resolve.call0(&wasm_bindgen::JsValue::UNDEFINED).is_err() {}
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            match wasm_bindgen_futures::JsFuture::from(promise).await { Ok(_) | Err(_) => {} }
+            schedule();
+        });
+    }
+
+    fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
+        let (changed, settled, need_later) = {
+            let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
+            st.lazy.explicit_request |= explicit;
+            let mut changed = false;
+            match st.phase {
+                LoadPhase::Idle => { st.phase = LoadPhase::Requested { retry: false }; changed = true; }
+                LoadPhase::Failed { .. } if allow_retry => {
+                    st.lazy.failure_toast_shown = false;
+                    st.lazy.armed_wake_bits = None;
+                    st.phase = LoadPhase::Requested { retry: true };
+                    changed = true;
+                }
+                _ => {}
+            }
+            let mut need_later = false;
+            if let LoadPhase::Requested { retry } = st.phase {
+                match tx.as_deref_mut() {
+                    Some(tx) if st.slot.is_idle() => changed |= st.slot.load(tx),
+                    Some(tx) if retry && st.slot.is_failed() => { st.phase = LoadPhase::Requested { retry: false }; changed |= st.slot.retry(tx); }
+                    Some(_) => {}
+                    None => need_later = true,
+                }
+            }
+            (changed, st.slot.value().is_some() || st.slot.is_failed(), need_later)
+        };
+        if changed { s.kernel.slots.touch(&SWITCHER_SPLIT); }
+        if need_later {
+            schedule_poll_now(s);
+        } else if let Some(tx) = tx {
+            if settled { poll(s, tx); } else { sync_wake_timer(s, tx.clock()); if changed { wake_app(s); } }
+        }
+    }
+
+    pub(super) fn ensure_loaded(s: &mut App, tx: &mut Tx) {
+        if ready_module(s).is_none() { request_load(s, false, false, Some(tx)); }
+    }
+
+    pub(super) fn request_open(s: &mut App, kind: PendingKind, tx: Option<&mut Tx>) {
+        let target = kind.target();
+        let return_focus = tx.as_deref().and_then(|t| t.focused()).map(str::to_owned)
+            .filter(|k| !matches!(k.as_str(), "switcher-input" | "project-switcher-input"));
+        let (composer_focused, search_focused) = (Tracked::untracked(&s.composer).focused, Tracked::untracked(&s.search).focused);
+        let picker_open = target == Target::Project && s.composer_ext.pickers.open().is_some();
+        let (origin, route, nav_index) = (ActionOrigin::capture(s), Tracked::untracked(&s.route).clone(), Tracked::untracked(&s.nav).index());
+        let settings_open = s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open());
+        let (prev_target, overlay_focus) = {
+            let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
+            let prev = st.lazy.pending_open.take();
+            let prev_target = prev.as_ref().map(|p| p.kind.target());
+            let restore_composer = composer_focused || picker_open || prev.as_ref().is_some_and(|p| p.restore_composer);
+            let restore_focus = prev.and_then(|p| p.restore_focus).or(return_focus);
+            let overlay_focus = restore_focus.clone();
+            st.lazy.pending_open = Some(PendingOpen { origin, route, nav_index, settings_open, kind, restore_composer, restore_focus });
+            (prev_target, overlay_focus)
+        };
+        if composer_focused { s.composer.focused = false; }
+        if search_focused { s.search.focused = false; }
+        s.kernel.slots.touch(&SWITCHER_SPLIT);
+        if let Some(prev) = prev_target && prev != target { AppOverlays::on_overlay_closed(s, overlay_id(prev)); }
+        if prev_target != Some(target) { AppOverlays::on_overlay_opened(s, overlay_id(target), overlay_focus); }
+        request_load(s, true, true, tx);
+    }
+
+    fn restore_after_cancel(s: &mut App, pending: PendingOpen, restore: bool, tx: Option<&mut Tx>) {
+        if !restore { return; }
+        let can_composer = pending.restore_composer && s.has_composer()
+            && (pending.kind.target() == Target::Switcher || (!crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none()));
+        if can_composer { s.composer.focused = true; }
+        else if !pending.restore_composer && let Some(key) = pending.restore_focus && let Some(tx) = tx { tx.return_focus(key, tx.focus_visible()); }
+    }
+
+    pub(super) fn cancel_pending(s: &mut App, target: Target, restore: bool, tx: Option<&mut Tx>) {
+        let removed = {
+            let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) else { return };
+            if st.lazy.pending_target() != Some(target) { return; }
+            let removed = st.lazy.pending_open.take();
+            if st.phase.is_requested() && !st.slot.is_loading() { st.phase = LoadPhase::Idle; }
+            removed
+        };
+        s.kernel.slots.touch(&SWITCHER_SPLIT);
+        AppOverlays::on_overlay_closed(s, overlay_id(target));
+        if let Some(pending) = removed { restore_after_cancel(s, pending, restore, tx); }
+    }
+
+    pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, target: Target) -> bool {
+        if target == Target::Project {
+            if ev.key == Key::Escape && pending_target(s) == Some(Target::Project) { dismiss(s, tx, Target::Project); return true; }
+            return false;
+        }
+        let mode = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| st.lazy.pending_open.as_ref()).and_then(|p| p.kind.switcher_mode());
+        let toggle = |app: &mut App, tx: &mut Tx, want: SwitcherMode| {
+            if mode == Some(want) { dismiss(app, tx, Target::Switcher); } else { open_mode(app, want, tx); }
+            true
+        };
+        if ev.key == Key::Escape && mode.is_some() { dismiss(s, tx, Target::Switcher); return true; }
+        if Bind::CommandSearch.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::Commands); }
+        if Bind::FileOpen.matches_tx(ev, tx) && s.active_session_id().is_some() && !s.settings_open() { return toggle(s, tx, SwitcherMode::All); }
+        if mode.is_some() && Bind::QuickOpen.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::QuickOpen); }
+        if Bind::Palette.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::All); }
+        if Bind::SessionSearch.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::Sessions); }
+        false
+    }
+
+    pub(super) fn project_action(s: &mut App, action: ProjectAction<'_>, tx: &mut Tx) {
+        let kind = match action {
+            ProjectAction::Toggle if pending_target(s) == Some(Target::Project) => { dismiss(s, tx, Target::Project); return; }
+            ProjectAction::Toggle => PendingKind::ToggleProject,
+            ProjectAction::Worktrees(id) => PendingKind::Worktrees(id.to_owned()),
+            ProjectAction::WorktreeDialog { project, omit } => PendingKind::WorktreeDialog { project: project.to_owned(), omit },
+            ProjectAction::DrillWorktrees(id) if pending_target(s) == Some(Target::Project) => PendingKind::Worktrees(id.to_owned()),
+            ProjectAction::DrillWorktrees(_) => return,
+            ProjectAction::GitLocation(true) if s.draft_creates() => { s.open_branch_picker(tx); return; }
+            ProjectAction::GitLocation(base) if s.draft_project().is_some_and(|p| opencode_kit::project::project_git(&p.id)) => PendingKind::GitLocation(base),
+            ProjectAction::GitLocation(_) => return,
+        };
+        tx.instant();
+        request_open(s, kind, Some(tx));
+    }
+
+    fn replay(s: &mut App, m: SwitcherModule, kind: PendingKind, tx: &mut Tx) {
+        match kind {
+            PendingKind::OpenNow(target) => (m.open_now)(s, target),
+            PendingKind::Switcher(mode) => (m.open_mode)(s, mode, tx),
+            PendingKind::ToggleProject => (m.project_action)(s, ProjectAction::Toggle, tx),
+            PendingKind::Worktrees(project) => (m.project_action)(s, ProjectAction::Worktrees(&project), tx),
+            PendingKind::WorktreeDialog { project, omit } => (m.project_action)(s, ProjectAction::WorktreeDialog { project: &project, omit }, tx),
+            PendingKind::GitLocation(base) => (m.project_action)(s, ProjectAction::GitLocation(base), tx),
+        }
+    }
+
+    pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+        let (needs_step, drop_pending) = match s.kernel.slots.try_untracked(&SWITCHER_SPLIT) {
+            Some(st) => (st.slot.is_loading() || st.phase.is_requested(), st.lazy.pending_open.as_ref().is_some_and(|p| !p.origin_valid(s, false))),
+            None => (false, false),
+        };
+        if !needs_step {
+            if drop_pending && let Some(p) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT).and_then(|st| st.lazy.pending_open.take()) {
+                s.kernel.slots.touch(&SWITCHER_SPLIT);
+                AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
+                return true;
+            }
+            return false;
+        }
+        enum Outcome {
+            Pending { dropped: Option<PendingOpen>, loading: bool },
+            Failed { stale: bool, dropped: Option<PendingOpen>, toast: Option<&'static str> },
+            Ready { became_ready: bool, module: SwitcherModule, pending: Option<PendingOpen> },
+        }
+        let (changed, outcome) = {
+            let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
+            let mut changed = false;
+            if let LoadPhase::Requested { retry } = st.phase {
+                if st.slot.is_idle() { changed |= st.slot.load(tx); }
+                else if retry && st.slot.is_failed() { st.phase = LoadPhase::Requested { retry: false }; changed |= st.slot.retry(tx); }
+            }
+            changed |= st.slot.poll(tx);
+            if let Some(module) = st.slot.value().copied() {
+                let became_ready = st.phase != LoadPhase::Initialized;
+                if became_ready {
+                    st.phase = LoadPhase::Initialized;
+                    st.lazy.explicit_request = false;
+                    st.lazy.failure_toast_shown = false;
+                    st.lazy.armed_wake_bits = None;
+                }
+                let pending = st.lazy.pending_open.take();
+                (changed || became_ready || pending.is_some(), Outcome::Ready { became_ready, module, pending })
+            } else if let Some(stale) = slot_failed_stale(&st.slot) {
+                st.lazy.armed_wake_bits = None;
+                let surface = st.lazy.pending_open.as_ref().map_or("Search", |p| meta(p.kind.target()).4);
+                // Preserve `pending_open` across retryable failures (`stale == false`) while the
+                // originating route/server/settings match so Retry replays the queued command.
+                let dropped = (drop_pending || stale).then(|| st.lazy.pending_open.take()).flatten();
+                let transitioned = st.phase != LoadPhase::Failed { stale };
+                let toast = (transitioned && (dropped.is_some() || st.lazy.pending_open.is_some())
+                    && !drop_pending && st.lazy.explicit_request && !st.lazy.failure_toast_shown)
+                    .then_some(surface);
+                if transitioned {
+                    st.phase = LoadPhase::Failed { stale };
+                    st.lazy.failure_toast_shown |= toast.is_some();
+                    st.lazy.explicit_request = false;
+                }
+                (changed || dropped.is_some() || transitioned, Outcome::Failed { stale, dropped, toast })
+            } else {
+                let dropped = drop_pending.then(|| st.lazy.pending_open.take()).flatten();
+                (changed || dropped.is_some(), Outcome::Pending { dropped, loading: st.slot.is_loading() })
+            }
+        };
+        if changed { s.kernel.slots.touch(&SWITCHER_SPLIT); }
+        match outcome {
+            Outcome::Pending { dropped, loading } => {
+                if let Some(p) = dropped { AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target())); }
+                if loading { sync_wake_timer(s, tx.clock()); }
+                changed
+            }
+            Outcome::Failed { stale, dropped, toast } => {
+                if let Some(p) = dropped {
+                    AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
+                    if stale && !drop_pending { restore_after_cancel(s, p, true, Some(tx)); }
+                }
+                if let Some(surface) = toast { toast_load_failure(s, surface, stale); }
+                changed
+            }
+            Outcome::Ready { became_ready, module, pending } => {
+                if became_ready { (module.init_state)(s); s.session_search.invalidate(); }
+                let replayed = pending.is_some_and(|p| {
+                    AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
+                    if !p.origin_valid(s, false) { return false; }
+                    if p.restore_composer && !Tracked::untracked(&s.composer).focused { s.composer.focused = true; }
+                    replay(s, module, p.kind, tx);
+                    true
+                });
+                changed || became_ready || replayed
+            }
+        }
+    }
+
+    fn skeleton(p: &Pal) -> El {
+        col().key("switcher-split-skeleton").w_full().padding(20.0).gap(12.0)
+            .child(skeleton_bar(p, 220.0, 14.0, 0.85)).child(skeleton_bar(p, 280.0, 12.0, 0.6))
+            .child(skeleton_bar(p, 240.0, 12.0, 0.5)).child(skeleton_bar(p, 260.0, 12.0, 0.45))
+            .child(skeleton_bar(p, 190.0, 12.0, 0.4))
+    }
+
+    fn failed(p: &Pal, target: Target, noun: &'static str, err: &LazyError<SplitError>) -> El {
+        let stale = matches!(err, LazyError::Load(SplitError::Stale { .. }));
+        let title = if stale { "A new version is available".to_owned() } else { format!("Couldn't load {noun}") };
+        let detail = if stale { format!("Reload the page to open {noun} with the latest build.") }
+            else if matches!(err, LazyError::TimedOut) { "Loading timed out. Check your connection and try again.".to_owned() }
+            else { "Check your connection and try again.".to_owned() };
+        let k = &kit(p);
+        let primary = if stale {
+            widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
+                .on_press(|s: &mut App, tx: &mut Tx| { tx.instant(); if !reload_browser_page() { request_load(s, true, true, Some(tx)); } })
+                .build(k).key("switcher-split-reload")
+        } else {
+            widgets::button(t!("common.retry"), ButtonVariant::Contrast)
+                .on_press(|s: &mut App, tx: &mut Tx| { tx.instant(); request_load(s, true, true, Some(tx)); })
+                .build(k).key("switcher-split-retry")
+        };
+        let close = widgets::button(t!("common.close"), ButtonVariant::Neutral)
+            .on_press(move |s: &mut App, tx: &mut Tx| dismiss(s, tx, target))
+            .build(k).key("switcher-split-close");
+        col().key("switcher-split-failed").w_full().padding(20.0).gap(12.0)
+            .child(text(title).font(widgets::BODY_MED).color(p.text).wrap().w_full())
+            .child(text(detail).font(widgets::BODY).color(p.muted).wrap().w_full())
+            .child(row().gap(8.0).pt(4.0).child(primary).child(close))
+    }
+
+    pub(super) fn render_pending_modal(s: &App, cx: &Cx<App>, target: Target) -> Vec<El> {
+        let split = s.kernel.slots.get(&SWITCHER_SPLIT);
+        let Some(pending) = split.lazy.pending_open.as_ref().filter(|p| p.kind.target() == target) else { return Vec::new() };
+        if !pending.origin_valid(s, true) { schedule_poll_now(s); return Vec::new(); }
+        if split.slot.value().is_some() { schedule_poll_now(s); }
+        let p = &crate::palette::pal(s.dark(cx));
+        let (modal_key, card_key, region_key, title, noun) = meta(target);
+        let win = widgets::dialog_window(cx, AppEnv::zoom(s));
+        let body = LazyView::new(&split.slot)
+            .region(region_key, title)
+            .placeholder(|| skeleton(p))
+            .failed(|err| failed(p, target, noun, err))
+            .ready(|_| skeleton(p))
+            .finish().w_full();
+        let card = widgets::dialog_card(p, DialogKind::List).key(card_key).child(body)
+            .modal_tx(true, move |s: &mut App, tx| dismiss(s, tx, target));
+        widgets::sized_modal(modal_key, p, DialogSize::Large, Fit::Content, win, card)
+    }
+}
