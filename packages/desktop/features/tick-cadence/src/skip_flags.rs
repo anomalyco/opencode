@@ -62,6 +62,7 @@ pub const FAST_EXIT_KNOWN_UNFLAGGED: &[&str] = &[
     "jobs.poll",
     "key_sequence.focus",
     "mcp_apps.poll",
+    "model_picker.split",
     "nav.settle_moves",
     "plugin_host.engine",
     "session.landing",
