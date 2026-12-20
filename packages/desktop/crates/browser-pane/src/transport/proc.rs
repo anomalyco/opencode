@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{MutexGuard, PoisonError, mpsc};
@@ -575,21 +575,120 @@ fn reap_detached(mut child: Child, mut group: os_proc::ChildGroup) {
         .ok();
 }
 
+const REAP_WAIT: Duration = Duration::from_millis(500);
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn wait_process_timeout(child: &Child, timeout: Duration) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    let millis = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1).min(INFINITE - 1);
+    // SAFETY: `child` owns a live process handle for the duration of this call.
+    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), millis) == WAIT_OBJECT_0 }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn kill_unix_group(pid: u32, child: &mut Child) {
+    if let Ok(raw) = libc::pid_t::try_from(pid) && raw > 1 {
+        // SAFETY: `engine_command` isolates every sidecar in `pgid == pid`; `child` is held unreaped
+        // under mutex so neither `pid` nor `pgid` can recycle, and `raw > 1` ensures `-raw <= -2`.
+        unsafe { libc::kill(-raw, libc::SIGKILL); }
+    }
+    child.kill().ok();
+}
+
 /// Reaps a freshly killed child synchronously (bounded to 500 ms so uninterruptible kernel I/O
 /// cannot stall the connect thread, falling back to a detached reaper so no zombie remains).
 pub(super) fn reap_killed(mut child: Child) {
-    for _ in 0..50 {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+    if !matches!(child.try_wait(), Ok(None)) { return; }
+    #[cfg(windows)]
+    {
+        if wait_process_timeout(&child, REAP_WAIT) { child.try_wait().ok(); return; }
+        std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || { child.wait().ok(); }).ok();
+    }
+    #[cfg(unix)]
+    {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+        let reaper = slot.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || {
+            let taken = reaper.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(mut c) = taken { c.wait().ok(); }
+            tx.send(()).ok();
+        });
+        if spawned.is_ok() { rx.recv_timeout(REAP_WAIT).ok(); return; }
+        let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut c) = taken {
+            let deadline = Instant::now() + REAP_WAIT;
+            while matches!(c.try_wait(), Ok(None)) {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() { break; }
+                std::thread::sleep(rem.min(Duration::from_millis(10)));
+            }
         }
     }
-    std::thread::Builder::new()
-        .name("opencode-browser-reap".into())
-        .spawn(move || {
-            child.wait().ok();
-        })
-        .ok();
+}
+
+#[cfg(windows)]
+fn wait_exit_or_terminate(mut child: Child, group: os_proc::ChildGroup, timeout: Duration) -> Option<ExitStatus> {
+    if wait_process_timeout(&child, timeout) && let Some(status) = child.try_wait().ok().flatten() {
+        drop(child);
+        group.finish();
+        return Some(status);
+    }
+    group.terminate_and_reap(child);
+    None
+}
+
+/// Waits up to `timeout` via `os_proc::wait_unreaped` on a reaper thread (0 Hz), keeping `Child` in
+/// `slot` until that thread reaps it so a timeout kill cannot race with PID recycling.
+#[cfg(unix)]
+fn wait_exit_or_terminate(child: Child, group: os_proc::ChildGroup, timeout: Duration) -> Option<ExitStatus> {
+    let pid = child.id();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let watcher = slot.clone();
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || {
+        os_proc::wait_unreaped(pid);
+        let status = loop {
+            let next = {
+                let mut guard = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(child) = guard.as_mut() else { break None };
+                match child.try_wait() {
+                    Ok(Some(status)) => Some((Some(status), guard.take(), false)),
+                    Ok(None) => None,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        let reap = err.raw_os_error() != Some(libc::ECHILD);
+                        if reap { kill_unix_group(pid, child); }
+                        Some((None, guard.take(), reap))
+                    }
+                }
+            };
+            if let Some((status, child, reap)) = next {
+                if reap && let Some(mut child) = child { child.wait().ok(); }
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(50)); // Only if `waitid` returned early without exit.
+        };
+        tx.send(status).ok();
+    });
+    if spawned.is_err() {
+        if let Some(child) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            group.terminate_and_reap(child);
+        }
+        return None;
+    }
+    if let Ok(status) = rx.recv_timeout(timeout) { group.finish(); return status; }
+    let killed = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut().is_some_and(|c| {
+        kill_unix_group(pid, c);
+        true
+    });
+    let status = rx.recv_timeout(REAP_WAIT).ok().flatten();
+    group.finish();
+    if killed { None } else { status }
 }
 
 fn exit_fault(mut child: Child, mut group: os_proc::ChildGroup, engine: &Installed) -> Fault {
@@ -597,22 +696,11 @@ fn exit_fault(mut child: Child, mut group: os_proc::ChildGroup, engine: &Install
     let _ = engine;
     // Unregister from the live kill map before `try_wait` can reap `child`.
     group.unregister_before_reap();
-    let status = (0..40)
-        .find_map(|_| match child.try_wait() {
-            Ok(Some(status)) => Some(Some(status)),
-            Ok(None) => {
-                std::thread::sleep(Duration::from_millis(50));
-                None
-            }
-            Err(_) => Some(None),
-        })
-        .flatten();
-    if status.is_none() {
-        group.terminate_and_reap(child);
-    } else {
-        drop(child);
-        group.finish();
-    }
+    let status = match child.try_wait() {
+        Ok(Some(status)) => { drop(child); group.finish(); Some(status) }
+        Err(_) => { group.terminate_and_reap(child); None }
+        Ok(None) => wait_exit_or_terminate(child, group, Duration::from_secs(2)),
+    };
     let code = status.and_then(|s| s.code()).map(|c| c as u32);
     if let Some(code) = code {
         std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: ended while starting with exit code {code:#010x}\n")).ok();
