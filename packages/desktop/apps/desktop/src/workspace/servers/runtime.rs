@@ -263,13 +263,13 @@ pub(crate) fn canonical_outbox_base(url: &str) -> String {
     url.trim_end_matches('/').to_owned()
 }
 
-/// Canonical `(key, base)` for `key`'s outbox (native: `(key, canonical_outbox_base(fallback_base))`;
-/// `wasm32`: aliases sharing a peer via `same_server_endpoint` collapse onto `"sidecar"` or the
-/// earliest listed match, deriving `base` from the canonical connection's URL so mixed-case or
-/// default-port aliases share one key while auth-differing entries stay distinct).
-pub(crate) fn canonical_outbox_endpoint(key: &ServerKey, fallback_base: &str) -> (ServerKey, String) {
+/// Canonical outbox key for `key`, plus the canonical base URL (`Some`) strictly when it resolves
+/// to `"sidecar"` (used for the `"sidecar:<base>"` suffix and settlement markers). Non-sidecar
+/// HTTP connections stay on `key.as_str().trim_end_matches('/')` so distinct-auth aliases remain
+/// isolated and retain their pre-upgrade keys.
+pub(crate) fn canonical_outbox_endpoint(key: &ServerKey, fallback_base: &str) -> (ServerKey, Option<String>) {
     #[cfg(not(target_arch = "wasm32"))]
-    { (key.clone(), canonical_outbox_base(fallback_base)) }
+    { (key.clone(), key.is_sidecar().then(|| canonical_outbox_base(fallback_base))) }
     #[cfg(target_arch = "wasm32")]
     RUNTIME.with_borrow(|r| {
         let canon = r.canonical_peer_key(key);
@@ -277,16 +277,12 @@ pub(crate) fn canonical_outbox_endpoint(key: &ServerKey, fallback_base: &str) ->
             let url = r.listed.iter().find(|l| l.key.is_sidecar()).map(|l| l.server.base.as_str())
                 .or_else(|| r.sidecar.as_ref().map(|s| s.base.as_str()))
                 .unwrap_or(fallback_base);
-            return (canon.clone(), canonical_outbox_base(url));
+            return (canon.clone(), Some(canonical_outbox_base(url)));
         }
-        let Some(t) = r.listed.iter().find(|l| l.key == *canon) else {
-            let url = if canon.as_str().contains("://") { canon.as_str() } else { fallback_base };
-            return (canon.clone(), canonical_outbox_base(url));
-        };
-        match r.listed.iter().find(|o| super::registry::same_server_endpoint(&o.server, &t.server)) {
-            Some(o) => (o.key.clone(), canonical_outbox_base(&o.server.base)),
-            None => (canon.clone(), canonical_outbox_base(&t.server.base)),
-        }
+        let resolved = r.listed.iter().find(|l| l.key == *canon)
+            .and_then(|t| r.listed.iter().find(|o| super::registry::same_server_endpoint(&o.server, &t.server)))
+            .map_or_else(|| canon.clone(), |o| o.key.clone());
+        (resolved, None)
     })
 }
 

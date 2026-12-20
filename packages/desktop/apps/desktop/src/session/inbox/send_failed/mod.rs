@@ -35,32 +35,34 @@ use crate::{App, Route, Source};
 
 const SIDECAR_URL_NS: &str = "opencode.global.dat";
 const SIDECAR_URL_KEY: &str = "rune.outbox.sidecar_url";
-const SIDECAR_SETTLED_KEY: &str = "rune.outbox.sidecar_settled";
-const SIDECAR_SETTLED_MAX: usize = 64;
+const SIDECAR_SETTLED_PREFIX: &str = "rune.outbox.sidecar_settled:";
 
-fn sidecar_url_list(key: &str, max: usize) -> Vec<String> {
-    match crate::storage::json(SIDECAR_URL_NS, key) {
+fn recorded_sidecar_urls() -> Vec<String> {
+    match crate::storage::json(SIDECAR_URL_NS, SIDECAR_URL_KEY) {
         Some(serde_json::Value::String(s)) if !s.is_empty() => vec![s],
         Some(serde_json::Value::Array(items)) => items.into_iter()
             .filter_map(|v| match v { serde_json::Value::String(s) if !s.is_empty() => Some(s), _ => None })
-            .take(max).collect(),
+            .take(2).collect(),
         _ => Vec::new(),
     }
 }
 
-fn write_sidecar_url_list(key: &str, list: Vec<String>) {
-    crate::storage::set_json_owned(SIDECAR_URL_NS, key, serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()));
+fn sidecar_settled_key(canonical_base: &str) -> String { format!("{SIDECAR_SETTLED_PREFIX}{canonical_base}") }
+
+fn is_outbox_sidecar_settled(canonical_base: &str) -> bool {
+    let key = sidecar_settled_key(canonical_base);
+    #[cfg(target_arch = "wasm32")]
+    let raw = crate::storage::text_fresh(SIDECAR_URL_NS, &key);
+    #[cfg(not(target_arch = "wasm32"))]
+    let raw = crate::storage::text(SIDECAR_URL_NS, &key);
+    raw.is_some_and(|v| !matches!(v.trim(), "" | "false" | "null"))
 }
 
 /// Permanently records `url`'s canonical base as settled so legacy sidecar adoption runs at most once.
 pub(crate) fn mark_outbox_sidecar_settled(url: &str) {
     let base = crate::servers::runtime::canonical_outbox_base(url);
-    if base.is_empty() || base == ServerKey::SIDECAR { return; }
-    let mut list = sidecar_url_list(SIDECAR_SETTLED_KEY, SIDECAR_SETTLED_MAX);
-    if list.iter().any(|u| u == &base) { return; }
-    list.insert(0, base);
-    list.truncate(SIDECAR_SETTLED_MAX);
-    write_sidecar_url_list(SIDECAR_SETTLED_KEY, list);
+    if base.is_empty() || base == ServerKey::SIDECAR || is_outbox_sidecar_settled(&base) { return; }
+    crate::storage::set(SIDECAR_URL_NS, &sidecar_settled_key(&base), "true".to_owned());
 }
 
 /// Temporarily lifts unresolved local outbox echoes not yet present in `incoming` out of `t`
@@ -90,13 +92,13 @@ pub fn footer(host: &App, p: &Pal, id: &str) -> Option<El> { crate::queue::split
 
 /// Connection-scoped outbox storage/lease key for `(active, server)`.
 pub(crate) fn outbox_server_for(active: &ServerKey, server: &Server) -> Option<String> {
-    let (key, canonical_base) = crate::servers::runtime::canonical_outbox_endpoint(active, &server.base);
-    if key.is_sidecar() {
+    let (key, sidecar_base) = crate::servers::runtime::canonical_outbox_endpoint(active, &server.base);
+    if let Some(canonical_base) = sidecar_base {
         if crate::servers::local_server_disabled() { None }
         else if crate::servers::has_local_server_slot() && server.is_local() { Some(ServerKey::SIDECAR.to_owned()) }
         else { Some(format!("sidecar:{canonical_base}")) }
     } else if key.as_str().contains("://") {
-        Some(canonical_base)
+        Some(key.as_str().trim_end_matches('/').to_owned())
     } else {
         Some(server.base.clone())
     }
@@ -151,12 +153,10 @@ impl SendFailedHost for App {
 
     fn outbox_sidecar_adopt(&self) -> (Vec<String>, bool) {
         let Source::Live { server, .. } = &*self.source else { return (Vec::new(), false) };
-        let (active, canonical) = crate::servers::runtime::canonical_outbox_endpoint(self.checkout.active_untracked(), &server.base);
-        if !active.is_sidecar() || crate::servers::local_server_disabled() { return (Vec::new(), false); }
+        let (_, Some(canonical)) = crate::servers::runtime::canonical_outbox_endpoint(self.checkout.active_untracked(), &server.base) else { return (Vec::new(), false) };
+        if crate::servers::local_server_disabled() { return (Vec::new(), false); }
         if !crate::servers::has_local_server_slot() || !server.is_local() {
-            if canonical.is_empty() || canonical == ServerKey::SIDECAR
-                || sidecar_url_list(SIDECAR_SETTLED_KEY, SIDECAR_SETTLED_MAX).iter().any(|u| u == &canonical)
-            { return (Vec::new(), false); }
+            if canonical.is_empty() || canonical == ServerKey::SIDECAR || is_outbox_sidecar_settled(&canonical) { return (Vec::new(), false); }
             let Some(saved) = crate::servers::runtime::same_auth_saved_urls(server) else {
                 if self.persists() { mark_outbox_sidecar_settled(&canonical); }
                 return (Vec::new(), false);
@@ -178,7 +178,7 @@ impl SendFailedHost for App {
             }
         };
         push(&server.base);
-        for recorded in sidecar_url_list(SIDECAR_URL_KEY, 2) { push(&recorded); }
+        for recorded in recorded_sidecar_urls() { push(&recorded); }
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(actual) = crate::servers::sidecar::current() && actual.is_local() { push(&actual.base); }
@@ -192,12 +192,12 @@ impl SendFailedHost for App {
         if let Some(base) = url.strip_prefix("sidecar:") { mark_outbox_sidecar_settled(base); return; }
         let clean = url.trim_end_matches('/');
         if clean.is_empty() || clean == ServerKey::SIDECAR || crate::servers::list().iter().any(|s| s.url.trim_end_matches('/') == clean) { return; }
-        let mut list = sidecar_url_list(SIDECAR_URL_KEY, 2);
+        let mut list = recorded_sidecar_urls();
         if list.first().map(String::as_str) == Some(clean) { return; }
         list.retain(|u| u != clean);
         list.insert(0, clean.to_owned());
         list.truncate(2);
-        write_sidecar_url_list(SIDECAR_URL_KEY, list);
+        crate::storage::set_json_owned(SIDECAR_URL_NS, SIDECAR_URL_KEY, serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()));
     }
 
     fn is_transcript_cold(&self, session: &str) -> bool { rune::Tracked::untracked(&self.launch).cold_transcripts.contains_key(session) }

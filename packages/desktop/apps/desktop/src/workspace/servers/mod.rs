@@ -369,7 +369,6 @@ pub(super) fn add_saved(server: machine::Saved) {
         bump_version();
         save(&r.list);
     });
-    if crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(&url); }
     changed();
 }
 
