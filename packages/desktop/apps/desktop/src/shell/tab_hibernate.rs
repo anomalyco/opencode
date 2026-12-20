@@ -116,6 +116,8 @@ fn active_pins(s: &App) -> Option<&Tracked<crate::tabs::pins::PinsState>> {
 #[derive(Default)]
 struct TabHibernateInner {
     phase: SweepPhase,
+    /// Sweep deadline currently armed under [`TAB_HIBERNATE_WAKE_KEY`].
+    armed_wake: Option<f64>,
     observed: Option<Fingerprint>,
     navigation: Option<(u64, u64)>,
     /// Latest visit per routed session since maintenance last resolved child-to-root ownership.
@@ -136,6 +138,24 @@ pub(crate) struct TabHibernate(std::cell::RefCell<TabHibernateInner>);
 
 pub(crate) static HIBERNATE: opencode_kernel::Slot<TabHibernate> = opencode_kernel::Slot::new();
 
+/// Unique even ASCII `WakeKey` (`b"tab_hibp"`, LSB `0`) for tab and subagent hibernation sweeps.
+const TAB_HIBERNATE_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7461_625f_6869_6270);
+
+fn apply_wake(armed: &mut Option<f64>, due: Option<f64>, tx: &mut rune::Tx) {
+    if let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if armed.is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+            return;
+        }
+        *armed = Some(at);
+        tx.wake_at_key(TAB_HIBERNATE_WAKE_KEY, at);
+        return;
+    }
+    if armed.take().is_some() {
+        tx.cancel_wake(TAB_HIBERNATE_WAKE_KEY);
+    }
+}
+
 /// Scheduled hook (`stage::PERSIST_FLUSH`): zero allocations, zero `DerefMut` bumps, and zero
 /// wakeups on steady-state frames. Always returns `false` (offscreen eviction alters no pixels).
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
@@ -143,12 +163,12 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         return false;
     }
     let nav = (Tracked::version(&s.route), Tracked::version(&s.tabs));
-    let (navigated, phase, prev_fp) = match s.kernel.slots.try_untracked(&HIBERNATE) {
+    let (navigated, phase, prev_fp, has_armed_wake) = match s.kernel.slots.try_untracked(&HIBERNATE) {
         Some(slot) => {
             let h = slot.0.borrow();
-            (h.navigation != Some(nav), h.phase, h.observed)
+            (h.navigation != Some(nav), h.phase, h.observed, h.armed_wake.is_some())
         }
-        None => (true, SweepPhase::Idle, None),
+        None => (true, SweepPhase::Idle, None, false),
     };
     let mut next_phase = phase;
     let effect = if navigated {
@@ -164,16 +184,21 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
             state.navigation = Some(nav);
             state.record_visit(Tracked::untracked(&s.route));
         }
+        if let PhaseEffect::WakeAt(at) = effect {
+            apply_wake(&mut state.armed_wake, Some(at), tx);
+            return false;
+        }
     }
-    match effect {
-        PhaseEffect::WakeAt(at) => {
-            tx.wake_at(at);
-            return false;
-        }
-        PhaseEffect::None if navigated || matches!(phase, SweepPhase::ScanDue { .. }) => {
-            return false;
-        }
-        PhaseEffect::None | PhaseEffect::RunSweep => {}
+    if matches!(effect, PhaseEffect::None)
+        && (navigated || matches!(phase, SweepPhase::ScanDue { .. }))
+    {
+        return false;
+    }
+    if matches!(next_phase, SweepPhase::Idle)
+        && has_armed_wake
+        && let Some(slot) = s.kernel.slots.try_untracked(&HIBERNATE)
+    {
+        apply_wake(&mut slot.0.borrow_mut().armed_wake, None, tx);
     }
 
     let due = matches!(effect, PhaseEffect::RunSweep);
@@ -225,11 +250,15 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         };
         step_phase(&mut state.phase, PhaseEvent::Observed { now, next_due })
     };
+    match final_effect {
+        PhaseEffect::WakeAt(due) => apply_wake(&mut state.armed_wake, Some(due), tx),
+        PhaseEffect::None if matches!(state.phase, SweepPhase::Idle) => {
+            apply_wake(&mut state.armed_wake, None, tx);
+        }
+        PhaseEffect::None | PhaseEffect::RunSweep => {}
+    }
     state.observed = Some(Fingerprint::capture(s));
     *s.kernel.slots.get_or_default_untracked(&HIBERNATE).0.borrow_mut() = state;
-    if let PhaseEffect::WakeAt(due) = final_effect {
-        tx.wake_at(due);
-    }
     false
 }
 
@@ -259,7 +288,7 @@ pub fn hibernate_hidden(s: &mut App) {
     );
     // Do not arm a background timer while hidden; if a busy aux-recheck session remains
     // (`next_due.is_some()`), clear `observed` so the first visible `poll` re-observes and arms
-    // `tx.wake_at(due)`.
+    // `tx.wake_at_key(TAB_HIBERNATE_WAKE_KEY, due)`.
     state.phase = SweepPhase::Idle;
     state.observed = next_due.is_none().then(|| Fingerprint::capture(s));
     state.navigation = Some((Tracked::version(&s.route), Tracked::version(&s.tabs)));
