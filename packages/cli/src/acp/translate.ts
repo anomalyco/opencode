@@ -4,6 +4,7 @@ import type { Session } from "@opencode/schema/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { TokenUsage } from "@opencode/schema/token-usage"
+import { Option, Schema } from "effect"
 import { ACPChild } from "./child"
 import { ACPCompaction } from "./compaction"
 import { ACPError } from "./error"
@@ -17,6 +18,17 @@ import {
 } from "./tool"
 
 const RetryMeta = "opencode/retry"
+
+const decodeQuotaReset = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.Struct({
+        // OpenAI subscription errors report Unix seconds; keep them within Date's range.
+        resets_at: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000 })),
+      }),
+    }),
+  ),
+)
 
 export type TurnStart = { readonly type: "input" | "compaction"; readonly id: SessionMessage.ID }
 
@@ -154,6 +166,13 @@ export function projectChild(ctx: TurnContext, child: Child) {
 export function failure(state: TurnState) {
   const error = state.stepError ?? state.executionError
   if (error?.type === "provider.auth") return new ACPError.AuthRequiredError()
+  if (error?.type === "provider.quota") {
+    const reset = Option.getOrUndefined(decodeQuotaReset(error.response?.body))
+    return new ACPError.QuotaExceededError({
+      safeMessage: error.message || "Quota exceeded",
+      resetsAt: reset ? new Date(reset.error.resets_at * 1000).toISOString() : undefined,
+    })
+  }
   if (error && error.type !== "aborted" && error.type !== "provider.content-filter") {
     return new ACPError.ServiceFailureError({
       safeMessage: error.message || "OpenCode prompt failed",
