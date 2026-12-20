@@ -6,10 +6,9 @@ use std::rc::Rc;
 use rune::{El, TextStyle, col, row, text};
 
 use super::{
-    CodeWrap, MarkdownHints, NESTED_GAP, SplitMarkdownOpts, UI, content_w, hover_none,
-    reply_heading_offset, reply_heading_offset_split,
-    markdown_styled_wrap_scanned, markdown_styled_wrap_split, nested_collapsible, outline,
-    sticky_top, streaming_motion,
+    CodeWrap, MarkdownHints, NESTED_GAP, SplitMarkdownOpts, UI, allow_windowed_markdown, content_w,
+    hover_none, markdown_styled_wrap_split, nested_collapsible, outline, reply_heading_offset,
+    reply_heading_offset_split, sticky_top, streaming_motion,
 };
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -335,6 +334,7 @@ struct ReasoningSplitArgs<'a> {
     src: &'a str,
     reveal: f32,
     animate: bool,
+    windowed: bool,
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     style: &'a rune_kit::MarkdownStyle,
 }
@@ -363,8 +363,7 @@ mod ops {
 
     use super::{
         CodeWrap, CollapseArgs, NESTED_GAP, SplitMarkdownOpts, ThoughtMdArgs,
-        markdown_styled_wrap_scanned, markdown_styled_wrap_split, nested_collapsible,
-        streaming_motion,
+        markdown_styled_wrap_split, nested_collapsible, streaming_motion,
     };
     use crate::TimelineHost;
     use crate::diagram::Diagrams;
@@ -378,6 +377,7 @@ mod ops {
         fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
         fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El;
         fn streaming_motion(&self) -> bool;
+        fn assistive(&self) -> bool;
         fn reply_link_help_version(&self) -> Option<u64>;
         fn has_rewrite_markdown(&self, src: &str) -> bool;
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool;
@@ -385,7 +385,7 @@ mod ops {
         fn diagrams(&self) -> &Diagrams;
         fn genui_width(&self) -> f32;
         fn genui_diagram_width(&self) -> f32;
-        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8) -> El;
+        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8, windowed: bool) -> El;
         fn render_split_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, dir: Option<Direction>, opts: SplitMarkdownOpts) -> El;
         fn collapse_section(&self, p: &Pal, body: El, target: CollapseArgs) -> El;
     }
@@ -409,6 +409,7 @@ mod ops {
             ))
         }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
+        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
         fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool { !S::code_block_actions(p, lang, "").is_empty() }
@@ -416,11 +417,20 @@ mod ops {
         fn diagrams(&self) -> &Diagrams { <S as TimelineHost>::diagrams(self) }
         fn genui_width(&self) -> f32 { crate::genui::width(self) }
         fn genui_diagram_width(&self) -> f32 { crate::genui::diagram_width(self) }
-        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8) -> El {
-            markdown_styled_wrap_scanned::<S>(
+        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8, windowed: bool) -> El {
+            let table_key = args.stream_key.map(|k| {
+                crate::table_fmt::TableCacheKey::new(k.source_id, crate::table_fmt::StreamRole::Full)
+            });
+            markdown_styled_wrap_split::<S>(
                 p, args.src, args.reveal, args.streaming, args.animate, args.style,
                 &[], crate::copied::empty(), || None, || None, &[], None, None,
-                CodeWrap::scoped(args.part_scope), args.hints, args.stream_key, heading_offset,
+                CodeWrap::scoped(args.part_scope), args.hints, args.stream_key,
+                SplitMarkdownOpts {
+                    table_key,
+                    code_index_offset: 0,
+                    heading_level_offset: heading_offset,
+                    windowed,
+                },
             )
         }
         fn render_split_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, dir: Option<Direction>, opts: SplitMarkdownOpts) -> El {
@@ -445,6 +455,7 @@ mod ops {
 fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs<'_>) -> El {
     let ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset } = a;
     let animate = s.streaming_motion();
+    let windowed = allow_windowed_markdown(s.assistive());
     let last_idx = match parts {
         [_] => Some(0),
         _ => parts
@@ -489,6 +500,7 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                     src: body_str,
                     reveal,
                     animate,
+                    windowed,
                     stream_key: meta.stream_key,
                     style: &style,
                 },
@@ -509,6 +521,7 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                 stream_key: meta.stream_key,
             },
             reply_heading_offset(body_str, part.streaming),
+            windowed,
         )
     };
     // One thought is its words; several stand a paragraph apart, an empty one left out unless
@@ -542,7 +555,7 @@ fn try_render_reasoning_split(
     p: &Pal,
     a: ReasoningSplitArgs<'_>,
 ) -> Option<El> {
-    let ReasoningSplitArgs { part_scope, src, reveal, animate, stream_key, style } = a;
+    let ReasoningSplitArgs { part_scope, src, reveal, animate, windowed, stream_key, style } = a;
     let link_help_ver = s.reply_link_help_version()?;
     if s.has_rewrite_markdown(src) {
         return None;
@@ -583,7 +596,7 @@ fn try_render_reasoning_split(
             opencode_i18n::locale().id(),
             crate::scroller::device_scale().to_bits(),
             rune::text::font_epoch(),
-            (hover_none(), animate),
+            (hover_none(), animate, windowed),
             content_w().to_bits(),
             style,
             (part_scope, link_help_ver, heading_offset),
@@ -633,7 +646,7 @@ fn try_render_reasoning_split(
                     )),
                     code_index_offset: 0,
                     heading_level_offset: heading_offset,
-                    windowed: false,
+                    windowed,
                 },
             )
             .key(prefix_key.to_owned())
@@ -667,7 +680,7 @@ fn try_render_reasoning_split(
                 )),
                 code_index_offset: info.settled_source_fences,
                 heading_level_offset: heading_offset,
-                windowed: false,
+                windowed,
             },
         )
         .key("md-tail");

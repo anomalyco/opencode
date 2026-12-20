@@ -382,6 +382,7 @@ pub(super) struct MarkdownBaseSpec<'a> {
     pub(super) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     pub(super) edit_state: crate::table_fmt::StreamEditState,
     pub(super) split: bool,
+    pub(super) prefix: bool,
     pub(super) windowed: bool,
     pub(super) scope: &'a str,
 }
@@ -411,6 +412,8 @@ pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
     );
     let base = if !spec.split && !spec.scope.is_empty() {
         base.key(format!("{}-markdown", spec.scope))
+    } else if spec.windowed && spec.prefix && !spec.scope.is_empty() {
+        base.key(format!("{}-md-prefix", spec.scope))
     } else {
         base
     };
@@ -742,6 +745,7 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
             stream_key,
             edit_state: enhanced.stream_edit_state(),
             split,
+            prefix: matches!(role, Some(crate::table_fmt::StreamRole::Prefix)),
             windowed: split_opts.windowed,
             scope: &code_wrap.scope,
         });

@@ -60,6 +60,7 @@ struct SplitCallArgs<'a> {
     body: &'a str,
     fade: f32,
     animate: bool,
+    windowed: bool,
     message: Option<&'a str>,
     prompt: Option<rune::Direction>,
     scan: Option<row_height::TextScan>,
@@ -171,8 +172,8 @@ mod ops {
         }
         fn try_split(&self, p: &Pal, a: &SplitCallArgs<'_>, get_msg: &MsgRcFn<'_>, make_media: &MediaFn<'_>) -> Option<El> {
             stream_prefix::try_render_split(
-                self, p, a.session, a.row_key, a.body, a.fade, a.animate, a.message, a.prompt,
-                a.scan, a.tips, a.stream_key, a.style, a.bool_code_ov, a.max_w, a.pl,
+                self, p, a.session, a.row_key, a.body, a.fade, a.animate, a.windowed, a.message,
+                a.prompt, a.scan, a.tips, a.stream_key, a.style, a.bool_code_ov, a.max_w, a.pl,
                 &get_msg, &make_media,
             )
         }
@@ -547,13 +548,12 @@ fn markdown_view_outlined(
     };
     let hints = scan.map(row_height::TextScan::markdown_hints);
     let animate = s.streaming_motion();
-    // Window only settled whole top-level timeline replies (`> 32` top-level blocks or table rows)
-    // outside Find highlights, native assistive trees (matching `timeline/mod.rs`), and eager mode.
+    // Window whole top-level timeline replies (`> 32` top-level blocks or table rows), settled or
+    // streaming, outside Find highlights, native assistive trees (matching `timeline/mod.rs`), and
+    // eager mode.
     let allow_windowed = text_part.is_some()
-        && !streaming
         && hits.is_none()
-        && !(cfg!(not(target_arch = "wasm32")) && s.assistive())
-        && !crate::timeline::EAGER_ROWS.get();
+        && crate::style::allow_windowed_markdown(s.assistive());
     let heading_offset = Cell::new(None);
     let media = OnceCell::new();
     let styled_wrap = |scope: &str,
@@ -709,6 +709,7 @@ fn markdown_view_outlined(
                                 body: src,
                                 fade,
                                 animate,
+                                windowed: allow_windowed,
                                 message,
                                 prompt,
                                 scan,
