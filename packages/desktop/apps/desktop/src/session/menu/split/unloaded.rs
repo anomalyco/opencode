@@ -9,8 +9,6 @@
 
 #![deny(unsafe_code)]
 
-use std::cell::RefCell;
-
 use opencode_feature_session_menu::{Item, Line, Menus, SessionMenuHost, Spot, Target, copy};
 use opencode_kernel::{AppEnv, AppOverlays};
 use opencode_kit::servers::ServerKey;
@@ -77,41 +75,9 @@ pub(super) fn with_prefs_host<R>(s: &mut App, f: impl FnOnce(&mut dyn SessionMen
     f(&mut host)
 }
 
-/// Read-only probe used solely to pass a hydrated `Menus::unread_generation` witness into
-/// `opencode_feature_session_menu::unread::manual` once `MENUS.unread_generation() != 0`, without
-/// forming `<App as SessionMenuHost>`.
-struct ReadyUnreadProbe(Menus);
-
-impl AppEnv for ReadyUnreadProbe {}
-impl AppOverlays for ReadyUnreadProbe {}
-
-impl SessionMenuHost for ReadyUnreadProbe {
-    fn menus(&self) -> &Menus {
-        &self.0
-    }
-
-    fn menus_mut(&mut self) -> &mut Menus {
-        &mut self.0
-    }
-}
-
-thread_local! {
-    static READY_UNREAD: RefCell<ReadyUnreadProbe> = RefCell::new(ReadyUnreadProbe(Menus::default()));
-}
-
 pub(super) fn manual_unread(s: &App, server: &ServerKey, id: &str) -> bool {
-    if s.kernel.slots.get(&MENUS).unread_generation() == 0 {
-        return false;
-    }
-    READY_UNREAD.with(|cell| {
-        let needs_sync = cell.borrow().0.unread_generation() == 0;
-        if needs_sync {
-            let mut probe = cell.borrow_mut();
-            let _synced = opencode_feature_session_menu::unread::poll(&mut *probe);
-        }
-        let probe = cell.borrow();
-        opencode_feature_session_menu::unread::manual(&*probe, server, id)
-    })
+    s.kernel.slots.get(&MENUS).unread_generation() != 0
+        && opencode_feature_session_menu::unread::has_manual(server, id)
 }
 
 fn item(id: &'static str, title: impl Into<String>, enabled: bool) -> Line {
