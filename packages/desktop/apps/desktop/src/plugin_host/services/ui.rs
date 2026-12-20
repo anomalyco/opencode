@@ -101,24 +101,18 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
     let p = vmx.half.id.clone();
     let half = spec_half(vmx.half.kind);
     match name {
-        "Toast" => toast_binding::register(ctx, obj, half, Rc::new(ToastHost(p, vmx.half.server.clone()))),
+        "Toast" => toast_binding::register(ctx, obj, half, Rc::new(ToastHost(p))),
         "Popover" => super::ui_bindings::register_popover(ctx, obj, half, p),
         "Dialog" => super::ui_bindings::register_dialog(ctx, obj, half, p),
         "Menu" => super::ui_bindings::register_menu(ctx, obj, half, p),
-        "Layout" => super::ui_bindings::register_layout(ctx, obj, half, p, vmx.half.server.clone()),
-        "Links" => super::ui_bindings::register_links(ctx, obj, half, p, vmx.half.server.clone()),
+        "Layout" => super::ui_bindings::register_layout(ctx, obj, half, p),
+        "Links" => super::ui_bindings::register_links(ctx, obj, half, p),
         "Commands" => super::ui_bindings::register_commands(ctx, obj, half, vmx.half.clone()),
         _ => super::notifications::build(ctx, vmx, obj),
     }
 }
 
-struct ToastHost(Rc<str>, Option<std::sync::Arc<str>>);
-
-fn allowed_reveal(server: Option<&str>, s: &spec::ToastSpec) -> Option<(String, String)> {
-    super::can_reveal_for_origin(server).then(|| {
-        s.actions.iter().flatten().find_map(|a| Some((a.label.clone(), a.reveal_path.clone()?)))
-    })?
-}
+struct ToastHost(Rc<str>);
 
 impl ToastHost {
     fn simple(
@@ -138,7 +132,7 @@ impl ToastHost {
             buttons: Vec::new(),
             handle,
         });
-        HostHandle::new(toast_handle(ctx, &self.0, self.1.clone(), handle))
+        HostHandle::new(toast_handle(ctx, &self.0, handle))
     }
 }
 
@@ -150,7 +144,8 @@ impl toast_binding::Service for ToastHost {
     ) -> JsResult<HostHandle<spec::ToastHandle>> {
         let buttons = buttons(ctx, &self.0, req.raw);
         let s = req.data;
-        let reveal = allowed_reveal(self.1.as_deref(), &s);
+        let reveal =
+            s.actions.iter().flatten().find_map(|a| Some((a.label.clone(), a.reveal_path.clone()?)));
         let handle = next_handle();
         cx::ask(&self.0, Request::Toast {
             variant: s.variant.unwrap_or_default().as_str().to_owned(),
@@ -161,7 +156,7 @@ impl toast_binding::Service for ToastHost {
             buttons,
             handle,
         });
-        Ok(HostHandle::new(toast_handle(ctx, &self.0, self.1.clone(), handle)))
+        Ok(HostHandle::new(toast_handle(ctx, &self.0, handle)))
     }
 
     fn info(
@@ -230,7 +225,7 @@ fn buttons(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, spec: Val) -> Vec<crate::sta
 }
 
 /// A `ToastHandle`: `Dismiss` closes its toast while it shows, `Update` replaces what it shows.
-fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, server: Option<std::sync::Arc<str>>, handle: u64) -> Val {
+fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, handle: u64) -> Val {
     let h = ctx.new_object(2);
     let q = plugin.clone();
     method(ctx, h, toast_handle_keys::KEY_DISMISS.as_str(), move |_, _| {
@@ -242,7 +237,8 @@ fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, server: Option<std::syn
         let spec_val = arg_val(args, 0);
         let buttons = buttons(ctx, &q, spec_val);
         let s: spec::ToastSpec = decode(ctx, spec_val, "ToastSpec")?;
-        let reveal = allowed_reveal(server.as_deref(), &s);
+        let reveal =
+            s.actions.iter().flatten().find_map(|a| Some((a.label.clone(), a.reveal_path.clone()?)));
         cx::ask(&q, Request::UpdateToast {
             handle,
             variant: s.variant.unwrap_or_default().as_str().to_owned(),

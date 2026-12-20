@@ -140,7 +140,6 @@ impl PluginSourcesHost for App {
             origin: &plugin.origin,
             tier: plugin.tier,
             provenance: plugin.half.provenance.borrow().clone(),
-            remote_server: plugin.half.server.as_deref().map(str::to_owned),
         })
     }
 

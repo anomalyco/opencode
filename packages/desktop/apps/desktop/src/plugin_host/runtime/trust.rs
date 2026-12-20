@@ -103,16 +103,18 @@ fn dialog_inner(
             name = &name,
             version = &prompt.manifest.version
         )
-    } else if let Some(ref server) = prompt.remote_server {
-        if declared.is_empty() {
-            opencode_i18n::t!("rune.plugins.trust.descriptionRemoteReadOnly", name = &name, version = &prompt.manifest.version, server = server)
-        } else {
-            opencode_i18n::t!("rune.plugins.trust.descriptionRemoteScoped", name = &name, version = &prompt.manifest.version, server = server)
-        }
     } else if declared.is_empty() {
-        opencode_i18n::t!("rune.plugins.trust.descriptionReadOnly", name = &name, version = &prompt.manifest.version)
+        opencode_i18n::t!(
+            "rune.plugins.trust.descriptionReadOnly",
+            name = &name,
+            version = &prompt.manifest.version
+        )
     } else {
-        opencode_i18n::t!("rune.plugins.trust.descriptionScoped", name = &name, version = &prompt.manifest.version)
+        opencode_i18n::t!(
+            "rune.plugins.trust.descriptionScoped",
+            name = &name,
+            version = &prompt.manifest.version
+        )
     };
 
     let header = row()
@@ -145,23 +147,7 @@ fn dialog_inner(
         Some(ref prov) if !prov.is_empty() => format!("{} · {prov}", prompt.tier.label()),
         _ => format!("{} · v{}", prompt.tier.label(), prompt.manifest.version),
     };
-    let origin_text = {
-        let raw = prompt.origin.describe();
-        match prompt.remote_server.as_deref() {
-            Some(srv) => match raw.strip_prefix(srv.trim_end_matches('/')) {
-                Some(rest) if rest.starts_with('/') => {
-                    let b = rest.as_bytes();
-                    if b.get(1).is_some_and(u8::is_ascii_alphabetic) && b.get(2) == Some(&b':') {
-                        rest[1..].to_owned()
-                    } else {
-                        rest.to_owned()
-                    }
-                }
-                _ => raw,
-            },
-            None => raw,
-        }
-    };
+    let origin_text = prompt.origin.describe();
     let source_box = col()
         .key("plugin-trust-source")
         .w_full()
