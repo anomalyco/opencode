@@ -42,7 +42,12 @@ pub(in crate::timeline) const FLAG_VIDEO: u16 = 1 << 8;
 pub(in crate::timeline) const FLAG_PIPE: u16 = 1 << 9;
 pub(in crate::timeline) const FLAG_INDENT_FENCE: u16 = 1 << 10;
 pub(in crate::timeline) const FLAG_SES_RAW: u16 = 1 << 11;
-// Bits 12..=14 are internal monotonic helpers in `text_scan_bytes`.
+/// Whether `group_hash::may_have_table` holds (`|` and `-` on the same line plus `\n`), or a chip
+/// rewrite may have introduced one on a pipe-containing reply. Shares bit 12 with
+/// `text_scan_bytes`'s private `MONO_INLINE_MATH` helper (stripped by `PUBLIC_MONO_MASK` before
+/// populating `TextScan::flags`).
+pub(in crate::timeline) const FLAG_TABLE: u16 = 1 << 12;
+// Bits 12..=14 are internal monotonic helpers in `text_scan_bytes::mono_flags` only.
 pub(in crate::timeline) const FLAG_DISPLAY_MATH: u16 = 1 << 15;
 
 const TEXT_SCAN_KEPT: usize = 512;
@@ -80,6 +85,7 @@ struct IncrementalCursor {
     hasher: DefaultHasher,
     mono_flags: u16,
     settled_mermaid: bool,
+    table_state: u8,
     line_state: LineState,
     last_nl: usize,
     scan: TextScan,
@@ -91,7 +97,7 @@ impl IncrementalCursor {
     }
 
     fn from_full(body: &str) -> Self {
-        let (scan, hasher, mono_flags, settled_mermaid, line_state, last_nl) =
+        let (scan, hasher, mono_flags, settled_mermaid, line_state, table_state, last_nl) =
             compute_full_parts(body);
         Self {
             scanned_len: body.len(),
@@ -99,6 +105,7 @@ impl IncrementalCursor {
             hasher,
             mono_flags,
             settled_mermaid,
+            table_state,
             line_state,
             last_nl,
             scan,
@@ -118,6 +125,7 @@ impl IncrementalCursor {
             &mut self.mono_flags,
             &mut self.settled_mermaid,
             &mut self.line_state,
+            &mut self.table_state,
             &mut self.last_nl,
         );
         self.scanned_len = body.len();

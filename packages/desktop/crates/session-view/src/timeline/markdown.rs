@@ -30,20 +30,20 @@ fn table_bleed_style_inner(
     md_width: &dyn Fn(&str) -> (f32, bool),
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
     use opencode_ui::readability::{TableWidth, table_width};
-    use row_height::{FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MERMAID, FLAG_PIPE};
+    use row_height::{FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MERMAID, FLAG_TABLE};
     let col_w = crate::style::content_w().max(0.0);
     let tw = table_width();
-    let may_pipe = scan.is_none_or(|sc| sc.has(FLAG_PIPE));
+    let may_table = scan.is_none_or(|sc| sc.has(FLAG_TABLE));
     if allow_bleed
         && tw != TableWidth::Column
-        && may_pipe
+        && may_table
         && group_hash::may_have_table(body)
         && let Some(bleed) = ui::bleed_style_for(p, tw, col_w, pane_w())
     {
         return bleed;
     }
     let (width, bool_code_ov) = match scan {
-        Some(sc) if !sc.has(FLAG_PIPE) && !sc.has(FLAG_DISPLAY_MATH) => {
+        Some(sc) if !sc.has(FLAG_TABLE) && !sc.has(FLAG_DISPLAY_MATH) => {
             if !sc.has(FLAG_FENCE) {
                 (crate::style::content_w(), false)
             } else if sc.has(FLAG_INDENT_FENCE) {
@@ -54,7 +54,7 @@ fn table_bleed_style_inner(
                 (crate::style::content_w(), true)
             }
         }
-        Some(sc) if !sc.has(FLAG_PIPE) => (genui_w(), false),
+        Some(sc) if !sc.has(FLAG_TABLE) => (genui_w(), false),
         _ => md_width(body),
     };
     (markdown_style(p, p.text, width), bool_code_ov, col_w, 0.0)
@@ -316,7 +316,7 @@ fn apply_chip_rewrite(
 ) -> row_height::TextScan {
     use row_height::{
         FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_PIPE, FLAG_SES_RAW,
-        FLAG_TICK, FLAG_VIDEO,
+        FLAG_TABLE, FLAG_TICK, FLAG_VIDEO,
     };
     scan.flags |= FLAG_LINK;
     if added.has_raw {
@@ -330,6 +330,11 @@ fn apply_chip_rewrite(
     }
     if added.has_pipe {
         scan.flags |= FLAG_PIPE;
+    }
+    // A chip rewrite can add `|` (from a title) or `-` (from a title or `session-raw:`) onto an
+    // existing line, so conservatively mark `FLAG_TABLE` whenever any `|` is present.
+    if scan.has(FLAG_PIPE) {
+        scan.flags |= FLAG_TABLE;
     }
     if added.has_inline_math || (added.has_math_word && scan.has(FLAG_FENCE)) {
         scan.flags |= FLAG_MATH | FLAG_DISPLAY_MATH;
