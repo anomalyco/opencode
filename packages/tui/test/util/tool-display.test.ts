@@ -2,12 +2,26 @@ import { describe, expect, test } from "bun:test"
 import { stringWidth } from "../../src/util/string-width"
 import {
   canonicalToolName,
+  executeCalls,
   finiteNumber,
   fitExecuteCallSummary,
+  mcpProgress,
   primitiveInputSummary,
   toolDisplayMetadata,
   webSearchProviderLabel,
 } from "../../src/util/tool-display"
+
+test("formats MCP progress and shows it only on running nested calls", () => {
+  expect(mcpProgress({ progress: 0, total: 4, message: "Indexing" })).toEqual({ label: "0/4 Indexing", fraction: 0 })
+  expect(mcpProgress({ progress: 2, message: "Indexing" })).toEqual({ label: "2 Indexing" })
+  expect(mcpProgress({ progress: 2 })).toEqual({ label: "2" })
+  expect(mcpProgress({ progress: 2, total: 0 })).toEqual({ label: "2/0" })
+  expect(mcpProgress({ progress: 5, total: 4 })).toEqual({ label: "5/4", fraction: 1 })
+  const row = { tool: "mcp.index", metadata: { mcpProgress: { progress: 2, total: 4 } } }
+  expect(executeCalls([{ ...row, status: "running" }])[0]?.progress).toEqual({ label: "2/4", fraction: 0.5 })
+  for (const status of ["completed", "error", "interrupted"])
+    expect(executeCalls([{ ...row, status }])[0]?.progress).toBeUndefined()
+})
 
 test("normalizes shared tool primitives", () => {
   expect(["bash", "task", "apply_patch", "plugin_tool"].map(canonicalToolName)).toEqual([

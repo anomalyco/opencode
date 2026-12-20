@@ -57,10 +57,12 @@ import {
   executeCallSummary,
   fitExecuteCallSummary,
   finiteNumber,
+  mcpProgress,
   primitiveInputSummary,
   toolDisplayContent,
   toolDisplayMetadata,
   type ExecuteCall,
+  type McpProgress,
 } from "../../util/tool-display"
 import { DialogExecute } from "./dialog-execute"
 import { RetryProvider } from "../../component/retry-provider"
@@ -3183,6 +3185,25 @@ type ToolProps = {
   output?: string
   part: SessionMessageAssistantTool
 }
+
+function McpToolProgress(props: { progress: McpProgress; indent: number; color: RGBA }) {
+  const theme = useTheme()
+  const width = 12
+  const filled = () => Math.round((props.progress.fraction ?? 0) * width)
+  return (
+    <text paddingLeft={props.indent} fg={props.color} wrapMode="none" truncate>
+      <Show when={props.progress.fraction !== undefined}>
+        <span style={{ fg: theme.text.feedback.info.base }}>{"━".repeat(filled())}</span>
+        <span style={{ fg: theme.text.muted }}>
+          {"─".repeat(width - filled())}
+          {"  "}
+        </span>
+      </Show>
+      {stripAnsi(props.progress.label)}
+    </text>
+  )
+}
+
 function GenericTool(props: ToolProps) {
   const theme = useTheme()
   const output = createMemo(() => stripAnsi(props.output?.trim() ?? ""))
@@ -3203,6 +3224,11 @@ function GenericTool(props: ToolProps) {
       >
         {genericToolSummary(props.tool, props.input)}
       </InlineTool>
+      <Show when={props.part.state.status === "running" && mcpProgress(props.metadata.mcpProgress)}>
+        {(progress) => (
+          <McpToolProgress progress={progress()} indent={3 + INLINE_TOOL_ICON_WIDTH} color={theme.text.muted} />
+        )}
+      </Show>
       <Show when={expanded()}>
         <box paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>
           <For each={input()}>
@@ -3870,6 +3896,9 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
       }}
     >
       <ExecuteCallSummaryRow call={props.call()} expanded={expanded()} color={color()} />
+      <Show when={props.call().progress}>
+        {(progress) => <McpToolProgress progress={progress()} indent={INLINE_TOOL_ICON_WIDTH} color={color()} />}
+      </Show>
       <Show when={expanded()}>
         <box paddingLeft={1} border={["left"]} borderColor={expandedColor()}>
           <For each={input()}>
@@ -3893,10 +3922,17 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
 // The `execute` tool streams child tool calls through metadata, not a child session like Task.
 function Execute(props: ToolProps) {
   const ctx = use()
+  const data = useData()
   const theme = useTheme()
   const dialog = useDialog()
   const isLoading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
-  const calls = createMemo(() => executeCalls(props.metadata.toolCalls))
+  const calls = createMemo(() => {
+    const jobID = stringValue(props.metadata.jobID)
+    const live = jobID
+      ? data.job.list(ctx.sessionID).find((job) => job.id === jobID && job.kind === "codemode")
+      : undefined
+    return executeCalls(live?.progress?.toolCalls ?? props.metadata.toolCalls)
+  })
   // One block per change a script made, in order; a change past the size cap or to a binary file has no patch.
   const files = createMemo(() => parseScriptChanges(props.metadata.files))
   const output = createMemo(() => stripAnsi(props.output?.trim() ?? ""))

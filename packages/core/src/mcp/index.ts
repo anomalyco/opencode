@@ -232,6 +232,7 @@ export interface Interface extends State.Transformable<Editor> {
     readonly name: string
     readonly args?: Record<string, unknown>
     readonly sessionID?: Session.ID
+    readonly progress?: (update: McpClient.ToolProgress) => Effect.Effect<void>
   }) => Effect.Effect<ToolResult, NotFoundError | ToolCallError>
   readonly instructions: () => Effect.Effect<ServerInstructions[]>
   readonly prompts: () => Effect.Effect<Prompt[]>
@@ -1435,8 +1436,7 @@ export const layer = (options?: Options) =>
         }),
         callTool: Effect.fn("MCP.callTool")(function* (input) {
           const server = ServerName.make(input.server)
-          const call = (connection: McpClient.Connection) =>
-            connection.callTool({ name: input.name, args: input.args, sessionID: input.sessionID })
+          const call = (connection: McpClient.Connection) => connection.callTool(input)
           // A lost reply is final: the call had been sent and may have run, so it is not sent again.
           const failed = (owner: string) =>
             Effect.mapError((error: Error) =>

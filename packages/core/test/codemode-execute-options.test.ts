@@ -137,6 +137,56 @@ describe("execute timeout and background", () => {
     }),
   )
 
+  for (const background of [false, true]) {
+    it.effect(`routes nested progress to the ${background ? "explicit" : "automatic"} background job`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        const emitted = yield* Deferred.make<void>()
+        const detached = yield* Deferred.make<void>()
+        const published = yield* Deferred.make<void>()
+        const finish = yield* Deferred.make<void>()
+        const parent: Tool.Metadata[] = []
+        const rows = (progress: number) => [
+          { tool: "fixture.echo", status: "running", metadata: { mcpProgress: { progress } } },
+        ]
+        const session = context("ses_bg_progress")
+        const fiber = yield* h
+          .run(
+            { ...session, progress: (update) => Effect.sync(() => void parent.push(update)) },
+            (ctx) =>
+              Effect.gen(function* () {
+                yield* ctx.progress({ toolCalls: rows(1), files: ["changed"] })
+                yield* Deferred.succeed(emitted, undefined)
+                yield* Deferred.await(detached)
+                yield* ctx.progress({ toolCalls: rows(2) })
+                yield* Deferred.succeed(published, undefined)
+                yield* Deferred.await(finish)
+                return { content: [{ type: "text" as const, text: "done" }], output: "done" }
+              }),
+            { background, timeout: 150 },
+          )
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(emitted)
+        if (!background) {
+          yield* Deferred.await(h.blocking)
+          yield* TestClock.adjust("150 millis")
+          expect(parent).toContainEqual({ background: true, toolCalls: rows(1), files: ["changed"] })
+        }
+        const result = yield* Fiber.join(fiber)
+        const id = String(result.metadata?.jobID)
+        const snapshots = parent.length
+        expect((yield* h.jobs.get(id))?.progress?.toolCalls).toEqual(rows(1))
+        yield* Deferred.succeed(detached, undefined)
+        yield* Deferred.await(published)
+        expect((yield* h.jobs.get(id))?.progress?.toolCalls).toEqual(rows(2))
+        expect(parent).toHaveLength(snapshots)
+        yield* Deferred.succeed(finish, undefined)
+        yield* Deferred.await(h.notified)
+        expect(yield* h.jobs.progress(id, { toolCalls: rows(999) })).toBeUndefined()
+      }),
+    )
+  }
+
   it.live("a foreground script that finishes within its timeout returns its result", () =>
     Effect.gen(function* () {
       const h = yield* harness
