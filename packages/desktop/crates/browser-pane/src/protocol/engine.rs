@@ -1,6 +1,5 @@
 //! Engine-to-host wire events and responses (`EngineMsg`).
 
-use serde::Serialize;
 use serde_json::Value;
 
 use super::{
@@ -8,111 +7,111 @@ use super::{
     PageDialog, PermissionPrompt, PickedElement, PreviewKindTag, TabSnapshot, WireCookie,
 };
 
-define_type_tagged_enum! {
-    #[derive(Clone, Debug, Serialize)]
+define_type_tagged_deserialize_enum! {
+    #[derive(Clone, Debug)]
     pub enum EngineMsg {
         "ready" => Ready {
             chromium_major: u32,
             pid: u32,
             /// The engine keeps a page's downloads (`Download`); an engine from before it says nothing.
-            #[serde(default)]
+            @serde(default)
             downloads: bool,
             /// The engine enforces URL and workspace `file://` policy in its request handlers.
-            #[serde(default)]
+            @serde(default)
             policy: bool,
             /// The engine holds JS dialogs, permissions, and HTTP auth challenges for the app.
-            #[serde(default)]
+            @serde(default)
             prompts: bool,
             /// The engine manages pop-ups (`PopupOpen` / `PopupBlocked`) via `LifeSpanHandler`.
-            #[serde(default)]
+            @serde(default)
             popups: bool,
             /// The engine supports in-page `FindHandler`.
-            #[serde(default)]
+            @serde(default)
             find: bool,
             /// The engine routes page right-click context menus to the app.
-            #[serde(default)]
+            @serde(default)
             context_menu: bool,
             /// The engine isolates `Preview`, `Artifact`, `Private`, and `RemoteServer` tabs in dedicated `CefRequestContext`s.
-            #[serde(default)]
+            @serde(default)
             partitions: bool,
             /// The engine confines proxied `RemoteServer` partitions via `fixed_servers` + `<-loopback>` + WebRTC/DoH hardening.
-            #[serde(default)]
+            @serde(default)
             remote_proxy: bool,
             /// The engine supports `TypedCdpCall` and flattened OOPIF `sessionId` CDP events.
-            #[serde(default)]
+            @serde(default)
             agent_tools: bool,
             /// The engine serves isolated `oc-preview://` tabs.
-            #[serde(default)]
+            @serde(default)
             preview: bool,
             /// The engine resets Chromium's `HostContentSettingsMap` on one-time/revoked permissions
             /// and supports `HostMsg::ResetPermission` + `AnswerPermission.dismiss`.
-            #[serde(default)]
+            @serde(default)
             permission_sync: bool,
             /// The engine emits `EngineMsg::PreviewCredit` for end-to-end preview flow control.
-            #[serde(default)]
+            @serde(default)
             preview_credit: bool,
             /// The engine hosts verified MV3 extensions over its private in-process CDP pipe.
-            #[serde(default)]
+            @serde(default)
             extensions: bool,
             /// The engine owns `Target.setAutoAttach` and frame exclusion authority (`EngineCdpLedger`).
-            #[serde(default)]
+            @serde(default)
             frame_authority: bool,
             /// The engine stages agent files for confined `UploadFiles` and `DropFiles`.
-            #[serde(default)]
+            @serde(default)
             agent_files: bool,
             /// The engine exposes `CefCookieManager` list/import/delete/probe/clear & two-way remote cookie mirroring.
-            #[serde(default)]
+            @serde(default)
             cookies: bool,
             /// The engine enforces the WebAuthn / passkey gate and emits `PasskeyRefused`.
-            #[serde(default)]
+            @serde(default)
             passkeys: bool,
             /// The engine enforces committed-main-frame renderer PID trace isolation and a single engine-wide trace lock.
-            #[serde(default)]
+            @serde(default)
             trace_isolation: bool,
             /// The engine supports Copy image, spellcheck toggle, and spellcheck languages in page menus.
-            #[serde(default)]
+            @serde(default)
             menu_extras: bool,
             /// The engine supports `SetVisibleTabs` and `SetTabUnthrottled` tab visibility lifecycle.
-            #[serde(default)]
+            @serde(default)
             tab_lifecycle: bool,
             /// The engine supports `FreezeTab`, `HibernateTab`, and `ExtensionWakeTab`.
-            #[serde(default)]
+            @serde(default)
             tab_hibernation: bool,
             /// The engine supports host-bridged text copy/cut/paste (`CopySelection`, `PasteText`,
             /// `CopiedText`, and `ContextMenuCommand::{CopyToHost, CutToHost}`).
-            #[serde(default)]
+            @serde(default)
             host_clipboard: bool,
             /// Linux: CEF initialized with X11 Ozone (`ozone-platform=x11`), whose clipboard is X11.
-            #[serde(default)]
+            @serde(default)
             x11_clipboard: bool,
             /// The engine retains a bounded LRU of single last-frame snapshots across tab switches.
-            #[serde(default)]
+            @serde(default)
             retain_hidden_frame: bool,
             /// Chromium's OS process sandbox (`no_sandbox: 0`) is active for this engine run.
-            #[serde(default)]
+            @serde(default)
             os_sandbox: bool,
             /// The engine is actively producing CPU BGRA `CpuFrame`s (software OSR mode).
-            #[serde(default)]
+            @serde(default)
             software_frames: bool,
             /// Negotiated damage-aware shared-memory CPU OSR protocol version (`0` when disabled).
-            #[serde(default)]
+            @serde(default)
             cpu_shm_version: u32,
         },
         "profile_cookies" => ProfileCookies {
             request_id: u64,
             cookies: Vec<WireCookie>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             error: Option<String>,
         },
         "profile_cookies_imported" => ProfileCookiesImported {
             request_id: u64,
             imported: u32,
             failed: u32,
-            #[serde(default)]
+            @serde(default)
             skipped_existing: u32,
-            #[serde(default)]
+            @serde(default)
             aborted_nonempty: bool,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             error: Option<String>,
         },
         "profile_probe_ready" => ProfileProbeReady { request_id: u64, written: bool, cache_dir: String },
@@ -124,14 +123,14 @@ define_type_tagged_enum! {
             kind: PreviewKindTag,
             path: String,
             method: String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             range: Option<String>,
         },
         /// Byte-credit replenishment (or immediate cancellation) for an in-flight `PreviewFetch`.
         "preview_credit" => PreviewCredit {
             req_id: u64,
             bytes: u32,
-            #[serde(default)]
+            @serde(default)
             cancel: bool,
         },
         /// A preview page attempted to load a file outside its grant or a secret/hidden path.
@@ -142,7 +141,7 @@ define_type_tagged_enum! {
         /// refused URL for the notice bar and "Open in new tab" without overwriting `BrowserTab.url`.
         "controlled_permission_refused" => ControlledPermissionRefused {
             tab_id: u64,
-            #[serde(default)]
+            @serde(default)
             url: Option<String>,
         },
         "dialog" => Dialog { tab_id: u64, dialog: PageDialog },
@@ -161,9 +160,9 @@ define_type_tagged_enum! {
         /// `publicKey`) and the tab's passkey gate refused it (`webauthn-gate.ts`).
         "passkey_refused" => PasskeyRefused {
             tab_id: u64,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             origin: Option<String>,
-            #[serde(default)]
+            @serde(default)
             main_frame: bool,
             kind: String,
         },
@@ -173,16 +172,16 @@ define_type_tagged_enum! {
         /// Copy image failed after its fallbacks; `reason` is a short machine token (e.g. `"too_large"`).
         "copy_image_failed" => CopyImageFailed {
             tab_id: u64,
-            #[serde(default)]
+            @serde(default)
             reason: String,
         },
         /// Selected text copied or cut by the user for the host app's clipboard (#1308).
         "copied_text" => CopiedText {
             tab_id: u64,
             text: String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             cut_token: Option<u64>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             write_token: Option<u64>,
         },
         /// A tab whose first navigation became the person's download, now placed (or cancelled).
@@ -202,7 +201,7 @@ define_type_tagged_enum! {
             width: u32,
             height: u32,
             bgra_b64: String,
-            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            @serde(default, skip_serializing_if = "std::ops::Not::not")
             downscaled: bool,
         },
         /// Engine requests host-allocated shared-memory slots for a tab's software OSR frames.
@@ -211,7 +210,7 @@ define_type_tagged_enum! {
             request_id: u64,
             width: u32,
             height: u32,
-            #[serde(default)]
+            @serde(default)
             format: CpuPixelFormat,
         },
         /// Small JSON control message announcing a software OSR frame written into a granted SHM slot.
@@ -224,11 +223,11 @@ define_type_tagged_enum! {
             width: u32,
             height: u32,
             stride: u32,
-            #[serde(default)]
+            @serde(default)
             format: CpuPixelFormat,
-            #[serde(default)]
+            @serde(default)
             full: bool,
-            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            @serde(default, skip_serializing_if = "Vec::is_empty")
             dirty_rects: Vec<[u32; 4]>,
         },
         /// Engine released its shared-memory mappings for `(tab_id, generation)`.
@@ -255,7 +254,7 @@ define_type_tagged_enum! {
             id: u64,
             name: String,
             mime: String,
-            #[serde(default)]
+            @serde(default)
             executable: bool,
         },
         /// Linux: a tab's new linear ARGB8888 dmabufs, their descriptors sent with the line
@@ -282,11 +281,11 @@ define_type_tagged_enum! {
         /// asks the app to wake `tab_id` and apply the requested focus/navigation/reload.
         "extension_wake_tab" => ExtensionWakeTab {
             tab_id: u64,
-            #[serde(default)]
+            @serde(default)
             focus: bool,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             url: Option<String>,
-            #[serde(default)]
+            @serde(default)
             reload: bool,
         },
         "extension_filters_ready" => ExtensionFiltersReady,

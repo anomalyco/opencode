@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// A file a page downloaded, kept in the engine's private downloads folder for the agent's tools
 /// (Desktop's browser keeps them the same way: `gui-plugins/src/browser/files.ts`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DownloadFile {
     /// `file_<n>`, unique in the engine's run.
     pub id: String,
@@ -25,7 +25,7 @@ pub struct DownloadFile {
     pub source_url: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadState {
     Pending,
@@ -33,7 +33,7 @@ pub enum DownloadState {
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PageDialog {
     pub id: u64,
     pub kind: DialogKind,
@@ -45,7 +45,7 @@ pub struct PageDialog {
     pub default_text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DialogKind {
     Alert,
@@ -64,14 +64,14 @@ pub enum PermissionKind {
     ClipboardRead,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SitePermissionEntry {
     pub origin: String,
     pub kind: PermissionKind,
     pub allow: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PermissionPrompt {
     pub id: u64,
     pub origin: String,
@@ -81,7 +81,7 @@ pub struct PermissionPrompt {
     pub is_media: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AuthChallenge {
     pub id: u64,
     pub origin: String,
@@ -102,11 +102,7 @@ pub enum ExtensionMenuItemKind {
     Separator,
 }
 
-fn default_menu_enabled() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ExtensionMenuItem {
     pub id: String,
     #[serde(default)]
@@ -115,20 +111,19 @@ pub struct ExtensionMenuItem {
     pub kind: ExtensionMenuItemKind,
     #[serde(default)]
     pub checked: bool,
-    #[serde(default = "default_menu_enabled")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ExtensionMenuItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ExtensionMenuGroup {
     pub ext_id: String,
     pub title: String,
     pub items: Vec<ExtensionMenuItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PageContextMenu {
     pub id: u64,
     pub x: i32,
@@ -292,8 +287,7 @@ impl ContextKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContextMenuCommand {
     Back,
     Forward,

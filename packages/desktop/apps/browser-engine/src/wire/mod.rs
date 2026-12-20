@@ -11,7 +11,7 @@ pub use host::HostMsg;
 pub use types::*;
 
 /// Chromium reports starts even for sources without a corresponding stop signal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Playback {
     #[default]
@@ -35,7 +35,7 @@ pub enum CpuPixelFormat {
     Bgra8Premul,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointerBtn {
     #[default]
@@ -44,7 +44,7 @@ pub enum PointerBtn {
     Middle,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorKind {
     #[default]
@@ -60,7 +60,7 @@ pub enum CursorKind {
     Move,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TabSnapshot {
     pub tab_id: u64,
     pub url: String,
@@ -101,7 +101,7 @@ pub struct TabSnapshot {
     pub muted: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewKindTag {
     Local,
@@ -109,8 +109,7 @@ pub enum PreviewKindTag {
     Artifact,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewSpec {
     Local { root: String, document: String },
     Remote { root: String, session_prefix: String, document: String },
@@ -158,7 +157,7 @@ impl<'de> Deserialize<'de> for PreviewSpec {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PickedElement {
     pub tab_id: u64,
     pub eref: String,

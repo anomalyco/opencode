@@ -29,7 +29,7 @@ pub struct ExtensionActionSnapshot {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PageDialog {
     pub id: u64,
     pub kind: DialogKind,
@@ -41,7 +41,7 @@ pub struct PageDialog {
     pub default_text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DialogKind {
     Alert,
@@ -83,14 +83,14 @@ impl PermissionKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SitePermissionEntry {
     pub origin: String,
     pub kind: PermissionKind,
     pub allow: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PermissionPrompt {
     pub id: u64,
     pub origin: String,
@@ -100,7 +100,7 @@ pub struct PermissionPrompt {
     pub is_media: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AuthChallenge {
     pub id: u64,
     pub origin: String,
@@ -111,7 +111,7 @@ pub struct AuthChallenge {
     pub scheme: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtensionMenuItemKind {
     #[default]
@@ -121,7 +121,7 @@ pub enum ExtensionMenuItemKind {
     Separator,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ExtensionMenuItem {
     pub id: String,
     #[serde(default)]
@@ -136,14 +136,14 @@ pub struct ExtensionMenuItem {
     pub children: Vec<ExtensionMenuItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ExtensionMenuGroup {
     pub ext_id: String,
     pub title: String,
     pub items: Vec<ExtensionMenuItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PageContextMenu {
     pub id: u64,
     pub x: i32,
@@ -373,72 +373,4 @@ pub enum ContextMenuCommand {
     ToggleSpellcheck,
     ToggleLanguage { value: String },
     ExtensionItem { ext_id: String, item_id: String },
-}
-
-impl<'de> Deserialize<'de> for ContextMenuCommand {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(variant_identifier, rename_all = "snake_case")]
-        enum Tag {
-            Back,
-            Forward,
-            Reload,
-            HardReload,
-            Cut,
-            Copy,
-            CutToHost,
-            CopyToHost,
-            Paste,
-            PastePlain,
-            SelectAll,
-            CopyImage,
-            SaveImage,
-            ReplaceMisspelling,
-            AddToDictionary,
-            ToggleSpellcheck,
-            ToggleLanguage,
-            ExtensionItem,
-        }
-        #[derive(Deserialize)]
-        struct Raw {
-            kind: Tag,
-            url: Option<String>,
-            word: Option<String>,
-            value: Option<String>,
-            ext_id: Option<String>,
-            item_id: Option<String>,
-        }
-        let raw = Raw::deserialize(deserializer)?;
-        match raw.kind {
-            Tag::Back => Ok(Self::Back),
-            Tag::Forward => Ok(Self::Forward),
-            Tag::Reload => Ok(Self::Reload),
-            Tag::HardReload => Ok(Self::HardReload),
-            Tag::Cut => Ok(Self::Cut),
-            Tag::Copy => Ok(Self::Copy),
-            Tag::CutToHost => Ok(Self::CutToHost),
-            Tag::CopyToHost => Ok(Self::CopyToHost),
-            Tag::Paste => Ok(Self::Paste),
-            Tag::PastePlain => Ok(Self::PastePlain),
-            Tag::SelectAll => Ok(Self::SelectAll),
-            Tag::CopyImage => Ok(Self::CopyImage),
-            Tag::SaveImage => Ok(Self::SaveImage {
-                url: raw.url.ok_or_else(|| serde::de::Error::missing_field("url"))?,
-            }),
-            Tag::ReplaceMisspelling => Ok(Self::ReplaceMisspelling {
-                word: raw.word.ok_or_else(|| serde::de::Error::missing_field("word"))?,
-            }),
-            Tag::AddToDictionary => Ok(Self::AddToDictionary {
-                word: raw.word.ok_or_else(|| serde::de::Error::missing_field("word"))?,
-            }),
-            Tag::ToggleSpellcheck => Ok(Self::ToggleSpellcheck),
-            Tag::ToggleLanguage => Ok(Self::ToggleLanguage {
-                value: raw.value.ok_or_else(|| serde::de::Error::missing_field("value"))?,
-            }),
-            Tag::ExtensionItem => Ok(Self::ExtensionItem {
-                ext_id: raw.ext_id.ok_or_else(|| serde::de::Error::missing_field("ext_id"))?,
-                item_id: raw.item_id.ok_or_else(|| serde::de::Error::missing_field("item_id"))?,
-            }),
-        }
-    }
 }
