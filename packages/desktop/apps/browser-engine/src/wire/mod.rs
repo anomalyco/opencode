@@ -386,6 +386,7 @@ pub enum EngineMsg {
     /// Windows: a finished BGRA frame in the named D3D11 shared texture. The app signals the
     /// named shared fence to `frame_id` once it has read it, and the engine reuses the texture
     /// only after that.
+    #[cfg_attr(not(windows), allow(dead_code))]
     SharedFrame { tab_id: u64, frame_id: u64, width: u32, height: u32, texture: String, release_fence: String },
     /// A download started, moved on or ended (agent-driven tabs only). An app from before it skips the message.
     Download { tab_id: u64, file: DownloadFile },
@@ -401,9 +402,11 @@ pub enum EngineMsg {
     },
     /// Linux: a tab's new linear ARGB8888 dmabufs, one file descriptor each, sent with this line
     /// (`SCM_RIGHTS`). Frames name them by `pool` and index.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     DmabufPool { tab_id: u64, pool: u64, buffers: u32, width: u32, height: u32, stride: u32, offset: u32, modifier: u64 },
     /// Linux: a finished frame in buffer `slot` of `pool`. The app says when it has read it
     /// (`HostMsg::FrameRead`), and the engine writes that buffer again only after.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     DmabufFrame { tab_id: u64, frame_id: u64, pool: u64, slot: u32 },
     ExtensionsState {
         request_id: Option<u64>,

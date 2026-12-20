@@ -123,7 +123,7 @@ daf59942f8704f3ec2b2524bf3e94d8ea24a97e1 apps/browser-engine/src/startup/mod.rs
 1bbbff66d43ca03abc42a035b01605645e18d2a4 apps/browser-engine/src/startup/temp.rs
 7102e33d4ff61237ed14bbac399059855b718999 apps/browser-engine/src/tab_client.rs
 d0336849995ae31ab380d09d98064b6cafee4a26 apps/browser-engine/src/wire/host.rs
-8fdf13868ec6e72980f8ce27057d0377878ff987 apps/browser-engine/src/wire/mod.rs
+32d8bfb279c06f7a7ca62f5d63d5a025c762d0d9 apps/browser-engine/src/wire/mod.rs
 3bb67e4334c140c9f8768e1289d5f542b0428901 apps/browser-engine/src/wire/types.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
 d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
