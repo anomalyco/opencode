@@ -220,6 +220,9 @@ pub fn pick_resync_alert<'a>(
     app: &'a App,
     candidates: &[ResyncSoundKind<'_>],
 ) -> Option<(ResyncSoundPriority, &'a str)> {
+    if let [cand] = candidates {
+        return claim_and_decide_resync(app, *cand);
+    }
     let mut best: Option<(ResyncSoundPriority, &str)> = None;
     let (mut pending_slice, mut pending_ids, mut pending_lookups) = (None, None, 0);
     for &cand in candidates {
