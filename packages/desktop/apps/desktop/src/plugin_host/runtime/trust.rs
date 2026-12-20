@@ -145,6 +145,23 @@ fn dialog_inner(
         Some(ref prov) if !prov.is_empty() => format!("{} · {prov}", prompt.tier.label()),
         _ => format!("{} · v{}", prompt.tier.label(), prompt.manifest.version),
     };
+    let origin_text = {
+        let raw = prompt.origin.describe();
+        match prompt.remote_server.as_deref() {
+            Some(srv) => match raw.strip_prefix(srv.trim_end_matches('/')) {
+                Some(rest) if rest.starts_with('/') => {
+                    let b = rest.as_bytes();
+                    if b.get(1).is_some_and(u8::is_ascii_alphabetic) && b.get(2) == Some(&b':') {
+                        rest[1..].to_owned()
+                    } else {
+                        rest.to_owned()
+                    }
+                }
+                _ => raw,
+            },
+            None => raw,
+        }
+    };
     let source_box = col()
         .key("plugin-trust-source")
         .w_full()
@@ -156,20 +173,18 @@ fn dialog_inner(
         .fill(p.layer1)
         .border(0.5, p.border)
         .child(
-            row()
+            col()
                 .w_full()
-                .gap(8.0)
-                .center_y()
+                .gap(2.0)
                 .child(
                     text(opencode_i18n::t!("rune.plugins.trust.source"))
                         .font(SECTION_TITLE)
                         .color(p.text),
                 )
-                .child(spacer())
-                .child(text(source_meta).font(UI_SMALL).color(p.muted)),
+                .child(text(source_meta).font(UI_SMALL).color(p.muted).wrap()),
         )
         .child(
-            text(prompt.origin.describe())
+            text(origin_text)
                 .font(PATH_STYLE)
                 .color(p.faint)
                 .wrap()

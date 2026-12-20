@@ -295,7 +295,7 @@ pub(super) fn with_scoped_key<R>(prefix: &str, a: &str, sep: char, b: &str, f: i
 
 fn with_record_key<R>(app: &App, plugin: &str, f: impl FnOnce(&str) -> R) -> R {
     match app.plugins.list.iter().find(|p| p.manifest.id == plugin).and_then(|p| p.half.server.as_deref()).filter(|s| !s.is_empty()) {
-        Some(srv) => with_scoped_key("srv:", srv, '/', plugin, f), None => f(plugin),
+        Some(srv) => f(opencode_plugin_runtime::sources::secret_owner(plugin, Some(srv)).as_ref()), None => f(plugin),
     }
 }
 
