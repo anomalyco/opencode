@@ -267,9 +267,10 @@ pub fn matches(e: &Entry, q: &str) -> bool {
     q.is_empty() || matches_lower(e, &lower_query(q))
 }
 
-/// `rankCommandPaletteEntries`: commands lead, then projects, sessions (open tabs first, then the
-/// newest), settings and files.
-pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
+/// `rankCommandPaletteEntries`: commands lead, then projects, sessions (those whose title contains
+/// `q` ahead of those only their messages match, then open tabs first, then the newest), settings
+/// and files.
+pub fn rank(entries: Vec<Entry>, q: &str) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
         Action::Command(_) => 0u8,
         Action::Project { .. } => 1,
@@ -277,7 +278,15 @@ pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
         Action::Setting(_) => 3,
         Action::File(_) => 4,
     };
-    let sessions = |a: &Entry, b: &Entry| if kind(a) == 2 && kind(b) == 2 { b.open.cmp(&a.open).then(b.updated.cmp(&a.updated)) } else { std::cmp::Ordering::Equal };
+    let q_lower = q.trim().to_lowercase();
+    let in_title = |e: &Entry| contains_fold(&e.title, &q_lower);
+    let sessions = |a: &Entry, b: &Entry| {
+        if kind(a) == 2 && kind(b) == 2 {
+            in_title(b).cmp(&in_title(a)).then(b.open.cmp(&a.open)).then(b.updated.cmp(&a.updated))
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    };
     let mut indexed: Vec<(usize, Entry)> = entries.into_iter().enumerate().collect();
     indexed.sort_unstable_by(|(ia, a), (ib, b)| kind(a).cmp(&kind(b)).then_with(|| sessions(a, b)).then_with(|| ia.cmp(ib)));
     indexed.into_iter().map(|(_, e)| e).collect()
@@ -547,10 +556,11 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         .chain(settings_entries(host, q, &q_lower))
         .chain(found_files(host, q))
         .collect();
-    rank(found)
+    rank(found, q)
 }
 
-/// `sessions` and every other server's matches, newest first; with no query, the newest `limit`.
+/// `sessions` and every other server's matches: those whose title contains `q` first, then
+/// newest first; with no query, the newest `limit`.
 fn every_server(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed, sessions: Vec<Entry>, limit: usize) -> Vec<Entry> {
     let tag = servers::own_tag(host);
     let located = sessions.into_iter().map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e });
@@ -559,7 +569,8 @@ fn every_server(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: L
         rows.select_nth_unstable_by(limit, cmp_updated_desc);
         rows.truncate(limit);
     }
-    rows.sort_unstable_by(cmp_updated_desc);
+    let q_lower = q.trim().to_lowercase();
+    rows.sort_unstable_by(|a, b| contains_fold(&b.1.title, &q_lower).cmp(&contains_fold(&a.1.title, &q_lower)).then_with(|| cmp_updated_desc(a, b)));
     rows.into_iter().map(|(_, e)| e).collect()
 }
 
@@ -576,7 +587,7 @@ fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, list
     if q.is_empty() {
         return sessions.into_iter().take(RECENT_SESSIONS).collect();
     }
-    rank(sessions)
+    rank(sessions, q)
 }
 
 /// The "Show archived sessions" command as the empty session search's last row, under Archived.
@@ -655,4 +666,37 @@ fn file_entry(path: String) -> Entry {
 /// A row with no project, chord or time that isn't an open or archived session.
 fn row(key: String, action: Action, title: String, description: String, group: &'static str) -> Entry {
     Entry { key, action, title, project: String::new(), description, hint: None, chord: None, group, updated: None, open: false, archived: false }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, title: &str, updated: i64, open: bool) -> Entry {
+        Entry { updated: Some(updated), open, ..row(format!("session:{id}"), Action::Session(id.into()), title.into(), String::new(), "") }
+    }
+
+    fn ids(entries: Vec<Entry>) -> Vec<String> {
+        entries.into_iter().map(|e| e.key).collect()
+    }
+
+    #[test]
+    fn a_title_match_ranks_above_newer_and_open_message_matches() {
+        let entries = vec![
+            session("text_new", "Something else", 300, false),
+            session("text_open", "Another thing", 100, true),
+            session("title_old", "Fix the Search ranking", 10, false),
+            session("title_new", "search bug", 200, false),
+        ];
+        assert_eq!(
+            ids(rank(entries, "  SEARCH ")),
+            ["session:title_new", "session:title_old", "session:text_open", "session:text_new"],
+        );
+    }
+
+    #[test]
+    fn without_a_query_sessions_stay_open_then_newest() {
+        let entries = vec![session("old", "a", 10, false), session("open", "b", 5, true), session("new", "c", 20, false)];
+        assert_eq!(ids(rank(entries, "")), ["session:open", "session:new", "session:old"]);
+    }
 }
