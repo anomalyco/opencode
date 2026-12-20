@@ -24,7 +24,7 @@ fn is_nav_key(ev: &KeyEvent, tx: &Tx) -> bool {
 }
 
 fn on_nav_key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    is_nav_key(ev, tx) && key(s, ev, tx)
+    !s.popup().query.is_composing() && is_nav_key(ev, tx) && key(s, ev, tx)
 }
 
 #[inline(never)]

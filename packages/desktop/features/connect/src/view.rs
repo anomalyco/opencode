@@ -149,6 +149,9 @@ pub(crate) fn enter_group(host: &mut dyn ConnectHost) {
 pub fn picker_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ids = rows(host);
     let Some(open) = host.connect_mut().dialog_mut() else { return false };
+    if open.search.is_composing() {
+        return false;
+    }
     if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
         if ids.is_empty() {
             return false;

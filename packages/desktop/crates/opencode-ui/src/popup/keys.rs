@@ -19,6 +19,9 @@ fn key_ops(s: &mut dyn PopupOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let (has_search, has_field) = s.shown().map_or((false, false), |m| (m.has_search, m.has_field));
     let nav_step = crate::popover::nav_step_tx(ev, false, tx);
     if has_search && (!has_field || s.query_focused()) {
+        if s.is_composing() {
+            return false;
+        }
         s.refresh();
         // Typing and moving in the search field are the field's; the rest move in the menu.
         // An editing field keeps Return, which a search field gives to the lit row.

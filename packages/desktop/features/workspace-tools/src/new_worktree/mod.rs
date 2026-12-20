@@ -586,6 +586,9 @@ fn choose_branch(host: &mut dyn NewWorktreeHost, branch: String, tx: &mut Tx) {
 }
 
 fn branch_picker_key(host: &mut dyn NewWorktreeHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if host.new_worktree().picker.search.is_composing() {
+        return false;
+    }
     let rows = branch_rows(host);
     let at = active_branch(host, &rows).and_then(|a| rows.iter().position(|r| *r == a));
     if ev.key == Key::Escape {

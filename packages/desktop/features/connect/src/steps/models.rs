@@ -156,6 +156,9 @@ pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
     }
     let picked = {
         let Some(open) = host.connect().dialog() else { return false };
+        if open.search.is_composing() {
+            return false;
+        }
         let Some(provider) = open.dialog.provider.as_ref() else { return false };
         let query = SearchQuery::new(&open.search.text);
         let (_, groups) = filtered_groups(host, &provider.id, &query);

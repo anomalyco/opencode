@@ -55,7 +55,7 @@ fn subsequence(query: &str, hay: &str) -> bool {
 pub fn list_key(host: &mut dyn McpHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let names: Vec<String> = rows(host).into_iter().map(|m| m.name).collect();
     let Some(open) = host.mcp_mut().open.as_mut() else { return false };
-    if !matches!(open.detail, Detail::Closed) {
+    if !matches!(open.detail, Detail::Closed) || open.search.is_composing() {
         return false;
     }
     if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {

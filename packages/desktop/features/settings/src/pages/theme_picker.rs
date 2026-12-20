@@ -128,6 +128,9 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     else {
         return false;
     };
+    if query.is_composing() {
+        return false;
+    }
     let no_mod = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
     let nav = if let Some(step) = popover::nav_step_tx(ev, false, tx) {
         Some(if step > 0 { NavDir::Next } else { NavDir::Prev })

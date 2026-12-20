@@ -673,6 +673,9 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
 
     if host.files().filter.focused {
+        if host.files().filter.is_composing() {
+            return false;
+        }
         if ev.key == Key::Escape {
             tx.instant();
             let pane = host.files_mut();

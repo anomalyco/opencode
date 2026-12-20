@@ -371,7 +371,7 @@ pub(super) fn classify_option_key(
     active: Option<usize>,
     has_typed: &dyn Fn() -> bool,
 ) -> OptionKeyAction {
-    if n == 0 && allow_custom && nav_step == Some(1) {
+    if n == 0 && allow_custom && ev.key == Key::Down && !ev.mods.shift && !ev.mods.ctrl {
         return OptionKeyAction::JumpToField;
     }
     if !focus_in_options(focused) {
