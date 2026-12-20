@@ -110,9 +110,6 @@ const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(5);
 /// saturated listen backlog).
 const WAKE_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
-/// Maximum number of deferred wake entries retained on a thread.
-const MAX_PENDING_WAKES: usize = 64;
-
 struct PendingWake {
     shared: Arc<Shared>,
     /// Keeps the bound loopback socket open until a wake connect succeeds or `serve` exits so the
@@ -279,27 +276,53 @@ pub fn close(id: u64) {
         retry_pending_wakes();
         return;
     };
-    if stop(entry.shared, entry.listener, entry.addr) {
+    if stop(entry.shared, entry.listener, entry.addr).is_none() {
         retry_pending_wakes();
     }
     (entry.on_close)(entry.vm, id);
 }
 
 /// Signals `serve` to exit and unblocks its `accept` call with a short loopback connect while
-/// `listener` stays open so the OS cannot recycle `addr.port()` first. Returns `false` when the
-/// connect fails while `serve` is still running and the entry is deferred to `PENDING_WAKES`.
+/// `listener` stays open so the OS cannot recycle `addr.port()` first. Returns `Some(next_retry)`
+/// when the connect fails while `serve` is still running and the entry is deferred to
+/// `PENDING_WAKES`.
 ///
 /// Must run outside `LISTENERS` and `PENDING_WAKES` borrows and any mutex.
-fn stop(shared: Arc<Shared>, listener: Arc<TcpListener>, addr: SocketAddr) -> bool {
+fn stop(shared: Arc<Shared>, listener: Arc<TcpListener>, addr: SocketAddr) -> Option<Instant> {
     if shared.closed.swap(true, Ordering::AcqRel) {
-        return true;
+        return None;
     }
     shared.answered.notify_all();
-    if let Some(pending) = try_wake(shared, listener, addr) {
-        enqueue_pending_wake(pending);
-        return false;
+    let pending = try_wake(shared, listener, addr)?;
+    let next_retry = pending.next_retry;
+    enqueue_pending_wake(pending);
+    Some(next_retry)
+}
+
+/// Signals `serve` to exit and defers its loopback wake connect until `next_retry` without calling
+/// `connect_timeout`, used after an earlier stop in the same batch already failed.
+///
+/// Must run outside `LISTENERS` and `PENDING_WAKES` borrows and any mutex.
+fn defer_stop(
+    shared: Arc<Shared>,
+    listener: Arc<TcpListener>,
+    addr: SocketAddr,
+    next_retry: Instant,
+) {
+    if shared.closed.swap(true, Ordering::AcqRel) {
+        return;
     }
-    true
+    shared.answered.notify_all();
+    if !addr.ip().is_loopback() || shared.exited.load(Ordering::Acquire) {
+        drop(listener);
+        return;
+    }
+    enqueue_pending_wake(PendingWake {
+        shared,
+        listener,
+        addr,
+        next_retry,
+    });
 }
 
 /// Attempts a single bounded loopback wake connect for an already-closed listener.
@@ -330,18 +353,11 @@ fn try_wake(
     })
 }
 
-fn push_bounded_pending(pending: &mut Vec<PendingWake>, wake: PendingWake) {
-    if pending.len() >= MAX_PENDING_WAKES {
-        pending.retain(|w| !w.shared.exited.load(Ordering::Acquire));
-    }
-    while pending.len() >= MAX_PENDING_WAKES {
-        pending.remove(0);
-    }
-    pending.push(wake);
-}
-
 fn enqueue_pending_wake(wake: PendingWake) {
-    PENDING_WAKES.with_borrow_mut(|pending| push_bounded_pending(pending, wake));
+    PENDING_WAKES.with_borrow_mut(|pending| {
+        pending.retain(|w| !w.shared.exited.load(Ordering::Acquire));
+        pending.push(wake);
+    });
 }
 
 /// Retries due deferred loopback wake connects and drops entries whose `serve` thread has already
@@ -381,26 +397,17 @@ fn retry_pending_wakes() {
         return;
     }
     PENDING_WAKES.with_borrow_mut(|pending| {
-        for wake in still_pending.into_iter().chain(deferred_failed) {
-            push_bounded_pending(pending, wake);
-        }
+        pending.retain(|w| !w.shared.exited.load(Ordering::Acquire));
+        pending.extend(still_pending.into_iter().chain(deferred_failed));
     });
 }
 
-/// Fast check for whether any askpass listener is registered, or a deferred wake is ready to reap
-/// or retry, on this thread.
+/// Fast check for whether any askpass listener is registered or waiting for a deferred wake retry
+/// on this thread.
 #[inline]
 pub fn has_listeners() -> bool {
     LISTENERS.with_borrow(|all| !all.is_empty())
-        || PENDING_WAKES.with_borrow(|pending| {
-            if pending.is_empty() {
-                return false;
-            }
-            let now = Instant::now();
-            pending
-                .iter()
-                .any(|w| w.shared.exited.load(Ordering::Acquire) || now >= w.next_retry)
-        })
+        || PENDING_WAKES.with_borrow(|pending| !pending.is_empty())
 }
 
 /// The prompts that came and went for the listeners of `owner`'s VM `vm` since the last poll, as
@@ -455,11 +462,15 @@ pub fn drain(owner: &Rc<()>, vm: u64) -> Vec<(String, Data)> {
             keep
         });
     });
-    let mut all_woken = true;
+    let mut failed_next_retry: Option<Instant> = None;
     for (shared, listener, addr) in stopped {
-        all_woken &= stop(shared, listener, addr);
+        if let Some(next_retry) = failed_next_retry {
+            defer_stop(shared, listener, addr, next_retry);
+        } else {
+            failed_next_retry = stop(shared, listener, addr);
+        }
     }
-    if all_woken {
+    if failed_next_retry.is_none() {
         retry_pending_wakes();
     }
     out
