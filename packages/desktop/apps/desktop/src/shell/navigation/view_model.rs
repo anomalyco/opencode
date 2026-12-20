@@ -2,6 +2,7 @@
 //! (`packages/app/src/shell/navigation/view.ts`, `opencode#67793`).
 
 pub(crate) mod dates;
+mod drafts;
 mod family;
 mod sections;
 
@@ -51,13 +52,6 @@ impl SpecEntries {
             Self::DraftsAndSessions { drafts, sessions } => drafts.is_empty() && sessions.is_empty(),
         }
     }
-}
-
-struct ProjectDraftBucket {
-    server: ServerKey,
-    project_id: String,
-    name: String,
-    drafts: Vec<DraftRow>,
 }
 
 struct Spec {
@@ -307,35 +301,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let hidden_entries = build_entries(hidden_list, &cmp_recent);
 
     let group_by = settings.group_by.effective(input.servers.len());
-    let mut draft_rows = build_draft_rows(&input.drafts);
-    let mut draft_buckets: FxHashMap<String, ProjectDraftBucket> = FxHashMap::default();
-    let top_draft_rows = if group_by == GroupBy::Project {
-        let mut top = Vec::new();
-        for row in draft_rows.drain(..) {
-            let project = row
-                .draft
-                .project_id
-                .as_deref()
-                .and_then(|pid| input.projects.iter().find(|p| p.server == row.draft.server && &*p.id == pid));
-            if let (Some(pid), Some(project)) = (row.draft.project_id.as_deref(), project) {
-                let id = format!("project:{}\0{}", row.draft.server.as_str(), pid);
-                draft_buckets
-                    .entry(id)
-                    .or_insert_with(|| ProjectDraftBucket {
-                        server: row.draft.server.clone(),
-                        project_id: pid.to_owned(),
-                        name: project.name.to_string(),
-                        drafts: Vec::new(),
-                    })
-                    .drafts
-                    .push(row);
-            } else {
-                top.push(row);
-            }
-        }
-        top
+    let draft_rows = build_draft_rows(&input.drafts);
+    let (top_draft_rows, draft_buckets) = if group_by == GroupBy::Project {
+        drafts::split_project_drafts(draft_rows, &input.projects)
     } else {
-        std::mem::take(&mut draft_rows)
+        (draft_rows, FxHashMap::default())
     };
 
     let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
