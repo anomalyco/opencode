@@ -72,8 +72,12 @@ pub fn parse_wire_page(bytes: &[u8]) -> Result<WireMessagePage, serde_json::Erro
 /// the elastic `opencode-wire` worker pool without copying the payload or using `unsafe`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse_wire_page_shared(bytes: Arc<Vec<u8>>) -> Result<WireMessagePage, serde_json::Error> {
-    let bytes = match crate::json::sanitize_lone_surrogates(&bytes) {
-        Some(sanitized) => Arc::new(sanitized),
+    let sanitized = crate::json::sanitize_lone_surrogates(&bytes);
+    let bytes = match sanitized {
+        Some(sanitized) => {
+            drop(bytes);
+            Arc::new(sanitized)
+        }
         None => bytes,
     };
     let text = std::str::from_utf8(&bytes).map_err(de::Error::custom)?;
