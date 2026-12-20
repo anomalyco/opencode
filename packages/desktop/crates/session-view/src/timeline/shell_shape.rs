@@ -90,6 +90,48 @@ fn range_steps<'a>(
     group_hash::steps_from_locs(locs, t.messages.get(start..hi)?, script_diffs)
 }
 
+fn nested_work_matches(
+    steps: &[Step<'_>],
+    nid: &str,
+    shell_id: &str,
+    item_index: Option<usize>,
+) -> ShellEventRowShape {
+    let has = steps
+        .iter()
+        .skip_while(|st| !matches!(st, Step::Notice(n) if n.id == nid))
+        .take_while(|st| {
+            matches!(st, Step::Notice(n) if crate::activity::events::notice_event(n).is_some())
+        })
+        .filter_map(crate::activity::label::step_event)
+        .filter(|e| e.kind == Kind::Shell && e.title.is_some())
+        .nth(item_index.unwrap_or(0))
+        .is_some_and(|e| e.shell.as_deref() == Some(shell_id));
+    if has { ShellEventRowShape::List } else { ShellEventRowShape::Absent }
+}
+
+fn with_fallback_group_steps<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    start: usize,
+    end: usize,
+    live: bool,
+    group_key: &str,
+    f: impl FnOnce(&[Step<'_>]) -> ShellEventRowShape,
+) -> ShellEventRowShape {
+    let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
+    let hi = end.min(visible.len());
+    if start > hi {
+        return ShellEventRowShape::Absent;
+    }
+    let blocks = row_build::fold_span(s, t, visible, start..hi, live);
+    let Some(Block::Group { steps, .. }) =
+        blocks.iter().find(|b| matches!(b, Block::Group { key, .. } if key == group_key))
+    else {
+        return ShellEventRowShape::Absent;
+    };
+    f(steps)
+}
+
 /// Validates that `parent` exists in `session`'s current timeline projection and returns whether
 /// it currently renders as a single-shell tile (`Solo`) or a collapsible item list (`List`).
 pub(crate) fn shell_event_row_shape<S: TimelineHost>(
@@ -117,22 +159,16 @@ pub(crate) fn shell_event_row_shape<S: TimelineHost>(
             };
             return match &detail.kind {
                 TurnRowKind::Group { group, fold: None, .. } => {
-                    let Some(steps) = range_steps(t, *start, *end, group, script_diffs) else {
-                        return ShellEventRowShape::Absent;
-                    };
-                    let has = steps
-                        .iter()
-                        .skip_while(|st| !matches!(st, Step::Notice(n) if n.id == nid))
-                        .take_while(|st| {
-                            matches!(st, Step::Notice(n) if crate::activity::events::notice_event(n).is_some())
-                        })
-                        .filter_map(crate::activity::label::step_event)
-                        .filter(|e| e.kind == Kind::Shell && e.title.is_some())
-                        .nth(item_index.unwrap_or(0))
-                        .is_some_and(|e| e.shell.as_deref() == Some(shell_id));
-                    if has { ShellEventRowShape::List } else { ShellEventRowShape::Absent }
+                    range_steps(t, *start, *end, group, script_diffs).map_or(
+                        ShellEventRowShape::Absent,
+                        |steps| nested_work_matches(&steps, nid, shell_id, item_index),
+                    )
                 }
-                TurnRowKind::Fallback { fold: None } => ShellEventRowShape::List,
+                TurnRowKind::Fallback { fold: None } => {
+                    with_fallback_group_steps(s, t, *start, *end, detail.live, outer, |steps| {
+                        nested_work_matches(steps, nid, shell_id, item_index)
+                    })
+                }
                 _ => ShellEventRowShape::Absent,
             };
         }
@@ -169,19 +205,10 @@ pub(crate) fn shell_event_row_shape<S: TimelineHost>(
                     shell_events_shape(&evs, tiles, shell_id, item_index)
                 }
                 TurnRowKind::Fallback { fold: Some(f) } if &**f == parent => {
-                    let visible = &t.messages[..t.visible_len(s.session_revert(&t.session))];
-                    let hi = (*end).min(visible.len());
-                    if *start > hi {
-                        return ShellEventRowShape::Absent;
-                    }
-                    let blocks = row_build::fold_span(s, t, visible, *start..hi, detail.live);
-                    let Some(Block::Group { steps, .. }) =
-                        blocks.iter().find(|b| matches!(b, Block::Group { key, .. } if key == group_key))
-                    else {
-                        return ShellEventRowShape::Absent;
-                    };
-                    let evs = crate::activity::label::work_events(steps);
-                    shell_events_shape(&evs, tiles, shell_id, item_index)
+                    with_fallback_group_steps(s, t, *start, *end, detail.live, group_key, |steps| {
+                        let evs = crate::activity::label::work_events(steps);
+                        shell_events_shape(&evs, tiles, shell_id, item_index)
+                    })
                 }
                 _ => ShellEventRowShape::Absent,
             };
