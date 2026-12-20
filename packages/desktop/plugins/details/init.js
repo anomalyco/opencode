@@ -275,9 +275,8 @@ module.exports = plugin.defineWindow((ctx) => {
         if (all.length < 2) {
             return I18n.T("server");
         }
-        const current = Servers.Current();
         for (const s of all) {
-            if (s.key === current) {
+            if (s.current) {
                 return s.name;
             }
         }
