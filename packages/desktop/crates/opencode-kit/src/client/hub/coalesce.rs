@@ -539,7 +539,7 @@ fn track_tool_name(
             }
             _ => false,
         },
-        Incoming::Opened | Incoming::Reconnected | Incoming::StreamDown | Incoming::Unanswered => {
+        Incoming::Opened | Incoming::Reconnected | Incoming::StreamDown(_) | Incoming::Unanswered(_) => {
             tool_names.clear()
         }
         _ => false,

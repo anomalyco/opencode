@@ -30,10 +30,11 @@ const WATCHED_SHRINK_TRIGGER: usize = 64;
 /// Shared, thread-safe gate controlling whether SSE workers copy lossless raw JSON slices and
 /// pre-scan/compress tool payloads for a stream.
 ///
-/// Lock-ordering invariant: `watched` is a strict leaf lock that never acquires another lock. It
-/// is entered only for brief O(1) lookups or batch set updates (never nested with `REACTOR`,
-/// `WAITERS`, `Stream::track`, or `SubQueue`; `EventHub` may acquire it transiently under `Fan`
-/// during post-coalesce `session.tool.progress` preparation, outside `SubQueue`).
+/// Lock-ordering invariant: `watched` is a strict leaf lock that never acquires another lock, and
+/// `watched` itself is never nested with `REACTOR`, `WAITERS`, `Stream::track`, or `SubQueue`.
+/// During post-coalesce `session.tool.progress` preparation under `Fan`, `EventHub` enters and
+/// releases `watched` before acquiring `SubQueue` for delivery (`Fan -> watched`, then
+/// `Fan -> SubQueue`, with no reverse edge).
 pub struct SseStreamFilter {
     wants_mask: AtomicU8,
     watch_mode: AtomicU8,
