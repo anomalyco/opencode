@@ -19,6 +19,7 @@ use opencode_storage::FlushReason;
 use serde_json::Value;
 
 type StateKey = (String, String);
+type PendingEntry = (StateKey, u64, Arc<Value>);
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_FLUSH_DELAY: Duration = Duration::from_secs(2);
@@ -56,13 +57,24 @@ impl PendingState {
         Self { next_seq: 0, entries: BTreeMap::new(), worker: WorkerSlot::Idle }
     }
 
-    fn send_or_spawn(&mut self, job: Job) -> Result<(), Job> {
+    fn snapshot_entries(&self) -> Vec<PendingEntry> {
+        let mut entries: Vec<PendingEntry> = self
+            .entries
+            .iter()
+            .map(|(k, (seq, v))| (k.clone(), *seq, v.clone()))
+            .collect();
+        entries.sort_unstable_by_key(|(_, seq, _)| *seq);
+        entries
+    }
+
+    #[must_use]
+    fn send_or_spawn(&mut self, state_key: StateKey, seq: u64, value: Arc<Value>) -> Vec<PendingEntry> {
         match &self.worker {
-            WorkerSlot::Running(tx) => match tx.send(job) {
-                Ok(()) => Ok(()),
-                Err(err) => {
+            WorkerSlot::Running(tx) => match tx.send(Job::Write { state_key, seq, value }) {
+                Ok(()) => Vec::new(),
+                Err(_) => {
                     self.worker = WorkerSlot::Idle;
-                    Err(err.0)
+                    self.snapshot_entries()
                 }
             },
             WorkerSlot::Idle => {
@@ -71,21 +83,21 @@ impl PendingState {
                     .name("opencode-storage-json".into())
                     .spawn(move || run_worker(rx))
                 {
-                    Ok(_) => match tx.send(job) {
+                    Ok(_) => match tx.send(Job::Write { state_key, seq, value }) {
                         Ok(()) => {
                             self.worker = WorkerSlot::Running(tx);
-                            Ok(())
+                            Vec::new()
                         }
-                        Err(err) => Err(err.0),
+                        Err(_) => self.snapshot_entries(),
                     },
                     Err(e) => {
                         eprintln!("opencode-storage: couldn't start json serializer thread: {e}");
                         self.worker = WorkerSlot::Unavailable;
-                        Err(job)
+                        vec![(state_key, seq, value)]
                     }
                 }
             }
-            WorkerSlot::Unavailable => Err(job),
+            WorkerSlot::Unavailable => vec![(state_key, seq, value)],
         }
     }
 }
@@ -147,8 +159,8 @@ fn run_worker(rx: Receiver<Job>) {
                             idle = IdlePhase::Warm;
                         }
                         Err(TryRecvError::Empty) => {
-                            // Keep waiting without spinning if a fallback commit or orphaned
-                            // entry is still recorded in `entries`.
+                            // Keep waiting without spinning if a concurrent synchronous fallback
+                            // or recovery commit is still recorded in `entries`.
                             if st.entries.is_empty() {
                                 st.worker = WorkerSlot::Idle;
                                 drop(st);
@@ -176,23 +188,27 @@ fn commit_if_current(state_key: &StateKey, seq: u64, text: Arc<str>) {
     }
 }
 
+fn commit_entries(entries: Vec<PendingEntry>) {
+    for (state_key, seq, value) in entries {
+        let text: Arc<str> = Arc::from(value.to_string());
+        commit_if_current(&state_key, seq, text);
+    }
+}
+
 /// Queues `(name, key, value)` for off-UI JSON serialization (falling back synchronously if the
-/// worker thread could not start or closed).
+/// worker thread could not start or disconnected).
 pub(super) fn enqueue(name: &str, key: &str, value: Value) {
     let value = Arc::new(value);
     let state_key = (name.to_owned(), key.to_owned());
-    let sent = {
+    let pending = {
         let mut st = lock_pending();
         st.next_seq = st.next_seq.wrapping_add(1).max(1);
         let seq = st.next_seq;
         st.entries.insert(state_key.clone(), (seq, value.clone()));
         PENDING_COUNT.store(st.entries.len(), Ordering::Release);
-        st.send_or_spawn(Job::Write { state_key, seq, value })
+        st.send_or_spawn(state_key, seq, value)
     };
-    if let Err(Job::Write { state_key, seq, value }) = sent {
-        let text: Arc<str> = Arc::from(value.to_string());
-        commit_if_current(&state_key, seq, text);
-    }
+    commit_entries(pending);
 }
 
 /// Applies a synchronous `set`/`delete`, superseding any pending async JSON write for `(name, key)`.
@@ -242,17 +258,21 @@ pub(super) fn enqueue_flush(reason: FlushReason) -> bool {
     if PENDING_COUNT.load(Ordering::Acquire) == 0 {
         return false;
     }
-    let mut st = lock_pending();
-    if st.entries.is_empty() {
-        return false;
-    }
-    let WorkerSlot::Running(tx) = &st.worker else {
-        return false;
+    let orphaned = {
+        let mut st = lock_pending();
+        if st.entries.is_empty() {
+            return false;
+        }
+        let WorkerSlot::Running(tx) = &st.worker else {
+            return false;
+        };
+        if tx.send(Job::Flush(reason)).is_ok() {
+            return true;
+        }
+        st.worker = WorkerSlot::Idle;
+        st.snapshot_entries()
     };
-    if tx.send(Job::Flush(reason)).is_ok() {
-        return true;
-    }
-    st.worker = WorkerSlot::Idle;
+    commit_entries(orphaned);
     false
 }
 
