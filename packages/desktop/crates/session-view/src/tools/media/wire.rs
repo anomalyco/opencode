@@ -136,6 +136,13 @@ fn is_local_media(path: &str) -> bool {
     !path.is_empty() && !path.contains("://") && inline_media_tag(path).is_some()
 }
 
+#[inline(never)]
+fn local_media_boxed(val: StrictLenientStr<'_>) -> Option<Box<str>> {
+    val.0
+        .filter(|p| is_local_media(p))
+        .map(|p| p.into_owned().into_boxed_str())
+}
+
 fn mime_kind(mime: &str) -> Option<MediaTag> {
     match mime.split(';').next().unwrap_or("") {
         m if m.starts_with("image/") => Some(MediaTag::Image),
@@ -227,6 +234,26 @@ impl<'de> Deserialize<'de> for WireLocalMediaField {
     }
 }
 
+#[inline(never)]
+fn output_path_slot(key: &str) -> Option<usize> {
+    match key {
+        "path" => Some(0),
+        "file" => Some(1),
+        "output" => Some(2),
+        "url" => Some(3),
+        "paths" => Some(4),
+        "files" => Some(5),
+        "outputs" => Some(6),
+        "urls" => Some(7),
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn finish_output_paths(slots: [Vec<String>; 8]) -> WireOutputPaths {
+    WireOutputPaths(Some(slots.into_iter().flatten().collect()))
+}
+
 struct WireOutputPaths(Option<Vec<String>>);
 
 impl<'de> Deserialize<'de> for WireOutputPaths {
@@ -243,24 +270,16 @@ impl<'de> Deserialize<'de> for WireOutputPaths {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut slots: [Vec<String>; 8] = Default::default();
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
-                    let idx = match &*key {
-                        "path" => Some(0),
-                        "file" => Some(1),
-                        "output" => Some(2),
-                        "url" => Some(3),
-                        "paths" => Some(4),
-                        "files" => Some(5),
-                        "outputs" => Some(6),
-                        "urls" => Some(7),
-                        _ => None,
-                    };
-                    if let Some(i) = idx {
-                        slots[i] = map.next_value::<WireLocalMediaField>()?.0;
+                    if let Some(i) = output_path_slot(&key) {
+                        let vals = map.next_value::<WireLocalMediaField>()?.0;
+                        if let Some(slot) = slots.get_mut(i) {
+                            *slot = vals;
+                        }
                     } else {
                         map.next_value::<StrictIgnored>()?;
                     }
                 }
-                Ok(WireOutputPaths(Some(slots.into_iter().flatten().collect())))
+                Ok(finish_output_paths(slots))
             }
         }
         d.deserialize_any(V)
@@ -309,13 +328,7 @@ impl<'de> DeserializeSeed<'de> for AttachmentItemSeed {
                             type_match = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref()
                                 == Some(attachment_type(self.0));
                         }
-                        "path" => {
-                            path = map
-                                .next_value::<StrictLenientStr<'de>>()?
-                                .0
-                                .filter(|p| is_local_media(p))
-                                .map(|p| p.into_owned().into_boxed_str());
-                        }
+                        "path" => path = local_media_boxed(map.next_value::<StrictLenientStr<'de>>()?),
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }
@@ -438,6 +451,141 @@ impl<'de> Deserialize<'de> for WireHttpUrls {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MediaValueKind {
+    Str,
+    F64,
+    U64,
+    Preview(usize),
+}
+
+#[derive(Default)]
+struct WireMediaFields {
+    attachments: Vec<Box<str>>,
+    paths: Vec<Box<str>>,
+    mimes: Vec<Option<MediaTag>>,
+    single_path: Option<Box<str>>,
+    job_id_camel: Option<Box<str>>,
+    job_id_snake: Option<Box<str>>,
+    raw_progress: Option<f64>,
+    total: Option<f64>,
+    message: Option<Box<str>>,
+    phase: Option<Box<str>>,
+    window: Option<u64>,
+    total_windows: [Option<u64>; 2],
+    rendered_s: [Option<f64>; 2],
+    duration_s: [Option<f64>; 2],
+    eta_s: [Option<f64>; 2],
+    refine_step: [Option<u64>; 2],
+    refine_total: [Option<u64>; 2],
+    previews: [Option<Box<[Box<str>]>>; 3],
+}
+
+#[inline(never)]
+fn media_value_kind(key: &str) -> Option<MediaValueKind> {
+    match key {
+        "path" | "jobID" | "job_id" | "message" | "phase" => Some(MediaValueKind::Str),
+        "progress" | "total" | "renderedSeconds" | "rendered_s" | "durationSeconds"
+        | "duration_s" | "etaSeconds" | "eta_s" => Some(MediaValueKind::F64),
+        "window" | "totalWindows" | "total_windows" | "refineStep" | "refine_step"
+        | "refineTotal" | "refine_total" => Some(MediaValueKind::U64),
+        "previews" => Some(MediaValueKind::Preview(0)),
+        "previewUrls" => Some(MediaValueKind::Preview(1)),
+        "preview_urls" => Some(MediaValueKind::Preview(2)),
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn apply_media_str(f: &mut WireMediaFields, key: &str, val: StrictLenientStr<'_>) {
+    match key {
+        "path" => f.single_path = local_media_boxed(val),
+        "jobID" => f.job_id_camel = val.0.map(|s| s.into_owned().into_boxed_str()),
+        "job_id" => f.job_id_snake = val.0.map(|s| s.into_owned().into_boxed_str()),
+        "message" => f.message = val.0.as_deref().and_then(trim_non_empty),
+        "phase" => f.phase = val.0.as_deref().and_then(trim_non_empty),
+        _ => {}
+    }
+}
+
+#[inline(never)]
+fn apply_media_f64(f: &mut WireMediaFields, key: &str, val: Option<f64>) {
+    match key {
+        "progress" => f.raw_progress = val,
+        "total" => f.total = val,
+        "renderedSeconds" => f.rendered_s[0] = val,
+        "rendered_s" => f.rendered_s[1] = val,
+        "durationSeconds" => f.duration_s[0] = val,
+        "duration_s" => f.duration_s[1] = val,
+        "etaSeconds" => f.eta_s[0] = val,
+        "eta_s" => f.eta_s[1] = val,
+        _ => {}
+    }
+}
+
+#[inline(never)]
+fn apply_media_u64(f: &mut WireMediaFields, key: &str, val: Option<u64>) {
+    match key {
+        "window" => f.window = val,
+        "totalWindows" => f.total_windows[0] = val,
+        "total_windows" => f.total_windows[1] = val,
+        "refineStep" => f.refine_step[0] = val,
+        "refine_step" => f.refine_step[1] = val,
+        "refineTotal" => f.refine_total[0] = val,
+        "refine_total" => f.refine_total[1] = val,
+        _ => {}
+    }
+}
+
+#[inline(never)]
+fn finish_media_meta(kind: MediaTag, f: WireMediaFields) -> MediaMeta {
+    let mut saved_paths = f.attachments;
+    if saved_paths.is_empty() && !f.paths.is_empty() {
+        saved_paths = f
+            .paths
+            .into_iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                !p.contains("://")
+                    && (inline_media_tag(p) == Some(kind)
+                        || f.mimes.get(*i).copied().flatten() == Some(kind))
+            })
+            .map(|(_, p)| p)
+            .collect();
+    }
+    if saved_paths.is_empty()
+        && let Some(p) = f.single_path
+    {
+        saved_paths.push(p);
+    }
+
+    let job_id = f.job_id_camel.or(f.job_id_snake).as_deref().and_then(trim_non_empty);
+    let raw_progress = f.raw_progress.filter(|v| v.is_finite() && *v >= 0.0);
+    let total = f.total.filter(|v| v.is_finite() && *v >= 0.0);
+    let progress = match (raw_progress, total) {
+        (Some(p), Some(t)) if t > 0.0 => Some((p / t).clamp(0.0, 1.0) as f32),
+        (Some(v), _) => Some((if v > 1.0 { v / 100.0 } else { v }).clamp(0.0, 1.0) as f32),
+        _ => None,
+    };
+
+    let render = RenderMeta {
+        progress,
+        message: f.message,
+        message_value: raw_progress,
+        window: f.window,
+        total_windows: f.total_windows[0].or(f.total_windows[1]),
+        rendered_s: non_neg_f64(f.rendered_s),
+        duration_s: non_neg_f64(f.duration_s),
+        eta_s: non_neg_f64(f.eta_s),
+        phase: f.phase,
+        refine_step: f.refine_step[0].or(f.refine_step[1]),
+        refine_total: f.refine_total[0].or(f.refine_total[1]),
+        previews: f.previews.into_iter().flatten().next().unwrap_or_default(),
+    };
+
+    MediaMeta { job_id, saved_paths: saved_paths.into_boxed_slice(), render, input: None }
+}
+
 struct WireMediaMetaSeed(MediaTag);
 
 impl<'de> DeserializeSeed<'de> for WireMediaMetaSeed {
@@ -455,153 +603,27 @@ impl<'de> DeserializeSeed<'de> for WireMediaMetaSeed {
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let kind = self.0;
-                let mut attachments: Vec<Box<str>> = Vec::new();
-                let mut paths: Vec<Box<str>> = Vec::new();
-                let mut mimes: Vec<Option<MediaTag>> = Vec::new();
-                let mut single_path: Option<Box<str>> = None;
-                let mut job_id_camel: Option<Box<str>> = None;
-                let mut job_id_snake: Option<Box<str>> = None;
-                let mut raw_progress: Option<f64> = None;
-                let mut total: Option<f64> = None;
-                let mut message: Option<Box<str>> = None;
-                let mut phase: Option<Box<str>> = None;
-                let mut window: Option<u64> = None;
-                let mut total_windows: [Option<u64>; 2] = [None, None];
-                let mut rendered_s: [Option<f64>; 2] = [None, None];
-                let mut duration_s: [Option<f64>; 2] = [None, None];
-                let mut eta_s: [Option<f64>; 2] = [None, None];
-                let mut refine_step: [Option<u64>; 2] = [None, None];
-                let mut refine_total: [Option<u64>; 2] = [None, None];
-                let mut previews: [Option<Box<[Box<str>]>>; 3] = [None, None, None];
-
+                let mut f = WireMediaFields::default();
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                     match &*key {
-                        "attachments" => {
-                            attachments = map.next_value_seed(WireAttachmentsSeed(kind))?;
-                        }
-                        "paths" => paths = map.next_value::<WireStrSeq>()?.0,
-                        "mimeTypes" => mimes = map.next_value::<WireMimeSeq>()?.0,
-                        "path" => {
-                            single_path = map
-                                .next_value::<StrictLenientStr<'de>>()?
-                                .0
-                                .filter(|p| is_local_media(p))
-                                .map(|p| p.into_owned().into_boxed_str());
-                        }
-                        "jobID" => {
-                            job_id_camel = map
-                                .next_value::<StrictLenientStr<'de>>()?
-                                .0
-                                .map(|s| s.into_owned().into_boxed_str());
-                        }
-                        "job_id" => {
-                            job_id_snake = map
-                                .next_value::<StrictLenientStr<'de>>()?
-                                .0
-                                .map(|s| s.into_owned().into_boxed_str());
-                        }
-                        "progress" => raw_progress = map.next_value::<StrictLenientF64>()?.0,
-                        "total" => total = map.next_value::<StrictLenientF64>()?.0,
-                        "message" => {
-                            message = map
-                                .next_value::<StrictLenientStr<'de>>()?
-                                .0
-                                .as_deref()
-                                .and_then(trim_non_empty);
-                        }
-                        "phase" => {
-                            phase = map
-                                .next_value::<StrictLenientStr<'de>>()?
-                                .0
-                                .as_deref()
-                                .and_then(trim_non_empty);
-                        }
-                        "window" => window = map.next_value::<StrictLenientU64>()?.0,
-                        "totalWindows" => {
-                            total_windows[0] = map.next_value::<StrictLenientU64>()?.0
-                        }
-                        "total_windows" => {
-                            total_windows[1] = map.next_value::<StrictLenientU64>()?.0
-                        }
-                        "renderedSeconds" => {
-                            rendered_s[0] = map.next_value::<StrictLenientF64>()?.0
-                        }
-                        "rendered_s" => rendered_s[1] = map.next_value::<StrictLenientF64>()?.0,
-                        "durationSeconds" => {
-                            duration_s[0] = map.next_value::<StrictLenientF64>()?.0
-                        }
-                        "duration_s" => duration_s[1] = map.next_value::<StrictLenientF64>()?.0,
-                        "etaSeconds" => eta_s[0] = map.next_value::<StrictLenientF64>()?.0,
-                        "eta_s" => eta_s[1] = map.next_value::<StrictLenientF64>()?.0,
-                        "refineStep" => refine_step[0] = map.next_value::<StrictLenientU64>()?.0,
-                        "refine_step" => refine_step[1] = map.next_value::<StrictLenientU64>()?.0,
-                        "refineTotal" => refine_total[0] = map.next_value::<StrictLenientU64>()?.0,
-                        "refine_total" => refine_total[1] = map.next_value::<StrictLenientU64>()?.0,
-                        "previews" => previews[0] = map.next_value::<WireHttpUrls>()?.0,
-                        "previewUrls" => previews[1] = map.next_value::<WireHttpUrls>()?.0,
-                        "preview_urls" => previews[2] = map.next_value::<WireHttpUrls>()?.0,
-                        _ => {
-                            map.next_value::<StrictIgnored>()?;
-                        }
+                        "attachments" => f.attachments = map.next_value_seed(WireAttachmentsSeed(kind))?,
+                        "paths" => f.paths = map.next_value::<WireStrSeq>()?.0,
+                        "mimeTypes" => f.mimes = map.next_value::<WireMimeSeq>()?.0,
+                        k => match media_value_kind(k) {
+                            Some(MediaValueKind::Str) => apply_media_str(&mut f, k, map.next_value::<StrictLenientStr<'de>>()?),
+                            Some(MediaValueKind::F64) => apply_media_f64(&mut f, k, map.next_value::<StrictLenientF64>()?.0),
+                            Some(MediaValueKind::U64) => apply_media_u64(&mut f, k, map.next_value::<StrictLenientU64>()?.0),
+                            Some(MediaValueKind::Preview(i)) => {
+                                let urls = map.next_value::<WireHttpUrls>()?.0;
+                                if let Some(slot) = f.previews.get_mut(i) {
+                                    *slot = urls;
+                                }
+                            }
+                            None => { map.next_value::<StrictIgnored>()?; }
+                        },
                     }
                 }
-
-                let mut saved_paths = attachments;
-                if saved_paths.is_empty() && !paths.is_empty() {
-                    saved_paths = paths
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(i, p)| {
-                            !p.contains("://")
-                                && (inline_media_tag(p) == Some(kind)
-                                    || mimes.get(*i).copied().flatten() == Some(kind))
-                        })
-                        .map(|(_, p)| p)
-                        .collect();
-                }
-                if saved_paths.is_empty()
-                    && let Some(p) = single_path
-                {
-                    saved_paths.push(p);
-                }
-
-                let job_id = job_id_camel
-                    .or(job_id_snake)
-                    .as_deref()
-                    .and_then(trim_non_empty);
-
-                let raw_progress = raw_progress.filter(|v| v.is_finite() && *v >= 0.0);
-                let total = total.filter(|v| v.is_finite() && *v >= 0.0);
-                let progress = match (raw_progress, total) {
-                    (Some(p), Some(t)) if t > 0.0 => Some((p / t).clamp(0.0, 1.0) as f32),
-                    (Some(v), _) => {
-                        let norm = if v > 1.0 { v / 100.0 } else { v };
-                        Some(norm.clamp(0.0, 1.0) as f32)
-                    }
-                    _ => None,
-                };
-
-                let render = RenderMeta {
-                    progress,
-                    message,
-                    message_value: raw_progress,
-                    window,
-                    total_windows: total_windows[0].or(total_windows[1]),
-                    rendered_s: non_neg_f64(rendered_s),
-                    duration_s: non_neg_f64(duration_s),
-                    eta_s: non_neg_f64(eta_s),
-                    phase,
-                    refine_step: refine_step[0].or(refine_step[1]),
-                    refine_total: refine_total[0].or(refine_total[1]),
-                    previews: previews.into_iter().flatten().next().unwrap_or_default(),
-                };
-
-                Ok(MediaMeta {
-                    job_id,
-                    saved_paths: saved_paths.into_boxed_slice(),
-                    render,
-                    input: None,
-                })
+                Ok(finish_media_meta(kind, f))
             }
         }
         d.deserialize_any(V(self.0))

@@ -74,6 +74,32 @@ fn has_filediff_object_fallback(raw_meta: &str) -> bool {
     de.deserialize_any(V).unwrap_or(false)
 }
 
+#[derive(Default)]
+struct FileItemFields {
+    file: Option<Box<str>>,
+    additions: Option<Option<u64>>,
+    deletions: Option<Option<u64>>,
+    status: Option<Option<FileChangeStatus>>,
+    patch_info: Option<(bool, bool)>,
+}
+
+#[inline(never)]
+fn is_file_item_atom_key(key: &str) -> bool {
+    matches!(key, "file" | "additions" | "deletions" | "status" | "patch")
+}
+
+#[inline(never)]
+fn apply_file_item_atom(fields: &mut FileItemFields, key: &str, atom: Atom<'_>) {
+    match key {
+        "file" => fields.file = atom.into_boxed_str(),
+        "additions" => fields.additions = Some(atom.as_count()),
+        "deletions" => fields.deletions = Some(atom.as_count()),
+        "status" => fields.status = Some(atom.as_str().and_then(FileChangeStatus::parse)),
+        "patch" => fields.patch_info = Some(atom.as_str().map_or((false, false), |p| (true, is_chainable_patch(p)))),
+        _ => {}
+    }
+}
+
 struct FileItemSeed<'a> {
     raw_index: usize,
     raw_src: &'a str,
@@ -97,36 +123,20 @@ impl<'de> DeserializeSeed<'de> for FileItemSeed<'_> {
                 Ok(None)
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut file: Option<Box<str>> = None;
-                let mut additions: Option<Option<u64>> = None;
-                let mut deletions: Option<Option<u64>> = None;
-                let mut status: Option<Option<FileChangeStatus>> = None;
-                let mut patch_info: Option<(bool, bool)> = None;
+                let mut fields = FileItemFields::default();
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
-                        "file" => file = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                        "additions" => additions = Some(map.next_value::<Atom<'de>>()?.as_count()),
-                        "deletions" => deletions = Some(map.next_value::<Atom<'de>>()?.as_count()),
-                        "status" => {
-                            status = Some(map.next_value::<Atom<'de>>()?.as_str().and_then(FileChangeStatus::parse));
-                        }
-                        "patch" => {
-                            let a = map.next_value::<Atom<'de>>()?;
-                            patch_info = Some(match a.as_str() {
-                                Some(p) => (true, is_chainable_patch(p)),
-                                None => (false, false),
-                            });
+                        key if is_file_item_atom_key(key) => {
+                            apply_file_item_atom(&mut fields, key, map.next_value::<Atom<'de>>()?);
                         }
                         "before" | "after" if self.splice_before_after => {
                             let rv = map.next_value::<&'de RawValue>()?;
-                            if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                self.spliced_members.push(m);
-                            }
+                            push_member_range(self.raw_src, rv.get(), self.spliced_members);
                         }
                         _ => { map.next_value::<IgnoredAny>()?; }
                     }
                 }
-                Ok(summarize_file_entry(self.raw_index, file, additions, deletions, status, patch_info))
+                Ok(summarize_file_entry(self.raw_index, fields.file, fields.additions, fields.deletions, fields.status, fields.patch_info))
             }
         }
         d.deserialize_any(V {
@@ -253,6 +263,71 @@ pub(super) fn find_member_range(src: &str, val_raw: &str) -> Option<(usize, usiz
         }
     }
     None
+}
+
+#[inline(never)]
+pub(super) fn push_member_range(src: &str, raw: &str, members: &mut Vec<(usize, usize)>) {
+    if let Some(m) = find_member_range(src, raw) {
+        members.push(m);
+    }
+}
+
+#[inline(never)]
+fn record_meta_output(
+    raw_src: &str,
+    raw: &str,
+    drop_value: bool,
+    slot: &mut Option<Box<str>>,
+    spliced_members: &mut Vec<(usize, usize)>,
+) -> Result<(), serde_json::Error> {
+    if drop_value {
+        push_member_range(raw_src, raw, spliced_members);
+        return Ok(());
+    }
+    if let Some(s) = serde_json::from_str::<Atom<'_>>(raw)?.into_boxed_str() {
+        push_member_range(raw_src, raw, spliced_members);
+        *slot = Some(s);
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn is_meta_atom_key(key: &str) -> bool {
+    matches!(
+        key,
+        TOOL_ERROR | TOOL_RAN | "count" | "matches" | SHELL_MESSAGE | "sessionID" | "shellID"
+            | "jobID" | "status" | "name" | "command" | "exit" | "timeout" | "interrupted"
+            | "truncated" | "error" | "background" | "repeatCount" | "fromExecute"
+            | "sourceCallID" | "scriptError"
+    )
+}
+
+#[inline(never)]
+fn apply_meta_atom(meta: &mut MetaSummaryBuilder, key: &str, atom: Atom<'_>) {
+    match key {
+        TOOL_ERROR if meta.f.error.is_none() => meta.f.error = atom.into_boxed_str(),
+        TOOL_RAN if meta.ran.is_none() => meta.ran = atom.as_i64(),
+        "count" => meta.f.meta_count = atom.as_u64(),
+        "matches" => meta.f.meta_matches = atom.as_u64(),
+        SHELL_MESSAGE => meta.shell_message = atom.as_bool() == Some(true),
+        "sessionID" => meta.f.meta_session_id = atom.into_boxed_str().filter(|x| !x.is_empty()),
+        "shellID" => meta.f.shell_id = atom.into_boxed_str(),
+        "jobID" => meta.f.job_id = if atom.is_null() { JobIdField::Null } else { JobIdField::NonNull(atom.into_boxed_str()) },
+        "status" => meta.f.meta_status = atom.into_boxed_str(),
+        "name" => meta.f.meta_name = atom.into_boxed_str().filter(|x| !x.is_empty()),
+        "command" => meta.f.meta_command = atom.into_boxed_str().filter(|x| !x.is_empty()),
+        "exit" => meta.f.exit = atom.as_i64(),
+        "timeout" => meta.timeout = atom.as_bool() == Some(true),
+        "interrupted" => meta.interrupted = atom.as_bool() == Some(true),
+        "truncated" => meta.truncated = atom.as_bool() == Some(true),
+        "error" => meta.meta_error = atom.as_bool(),
+        "background" => meta.meta_background = atom.as_bool(),
+        "repeatCount" => meta.f.repeat_count = atom.as_u64().filter(|&n| n > 1),
+        "fromExecute" => meta.from_execute = atom.as_bool() == Some(true),
+        "sourceCallID" => meta.f.source_call_id = atom.into_boxed_str().filter(|x| !x.is_empty()),
+        "scriptError" => meta.script_error = atom.as_bool() == Some(true),
+        _ => {}
+    }
 }
 
 fn single_cut_range(src: &str, m_start: usize, m_end: usize) -> (usize, usize) {
@@ -459,64 +534,25 @@ pub(super) fn scan_metadata_inner(
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
             while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                 match &*k {
-                    TOOL_ERROR => {
-                        let a = map.next_value::<Atom<'de>>()?;
-                        if self.meta.f.error.is_none() {
-                            self.meta.f.error = a.into_boxed_str();
-                        }
-                    }
-                    TOOL_RAN => {
-                        let a = map.next_value::<Atom<'de>>()?;
-                        if self.meta.ran.is_none() {
-                            self.meta.ran = a.as_i64();
-                        }
-                    }
                     TOOL_OUTPUT => {
                         let rv = map.next_value::<&'de RawValue>()?;
-                        if self.wire_has_content {
-                            if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                self.spliced_members.push(m);
-                            }
-                        } else {
-                            let a: Atom<'_> = serde_json::from_str(rv.get()).map_err(de::Error::custom)?;
-                            if let Some(s) = a.into_boxed_str() {
-                                if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                    self.spliced_members.push(m);
-                                }
-                                *self.scanned_content_out = Some(s);
-                            }
-                        }
+                        record_meta_output(self.raw_src, rv.get(), self.wire_has_content, self.scanned_content_out, self.spliced_members).map_err(de::Error::custom)?;
                     }
                     "output" => {
                         let rv = map.next_value::<&'de RawValue>()?;
-                        if !self.keep_meta_out && (self.wire_has_content || self.scanned_content_out.is_some()) {
-                            if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                self.spliced_members.push(m);
-                            }
-                        } else {
-                            let a: Atom<'_> = serde_json::from_str(rv.get()).map_err(de::Error::custom)?;
-                            if let Some(s) = a.into_boxed_str() {
-                                if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                    self.spliced_members.push(m);
-                                }
-                                *self.scanned_meta_out = Some(s);
-                            }
-                        }
+                        let drop_val = !self.keep_meta_out && (self.wire_has_content || self.scanned_content_out.is_some());
+                        record_meta_output(self.raw_src, rv.get(), drop_val, self.scanned_meta_out, self.spliced_members).map_err(de::Error::custom)?;
                     }
                     "filediff" => {
-                        let rv = map.next_value::<&'de RawValue>()?;
-                        *self.has_filediff_object |= rv.get().trim_start().starts_with('{');
-                        if self.splice_file_diffs
-                            && let Some(m) = find_member_range(self.raw_src, rv.get())
-                        {
-                            self.spliced_members.push(m);
+                        let raw = map.next_value::<&'de RawValue>()?.get();
+                        *self.has_filediff_object |= raw.trim_start().starts_with('{');
+                        if self.splice_file_diffs {
+                            push_member_range(self.raw_src, raw, self.spliced_members);
                         }
                     }
                     "diff" if self.splice_file_diffs => {
                         let rv = map.next_value::<&'de RawValue>()?;
-                        if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                            self.spliced_members.push(m);
-                        }
+                        push_member_range(self.raw_src, rv.get(), self.spliced_members);
                     }
                     "files" => {
                         let FilesScan(flen, fitems) = map.next_value_seed(FilesScanSeed {
@@ -549,40 +585,9 @@ pub(super) fn scan_metadata_inner(
                         let rv = map.next_value::<&'de RawValue>()?;
                         self.meta.f.diagnostics = parse_diagnostics(rv.get());
                     }
-                    "count" => self.meta.f.meta_count = map.next_value::<Atom<'de>>()?.as_u64(),
-                    "matches" => self.meta.f.meta_matches = map.next_value::<Atom<'de>>()?.as_u64(),
-                    SHELL_MESSAGE => self.meta.shell_message = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "sessionID" => {
-                        self.meta.f.meta_session_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
+                    key if is_meta_atom_key(key) => {
+                        apply_meta_atom(self.meta, key, map.next_value::<Atom<'de>>()?);
                     }
-                    "shellID" => self.meta.f.shell_id = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                    "jobID" => {
-                        let a = map.next_value::<Atom<'de>>()?;
-                        self.meta.f.job_id = if a.is_null() {
-                            JobIdField::Null
-                        } else {
-                            JobIdField::NonNull(a.into_boxed_str())
-                        };
-                    }
-                    "status" => self.meta.f.meta_status = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                    "name" => self.meta.f.meta_name = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty()),
-                    "command" => {
-                        self.meta.f.meta_command = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
-                    }
-                    "exit" => self.meta.f.exit = map.next_value::<Atom<'de>>()?.as_i64(),
-                    "timeout" => self.meta.timeout = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "interrupted" => self.meta.interrupted = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "truncated" => self.meta.truncated = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "error" => self.meta.meta_error = map.next_value::<Atom<'de>>()?.as_bool(),
-                    "background" => self.meta.meta_background = map.next_value::<Atom<'de>>()?.as_bool(),
-                    "repeatCount" => {
-                        self.meta.f.repeat_count = map.next_value::<Atom<'de>>()?.as_u64().filter(|&n| n > 1);
-                    }
-                    "fromExecute" => self.meta.from_execute = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "sourceCallID" => {
-                        self.meta.f.source_call_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
-                    }
-                    "scriptError" => self.meta.script_error = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
                     _ => { map.next_value::<IgnoredAny>()?; }
                 }
             }
@@ -694,9 +699,7 @@ pub(super) fn splice_inner_file_diff_meta(raw_meta: &str, splice_output: bool) -
                         match &*k {
                             "before" | "after" => {
                                 let rv = map.next_value::<&'de RawValue>()?;
-                                if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                                    self.members.push(m);
-                                }
+                                push_member_range(self.raw_src, rv.get(), self.members);
                             }
                             _ => { map.next_value::<IgnoredAny>()?; }
                         }
@@ -735,15 +738,11 @@ pub(super) fn splice_inner_file_diff_meta(raw_meta: &str, splice_output: bool) -
                 match &*k {
                     "filediff" | "diff" => {
                         let rv = map.next_value::<&'de RawValue>()?;
-                        if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                            self.members.push(m);
-                        }
+                        push_member_range(self.raw_src, rv.get(), self.members);
                     }
                     "output" | TOOL_OUTPUT if self.splice_output => {
                         let rv = map.next_value::<&'de RawValue>()?;
-                        if let Some(m) = find_member_range(self.raw_src, rv.get()) {
-                            self.members.push(m);
-                        }
+                        push_member_range(self.raw_src, rv.get(), self.members);
                     }
                     "files" => {
                         map.next_value_seed(InnerFilesSeed { raw_src: self.raw_src, members: self.members })?;
