@@ -24,8 +24,10 @@ fn table_bleed_style_inner(
     body: &str,
     allow_bleed: bool,
     scan: Option<row_height::TextScan>,
+    exact_scan: bool,
     pane_w: &dyn Fn() -> f32,
     genui_w: &dyn Fn() -> f32,
+    block_w: &dyn Fn() -> f32,
     diag_w: &dyn Fn() -> f32,
     md_width: &dyn Fn(&str) -> (f32, bool),
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
@@ -33,29 +35,35 @@ fn table_bleed_style_inner(
     use row_height::{FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MERMAID, FLAG_TABLE};
     let col_w = crate::style::content_w().max(0.0);
     let tw = table_width();
-    let may_table = scan.is_none_or(|sc| sc.has(FLAG_TABLE));
+    let mut checked_table = match scan {
+        Some(sc) if !sc.has(FLAG_TABLE) => Some(false),
+        Some(_) if exact_scan => Some(true),
+        _ => None,
+    };
+    let mut has_table = || *checked_table.get_or_insert_with(|| group_hash::may_have_table(body));
     if allow_bleed
         && tw != TableWidth::Column
-        && may_table
-        && group_hash::may_have_table(body)
+        && has_table()
         && let Some(bleed) = ui::bleed_style_for(p, tw, col_w, pane_w())
     {
         return bleed;
     }
     let (width, bool_code_ov) = match scan {
-        Some(sc) if !sc.has(FLAG_TABLE) && !sc.has(FLAG_DISPLAY_MATH) => {
-            if !sc.has(FLAG_FENCE) {
-                (crate::style::content_w(), false)
-            } else if sc.has(FLAG_INDENT_FENCE) {
+        Some(sc) => {
+            let has_fence = sc.has(FLAG_FENCE);
+            let has_display_math = sc.has(FLAG_DISPLAY_MATH)
+                && (exact_scan || group_hash::may_display_math(body, has_fence));
+            if has_display_math || (has_fence && sc.has(FLAG_INDENT_FENCE)) {
                 (genui_w(), false)
-            } else if sc.has(FLAG_MERMAID) {
+            } else if has_table() {
+                (block_w(), false)
+            } else if has_fence && sc.has(FLAG_MERMAID) {
                 (diag_w(), false)
             } else {
-                (crate::style::content_w(), true)
+                (crate::style::content_w(), has_fence)
             }
         }
-        Some(sc) if !sc.has(FLAG_TABLE) => (genui_w(), false),
-        _ => md_width(body),
+        None => md_width(body),
     };
     (markdown_style(p, p.text, width), bool_code_ov, col_w, 0.0)
 }
@@ -68,14 +76,17 @@ fn table_bleed_style<S: TimelineHost>(
     body: &str,
     allow_bleed: bool,
     scan: Option<row_height::TextScan>,
+    exact_scan: bool,
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
     table_bleed_style_inner(
         p,
         body,
         allow_bleed,
         scan,
+        exact_scan,
         &|| crate::genui::pane_width_for(s, Some(session)),
         &|| crate::genui::width_for(s, Some(session)),
+        &|| crate::genui::block_width_for(s, Some(session)),
         &|| crate::genui::diagram_width_for(s, Some(session)),
         &|b| group_hash::markdown_width_for(s, Some(session), b),
     )
@@ -507,7 +518,7 @@ fn markdown_view_inner<S: TimelineHost>(
                     links.clone(),
                 )
             },
-            table_bleed: &|body, allow| table_bleed_style(s, p, session, body, allow, scan),
+            table_bleed: &|body, allow| table_bleed_style(s, p, session, body, allow, scan, !chip_rewritten),
             try_split: &|body, style, bool_code_ov, max_w, pl| {
                 crate::style::with_code_source(row_key, make_code_source(), || {
                     stream_prefix::try_render_split(
@@ -550,10 +561,11 @@ fn markdown_view_inner<S: TimelineHost>(
                     .with_code_source(if whole { make_code_source() } else { None });
                 let whole_stream_key = if whole { stream_key } else { None };
                 let table_key = whole_stream_key.map(|k| {
-                    crate::table_fmt::TableCacheKey::new(
+                    let key = crate::table_fmt::TableCacheKey::new(
                         k.source_id,
                         crate::table_fmt::StreamRole::Full,
-                    )
+                    );
+                    if k.len == body.len() { key.with_epoch(k.epoch) } else { key }
                 });
                 let heading_level_offset = heading_offset.get().unwrap_or_else(|| {
                     let offset = crate::style::reply_heading_offset(src, streaming);
