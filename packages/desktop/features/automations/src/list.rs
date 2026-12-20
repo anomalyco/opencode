@@ -19,7 +19,45 @@ const ROW_SUB: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0).tracking(-0.02);
 
 const STATUSES: [AutomationStatus; 3] = [AutomationStatus::Active, AutomationStatus::Paused, AutomationStatus::Done];
 
+fn select_entry(s: &mut dyn AutomationsHost, target: &Entry, selected: bool, tx: &mut Tx) {
+    tx.instant();
+    if !selected {
+        tx.scroll_to_instant("automations-detail-scroll", 0.0, 0.0);
+        tx.scroll_to_instant("automations-result-scroll", 0.0, 0.0);
+    }
+    s.automations_mut().selected = Some(target.key.clone());
+}
+
+trait ListOps {
+    fn done_toggle(&self, p: &Pal, open: bool, count: usize) -> El;
+    fn wire_row(&self, row: El, target: Rc<Entry>, selected: bool) -> El;
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El;
+}
+
+const _: Option<&dyn ListOps> = None;
+
+impl<H: AutomationsHost + 'static> ListOps for H {
+    fn done_toggle(&self, p: &Pal, open: bool, count: usize) -> El {
+        done_toggle::<H>(p, open, count)
+    }
+
+    fn wire_row(&self, row: El, target: Rc<Entry>, selected: bool) -> El {
+        row.on_press(move |s: &mut H, tx: &mut Tx| select_entry(s, &target, selected, tx))
+    }
+
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller("automations-list-scroll")
+            .bar(session_view::scroller::Bar::ScrollView)
+            .build::<H>(p, viewport, content)
+    }
+}
+
 pub(super) fn pane<H: AutomationsHost + 'static>(s: &H, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El {
+    pane_inner(s, s, p, viewport, filtered, selected)
+}
+
+#[inline(never)]
+fn pane_inner(s: &dyn AutomationsHost, ops: &dyn ListOps, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El {
     let st = s.automations();
     let has_query = !st.query.text.trim().is_empty();
     let mut content = col().key("automations-list").w_full();
@@ -48,7 +86,7 @@ pub(super) fn pane<H: AutomationsHost + 'static>(s: &H, p: &Pal, viewport: El, f
         };
         let mut section = col().key(group_key).w_full();
         if done {
-            section = section.child(done_toggle::<H>(p, open, count));
+            section = section.child(ops.done_toggle(p, open, count));
         } else if status != AutomationStatus::Active {
             let label = t!("automations.status.paused");
             section = section.child(
@@ -72,13 +110,13 @@ pub(super) fn pane<H: AutomationsHost + 'static>(s: &H, p: &Pal, viewport: El, f
             for entry in filtered.iter().copied().filter(|e| e.row.status == status) {
                 let is_selected = selected.is_some_and(|cur| cur.key == entry.key);
                 let running = super::source::is_running(s, entry);
-                section = section.child(list_row::<H>(p, entry, running, is_selected)).child(parts::rule(p));
+                section = section.child(list_row(p, entry, running, is_selected, ops)).child(parts::rule(p));
             }
         }
         content = content.child(section);
     }
 
-    session_view::scroller::scroller("automations-list-scroll").bar(session_view::scroller::Bar::ScrollView).build::<H>(p, viewport, content)
+    ops.scroll(p, viewport, content)
 }
 
 fn done_toggle<H: AutomationsHost + 'static>(p: &Pal, open: bool, count: usize) -> El {
@@ -129,9 +167,9 @@ fn row_dot(info: &opencode_kit::model::AutomationInfo) -> Option<(bool, &'static
     None
 }
 
-fn list_row<H: AutomationsHost + 'static>(p: &Pal, entry: &Rc<Entry>, running: bool, selected: bool) -> El {
+#[inline(never)]
+fn list_row(p: &Pal, entry: &Rc<Entry>, running: bool, selected: bool, ops: &dyn ListOps) -> El {
     let info = &entry.row;
-    let target = Rc::clone(entry);
     let dot = row_dot(info);
     let icon_color = if selected { p.icon } else { p.icon_muted };
     let ring = if selected { p.layer3 } else { p.bg_base };
@@ -171,7 +209,7 @@ fn list_row<H: AutomationsHost + 'static>(p: &Pal, entry: &Rc<Entry>, running: b
             None => info.name.clone(),
         }
     };
-    row()
+    let item = row()
         .key(&entry.row_key)
         .role("button")
         .label(label)
@@ -184,15 +222,6 @@ fn list_row<H: AutomationsHost + 'static>(p: &Pal, entry: &Rc<Entry>, running: b
         .focus_inset(p)
         .hover_group()
         .fill(if selected { p.layer3 } else { Color::TRANSPARENT })
-        .hover(if selected { Color::TRANSPARENT } else { p.layer1 })
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            if !selected {
-                tx.scroll_to_instant("automations-detail-scroll", 0.0, 0.0);
-                tx.scroll_to_instant("automations-result-scroll", 0.0, 0.0);
-            }
-            s.automations_mut().selected = Some(target.key.clone());
-        })
-        .child(glyph_box)
-        .child(lines)
+        .hover(if selected { Color::TRANSPARENT } else { p.layer1 });
+    ops.wire_row(item, Rc::clone(entry), selected).child(glyph_box).child(lines)
 }

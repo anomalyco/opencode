@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::client::BrowserHost;
+use crate::client::{BrowserHost, notify_win_startup_tier_gate};
 use crate::installer::{self, EngineStatus, Fault};
 use crate::machine::{ConnectOrigin, EngineEffect, EngineEvent};
 use crate::prefetch::Mode;
@@ -157,6 +157,7 @@ impl BrowserHost {
                     // Scope to `old_gen`: this hold thread lacks `&mut BrowserHost`, so a
                     // reconnect can establish a newer generation after both locks are released.
                     if matches!(effect, EngineEffect::Shutdown { .. }) {
+                        notify_win_startup_tier_gate();
                         preview_chunk_budget.reset_generation(old_gen);
                     }
                     if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = effect {
@@ -231,6 +232,7 @@ impl BrowserHost {
         let EngineEffect::Generation(generation) = effect else {
             return;
         };
+        notify_win_startup_tier_gate();
         self.preview_chunk_budget.reset_all();
         self.cdp_responses.clear();
         self.cdp_response_order.clear();

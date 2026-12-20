@@ -65,18 +65,16 @@ pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
             name = &name,
             version = &prompt.manifest.version
         )
+    } else if let Some(ref server) = prompt.remote_server {
+        if declared.is_empty() {
+            opencode_i18n::t!("rune.plugins.trust.descriptionRemoteReadOnly", name = &name, version = &prompt.manifest.version, server = server)
+        } else {
+            opencode_i18n::t!("rune.plugins.trust.descriptionRemoteScoped", name = &name, version = &prompt.manifest.version, server = server)
+        }
     } else if declared.is_empty() {
-        opencode_i18n::t!(
-            "rune.plugins.trust.descriptionReadOnly",
-            name = &name,
-            version = &prompt.manifest.version
-        )
+        opencode_i18n::t!("rune.plugins.trust.descriptionReadOnly", name = &name, version = &prompt.manifest.version)
     } else {
-        opencode_i18n::t!(
-            "rune.plugins.trust.descriptionScoped",
-            name = &name,
-            version = &prompt.manifest.version
-        )
+        opencode_i18n::t!("rune.plugins.trust.descriptionScoped", name = &name, version = &prompt.manifest.version)
     };
 
     let header = row()

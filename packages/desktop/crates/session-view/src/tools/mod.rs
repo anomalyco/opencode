@@ -20,14 +20,13 @@ mod files;
 mod lists;
 mod log;
 pub mod media;
+mod ops;
 pub(crate) mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod save;
 pub mod script;
 pub mod secret;
 mod trigger_inner;
-
-use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolPayload, ToolStatus, ToolSummary};
 use rune::{El, col};
@@ -277,49 +276,9 @@ pub(crate) fn write_script_file_disclosure_key<'a>(
 /// Whether call `c` shows a body below its 28 pt trigger line (so its visual foot sits at its
 /// box's bottom rather than 6 pt inside the trigger), with `after_changes` indicating whether a
 /// flat `execute` call's Output row moved after its script file changes (`opencode#66509`).
+#[inline]
 pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bool) -> bool {
-    let is_shell_msg = c.summary().shell_message;
-    let cx = if is_shell_msg {
-        Ctx { live: true, ..cx }
-    } else {
-        cx
-    };
-    if c.shows_error_card() {
-        let default = default_open(s, c);
-        return s
-            .expanded()
-            .get_prefixed("tool:", c.id)
-            .map_or(default, crate::disclosure::Disclosure::is_open);
-    }
-    match c.name {
-        "wait" => Display::of(s, cx, c, true).open(),
-        "shell" if is_shell_msg => {
-            trigger_inner::shell_message_failed(c)
-                || console::current_output_len(s, c) > log::INLINE
-                || Display::of(s, cx, c, true).open()
-        }
-        "shell" | "bash" => {
-            console::current_output_len(s, c) > log::INLINE || Display::of(s, cx, c, true).open()
-        }
-        "execute" => {
-            (c.script_failed() && !c.summary().job_id_is_non_null())
-                || (s.full_codemode(cx.session)
-                    && !s.flatten_code_mode()
-                    && execute::shows_flat_body(&as_flat_execute(c), after_changes))
-        }
-        "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
-        "websearch" => {
-            let opens = !busy(c.status, cx.live) && (output_len(c) > 8192 || websearch_has_urls(c));
-            Display::of(s, cx, c, opens).open()
-        }
-        name if media::media_tool(name).is_some() => media::shows_body(s, cx, c),
-        name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
-            let sum = c.summary();
-            let opens = codemode::mcp_expandable(s, cx.session, sum, name, sum.repeat_count());
-            Display::of(s, cx, c, opens).open()
-        }
-        _ => false,
-    }
+    ops::shows_body_inner(s, cx, c, after_changes)
 }
 
 /// The row of call `c` inside its group, with what it shows open under it, built again only
@@ -335,6 +294,37 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
     view_in(s, p, cx, c, after_changes, 0.0)
 }
 
+#[inline(never)]
+fn render_route<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx,
+    c: &Call,
+    route: ops::ToolRoute,
+    (after_changes, inset): (bool, f32),
+) -> El {
+    match route {
+        ops::ToolRoute::ErrorCard => error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset),
+        ops::ToolRoute::Wait => console::job_result(s, p, cx, c),
+        ops::ToolRoute::ShellMessage => shell_message(s, p, cx, c),
+        ops::ToolRoute::Shell => console::shell(s, p, cx, c),
+        ops::ToolRoute::FlatExecute => execute::execute(s, p, cx, &as_flat_execute(c), after_changes),
+        ops::ToolRoute::ScriptTool => codemode::script_tool(s, p, cx, c),
+        ops::ToolRoute::CodemodeSearch => codemode::codemode_search_tool(s, p, cx, c),
+        ops::ToolRoute::CodemodeLlm => codemode::codemode_llm_tool(s, p, cx, c),
+        ops::ToolRoute::Files => files::group(s, p, cx, &[*c]),
+        ops::ToolRoute::RepeatedRead => codemode::repeated_read_tool(s, p, cx, c),
+        ops::ToolRoute::Read => lists::read(s, p, cx, c),
+        ops::ToolRoute::Search => lists::search(s, p, cx, c),
+        ops::ToolRoute::Webfetch => lists::webfetch(s, p, cx, c),
+        ops::ToolRoute::Websearch => lists::websearch(s, p, cx, c),
+        ops::ToolRoute::Skill => lists::skill_group(s, p, cx, &[*c]),
+        ops::ToolRoute::Media => media::tool(s, p, cx, c),
+        ops::ToolRoute::Mcp => codemode::mcp_tool(s, p, cx, c),
+        ops::ToolRoute::Generic => lists::generic(s, p, cx, c),
+    }
+}
+
 pub(crate) fn view_in<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -345,57 +335,10 @@ pub(crate) fn view_in<S: TimelineHost>(
 ) -> El {
     // A shell command run from the composer runs whether or not its session does: its title
     // shimmers while the command runs (`SessionShellMessage` passes its own status).
-    let is_shell_msg = c.summary().shell_message;
-    let cx = if is_shell_msg {
-        Ctx { live: true, ..cx }
-    } else {
-        cx
-    };
-    let build = || {
-        if c.shows_error_card() {
-            return error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset);
-        }
-        match c.name {
-            "wait" => console::job_result(s, p, cx, c),
-            "shell" if is_shell_msg => shell_message(s, p, cx, c),
-            "shell" | "bash" => console::shell(s, p, cx, c),
-            // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,
-            // `opencode#67434`); a stopped flat script draws as completed rather than failed.
-            "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
-                execute::execute(s, p, cx, &as_flat_execute(c), after_changes)
-            }
-            "execute" => codemode::script_tool(s, p, cx, c),
-            crate::turns::codemode::CODEMODE_SEARCH_TOOL => {
-                codemode::codemode_search_tool(s, p, cx, c)
-            }
-            crate::turns::codemode::CODEMODE_LLM_TOOL => codemode::codemode_llm_tool(s, p, cx, c),
-            "edit" | "multiedit" | "write" | "patch" | "apply_patch" => {
-                files::group(s, p, cx, &[*c])
-            }
-            "read" if c.summary().repeat_count().is_some() => {
-                codemode::repeated_read_tool(s, p, cx, c)
-            }
-            "read" => lists::read(s, p, cx, c),
-            "list" | "glob" | "grep" => lists::search(s, p, cx, c),
-            "webfetch" => lists::webfetch(s, p, cx, c),
-            "websearch" => lists::websearch(s, p, cx, c),
-            "skill" => lists::skill_group(s, p, cx, &[*c]),
-            name if media::media_tool(name).is_some() => media::tool(s, p, cx, c),
-            name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
-                codemode::mcp_tool(s, p, cx, c)
-            }
-            _ => lists::generic(s, p, cx, c),
-        }
-    };
-    cached_with(
-        s,
-        p,
-        cx,
-        &[*c],
-        after_changes,
-        (0, inset.to_bits() as u64),
-        build,
-    )
+    let (cx, is_shell_msg) = ops::normalize_shell_ctx(cx, c);
+    cached_with(s, p, cx, &[*c], after_changes, (0, inset.to_bits() as u64), || {
+        render_route(s, p, cx, c, ops::classify_tool(s, cx, c, is_shell_msg), (after_changes, inset))
+    })
 }
 
 /// A shell command run from the composer (`SessionShellMessage`): its shell call, and under it
@@ -449,6 +392,7 @@ pub(super) fn cached_tag<S: TimelineHost>(
     cached_with(s, p, cx, calls, false, tag, build)
 }
 
+#[inline]
 fn cached_with<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -462,57 +406,13 @@ fn cached_with<S: TimelineHost>(
         return col();
     };
     // Media tool rows reflect live image decode, video/audio playback, job progress, and prose dedup state.
-    if calls.iter().any(|c| media::media_tool(c.name).is_some()) {
+    if ops::has_media_call(calls) {
         return build();
     }
     let _viewable_pass = execute::enter_viewable_pass();
-    let mut h = std::hash::DefaultHasher::new();
-    let full_codemode = s.full_codemode(cx.session);
-    let flatten = s.flatten_code_mode();
-    let flat = full_codemode && !flatten;
-    chrome::begin_cached_hash(
-        &mut h,
-        &chrome::CachedHashHeader {
-            cx,
-            p,
-            knobs: s.knobs(),
-            reduced_motion: s.reduced_motion(),
-            software_decorative_reduced: s.software_decorative_reduced(),
-            session_dir: s.session_directory(cx.session),
-            detail: s.timeline_detail(),
-            springing: crate::disclosure::springing(s),
-            full_codemode,
-            flatten,
-            after_changes,
-            tag,
-        },
-    );
-    let expanded = s.expanded();
-    let any_touched = !expanded.none_touched();
-    for c in calls {
-        trigger_inner::hash_call_identity(&mut h, c, s.tool_row_action_version(c.id));
-        if flat && c.name == "execute" {
-            execute::shown_calls(s, c.id).hash(&mut h);
-        } else if (flatten || c.is_script_error()) && let Some(sid) = c.summary().source_call_id() {
-            execute::can_view_code(s, cx.session, sid).hash(&mut h);
-        }
-        if let Some((id, _)) = console::follow(c, |_| false) {
-            (
-                true,
-                s.shell_output_version(),
-                s.shell_output(id).map(str::len),
-            )
-                .hash(&mut h);
-        } else {
-            false.hash(&mut h);
-        }
-        if any_touched {
-            chrome::hash_call_disclosures(&mut h, expanded, cx.session, c.id);
-        }
-        crate::copied::stamp_containing(s, c.id).hash(&mut h);
-    }
+    let version = ops::cached_version(s, p, cx, calls, (after_changes, tag));
     // The memo keys its root with its own id, so the row keeps its keys one level down.
-    trigger_inner::memo_tool(first.id, h.finish(), build)
+    trigger_inner::memo_tool(first.id, version, build)
 }
 
 /// A call's trigger line: the trigger itself, keyed `tool-{id}` (its words, and the arrow when it

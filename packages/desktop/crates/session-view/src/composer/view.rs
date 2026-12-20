@@ -1,10 +1,12 @@
+mod build;
+
 use std::borrow::Cow;
 
 use rune::{Color, El, TextEdit, TextStyle, Transition, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use super::{
-    COMPOSER_MAX_H, ComposerHost, RADIUS, SHELL_PROMPT, attachments, composer_fill, field_menu,
+    COMPOSER_MAX_H, ComposerHost, RADIUS, attachments, composer_fill, field_menu,
     ready, record_send_click, stop_from_click, stop_glyph_swap, stopping, submit_button,
     submit_ink,
 };
@@ -455,114 +457,9 @@ struct PromptPadPrep<'a> {
     spellcheck: bool,
 }
 
+#[inline]
 fn prep_prompt_pad<'a, S: ComposerHost>(s: &'a S, p: &Pal, scope: &str) -> PromptPadPrep<'a> {
-    let shell = s.composer_shell_mode();
-    let prompt_font = if shell { SHELL_PROMPT } else { crate::style::bubble_font(p.dark) };
-    let min_editor_h = editor_min_h(prompt_font);
-    let edit = s.composer_edit();
-    let fade = s.composer_held_height().is_some() || prompt_multiline(edit, scope, min_editor_h);
-    let empty = edit.text.is_empty();
-    let ghost = (!edit.is_composing() && !shell).then(|| s.composer_ghost_text()).flatten();
-    let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
-    let placeholder = match ghost {
-        Some((gt, kind)) if empty => (gt.to_owned(), ghost_color(kind)),
-        _ if empty => (s.composer_placeholder(), p.faint),
-        _ => (String::new(), p.faint),
-    };
-    let assistive = s.assistive();
-    let active_popup = (assistive && !shell).then(|| s.composer_active_popup()).flatten();
-    let active_option = assistive.then(|| s.composer_active_option()).flatten();
-    let substitutions = (!shell).then(rune::spell::system_substitution_prefs).unwrap_or_default();
-    PromptPadPrep {
-        edit,
-        prompt_font,
-        min_editor_h,
-        shell,
-        fade,
-        empty,
-        ghost,
-        placeholder,
-        assistive,
-        active_popup,
-        active_option,
-        smart_period: substitutions.smart_period,
-        text_replacement: substitutions.text_replacement,
-        spellcheck: s.composer_spellcheck() && !shell,
-    }
-}
-
-fn prompt_pad_version<S: ComposerHost>(s: &S, p: &Pal, prep: &PromptPadPrep<'_>) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = rustc_hash::FxHasher::default();
-    let edit = prep.edit;
-    let plain = edit.is_plain();
-    (
-        (
-            edit.model_id(),
-            edit.content_revision(),
-            edit.text_fingerprint(),
-        ),
-        (
-            edit.anchor,
-            edit.focus,
-            std::mem::discriminant(&edit.affinity),
-            edit.focused,
-            edit.is_secure(),
-            edit.is_revealed(),
-            edit.is_single_line(),
-            edit.line_home_end(),
-            edit.is_rich(),
-            plain,
-        ),
-        (
-            edit.return_inserts_newline(),
-            edit.forced_dir(),
-            edit.is_byte_order(),
-            edit.substitutions(),
-            edit.quote_style(),
-        ),
-        (
-            edit.marks(),
-            edit.soft_breaks(),
-            if plain { 0usize } else { edit.blocks().len() },
-            edit.concealed(),
-            edit.replacements(),
-        ),
-    )
-        .hash(&mut h);
-    // Pending `typing` style is private and only arms at a collapsed caret; `is_plain()` covers
-    // the empty-marks transition from `Inherited`, and `active_marks()` covers the armed marks.
-    if !plain && edit.anchor == edit.focus {
-        edit.active_marks().hash(&mut h);
-    }
-    let mut sec = 0usize;
-    for (a, f, af) in edit.secondary_carets() {
-        (a, f, std::mem::discriminant(&af)).hash(&mut h);
-        sec += 1;
-    }
-    let composing = edit.is_composing();
-    (sec, composing).hash(&mut h);
-    if composing {
-        (edit.preedit(), edit.preedit_target(), edit.preedit_clauses()).hash(&mut h);
-    }
-    let inline = s.composer_attachments();
-    inline.len().hash(&mut h);
-    for f in inline {
-        (&f.mime, &f.name, &f.media, f.bytes.as_ptr().addr(), f.bytes.len()).hash(&mut h);
-    }
-    let paths = s.composer_path_attachments();
-    paths.len().hash(&mut h);
-    for f in paths {
-        (&f.mime, &f.name, &f.path).hash(&mut h);
-    }
-    (
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-        (opencode_ui::style::touch_controls(), opencode_ui::keymap::overrides::version(), opencode_i18n::locale().id()),
-        (prep.shell, prep.fade, prep.empty, prep.assistive, prep.spellcheck, prep.smart_period, prep.text_replacement),
-        (prep.ghost, &prep.placeholder.0, prep.active_popup, prep.active_option.as_deref()),
-    )
-        .hash(&mut h);
-    h.finish()
+    build::prep_prompt_pad_inner(s, p, scope)
 }
 
 fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -> El {
@@ -672,7 +569,7 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
                     {
                         return finish_prompt_pad(s, &p, prep);
                     }
-                    let ver = prompt_pad_version(s, &p, &prep);
+                    let ver = build::prompt_pad_version(&p, &prep, s.composer_attachments(), s.composer_path_attachments());
                     rune::region_with("editor-pad", ver, || finish_prompt_pad(s, &p, prep))
                 })
         },
@@ -696,6 +593,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     composer_build(s, p, scope, None, build_prompt_pad, build_submit_button)
 }
 
+#[inline]
 fn composer_build<S: ComposerHost>(
     s: &S,
     p: &Pal,
@@ -704,77 +602,15 @@ fn composer_build<S: ComposerHost>(
     make_pad: impl FnOnce(&S, &Pal, &str) -> El,
     make_submit: impl FnOnce(&S, &Pal, &str, bool) -> El,
 ) -> El {
-    let docked = s.composer_docked_actions() && scope.is_empty();
-    let shell = s.composer_shell_mode();
-    let prompt_font = if shell {
-        SHELL_PROMPT
-    } else {
-        crate::style::bubble_font(p.dark)
+    let mut make_pad = Some(make_pad);
+    let mut make_submit = Some(make_submit);
+    let mut pad_fn = |p: &Pal, scope: &str| match make_pad.take() {
+        Some(f) => f(s, p, scope),
+        None => col(),
     };
-    let min_editor_h = editor_min_h(prompt_font);
-    let busy = s.composer_busy();
-    let face = s.composer_face(p);
-    let flight = (scope.is_empty() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl)
-        .then(|| s.composer_flight_key())
-        .flatten();
-    let flight_dest = s.composer_flight_destination();
-    let held = s.composer_held_height();
-    let box_el = composer_box_shell(
-        p,
-        ComposerBoxSpec {
-            scope,
-            docked,
-            shell,
-            min_editor_h,
-            has_face: face.is_some(),
-            face_bare: s.composer_face_bare(),
-            border_underlay: s.composer_border_underlay(),
-            flight: flight.as_deref(),
-            held,
-        },
-    );
-    match face {
-        Some(face) => box_el.children(face),
-        None => {
-            let multiline = prompt_multiline(s.composer_edit(), scope, min_editor_h);
-            if let Some(cell) = multiline_fade {
-                cell.set(multiline);
-            }
-            let fade = held.is_some() || multiline;
-            let pad = make_pad(s, p, scope);
-            let scrolled = crate::scroller::scroller("editor-scroll")
-                .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
-                .build::<S>(p, prompt_viewport_face(fade, held.is_some()), pad);
-            let face_tr = s.composer_face_transition();
-            let editor = editor_frame(
-                face_tr,
-                held.is_some(),
-                flight.as_deref(),
-                flight_dest,
-                min_editor_h,
-                scrolled,
-            );
-            let toolbar = (!docked || !shell).then(|| {
-                // `trailing` hands its resolved model/agent meta to `items` through a one-shot
-                // thread-local, so it must run first within this build.
-                let trailing_items = s.composer_toolbar_trailing(p, scope);
-                let items = s.composer_toolbar_items(p, scope, busy && ready(s));
-                let submit = (!docked).then(|| make_submit(s, p, scope, shell));
-                toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, submit)
-            });
-            let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
-            let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
-            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar).on_press(
-                |s: &mut S, tx: &mut rune::Tx| {
-                    if !s.composer_edit().focused {
-                        let end = s.composer_edit().text.len();
-                        let e = s.composer_edit_mut();
-                        e.set_selection(end, end);
-                        e.focused = true;
-                    }
-                    tx.focus("prompt", false);
-                },
-            )
-        }
-    }
+    let mut submit_fn = |p: &Pal, scope: &str, shell: bool| match make_submit.take() {
+        Some(f) => f(s, p, scope, shell),
+        None => col(),
+    };
+    build::composer_build_inner(s, p, scope, multiline_fade, &mut pad_fn, &mut submit_fn)
 }
