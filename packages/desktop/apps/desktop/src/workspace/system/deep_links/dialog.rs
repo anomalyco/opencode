@@ -46,6 +46,25 @@ pub(crate) fn decline(s: &mut App, attempt: u64, tx: &mut Tx) {
 
 /// Declines whichever deep-link confirmation dialog is open, if any.
 pub(crate) fn decline_current(s: &mut App, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    if asking(s) {
+        (crate::location_missing::split::eager_module().deep_links_decline_current)(s, tx);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some((attempt, _)) = s.services.deep_links.asking() {
+        if let Some(m) = crate::location_missing::split::ready_module(s) {
+            (m.deep_links_decline_current)(s, tx);
+        } else {
+            tx.animated();
+            s.services.deep_links.decline_pending(attempt);
+            if asking(s) {
+                tx.focus("deep-link-cancel", false);
+            }
+        }
+    }
+}
+
+pub(crate) fn decline_current_ready(s: &mut App, tx: &mut Tx) {
     if let Some((attempt, _)) = s.services.deep_links.asking() {
         decline(s, attempt, tx);
     }
@@ -108,6 +127,22 @@ pub(crate) fn prompt_preview(raw: Option<&str>) -> Option<String> {
 /// asks before opening a folder from an `opencode-rune://` link, showing any pre-filled prompt
 /// preview with Cancel focused by default so a stray Enter can never open an untrusted folder.
 pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    if !asking(s) {
+        return Vec::new();
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::location_missing::split::eager_module().deep_links_dialog)(s, p, cx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::location_missing::split::lazy::ready_tracked(s) {
+        (m.deep_links_dialog)(s, p, cx)
+    } else {
+        crate::location_missing::split::lazy::render_deep_link_dialog(s, p, cx)
+    }
+}
+
+pub(crate) fn dialog_ready(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let Some((attempt, link)) = s.services.deep_links.asking() else {
         return vec![];
     };
