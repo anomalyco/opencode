@@ -28,13 +28,12 @@ const NOTICE_PAD_X: f32 = 10.0;
 fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
     let d = host.dictation();
     let backend = resolve_backend(host);
-    // The first toolbar starts the presence watcher so the mic stays hidden without Hex.
-    // Its waker comes with the window's first frame (`on_ready`).
-    if !d.watching.get()
+    // The first toolbar joins Hex presence tracking, deferring the watcher thread while Hex is
+    // absent. Its waker comes with the window's first frame (`on_ready`).
+    if d.watching.get().is_none()
         && let Some(wake) = host.dictation_waker()
     {
-        backend.watch(Some(&wake));
-        d.watching.set(true);
+        drop(d.watching.set(backend.join(&wake)));
     }
     if !d.shows_mic(backend) {
         return None;
