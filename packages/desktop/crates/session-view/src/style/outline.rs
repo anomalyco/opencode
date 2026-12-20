@@ -475,10 +475,6 @@ fn split_yaml_frontmatter(src: &str) -> Frontmatter<'_> {
     }
 }
 
-fn has_heading_hint(src: &str) -> bool {
-    src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-'))
-}
-
 fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
     use rune_kit::markdown::Block;
     let mut min_level = u8::MAX;
@@ -510,25 +506,94 @@ fn offset_for_min_level(min_level: u8) -> u8 {
 }
 
 fn min_heading_level_cached(src: &str) -> u8 {
-    if !has_heading_hint(src) {
-        return u8::MAX;
+    match super::heading::scan_min_heading_level(src) {
+        super::heading::HeadingScan::Exact(level) => level,
+        super::heading::HeadingScan::Fallback => {
+            let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
+            min_heading_level_blocks(&blocks)
+        }
     }
-    let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
-    min_heading_level_blocks(&blocks)
 }
 
 fn min_heading_level_uncached(src: &str) -> u8 {
-    if !has_heading_hint(src) {
-        return u8::MAX;
+    match super::heading::scan_min_heading_level(src) {
+        super::heading::HeadingScan::Exact(level) => level,
+        super::heading::HeadingScan::Fallback => {
+            let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
+            min_heading_level_blocks(&blocks)
+        }
     }
-    let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
-    min_heading_level_blocks(&blocks)
+}
+
+const SETTLED_HEADING_SLOTS: usize = 4;
+
+#[derive(Clone, Copy)]
+enum SettledHeading {
+    Done(u8),
+    Unclosed(u8),
+}
+
+#[derive(Clone, Copy)]
+struct SettledHeadingEntry {
+    source_id: u64,
+    epoch: u64,
+    len: usize,
+    value: SettledHeading,
+}
+
+struct SettledHeadingCache {
+    slots: [Option<SettledHeadingEntry>; SETTLED_HEADING_SLOTS],
+    next: usize,
+}
+
+impl SettledHeadingCache {
+    fn get(&self, key: rune_kit::markdown::StreamSourceKey) -> Option<SettledHeading> {
+        self.slots.iter().flatten().find_map(|entry| {
+            (entry.source_id == key.source_id && entry.epoch == key.epoch && entry.len == key.len)
+                .then_some(entry.value)
+        })
+    }
+
+    fn insert(&mut self, key: rune_kit::markdown::StreamSourceKey, value: SettledHeading) {
+        let entry = SettledHeadingEntry {
+            source_id: key.source_id,
+            epoch: key.epoch,
+            len: key.len,
+            value,
+        };
+        if let Some(slot) = self.slots.iter_mut().find(|slot| {
+            slot.is_some_and(|e| e.source_id == key.source_id && e.epoch == key.epoch)
+        }) {
+            *slot = Some(entry);
+            return;
+        }
+        let idx = self.next;
+        self.slots[idx] = Some(entry);
+        self.next = (idx + 1) % SETTLED_HEADING_SLOTS;
+    }
+}
+
+thread_local! {
+    static SETTLED_HEADINGS: std::cell::RefCell<SettledHeadingCache> = const {
+        std::cell::RefCell::new(SettledHeadingCache {
+            slots: [None; SETTLED_HEADING_SLOTS],
+            next: 0,
+        })
+    };
+}
+
+fn compute_settled_heading(settled: &str) -> SettledHeading {
+    match split_yaml_frontmatter(settled) {
+        Frontmatter::Done(body) => SettledHeading::Done(min_heading_level_cached(body)),
+        Frontmatter::Unclosed(body) => SettledHeading::Unclosed(min_heading_level_cached(body)),
+    }
 }
 
 /// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
 /// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
 /// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
-/// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
+/// Scans in a single zero-allocation pass and falls back to `rune_kit::markdown` (shared parse
+/// cache for settled replies, uncached while streaming) only on ambiguous block constructs.
 pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
     let (Frontmatter::Done(body) | Frontmatter::Unclosed(body)) = split_yaml_frontmatter(src);
     let min_level = if streaming {
@@ -539,21 +604,42 @@ pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
     offset_for_min_level(min_level)
 }
 
-/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), reading the
-/// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
-/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`). Also
-/// handles YAML frontmatter opened in `settled` and closed inside `tail`.
+/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), skipping `tail`
+/// when `settled` already contains an `h1` and handling YAML frontmatter opened in `settled` and
+/// closed inside `tail`.
 pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
-    let (settled_body, tail_body) = match split_yaml_frontmatter(settled) {
-        Frontmatter::Done(body) => (body, tail),
-        Frontmatter::Unclosed(body) => match find_frontmatter_close(tail) {
-            Some(after) => ("", after),
-            None => (body, tail),
-        },
+    reply_heading_offset_split_keyed(settled, tail, None)
+}
+
+/// Like [`reply_heading_offset_split`], caching the `settled` prefix outcome in a fixed 4-slot
+/// thread-local table keyed by a verified `StreamSourceKey` so steady prefixes are not rescanned
+/// on every streamed frame.
+pub(crate) fn reply_heading_offset_split_keyed(
+    settled: &str,
+    tail: &str,
+    settled_key: Option<rune_kit::markdown::StreamSourceKey>,
+) -> u8 {
+    let key = settled_key.filter(|k| k.len == settled.len());
+    let settled_state = key
+        .and_then(|k| SETTLED_HEADINGS.with_borrow(|cache| cache.get(k)))
+        .unwrap_or_else(|| {
+            let value = compute_settled_heading(settled);
+            if let Some(k) = key {
+                SETTLED_HEADINGS.with_borrow_mut(|cache| cache.insert(k, value));
+            }
+            value
+        });
+    let settled_min = match settled_state {
+        SettledHeading::Done(min) => min,
+        SettledHeading::Unclosed(min) => {
+            if let Some(after) = find_frontmatter_close(tail) {
+                return offset_for_min_level(min_heading_level_uncached(after));
+            }
+            min
+        }
     };
-    let settled_min = min_heading_level_cached(settled_body);
-    if settled_min == 1 {
+    if settled_min <= 1 {
         return 2;
     }
-    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail_body)))
+    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail)))
 }

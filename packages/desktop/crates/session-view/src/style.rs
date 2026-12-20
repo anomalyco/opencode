@@ -17,6 +17,7 @@ use rune_kit::{Markdown, MarkdownStyle};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
+mod heading;
 mod outline;
 mod reasoning;
 mod wrap;
@@ -413,7 +414,7 @@ pub fn markdown_styled_wrap<S: TimelineHost>(
     )
 }
 
-pub(crate) use self::outline::{reply_heading_offset, reply_heading_offset_split};
+pub(crate) use self::outline::{reply_heading_offset, reply_heading_offset_split, reply_heading_offset_split_keyed};
 
 /// Split-render options threaded from `timeline::stream_prefix` into [`markdown_styled_wrap_split`].
 #[derive(Clone, Copy)]
