@@ -21,7 +21,7 @@ export const MAX_RESULT_BYTES = 64 * 1024 * 1024
 const MAX_REMOTE_READ_BYTES = MAX_RESULT_BYTES + 3
 
 // A runaway command must not fill the disk: nothing removes its output file until it is a week old.
-export const MAX_OUTPUT_FILE_BYTES = 256 * 1024 * 1024
+export const MAX_OUTPUT_FILE_BYTES = 128 * 1024 * 1024
 
 export type OutputSlice = {
   readonly bytes: Buffer

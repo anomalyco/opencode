@@ -47,7 +47,7 @@ const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 /// The most one command's output file may hold. A runaway command (an endless
 /// loop, a full-screen program redrawing) would otherwise fill the disk, and
 /// nothing removes the file until it is a week old.
-const MAX_OUTPUT_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_OUTPUT_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The output file and the actor queue, in the order every byte goes through
 /// them: the file first, so it always holds at least what subscribers have
