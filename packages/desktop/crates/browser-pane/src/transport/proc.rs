@@ -602,25 +602,31 @@ fn kill_unix_group(pid: u32, child: &mut Child) {
 /// Reaps a freshly killed child synchronously (bounded to 500 ms so uninterruptible kernel I/O
 /// cannot stall the connect thread, falling back to a detached reaper so no zombie remains).
 pub(super) fn reap_killed(mut child: Child) {
-    if !matches!(child.try_wait(), Ok(None)) {
-        return;
-    }
+    if !matches!(child.try_wait(), Ok(None)) { return; }
     #[cfg(windows)]
     {
-        if wait_process_timeout(&child, REAP_WAIT) {
-            child.try_wait().ok();
-            return;
-        }
+        if wait_process_timeout(&child, REAP_WAIT) { child.try_wait().ok(); return; }
         std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || { child.wait().ok(); }).ok();
     }
     #[cfg(unix)]
     {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+        let reaper = slot.clone();
         let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("opencode-browser-reap".into())
-            .spawn(move || { child.wait().ok(); tx.send(()).ok(); });
-        if spawned.is_ok() {
-            rx.recv_timeout(REAP_WAIT).ok();
+        let spawned = std::thread::Builder::new().name("opencode-browser-reap".into()).spawn(move || {
+            let taken = reaper.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(mut c) = taken { c.wait().ok(); }
+            tx.send(()).ok();
+        });
+        if spawned.is_ok() { rx.recv_timeout(REAP_WAIT).ok(); return; }
+        let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut c) = taken {
+            let deadline = Instant::now() + REAP_WAIT;
+            while matches!(c.try_wait(), Ok(None)) {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() { break; }
+                std::thread::sleep(rem.min(Duration::from_millis(10)));
+            }
         }
     }
 }
@@ -651,19 +657,18 @@ fn wait_exit_or_terminate(child: Child, group: os_proc::ChildGroup, timeout: Dur
                 let mut guard = watcher.lock().unwrap_or_else(PoisonError::into_inner);
                 let Some(child) = guard.as_mut() else { break None };
                 match child.try_wait() {
-                    Ok(Some(status)) => Some((Some(status), guard.take())),
+                    Ok(Some(status)) => Some((Some(status), guard.take(), false)),
                     Ok(None) => None,
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(err) => {
-                        if err.raw_os_error() != Some(libc::ECHILD) {
-                            kill_unix_group(pid, child);
-                        }
-                        Some((None, guard.take()))
+                        let reap = err.raw_os_error() != Some(libc::ECHILD);
+                        if reap { kill_unix_group(pid, child); }
+                        Some((None, guard.take(), reap))
                     }
                 }
             };
-            if let Some((status, reaped)) = next {
-                drop(reaped);
+            if let Some((status, child, reap)) = next {
+                if reap && let Some(mut child) = child { child.wait().ok(); }
                 break status;
             }
             std::thread::sleep(Duration::from_millis(50)); // Only if `waitid` returned early without exit.
@@ -676,10 +681,7 @@ fn wait_exit_or_terminate(child: Child, group: os_proc::ChildGroup, timeout: Dur
         }
         return None;
     }
-    if let Ok(status) = rx.recv_timeout(timeout) {
-        group.finish();
-        return status;
-    }
+    if let Ok(status) = rx.recv_timeout(timeout) { group.finish(); return status; }
     let killed = slot.lock().unwrap_or_else(PoisonError::into_inner).as_mut().is_some_and(|c| {
         kill_unix_group(pid, c);
         true
