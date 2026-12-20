@@ -12,14 +12,16 @@ pub(super) const MEDIA_VIDEO: u8 = 1 << 2;
 pub(super) const MEDIA_GALLERY: u8 = 1 << 3;
 const MEDIA_TEXT_ALL: u8 = MEDIA_MD | MEDIA_VIDEO | MEDIA_GALLERY;
 
-const SEEN_LBRACKET: u8 = 1 << 0;
-const SEEN_LINK_MARKER: u8 = 1 << 1;
-const SEEN_LT: u8 = 1 << 2;
-const SEEN_LT_COLON: u8 = 1 << 3;
-const SEEN_LT_GT: u8 = 1 << 4;
-const SEEN_VIDEO_EXT: u8 = 1 << 5;
-const SEEN_TICK: u8 = 1 << 6;
-const SEEN_OPEN_MEDIA: u8 = 1 << 7;
+const SEEN_LBRACKET: u16 = 1 << 0;
+const SEEN_LINK_MARKER: u16 = 1 << 1;
+const SEEN_LT: u16 = 1 << 2;
+const SEEN_LT_COLON: u16 = 1 << 3;
+const SEEN_LT_GT: u16 = 1 << 4;
+const SEEN_VIDEO_EXT: u16 = 1 << 5;
+const SEEN_TICK: u16 = 1 << 6;
+const SEEN_MEDIA_AFTER_TICK: u16 = 1 << 7;
+const SEEN_CLOSED_MEDIA: u16 = 1 << 8;
+const SEEN_LINK_DEF: u16 = 1 << 9;
 /// Longest supported video or inline-media extension (`.jpeg`/`.webp`/`.avif`/`.webm`/`.opus`/`.flac`).
 const MAX_MEDIA_EXT_LEN: usize = 4;
 
@@ -115,8 +117,8 @@ pub(super) struct MediaTailCursor {
     pub(super) part_idx: usize,
     append_epoch: NonZeroU64,
     scanned_len: usize,
-    last_tick: usize,
-    seen: u8,
+    first_tick: usize,
+    seen: u16,
 }
 
 #[derive(Default)]
@@ -391,18 +393,18 @@ pub(super) fn scan_tail_text(
         scan_prose_full(text, media_flags);
         return;
     };
-    let (prev_len, mut seen, mut last_tick) = match *tail_text {
+    let (prev_len, mut seen, mut first_tick) = match *tail_text {
         Some(c)
             if c.part_idx == part_idx
                 && c.append_epoch == p.epoch
                 && live.len() >= c.scanned_len =>
         {
-            (c.scanned_len, c.seen, c.last_tick)
+            (c.scanned_len, c.seen, c.first_tick)
         }
         _ => (0, 0, 0),
     };
     if live.len() > prev_len {
-        scan_live_media_delta(live, prev_len, &mut seen, &mut last_tick, media_flags);
+        scan_live_media_delta(live, prev_len, &mut seen, &mut first_tick, media_flags);
     }
     *tail_text = if *media_flags & MEDIA_TEXT_ALL == MEDIA_TEXT_ALL {
         None
@@ -411,7 +413,7 @@ pub(super) fn scan_tail_text(
             part_idx,
             append_epoch: p.epoch,
             scanned_len: live.len(),
-            last_tick,
+            first_tick,
             seen,
         })
     };
@@ -441,8 +443,8 @@ fn has_inline_media_ext(tail: &[u8]) -> bool {
 fn scan_live_media_delta(
     s: &str,
     prev_len: usize,
-    seen: &mut u8,
-    last_tick: &mut usize,
+    seen: &mut u16,
+    first_tick: &mut usize,
     media_flags: &mut u8,
 ) {
     let bytes = s.as_bytes();
@@ -459,66 +461,71 @@ fn scan_live_media_delta(
         return;
     }
     let mut st = *seen;
-    if want_video {
-        if st & SEEN_VIDEO_EXT == 0
-            && opencode_kit::path::mentions_video(
-                &s[s.floor_char_boundary(prev_len.saturating_sub(MAX_MEDIA_EXT_LEN))..],
-            )
-        {
-            st |= SEEN_VIDEO_EXT;
-        }
-        if st & SEEN_LBRACKET != 0
-            && prev_len > 0
-            && bytes[prev_len - 1] == b']'
-            && matches!(bytes[prev_len], b'(' | b':')
-        {
+    if want_video
+        && st & SEEN_VIDEO_EXT == 0
+        && opencode_kit::path::mentions_video(
+            &s[s.floor_char_boundary(prev_len.saturating_sub(MAX_MEDIA_EXT_LEN))..],
+        )
+    {
+        st |= SEEN_VIDEO_EXT;
+    }
+    if prev_len > 0 && bytes[prev_len - 1] == b']' {
+        if want_video && st & SEEN_LBRACKET != 0 && matches!(bytes[prev_len], b'(' | b':') {
             st |= SEEN_LINK_MARKER;
+        }
+        if want_gallery && bytes[prev_len] == b':' {
+            st |= SEEN_LINK_DEF;
         }
     }
     if want_gallery
         && st & SEEN_TICK != 0
-        && st & SEEN_OPEN_MEDIA == 0
-        && (prev_len.saturating_sub(MAX_MEDIA_EXT_LEN).max(*last_tick + 1)..prev_len).any(|j| {
+        && st & SEEN_MEDIA_AFTER_TICK == 0
+        && (prev_len.saturating_sub(MAX_MEDIA_EXT_LEN).max(*first_tick + 1)..prev_len).any(|j| {
             bytes[j] == b'.'
                 && bytes[j - 1] != b'`'
                 && !bytes[j - 1].is_ascii_whitespace()
                 && has_inline_media_ext(&bytes[j + 1..])
         })
     {
-        st |= SEEN_OPEN_MEDIA;
+        st |= SEEN_MEDIA_AFTER_TICK;
     }
-    let mut tick = *last_tick;
+    let mut tick = *first_tick;
     let mut need_gallery_check = false;
     let mut i = prev_len;
     while i < len {
         match bytes[i] {
             b'[' if want_video => st |= SEEN_LBRACKET,
-            b']' if want_video
-                && st & SEEN_LBRACKET != 0
-                && i + 1 < len
-                && matches!(bytes[i + 1], b'(' | b':') =>
-            {
-                st |= SEEN_LINK_MARKER;
+            b']' if (want_video || want_gallery) && i + 1 < len => {
+                if want_video && st & SEEN_LBRACKET != 0 && matches!(bytes[i + 1], b'(' | b':') {
+                    st |= SEEN_LINK_MARKER;
+                }
+                if want_gallery && bytes[i + 1] == b':' {
+                    st |= SEEN_LINK_DEF;
+                }
             }
             b'<' if want_video => st |= SEEN_LT,
             b':' if want_video && st & SEEN_LT != 0 => st |= SEEN_LT_COLON,
             b'>' if want_video && st & SEEN_LT != 0 => st |= SEEN_LT_GT,
             b'`' if want_gallery => {
-                if st & SEEN_TICK != 0 && st & SEEN_OPEN_MEDIA != 0 {
+                if st & SEEN_TICK == 0 {
+                    st |= SEEN_TICK;
+                    tick = i;
+                } else if st & SEEN_MEDIA_AFTER_TICK != 0 {
+                    // Stay latched across subsequent backticks so split multi-backtick closers
+                    // (e.g. ``photo.png` + `) re-check once the full delimiter run completes.
+                    st |= SEEN_CLOSED_MEDIA;
                     need_gallery_check = true;
                 }
-                st = (st | SEEN_TICK) & !SEEN_OPEN_MEDIA;
-                tick = i;
             }
             b'.' if want_gallery
                 && st & SEEN_TICK != 0
-                && st & SEEN_OPEN_MEDIA == 0
+                && st & SEEN_MEDIA_AFTER_TICK == 0
                 && i > 0
                 && bytes[i - 1] != b'`'
                 && !bytes[i - 1].is_ascii_whitespace()
                 && has_inline_media_ext(&bytes[i + 1..]) =>
             {
-                st |= SEEN_OPEN_MEDIA;
+                st |= SEEN_MEDIA_AFTER_TICK;
             }
             _ => {}
         }
@@ -532,11 +539,14 @@ fn scan_live_media_delta(
     {
         *media_flags |= MEDIA_VIDEO;
     }
-    // `is_media_mention` rejects backticks, so any newly closed media span sits between the
-    // prior last backtick and a backtick in `delta`.
+    // Re-check on every append once both a backtick-closed media candidate and `]:` exist, since
+    // trailing text (e.g. `[r]: /url` + ` extra`) can invalidate a link reference definition.
+    if want_gallery && st & SEEN_CLOSED_MEDIA != 0 && st & SEEN_LINK_DEF != 0 {
+        need_gallery_check = true;
+    }
     if need_gallery_check && session_view::media::parse::has_media_mentions(s) {
         *media_flags |= MEDIA_GALLERY;
     }
     *seen = st;
-    *last_tick = tick;
+    *first_tick = tick;
 }

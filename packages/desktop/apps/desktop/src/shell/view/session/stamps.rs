@@ -725,13 +725,14 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
                     }
                 }
                 Message::Assistant(a) if is_last => {
+                    let completed = a.completed.is_some();
                     if a.parts.len() < e.tail_part_gens.len() { e.tail_part_gens.clear(); e.tail_text = None; }
                     for (pi, part) in a.parts.iter().enumerate() {
-                        let part_gen = if matches!(part, Part::Reasoning { .. }) { 0 } else { a.part_gen(pi).map_or(0, std::num::NonZeroU64::get) };
+                        let part_gen = if matches!(part, Part::Reasoning { .. }) { 0 } else { a.part_gen(pi).map_or(0, |g| (g.get() << 1) | u64::from(matches!(part, Part::Text { text } if text.is_settled() || completed))) };
                         if part_gen != 0 && e.tail_part_gens.get(pi).copied() == Some(part_gen) { continue; }
                         if !matches!(part, Part::Text { .. }) && e.tail_text.is_some_and(|c| c.part_idx == pi) { e.tail_text = None; }
                         match part {
-                            Part::Text { text } => scan_tail_text(text, t.text_append_proof(mi, pi), pi, &mut e.media_flags, &mut e.tail_text),
+                            Part::Text { text } => scan_tail_text(text, (!completed).then(|| t.text_append_proof(mi, pi)).flatten(), pi, &mut e.media_flags, &mut e.tail_text),
                             Part::Tool(tool) => scan_tool_part(tool, e),
                             Part::Reasoning { .. } => {}
                         }
