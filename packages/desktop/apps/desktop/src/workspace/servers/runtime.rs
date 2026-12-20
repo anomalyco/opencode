@@ -253,6 +253,24 @@ pub(crate) fn visit_parked_user_message_ids(host: &dyn ServerRuntimeHost, visit:
     }
 }
 
+/// Canonical outbox key for `key` (native: unchanged; `wasm32`: aliases sharing a peer via
+/// `same_server_endpoint` collapse onto `"sidecar"` or the earliest listed match, while
+/// auth-differing entries stay distinct).
+pub(crate) fn canonical_outbox_key(key: &ServerKey) -> ServerKey {
+    #[cfg(not(target_arch = "wasm32"))]
+    { key.clone() }
+    #[cfg(target_arch = "wasm32")]
+    RUNTIME.with_borrow(|r| {
+        let canon = r.canonical_peer_key(key);
+        if canon.is_sidecar() { return canon.clone(); }
+        let Some(t) = r.listed.iter().find(|l| l.key == *canon) else { return canon.clone() };
+        r.listed
+            .iter()
+            .find(|o| super::registry::same_server_endpoint(&o.server, &t.server))
+            .map_or_else(|| canon.clone(), |o| o.key.clone())
+    })
+}
+
 /// Whether `a` and `b` resolve to the same shared peer (alias-aware on `wasm32`).
 pub(crate) fn same_peer_key(a: &ServerKey, b: &ServerKey) -> bool {
     if a == b { return true; }

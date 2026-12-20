@@ -222,11 +222,11 @@ pub(super) fn parked_half_readiness(
     }
     let source = Tracked::untracked(&data.source);
     let server_base = match source {
-        Source::Live { server, .. } => Some(server.base.as_str()),
+        Source::Live { server, .. } => crate::send_failed::outbox_server_for(key, server),
         Source::Fixture => None,
     };
     let (server_data_r, waiting_for_link) =
-        store.parked_server_data_readiness(server_base, now, now_ms, now_inst);
+        store.parked_server_data_readiness(server_base.as_deref(), now, now_ms, now_inst);
     let mut out = data
         .jobs
         .parked_readiness(now, now_inst)

@@ -13,6 +13,69 @@ use super::newest_page;
 use crate::headless;
 use crate::{App, Route, Source, arg, session_pages};
 
+/// Clears `doc.last_active_url` for an explicit `--session` launch unless it already names that
+/// session on `"sidecar"` or a server still present in `doc.tabs` or `servers::list()`.
+pub(crate) fn prepare_explicit_session_doc(
+    doc: &mut opencode_servers::tabs::WindowDoc,
+    explicit_session: Option<&str>,
+) {
+    let Some(raw) = explicit_session else { return };
+    let keep = crate::switcher::parse_session_id(raw).is_some_and(|id| {
+        let Some(opencode_kit::servers::key::Route::Session { server, session_id }) =
+            doc.last_active_url.as_deref().and_then(opencode_kit::servers::key::Route::parse)
+        else {
+            return false;
+        };
+        session_id == id
+            && (server.is_sidecar()
+                || doc.tabs.iter().flatten().any(|t| *t.server() == server)
+                || crate::servers::list().iter().any(|x| x.url == server.as_str()))
+    });
+    if !keep {
+        doc.last_active_url = None;
+    }
+}
+
+/// Applies `--session` after `restore_ui`, keeping a restored route for that session or an
+/// unambiguous non-draft tab's listed server before falling back to `"sidecar"`.
+pub(crate) fn apply_explicit_session_route(s: &mut App, explicit_session: Option<&str>) {
+    let Some(id) = explicit_session.and_then(crate::switcher::parse_session_id) else { return };
+    if matches!(&*s.route, Route::Session { id: cur, .. } if cur == id) {
+        return;
+    }
+    let listed = crate::servers::list();
+    let sidecar_ok = if cfg!(target_arch = "wasm32") {
+        crate::servers::has_explicit_server()
+    } else {
+        !crate::servers::local_server_disabled()
+    };
+    let mut found = None::<ServerKey>;
+    let mut ambiguous = false;
+    for tab in s.tabs.iter() {
+        if tab.is_draft() || tab.id != id {
+            continue;
+        }
+        let ok = if tab.server.is_sidecar() {
+            sidecar_ok
+        } else {
+            listed.iter().any(|x| x.url == tab.server.as_str())
+        };
+        if !ok {
+            continue;
+        }
+        match &found {
+            None => found = Some(tab.server.clone()),
+            Some(prev) if *prev == tab.server => {}
+            Some(_) => {
+                ambiguous = true;
+                break;
+            }
+        }
+    }
+    let server = found.filter(|_| !ambiguous).unwrap_or_else(ServerKey::sidecar);
+    *s.route = Route::Session { id: id.to_owned(), server };
+}
+
 /// Evicts consumed `rune.launch.{list,catalog,gutters}` boot rows from storage RAM once post-boot
 /// server reads complete, leaving their persisted SQLite/`localStorage` copies intact for the next
 /// launch.
@@ -71,7 +134,7 @@ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
     // `--session <id or title words>` opens a session of the app's own server at start; in a
     // browser, of the page's server (`?session=`, the address a session's page has).
     if let Some(raw) = arg("--session").filter(|_| cfg!(target_arch = "wasm32") || active_srv.is_sidecar()) {
-        let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, server } if cur == id && *server == *active_srv);
+        let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, .. } if cur == id);
         let found = s.sessions.iter().find(|x| x.id == raw)
             .or_else(|| {
                 let q = LowerQuery::new(&raw);

@@ -25,6 +25,7 @@ use opencode_feature_inbox::send_failed::{SendFailedHost, SendResult};
 use opencode_kit::async_task::AsyncQueue;
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Inbox, Message, ModelRef, PromptComment, Transcript};
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::palette::Pal;
 use rune::{El, TextEdit, Tx};
@@ -76,6 +77,23 @@ pub fn footer_version(host: &App, id: &str) -> u64 { crate::queue::split::footer
 /// Status line under a user prompt bubble while sending, waiting, checking delivery, or failed.
 pub fn footer(host: &App, p: &Pal, id: &str) -> Option<El> { crate::queue::split::footer(host, p, id) }
 
+/// Connection-scoped outbox storage/lease key for `(active, server)`.
+pub(crate) fn outbox_server_for(active: &ServerKey, server: &Server) -> Option<String> {
+    let key = crate::servers::runtime::canonical_outbox_key(active);
+    if key.is_sidecar() {
+        if crate::servers::local_server_disabled() {
+            None
+        } else if crate::servers::has_local_server_slot() && server.is_local() {
+            Some(ServerKey::SIDECAR.to_owned())
+        } else {
+            Some(format!("sidecar:{}", server.base.trim_end_matches('/')))
+        }
+    } else {
+        let raw = key.as_str();
+        Some(if raw.contains("://") { raw.trim_end_matches('/') } else { raw }.to_owned())
+    }
+}
+
 impl SendFailedHost for App {
     fn unsent(&self) -> &Log { &self.unsent }
     fn unsent_untracked(&self) -> &Log { rune::Tracked::untracked(&self.unsent) }
@@ -120,19 +138,21 @@ impl SendFailedHost for App {
 
     fn outbox_server(&self) -> Option<String> {
         let Source::Live { server, .. } = &*self.source else { return None };
-        let is_managed_sidecar = self.checkout.active_untracked().is_sidecar()
-            && crate::servers::has_local_server_slot()
-            && !crate::servers::local_server_disabled()
-            && server.is_local();
-        Some(if is_managed_sidecar { opencode_kit::servers::ServerKey::SIDECAR.to_owned() } else { server.base.clone() })
+        outbox_server_for(self.checkout.active_untracked(), server)
     }
 
     fn outbox_sidecar_adopt(&self) -> (Vec<String>, bool) {
-        if !self.checkout.active_untracked().is_sidecar()
-            || !crate::servers::has_local_server_slot()
-            || crate::servers::local_server_disabled()
-        {
+        let active = crate::servers::runtime::canonical_outbox_key(self.checkout.active_untracked());
+        if !active.is_sidecar() || crate::servers::local_server_disabled() {
             return (Vec::new(), false);
+        }
+        let is_local_slot = crate::servers::has_local_server_slot()
+            && matches!(&*self.source, Source::Live { server, .. } if server.is_local());
+        if !is_local_slot {
+            let Source::Live { server, .. } = &*self.source else { return (Vec::new(), false) };
+            let clean = server.base.trim_end_matches('/');
+            let dup = crate::servers::list().iter().any(|s| crate::servers::runtime::same_endpoint_base(&s.url, &server.base));
+            return if clean.is_empty() || clean == ServerKey::SIDECAR || dup { (Vec::new(), false) } else { (vec![clean.to_owned()], false) };
         }
         let excluded: Vec<String> = crate::servers::list().into_iter().map(|s| s.url.trim_end_matches('/').to_owned()).collect();
         let is_excluded = |url: &str| excluded.iter().any(|e| e == url);
@@ -140,7 +160,7 @@ impl SendFailedHost for App {
         let mut push = |raw: &str| {
             let clean = raw.trim_end_matches('/');
             if !clean.is_empty()
-                && clean != opencode_kit::servers::ServerKey::SIDECAR
+                && clean != ServerKey::SIDECAR
                 && !is_excluded(clean)
                 && !urls.iter().any(|u: &String| u == clean)
             {
@@ -161,7 +181,7 @@ impl SendFailedHost for App {
         if !self.persists() { return; }
         let clean = url.trim_end_matches('/');
         if clean.is_empty()
-            || clean == opencode_kit::servers::ServerKey::SIDECAR
+            || clean == ServerKey::SIDECAR
             || crate::servers::list().iter().any(|s| s.url.trim_end_matches('/') == clean)
         {
             return;
@@ -466,15 +486,17 @@ pub(crate) mod fallback {
     }
 
     /// Probes storage metadata in read-only mode so an empty outbox never downloads `inbox`.
-    pub(crate) fn probe_outbox_non_empty(base: String, on_hit: impl FnOnce() + Send + 'static) {
+    pub(crate) fn probe_outbox_non_empty(base: String, adopt: Vec<String>, on_hit: impl FnOnce() + Send + 'static) {
         crate::storage::with_storage(move |storage| {
-            if let Some(rows) = storage.outbox().rows(&base) {
-                if !rows.is_empty() { on_hit(); }
+            let outbox = storage.outbox();
+            if let Some(rows) = outbox.rows(&base) {
+                if !rows.is_empty() || adopt.iter().any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())) { on_hit(); }
                 return;
             }
-            storage.outbox().load(Some(Box::new(move || {
+            outbox.load(Some(Box::new(move || {
                 crate::storage::with_storage(move |storage| {
-                    if storage.outbox().rows(&base).is_some_and(|rows| !rows.is_empty()) { on_hit(); }
+                    let outbox = storage.outbox();
+                    if std::iter::once(base.as_str()).chain(adopt.iter().map(String::as_str)).any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())) { on_hit(); }
                 });
             })));
         });

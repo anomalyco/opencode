@@ -268,8 +268,9 @@ pub(crate) fn open_outbox(s: &mut App) {
         })
     };
     if let Some((base, hit, schedule)) = probe {
+        let adopt = if base == ServerKey::SIDECAR || base.starts_with("sidecar:") { SendFailedHost::outbox_sidecar_adopt(s).0 } else { Vec::new() };
         let deliver = Mutex::new(s.deliverer());
-        probe_outbox_non_empty(base, move || {
+        probe_outbox_non_empty(base, adopt, move || {
             hit.store(true, Ordering::Release);
             if let Some(sched) = schedule { sched(); } else {
                 let job: Apply = Box::new(|app: &mut App, tx: &mut Tx| {
