@@ -1,5 +1,4 @@
 import { describe, expect } from "bun:test"
-import { CacheHint, Message, SystemPart } from "@opencode/ai/effect"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
@@ -16,7 +15,6 @@ import { PluginInternal } from "@opencode/core/plugin/internal"
 import { OrchestratorPlugin } from "@opencode/core/plugin/orchestrator"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
-import { Session } from "@opencode/core/session"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { Model } from "@opencode/schema/model"
@@ -102,44 +100,6 @@ const zenWorker = () => modelInfo("opencode", "deepseek-v4.1-flash")
 const zenFree = () => modelInfo("opencode", "deepseek-v4.1-flash-free", { free: true })
 
 const configDocument = (info: unknown) => new Document({ type: "document", info: decode(info) })
-
-const anthropicClaude = (settings?: Model.Info["settings"]) =>
-  modelInfo("anthropic", "claude-sonnet-5", {
-    package: "@opencode/ai/providers/anthropic",
-    family: "claude",
-    ...(settings === undefined ? {} : { settings }),
-  })
-
-const cacheContext = (agent: Agent.ID, model: Model.Ref): SessionHooks["context"] => ({
-  sessionID: Session.ID.make("ses_orchestrator_cache"),
-  agent,
-  model,
-  system: [
-    SystemPart.make("system one"),
-    SystemPart.make("system two"),
-    SystemPart.make("system three"),
-    SystemPart.make("system four"),
-  ],
-  messages: [
-    Message.user("one"),
-    Message.assistant("two"),
-    Message.tool({
-      id: "call_1",
-      name: "read",
-      result: { type: "content", value: [{ type: "text", text: "three" }] },
-    }),
-  ],
-  tools: {},
-  options: {},
-})
-
-const cacheHints = (event: SessionHooks["context"]) =>
-  event.system.flatMap((part) => (part.cache === undefined ? [] : [part.cache])).length +
-  event.messages.reduce(
-    (count, message) =>
-      count + message.content.filter((part) => "cache" in part && part.cache !== undefined).length,
-    0,
-  )
 
 const run = Effect.fnUntraced(function* (input: {
   models: () => readonly Model.Info[]
@@ -497,130 +457,10 @@ describe("OrchestratorPlugin", () => {
     }),
   )
 
-  it.effect("marks four breakpoints with a one-hour cache hint for Anthropic Claude models, or none at all", () =>
+  it.effect("registers no prompt-cache session hooks", () =>
     Effect.gen(function* () {
-      const { sessionHooks } = yield* run({
-        models: () => [
-          goKimi(),
-          goWorker(),
-          modelInfo("anthropic", "claude-sonnet-5", {
-            package: "@opencode/ai/providers/anthropic",
-            family: "claude",
-          }),
-        ],
-      })
-      const hook = sessionHooks.get("context")
-      if (hook === undefined) return yield* Effect.die("expected context hook registered")
-
-      const event = (messages: SessionHooks["context"]["messages"]): SessionHooks["context"] => ({
-        sessionID: Session.ID.make("ses_orchestrator_cache"),
-        agent: orchestrator,
-        model: Model.Ref.parse("anthropic/claude-sonnet-5"),
-        system: [
-          SystemPart.make("system one"),
-          SystemPart.make(" "),
-          SystemPart.make("system two"),
-          SystemPart.make("system three"),
-        ],
-        messages,
-        tools: {},
-        options: {},
-      })
-
-      const full = event([
-        Message.user("one"),
-        Message.assistant("two"),
-        Message.tool({
-          id: "call_1",
-          name: "read",
-          result: { type: "content", value: [{ type: "text", text: "three" }] },
-        }),
-      ])
-      yield* hook(full)
-      const systemHints = full.system.flatMap((part) => (part.cache === undefined ? [] : [part.cache]))
-      const messageHints = full.messages.flatMap((message) =>
-        message.content.flatMap((part) => ("cache" in part && part.cache !== undefined ? [part.cache] : [])),
-      )
-      expect(systemHints).toHaveLength(1)
-      expect(messageHints).toHaveLength(3)
-      for (const hint of [...systemHints, ...messageHints]) expect(hint).toMatchObject({ type: "ephemeral", ttl: "1h" })
-
-      const short = {
-        ...event([Message.user("one"), Message.assistant("two")]),
-        system: [SystemPart.make("only system part")],
-      }
-      yield* hook(short)
-      expect(short.system.some((part) => part.cache !== undefined)).toBe(false)
-      expect(
-        short.messages.some((message) => message.content.some((part) => "cache" in part && part.cache !== undefined)),
-      ).toBe(false)
-    }),
-  )
-
-  it.effect("leaves a custom orchestrator agent untouched when the built-in is disabled", () =>
-    Effect.gen(function* () {
-      const config = [
-        configDocument({
-          experimental: { orchestrator: false },
-          agents: { orchestrator: { model: "anthropic/claude-sonnet-5" } },
-        }),
-      ]
-      const { agents, sessionHooks } = yield* run({
-        models: () => [anthropicClaude()],
-        config,
-        withConfigAgent: true,
-      })
-      expect(yield* agents.get(orchestrator)).toBeDefined()
-      const hook = sessionHooks.get("context")
-      if (hook === undefined) return yield* Effect.die("expected context hook registered")
-      const event = cacheContext(orchestrator, Model.Ref.parse("anthropic/claude-sonnet-5"))
-      const system = event.system
-      const messages = event.messages
-      yield* hook(event)
-      expect(event.system).toBe(system)
-      expect(event.messages).toBe(messages)
-      expect(cacheHints(event)).toBe(0)
-    }),
-  )
-
-  it.effect("leaves non-Anthropic models and other agents untouched", () =>
-    Effect.gen(function* () {
-      const { sessionHooks } = yield* run({
-        models: () => [
-          goKimi(),
-          goWorker(),
-          modelInfo("openrouter", "anthropic/claude-sonnet-5", { family: "claude" }),
-        ],
-      })
-      const hook = sessionHooks.get("context")
-      if (hook === undefined) return yield* Effect.die("expected context hook registered")
-      for (const [agent, model] of [
-        [orchestrator, Model.Ref.parse("openrouter/anthropic/claude-sonnet-5")],
-        [Agent.defaultID, Model.Ref.parse("anthropic/claude-sonnet-5")],
-      ] as const) {
-        const event = cacheContext(agent, model)
-        const system = event.system
-        const messages = event.messages
-        yield* hook(event)
-        expect(event.system).toBe(system)
-        expect(event.messages).toBe(messages)
-        expect(cacheHints(event)).toBe(0)
-      }
-    }),
-  )
-
-  it.effect("leaves the request untouched when the model configures a prompt-cache TTL", () =>
-    Effect.gen(function* () {
-      const { sessionHooks } = yield* run({ models: () => [goKimi(), anthropicClaude({ cache: { ttl: "5m" } })] })
-      const hook = sessionHooks.get("context")
-      if (hook === undefined) return yield* Effect.die("expected context hook registered")
-      const event = cacheContext(orchestrator, Model.Ref.parse("anthropic/claude-sonnet-5"))
-      const system = event.system
-      const messages = event.messages
-      yield* hook(event)
-      expect(event.system).toBe(system)
-      expect(event.messages).toBe(messages)
-      expect(cacheHints(event)).toBe(0)
+      const { sessionHooks } = yield* run({ models: () => [goKimi(), goWorker()] })
+      expect(sessionHooks.size).toBe(0)
     }),
   )
 
@@ -648,19 +488,6 @@ describe("OrchestratorPlugin", () => {
       const agent = yield* agents.get(orchestrator)
       expect(agent?.model).toEqual(Model.Ref.parse("opencode-go/kimi-k3.1-pro"))
       expect(agent?.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/deepseek-v4.1-flash"))
-    }),
-  )
-
-  it.effect("leaves a request with an existing cache hint untouched", () =>
-    Effect.gen(function* () {
-      const { sessionHooks } = yield* run({ models: () => [goKimi(), anthropicClaude()] })
-      const hook = sessionHooks.get("context")
-      if (hook === undefined) return yield* Effect.die("expected context hook registered")
-      const event = cacheContext(orchestrator, Model.Ref.parse("anthropic/claude-sonnet-5"))
-      const existing = new CacheHint({ type: "ephemeral", ttl: "5m" })
-      event.system[0] = { ...event.system[0]!, cache: existing }
-      yield* hook(event)
-      expect(cacheHints(event)).toBe(1)
     }),
   )
 })

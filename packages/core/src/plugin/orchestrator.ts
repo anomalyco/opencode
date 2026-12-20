@@ -1,8 +1,6 @@
 export * as OrchestratorPlugin from "./orchestrator.js"
 
-import { CacheHint } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Model } from "@opencode/schema/model"
 import { Effect, Semaphore, Stream } from "effect"
 import { Agent } from "../agent.js"
@@ -40,9 +38,6 @@ REVIEW
 - Treat claims without proof as unverified. Check the evidence before reporting to the user; if it is missing or weak, follow up with the same subagent and ask for it.
 - When a subagent finishes, review its diff only, without reopening its work: look for changes outside the scope, unexpected behavior changes, leftovers, and risky code. Follow up on anything you flag.
 - Report concisely with the evidence that supports it. Surface decisions that need the user instead of guessing.`
-
-const BREAKPOINTS = 4
-const CACHE_HINT = new CacheHint({ type: "ephemeral", ttl: "1h" })
 
 type State = {
   readonly enabled: boolean
@@ -106,59 +101,6 @@ export const Plugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* refresh
-
-    const extendCache = (event: SessionHooks["context"]) =>
-      Effect.gen(function* () {
-        if (!state.enabled || event.agent !== orchestratorID) return
-        if (event.system.some(marked) || event.messages.some((message) => message.content.some(marked))) return
-        const listed = yield* ctx.model.list().pipe(
-          Effect.map((result) => result.data),
-          Effect.orElseSucceed((): readonly Model.Info[] | undefined => undefined),
-        )
-        const model = listed?.find((item) => item.providerID === event.model.providerID && item.id === event.model.id)
-        if (model === undefined) return
-        // A configured cache TTL is Core's prompt-cache policy; let its automatic placement apply it.
-        if (model.settings?.cache?.ttl !== undefined) return
-        // The OpenCode gateway selects the Anthropic transport by package, without a canonical provider ID.
-        const anthropic =
-          model.package === "@opencode/ai/providers/anthropic" || (model.canonical ?? model.providerID) === "anthropic"
-        if (!anthropic) return
-        const names = [model.id, model.modelID, model.family].flatMap((part) => (part === undefined ? [] : [part]))
-        if (!names.join(" ").toLowerCase().includes("claude")) return
-
-        const messages = event.messages
-          .map((message, index) => {
-            const types = message.content.map((part) =>
-              part.type === "text" && !part.text.trim() ? undefined : part.type,
-            )
-            const text = types.lastIndexOf("text")
-            return { index, part: text >= 0 ? text : types.lastIndexOf("tool-result") }
-          })
-          .filter((target) => target.part >= 0)
-          .slice(-(BREAKPOINTS - 1))
-        const system = event.system
-          .flatMap((part, index) => (part.text.trim().length > 0 ? [index] : []))
-          .slice(-(BREAKPOINTS - messages.length))
-        if (messages.length + system.length < BREAKPOINTS) return
-
-        event.system = event.system.map((part, index) =>
-          system.includes(index) ? { ...part, cache: CACHE_HINT } : part,
-        )
-        event.messages = event.messages.map((message, index) => {
-          const target = messages.find((item) => item.index === index)
-          if (!target) return message
-          const content = message.content.map((part, ordinal) =>
-            ordinal === target.part ? { ...part, cache: CACHE_HINT } : part,
-          )
-          // SAFETY: replacing a content part keeps the message role and its part schema.
-          return { ...message, content } as typeof message
-        })
-      })
-
-    // Compaction and generate requests share the orchestrator prefix cache, so apply the same 1h markers there too.
-    yield* ctx.session.hook("context", extendCache)
-    yield* ctx.session.hook("compaction", extendCache)
-    yield* ctx.session.hook("generate", extendCache)
   }),
 })
 
@@ -172,10 +114,6 @@ function pick(available: readonly Model.Info[], providerID: Provider.ID, id: str
       item.cost.some((cost) => cost.input > 0),
   )
   return model === undefined ? undefined : Model.Ref.make({ providerID, id: model.id })
-}
-
-function marked(part: object) {
-  return "cache" in part && part.cache !== undefined
 }
 
 function sameRef(left: Model.Ref | undefined, right: Model.Ref | undefined) {
