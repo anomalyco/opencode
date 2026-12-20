@@ -201,7 +201,7 @@ pub enum GpuLaneStatus {
 impl<'de> Deserialize<'de> for GpuLaneStatus {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[serde(variant_identifier, rename_all = "snake_case")]
         enum Tag {
             Active,
             FallbackBytes,
@@ -302,7 +302,7 @@ pub enum GpuSlotRelease {
 impl<'de> Deserialize<'de> for GpuSlotRelease {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[serde(variant_identifier, rename_all = "snake_case")]
         enum Tag {
             FenceSignaled,
             Completed,

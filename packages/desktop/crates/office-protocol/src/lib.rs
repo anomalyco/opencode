@@ -166,11 +166,13 @@ macro_rules! define_type_tagged_enum {
             /// buffering through Serde's internal `ContentDeserializer`.
             pub fn from_json_slice(bytes: &[u8]) -> Result<Self, serde_json::Error> {
                 const VARIANTS: &[&str] = &[$($tag),*];
-                let peek: TypeTag<'_> = serde_json::from_slice(bytes)?;
+                let text = core::str::from_utf8(bytes)
+                    .map_err(<serde_json::Error as serde::de::Error>::custom)?;
+                let peek: TypeTag<'_> = serde_json::from_str(text)?;
                 match peek.ty.as_ref() {
                     $(
                         $tag => define_type_tagged_enum!(
-                            @decode $name, $var, bytes,
+                            @decode $name, $var, text,
                             $({ $($(#[$field_meta])* $field: $ty),* })?
                         ),
                     )*
@@ -186,17 +188,17 @@ macro_rules! define_type_tagged_enum {
         }
     };
     (
-        @decode $name:ident, $var:ident, $bytes:expr,
+        @decode $name:ident, $var:ident, $text:expr,
         { $($(#[$field_meta:meta])* $field:ident : $ty:ty),* $(,)? }
     ) => {{
         #[derive(serde::Deserialize)]
         struct Fields {
             $($(#[$field_meta])* $field: $ty,)*
         }
-        let decoded: Fields = serde_json::from_slice($bytes)?;
+        let decoded: Fields = serde_json::from_str($text)?;
         Ok($name::$var { $($field: decoded.$field),* })
     }};
-    (@decode $name:ident, $var:ident, $_bytes:expr,) => {
+    (@decode $name:ident, $var:ident, $_text:expr,) => {
         Ok($name::$var)
     };
 }

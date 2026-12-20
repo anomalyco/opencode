@@ -253,7 +253,7 @@ pub enum ContextKind {
 impl<'de> Deserialize<'de> for ContextKind {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[serde(variant_identifier, rename_all = "snake_case")]
         enum Tag {
             Default,
             Preview,
@@ -378,7 +378,7 @@ pub enum ContextMenuCommand {
 impl<'de> Deserialize<'de> for ContextMenuCommand {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[serde(variant_identifier, rename_all = "snake_case")]
         enum Tag {
             Back,
             Forward,

@@ -117,7 +117,7 @@ pub enum SiteList {
 impl<'de> Deserialize<'de> for SiteList {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[serde(variant_identifier, rename_all = "snake_case")]
         enum Tag {
             Listed,
             Failed,
@@ -172,7 +172,7 @@ pub enum ImportResult {
 impl<'de> Deserialize<'de> for ImportResult {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        #[serde(variant_identifier, rename_all = "snake_case")]
         enum Tag {
             Imported,
             Failed,
