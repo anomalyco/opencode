@@ -392,6 +392,29 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
     }),
   )
 
+  it.effect("creates an agent for an empty config entry but not for experimental-only settings", () =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const entries = [
+        new Document({
+          type: "document",
+          info: decode({
+            agents: {
+              empty: {},
+              setting: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash" } },
+            },
+          }),
+        }),
+      ]
+      yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+        Effect.provide(Config.testLayer(entries)),
+      )
+      const empty = yield* agents.get(Agent.ID.make("empty"))
+      expect(empty).toMatchObject({ id: "empty", name: "empty", mode: "primary" })
+      expect(yield* agents.get(Agent.ID.make("setting"))).toBeUndefined()
+    }),
+  )
+
   it.effect("removes an earlier subagent model default when config sets inherit", () =>
     Effect.gen(function* () {
       const agents = yield* Agent.Service

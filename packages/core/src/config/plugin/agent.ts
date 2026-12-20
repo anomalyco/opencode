@@ -135,7 +135,10 @@ export const Plugin = define({
 })
 
 function onlyExperimental(item: ConfigAgent.Info) {
-  return Object.entries(item).every(([key, value]) => key === "experimental" || value === undefined)
+  return (
+    item.experimental !== undefined &&
+    Object.entries(item).every(([key, value]) => key === "experimental" || value === undefined)
+  )
 }
 
 function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
