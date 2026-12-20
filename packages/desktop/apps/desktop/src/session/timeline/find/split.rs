@@ -223,12 +223,22 @@ fn has_active_banner_in(s: &App) -> bool {
     s.kernel.slots.try_untracked(&FIND_SPLIT).is_some_and(|st| has_active_banner(st, s))
 }
 
+/// Returns `true` when `find.split` has no active load, retry timer, or pending/stale origin.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn is_idle(_s: &App) -> bool { true }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn is_idle(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&FIND_SPLIT)
+        .is_none_or(|st| !st.needs_poll() && st.pending.is_none() && st.stale_origin.is_none())
+}
+
 /// Returns `true` on split web while a foreground Find open is actively waiting on chunk load.
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 #[inline]
-pub(crate) fn is_loading_pending(_s: &App) -> bool {
-    false
-}
+pub(crate) fn is_loading_pending(_s: &App) -> bool { false }
 
 /// Returns `true` on split web while a foreground Find open is actively waiting on chunk load.
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -716,6 +726,26 @@ pub(crate) fn step(s: &mut App, delta: i32, tx: &mut Tx) {
     }
 }
 
+/// Consumes `Enter` (outside `Alt`/`Logo`) and plain printable text while a pending Find load is
+/// in flight so keys cannot edit or submit the composer before `find-input` mounts.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn swallow_loading_key(_s: &App, _ev: &KeyEvent, _tx: &Tx) -> bool { false }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn swallow_loading_key(s: &App, ev: &KeyEvent, tx: &Tx) -> bool {
+    if ev.key == Key::Escape || (s.opening.is_none() && Bind::Find.matches_tx(ev, tx)) {
+        return false;
+    }
+    let plain_mods = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo);
+    let swallow_enter = ev.key == Key::Enter && !(ev.mods.alt || ev.mods.logo);
+    let swallow_text = plain_mods
+        && matches!(&ev.key, Key::Text(t) if !t.is_empty() && !t.chars().any(char::is_control));
+    (swallow_enter || swallow_text)
+        && is_loading_pending(s)
+        && tx.focused().is_none_or(|k| k == "find-split-loading" || k == "prompt")
+}
+
 pub(crate) fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
@@ -740,13 +770,7 @@ pub(crate) fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             return false;
         }
-        let plain_mods = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo);
-        let swallow_enter = ev.key == Key::Enter && !(ev.mods.alt || ev.mods.logo);
-        let swallow_text = plain_mods
-            && matches!(&ev.key, Key::Text(t) if !t.is_empty() && !t.chars().any(char::is_control));
-        is_loading_pending(s)
-            && tx.focused().is_none_or(|k| k == "find-split-loading" || k == "prompt")
-            && (swallow_enter || swallow_text)
+        swallow_loading_key(s, ev, tx)
     }
 }
 
