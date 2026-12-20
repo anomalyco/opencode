@@ -538,10 +538,15 @@ fn is_valid_theme_id(id: &str) -> bool {
 /// selection until custom/plugin themes register (`packages/ui/src/theme/context.tsx:460-462`).
 fn theme_id(id: &str) -> String {
     let trimmed = id.trim();
-    if trimmed.is_empty() || trimmed == opencode_ui::themes::CONTRAST {
+    if trimmed.is_empty()
+        || trimmed == opencode_ui::themes::DEFAULT
+        || trimmed == opencode_ui::themes::CONTRAST
+    {
         return opencode_ui::themes::DEFAULT.to_owned();
     }
-    if opencode_ui::themes::all().iter().any(|t| t.id == trimmed) || is_valid_theme_id(trimmed) {
+    // Check syntax before calling `themes::all()` so persisted valid ids do not parse the bundled
+    // themes catalog on startup (while still accepting any already-registered id outside that rule).
+    if is_valid_theme_id(trimmed) || opencode_ui::themes::all().iter().any(|t| t.id == trimmed) {
         return trimmed.to_owned();
     }
     opencode_ui::themes::DEFAULT.to_owned()
