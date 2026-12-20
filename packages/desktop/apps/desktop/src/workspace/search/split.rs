@@ -321,13 +321,20 @@ mod lazy {
     #[derive(Default)]
     pub(super) struct State {
         schedule_poll: Option<Waker>, wake_gate: Arc<WakeGate>, pending_open: Option<PendingOpen>,
-        stale_modal: Option<Target>, explicit_request: bool, failure_toast_shown: bool,
+        stale_modal: Option<StaleModal>, explicit_request: bool, failure_toast_shown: bool,
         last_home_hash: Option<u64>, queued_home_hash: Cell<Option<u64>>,
     }
 
     impl State {
-        pub(super) fn pending_target(&self) -> Option<Target> {
-            self.pending_open.as_ref().map(|p| p.kind.target()).or(self.stale_modal)
+        fn active_modal(&self) -> Option<(Target, &ModalOrigin)> {
+            self.pending_open.as_ref().map(|p| (p.kind.target(), &*p.ctx))
+                .or_else(|| self.stale_modal.as_ref().map(|m| (m.target, &*m.ctx)))
+        }
+        pub(super) fn pending_target(&self) -> Option<Target> { self.active_modal().map(|(t, _)| t) }
+        fn take_modal(&mut self) -> Option<(Target, Box<ModalOrigin>)> {
+            let pending = self.pending_open.take().map(|p| (p.kind.target(), p.ctx));
+            let stale = self.stale_modal.take().map(|m| (m.target, m.ctx));
+            pending.or(stale)
         }
     }
 
@@ -349,9 +356,11 @@ mod lazy {
         }
     }
 
-    struct PendingOpen { origin: ActionOrigin, route: Route, nav_index: usize, settings_open: bool, kind: PendingKind, restore_composer: bool, restore_focus: Option<String> }
+    struct ModalOrigin { origin: ActionOrigin, route: Route, nav_index: usize, settings_open: bool, restore_composer: bool, restore_focus: Option<String> }
+    struct PendingOpen { kind: PendingKind, ctx: Box<ModalOrigin> }
+    struct StaleModal { target: Target, ctx: Box<ModalOrigin> }
 
-    impl PendingOpen {
+    impl ModalOrigin {
         fn origin_valid(&self, s: &App, tracked: bool) -> bool {
             let same_route = if tracked { *s.route == self.route } else { *Tracked::untracked(&s.route) == self.route };
             let nav_index = if tracked { s.nav.index() } else { Tracked::untracked(&s.nav).index() };
@@ -516,70 +525,63 @@ mod lazy {
         let target = kind.target();
         let return_focus = tx.as_deref().and_then(|t| t.focused()).map(str::to_owned)
             .filter(|k| !matches!(k.as_str(), "switcher-input" | "project-switcher-input" | "switcher-split-retry" | "switcher-split-reload" | "switcher-split-close"));
-        let is_stale = s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
-            .is_some_and(|st| st.phase == LoadPhase::Failed { stale: true } || slot_failed_stale(&st.slot) == Some(true));
-        if is_stale {
-            let prev_target = {
-                let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
-                st.phase = LoadPhase::Failed { stale: true };
-                st.lazy.explicit_request = false;
-                st.lazy.wake_gate.disarm();
-                let prev = st.lazy.pending_open.take().map(|p| p.kind.target()).or(st.lazy.stale_modal);
-                st.lazy.stale_modal = Some(target);
-                prev
-            };
-            s.kernel.slots.touch(&SWITCHER_SPLIT);
-            if let Some(prev) = prev_target && prev != target { AppOverlays::on_overlay_closed(s, overlay_id(prev)); }
-            if prev_target != Some(target) {
-                AppOverlays::on_overlay_opened(s, overlay_id(target), return_focus);
-                toast_load_failure(s, meta(target).4, true);
-            }
-            return;
-        }
         let (composer_focused, search_focused) = (Tracked::untracked(&s.composer).focused, Tracked::untracked(&s.search).focused);
         let picker_open = target == Target::Project && s.composer_ext.pickers.open().is_some();
         s.sync_history();
         let (origin, route, nav_index) = (ActionOrigin::capture(s), Tracked::untracked(&s.route).clone(), Tracked::untracked(&s.nav).index());
         let settings_open = s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open());
-        let (prev_target, overlay_focus) = {
+        let prev_valid = s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
+            .and_then(|st| st.lazy.active_modal()).is_some_and(|(_, c)| c.origin_valid(s, false));
+        let (is_stale, prev_target, overlay_focus) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
-            let prev = st.lazy.pending_open.take();
-            let prev_target = prev.as_ref().map(|p| p.kind.target());
-            let restore_composer = composer_focused || picker_open || prev.as_ref().is_some_and(|p| p.restore_composer);
-            let restore_focus = prev.and_then(|p| p.restore_focus).or(return_focus);
+            let is_stale = st.phase == LoadPhase::Failed { stale: true } || slot_failed_stale(&st.slot) == Some(true);
+            let prev = st.lazy.take_modal();
+            let prev_target = prev.as_ref().map(|(t, _)| *t);
+            let prev_ctx = prev.filter(|_| prev_valid).map(|(_, c)| *c);
+            let restore_composer = composer_focused || picker_open || prev_ctx.as_ref().is_some_and(|c| c.restore_composer);
+            let restore_focus = prev_ctx.and_then(|c| c.restore_focus).or(return_focus);
             let overlay_focus = restore_focus.clone();
-            st.lazy.pending_open = Some(PendingOpen { origin, route, nav_index, settings_open, kind, restore_composer, restore_focus });
-            (prev_target, overlay_focus)
+            let ctx = Box::new(ModalOrigin { origin, route, nav_index, settings_open, restore_composer, restore_focus });
+            if is_stale {
+                st.phase = LoadPhase::Failed { stale: true };
+                st.lazy.explicit_request = false;
+                st.lazy.wake_gate.disarm();
+                st.lazy.stale_modal = Some(StaleModal { target, ctx });
+            } else {
+                st.lazy.pending_open = Some(PendingOpen { kind, ctx });
+            }
+            (is_stale, prev_target, overlay_focus)
         };
         if composer_focused { s.composer.focused = false; }
         if search_focused { s.search.focused = false; }
         s.kernel.slots.touch(&SWITCHER_SPLIT);
         if let Some(prev) = prev_target && prev != target { AppOverlays::on_overlay_closed(s, overlay_id(prev)); }
-        if prev_target != Some(target) { AppOverlays::on_overlay_opened(s, overlay_id(target), overlay_focus); }
-        request_load(s, true, true, tx);
+        if prev_target != Some(target) {
+            AppOverlays::on_overlay_opened(s, overlay_id(target), overlay_focus);
+            if is_stale { toast_load_failure(s, meta(target).4, true); }
+        }
+        if !is_stale { request_load(s, true, true, tx); }
     }
 
-    fn restore_after_cancel(s: &mut App, pending: PendingOpen, restore: bool, tx: Option<&mut Tx>) {
+    fn restore_after_cancel(s: &mut App, target: Target, ctx: ModalOrigin, restore: bool, tx: Option<&mut Tx>) {
         if !restore { return; }
-        let can_composer = pending.restore_composer && s.has_composer()
-            && (pending.kind.target() == Target::Switcher || (!crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none()));
+        let can_composer = ctx.restore_composer && s.has_composer()
+            && (target == Target::Switcher || (!crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none()));
         if can_composer { s.composer.focused = true; }
-        else if !pending.restore_composer && let Some(key) = pending.restore_focus && let Some(tx) = tx { tx.return_focus(key, tx.focus_visible()); }
+        else if !ctx.restore_composer && let Some(key) = ctx.restore_focus && let Some(tx) = tx { tx.return_focus(key, tx.focus_visible()); }
     }
 
     pub(super) fn cancel_pending(s: &mut App, target: Target, restore: bool, tx: Option<&mut Tx>) {
         let removed = {
             let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) else { return };
             if st.lazy.pending_target() != Some(target) { return; }
-            let removed = st.lazy.pending_open.take();
-            if st.lazy.stale_modal == Some(target) { st.lazy.stale_modal = None; }
             st.lazy.explicit_request = false;
             if st.phase.is_requested() && !st.slot.is_loading() { st.phase = LoadPhase::Idle; }
-            removed
+            st.lazy.take_modal()
         };
         s.kernel.slots.touch(&SWITCHER_SPLIT);
         AppOverlays::on_overlay_closed(s, overlay_id(target));
-        if let Some(pending) = removed { restore_after_cancel(s, pending, restore, tx); }
+        if let Some((t, ctx)) = removed { restore_after_cancel(s, t, *ctx, restore, tx); }
     }
 
     fn consumes_pending_key(ev: &KeyEvent, tx: &Tx) -> bool {
@@ -641,25 +643,25 @@ mod lazy {
     }
 
     pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-        let (needs_step, drop_pending) = match s.kernel.slots.try_untracked(&SWITCHER_SPLIT) {
-            Some(st) => (st.slot.is_loading() || st.phase.is_requested(), st.lazy.pending_open.as_ref().is_some_and(|p| !p.origin_valid(s, false))),
+        let (needs_step, drop_modal) = match s.kernel.slots.try_untracked(&SWITCHER_SPLIT) {
+            Some(st) => (st.slot.is_loading() || st.phase.is_requested(), st.lazy.active_modal().is_some_and(|(_, c)| !c.origin_valid(s, false))),
             None => (false, false),
         };
         if !needs_step {
-            if drop_pending && let Some(p) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT).and_then(|st| {
+            if drop_modal && let Some((target, _)) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT).and_then(|st| {
                 st.lazy.explicit_request = false;
-                st.lazy.pending_open.take()
+                st.lazy.take_modal()
             }) {
                 s.kernel.slots.touch(&SWITCHER_SPLIT);
-                AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
+                AppOverlays::on_overlay_closed(s, overlay_id(target));
                 return true;
             }
             return false;
         }
         enum Outcome {
-            Pending { dropped: Option<PendingOpen>, loading: bool },
-            Failed { stale: bool, dropped: Option<PendingOpen>, toast: Option<&'static str> },
-            Ready { became_ready: bool, module: SwitcherModule, pending: Option<PendingOpen> },
+            Pending { dropped: Option<Target>, loading: bool },
+            Failed { stale: bool, dropped: Option<Target>, toast: Option<&'static str> },
+            Ready { became_ready: bool, module: SwitcherModule, pending: Option<PendingOpen>, dropped_stale: Option<Target> },
         }
         let (changed, outcome) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
@@ -680,50 +682,52 @@ mod lazy {
                     st.lazy.queued_home_hash.set(None);
                 }
                 let pending = st.lazy.pending_open.take();
-                (changed || became_ready || pending.is_some(), Outcome::Ready { became_ready, module, pending })
+                let dropped_stale = st.lazy.stale_modal.take().map(|m| m.target);
+                (changed || became_ready || pending.is_some() || dropped_stale.is_some(), Outcome::Ready { became_ready, module, pending, dropped_stale })
             } else if let Some(stale) = slot_failed_stale(&st.slot) {
                 st.lazy.wake_gate.disarm();
-                let surface = st.lazy.pending_open.as_ref().map_or("Search", |p| meta(p.kind.target()).4);
-                // Preserve `pending_open` across retryable failures (`stale == false`) while origin matches.
-                let dropped = (drop_pending || stale).then(|| st.lazy.pending_open.take()).flatten();
-                if stale && !drop_pending && let Some(p) = dropped.as_ref() { st.lazy.stale_modal = Some(p.kind.target()); }
-                if drop_pending && dropped.is_some() { st.lazy.explicit_request = false; }
+                let surface = st.lazy.pending_target().map_or("Search", |t| meta(t).4);
+                let (dropped, moved_stale) = if drop_modal {
+                    st.lazy.explicit_request = false;
+                    (st.lazy.take_modal().map(|(t, _)| t), false)
+                } else if stale && let Some(p) = st.lazy.pending_open.take() {
+                    st.lazy.stale_modal = Some(StaleModal { target: p.kind.target(), ctx: p.ctx });
+                    (None, true)
+                } else { (None, false) };
                 let transitioned = st.phase != LoadPhase::Failed { stale };
-                let toast = (transitioned && (dropped.is_some() || st.lazy.pending_open.is_some())
-                    && !drop_pending && st.lazy.explicit_request && !st.lazy.failure_toast_shown).then_some(surface);
+                let toast = (transitioned && st.lazy.pending_target().is_some()
+                    && !drop_modal && st.lazy.explicit_request && !st.lazy.failure_toast_shown).then_some(surface);
                 if transitioned {
                     st.phase = LoadPhase::Failed { stale };
                     st.lazy.failure_toast_shown |= toast.is_some();
                     st.lazy.explicit_request = false;
                 }
-                (changed || dropped.is_some() || transitioned, Outcome::Failed { stale, dropped, toast })
+                (changed || dropped.is_some() || moved_stale || transitioned, Outcome::Failed { stale, dropped, toast })
             } else {
-                let dropped = drop_pending.then(|| st.lazy.pending_open.take()).flatten();
-                if dropped.is_some() { st.lazy.explicit_request = false; }
+                let dropped = drop_modal.then(|| { st.lazy.explicit_request = false; st.lazy.take_modal().map(|(t, _)| t) }).flatten();
                 (changed || dropped.is_some(), Outcome::Pending { dropped, loading: st.slot.is_loading() })
             }
         };
         if changed { s.kernel.slots.touch(&SWITCHER_SPLIT); }
         match outcome {
             Outcome::Pending { dropped, loading } => {
-                if let Some(p) = dropped { AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target())); }
+                if let Some(t) = dropped { AppOverlays::on_overlay_closed(s, overlay_id(t)); }
                 if loading { sync_wake_timer(s, tx.clock()); }
                 changed
             }
             Outcome::Failed { stale, dropped, toast } => {
-                if let Some(p) = dropped && (!stale || drop_pending) {
-                    AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
-                }
+                if let Some(t) = dropped { AppOverlays::on_overlay_closed(s, overlay_id(t)); }
                 if let Some(surface) = toast { toast_load_failure(s, surface, stale); }
                 changed
             }
-            Outcome::Ready { became_ready, module, pending } => {
+            Outcome::Ready { became_ready, module, pending, dropped_stale } => {
                 if became_ready { (module.init_state)(s); s.session_search.invalidate(); }
+                if let Some(t) = dropped_stale { AppOverlays::on_overlay_closed(s, overlay_id(t)); }
                 let replayed = pending.is_some_and(|p| {
                     AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
-                    if !p.origin_valid(s, false) { return false; }
-                    // Forward focus origin via `Dispatching` (consumed by both switcher and project switcher).
-                    s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Dispatching { restore_composer: p.restore_composer, restore_focus: p.restore_focus };
+                    let ctx = *p.ctx;
+                    if !ctx.origin_valid(s, false) { return false; }
+                    s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Dispatching { restore_composer: ctx.restore_composer, restore_focus: ctx.restore_focus };
                     replay(s, module, p.kind, tx);
                     if matches!(s.kernel.slots.untracked(&SWITCHER).phase, SwitcherPhase::Dispatching { .. }) { s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Closed; }
                     true
@@ -767,11 +771,8 @@ mod lazy {
 
     pub(super) fn render_pending_modal(s: &App, cx: &Cx<App>, target: Target) -> Vec<El> {
         let split = s.kernel.slots.get(&SWITCHER_SPLIT);
-        if let Some(pending) = split.lazy.pending_open.as_ref().filter(|p| p.kind.target() == target) {
-            if !pending.origin_valid(s, true) { schedule_poll_now(s); return Vec::new(); }
-        } else if split.lazy.stale_modal != Some(target) {
-            return Vec::new();
-        }
+        let Some((_, ctx)) = split.lazy.active_modal().filter(|(t, _)| *t == target) else { return Vec::new() };
+        if !ctx.origin_valid(s, true) { schedule_poll_now(s); return Vec::new(); }
         if split.slot.value().is_some() { schedule_poll_now(s); }
         let p = &crate::palette::pal(s.dark(cx));
         let (modal_key, card_key, region_key, title, noun) = meta(target);
