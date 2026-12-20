@@ -134,10 +134,7 @@ impl binding::Service for ImagesHost {
             {
                 let pending = app.plugins.shared.images.borrow().pending_decode(raw_id);
                 if let Some(img) = pending {
-                    let deadline = rune::time::now() + std::time::Duration::from_millis(2500);
-                    while !img.is_ready() && rune::time::now() < deadline {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
+                    wait_for_decodes(vec![img]);
                 }
                 app.plugins.shared.images.borrow_mut().settle_decoded(raw_id);
             }
@@ -291,6 +288,46 @@ fn non_neg_u32_i64(n: i64, arg: usize) -> JsResult<u32> {
         return Err(JsError::type_error(format!("argument {arg} must be a non-negative integer")));
     }
     Ok(n as u64 as u32)
+}
+
+/// Waits up to 2,500 ms for `images` to finish decoding during non-realtime headless snapshots.
+///
+/// Pinned `rune::Image::wait` takes no timeout (`OnceLock::wait` plus `wait_ready`), so it runs
+/// on a pooled `rune::task::spawn` worker while the caller parks in `recv_timeout` (0 Hz). If
+/// spawning a worker fails, falls back to bounded exponential backoff (`1..=16 ms`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn wait_for_decodes(images: Vec<rune::Image>) {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
+    const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_millis(16);
+    if images.iter().all(rune::Image::is_ready) {
+        return;
+    }
+    let shared: std::sync::Arc<[rune::Image]> = std::sync::Arc::from(images);
+    let waiter = std::sync::Arc::clone(&shared);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    if rune::task::spawn("plugin-image-wait", move || {
+        for img in waiter.iter() {
+            if !img.is_ready() {
+                img.wait().ok();
+            }
+        }
+        tx.send(()).ok();
+    })
+    .is_ok()
+    {
+        rx.recv_timeout(TIMEOUT).ok();
+        return;
+    }
+    let deadline = rune::time::now() + TIMEOUT;
+    let mut delay = std::time::Duration::from_millis(1);
+    while !shared.iter().all(rune::Image::is_ready) {
+        let remaining = deadline.saturating_duration_since(rune::time::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(MAX_BACKOFF);
+    }
 }
 
 fn max_size_from_opts(opts: Option<spec::ImageLoadOptions>) -> Option<u32> {

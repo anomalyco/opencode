@@ -374,7 +374,7 @@ pub(crate) fn ensure_sink(host: &mut dyn NotificationsHost) {
 /// Keeps the window's notification sink in sync with `rune_notify::available()` without dirtying
 /// `host.notifier_mut()` on steady-state no-op polls.
 fn sync_sink(host: &mut dyn NotificationsHost, recheck_unavailable: bool) {
-    if !host.persists() {
+    if !host.persists() || host.is_headless() {
         return;
     }
     ensure_observer();
