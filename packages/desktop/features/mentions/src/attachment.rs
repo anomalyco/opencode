@@ -1,6 +1,6 @@
 //! Composer `@`-mention helpers for attached prompt media (`opencode#68157`):
 //! unique label assignment (`attachmentMentionLabels`), inline pill insertion with space
-//! handling (`insertAttachmentMention`), open `@query` range detection, and pill demotion on
+//! handling (`insertAttachmentMention`), open `@query` range detection, and pill cleanup on
 //! attachment removal.
 
 use std::collections::{HashMap, HashSet};
@@ -127,13 +127,14 @@ pub fn insert_attachment_mention(
     });
 }
 
-/// Converts any `attachment:<attachment_id>` pills in `edit` back into plain text without moving
-/// the caret (`removeAttachment`, `packages/app/src/composer/editor/actions.ts`, `opencode#68157`).
-pub fn demote_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
+/// Remove the attachment's mentions and one following separator, keeping the rest of the prompt.
+pub fn remove_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
     let target = ["attachment:", attachment_id].concat();
-    if !edit.marks().iter().any(|m| matches!(&m.mark, Mark::Pill(id) if id == &target)) {
+    let ranges: Vec<_> = edit.pills().filter_map(|(r, id)| (id == target).then_some(r)).collect();
+    if ranges.is_empty() {
         return;
     }
+    // Undo can restore the text, but the attachment is no longer available to link to.
     let kept = edit
         .marks()
         .iter()
@@ -141,6 +142,21 @@ pub fn demote_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
         .cloned()
         .collect();
     edit.set_marks(kept);
+    edit.undo_group(|e| {
+        // Work backwards so earlier ranges stay valid when a file is mentioned more than once.
+        for mut r in ranges.into_iter().rev() {
+            let before = &e.text[..r.start];
+            let after = &e.text[r.end..];
+            if (before.is_empty() || before.ends_with(char::is_whitespace)) && after.starts_with(' ') {
+                r.end += 1;
+            }
+            let shift = |pos: usize| pos.min(r.start) + pos.saturating_sub(r.end);
+            let (anchor, focus) = (shift(e.anchor), shift(e.focus));
+            e.set_selection(r.start, r.end);
+            e.insert("");
+            e.set_selection(anchor, focus);
+        }
+    });
 }
 
 /// `outline-photo` fallback icon for image attachment suggestions before thumbnail decode lands.
