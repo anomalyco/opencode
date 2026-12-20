@@ -376,10 +376,7 @@ impl PluginLifecycleHost for App {
             #[cfg(not(target_arch = "wasm32"))] R::CommitAppliedPackageVersion { id, target_ver } => sidecar::commit_applied_version(self, id, target_ver),
             #[cfg(not(target_arch = "wasm32"))] R::SettlePendingImageDecodes => {
                 let pending = self.plugins.shared.images.borrow().pending_decodes();
-                if !pending.is_empty() {
-                    let deadline = rune::time::now() + Duration::from_millis(2500);
-                    while !pending.iter().all(rune::Image::is_ready) && rune::time::now() < deadline { std::thread::sleep(Duration::from_millis(2)); }
-                }
+                if !pending.is_empty() { services::images::wait_for_decodes(&pending); }
             }
             #[cfg(feature = "alloc-sites")] R::PublishMemoryVms => memory::publish_vms(self),
             R::SaveRecord(id) => save_record(self, id, None),
