@@ -327,6 +327,26 @@ pub(crate) fn icon_button_lazy<S: TimelineHost>(
     copy: impl Fn(&mut S) -> Option<String> + 'static,
     copy_key: impl Fn(&str) -> String + 'static,
 ) -> El {
+    icon_button_face(p, slot_key, done, idle_label, help_above, glyph).on_press(
+        move |s: &mut S, tx: &mut Tx| {
+            if let Some(copied) = copy(s) {
+                let key = copy_key(&copied);
+                tx.copy(copied);
+                mark_copied(s, key, tx);
+            }
+        },
+    )
+}
+
+#[inline(never)]
+fn icon_button_face(
+    p: &Pal,
+    slot_key: &'static str,
+    done: bool,
+    idle_label: &'static str,
+    help_above: bool,
+    glyph: El,
+) -> El {
     let label = if done {
         opencode_i18n::t!("ui.message.copied")
     } else {
@@ -344,13 +364,6 @@ pub(crate) fn icon_button_lazy<S: TimelineHost>(
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            if let Some(copied) = copy(s) {
-                let key = copy_key(&copied);
-                tx.copy(copied);
-                mark_copied(s, key, tx);
-            }
-        })
         .child(glyph);
     if help_above { b.help_above() } else { b }
 }
