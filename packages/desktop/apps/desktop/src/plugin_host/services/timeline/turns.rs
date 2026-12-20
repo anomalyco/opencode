@@ -17,6 +17,9 @@ use crate::App;
 
 /// Maximum sessions retained in each window's LRU turn-summary cache.
 const MAX_CACHED_SESSIONS: usize = 8;
+/// Maximum approximate heap bytes retained across all entries in one window's `TurnsCache`.
+/// Matches `plugin_host::ui::code_node::MAX_CACHE_BYTES` (`4 MiB`).
+const MAX_TURNS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Snapshot of every input that can change `collect_turns(app, sid)`.
 struct TurnsStamp<'a> {
@@ -56,6 +59,8 @@ struct CachedTurns {
     settled_last_id: Option<String>,
     /// Finalized turns strictly preceding `tail_msg_start`.
     settled: Vec<TurnSummary>,
+    /// Sum of owned `String` heap capacities across every entry currently in `settled`.
+    settled_bytes: usize,
     /// First message index after the last `User` or `Note` (or `0` when none).
     tail_msg_start: usize,
     /// Message index in `tail_msg_start..=visible_len` represented by `tail_resume_cur`.
@@ -84,6 +89,7 @@ impl CachedTurns {
             first_msg_id: None,
             settled_last_id: None,
             settled: Vec::new(),
+            settled_bytes: 0,
             tail_msg_start: 0,
             tail_resume_idx: 0,
             tail_resume_cur: None,
@@ -114,6 +120,25 @@ impl CachedTurns {
             && self.first_msg_id.as_deref() == stamp.first_msg_id
             && self.tail_msg_start.checked_sub(1).and_then(|i| t.messages.get(i)).map(Message::id)
                 == self.settled_last_id.as_deref()
+    }
+
+    fn push_settled(&mut self, turn: TurnSummary) {
+        self.settled_bytes = self.settled_bytes.saturating_add(turn_summary_bytes(&turn));
+        self.settled.push(turn);
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        self.sid
+            .capacity()
+            .saturating_add(self.revert.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.first_msg_id.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.settled_last_id.as_ref().map_or(0, String::capacity))
+            .saturating_add(
+                self.settled.capacity().saturating_mul(std::mem::size_of::<TurnSummary>()),
+            )
+            .saturating_add(self.settled_bytes)
+            .saturating_add(self.tail.as_ref().map_or(0, turn_summary_bytes))
+            .saturating_add(self.tail_resume_cur.as_ref().map_or(0, pending_assistant_bytes))
     }
 
     fn set_busy(&mut self, busy: bool) {
@@ -169,6 +194,7 @@ impl CachedTurns {
             }
             _ => {
                 self.settled.clear();
+                self.settled_bytes = 0;
                 self.tail_msg_start = 0;
                 self.tail_resume_idx = 0;
                 self.tail_resume_cur = None;
@@ -185,9 +211,9 @@ impl CachedTurns {
             match msg {
                 Message::User { id, text } => {
                     if let Some(a) = cur.take() {
-                        self.settled.push(finish_assistant(a, false, stamp.busy));
+                        self.push_settled(finish_assistant(a, false, stamp.busy));
                     }
-                    self.settled.push(TurnSummary {
+                    self.push_settled(TurnSummary {
                         id: id.clone(),
                         message_id: id.clone(),
                         role: TurnRole::User,
@@ -201,7 +227,7 @@ impl CachedTurns {
                 Message::Assistant(a) => fold_assistant(&mut cur, a),
                 Message::Note { .. } => {
                     if let Some(a) = cur.take() {
-                        self.settled.push(finish_assistant(a, false, stamp.busy));
+                        self.push_settled(finish_assistant(a, false, stamp.busy));
                     }
                     self.tail_msg_start = idx + 1;
                 }
@@ -221,6 +247,13 @@ impl CachedTurns {
                 self.tail_resume_idx = vis;
                 self.tail_resume_cur = None;
             }
+        }
+        if self.settled.is_empty() {
+            if self.settled.capacity() > 0 {
+                self.settled.shrink_to_fit();
+            }
+        } else if self.settled.capacity() > self.settled.len().saturating_mul(2).max(16) {
+            self.settled.shrink_to(self.settled.len().max(16));
         }
         self.apply_stamp(t, stamp);
     }
@@ -242,8 +275,9 @@ impl CachedTurns {
     }
 }
 
-/// Per-window bounded 8-session LRU cache stored inside [`TIMELINE_NAV`].
-/// Cleared immediately on active server switch and dropped automatically on window teardown.
+/// Per-window bounded 8-session / 4 MiB LRU cache stored inside [`TIMELINE_NAV`].
+/// Cleared on active server switch and full idle rest, pruned on active/maintenance sweeps, and
+/// dropped automatically on window teardown.
 #[derive(Default)]
 pub(super) struct TurnsCache {
     server: Option<ServerKey>,
@@ -255,6 +289,24 @@ impl TurnsCache {
     fn clear(&mut self) {
         self.entries.clear();
         self.entries.shrink_to_fit();
+    }
+
+    fn shrink_entries(&mut self) {
+        if self.entries.is_empty() {
+            if self.entries.capacity() > 0 {
+                self.entries.shrink_to_fit();
+            }
+        } else if self.entries.capacity() > self.entries.len().saturating_mul(2).max(4) {
+            self.entries.shrink_to(self.entries.len().max(4));
+        }
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        let mut total = self.entries.capacity().saturating_mul(std::mem::size_of::<CachedTurns>());
+        for entry in &self.entries {
+            total = total.saturating_add(entry.estimated_bytes());
+        }
+        total
     }
 
     fn sync_server(&mut self, server: &ServerKey) {
@@ -276,24 +328,24 @@ impl TurnsCache {
         self.sync_server(server);
         if let Some(pos) = self.entries.iter().position(|e| e.sid == sid) {
             self.entries.swap_remove(pos);
-            if self.entries.is_empty() {
-                self.entries.shrink_to_fit();
-            }
+            self.shrink_entries();
         }
     }
 
-    fn get_or_evict(&mut self, server: &ServerKey, sid: &str) -> (&mut CachedTurns, bool) {
+    fn find_and_touch(&mut self, server: &ServerKey, sid: &str) -> Option<usize> {
         self.sync_server(server);
+        let pos = self.entries.iter().position(|e| e.sid == sid)?;
         let tick = self.next_tick();
-        if let Some(pos) = self.entries.iter().position(|e| e.sid == sid) {
-            let entry = &mut self.entries[pos];
-            entry.last_used = tick;
-            return (entry, true);
-        }
+        self.entries[pos].last_used = tick;
+        Some(pos)
+    }
+
+    fn insert_or_evict(&mut self, mut entry: CachedTurns) -> usize {
+        entry.last_used = self.next_tick();
         if self.entries.len() < MAX_CACHED_SESSIONS {
             let pos = self.entries.len();
-            self.entries.push(CachedTurns::empty(server.clone(), sid.to_owned(), tick));
-            return (&mut self.entries[pos], false);
+            self.entries.push(entry);
+            return pos;
         }
         let victim = self
             .entries
@@ -301,9 +353,61 @@ impl TurnsCache {
             .enumerate()
             .min_by_key(|(_, e)| e.last_used)
             .map_or(0, |(i, _)| i);
-        self.entries[victim] = CachedTurns::empty(server.clone(), sid.to_owned(), tick);
-        (&mut self.entries[victim], false)
+        self.entries[victim] = entry;
+        victim
     }
+
+    fn enforce_byte_cap(&mut self, mut keep_pos: Option<usize>) -> bool {
+        let mut evicted = false;
+        while self.estimated_bytes() > MAX_TURNS_CACHE_BYTES {
+            let victim = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| Some(i) != keep_pos)
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(i, _)| i);
+            let Some(victim) = victim else {
+                break;
+            };
+            let last = self.entries.len() - 1;
+            self.entries.swap_remove(victim);
+            if keep_pos == Some(last) {
+                keep_pos = Some(victim);
+            }
+            evicted = true;
+        }
+        if evicted {
+            self.shrink_entries();
+        }
+        if self.estimated_bytes() > MAX_TURNS_CACHE_BYTES {
+            self.entries.shrink_to_fit();
+            if self.estimated_bytes() > MAX_TURNS_CACHE_BYTES
+                && let Some(pos) = keep_pos
+            {
+                self.entries.swap_remove(pos);
+                self.entries.shrink_to_fit();
+                evicted = true;
+            }
+        }
+        evicted
+    }
+}
+
+fn turn_summary_bytes(turn: &TurnSummary) -> usize {
+    turn.id
+        .capacity()
+        .saturating_add(turn.message_id.capacity())
+        .saturating_add(turn.text.capacity())
+}
+
+fn pending_assistant_bytes(pending: &PendingAssistant) -> usize {
+    pending.id.capacity().saturating_add(pending.text.capacity())
+}
+
+fn exceeds_single_cap(entry: &CachedTurns) -> bool {
+    entry.estimated_bytes().saturating_add(std::mem::size_of::<CachedTurns>())
+        > MAX_TURNS_CACHE_BYTES
 }
 
 fn sync_opt_str(slot: &mut Option<String>, next: Option<&str>) {
@@ -399,22 +503,101 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
     if let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV)
         && let Ok(mut cache) = slot.turns_cache.try_borrow_mut()
     {
-        let (entry, existing) = cache.get_or_evict(server, sid);
-        if existing && entry.matches_contents(&stamp) {
-            if entry.busy != busy {
-                entry.set_busy(busy);
+        if let Some(pos) = cache.find_and_touch(server, sid) {
+            if cache.entries[pos].matches_contents(&stamp) {
+                let entry = &mut cache.entries[pos];
+                if entry.busy != busy {
+                    entry.set_busy(busy);
+                }
+                return entry.to_vec();
             }
-            return entry.to_vec();
+            let dirty = if cache.entries[pos].can_reuse_prefix(t, &stamp) {
+                app.transcript_changed_from(sid, cache.entries[pos].version)
+            } else {
+                None
+            };
+            cache.entries[pos].update(t, &stamp, dirty);
+            if exceeds_single_cap(&cache.entries[pos]) {
+                let removed = cache.entries.swap_remove(pos);
+                cache.shrink_entries();
+                return removed.into_vec();
+            }
+            let out = cache.entries[pos].to_vec();
+            cache.enforce_byte_cap(Some(pos));
+            return out;
         }
-        let dirty = if existing && entry.can_reuse_prefix(t, &stamp) {
-            app.transcript_changed_from(sid, entry.version)
-        } else {
-            None
-        };
-        entry.update(t, &stamp, dirty);
-        return entry.to_vec();
+        let mut entry = CachedTurns::empty(server.clone(), sid.to_owned(), 0);
+        entry.update(t, &stamp, None);
+        if exceeds_single_cap(&entry) {
+            return entry.into_vec();
+        }
+        let out = entry.to_vec();
+        let pos = cache.insert_or_evict(entry);
+        cache.enforce_byte_cap(Some(pos));
+        return out;
     }
     let mut entry = CachedTurns::empty(server.clone(), String::new(), 0);
     entry.update(t, &stamp, None);
     entry.into_vec()
+}
+
+/// Inserts session IDs currently retained in `TurnsCache` into `out` without subscribing.
+pub(crate) fn collect_cache_session_ids(app: &App, out: &mut std::collections::HashSet<String>) {
+    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else {
+        return;
+    };
+    let Ok(cache) = slot.turns_cache.try_borrow() else {
+        return;
+    };
+    for entry in &cache.entries {
+        if !entry.sid.is_empty() && !out.contains(entry.sid.as_str()) {
+            out.insert(entry.sid.clone());
+        }
+    }
+}
+
+/// Prunes this window's `TurnsCache`: clears all entries on full idle rest (or server mismatch),
+/// otherwise retains only sessions accepted by `keep` that remain in `app.transcripts` and
+/// enforces `MAX_TURNS_CACHE_BYTES`. Returns `true` when any entry was dropped.
+pub(crate) fn prune_turns_cache(
+    app: &App,
+    keep: &dyn Fn(&str) -> bool,
+    clear_all: bool,
+) -> bool {
+    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else {
+        return false;
+    };
+    let Ok(mut cache) = slot.turns_cache.try_borrow_mut() else {
+        return false;
+    };
+    if cache.entries.is_empty() {
+        if clear_all {
+            cache.server = None;
+            cache.shrink_entries();
+        }
+        return false;
+    }
+    if clear_all || cache.server.as_ref() != Some(app.checkout.active_untracked()) {
+        cache.clear();
+        cache.server = None;
+        return true;
+    }
+    let transcripts = rune::Tracked::untracked(&app.transcripts);
+    let before = cache.entries.len();
+    cache.entries.retain(|e| keep(e.sid.as_str()) && transcripts.contains_key(e.sid.as_str()));
+    let removed = cache.entries.len() != before;
+    if removed {
+        cache.shrink_entries();
+    }
+    let evicted = cache.enforce_byte_cap(None);
+    removed || evicted
+}
+
+/// Approximate heap bytes retained by this window's `TurnsCache` (`0` when absent or borrowed).
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes(app: &App) -> usize {
+    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else {
+        return 0;
+    };
+    slot.turns_cache.try_borrow().map_or(0, |cache| cache.estimated_bytes())
 }

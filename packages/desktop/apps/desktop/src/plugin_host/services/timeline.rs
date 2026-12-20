@@ -23,7 +23,10 @@ use crate::plugin_host::vm::Vmx;
 use crate::servers::runtime::same_peer_key;
 
 mod turns;
+#[cfg(feature = "perf-monitor")]
+pub(crate) use turns::estimated_bytes;
 pub use turns::collect_turns;
+pub(crate) use turns::{collect_cache_session_ids, prune_turns_cache};
 
 /// Duration of the subtle row pulse highlight after `Timeline.ScrollToMessage({ highlight: true })`.
 const PULSE_SECS: f64 = 1.5;
@@ -146,7 +149,7 @@ pub struct TimelineNavSlot {
     pub last_render_anchor: Cell<u64>,
     /// Cached `has_render_reader` keyed on `(READER_CACHE_GEN, contrib::epoch())`.
     pub cached_reader: Cell<Option<(u64, u64, bool)>>,
-    /// Bounded 8-session incremental prefix cache for `Timeline.Turns` / [`collect_turns`].
+    /// Bounded 8-session / 4 MiB incremental prefix cache for `Timeline.Turns` / [`collect_turns`].
     turns_cache: RefCell<turns::TurnsCache>,
 }
 
@@ -311,15 +314,7 @@ pub fn active_message(app: &App) -> Option<String> {
     }
     let t = rune::Tracked::untracked(&app.transcripts).get(sid)?;
     let rows = session_view::timeline::rows(app, t);
-    let drawn = app.timeline_fx.ends.recall.marks(sid).drawn_rows();
-    let idx = drawn
-        .filter(|(d, _)| d.generation == rows.generation)
-        .and_then(|(_, shown)| {
-            let end = shown.end.min(rows.len());
-            let start = shown.start.min(end);
-            (start..end).find(|&i| rows.get(i).is_some_and(|r| r.key == row_key))
-        })
-        .or_else(|| rows.iter().position(|r| r.key == row_key))?;
+    let idx = rows.iter().position(|r| r.key == row_key)?;
     row_message_id(t, &rows, idx)
 }
 
