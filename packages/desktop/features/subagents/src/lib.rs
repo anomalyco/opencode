@@ -30,6 +30,7 @@ use session_view::odometer::odometer;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::roll::SLIDE;
 use session_view::style::{UI, activity_ring_sized, activity_ring_static};
+use session_view::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 pub use session_view::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING};
 pub use session_view::subagent_card::{elapsed, run_time};
@@ -437,7 +438,7 @@ fn capsule_group(st: &CapsuleStyle<'_>, key: &str, label: &str, n: usize, traili
         (None, label)
     };
 
-    let mut grp = shells_view::with_stack_key_parts(&["chip-grp-", key, "-", id], |k| row().key(k)).gap(0.0).center_y();
+    let mut grp = with_stack_key_parts(&["chip-grp-", key, "-", id], |k| row().key(k)).gap(0.0).center_y();
     if !reduced {
         grp = grp.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -493,7 +494,7 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     // Leading glyph sits 8 in and 6 from the words, which keep their own 8 apart
     // (`composer-lane.css:62-66`, `session-activity-summary`'s `gap-2`).
     let glyph = if sw_quiet { activity_ring_static(p, 16.0) } else { activity_ring_sized(p, 16.0) };
-    let mut chip = shells_view::with_prefixed_key("activity-chip-", id, |k| chip(host, p, k, summary.label, host.shells().activity.is_open()))
+    let mut chip = with_prefixed_key("activity-chip-", id, |k| chip(host, p, k, summary.label, host.shells().activity.is_open()))
         .pl(8.0)
         .gap(6.0)
         .child(glyph);
@@ -502,7 +503,7 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     }
     // Clip words horizontally at the capsule's animated inner width so the odometer's vertical
     // roll and glyph ink stay unclipped, while keeping the outer chip's raised box_shadow intact.
-    let mut words = shells_view::with_prefixed_key("chip-summary-", id, |k| row().key(k)).h(session_view::jump::chip_height()).gap(0.0).center_y().clip_x();
+    let mut words = with_prefixed_key("chip-summary-", id, |k| row().key(k)).h(session_view::jump::chip_height()).gap(0.0).center_y().clip_x();
     if !reduced {
         words = words.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -654,16 +655,19 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't
     // jump; skip measuring labels and commands whose natural width would be discarded.
     let (names, width) = if scripts.is_empty() && shell_items.is_empty() {
+        // Parley shapes an empty string as a synthetic space for caret metrics (`full_width()` > 0),
+        // so an unguarded `measure("")` would count a ghost width.
+        let text_w = |t: &str, style| if t.is_empty() { 0.0 } else { rune::text::measure(t, &[], style, None).0 };
         let names: Vec<String> = items.iter().map(subagent_name).collect();
         // A named agent's badge and its gap, then the task: each row's own, with no shared column.
         let label_w = items.iter().zip(&names).map(|(it, name)| {
             let badge = if name.is_empty() { 0.0 } else { shells_view::badge_w(name) + 6.0 };
-            badge + shells_view::measure_w(&it.label, shells_view::WidthStyle::Ui)
+            badge + text_w(&it.label, UI)
         }).fold(0.0, f32::max);
         // A media row's file name, then its model and progress 6 after it.
         let media_w = |m: &jobs::Media| {
-            shells_view::measure_w(&m.file, shells_view::WidthStyle::Command)
-                + shells_view::media_detail(m).map_or(0.0, |d| 6.0 + shells_view::measure_w(&d, shells_view::WidthStyle::Ui))
+            text_w(&m.file, shells_view::COMMAND)
+                + shells_view::media_detail(m).map_or(0.0, |d| 6.0 + text_w(&d, UI))
         };
         let span = label_w.max(media.iter().map(media_w).fold(0.0, f32::max));
         // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task and the shared
@@ -689,7 +693,7 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
     // Leading 16x16 glyph is the model's provider logo when known (falling back to the subagent
     // kind glyph), matching Desktop (`activity-chips.tsx:373-387`, `opencode#68460`), with an
     // optional corner status dot for waiting or failed steps.
-    let mut r = shells_view::with_prefixed_key("sub-", &it.session, |k| row().key(k))
+    let mut r = with_prefixed_key("sub-", &it.session, |k| row().key(k))
         .role("menuitem")
         .label(if name.is_empty() { it.label.clone() } else { format!("{name} {}", it.label) })
         .w_full()
@@ -722,7 +726,7 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
 }
 
 fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, width: f32, label: String, rows: El) -> El {
-    shells_view::with_prefixed_key("activity-panel-", id, |k| col().key(k))
+    with_prefixed_key("activity-panel-", id, |k| col().key(k))
         .role("menu")
         .label(label)
         .above(format!("activity-chip-{id}"), 8.0)
