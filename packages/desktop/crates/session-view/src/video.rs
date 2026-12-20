@@ -16,7 +16,7 @@ use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
 use crate::media::{
-    ClipFace, ClipKind, ClipSlots, PLAY_ICON, ReplyMediaLoad, failed_clip_button, inline_play_pill,
+    ClipFace, ClipKey, ClipSlots, PLAY_ICON, ReplyMediaLoad, failed_clip_button, inline_play_pill,
     parse::{format_reference_defs, has_visible_markdown, markdown_parser, middle_truncate},
 };
 use crate::{TimelineHost, palette::Pal};
@@ -127,44 +127,31 @@ impl Clips {
         self.slots.finish_loading(key, token, href, source)
     }
 
+    #[inline(never)]
+    fn view_in_gallery_inner(&self, s: &dyn ops::VideoOps, p: &Pal, a: GalleryVideoArgs<'_>) -> El {
+        let (key, resolved) = s.resolve(self, a.session, a.gallery_key, a.index, a.path);
+        let name = opencode_kit::path::basename(a.path);
+        if let Some(clip) = resolved {
+            return s.render_clip(self, p, a.index, a.path, name, clip).size(a.size.0, a.size.1);
+        }
+        let loading = self.slots.is_loading(&key, a.path);
+        s.wire_gallery_load(
+            gallery_play_tile(p, a.index, a.display_path, name, loading, a.size),
+            key,
+            a.path.to_owned(),
+            a.folder_hint.map(str::to_owned),
+            a.lookup,
+        )
+    }
+
     /// Renders a click-to-load video tile fitted inside a media bento frame (`opencode#68464`).
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn view_in_gallery<S: TimelineHost>(
-        &self,
-        s: &S,
-        p: &Pal,
-        session: &str,
-        gallery_key: &str,
-        index: usize,
-        display_path: &str,
-        path: &str,
-        folder_hint: Option<&str>,
-        lookup: bool,
-        size: (f32, f32),
+        &self, s: &S, p: &Pal, session: &str, gallery_key: &str, index: usize,
+        display_path: &str, path: &str, folder_hint: Option<&str>, lookup: bool, size: (f32, f32),
     ) -> El {
-        let (key, resolved) = self.slots.resolve_player(s, session, gallery_key, index, path, ClipKind::Video, Clip::new);
-        let name = opencode_kit::path::basename(path);
-        if let Some(clip) = resolved {
-            return self.render_clip::<S>(p, index, path, name, clip).size(size.0, size.1);
-        }
-        let loading = self.slots.is_loading(&key, path);
-        let click_path = path.to_owned();
-        let click_folder = folder_hint.map(str::to_owned);
-        gallery_play_tile(p, index, display_path, name, loading, size).on_press(move |s: &mut S, tx: &mut Tx| {
-            let Some(token) = s.media_store_mut().videos.slots.begin_loading(key.clone(), click_path.clone()) else {
-                tx.live_only();
-                return;
-            };
-            let source = match s.load_reply_media(ClipKind::Video, &key, token, &click_path, click_folder.as_deref(), lookup, tx) {
-                ReplyMediaLoad::Ready(verified) => Some(Some(verified)),
-                ReplyMediaLoad::Pending => None,
-                ReplyMediaLoad::Failed => Some(None),
-            };
-            if let Some(source) = source {
-                s.media_store_mut().videos.slots.finish_loading(&key, token, click_path.clone(), source);
-            }
-            tx.instant();
-        })
+        self.view_in_gallery_inner(s, p, GalleryVideoArgs { session, gallery_key, index, display_path, path, folder_hint, lookup, size })
     }
 
     pub(crate) fn has_active_work(&self) -> bool {
@@ -206,17 +193,17 @@ impl Clips {
         transport::stage::<S>(p, clip, name).key(format_index_key(b"clip-", at, &mut key_buf))
     }
 
-    fn view<S: TimelineHost>(&self, s: &S, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
+    #[inline(never)]
+    fn view(&self, s: &dyn ops::VideoOps, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
         let Embed { end: at, display_path, href, name } = embed;
-        let (key, resolved) = self.slots.resolve_player(s, session, row_key, *at, href, ClipKind::Video, Clip::new);
+        let (key, resolved) = s.resolve(self, session, row_key, *at, href);
         if let Some(clip) = resolved {
-            return self.render_clip::<S>(p, *at, href, name, clip);
+            return s.render_clip(self, p, *at, href, name, clip);
         }
         let loading = self.slots.is_loading(&key, href);
         let play = opencode_i18n::t!("rune.video.playInline");
         let shown_path = middle_truncate(display_path, 56);
-        let click_href = href.clone();
-        inline_play_pill(
+        let pill = inline_play_pill(
             p,
             format!("clip-play-{at}"),
             None,
@@ -227,24 +214,117 @@ impl Clips {
             play.to_owned(),
             shown_path,
             loading,
-        )
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            let Some(token) = s.media_store_mut().videos.slots.begin_loading(key.clone(), click_href.clone()) else {
-                tx.live_only();
-                return;
-            };
-            match s.load_reply_video(&key, token, &click_href, tx) {
-                ReplyMediaLoad::Ready(verified) => {
-                    s.media_store_mut().videos.slots.finish_loading(&key, token, click_href.clone(), Some(verified));
-                    if s.smooth_timeline() && !s.reduced_motion() { tx.animated(); } else { tx.instant(); }
-                }
-                ReplyMediaLoad::Pending => tx.instant(),
-                ReplyMediaLoad::Failed => {
-                    s.media_store_mut().videos.slots.finish_loading(&key, token, click_href.clone(), None);
-                    tx.instant();
-                }
-            }
-        })
+        );
+        s.wire_inline_load(pill, key, href.clone())
+    }
+}
+
+struct GalleryVideoArgs<'a> {
+    session: &'a str,
+    gallery_key: &'a str,
+    index: usize,
+    display_path: &'a str,
+    path: &'a str,
+    folder_hint: Option<&'a str>,
+    lookup: bool,
+    size: (f32, f32),
+}
+
+mod ops {
+    use std::rc::Rc;
+
+    use rune::{El, Tx};
+
+    use super::{Clip, Clips, on_gallery_load, on_inline_load};
+    use crate::TimelineHost;
+    use crate::images::MediaStore;
+    use crate::media::{ClipKey, ClipKind, ReplyMediaLoad};
+    use crate::palette::Pal;
+
+    pub(super) trait VideoOps: 'static {
+        fn resolve(&self, clips: &Clips, session: &str, row_key: &str, index: usize, path: &str) -> (ClipKey, Option<Rc<Clip>>);
+        fn render_clip(&self, clips: &Clips, p: &Pal, at: usize, href: &str, name: &str, clip: Rc<Clip>) -> El;
+        fn wire_gallery_load(&self, tile: El, key: ClipKey, path: String, folder: Option<String>, lookup: bool) -> El;
+        fn wire_inline_load(&self, pill: El, key: ClipKey, href: String) -> El;
+        fn media_store(&self) -> &MediaStore;
+        fn reply_video_source(&self, session: &str, url: &str) -> Option<String>;
+        fn begin_loading(&mut self, key: ClipKey, href: String) -> Option<u64>;
+        fn finish_loading(&mut self, key: &ClipKey, token: u64, href: String, source: Option<String>);
+        fn load_reply_media(&mut self, key: &ClipKey, token: u64, path: &str, folder: Option<&str>, lookup: bool, tx: &mut Tx) -> ReplyMediaLoad;
+        fn load_reply_video(&mut self, key: &ClipKey, token: u64, url: &str, tx: &mut Tx) -> ReplyMediaLoad;
+        fn animate_reveal(&self) -> bool;
+    }
+
+    const _: Option<&dyn VideoOps> = None;
+
+    impl<S: TimelineHost> VideoOps for S {
+        fn resolve(&self, clips: &Clips, session: &str, row_key: &str, index: usize, path: &str) -> (ClipKey, Option<Rc<Clip>>) {
+            clips.slots.resolve_player(self, session, row_key, index, path, ClipKind::Video, Clip::new)
+        }
+        fn render_clip(&self, clips: &Clips, p: &Pal, at: usize, href: &str, name: &str, clip: Rc<Clip>) -> El {
+            clips.render_clip::<S>(p, at, href, name, clip)
+        }
+        fn wire_gallery_load(&self, tile: El, key: ClipKey, path: String, folder: Option<String>, lookup: bool) -> El {
+            tile.on_press(move |s: &mut S, tx: &mut Tx| on_gallery_load(s, &key, &path, folder.as_deref(), lookup, tx))
+        }
+        fn wire_inline_load(&self, pill: El, key: ClipKey, href: String) -> El {
+            pill.on_press(move |s: &mut S, tx: &mut Tx| on_inline_load(s, &key, &href, tx))
+        }
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
+            <S as TimelineHost>::reply_video_source(self, session, url)
+        }
+        fn begin_loading(&mut self, key: ClipKey, href: String) -> Option<u64> {
+            <S as TimelineHost>::media_store_mut(self).videos.slots.begin_loading(key, href)
+        }
+        fn finish_loading(&mut self, key: &ClipKey, token: u64, href: String, source: Option<String>) {
+            <S as TimelineHost>::media_store_mut(self).videos.slots.finish_loading(key, token, href, source);
+        }
+        fn load_reply_media(&mut self, key: &ClipKey, token: u64, path: &str, folder: Option<&str>, lookup: bool, tx: &mut Tx) -> ReplyMediaLoad {
+            <S as TimelineHost>::load_reply_media(self, ClipKind::Video, key, token, path, folder, lookup, tx)
+        }
+        fn load_reply_video(&mut self, key: &ClipKey, token: u64, url: &str, tx: &mut Tx) -> ReplyMediaLoad {
+            <S as TimelineHost>::load_reply_video(self, key, token, url, tx)
+        }
+        fn animate_reveal(&self) -> bool {
+            <S as TimelineHost>::smooth_timeline(self) && !<S as TimelineHost>::reduced_motion(self)
+        }
+    }
+}
+
+#[inline(never)]
+fn on_gallery_load(s: &mut dyn ops::VideoOps, key: &ClipKey, path: &str, folder: Option<&str>, lookup: bool, tx: &mut Tx) {
+    let Some(token) = s.begin_loading(key.clone(), path.to_owned()) else {
+        tx.live_only();
+        return;
+    };
+    let source = match s.load_reply_media(key, token, path, folder, lookup, tx) {
+        ReplyMediaLoad::Ready(verified) => Some(Some(verified)),
+        ReplyMediaLoad::Pending => None,
+        ReplyMediaLoad::Failed => Some(None),
+    };
+    if let Some(source) = source {
+        s.finish_loading(key, token, path.to_owned(), source);
+    }
+    tx.instant();
+}
+
+#[inline(never)]
+fn on_inline_load(s: &mut dyn ops::VideoOps, key: &ClipKey, href: &str, tx: &mut Tx) {
+    let Some(token) = s.begin_loading(key.clone(), href.to_owned()) else {
+        tx.live_only();
+        return;
+    };
+    match s.load_reply_video(key, token, href, tx) {
+        ReplyMediaLoad::Ready(verified) => {
+            s.finish_loading(key, token, href.to_owned(), Some(verified));
+            if s.animate_reveal() { tx.animated(); } else { tx.instant(); }
+        }
+        ReplyMediaLoad::Pending => tx.instant(),
+        ReplyMediaLoad::Failed => {
+            s.finish_loading(key, token, href.to_owned(), None);
+            tx.instant();
+        }
     }
 }
 
@@ -290,9 +370,9 @@ fn gallery_play_tile(p: &Pal, index: usize, display_path: &str, name: &str, load
         )
 }
 
-pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
-    // During streaming the final paragraph may still acquire more prose.
-    if streaming || !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
+#[inline(never)]
+fn reply_inner(s: &dyn ops::VideoOps, p: &Pal, session: &str, row_key: &str, src: &str, render: &dyn Fn(Range<usize>, &str) -> El) -> Option<El> {
+    if !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
     let parser = markdown_parser(src);
     let ref_defs = format_reference_defs(parser.reference_definitions());
     let mut depth = 0;
@@ -345,4 +425,11 @@ pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &st
         out.push_child(render(from..src.len(), &ref_defs).key(key));
     }
     Some(out)
+}
+
+#[inline]
+pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
+    // During streaming the final paragraph may still acquire more prose.
+    if streaming { return None; }
+    reply_inner(s, p, session, row_key, src, &render)
 }

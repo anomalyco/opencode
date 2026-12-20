@@ -94,13 +94,22 @@ pub fn named_icon(name: &str) -> IconSource {
     icons::resolve(rendering().as_deref().unwrap_or_default(), name)
 }
 
-/// The `App`-independent contract UI nodes. `command_strokes` resolves a command id's active
-/// display strokes (empty when unbound) for `ui.keybind` and `ui.iconButton` tooltips.
-pub fn base_nodes<S: 'static>(command_strokes: fn(&str) -> Vec<Chord>) -> Vec<HostNode> {
+type NodeBuilder = fn(&mut NodeArgs) -> Result<El, String>;
+
+struct StateNodes {
+    frame: NodeBuilder,
+    listbox: NodeBuilder,
+    option: NodeBuilder,
+    collapsible: NodeBuilder,
+    slider: NodeBuilder,
+}
+
+#[inline(never)]
+fn base_nodes_inner(command_strokes: fn(&str) -> Vec<Chord>, state: StateNodes) -> Vec<HostNode> {
     vec![
-        node_fn("frame", frame::<S>),
-        node_fn("listbox", listbox::<S>),
-        node_fn("option", option::<S>),
+        node_fn("frame", state.frame),
+        node_fn("listbox", state.listbox),
+        node_fn("option", state.option),
         node_fn("divider", divider),
         node_fn("icon", icon),
         node_fn("metric", metric),
@@ -116,11 +125,21 @@ pub fn base_nodes<S: 'static>(command_strokes: fn(&str) -> Vec<Chord>) -> Vec<Ho
         node_fn("progressBar", data_display::progress_bar),
         node_fn("segmented", controls::segmented),
         node_fn("tabs", controls::tabs),
-        node_fn("collapsible", controls::collapsible::<S>),
-        node_fn("slider", controls::slider::<S>),
+        node_fn("collapsible", state.collapsible),
+        node_fn("slider", state.slider),
         node_fn("table", data_display::table),
         node_fn("tree", data_display::tree),
     ]
+}
+
+/// The `App`-independent contract UI nodes. `command_strokes` resolves a command id's active
+/// display strokes (empty when unbound) for `ui.keybind` and `ui.iconButton` tooltips.
+#[inline]
+pub fn base_nodes<S: 'static>(command_strokes: fn(&str) -> Vec<Chord>) -> Vec<HostNode> {
+    base_nodes_inner(command_strokes, StateNodes {
+        frame: frame::<S>, listbox: listbox::<S>, option: option::<S>,
+        collapsible: controls::collapsible::<S>, slider: controls::slider::<S>,
+    })
 }
 
 fn with_props(name: &'static str, host: HostNode) -> HostNode {
@@ -184,10 +203,8 @@ pub fn dir(a: &NodeArgs) -> Option<Direction> {
     }
 }
 
-/// A layout container whose border takes room in layout (`El::border_layout`), snapped to whole
-/// device pixels at every scale the way CSS `box-sizing: border-box` does. Standard `UiBoxProps`
-/// apply automatically via `rune-psychoscript`'s host-node prop pass.
-fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+#[inline(never)]
+fn frame_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El, String> {
     let mut out = match a.string("direction") {
         Some("row") => row(),
         Some("box") => el(),
@@ -211,16 +228,7 @@ fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
     } else {
         out = a.on_press(out, "onPress");
         if let Some(ctx_menu) = a.press_later("onContextMenu") {
-            out = out.on_secondary_press(move |s: &mut S, at: rune::PointerPress, tx: &mut rune::Tx| {
-                ctx_menu.run(
-                    s,
-                    tx,
-                    vec![
-                        ("x", Data::Number(f64::from(at.x))),
-                        ("y", Data::Number(f64::from(at.y))),
-                    ],
-                );
-            });
+            out = wire.context_menu(out, ctx_menu);
         }
     }
     out = a.on_hover(out, "onHover");
@@ -235,37 +243,41 @@ fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(on_drop) = a.press_later("onFileDrop") {
-        out = out.on_drop_files(move |s: &mut S, files: &[std::path::PathBuf], tx: &mut rune::Tx| {
-            let paths = files
-                .iter()
-                .map(|p| Data::String(p.to_string_lossy().into_owned()))
-                .collect();
-            let (x, y) = tx.drop_point().map_or((0.0, 0.0), |pt| (f64::from(pt.x), f64::from(pt.y)));
-            on_drop.run(
-                s,
-                tx,
-                vec![("paths", Data::List(paths)), ("x", Data::Number(x)), ("y", Data::Number(y))],
-            );
-        });
+        out = wire.file_drop(out, on_drop);
     }
-    out = key_handler::<S>(a, out);
+    out = key_handler(wire, a, out);
     Ok(focus(a, out))
 }
 
-/// `ui.listbox` (contract 1.12): a [`frame`] with `role("listbox")` set directly in Rust so
-/// `rune-psychoscript`'s prop parser never rejects the role (`site-chooser.tsx:570`).
-fn listbox<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
-    Ok(frame::<S>(a)?.role("listbox"))
+/// A layout container whose border takes room in layout (`El::border_layout`), snapped to whole
+/// device pixels at every scale the way CSS `box-sizing: border-box` does. Standard `UiBoxProps`
+/// apply automatically via `rune-psychoscript`'s host-node prop pass.
+#[inline]
+fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    frame_inner(&controls::wire_ops::wire::<S>(), a)
 }
 
-/// `ui.option` (contract 1.12): a [`frame`] with `role("option")` and optional `selected`
-/// (`aria-selected`, `site-chooser.tsx:582-591`).
-fn option<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
-    let mut out = frame::<S>(a)?.role("option");
+#[inline(never)]
+fn option_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El, String> {
+    let mut out = frame_inner(wire, a)?.role("option");
     if a.get("selected").is_some() {
         out = out.checked(a.flag("selected"));
     }
     Ok(out)
+}
+
+/// `ui.listbox` (contract 1.12): a [`frame`] with `role("listbox")` set directly in Rust so
+/// `rune-psychoscript`'s prop parser never rejects the role (`site-chooser.tsx:570`).
+#[inline]
+fn listbox<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    Ok(frame_inner(&controls::wire_ops::wire::<S>(), a)?.role("listbox"))
+}
+
+/// `ui.option` (contract 1.12): a [`frame`] with `role("option")` and optional `selected`
+/// (`aria-selected`, `site-chooser.tsx:582-591`).
+#[inline]
+fn option<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    option_inner(&controls::wire_ops::wire::<S>(), a)
 }
 
 /// `autofocus` (`El::autofocus`: the control a dialog focuses as it opens) and `focusReturn`
@@ -282,7 +294,7 @@ fn focus(a: &NodeArgs, el: El) -> El {
 /// `ArrowUp`, or modified chords like `alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`), pressed
 /// while focus is on the frame or inside it (not in a text field, whose keys stay its own), runs
 /// `onKey` with the matched entry string in `event.keyName`.
-fn key_handler<S: 'static>(a: &NodeArgs, el: El) -> El {
+fn key_handler(wire: &dyn controls::wire_ops::NodeWireOps, a: &NodeArgs, el: El) -> El {
     let Some(press) = a.press_later("onKey") else { return el };
     let Some(Data::List(names)) = a.data("keys") else { return el };
     let keys: Vec<(Chord, String)> = names
@@ -296,13 +308,7 @@ fn key_handler<S: 'static>(a: &NodeArgs, el: El) -> El {
     if keys.is_empty() {
         return el;
     }
-    el.on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
-        let Some((_, name)) = keys.iter().find(|(chord, _)| chord.matches_tx(ev, tx)) else {
-            return false;
-        };
-        press.run(s, tx, vec![("keyName", Data::String(name.clone()))]);
-        true
-    })
+    wire.key(el, keys, press)
 }
 
 /// A 1 px rule laid out as Chromium lays out a 1px CSS border: one device pixel at 1x, 1.25x and
