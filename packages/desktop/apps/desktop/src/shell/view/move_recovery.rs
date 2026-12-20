@@ -2,6 +2,17 @@
 //! ready, but the session didn't move into it. Keep it, delete it, or move the session again.
 //! What it does follows Desktop's `workspace-move-machine.ts`: every move and delete carries an
 //! attempt, so a late answer can't reach a dialog opened since.
+//!
+//! On split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), the recovery state
+//! machine, wire actions, key handling, and modal UI sit behind `#[rune::split("shell_dialogs")]`
+//! in [`split`] alongside `shell/navigation/layout_editor`.
+
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod split;
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
@@ -199,6 +210,22 @@ fn clear_for(s: &mut App, server: &ServerKey) {
 /// Moves session `sid` on `server` into the new worktree `directory` of `project`, unless it
 /// started running while the worktree was made (`worktree.created`); either failure opens the dialog.
 pub(super) fn move_into(s: &mut App, server: ServerKey, sid: String, project: String, directory: String) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        move_into_impl(s, server, sid, project, directory);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) {
+            split::clear_pending_move(s);
+            (m.move_into)(s, server, sid, project, directory);
+            return;
+        }
+        split::request_move_into(s, server, sid, project, directory);
+    }
+}
+
+fn move_into_impl(s: &mut App, server: ServerKey, sid: String, project: String, directory: String) {
     let Some(running) = with_server_no_snap(s, &server, |s| s.busy(&sid)) else {
         clear_for(s, &server);
         return;
@@ -343,14 +370,37 @@ fn dialog(r: &Recovery) -> Option<Attempt> {
     }
 }
 
-/// Whether the move-recovery dialog is currently open.
+/// Whether the move-recovery dialog is currently open (or awaiting `shell_dialogs` on split web).
 pub(crate) fn is_open(s: &App) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if split::has_pending_move(s) {
+        return true;
+    }
     s.location.recovery.as_ref().and_then(dialog).is_some()
 }
 
 /// Keep worktree, Esc, the close cross or a press outside: the worktree stays, and so does the
 /// session. A retry or delete still running toasts if it fails.
 pub(crate) fn keep(s: &mut App, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        keep_impl(s, tx);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if split::dismiss_pending_move(s, tx) {
+            return;
+        }
+        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_none() {
+            return;
+        }
+        if let Some(m) = split::ready_module(s) {
+            (m.move_keep)(s, tx);
+        }
+    }
+}
+
+fn keep_impl(s: &mut App, tx: &mut Tx) {
     let Some(attempt) = s.location.recovery.as_ref().and_then(dialog) else { return };
     tx.instant();
     recovery_step(s, Event::Dismissed { attempt });
@@ -384,6 +434,26 @@ fn remove(s: &mut App, tx: &mut Tx) {
 
 /// Esc keeps the worktree; Enter retries.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        key_impl(s, ev, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if split::has_pending_move_modal_untracked(s) {
+            return split::move_pending_key(s, ev, tx);
+        }
+        if rune::Tracked::untracked(&s.location).recovery.as_ref().and_then(dialog).is_none() {
+            return false;
+        }
+        match split::ready_module(s) {
+            Some(m) => (m.move_key)(s, ev, tx),
+            None => false,
+        }
+    }
+}
+
+fn key_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.location.recovery.as_ref().and_then(dialog).is_none() {
         return false;
     }
@@ -394,9 +464,30 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     true
 }
+
 /// The dialog over the scrim (`Dialog fit`): its title and what happened, then Keep worktree,
 /// Delete worktree and Retry, below the server's error when it gave one.
 pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_impl(s, p, cx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if split::has_pending_move(s) {
+            return split::render_move_recovery(s, p, cx);
+        }
+        if s.location.recovery.as_ref().and_then(dialog).is_none() {
+            return Vec::new();
+        }
+        match split::ready_tracked(s) {
+            Some(m) => (m.move_view)(s, p, cx),
+            None => Vec::new(),
+        }
+    }
+}
+
+fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let Some(r) = &s.location.recovery else { return vec![] };
     // `workspaceDialogView`: the latest failure, kept while a retry or delete runs.
     let (reason, retrying, removing) = match &r.state {
