@@ -32,7 +32,7 @@ export const pasted = (text: string, state: string) =>
     if (!url) return yield* Effect.fail(new Error("Paste the full URL from the browser's address bar"))
     const params = url.searchParams
     if (params.get("state") !== state) return yield* Effect.fail(new Error("This URL belongs to a different sign-in"))
-    const error = params.get("error_description") ?? params.get("error")
+    const error = params.get("error_description") || params.get("error")
     if (error) return { params, error }
     const code = params.get("code")
     if (!code) return yield* Effect.fail(new Error("The URL does not contain an authorization code"))

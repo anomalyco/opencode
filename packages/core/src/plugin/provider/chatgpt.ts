@@ -139,7 +139,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
               response.writeHead(404).end("Not found")
               return
             }
-            const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+            const error = url.searchParams.get("error_description") || url.searchParams.get("error")
             const authorizationCode = url.searchParams.get("code")
             if (error) {
               Deferred.doneUnsafe(received, Exit.fail(new Error(error)))
