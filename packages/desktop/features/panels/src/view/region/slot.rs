@@ -139,7 +139,7 @@ pub(super) fn dispatch_slot(
             slot.snap(w);
         }
         WidthUpdate::Set(w) => {
-            force_set_f32(slot, w);
+            slot.set(w);
         }
         WidthUpdate::Keep => {}
     }
@@ -147,19 +147,6 @@ pub(super) fn dispatch_slot(
         rune::Tracked::touch(&motion.settled);
     }
     phase
-}
-
-/// Forces a `KIND_SNAP -> KIND_SET` transition so `Live`'s `op_seq` advances even across
-/// same-frame `A -> B -> A` split-commit reversals and `Bound::read` latches the new
-/// `.completion(token)`. Both writes hit the single-slot seqlock synchronously before
-/// `latch_live` runs, so `alt` is never observed.
-fn force_set_f32(slot: &rune::Live<f32>, value: f32) {
-    if value.is_nan() {
-        return;
-    }
-    let alt = if value == 0.0 { 1.0 } else { 0.0 };
-    slot.snap(alt);
-    slot.set(value);
 }
 
 /// Launches any slot still in `Arming` once its seeding frame has finished latching, preventing

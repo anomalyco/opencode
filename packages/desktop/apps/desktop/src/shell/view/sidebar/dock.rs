@@ -92,27 +92,6 @@ fn can_animate(s: &App) -> bool {
         && !matches!(*s.gestures.sidebar_drag, Resize::Dragging(_))
 }
 
-/// Forces a `KIND_SNAP -> KIND_SET` transition so `Live`'s `op_seq` advances even across
-/// same-frame `A -> B -> A` split-commit reversals. Both writes hit the single-slot seqlock
-/// synchronously before `latch_live` runs, so `alt` is never observed.
-fn force_set_f32(slot: &rune::Live<f32>, value: f32) {
-    if value.is_nan() {
-        return;
-    }
-    let alt = if value == 0.0 { 1.0 } else { 0.0 };
-    slot.snap(alt);
-    slot.set(value);
-}
-
-fn force_set_vec2(slot: &rune::Live<[f32; 2]>, value: [f32; 2]) {
-    if value[0].is_nan() || value[1].is_nan() {
-        return;
-    }
-    let alt = [if value[0] == 0.0 { 1.0 } else { 0.0 }, value[1]];
-    slot.snap(alt);
-    slot.set(value);
-}
-
 pub(crate) fn toggle_dock(s: &App, tx: &mut Tx) {
     let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !can_animate(s) {
@@ -219,9 +198,9 @@ impl Pose {
     }
 
     fn publish(self, lv: &SidebarLive) {
-        force_set_f32(&lv.aside_w, self.aside);
-        force_set_f32(&lv.space_w, self.space);
-        force_set_vec2(&lv.toggle_offset, self.toggle);
+        lv.aside_w.set(self.aside);
+        lv.space_w.set(self.space);
+        lv.toggle_offset.set(self.toggle);
     }
 }
 
@@ -234,7 +213,7 @@ fn arm_now(s: &App, token: u64, to: Pose) {
         to.publish(lv);
         if let Some(side) = s.kernel.slots.try_untracked(&crate::panels::SIDE) {
             let window = side.laid_w.get();
-            force_set_f32(&lv.bottom_dock_w, (window - s.sidebar_shown_w()).max(0.0));
+            lv.bottom_dock_w.set((window - s.sidebar_shown_w()).max(0.0));
         }
     }
 }
@@ -260,6 +239,10 @@ pub(super) fn width(s: &App, node: El, w: f32, open: bool) -> El {
     }
 
     let to = Pose::new(w, open);
+    let same_aside = |f: DockFlight| {
+        let prev = if f.open { f.w } else { 0.0 } + GAP_ROOM;
+        (prev - to.aside).abs() <= DOCK_EPS
+    };
     let from_pose = |fallback_w: f32| {
         let prev_w = lv.dock.resting_w.get();
         let from_w = if !open && prev_w.is_finite() && prev_w > 0.0 {
@@ -289,9 +272,13 @@ pub(super) fn width(s: &App, node: El, w: f32, open: bool) -> El {
             )
         }
         Phase::Arming(f) if f.open != open => return resting(node),
-        Phase::Arming(f) if (f.w - w).abs() <= DOCK_EPS => (f, true, false),
+        Phase::Arming(f) if same_aside(f) => (f, true, false),
         Phase::Arming(f) => {
-            from_pose(f.w).snap(lv);
+            let from = from_pose(f.w);
+            if (to.aside - from.aside).abs() <= DOCK_EPS {
+                return resting(node);
+            }
+            from.snap(lv);
             (
                 DockFlight {
                     token: next_token(),
@@ -303,7 +290,7 @@ pub(super) fn width(s: &App, node: El, w: f32, open: bool) -> El {
                 false,
             )
         }
-        Phase::Flying(f) if f.open == open && (f.w - w).abs() <= DOCK_EPS => (f, false, false),
+        Phase::Flying(f) if same_aside(f) => (f, false, false),
         Phase::Flying(_) => (
             DockFlight {
                 token: next_token(),
