@@ -205,7 +205,7 @@ pub(super) fn render_branch_picker(s: &App, p: &Pal) -> Option<[El; 2]> {
         schedule_poll_now(s);
         return None;
     }
-    if is_settings_open(s, true) {
+    if is_settings_open(s, true) || s.dock_shown() {
         return None;
     }
     if split.phase != LoadPhase::Initialized && split.slot.value().is_some() {
@@ -260,7 +260,7 @@ pub(super) fn render_browse(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         schedule_poll_now(s);
         return Vec::new();
     }
-    if is_settings_open(s, true) {
+    if is_settings_open(s, true) || s.dock_shown() {
         return Vec::new();
     }
     if split.phase != LoadPhase::Initialized && split.slot.value().is_some() {

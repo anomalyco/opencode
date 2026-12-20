@@ -154,17 +154,18 @@ pub(super) fn retry_branch_picker(s: &mut App, tx: &mut Tx) {
 
 pub(super) fn is_branch_picker_pending_open(s: &App) -> bool {
     !is_settings_open(s, true)
+        && !s.dock_shown()
         && s.kernel.slots.get(&WORKSPACE_TOOLS_SPLIT).lazy.check_branch_picker(s, true) == Some(true)
 }
 
 pub(in super::super) fn is_branch_picker_overlay_open(s: &App) -> bool {
+    if is_settings_open(s, true) || s.dock_shown() {
+        return false;
+    }
     let st = s.kernel.slots.get(&WORKSPACE_TOOLS_SPLIT);
     if let Some(valid) = st.lazy.check_branch_picker(s, true) {
         if !valid {
             schedule_poll_now(s);
-            return false;
-        }
-        if is_settings_open(s, true) {
             return false;
         }
         if st.phase != LoadPhase::Initialized && st.slot.value().is_some() {
@@ -178,7 +179,7 @@ pub(in super::super) fn is_branch_picker_overlay_open(s: &App) -> bool {
 }
 
 pub(in super::super) fn branch_picker_pending_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if is_settings_open(s, false) {
+    if is_settings_open(s, false) || s.dock_shown() {
         return false;
     }
     let Some(valid) = s

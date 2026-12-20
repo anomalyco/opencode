@@ -441,6 +441,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => {
             if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed)
                 || s.settings_open()
+                || s.dock_shown()
             {
                 return false;
             }
