@@ -352,5 +352,7 @@
   "rune.automations.edit.title": "Edytuj automatyzację",
   "rune.automations.edit.tooOften": "Uruchamiaj najwyżej raz na minutę",
   "rune.automations.edit.tooOftenCode": "Uruchamiaj najwyżej co 15 sekund",
-  "rune.automations.edit.yourZone": "twoja strefa czasowa ({{zone}})"
+  "rune.automations.edit.yourZone": "twoja strefa czasowa ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Wyszukuj sesje, projekty i polecenia w jednym oknie z kartami oraz zawężaj sesje do wybranego projektu.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Ujednolicone wyszukiwanie"
 }

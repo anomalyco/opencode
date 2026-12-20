@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Rediģēt automatizāciju",
   "rune.automations.edit.tooOften": "Palaidiet to ne biežāk kā reizi minūtē",
   "rune.automations.edit.tooOftenCode": "Palaidiet to ne biežāk kā ik pēc 15 sekundēm",
-  "rune.automations.edit.yourZone": "jūsu laika josla ({{zone}})"
+  "rune.automations.edit.yourZone": "jūsu laika josla ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Meklējiet sesijas, projektus un komandas vienā dialoglodziņā ar cilnēm un filtrējiet sesijas pēc projekta.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Vienotā meklēšana"
 }

@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Таҳрири худкорсозӣ",
   "rune.automations.edit.tooOften": "Онро на бештар аз як бор дар як дақиқа иҷро кунед",
   "rune.automations.edit.tooOftenCode": "Онро на зудтар аз ҳар 15 сония иҷро кунед",
-  "rune.automations.edit.yourZone": "минтақаи вақти шумо ({{zone}})"
+  "rune.automations.edit.yourZone": "минтақаи вақти шумо ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Сессияҳо, лоиҳаҳо ва фармонҳоро аз як равзанаи муколама бо варақаҳо ҷустуҷӯ кунед ва сессияҳоро аз рӯи лоиҳа маҳдуд намоед.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Ҷустуҷӯи ягона"
 }

@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Rætta sjálvvirkni",
   "rune.automations.edit.tooOften": "Koyr hana í mesta lagi eina ferð um minuttin",
   "rune.automations.edit.tooOftenCode": "Koyr hana í mesta lagi 15. hvørt sekund",
-  "rune.automations.edit.yourZone": "títt tíðarøki ({{zone}})"
+  "rune.automations.edit.yourZone": "títt tíðarøki ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Leita í setum, verkætlanum og boðum úr einum glugga við flipum, og avmarka setur til eina verkætlan.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Samlað leiting"
 }

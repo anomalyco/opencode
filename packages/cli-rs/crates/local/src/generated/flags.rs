@@ -28,7 +28,6 @@ pub const FLAGS: &[&str] = &[
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
-    "unified_search",
     "no_project",
     "sidebar_multi_select",
     "env_secrets",

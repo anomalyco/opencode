@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "자동화 편집",
   "rune.automations.edit.tooOften": "1분에 한 번 이하로 실행하세요",
   "rune.automations.edit.tooOftenCode": "15초에 한 번 이하로 실행하세요",
-  "rune.automations.edit.yourZone": "내 시간대({{zone}})"
+  "rune.automations.edit.yourZone": "내 시간대({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "탭이 있는 하나의 대화 상자에서 세션, 프로젝트, 명령을 검색하고 세션을 프로젝트별로 좁혀 볼 수 있습니다.",
+  "rune.settings.experimental.row.unifiedSearch.title": "통합 검색"
 }

@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Avtomatlashtirishni tahrirlash",
   "rune.automations.edit.tooOften": "Uni daqiqasiga koʻpi bilan bir marta ishga tushiring",
   "rune.automations.edit.tooOftenCode": "Uni koʻpi bilan har 15 soniyada bir marta ishga tushiring",
-  "rune.automations.edit.yourZone": "vaqt mintaqangiz ({{zone}})"
+  "rune.automations.edit.yourZone": "vaqt mintaqangiz ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Seanslar, loyihalar va buyruqlarni varaqli bitta oynadan qidiring hamda seanslarni loyiha boʻyicha filtrlang.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Yagona qidiruv"
 }

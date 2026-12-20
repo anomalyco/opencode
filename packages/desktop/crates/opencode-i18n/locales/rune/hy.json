@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Խմբագրել ավտոմատացումը",
   "rune.automations.edit.tooOften": "Գործարկեք այն առավելագույնը րոպեն մեկ անգամ",
   "rune.automations.edit.tooOftenCode": "Գործարկեք այն առավելագույնը 15 վայրկյանը մեկ անգամ",
-  "rune.automations.edit.yourZone": "ձեր ժամային գոտին ({{zone}})"
+  "rune.automations.edit.yourZone": "ձեր ժամային գոտին ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Որոնեք սեսիաներ, նախագծեր և հրամաններ ներդիրներով մեկ պատուհանում և զտեք սեսիաներն ըստ նախագծի։",
+  "rune.settings.experimental.row.unifiedSearch.title": "Միասնական որոնում"
 }

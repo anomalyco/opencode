@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "แก้ไขการทำงานอัตโนมัติ",
   "rune.automations.edit.tooOften": "ตั้งให้ทำงานไม่บ่อยกว่านาทีละครั้ง",
   "rune.automations.edit.tooOftenCode": "ตั้งให้ทำงานไม่บ่อยกว่าทุก 15 วินาที",
-  "rune.automations.edit.yourZone": "เขตเวลาของคุณ ({{zone}})"
+  "rune.automations.edit.yourZone": "เขตเวลาของคุณ ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ค้นหาเซสชัน โปรเจกต์ และคำสั่งได้จากกล่องโต้ตอบเดียวที่มีแท็บ และกรองเซสชันตามโปรเจกต์ได้",
+  "rune.settings.experimental.row.unifiedSearch.title": "การค้นหาแบบรวม"
 }

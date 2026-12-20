@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Upravit automatizaci",
   "rune.automations.edit.tooOften": "Spouštějte ji nejvýše jednou za minutu",
   "rune.automations.edit.tooOftenCode": "Spouštějte ji nejvýše jednou za 15 sekund",
-  "rune.automations.edit.yourZone": "vaše časové pásmo ({{zone}})"
+  "rune.automations.edit.yourZone": "vaše časové pásmo ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Vyhledávejte relace, projekty a příkazy v jednom dialogovém okně s kartami a filtrujte relace podle projektu.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Jednotné vyhledávání"
 }

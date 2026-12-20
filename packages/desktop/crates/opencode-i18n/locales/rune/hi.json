@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "ऑटोमेशन संपादित करें",
   "rune.automations.edit.tooOften": "इसे एक मिनट में अधिकतम एक बार चलाएं",
   "rune.automations.edit.tooOftenCode": "इसे 15 सेकंड में अधिकतम एक बार चलाएं",
-  "rune.automations.edit.yourZone": "आपका समय क्षेत्र ({{zone}})"
+  "rune.automations.edit.yourZone": "आपका समय क्षेत्र ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "टैब वाले एक ही डायलॉग से सेशन, प्रोजेक्ट और कमांड खोजें, और सेशन को किसी प्रोजेक्ट तक सीमित करें।",
+  "rune.settings.experimental.row.unifiedSearch.title": "एकीकृत खोज"
 }

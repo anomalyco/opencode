@@ -189,7 +189,7 @@ pub(crate) fn drawer_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: 
     if home {
         home_row = home_row.fill(p.layer2);
     }
-    let search = button("narrow-tabs-search", None, &ic::MAGNIFYING_GLASS, 16.0, t!("command.session.search"), p.faint, p.icon_faint)
+    let search = button("narrow-tabs-search", None, &ic::MAGNIFYING_GLASS, 16.0, s.search_label(), p.faint, p.icon_faint)
         .w_full()
         .focus_inset(p)
         .hover(p.layer2)

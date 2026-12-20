@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Redakto automatizimin",
   "rune.automations.edit.tooOften": "Ekzekutojeni jo më shpesh se një herë në minutë",
   "rune.automations.edit.tooOftenCode": "Ekzekutojeni jo më shpesh se çdo 15 sekonda",
-  "rune.automations.edit.yourZone": "zona juaj kohore ({{zone}})"
+  "rune.automations.edit.yourZone": "zona juaj kohore ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Kërkoni sesione, projekte dhe komanda nga një dritare e vetme dialogu me skeda dhe kufizoni sesionet në një projekt.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Kërkim i unifikuar"
 }

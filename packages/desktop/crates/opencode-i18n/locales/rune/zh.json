@@ -554,6 +554,8 @@
   "rune.plugins.settingsError.description": "此设置页面因脚本错误而停止运行。请重新加载插件后重试。",
   "rune.codemode.interrupted": "工具执行已中断",
   "rune.office.openFailed": "无法显示此文件。",
+  "rune.settings.experimental.row.unifiedSearch.description": "在一个带标签页的对话框中搜索会话、项目和命令，并可按项目筛选会话。",
+  "rune.settings.experimental.row.unifiedSearch.title": "统一搜索",
   "rune.sidecar.startFailed": "启动服务器失败：{{error}}",
   "rune.sidecar.missingCommand": "缺少服务命令",
   "rune.sidecar.exitedWithCode": "服务器进程已退出，退出码为 {{code}}",

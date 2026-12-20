@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "ערוך אוטומציה",
   "rune.automations.edit.tooOften": "הפעל לכל היותר פעם בדקה",
   "rune.automations.edit.tooOftenCode": "הפעל לכל היותר פעם ב-15 שניות",
-  "rune.automations.edit.yourZone": "אזור הזמן שלך ({{zone}})"
+  "rune.automations.edit.yourZone": "אזור הזמן שלך ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "חיפוש סשנים, פרויקטים ופקודות מחלון אחד עם כרטיסיות, וסינון סשנים לפי פרויקט.",
+  "rune.settings.experimental.row.unifiedSearch.title": "חיפוש מאוחד"
 }

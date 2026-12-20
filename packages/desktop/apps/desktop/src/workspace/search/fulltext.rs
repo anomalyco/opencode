@@ -94,7 +94,7 @@ impl FulltextHost for App {
                     && match self.kernel.slots.get(&crate::switcher::SWITCHER).mode {
                         crate::switcher::SwitcherMode::Commands => false,
                         // The unified dialog's Projects tab lists projects alone.
-                        crate::switcher::SwitcherMode::QuickOpen => !crate::session::meta::flags::any_server_flag(self, "unified_search"),
+                        crate::switcher::SwitcherMode::QuickOpen => !self.settings.unified_search(),
                         _ => true,
                     } =>
             {

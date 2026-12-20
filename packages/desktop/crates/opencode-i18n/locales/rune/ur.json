@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "آٹومیشن میں ترمیم کریں",
   "rune.automations.edit.tooOften": "اسے زیادہ سے زیادہ ایک منٹ میں ایک بار چلائیں",
   "rune.automations.edit.tooOftenCode": "اسے زیادہ سے زیادہ ہر 15 سیکنڈ میں ایک بار چلائیں",
-  "rune.automations.edit.yourZone": "آپ کا ٹائم زون ({{zone}})"
+  "rune.automations.edit.yourZone": "آپ کا ٹائم زون ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ٹیبز والے ایک ہی ڈائیلاگ سے سیشنز، پروجیکٹس اور کمانڈز تلاش کریں، اور سیشنز کو کسی ایک پروجیکٹ تک محدود کریں۔",
+  "rune.settings.experimental.row.unifiedSearch.title": "یکجا تلاش"
 }

@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Automatisierung bearbeiten",
   "rune.automations.edit.tooOften": "Höchstens einmal pro Minute ausführen",
   "rune.automations.edit.tooOftenCode": "Höchstens alle 15 Sekunden ausführen",
-  "rune.automations.edit.yourZone": "lokale Zeitzone ({{zone}})"
+  "rune.automations.edit.yourZone": "lokale Zeitzone ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Sitzungen, Projekte und Befehle in einem Dialog mit Tabs durchsuchen und Sitzungen auf ein Projekt eingrenzen.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Einheitliche Suche"
 }

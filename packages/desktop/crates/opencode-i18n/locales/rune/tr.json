@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Otomasyonu düzenle",
   "rune.automations.edit.tooOften": "En fazla dakikada bir kez çalıştırın",
   "rune.automations.edit.tooOftenCode": "En fazla 15 saniyede bir çalıştırın",
-  "rune.automations.edit.yourZone": "saat diliminiz ({{zone}})"
+  "rune.automations.edit.yourZone": "saat diliminiz ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Oturumları, projeleri ve komutları sekmeli tek bir pencereden arayın ve oturumları bir projeyle sınırlayın.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Birleşik arama"
 }

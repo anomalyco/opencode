@@ -228,10 +228,10 @@ rune_register::register!(SCENE_LIST: Scene = [
         *s.gestures.home_open = true;
     }),
     ("session", open_settled),
-    // The settled session with the server's `unified_search` flag on: one Search dialog with type tabs.
-    ("search", |s| {
+    // The settled session with Experimental › Unified search off: the separate dialogs.
+    ("search-off", |s| {
         open_settled(s);
-        crate::session::meta::flags::set_fixture(s, None, "unified_search", true);
+        s.settings.unified_search = Some(false);
     }),
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.

@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "स्वचालन सम्पादन गर्नुहोस्",
   "rune.automations.edit.tooOften": "यसलाई बढीमा मिनेटमा एक पटक चलाउनुहोस्",
   "rune.automations.edit.tooOftenCode": "यसलाई बढीमा प्रत्येक 15 सेकेन्डमा एक पटक चलाउनुहोस्",
-  "rune.automations.edit.yourZone": "तपाईंको समय क्षेत्र ({{zone}})"
+  "rune.automations.edit.yourZone": "तपाईंको समय क्षेत्र ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ट्याबहरू भएको एउटै डायलगबाट सत्र, परियोजना र आदेशहरू खोज्नुहोस्, र सत्रहरूलाई कुनै एक परियोजनामा सीमित गर्नुहोस्।",
+  "rune.settings.experimental.row.unifiedSearch.title": "एकीकृत खोज"
 }

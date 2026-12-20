@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Redaguoti automatizavimą",
   "rune.automations.edit.tooOften": "Leidžiama vykdyti ne dažniau kaip kartą per minutę",
   "rune.automations.edit.tooOftenCode": "Leidžiama vykdyti ne dažniau kaip kas 15 sekundžių",
-  "rune.automations.edit.yourZone": "jūsų laiko juosta ({{zone}})"
+  "rune.automations.edit.yourZone": "jūsų laiko juosta ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Ieškokite seansų, projektų ir komandų viename dialogo lange su skirtukais ir filtruokite seansus pagal projektą.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Vieninga paieška"
 }

@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Muokkaa automaatiota",
   "rune.automations.edit.tooOften": "Suorita enintään kerran minuutissa",
   "rune.automations.edit.tooOftenCode": "Suorita enintään 15 sekunnin välein",
-  "rune.automations.edit.yourZone": "aikavyöhykkeesi ({{zone}})"
+  "rune.automations.edit.yourZone": "aikavyöhykkeesi ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Hae istuntoja, projekteja ja komentoja yhdestä välilehdillä varustetusta valintaikkunasta ja rajaa istunnot tiettyyn projektiin.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Yhtenäinen haku"
 }

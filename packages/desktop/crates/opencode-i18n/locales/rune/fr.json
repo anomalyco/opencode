@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Modifier l’automatisation",
   "rune.automations.edit.tooOften": "Exécutez-la au plus une fois par minute",
   "rune.automations.edit.tooOftenCode": "Exécutez-la au plus toutes les 15 secondes",
-  "rune.automations.edit.yourZone": "votre fuseau horaire ({{zone}})"
+  "rune.automations.edit.yourZone": "votre fuseau horaire ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Recherchez des sessions, des projets et des commandes depuis une seule boîte de dialogue à onglets, et filtrez les sessions par projet.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Recherche unifiée"
 }

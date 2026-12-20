@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Rediger automatisering",
   "rune.automations.edit.tooOften": "Kjør den maksimalt én gang i minuttet",
   "rune.automations.edit.tooOftenCode": "Kjør den maksimalt hvert 15. sekund",
-  "rune.automations.edit.yourZone": "din tidssone ({{zone}})"
+  "rune.automations.edit.yourZone": "din tidssone ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Søk i økter, prosjekter og kommandoer fra én dialog med faner, og avgrens økter til et prosjekt.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Samlet søk"
 }

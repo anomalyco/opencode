@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Muuda automatiseeringut",
   "rune.automations.edit.tooOften": "Käivita seda kõige rohkem kord minutis",
   "rune.automations.edit.tooOftenCode": "Käivita seda kõige rohkem iga 15 sekundi järel",
-  "rune.automations.edit.yourZone": "sinu ajavöönd ({{zone}})"
+  "rune.automations.edit.yourZone": "sinu ajavöönd ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Otsi seansse, projekte ja käske ühest vahekaartidega dialoogiaknast ning filtreeri seansse projekti järgi.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Ühtne otsing"
 }

@@ -350,5 +350,7 @@
   "rune.automations.edit.title": "Уреди автоматизација",
   "rune.automations.edit.tooOften": "Извршувајте ја најмногу еднаш во минута",
   "rune.automations.edit.tooOftenCode": "Извршувајте ја најмногу на секои 15 секунди",
-  "rune.automations.edit.yourZone": "вашата временска зона ({{zone}})"
+  "rune.automations.edit.yourZone": "вашата временска зона ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Пребарувајте сесии, проекти и команди од еден дијалог со јазичиња и филтрирајте ги сесиите според проект.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Обединето пребарување"
 }
