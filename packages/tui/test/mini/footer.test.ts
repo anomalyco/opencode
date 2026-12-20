@@ -57,6 +57,16 @@ test.each(["show", "hide"] as const)("tools setting %s controls tool and skill t
       partID: "skill:demo",
     })
     app.footer.append({
+      kind: "tool",
+      text: "from the user's command",
+      phase: "progress",
+      source: "tool",
+      tool: "shell",
+      partID: "shell:sh_1",
+      toolState: "completed",
+      shell: { command: "echo" },
+    })
+    app.footer.append({
       kind: "assistant",
       text: "all done",
       phase: "progress",
@@ -67,6 +77,7 @@ test.each(["show", "hide"] as const)("tools setting %s controls tool and skill t
     await app.footer.idle()
     const text = app.externalOutput.takeText()
     expect(text).toContain("do the thing")
+    expect(text).toContain("from the user's command")
     expect(text).toContain("all done")
     if (tools === "hide") {
       expect(text).not.toContain("Read")

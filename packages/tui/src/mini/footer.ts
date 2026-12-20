@@ -1204,8 +1204,9 @@ export class RunFooter implements FooterApi {
   }
 }
 
+// A `!` command has `shell`: the user ran it, so it is not a tool call to hide.
 function toolTranscript(commit: StreamCommit) {
-  return commit.kind === "tool" || commit.partID?.startsWith("skill:")
+  return (commit.kind === "tool" && !commit.shell) || commit.partID?.startsWith("skill:")
 }
 
 /** @internal Exported for queue identity regression tests. */
