@@ -3,7 +3,10 @@
 
 mod shell_notice;
 mod slot;
-pub(crate) use shell_notice::{shell_console, with_finished as with_finished_shell};
+pub(crate) use shell_notice::{
+    FinishedShellStamp, ResolvedShellOutput, finished_stamp as finished_shell_stamp,
+    lookup_finished as lookup_finished_shell, resolve_output as resolve_shell_output, shell_console,
+};
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -384,11 +387,11 @@ pub(super) fn highlight_cache_bytes() -> usize {
                     .saturating_add(c.iter().map(HighlightEntry::retained_bytes).sum::<usize>())
             })
             .unwrap_or(0)
-    }).saturating_add(slot::cache_bytes())
+    }).saturating_add(slot::cache_bytes()).saturating_add(shell_notice::cache_bytes())
 }
 
 pub(super) fn rest_trim(full_rest: bool) {
-    if full_rest { slot::clear_on_rest(); }
+    if full_rest { slot::clear_on_rest(); shell_notice::clear_on_rest(); }
     HIGHLIGHT_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return };
         if full_rest {

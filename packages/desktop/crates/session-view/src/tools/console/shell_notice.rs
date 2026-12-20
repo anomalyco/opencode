@@ -1,11 +1,14 @@
-//! Retained background-shell lookup, event-row disclosure tracking, and static `ConsoleOutput`
-//! rendering shared by [`super`] and [`crate::activity::shell_event`].
+//! Retained background-shell lookup (bounded per-session TLS index), event-row disclosure
+//! tracking, output precedence, and static `ConsoleOutput` rendering shared by [`super`] and
+//! [`crate::activity::shell_event`].
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use opencode_kit::model::{Inbox, Message, Notice, NoticeKind, ShellFinished, Transcript};
 use rune::{El, col, el, text};
+use rustc_hash::FxHashMap;
 
 use super::{
     Call, ConsoleFold, Part, RING, console_shell, exceeds_inline_console, follow, log, output,
@@ -16,65 +19,236 @@ use crate::disclosure::Disclosure;
 use crate::palette::Pal;
 use crate::style::TOOL_CODE;
 
-fn find_in_transcript<'a>(t: &'a Transcript, shell_id: &str) -> Option<&'a ShellFinished> {
-    if shell_id.is_empty() {
-        return None;
-    }
-    t.messages.iter().rev().find_map(|m| match m {
-        Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. })
-            if !fin.subagent && fin.shell.as_deref() == Some(shell_id) =>
-        {
-            fin.shell_result.as_deref()
-        }
-        _ => None,
-    })
+/// Compact stamp of a retained [`ShellFinished`] for O(1) memo invalidation.
+pub(crate) type FinishedShellStamp = (usize, usize, Option<i64>, u8);
+
+/// Outcome of resolving a shell's display/copy output without letting stale follower buffers
+/// override a durable finished notice.
+pub(crate) enum ResolvedShellOutput<'a> {
+    /// Active live output (or fallback fetched output when no finished notice exists).
+    Live(&'a str),
+    /// Durable finished notice carrying a non-empty body.
+    Finished(Arc<ShellFinished>),
+    /// Shell is no longer running and its finished notice has no body; suppress stale buffers.
+    FinishedEmpty,
+    /// Neither live output nor a finished notice is available yet.
+    None,
 }
 
-fn find_in_inbox<'a>(inbox: &'a Inbox, shell_id: &str) -> Option<&'a ShellFinished> {
-    if shell_id.is_empty() {
-        return None;
+const MAX_INDEX_SESSIONS: usize = 4;
+
+struct IndexEntry {
+    source: u64,
+    session: Box<str>,
+    version: u64,
+    by_shell: FxHashMap<Box<str>, Arc<ShellFinished>>,
+}
+
+thread_local! {
+    static FINISHED_INDEX: RefCell<Vec<IndexEntry>> = const { RefCell::new(Vec::new()) };
+    static INDEX_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn clear_on_rest() {
+    let _ = FINISHED_INDEX.try_with(|cell| {
+        if let Ok(mut list) = cell.try_borrow_mut() {
+            list.clear();
+            list.shrink_to_fit();
+        }
+    });
+}
+
+/// Approximate index-owned heap bytes (excluding `Arc<ShellFinished>` payloads owned by the
+/// transcript and already accounted for by `Finished::heap_bytes`).
+pub(super) fn cache_bytes() -> usize {
+    FINISHED_INDEX
+        .try_with(|cell| {
+            let Ok(list) = cell.try_borrow() else { return 0 };
+            list.capacity()
+                .saturating_mul(std::mem::size_of::<IndexEntry>())
+                .saturating_add(
+                    list.iter()
+                        .map(|e| {
+                            e.session
+                                .len()
+                                .saturating_add(
+                                    e.by_shell.capacity().saturating_mul(
+                                        std::mem::size_of::<(Box<str>, Arc<ShellFinished>)>(),
+                                    ),
+                                )
+                                .saturating_add(e.by_shell.keys().map(|k| k.len()).sum::<usize>())
+                        })
+                        .sum::<usize>(),
+                )
+        })
+        .unwrap_or(0)
+}
+
+fn ensure_rest_hook() {
+    INDEX_REST_HOOK.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(clear_on_rest);
+        }
+    });
+}
+
+fn build_index(t: &Transcript) -> FxHashMap<Box<str>, Arc<ShellFinished>> {
+    let mut map = FxHashMap::default();
+    for m in &t.messages {
+        if let Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. }) = m
+            && !fin.subagent
+            && let Some(id) = fin.shell.as_deref().filter(|id| !id.is_empty())
+            && let Some(sr) = &fin.shell_result
+        {
+            map.insert(Box::from(id), Arc::clone(sr));
+        }
     }
+    map
+}
+
+fn find_in_inbox(inbox: &Inbox, shell_id: &str) -> Option<Arc<ShellFinished>> {
     inbox.waiting_notices().find_map(|n| match &n.kind {
         NoticeKind::Finished(fin) if !fin.subagent && fin.shell.as_deref() == Some(shell_id) => {
-            fin.shell_result.as_deref()
+            fin.shell_result.clone()
         }
         _ => None,
     })
 }
 
-/// Inspects the retained [`ShellFinished`] for `shell_id` in `session`'s transcript or waiting
-/// inbox without cloning its body unless `f` chooses to.
-pub(crate) fn with_finished<S: TimelineHost, R>(
+/// Returns the retained [`ShellFinished`] for `shell_id` in `session`'s transcript (via a bounded
+/// per-`(source, session, transcript_version)` TLS index) or waiting inbox.
+pub(crate) fn lookup_finished<S: TimelineHost>(
     s: &S,
     session: &str,
     shell_id: &str,
-    f: impl FnOnce(&ShellFinished) -> R,
-) -> Option<R> {
-    if shell_id.is_empty() {
+) -> Option<Arc<ShellFinished>> {
+    if shell_id.is_empty() || session.is_empty() {
         return None;
     }
-    let mut f = Some(f);
-    if let Some(hit) = s
-        .with_transcript(session, |t| {
-            find_in_transcript(t, shell_id).and_then(|sr| f.take().map(|cb| cb(sr)))
-        })
-        .flatten()
-    {
-        return Some(hit);
+    let from_transcript = match s.transcript_version(session) {
+        Some(version) => {
+            let source = s.transcript_source_id();
+            let hit = FINISHED_INDEX.with(|cell| {
+                let Ok(mut list) = cell.try_borrow_mut() else { return None };
+                let pos = list
+                    .iter()
+                    .position(|e| e.source == source && &*e.session == session && e.version == version)?;
+                if pos > 0 {
+                    let entry = list.remove(pos);
+                    list.insert(0, entry);
+                }
+                Some(list[0].by_shell.get(shell_id).cloned())
+            });
+            match hit {
+                Some(found) => found,
+                None => match s.with_transcript(session, build_index) {
+                    Some(map) => {
+                        let found = map.get(shell_id).cloned();
+                        ensure_rest_hook();
+                        FINISHED_INDEX.with(|cell| {
+                            let Ok(mut list) = cell.try_borrow_mut() else { return };
+                            if let Some(pos) = list
+                                .iter()
+                                .position(|e| e.source == source && &*e.session == session)
+                            {
+                                list.remove(pos);
+                            } else if list.len() >= MAX_INDEX_SESSIONS {
+                                list.pop();
+                            }
+                            list.insert(
+                                0,
+                                IndexEntry { source, session: Box::from(session), version, by_shell: map },
+                            );
+                        });
+                        found
+                    }
+                    None => {
+                        FINISHED_INDEX.with(|cell| {
+                            if let Ok(mut list) = cell.try_borrow_mut() {
+                                list.retain(|e| !(e.source == source && &*e.session == session));
+                            }
+                        });
+                        None
+                    }
+                },
+            }
+        }
+        None => s
+            .with_transcript(session, |t| {
+                t.messages.iter().rev().find_map(|m| match m {
+                    Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. })
+                        if !fin.subagent && fin.shell.as_deref() == Some(shell_id) =>
+                    {
+                        fin.shell_result.clone()
+                    }
+                    _ => None,
+                })
+            })
+            .flatten(),
+    };
+    from_transcript.or_else(|| s.inbox_for(session).and_then(|ib| find_in_inbox(ib, shell_id)))
+}
+
+/// Returns a compact stamp for `shell_id`'s retained [`ShellFinished`], or `None` when absent.
+pub(crate) fn finished_stamp<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    shell_id: &str,
+) -> Option<FinishedShellStamp> {
+    let sr = lookup_finished(s, session, shell_id)?;
+    let running = s.shell_running(shell_id) || s.shell_job_running(shell_id);
+    let flags = u8::from(sr.signal.is_some())
+        | (u8::from(sr.timeout) << 1)
+        | (u8::from(sr.killed) << 2)
+        | (u8::from(running) << 3);
+    Some((Arc::as_ptr(&sr) as usize, sr.body.as_deref().map_or(0, str::len), sr.exit, flags))
+}
+
+/// Resolves the output to show or copy for `shell_id`:
+/// - While actively running, prefers live `s.shell_output(id)`.
+/// - Once not running and a [`ShellFinished`] is available, prefers its durable body (so a stale
+///   or incomplete `Followers` `Kept`/`Missing` buffer never overrides a finished result).
+/// - Otherwise falls back to any live/fetched buffer.
+pub(crate) fn resolve_output<'a, S: TimelineHost>(
+    s: &'a S,
+    session: Option<&str>,
+    shell_id: Option<&str>,
+    own_finished: Option<&Arc<ShellFinished>>,
+) -> ResolvedShellOutput<'a> {
+    let id = shell_id.filter(|id| !id.is_empty());
+    let running = id.is_some_and(|id| s.shell_running(id) || s.shell_job_running(id));
+    let finished = || {
+        own_finished
+            .cloned()
+            .or_else(|| id.zip(session).and_then(|(id, sid)| lookup_finished(s, sid, id)))
+    };
+    if running {
+        if let Some(live) = id.and_then(|id| s.shell_output(id)).filter(|o| !o.is_empty()) {
+            return ResolvedShellOutput::Live(live);
+        }
+        if let Some(sr) = finished()
+            && sr.body.as_deref().is_some_and(|b| !b.is_empty())
+        {
+            return ResolvedShellOutput::Finished(sr);
+        }
+        return ResolvedShellOutput::None;
     }
-    let cb = f?;
-    s.inbox_for(session).and_then(|ib| find_in_inbox(ib, shell_id)).map(cb)
+    if let Some(sr) = finished() {
+        return if sr.body.as_deref().is_some_and(|b| !b.is_empty()) {
+            ResolvedShellOutput::Finished(sr)
+        } else {
+            ResolvedShellOutput::FinishedEmpty
+        };
+    }
+    match id.and_then(|id| s.shell_output(id)).filter(|o| !o.is_empty()) {
+        Some(live) => ResolvedShellOutput::Live(live),
+        None => ResolvedShellOutput::None,
+    }
 }
 
-fn finished_body<S: TimelineHost>(s: &S, session: &str, shell_id: &str) -> Option<String> {
-    with_finished(s, session, shell_id, |sr| {
-        sr.body.as_deref().filter(|b| !b.is_empty()).map(str::to_owned)
-    })
-    .flatten()
-}
-
-/// Whether the launch event disclosure (`c-ev-{id}`) or an expanded shell event list item
-/// (`:item-`) is currently open, so `Followers` streams live `/api/shell/:id/output`.
+/// Whether `c`'s launch event disclosure (`c-ev-{id}`) or an expanded shell sub-item tagged with
+/// `c`'s exact `:sh:{shell_id}` suffix is currently open, so `Followers` streams only that shell.
 pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let exp = s.expanded();
     if exp.none_touched() {
@@ -83,23 +257,27 @@ pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     if exp.get_prefixed("c-ev-", c.id).is_some_and(Disclosure::is_open) {
         return true;
     }
-    exp.iter().any(|k| k.contains(":item-") && (k.starts_with("c-ev-") || k.contains(":events:")))
+    let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    exp.iter().any(|k| {
+        k.contains(":item-") && k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
+    })
 }
 
-/// Live shell buffer when non-empty, else retained [`ShellFinished`] body for `session` (so
-/// grouped background shell cards keep their output after restart or past the server's exited
-/// shell cache), else the call's stored tool result.
 pub(super) fn current_output<'a, S: TimelineHost>(
     s: &'a S,
     session: Option<&str>,
     c: &Call<'a>,
 ) -> Cow<'a, str> {
     if let Some((id, _)) = follow(c, |_| false) {
-        if let Some(live) = s.shell_output(id).filter(|o| !o.is_empty()) {
-            return Cow::Borrowed(live);
-        }
-        if let Some(body) = session.and_then(|sid| finished_body(s, sid, id)) {
-            return Cow::Owned(body);
+        match resolve_output(s, session, Some(id), None) {
+            ResolvedShellOutput::Live(live) => return Cow::Borrowed(live),
+            ResolvedShellOutput::Finished(sr) => {
+                return Cow::Owned(sr.body.as_deref().unwrap_or("").to_owned());
+            }
+            ResolvedShellOutput::FinishedEmpty => return Cow::Borrowed(""),
+            ResolvedShellOutput::None => {}
         }
     }
     output(c)
@@ -111,11 +289,13 @@ pub(super) fn current_output_shared<'a, S: TimelineHost>(
     c: &Call<'a>,
 ) -> (Cow<'a, str>, Option<Arc<str>>) {
     if let Some((id, _)) = follow(c, |_| false) {
-        if let Some(live) = s.shell_output(id).filter(|o| !o.is_empty()) {
-            return (Cow::Borrowed(live), None);
-        }
-        if let Some(body) = session.and_then(|sid| finished_body(s, sid, id)) {
-            return (Cow::Owned(body), None);
+        match resolve_output(s, session, Some(id), None) {
+            ResolvedShellOutput::Live(live) => return (Cow::Borrowed(live), None),
+            ResolvedShellOutput::Finished(sr) => {
+                return (Cow::Owned(sr.body.as_deref().unwrap_or("").to_owned()), None);
+            }
+            ResolvedShellOutput::FinishedEmpty => return (Cow::Borrowed(""), None),
+            ResolvedShellOutput::None => {}
         }
     }
     (output(c), c.payload.output_arc(c.status))
@@ -127,16 +307,11 @@ pub(super) fn current_output_len<S: TimelineHost>(
     c: &Call<'_>,
 ) -> usize {
     if let Some((id, _)) = follow(c, |_| false) {
-        if let Some(live) = s.shell_output(id).filter(|o| !o.is_empty()) {
-            return live.len();
-        }
-        if let Some(len) = session.and_then(|sid| {
-            with_finished(s, sid, id, |sr| {
-                sr.body.as_deref().filter(|b| !b.is_empty()).map(str::len)
-            })
-            .flatten()
-        }) {
-            return len;
+        match resolve_output(s, session, Some(id), None) {
+            ResolvedShellOutput::Live(live) => return live.len(),
+            ResolvedShellOutput::Finished(sr) => return sr.body.as_deref().map_or(0, str::len),
+            ResolvedShellOutput::FinishedEmpty => return 0,
+            ResolvedShellOutput::None => {}
         }
     }
     crate::tools::output_len(c)

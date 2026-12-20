@@ -140,6 +140,7 @@ fn idle_created(v: &Value) -> i64 {
 pub struct ShellFinished {
     pub body: Option<Box<str>>,
     pub exit: Option<i64>,
+    pub signal: Option<Box<str>>,
     pub timeout: bool,
     pub killed: bool,
     pub truncated: bool,
@@ -162,7 +163,7 @@ pub struct Finished {
     pub child: Option<String>,
     /// Output and exit metadata retained for a background shell completion notice; `None` for
     /// subagents or sparse legacy shell notices.
-    pub shell_result: Option<Box<ShellFinished>>,
+    pub shell_result: Option<Arc<ShellFinished>>,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -178,7 +179,9 @@ impl Finished {
             .saturating_add(self.shell.as_ref().map_or(0, String::capacity))
             .saturating_add(self.child.as_ref().map_or(0, String::capacity))
             .saturating_add(self.shell_result.as_deref().map_or(0, |r| {
-                std::mem::size_of_val(r).saturating_add(r.body.as_deref().map_or(0, str::len))
+                std::mem::size_of_val(r)
+                    .saturating_add(r.body.as_deref().map_or(0, str::len))
+                    .saturating_add(r.signal.as_deref().map_or(0, str::len))
             }))
     }
 }
@@ -187,16 +190,21 @@ impl Finished {
 const MAX_JOB_BODY_BYTES: usize = 256 * 1024;
 const JOB_BODY_ELLIPSIS: &str = "\n\u{2026}";
 
-fn cap_body(raw: &str, drop_undefined: bool) -> (Option<Box<str>>, bool) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || (drop_undefined && trimmed == "undefined") {
+fn cap_body(raw: &str, trim_all: bool, drop_undefined: bool) -> (Option<Box<str>>, bool) {
+    let body = if trim_all {
+        raw.trim()
+    } else {
+        raw.trim_start_matches(['\r', '\n']).trim_end_matches(['\r', '\n'])
+    };
+    let check = body.trim();
+    if check.is_empty() || (drop_undefined && check == "undefined") {
         return (None, false);
     }
-    if trimmed.len() <= MAX_JOB_BODY_BYTES {
-        return (Some(trimmed.into()), false);
+    if body.len() <= MAX_JOB_BODY_BYTES {
+        return (Some(body.into()), false);
     }
-    let end = trimmed.floor_char_boundary(MAX_JOB_BODY_BYTES - JOB_BODY_ELLIPSIS.len());
-    let prefix = trimmed[..end].trim_end();
+    let end = body.floor_char_boundary(MAX_JOB_BODY_BYTES - JOB_BODY_ELLIPSIS.len());
+    let prefix = body[..end].trim_end();
     let mut capped = String::with_capacity(prefix.len() + JOB_BODY_ELLIPSIS.len());
     capped.push_str(prefix);
     capped.push_str(JOB_BODY_ELLIPSIS);
@@ -204,11 +212,11 @@ fn cap_body(raw: &str, drop_undefined: bool) -> (Option<Box<str>>, bool) {
 }
 
 pub(super) fn cap_job_body(raw: &str) -> Option<Box<str>> {
-    cap_body(raw, true).0
+    cap_body(raw, true, true).0
 }
 
 pub(super) fn cap_shell_body(raw: &str) -> (Option<Box<str>>, bool) {
-    cap_body(raw, false)
+    cap_body(raw, false, false)
 }
 
 fn strip_shell_tail(raw: &str, output_len_utf16: Option<usize>) -> &str {
@@ -232,8 +240,14 @@ fn parse_shell_finished(
     meta: &Value,
     bg: Option<&super::BackgroundResult>,
     raw_text: Option<&str>,
-) -> Option<Box<ShellFinished>> {
+) -> Option<Arc<ShellFinished>> {
     let exit = meta["exit"].as_i64();
+    let signal: Option<Box<str>> = meta["signal"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Into::into)
+        .or_else(|| meta["signal"].as_i64().map(|n| n.to_string().into_boxed_str()));
     let timeout = meta["timeout"].as_bool().unwrap_or(false);
     let killed = meta["killed"].is_string() || meta["killed"].as_bool().unwrap_or(false);
     let mut truncated = meta["truncated"].as_bool().unwrap_or(false);
@@ -249,10 +263,10 @@ fn parse_shell_finished(
         truncated |= did_cap;
         capped
     });
-    if body.is_none() && exit.is_none() && !timeout && !killed && !truncated {
+    if body.is_none() && exit.is_none() && signal.is_none() && !timeout && !killed && !truncated {
         return None;
     }
-    Some(Box::new(ShellFinished { body, exit, timeout, killed, truncated }))
+    Some(Arc::new(ShellFinished { body, exit, signal, timeout, killed, truncated }))
 }
 
 fn script_notice_body(bg: Option<&super::BackgroundResult>, raw_text: Option<&str>) -> Option<Box<str>> {

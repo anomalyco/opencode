@@ -307,14 +307,14 @@ pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notic
             w.os(agent.as_deref()); w.b(*subagent); w.push(outcome_byte(*outcome));
             w.os(data.as_deref()); w.b(*required); w.os(shell.as_deref()); w.os(child.as_deref());
             if let Some(sr) = shell_result {
-                let ShellFinished { body, exit, timeout, killed, truncated } = sr.as_ref();
+                let ShellFinished { body, exit, signal, timeout, killed, truncated } = sr.as_ref();
                 let (body_slice, trunc) = if lossless_cold {
                     (body.as_deref(), *truncated)
                 } else {
                     let sliced = body.as_deref().map(|b| &b[..b.floor_char_boundary(b.len().min(INLINE_MAX))]);
                     (sliced, *truncated || body.as_deref().is_some_and(|b| b.len() > INLINE_MAX))
                 };
-                w.os(body_slice); w.oi(*exit);
+                w.os(body_slice); w.oi(*exit); w.os(signal.as_deref());
                 w.push(u8::from(*timeout) | (u8::from(*killed) << 1) | (u8::from(trunc) << 2));
             }
         }
@@ -362,9 +362,9 @@ pub(in crate::model) fn read_notice_core(r: &mut R<'_>, lossless_cold: bool) -> 
                     Some(raw) => crate::model::notice::cap_shell_body(raw),
                     None => (None, false),
                 };
-                let (exit, flags) = (r.oi()?, r.u8()?);
-                Some(Box::new(ShellFinished {
-                    body, exit,
+                let (exit, signal, flags) = (r.oi()?, r.os()?.map(String::into_boxed_str), r.u8()?);
+                Some(std::sync::Arc::new(ShellFinished {
+                    body, exit, signal,
                     timeout: flags & 1 != 0, killed: flags & 2 != 0, truncated: (flags & 4 != 0) || did_cap,
                 }))
             } else {

@@ -4,7 +4,7 @@
 //! Matches [`super::script_notice`]: quiet hover-reveal chevron, `disclosure::body_slot` under a
 //! gap-free `col()`, and `ConsoleFold::Static` output card via [`crate::tools::shell_console`].
 
-use std::borrow::Cow;
+use std::sync::Arc;
 
 use opencode_kit::model::ShellFinished;
 use opencode_ui::virtual_key::format_index_key;
@@ -17,73 +17,66 @@ use super::tiles::{self, TileKind, TileOpts, TileState};
 use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::style::{NESTED_GAP, TOOL_CODE, UI, align_baseline, nested_collapsible, readable};
-use crate::tools::CallActivity;
-
-#[derive(Clone, Copy, Default)]
-struct ShellMeta {
-    exit: Option<i64>,
-    timeout: bool,
-    killed: bool,
-    has_finished: bool,
-    has_body: bool,
-}
-
-impl ShellMeta {
-    fn from_finished(sr: &ShellFinished) -> Self {
-        Self {
-            exit: sr.exit,
-            timeout: sr.timeout,
-            killed: sr.killed,
-            has_finished: true,
-            has_body: sr.body.as_deref().is_some_and(|b| !b.is_empty()),
-        }
-    }
-}
+use crate::tools::{CallActivity, ResolvedShellOutput};
 
 fn non_empty_shell(e: &Event) -> Option<&str> {
     e.shell.as_deref().filter(|id| !id.is_empty())
 }
 
-fn resolve_meta<S: TimelineHost>(s: &S, session: &str, e: &Event) -> ShellMeta {
-    if let Some(sr) = e.shell_result.as_deref() {
-        return ShellMeta::from_finished(sr);
+fn sub_disclosure_key(key: &str, k: usize, shell_id: Option<&str>) -> String {
+    match shell_id {
+        Some(id) => format!("{key}:item-{k}:sh:{id}"),
+        None => format!("{key}:item-{k}"),
     }
-    let Some(id) = non_empty_shell(e) else { return ShellMeta::default() };
-    let has_live = s.shell_output(id).is_some_and(|o| !o.is_empty());
-    if let Some(mut meta) = crate::tools::with_finished_shell(s, session, id, ShellMeta::from_finished) {
-        meta.has_body |= has_live;
-        return meta;
-    }
-    ShellMeta { has_body: has_live, ..ShellMeta::default() }
 }
 
-fn is_expandable(e: &Event, meta: ShellMeta) -> bool {
-    e.kind == Kind::Shell && (meta.has_body || meta.has_finished || non_empty_shell(e).is_some())
+fn resolve_finished<S: TimelineHost>(s: &S, session: &str, e: &Event) -> Option<Arc<ShellFinished>> {
+    e.shell_result.clone().or_else(|| {
+        let id = non_empty_shell(e)?;
+        crate::tools::lookup_finished_shell(s, session, id)
+    })
 }
 
-fn status_tag(e: &Event, meta: ShellMeta) -> Option<(String, bool)> {
-    if e.verb == Verb::Stopped || meta.killed {
-        return Some((opencode_i18n::t!("ui.timeline.shell.stopped").to_owned(), false));
+fn is_expandable(e: &Event, sr: Option<&ShellFinished>) -> bool {
+    e.kind == Kind::Shell && (sr.is_some() || non_empty_shell(e).is_some())
+}
+
+fn stopped_label(signal: Option<&str>) -> String {
+    let stopped = opencode_i18n::t!("ui.timeline.shell.stopped");
+    match signal {
+        Some(sig) => format!("{stopped} ({sig})"),
+        None => stopped.to_owned(),
     }
-    if meta.timeout {
+}
+
+fn status_tag(e: &Event, sr: Option<&ShellFinished>) -> Option<(String, bool)> {
+    let signal = sr.and_then(|r| r.signal.as_deref());
+    if e.verb == Verb::Stopped || sr.is_some_and(|r| r.killed) {
+        return Some((stopped_label(signal), false));
+    }
+    if sr.is_some_and(|r| r.timeout) {
         return Some((opencode_i18n::t!("ui.timeline.shell.timedOut").to_owned(), true));
     }
-    if let Some(code) = meta.exit.filter(|&c| c != 0) {
+    if let Some(code) = sr.and_then(|r| r.exit).filter(|&c| c != 0) {
         return Some((opencode_i18n::t!("ui.timeline.shell.exit", code = code), true));
+    }
+    if let Some(sig) = signal {
+        return Some((stopped_label(Some(sig)), true));
     }
     e.failed.then(|| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true))
 }
 
-fn tile_state_and_tag(e: &Event, meta: ShellMeta, activity: CallActivity) -> (TileState, Option<(String, bool)>) {
-    let mut tag = status_tag(e, meta);
-    let failed = e.failed || meta.timeout || meta.exit.is_some_and(|c| c != 0);
-    let stopped = e.verb == Verb::Stopped || meta.killed || (!meta.has_finished && activity == CallActivity::Orphan);
+fn tile_state_and_tag(e: &Event, sr: Option<&ShellFinished>, activity: CallActivity) -> (TileState, Option<(String, bool)>) {
+    let mut tag = status_tag(e, sr);
+    let stopped = e.verb == Verb::Stopped || sr.is_some_and(|r| r.killed) || (sr.is_none() && activity == CallActivity::Orphan);
+    let has_signal = sr.and_then(|r| r.signal.as_deref()).is_some();
+    let failed = e.failed || sr.is_some_and(|r| r.timeout || r.exit.is_some_and(|c| c != 0)) || (!stopped && has_signal);
     let state = if failed {
         TileState::Failed
     } else if stopped {
-        tag.get_or_insert_with(|| (opencode_i18n::t!("ui.timeline.shell.stopped").to_owned(), false));
+        tag.get_or_insert_with(|| (stopped_label(sr.and_then(|r| r.signal.as_deref())), false));
         TileState::Stopped
-    } else if meta.has_finished {
+    } else if sr.is_some() {
         TileState::Done
     } else if activity.live() {
         TileState::Running
@@ -107,65 +100,41 @@ fn command_line(p: &Pal, command: &str, font: rune::TextStyle, expandable: bool)
     align_baseline(line, UI, font)
 }
 
-fn resolve_body<'a, S: TimelineHost>(s: &'a S, session: &str, e: &'a Event) -> Option<Cow<'a, str>> {
-    if let Some(body) = e.shell_result.as_deref().and_then(|sr| sr.body.as_deref()).filter(|b| !b.is_empty()) {
-        return Some(Cow::Borrowed(body));
+fn output_text<'a>(resolved: &'a ResolvedShellOutput<'_>) -> Option<&'a str> {
+    match resolved {
+        ResolvedShellOutput::Live(l) => Some(*l),
+        ResolvedShellOutput::Finished(fin) => fin.body.as_deref(),
+        ResolvedShellOutput::FinishedEmpty | ResolvedShellOutput::None => None,
     }
-    let id = non_empty_shell(e)?;
-    if let Some(live) = s.shell_output(id).filter(|o| !o.is_empty()) {
-        return Some(Cow::Borrowed(live));
-    }
-    crate::tools::with_finished_shell(s, session, id, |sr| sr.body.as_deref().filter(|b| !b.is_empty()).map(str::to_owned))
-        .flatten()
-        .map(Cow::Owned)
-}
-
-fn lookup_output<S: TimelineHost>(s: &S, session: &str, sid: &str, prefer_finished: bool) -> Option<String> {
-    let from_finished = || {
-        crate::tools::with_finished_shell(s, session, sid, |sr| sr.body.as_deref().filter(|b| !b.is_empty()).map(str::to_owned)).flatten()
-    };
-    let from_live = || s.shell_output(sid).filter(|o| !o.is_empty()).map(str::to_owned);
-    if prefer_finished { from_finished().or_else(from_live) } else { from_live().or_else(from_finished) }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_card<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, card_id: &str, command: Option<&str>, e: &Event, meta: ShellMeta, live: bool,
+    s: &S, p: &Pal, session: &str, card_id: &str, command: Option<&str>,
+    e: &Event, sr: Option<&Arc<ShellFinished>>, live: bool,
 ) -> El {
-    let body = resolve_body(s, session, e);
+    let shell_id = non_empty_shell(e);
+    let resolved = crate::tools::resolve_shell_output(s, Some(session), shell_id, sr);
+    let body = output_text(&resolved);
     let empty_label = if body.is_some() {
         None
-    } else if live && !meta.has_finished {
+    } else if matches!(resolved, ResolvedShellOutput::None) && live && sr.is_none() {
         Some(opencode_i18n::t!("session.activity.shell.empty"))
-    } else if meta.exit == Some(0) {
+    } else if sr.and_then(|r| r.exit) == Some(0) {
         Some("(no output, exit code 0)")
     } else {
         Some("(no output)")
     };
     let cmd_owned = command.filter(|c| !c.is_empty()).map(str::to_owned);
     let copy_command = move |_: &mut S| cmd_owned.clone();
-    let shell_id = non_empty_shell(e).map(str::to_owned);
-    let prefer_finished = e.shell_result.as_deref().and_then(|sr| sr.body.as_deref()).is_some_and(|b| !b.is_empty());
-    let fallback = if shell_id.is_some() { None } else { e.shell_result.as_deref().and_then(|sr| sr.body.clone()) };
+    let sid_owned = shell_id.map(str::to_owned);
+    let fallback = if sid_owned.is_some() { None } else { sr.cloned() };
     let sess = session.to_owned();
     let copy_output = move |s: &mut S| {
-        let raw = match shell_id.as_deref() {
-            Some(sid) => lookup_output(s, &sess, sid, prefer_finished)?,
-            None => fallback.as_deref().filter(|b| !b.is_empty())?.to_owned(),
-        };
-        Some(crate::tools::plain::clean(&raw).into_owned())
+        let raw = crate::tools::resolve_shell_output(s, Some(&sess), sid_owned.as_deref(), fallback.as_ref());
+        Some(crate::tools::plain::clean(output_text(&raw)?).into_owned())
     };
-    crate::tools::shell_console(s, p, session, card_id, command, body.as_deref(), empty_label, copy_command, copy_output)
-}
-
-fn owning_row_key(key: &str) -> String {
-    if let Some(id) = key.strip_prefix("ev-") {
-        format!("n-{id}")
-    } else if let Some((group, _)) = key.split_once(":events:") {
-        group.to_owned()
-    } else {
-        key.to_owned()
-    }
+    crate::tools::shell_console(s, p, session, card_id, command, body, empty_label, copy_command, copy_output)
 }
 
 fn said_label(prefix: &str, command: &str, tag: Option<&(String, bool)>) -> String {
@@ -186,10 +155,10 @@ pub(super) fn single_tile<S: TimelineHost>(
         return col();
     }
     let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced());
-    let meta = resolve_meta(s, session, e);
+    let sr = resolve_finished(s, session, e);
     let activity = event_row::shell_live_activity(s, session, e);
-    let expandable = is_expandable(e, meta);
-    let (st, tag) = tile_state_and_tag(e, meta, activity);
+    let expandable = is_expandable(e, sr.as_deref());
+    let (st, tag) = tile_state_and_tag(e, sr.as_deref(), activity);
     let prefix = format!("{} {}", events::verb_word(e.verb), opencode_i18n::t!("ui.tool.shell"));
     let said = said_label(&prefix, command, tag.as_ref());
     let slot_el = tiles::slot(p, opts, TileKind::Shell, st);
@@ -209,24 +178,24 @@ pub(super) fn single_tile<S: TimelineHost>(
     if !open && !shutting {
         return out;
     }
-    let card = build_card(s, p, session, key, Some(command), e, meta, activity.live());
+    let card = build_card(s, p, session, key, Some(command), e, sr.as_ref(), activity.live());
     let body = crate::disclosure::reveal(s.knobs(), nested_collapsible(p, NESTED_GAP, card, collapse));
     out.child(crate::disclosure::body_slot(body, shutting))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn expandable_item<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, key: &str, k: usize, e: &Event, meta: ShellMeta,
-    command: &str, said: String, wrap_row: bool, build_trigger: impl FnOnce(bool) -> El,
+    s: &S, p: &Pal, (session, key, row_key): (&str, &str, &str), k: usize, e: &Event,
+    sr: Option<&Arc<ShellFinished>>, command: &str, said: String, wrap_row: bool,
+    build_trigger: impl FnOnce(bool) -> El,
 ) -> El {
     let mut key_buf = [0u8; 32];
     let item_key = format_index_key(b"item-", k, &mut key_buf);
-    let sub_key = format!("{key}:item-{k}");
+    let sub_key = sub_disclosure_key(key, k, non_empty_shell(e));
     let open = s.expanded().contains(&sub_key);
     let shutting = crate::disclosure::is_shutting(s, &sub_key);
-    let row_key = owning_row_key(key);
     let hold = format!("{row_key}/trigger");
-    let press = crate::disclosure::set_in_row::<S>(sub_key.clone(), false, row_key.clone(), hold.clone(), 0.0);
+    let press = crate::disclosure::set_in_row::<S>(sub_key.clone(), false, row_key.to_owned(), hold.clone(), 0.0);
     let trigger = event_row::hoverable(p, build_trigger(open))
         .role("button").label(said).expanded(open).help(command.to_owned()).on_press(press);
     let head = if wrap_row { row().w_full().min_w(0.0).child(trigger) } else { trigger };
@@ -235,19 +204,19 @@ fn expandable_item<S: TimelineHost>(
         return out;
     }
     let live = event_row::shell_live_activity(s, session, e).live();
-    let card = build_card(s, p, session, &sub_key, Some(command), e, meta, live);
-    let collapse = crate::disclosure::collapse_in_row::<S>(sub_key, false, row_key, hold, 0.0);
+    let card = build_card(s, p, session, &sub_key, Some(command), e, sr, live);
+    let collapse = crate::disclosure::collapse_in_row::<S>(sub_key, false, row_key.to_owned(), hold, 0.0);
     let body = crate::disclosure::reveal(s.knobs(), nested_collapsible(p, NESTED_GAP, card, collapse));
     out.child(crate::disclosure::body_slot(body, shutting))
 }
 
 /// One shell item inside a classic / `ContextGroup` events list (`grouped_view`).
-pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, k: usize, e: &Event) -> El {
+pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &str), k: usize, e: &Event) -> El {
     let shell = opencode_i18n::t!("ui.tool.shell");
     let command = e.title.as_deref().unwrap_or("");
-    let meta = resolve_meta(s, session, e);
-    let expandable = is_expandable(e, meta);
-    let tag = status_tag(e, meta);
+    let sr = resolve_finished(s, ids.0, e);
+    let expandable = is_expandable(e, sr.as_deref());
+    let tag = status_tag(e, sr.as_deref());
     let said = said_label(shell, command, tag.as_ref());
     let line = command_line(p, command, TOOL_CODE, expandable);
     let tag_el = tag.as_ref().map(|(w, danger)| super::tag(p, w, *danger));
@@ -259,7 +228,7 @@ pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: 
             .child(text(shell).key("name").font(UI).color(p.muted))
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count)).children(tag_el);
     }
-    expandable_item(s, p, session, key, k, e, meta, command, said, true, |open| {
+    expandable_item(s, p, ids, k, e, sr.as_ref(), command, said, true, |open| {
         row().key("trigger").h(28.0).gap(6.0).center_y().shrink().min_w(0.0)
             .child(text(shell).key("name").font(UI).color(p.muted))
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count)).children(tag_el)
@@ -268,12 +237,12 @@ pub(super) fn classic_item<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: 
 }
 
 /// One shell item inside a multi-shell tiled events list (`view_tiles`).
-pub(super) fn tile_item<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, k: usize, e: &Event) -> El {
+pub(super) fn tile_item<S: TimelineHost>(s: &S, p: &Pal, ids: (&str, &str, &str), k: usize, e: &Event) -> El {
     let shell = opencode_i18n::t!("ui.tool.shell");
     let command = e.title.as_deref().unwrap_or("");
-    let meta = resolve_meta(s, session, e);
-    let expandable = is_expandable(e, meta);
-    let tag = status_tag(e, meta);
+    let sr = resolve_finished(s, ids.0, e);
+    let expandable = is_expandable(e, sr.as_deref());
+    let tag = status_tag(e, sr.as_deref());
     let said = said_label(shell, command, tag.as_ref());
     let line = command_line(p, command, tiles::CODE_LINE, expandable);
     if !expandable {
@@ -287,7 +256,7 @@ pub(super) fn tile_item<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &st
         }
         return r;
     }
-    expandable_item(s, p, session, key, k, e, meta, command, said, false, |open| {
+    expandable_item(s, p, ids, k, e, sr.as_ref(), command, said, false, |open| {
         let mut base = row().key("trigger").h(tiles::ROW_H).gap(6.0).center_y().shrink().min_w(0.0)
             .child(line).children(crate::tools::codemode::repeat_badge(p, e.count))
             .child(script_notice::disclosure_arrow(p, open, 24.0));

@@ -75,39 +75,63 @@ fn counted_detail(odo_key: &str, phrase: &str, count: usize, color: Color, anima
         .children(part_el("post", after))
 }
 
+fn default_row_key(key: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((group, _)) = key.split_once(":events:") {
+        std::borrow::Cow::Borrowed(group)
+    } else if let Some(id) = key.strip_prefix("ev-") {
+        std::borrow::Cow::Owned(format!("n-{id}"))
+    } else {
+        std::borrow::Cow::Borrowed(key)
+    }
+}
+
 /// The row of `events` in session `session` under disclosure `key`; `open` lists them, a press on
 /// the label runs `press`, and clicking the nested rail runs `collapse` (which only collapses and
 /// never re-opens mid-fold). Nothing when nothing in it has happened yet.
 #[allow(clippy::too_many_arguments)]
 pub fn view<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    events: &[Event],
-    open: bool,
+    s: &S, p: &Pal, session: &str, key: &str, events: &[Event], open: bool,
+    press: impl Fn(&mut S, &mut Tx) + 'static,
+    collapse: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let row_key = default_row_key(key);
+    view_in_row(s, p, session, key, &row_key, events, open, press, collapse)
+}
+
+/// Like [`view`], passing the owning timeline `row_key` so nested shell sub-disclosures anchor to
+/// the rendered row (e.g. `c-ev-{id}` for pending notices rather than `n-{id}`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_in_row<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, key: &str, row_key: &str, events: &[Event], open: bool,
     press: impl Fn(&mut S, &mut Tx) + 'static,
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     if s.timeline_tiles() {
-        return view_tiles(s, p, (session, key), events, open, (press, collapse));
+        return view_tiles(s, p, (session, key, row_key), events, open, (press, collapse));
     }
-    grouped_view(s, p, session, key, events, open, press, collapse)
+    grouped_view_in_row(s, p, (session, key, row_key), events, open, (press, collapse))
 }
 
 /// Compact bare-mark events row used inside an expanded `ContextGroup`'s `14 pt` nested rail
 /// (and as the standalone events row when `Timeline icon tiles` is off).
 #[allow(clippy::too_many_arguments)]
 pub fn grouped_view<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
-    key: &str,
-    events: &[Event],
-    open: bool,
+    s: &S, p: &Pal, session: &str, key: &str, events: &[Event], open: bool,
     press: impl Fn(&mut S, &mut Tx) + 'static,
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    let row_key = default_row_key(key);
+    grouped_view_in_row(s, p, (session, key, &row_key), events, open, (press, collapse))
+}
+
+fn grouped_view_in_row<S: TimelineHost, P, C>(
+    s: &S, p: &Pal, ids: (&str, &str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
+) -> El
+where
+    P: Fn(&mut S, &mut Tx) + 'static,
+    C: Fn(&mut S, &mut Tx) + 'static,
+{
+    let (session, key, _) = ids;
     let (buckets, failed) = events::summarize_shells(events);
     if buckets.is_empty() {
         return col();
@@ -123,7 +147,7 @@ pub fn grouped_view<S: TimelineHost>(
     };
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
     let c = col().w_full().min_w(0.0).child(row().w_full().min_w(0.0).child(trigger));
-    append_event_items(s, p, key, open, c, items, collapse, |k, e| super::shell_event::classic_item(s, p, session, key, k, e))
+    append_event_items(s, p, key, open, c, items, collapse, |k, e| super::shell_event::classic_item(s, p, ids, k, e))
 }
 
 fn build_grouped_words<'a>(
@@ -391,12 +415,13 @@ enum TilesBuilt<'a> { Done(El), Group(El, Vec<&'a Event>) }
 
 #[inline]
 fn view_tiles<S: TimelineHost, P, C>(
-    s: &S, p: &Pal, (session, key): (&str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
+    s: &S, p: &Pal, ids: (&str, &str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
 ) -> El
 where
     P: Fn(&mut S, &mut Tx) + 'static,
     C: Fn(&mut S, &mut Tx) + 'static,
 {
+    let (session, key, _) = ids;
     if let [e] = events && e.kind == events::Kind::Shell && let Some(command) = &e.title {
         return super::shell_event::single_tile(s, p, session, key, e, command, open, press, collapse);
     }
@@ -406,7 +431,7 @@ where
         TilesBuilt::Group(trigger, items) => {
             let trigger = if items.is_empty() { trigger } else { trigger.on_press(press) };
             append_event_items(s, p, key, open, col().w_full().child(trigger), items, collapse, |k, e| {
-                super::shell_event::tile_item(s, p, session, key, k, e)
+                super::shell_event::tile_item(s, p, ids, k, e)
             })
         }
     }

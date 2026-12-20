@@ -248,6 +248,7 @@ fn skip_notice(r: &mut R<'_>) -> Option<()> {
             if tag == 14 {
                 skip_opt_str(r)?;
                 r.oi()?;
+                skip_opt_str(r)?;
                 r.u8()?;
             }
         }

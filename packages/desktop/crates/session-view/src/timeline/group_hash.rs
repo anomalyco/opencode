@@ -441,8 +441,8 @@ pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) 
 }
 
 #[inline]
-pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64 {
-    inner::calls_aux_stamp(s, steps)
+pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, session: &str, steps: &[Step<'_>]) -> u64 {
+    inner::calls_aux_stamp(s, session, steps)
 }
 
 pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [bool; 5], u64, [u64; 2]);
@@ -530,7 +530,7 @@ impl<'a> RowMemoContext<'a> {
             s.session_directory(self.base.0),
             steps_disclosure_stamp(s.expanded(), self.base.0, steps),
             crate::copied::stamp(s),
-            calls_aux_stamp(s, steps),
+            calls_aux_stamp(s, self.base.0, steps),
         )
     }
 }

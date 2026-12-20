@@ -3,6 +3,8 @@
 //! is a row of its own; background shells are counted by verb in one events row, which lists
 //! their commands once opened.
 
+use std::sync::Arc;
+
 use opencode_kit::model::{Notice, NoticeKind, Outcome, ShellFinished, ToolStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,7 +68,7 @@ pub struct Event {
     pub error: Option<String>,
     pub shell: Option<String>,
     pub count: Option<u64>,
-    pub(crate) shell_result: Option<Box<ShellFinished>>,
+    pub(crate) shell_result: Option<Arc<ShellFinished>>,
 }
 
 impl Event {

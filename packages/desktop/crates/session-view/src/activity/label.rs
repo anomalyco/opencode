@@ -111,7 +111,7 @@ pub fn step_event(st: &Step) -> Option<Event> {
 /// server, so `FxHash` is safe here.
 pub fn work_events(steps: &[Step]) -> Vec<Event> {
     /// What becomes of a step's event once launches and reports are matched.
-    enum Fate { Drop, Keep, Ended { verb: Verb, failed: bool, shell_result: Option<Box<opencode_kit::model::ShellFinished>> } }
+    enum Fate { Drop, Keep, Ended { verb: Verb, failed: bool, shell_result: Option<std::sync::Arc<opencode_kit::model::ShellFinished>> } }
     let evs: Vec<Option<Event>> = steps.iter().map(step_event).collect();
     let fates: Vec<Fate> = {
         let launched: FxHashSet<(Kind, &str)> =
