@@ -27,7 +27,7 @@ use opencode_feature_connect::{
     open_accounts as connect_open_accounts, unpaid, usage_limit, view as connect_view, welcome,
 };
 use opencode_feature_mcp::{
-    McpHost, McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
+    McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID,
     apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog,
     close_for_server as mcp_close_for_server_impl, execute_request as mcp_execute_request,
     key as mcp_key, open_dialog as mcp_open_dialog, sign_in as mcp_sign_in,
@@ -51,7 +51,10 @@ use super::pending::{
     drain_nonmodal, notify_account_switch_cancelled, replay_actions, settle_failed_nonmodal,
 };
 use crate::App;
-use crate::mcp::MCP;
+use crate::mcp::{
+    MCP, active_mcp_server, auto_focus_after_mcp, before_mcp_dialog_open, can_toggle_mcp_shortcut,
+    is_mcp_toggle_bind,
+};
 use crate::widgets::{self, DialogKind, Fit};
 
 /// Per-window split slot and pending-action queue for the `connect` Wasm chunk (`0` new `App` fields).
@@ -161,6 +164,8 @@ impl ConnectSplit {
 
 #[rune::split("connect")]
 pub(crate) async fn load_connect_dialogs_module() -> ConnectDialogsModule {
+    use opencode_feature_mcp::McpHost;
+
     ConnectDialogsModule {
         open_connect: |s, provider, from_settings, tx| connect_open(s, provider, from_settings, tx),
         open_connect_accounts: |s, provider, from_settings, tx| connect_open_accounts(s, provider, from_settings, tx),
@@ -567,8 +572,8 @@ pub(crate) fn toggle_mcp_dialog(s: &mut App, tx: &mut Tx) {
     }
     tx.instant();
     let return_focus = tx.focused().map(str::to_owned);
-    McpHost::before_dialog_open(s);
-    let server = McpHost::active_server(s);
+    before_mcp_dialog_open(s);
+    let server = active_mcp_server(s);
     let ctx = ActionContext::capture(s, server);
     begin_pending_modal(s, SplitOverlay::Mcp, ctx.clone(), false, return_focus);
     start_or_enqueue(s, Some(PendingConnectAction::OpenMcp { ctx }), Some(tx));
@@ -611,7 +616,7 @@ pub(super) fn close_mcp_for_server(s: &mut App, server: &ServerKey, permanent: b
     if close_open {
         s.kernel.slots.get_mut(&MCP).open = None;
         AppOverlays::on_overlay_closed(s, MCP_OVERLAY_ID);
-        McpHost::auto_focus_composer(s, tx);
+        auto_focus_after_mcp(s, tx);
     }
     if close_sign_in {
         start_or_enqueue(
@@ -683,7 +688,7 @@ pub(crate) fn dismiss_overlay(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
         if which.is_connect_family() {
             ConnectHost::auto_focus_composer(s, tx);
         } else {
-            McpHost::auto_focus_composer(s, tx);
+            auto_focus_after_mcp(s, tx);
         }
     }
 }
@@ -716,7 +721,7 @@ pub(crate) fn key_mcp(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
     }
-    if McpHost::can_toggle_shortcut(s) && McpHost::is_toggle_bind(s, ev, tx) {
+    if can_toggle_mcp_shortcut(s) && is_mcp_toggle_bind(ev, tx) {
         toggle_mcp_dialog(s, tx);
         return true;
     }
