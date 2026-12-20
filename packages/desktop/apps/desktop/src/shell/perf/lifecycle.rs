@@ -399,7 +399,7 @@ impl WindowPerf {
         self.timeline_veto.freeze_if_unset();
     }
 
-    fn sync_plugin_live(&self, force: bool) {
+    pub(super) fn sync_plugin_live(&self, force: bool) {
         if let Some(state) = self.state.get()
             && let Ok(slot) = self.plugin_live.try_borrow()
             && let Some(live) = slot.as_ref()

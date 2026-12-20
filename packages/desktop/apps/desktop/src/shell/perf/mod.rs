@@ -341,6 +341,8 @@ pub struct WindowHandle {
 #[cfg(feature = "perf-monitor")]
 impl WindowHandle {
     pub fn new() -> Self {
+        // Anchor the shared monotonic origin at window creation while keeping `PerfPanelState` lazy.
+        launch_origin();
         Self { shared: Rc::new(PerfShared::new()) }
     }
 
