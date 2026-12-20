@@ -435,7 +435,19 @@ impl PluginLifecycleHost for App {
     }
     fn check_zero_vm_quiescent(&self, now: f64, tx: &Tx) -> bool { poll_state::check_zero_vm_quiescent(self, now, tx) }
     fn check_quiescent(&self, snap: PollSnap, tx: &mut Tx) -> bool { poll_state::check_quiescent(self, to_poll_snap(snap), tx) }
-    fn settle_poll(&self, snap: PollSnap, changed: bool, asked: bool, dormant_serviced: bool, tx: &mut Tx) { poll_state::settle(self, to_poll_snap(snap), changed, asked, dormant_serviced, tx); }
+    fn settle_poll(&self, snap: PollSnap, changed: bool, asked: bool, dormant_serviced: bool, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(due) = services::askpass::next_retry_deadline()
+            && due <= rune::time::Instant::now()
+        {
+            services::askpass::retry_pending_wakes();
+        }
+        poll_state::settle(self, to_poll_snap(snap), changed, asked, dormant_serviced, tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(due) = services::askpass::next_retry_deadline() {
+            tx.wake_after(due.saturating_duration_since(rune::time::Instant::now()));
+        }
+    }
     fn poll_media_untracked(&self) -> PollMediaBatch {
         let (img_changed, media_changed, audio_levels, video_changes) = poll_state::poll_media(plugins_untracked(self));
         PollMediaBatch { img_changed, media_changed, audio_levels, video_changes }

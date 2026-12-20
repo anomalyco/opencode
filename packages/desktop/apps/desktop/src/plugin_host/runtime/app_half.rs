@@ -442,11 +442,13 @@ pub(super) fn probe_idle(
     entry_store_gen: u64,
 ) -> (bool, Option<f64>) {
     let menubar_active = crate::menubar::is_active();
+    #[cfg(not(target_arch = "wasm32"))]
+    let askpass_clean = !services::askpass::has_listeners();
+    #[cfg(target_arch = "wasm32")]
+    let askpass_clean = true;
     HALVES.with_borrow(|halves| {
         if halves.is_empty() {
-            if !menubar_active {
-                return (true, None);
-            }
+            if !menubar_active || !askpass_clean { return (askpass_clean, None); }
             let updater_on = crate::updater::shared_enabled();
             let epoch = menubar_epoch(halves, entry_epoch, entry_store_gen, 0, updater_on);
             return (MENUBAR_EPOCH.get() == Some(epoch), None);
@@ -460,11 +462,8 @@ pub(super) fn probe_idle(
             true
         };
         let mut clean = menubar_clean
+            && askpass_clean
             && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            clean &= !services::askpass::has_listeners();
-        }
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
         let cur_removed_seq = services::app_meta::workspace_removed_seq();
         let mut earliest: Option<f64> = None;

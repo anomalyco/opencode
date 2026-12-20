@@ -366,7 +366,7 @@ fn enqueue_pending_wake(wake: PendingWake) {
 /// backlog caps UI stalls to one timeout without starving healthy listeners.
 ///
 /// Must run outside `LISTENERS` and `PENDING_WAKES` borrows and any mutex.
-fn retry_pending_wakes() {
+pub fn retry_pending_wakes() {
     let pending = PENDING_WAKES.with_borrow_mut(std::mem::take);
     if pending.is_empty() {
         return;
@@ -408,6 +408,12 @@ fn retry_pending_wakes() {
 pub fn has_listeners() -> bool {
     LISTENERS.with_borrow(|all| !all.is_empty())
         || PENDING_WAKES.with_borrow(|pending| !pending.is_empty())
+}
+
+/// Earliest scheduled retry deadline for deferred loopback wake connects on this thread.
+#[inline]
+pub fn next_retry_deadline() -> Option<Instant> {
+    PENDING_WAKES.with_borrow(|pending| pending.iter().map(|w| w.next_retry).min())
 }
 
 /// The prompts that came and went for the listeners of `owner`'s VM `vm` since the last poll, as
