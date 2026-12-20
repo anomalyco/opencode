@@ -108,6 +108,12 @@ pub(super) mod queue {
         Box::pin(std::future::ready(ControlFlow::Break(())))
     }
 
+    #[cold]
+    #[inline(never)]
+    fn mismatched_item() -> ! {
+        unreachable!("web_queue returned item of mismatched type")
+    }
+
     #[inline(never)]
     fn create_raw(each: HandlerFn) -> Arc<RawInner> {
         let id = NEXT_ID.with(|n| {
@@ -211,10 +217,10 @@ pub(super) mod queue {
             let Err(boxed) = send_raw(&self.raw, Box::new(value)) else {
                 return Ok(());
             };
-            if let Ok(value) = boxed.downcast::<T>() {
-                return Err(SendError(*value));
+            match boxed.downcast::<T>() {
+                Ok(value) => Err(SendError(*value)),
+                Err(_) => mismatched_item(),
             }
-            unreachable!("web_queue returned item of mismatched type")
         }
     }
 }
@@ -269,6 +275,17 @@ pub(super) mod latest {
         Box::new(value)
     }
 
+    #[inline(never)]
+    fn register_cancel_waker(state: &Mutex<State>, attempt: u64, cx: &std::task::Context<'_>) -> bool {
+        let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(st.request, Request::Running(a) if a == attempt) {
+            st.cancel_waker = Some(cx.waker().clone());
+            true
+        } else {
+            false
+        }
+    }
+
     async fn run_while_current<Fut: Future>(
         state: &Mutex<State>,
         attempt: u64,
@@ -276,20 +293,10 @@ pub(super) mod latest {
     ) -> Option<Fut::Output> {
         let mut fut = std::pin::pin!(fut);
         std::future::poll_fn(|cx| {
-            let current = {
-                let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                if matches!(st.request, Request::Running(a) if a == attempt) {
-                    st.cancel_waker = Some(cx.waker().clone());
-                    true
-                } else {
-                    false
-                }
-            };
-            if !current { return std::task::Poll::Ready(None); }
-            match fut.as_mut().poll(cx) {
-                std::task::Poll::Ready(out) => std::task::Poll::Ready(Some(out)),
-                std::task::Poll::Pending => std::task::Poll::Pending,
+            if !register_cancel_waker(state, attempt, cx) {
+                return std::task::Poll::Ready(None);
             }
+            fut.as_mut().poll(cx).map(Some)
         })
         .await
     }
@@ -389,6 +396,12 @@ pub(super) mod latest {
     }
 
     #[inline(never)]
+    fn matches_key_raw(state: &Mutex<State>, same: &dyn Fn(&(dyn Any + Send + 'static)) -> bool) -> bool {
+        let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.key.as_deref().is_some_and(same)
+    }
+
+    #[inline(never)]
     fn clear_raw(state: &Mutex<State>, drop_waker: bool) {
         let (old_key, old_req, waker, old_cw) = {
             let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -451,22 +464,16 @@ pub(super) mod latest {
             F: FnOnce(K) -> Fut + 'static,
             Fut: Future<Output = T> + 'static,
         {
-            let same = {
-                let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.key.as_ref().and_then(|k| k.downcast_ref::<K>()).is_some_and(|last| last == key)
-            };
-            if same {
+            if matches_key_raw(&self.state, &|last| {
+                last.downcast_ref::<K>().is_some_and(|prev| prev == key)
+            }) {
                 return;
             }
             self.request(Some(box_any(key.clone())), key.clone(), work);
         }
 
         pub(in crate::async_task) fn take(&self) -> Option<T> {
-            let boxed = take_raw(&self.state)?;
-            if let Ok(value) = boxed.downcast::<T>() {
-                return Some(*value);
-            }
-            None
+            take_raw(&self.state)?.downcast::<T>().ok().map(|value| *value)
         }
 
         pub(in crate::async_task) fn is_pending(&self) -> bool { is_pending_raw(&self.state) }
