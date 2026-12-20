@@ -299,6 +299,8 @@ pub enum Dep {
     FilesMissing(String, String),
     /// A session's workspace tree and file search (`FileTreeModel`).
     FilesTree(String),
+    /// A rendered workspace `ui.fileTree` widget (distinct from `Version`/`Find` reads).
+    FilesTreeView(String),
     /// One open document's content, find bar, media and scroll (`CodeDocument`, `ui.codeView`).
     FilesDoc(String, String),
     /// A session's terminals (`Terminal`).
