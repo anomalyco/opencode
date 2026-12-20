@@ -130,8 +130,15 @@ impl AudioClips {
                 tx.live_only();
                 return;
             };
-            let load = s.load_reply_media(ClipKind::Audio, &key, token, &click_path, click_folder.as_deref(), lookup, tx);
-            finish_load(&s.media_store_mut().audio.slots, &key, token, click_path.clone(), load, tx);
+            let source = match s.load_reply_media(ClipKind::Audio, &key, token, &click_path, click_folder.as_deref(), lookup, tx) {
+                ReplyMediaLoad::Ready(verified) => Some(Some(verified)),
+                ReplyMediaLoad::Pending => None,
+                ReplyMediaLoad::Failed => Some(None),
+            };
+            if let Some(source) = source {
+                s.media_store_mut().audio.slots.finish_loading(&key, token, click_path.clone(), source);
+            }
+            tx.instant();
         })
     }
 }
@@ -213,26 +220,4 @@ fn unloaded_pill(p: &Pal, index: usize, display_path: &str, name: String, loadin
         shown_path,
         loading,
     )
-}
-
-#[inline(never)]
-fn finish_load(
-    slots: &ClipSlots<AudioClip>,
-    key: &super::ClipKey,
-    token: u64,
-    path: String,
-    load: ReplyMediaLoad,
-    tx: &mut Tx,
-) {
-    match load {
-        ReplyMediaLoad::Ready(verified) => {
-            slots.finish_loading(key, token, path, Some(verified));
-            tx.instant();
-        }
-        ReplyMediaLoad::Pending => tx.instant(),
-        ReplyMediaLoad::Failed => {
-            slots.finish_loading(key, token, path, None);
-            tx.instant();
-        }
-    }
 }

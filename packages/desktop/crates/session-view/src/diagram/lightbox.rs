@@ -275,7 +275,12 @@ fn drag(s: &mut dyn ops::LightboxOps, d: &mut Drag, tx: &mut Tx) {
 }
 
 #[inline(never)]
-fn lightbox_body(diagrams: &super::Diagrams, shell: [f32; 4], file_target: Option<[f32; 4]>, spring: Spring) -> Option<El> {
+fn lightbox_body(
+    diagrams: &super::Diagrams,
+    shell: [f32; 4],
+    file_target: &dyn Fn(&str) -> Option<[f32; 4]>,
+    spring_of: &dyn Fn() -> Spring,
+) -> Option<El> {
     let o = diagrams.open.as_ref()?;
     let win = [shell[2], shell[3]];
     let drawing = rune_kit::mermaid::drawing(&o.drawing.source, &o.drawing.style, room(win)[0])?;
@@ -286,13 +291,14 @@ fn lightbox_body(diagrams: &super::Diagrams, shell: [f32; 4], file_target: Optio
     let target = match (o.phase, o.origin) {
         (Phase::Open, _) => None,
         (_, Origin::Reply(id)) => diagrams.seen.get(&id).map(|v| v.rect),
-        (_, Origin::File(_)) => file_target,
+        (_, Origin::File(id)) => file_target(&file_diagram_key(id)),
     };
     let (card, k) = match target {
         Some([x, y, w, h]) => ([x - shell[0], y - shell[1], w, h], contain([w, h], drawing.size)),
         None => (fit.card(o.zoom, o.pan), fit.place(o.zoom, o.pan).0),
     };
     let inset = |i: usize| (card[2 + i] - k * drawing.size[i]) / 2.0;
+    let spring = spring_of();
     Some(
         el().key("diagram-lightbox")
             .role("dialog")
@@ -344,15 +350,11 @@ fn finish_lightbox_stage(p: &Pal, mut stage: El, body: El, open: bool) -> Vec<El
 
 /// The open diagram over the whole window: the scrim, and the card over it.
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
-    let Some((phase, origin)) = s.diagrams().open.as_ref().map(|o| (o.phase, o.origin)) else {
+    let Some(phase) = s.diagrams().open.as_ref().map(|o| o.phase) else {
         return Vec::new();
     };
     let shell = cx.layout("zoomed").or_else(|| cx.layout("window")).unwrap_or([0.0, 0.0, 1280.0, 820.0]);
-    let file_target = match (phase, origin) {
-        (Phase::Open, _) | (_, Origin::Reply(_)) => None,
-        (_, Origin::File(id)) => cx.window_layout(&file_diagram_key(id)),
-    };
-    let Some(body) = lightbox_body(s.diagrams(), shell, file_target, flight(s)) else {
+    let Some(body) = lightbox_body(s.diagrams(), shell, &|key| cx.window_layout(key), &|| flight(s)) else {
         return Vec::new();
     };
     let body = body.on_layout_tx(|s: &mut S, _, tx| {

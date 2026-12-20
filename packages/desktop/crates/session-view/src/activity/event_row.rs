@@ -678,7 +678,7 @@ fn subagent_tile<S: TimelineHost>(
     };
     let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
     let model = resolved.as_deref().and_then(|c| s.subagent_model_ref(c));
-    let can_open = s.can_open_subagent();
+    let can_open = resolved.is_some() && s.can_open_subagent();
     let (mut line, press) = subagent_tile_inner(p, session, e, call_data, opts, model, resolved, can_open);
     if let Some((child, title)) = press {
         line = line.on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref()));
