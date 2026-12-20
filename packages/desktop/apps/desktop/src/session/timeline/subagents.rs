@@ -144,6 +144,13 @@ pub fn chip(host: &App, p: &Pal, key: &str, label: String, open: bool) -> El {
     opencode_feature_subagents::chip_with_knobs(&host.diag.knobs, p, key, label, open)
 }
 
+pub(crate) fn fallback_visual_tag(s: &App, id: &str) -> u8 {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { let _ = (s, id); 0 }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if split::ready_module(s).is_some() { 0 } else { split::lazy::fallback_visual_tag(s, id) }
+}
+
 pub fn counts(s: &App, id: &str) -> (usize, usize, usize) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().counts)(s, id) }

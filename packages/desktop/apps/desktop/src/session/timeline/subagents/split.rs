@@ -387,8 +387,9 @@ pub(super) mod lazy {
     }
 
     fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
-        let (changed, settled, need_later) = {
+        let (changed, settled, need_later, left_failed) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
+            let was_failed = st.phase.is_failed();
             let slot_stale = slot_failed_stale(&st.slot) == Some(true);
             let is_stale = matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_stale;
             if !is_stale { st.lazy.explicit_request |= explicit; }
@@ -412,9 +413,10 @@ pub(super) mod lazy {
                     None => need_later = true,
                 }
             }
-            (changed, st.slot.value().is_some() || st.slot.is_failed(), need_later)
+            (changed, st.slot.value().is_some() || st.slot.is_failed(), need_later, was_failed && !st.phase.is_failed())
         };
         if changed { s.kernel.slots.touch(&SUBAGENTS_SPLIT); }
+        if left_failed { touch_shells(s); }
         if need_later { schedule_poll_now(s); }
         else if let Some(tx) = tx {
             if settled { let _polled = poll(s, tx); } else { sync_wake_timer(s, tx.clock()); if changed { wake_app(s); } }
@@ -503,9 +505,17 @@ pub(super) mod lazy {
                 .filter(|info| info.parent.as_deref() == Some(id) && running.iter().any(|r| s.descends(r, info.id.as_str())))
                 .count()
         };
-        let (jobs, shells) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT)
-            .map_or((0, 0), |st| st.lazy.pending_sync.counts_for_session(s, id));
-        (subs, jobs, shells)
+        let (extra_subs, jobs, shells) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT)
+            .map_or((0, 0, 0), |st| st.lazy.pending_sync.counts_for_session(s, id));
+        (subs + extra_subs, jobs, shells)
+    }
+
+    pub(in super::super) fn fallback_visual_tag(s: &App, id: &str) -> u8 {
+        let Some(st) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT) else { return 0 };
+        let open = u8::from(modal_for_session(s, id));
+        let (failed, stale) = match st.phase { LoadPhase::Failed { stale } => (1u8, u8::from(stale)), _ => (0, 0) };
+        let anchor_only = u8::from(open != 0 && live_fallback_counts(s, id) == (0, 0, 0));
+        1 | (open << 1) | (failed << 2) | (stale << 3) | (anchor_only << 4)
     }
 
     pub(in super::super) fn fallback_counts(s: &App, id: &str) -> (usize, usize, usize) {
@@ -705,7 +715,8 @@ pub(super) mod lazy {
                 step.changed || step.dropped_active
             }
             Outcome::Failed { stale, dropped, show_toast } => {
-                if dropped { crate::pill_menu::close(s, PillMenu::Activity); touch_shells(s); }
+                if dropped { crate::pill_menu::close(s, PillMenu::Activity); }
+                if dropped || step.changed { touch_shells(s); }
                 if show_toast { toast_load_failure(s, SURFACE_NAME, stale); }
                 step.changed || step.dropped_active
             }

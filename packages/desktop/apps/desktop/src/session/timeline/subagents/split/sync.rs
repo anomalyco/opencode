@@ -54,7 +54,7 @@ pub(super) struct MarkInput {
 }
 
 enum RawMark { Set, Clear, Delete, Ignore }
-enum BufferedEvent { Shell { ty: String, data: Value }, Job { ty: String, data: Value } }
+enum BufferedEvent { Shell { ty: String, data: Value, dir: Option<String> }, Job { ty: String, data: Value } }
 
 pub(super) struct ServerSync {
     server: ServerKey,
@@ -66,6 +66,7 @@ pub(super) struct ServerSync {
     events: VecDeque<BufferedEvent>,
     active_shells: Vec<(String, String)>,
     active_jobs: Vec<(String, String)>,
+    active_subagents: Vec<(String, String, String)>,
     marks: BTreeMap<String, bool>,
 }
 
@@ -74,7 +75,7 @@ impl ServerSync {
         Self {
             server, token, base, list_all_jobs: false, list_job_sessions: Vec::new(),
             list_shell_dirs: Vec::new(), events: VecDeque::new(), active_shells: Vec::new(),
-            active_jobs: Vec::new(), marks: BTreeMap::new(),
+            active_jobs: Vec::new(), active_subagents: Vec::new(), marks: BTreeMap::new(),
         }
     }
 
@@ -87,7 +88,7 @@ impl ServerSync {
             || !self.events.is_empty() || !self.marks.is_empty()
     }
 
-    fn has_active(&self) -> bool { !self.active_shells.is_empty() || !self.active_jobs.is_empty() }
+    fn has_active(&self) -> bool { !self.active_shells.is_empty() || !self.active_jobs.is_empty() || !self.active_subagents.is_empty() }
     fn is_empty(&self) -> bool { !self.has_replayable() && !self.has_active() }
 
     fn clear_replayable(&mut self) {
@@ -134,15 +135,26 @@ impl PendingSync {
         dropped_active
     }
 
-    pub(super) fn counts_for_session(&self, s: &App, session_id: &str) -> (usize, usize) {
+    pub(super) fn counts_for_session(&self, s: &App, session_id: &str) -> (usize, usize, usize) {
         let server = s.checkout.active_untracked();
         let token = s.server_jobs_token();
         let base = current_base(s);
         let Some(entry) = self.servers.iter().find(|e| e.server == *server && e.matches_identity(&token, base)) else {
-            return (0, 0);
+            return (0, 0, 0);
         };
         let owns = |sid: &str| sid == session_id || (!sid.is_empty() && s.descends(sid, session_id));
+        let running = Tracked::untracked(&s.running);
+        let extra_subs = entry.active_subagents.iter().filter(|(_, sid, child)| {
+            let belongs = owns(sid) || (!child.is_empty() && child != session_id && s.descends(child, session_id));
+            if !belongs { return false; }
+            let already_counted = !child.is_empty()
+                && s.session_untracked(child.as_str()).is_some()
+                && s.descends(child.as_str(), session_id)
+                && running.iter().any(|r| s.descends(r, child.as_str()));
+            !already_counted
+        }).count();
         (
+            extra_subs,
             entry.active_jobs.iter().filter(|(_, sid)| owns(sid)).count(),
             entry.active_shells.iter().filter(|(_, sid)| owns(sid)).count(),
         )
@@ -186,7 +198,7 @@ fn is_resident_child(s: &App, id: &str) -> bool {
         && s.session_untracked(id).is_some_and(|i| i.parent.is_some())
 }
 
-fn session_fail_bounds(s: &App, id: &str) -> (Option<&str>, Option<i64>) {
+fn session_fail_bounds<'a>(s: &'a App, id: &str) -> (Option<&'a str>, Option<i64>) {
     let info = s.session_untracked(id);
     (info.and_then(SessionInfo::revert), info.and_then(|i| i.busy.get()))
 }
@@ -301,6 +313,24 @@ fn remove_key(list: &mut Vec<(String, String)>, id: &str) -> bool {
     true
 }
 
+fn upsert_subagent_capped(list: &mut Vec<(String, String, String)>, id: &str, session: &str, child: &str) -> (bool, bool) {
+    if let Some((_, cur_sid, cur_child)) = list.iter_mut().find(|(k, ..)| k == id) {
+        if cur_sid == session && cur_child == child { return (false, false); }
+        cur_sid.clear(); cur_sid.push_str(session);
+        cur_child.clear(); cur_child.push_str(child);
+        return (false, true);
+    }
+    if list.len() >= MAX_PENDING_ACTIONS { list.remove(0); }
+    list.push((id.to_owned(), session.to_owned(), child.to_owned()));
+    (true, true)
+}
+
+fn remove_subagent_key(list: &mut Vec<(String, String, String)>, id: &str) -> bool {
+    let Some(pos) = list.iter().position(|(k, ..)| k == id) else { return false };
+    list.swap_remove(pos);
+    true
+}
+
 fn insert_mark(marks: &mut BTreeMap<String, bool>, id: String, failed: bool) {
     if marks.contains_key(&id) { marks.insert(id, failed); return; }
     if marks.len() >= MAX_FAILED_MARKS {
@@ -341,22 +371,27 @@ fn note_job_active(e: &mut ServerSync, data: &Value, out: &mut SyncOutcome) {
                 out.pill_changed |= ins;
                 out.distinct_activity |= ins;
             }
-            JobKind::Subagent { .. } => out.distinct_activity = true,
+            JobKind::Subagent { child_session_id, .. } => {
+                let (is_new, changed) = upsert_subagent_capped(&mut e.active_subagents, &info.id, &info.session_id, child_session_id);
+                out.distinct_activity |= is_new;
+                out.pill_changed |= changed;
+            }
             _ => {}
         }
     } else {
         out.pill_changed |= remove_key(&mut e.active_jobs, &info.id);
+        out.pill_changed |= remove_subagent_key(&mut e.active_subagents, &info.id);
         if let JobKind::Shell { shell_id, .. } = &info.kind {
             out.pill_changed |= remove_key(&mut e.active_shells, shell_id);
         }
     }
 }
 
-fn note_evicted(e: &mut ServerSync, evicted: Option<BufferedEvent>, fallback_dir: Option<String>) {
+fn note_evicted(e: &mut ServerSync, evicted: Option<BufferedEvent>) {
     match evicted {
         Some(BufferedEvent::Job { .. }) => { e.list_all_jobs = true; e.list_job_sessions.clear(); }
-        Some(BufferedEvent::Shell { .. }) => if let Some(dir) = fallback_dir { let _added = push_unique_capped(&mut e.list_shell_dirs, &dir); },
-        None => {}
+        Some(BufferedEvent::Shell { dir: Some(dir), .. }) => { let _added = push_unique_capped(&mut e.list_shell_dirs, &dir); }
+        Some(BufferedEvent::Shell { dir: None, .. }) | None => {}
     }
 }
 
@@ -375,8 +410,9 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
         }
         SyncOp::ResetJobs => {
             if let Some(e) = pending.find_mut(&input.server, &input.token, input.base.as_deref()) {
-                out.pill_changed = !e.active_jobs.is_empty();
+                out.pill_changed = !e.active_jobs.is_empty() || !e.active_subagents.is_empty();
                 e.active_jobs.clear();
+                e.active_subagents.clear();
                 e.list_all_jobs = false;
                 e.list_job_sessions.clear();
                 e.events.retain(|ev| !matches!(ev, BufferedEvent::Job { .. }));
@@ -427,14 +463,14 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
         }
         SyncOp::ShellEvent(ty, data) => {
             note_shell_active(e, ty, data, &mut out);
-            let evicted = push_bounded(&mut e.events, BufferedEvent::Shell { ty: ty.to_owned(), data: data.clone() });
-            note_evicted(e, evicted, input.fallback_dir);
+            let evicted = push_bounded(&mut e.events, BufferedEvent::Shell { ty: ty.to_owned(), data: data.clone(), dir: input.fallback_dir });
+            note_evicted(e, evicted);
             out.wants_load = true;
         }
         SyncOp::JobEvent(ty, data) => {
             note_job_active(e, data, &mut out);
             let evicted = push_bounded(&mut e.events, BufferedEvent::Job { ty: ty.to_owned(), data: data.clone() });
-            note_evicted(e, evicted, input.fallback_dir);
+            note_evicted(e, evicted);
             out.wants_load = true;
         }
         SyncOp::ListAllJobs | SyncOp::ListShell(_) | SyncOp::ForgetShells | SyncOp::ResetJobs => {}
@@ -481,7 +517,7 @@ fn replay_entry(s: &mut App, m: SubagentsModule, entry: ServerSync) -> bool {
     for dir in &entry.list_shell_dirs { (m.shells_list)(s, dir); replayed = true; }
     for ev in entry.events {
         match ev {
-            BufferedEvent::Shell { ty, data } => replayed |= (m.shells_event)(s, &ty, &data),
+            BufferedEvent::Shell { ty, data, .. } => replayed |= (m.shells_event)(s, &ty, &data),
             BufferedEvent::Job { ty, data } => replayed |= (m.jobs_event)(s, &ty, &data),
         }
     }
