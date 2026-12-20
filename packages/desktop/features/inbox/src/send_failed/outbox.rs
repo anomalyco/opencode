@@ -325,6 +325,30 @@ pub fn enqueue_prompt_first(host: &mut dyn SendFailedHost, sent: Sent, write: Wr
     enqueue_prompt_as(host, sent, write, false, true)
 }
 
+/// Allocates a `seq` strictly before `next` and strictly after `prev` (if any). Returns
+/// `(seq, true)` when `next - prev <= 1`, signaling that entries from `next` onward must shift by
+/// `+1024` and be re-persisted.
+pub fn allocate_seq_between(prev: Option<i64>, next: i64) -> (i64, bool) {
+    match prev {
+        None => (next.saturating_sub(1024), false),
+        Some(prev) if next.saturating_sub(prev) > 1 => (prev + (next - prev) / 2, false),
+        Some(prev) => (prev.saturating_add(512), true),
+    }
+}
+
+/// Appends `new_id` to `op`'s `SendFirst.after` anchor list when `op` is an earlier queue-first
+/// entry now ordered behind `new_seq`, returning `true` when `op` changed.
+pub fn record_first_after(op: &mut Operation, seq: i64, new_seq: i64, new_id: &str) -> bool {
+    if seq > new_seq
+        && let Some(after) = op.first_after_mut()
+        && !after.iter().any(|id| id == new_id)
+    {
+        after.push(new_id.to_owned());
+        return true;
+    }
+    false
+}
+
 /// Computes a durable `seq` strictly before the earliest non-terminal queued follow-up for
 /// `session` (and strictly after any earlier entry such as a steer or another session's prompt).
 /// Returns `(seq, bumped_ids)` where any `bumped_ids` had their `seq` shifted and must be re-put.
@@ -340,21 +364,17 @@ fn seq_before_queued(sent: &mut [Sent], session: &str, exclude: Option<&str>) ->
     let Some(at) = pos else {
         return (store::next_seq(), Vec::new());
     };
-    let next_seq = sent[at].seq;
-    let prev_seq = at.checked_sub(1).map(|i| sent[i].seq);
-    match prev_seq {
-        None => (next_seq.saturating_sub(1024), Vec::new()),
-        Some(prev) if next_seq - prev > 1 => (prev + (next_seq - prev) / 2, Vec::new()),
-        Some(prev) => {
-            let mut bumped = Vec::new();
-            for s in &mut sent[at..] {
-                s.seq = s.seq.saturating_add(1024);
-                s.row = store::Row::None;
-                bumped.push(s.id.clone());
-            }
-            (prev.saturating_add(512), bumped)
-        }
+    let (seq, bump) = allocate_seq_between(at.checked_sub(1).map(|i| sent[i].seq), sent[at].seq);
+    if !bump {
+        return (seq, Vec::new());
     }
+    let mut bumped = Vec::new();
+    for s in &mut sent[at..] {
+        s.seq = s.seq.saturating_add(1024);
+        s.row = store::Row::None;
+        bumped.push(s.id.clone());
+    }
+    (seq, bumped)
 }
 
 fn persist_ids(host: &mut dyn SendFailedHost, ids: Vec<String>) {
@@ -389,12 +409,9 @@ fn enqueue_prompt_as(host: &mut dyn SendFailedHost, mut sent: Sent, write: Write
         for other in &mut host.unsent_mut().sent {
             if other.journaled
                 && other.session == sent.session
-                && other.seq > seq
                 && !matches!(other.phase, Phase::Accepted | Phase::Failed { .. })
-                && let Some(after) = other.operation.first_after_mut()
-                && !after.contains(&sent.id)
+                && record_first_after(&mut other.operation, other.seq, seq, &sent.id)
             {
-                after.push(sent.id.clone());
                 ids.push(other.id.clone());
             }
         }

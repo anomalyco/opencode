@@ -376,7 +376,7 @@ pub(crate) mod fallback {
     use std::hash::{Hash, Hasher};
     use std::ops::Range;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use opencode_feature_inbox::send_failed::Sent;
     use opencode_i18n::t;
@@ -403,19 +403,6 @@ pub(crate) mod fallback {
         pub(crate) persist_failed: Arc<AtomicBool>,
     }
 
-    pub(crate) fn next_outbox_seq() -> i64 {
-        static LAST: AtomicI64 = AtomicI64::new(0);
-        let now = opencode_platform::wall_ms().saturating_mul(1000);
-        let mut last = LAST.load(Ordering::Relaxed);
-        loop {
-            let next = now.max(last.saturating_add(1024));
-            match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => return next,
-                Err(seen) => last = seen,
-            }
-        }
-    }
-
     pub(crate) fn write_to_operation(w: &Write, first: bool) -> Option<Operation> {
         let op = match w {
             Write::Send { .. } => Operation::Send,
@@ -435,7 +422,7 @@ pub(crate) mod fallback {
         mut snapshot: Sent,
         op: Operation,
         clear_documents: Vec<(String, u64)>,
-        on_err: impl FnOnce(String) + Send + 'static,
+        on_done: impl FnOnce(bool) + Send + 'static,
     ) -> PersistHandle {
         let op_json = serde_json::to_string(&op).unwrap_or_else(|_| "\"Send\"".into());
         let why = snapshot.why().to_owned();
@@ -457,11 +444,11 @@ pub(crate) mod fallback {
             put
         });
         let done: opencode_storage::Done = Box::new(move |res| match res {
-            Ok(()) => {}
+            Ok(()) => on_done(true),
             Err(e) => {
                 opencode_kernel::diag_eprintln!("opencode-rune: outbox row {row_id} not saved: {e}");
                 p_err.store(true, Ordering::Release);
-                on_err(e.to_string());
+                on_done(false);
             }
         });
         crate::storage::with_storage(move |storage| storage.outbox().put(build, Some(done)));
@@ -565,6 +552,20 @@ pub(crate) mod fallback {
         h.finish()
     }
 
+    pub(crate) fn start_target_fingerprint(s: &App) -> u64 {
+        let mut h = FxHasher::default();
+        let creates = s.draft_creates();
+        (creates, s.draft_dir(), s.composer_directory(), s.draft_base()).hash(&mut h);
+        if creates && let Some(project) = s.draft_project() {
+            (true, project.id.as_str(), project.directory.as_str()).hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        let (agent, model) = crate::pickers::PickerHost::picked_choice(s);
+        (agent, model).hash(&mut h);
+        h.finish()
+    }
+
     fn composer_empty(s: &App) -> bool {
         s.composer.text.is_empty()
             && !s.composer_ext.attach.any()
@@ -651,9 +652,9 @@ pub(crate) mod fallback {
         let inner = match phase {
             LoadPhase::Failed { stale } => {
                 let (status, key, label, handler) = if stale {
-                    ("Update ready", "inbox-split-reload", t!("rune.plugins.reload"), on_reload)
+                    (t!("plugin.browser.failed.generic.description"), "inbox-split-reload", t!("rune.plugins.reload"), on_reload)
                 } else {
-                    ("Couldn't load queue", "inbox-split-retry", t!("common.retry"), on_retry)
+                    (t!("rune.queue.changeFailed"), "inbox-split-retry", t!("common.retry"), on_retry)
                 };
                 row().key("queue-split-failed").role("status").label_static(status).w_full().h(33.0).px(10.0).gap(8.0).center_y()
                     .child(text(status).font(UI_SMALL).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate_fade())
@@ -671,9 +672,9 @@ pub(crate) mod fallback {
         match phase {
             LoadPhase::Failed { stale } => {
                 let (status, key, label, handler) = if stale {
-                    ("Update ready", "inbox-footer-reload", t!("rune.plugins.reload"), on_reload)
+                    (t!("plugin.browser.failed.generic.description"), "inbox-footer-reload", t!("rune.plugins.reload"), on_reload)
                 } else {
-                    ("Couldn't load", "inbox-footer-retry", t!("common.retry"), on_retry)
+                    (t!("rune.send.failed"), "inbox-footer-retry", t!("common.retry"), on_retry)
                 };
                 Some(with_prefixed_key("send-status-", id, |k| row().key(k)).h(20.0).gap(8.0).center_y()
                     .child(text(status).font(UI_SMALL).color(p.faint)).child(action_button(p, key, label, handler)))
@@ -696,7 +697,7 @@ pub(crate) mod fallback {
         let shown = match tier { 0 => return None, 2 => labels, _ => Vec::new() };
         let hint = row().key("alternate-delivery").role("button").label_static(word).h(24.0).px(6.0).mr(10.0).gap(6.0)
             .center_y().radius(4.0).hover(p.hover).press(p.pressed).transition(Transition::opacity())
-            .on_press(|s: &mut H, tx: &mut Tx| QueueHost::submit_alternate(s, tx))
+            .on_press(H::submit_alternate)
             .child(text(word).font(UI_MED).color(p.faint))
             .children((!shown.is_empty()).then(|| opencode_ui::keycap::chord(p, &shown, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row)));
         Some(if has_queue {

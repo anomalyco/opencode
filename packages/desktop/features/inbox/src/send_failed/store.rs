@@ -400,7 +400,7 @@ fn read_op(server: &str, adopt_urls: &[String], adopt_default_hash: bool, window
 
 /// Orders a server's prompts across launches: later than any stored before, with headroom for
 /// queue-first prompts inserted ahead of waiting entries.
-pub(super) fn next_seq() -> i64 {
+pub fn next_seq() -> i64 {
     static LAST: AtomicI64 = AtomicI64::new(0);
     let now = opencode_platform::wall_ms().saturating_mul(1000);
     let mut last = LAST.load(Ordering::Relaxed);
