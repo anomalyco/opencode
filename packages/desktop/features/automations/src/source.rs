@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use opencode_kit::client::{AutomationEndpoint, Server};
 use opencode_kit::model::AutomationInfo;
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 mod entries;
 mod landed;
@@ -22,16 +22,17 @@ pub use entries::{
 };
 pub use mutate::{MutatePhase, Operation, apply_edit, fixture_edit, is_running, mutate, seed_fixture, send_edit};
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
-use state::{FetchEvent, WakeEvent, fetch_would_change, step_fetch, step_wake};
+use state::{FetchEvent, WakeEffect, WakeEvent, fetch_would_change, step_fetch, step_wake};
 
 const RUNNING_INTERVAL_SECS: f64 = 1.0;
 const OPEN_INTERVAL_SECS: f64 = 5.0;
-const BG_INTERVAL_SECS: f64 = 30.0;
+const POLL_WAKE_KEY: WakeKey = WakeKey::new(0x6175_746f_706f_6c6c);
 
-/// Input version stamp gating open and background Automations polling.
+/// Input version stamp gating Automations polling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PollStamp {
     open: bool,
+    active: bool,
     inputs: PollInputs,
     locale: usize,
 }
@@ -281,8 +282,10 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
     };
 
     let open = s.is_automations_open();
+    let active = open && tx.window_visible();
     let stamp_now = |s: &dyn AutomationsHost| PollStamp {
         open,
+        active,
         inputs: s.poll_inputs(open),
         locale: opencode_i18n::I18N.locale_untracked(),
     };
@@ -299,10 +302,22 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
             prev_stamp.is_some_and(|p| (!p.open && open) || p.inputs.sidecar != stamp.inputs.sidecar);
         let check_sessions =
             prev_stamp.is_none_or(|p| !p.open || p.inputs.sessions != stamp.inputs.sessions);
-        // The visibility bit in PollStamp invalidates the projection on every reopen.
-        // Hidden list and command results still update the source rows and capabilities above.
+        // Preserve a pre-selected entry (e.g. `open_by_id` from Session details) until the
+        // initial or revalidating list fetch resolves instead of clearing it against empty rows.
+        let defer_selection = !st.fixture_mode
+            && st.selected.is_some()
+            && st.servers.values().all(|srv| srv.rows.is_empty())
+            && st.servers.values().any(|srv| {
+                matches!(
+                    srv.phase,
+                    FetchPhase::Idle | FetchPhase::Pending | FetchPhase::PendingRevalidate
+                ) || (revalidate && fetch_would_change(srv.phase, FetchEvent::Revalidate))
+            });
+        // The open/active bits in PollStamp invalidate the projection on reopen and resume
+        // polling when a hidden, minimized, or occluded window becomes visible again.
+        // In-flight list, command, mutation, and edit results still land above while closed.
         (
-            open && (stamp_changed || changed),
+            open && !defer_selection && (stamp_changed || changed),
             check_sessions,
             st.fixture_mode,
             revalidate,
@@ -315,7 +330,9 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
     if fixture_mode {
         let next_stamp = stamp_now(s);
         let st = s.automations_untracked();
-        st.wake.set(PollWake::Idle);
+        if matches!(st.wake.replace(PollWake::Idle), PollWake::Armed { .. }) {
+            tx.cancel_wake(POLL_WAKE_KEY);
+        }
         st.poll_stamp.set(Some(next_stamp));
         return changed;
     }
@@ -332,28 +349,28 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let listed = listed.unwrap_or_else(|| s.listed_servers());
-    // Poll faster while a run is in progress so its output appears soon after it finishes (`opencode#68521`).
-    // In the background, leave zero-row servers quiet until `/automation` is confirmed offered.
+    // Poll only while Automations is open in a visible window; poll faster while a run is in
+    // progress so its output appears soon after it finishes (`opencode#68521`).
     let refresh_window = |srv: &ServerState| -> Option<(f64, f64)> {
-        let offered = srv.commands.values().any(|c| *c == CmdOffer::Offered);
-        let interval = if open && srv.rows.iter().any(|r| r.running) {
+        if !active {
+            return None;
+        }
+        let interval = if srv.rows.iter().any(|r| r.running) {
             RUNNING_INTERVAL_SECS
-        } else if open {
-            OPEN_INTERVAL_SECS
         } else {
-            BG_INTERVAL_SECS
+            OPEN_INTERVAL_SECS
         };
         match srv.phase {
-            FetchPhase::Loaded { last_at } if open || !srv.rows.is_empty() || offered => {
+            FetchPhase::Loaded { last_at } | FetchPhase::Failed { last_at } => {
                 Some((last_at, interval))
             }
-            FetchPhase::Failed { last_at } if open || offered => Some((last_at, interval)),
             _ => None,
         }
     };
     let is_due = |srv: &ServerState| {
-        matches!(srv.phase, FetchPhase::Idle)
-            || refresh_window(srv).is_some_and(|(last_at, interval)| now - last_at >= interval)
+        active
+            && (matches!(srv.phase, FetchPhase::Idle)
+                || refresh_window(srv).is_some_and(|(last_at, interval)| now - last_at >= interval))
     };
 
     let active_srv = s.active_server().clone();
@@ -395,6 +412,9 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
         .flatten();
 
     let probe_action = |key: &ServerKey, srv: &ServerState| -> (Option<String>, Option<f64>) {
+        if !active {
+            return (None, None);
+        }
         let mut wait: Option<f64> = None;
         let check = |d: &str, wait: &mut Option<f64>| match srv.commands.get(d) {
             None => Some(d.to_owned()),
@@ -604,24 +624,29 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
     }
 
     // Arm at most one wake for the earliest server that will actually become due next.
-    let want_due = s
-        .automations_untracked()
-        .servers
-        .iter()
-        .filter_map(|(k, srv)| {
-            let list_due = refresh_window(srv).map(|(last_at, interval)| last_at + interval);
-            let cmd_due = probe_action(k, srv).1;
-            match (list_due, cmd_due) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            }
-        })
-        .reduce(f64::min);
+    let want_due = if active {
+        s.automations_untracked()
+            .servers
+            .iter()
+            .filter_map(|(k, srv)| {
+                let list_due = refresh_window(srv).map(|(last_at, interval)| last_at + interval);
+                let cmd_due = probe_action(k, srv).1;
+                match (list_due, cmd_due) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            })
+            .reduce(f64::min)
+    } else {
+        None
+    };
     let next_stamp = (!spawn_failed).then(|| stamp_now(s));
     let st = s.automations_untracked();
     let mut wake = st.wake.get();
-    if let Some(due) = step_wake(&mut wake, WakeEvent::Sync { now, want_due }) {
-        tx.wake_at(due);
+    match step_wake(&mut wake, WakeEvent::Sync { now, want_due }) {
+        WakeEffect::None => {}
+        WakeEffect::Arm(due) => tx.wake_at_key(POLL_WAKE_KEY, due),
+        WakeEffect::Cancel => tx.cancel_wake(POLL_WAKE_KEY),
     }
     st.wake.set(wake);
     st.poll_stamp.set(next_stamp);
