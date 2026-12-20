@@ -59,8 +59,6 @@ enum PendingSettingsAction {
     OpenAt(pages::Page),
     OpenPage(pages::Page),
     OpenOnServer { server: ServerKey, page: pages::Page },
-    /// Settings › Orchestrator on `server`, its worker menu open once the page is laid out.
-    OrchestratorWorker(ServerKey),
     OpenFromToggle,
     EditProject(String),
     Reveal(Box<search::Entry>),
@@ -91,7 +89,6 @@ pub(crate) struct SettingsModule {
     pub(crate) open_settings_at: fn(&mut App, pages::Page),
     pub(crate) open_settings_page: fn(&mut App, pages::Page, &mut Tx),
     pub(crate) open_settings_on_server_tx: fn(&mut App, ServerKey, pages::Page, &mut Tx),
-    pub(crate) open_orchestrator_worker: fn(&mut App, ServerKey, &mut Tx),
     pub(crate) toggle_settings: fn(&mut App, &mut Tx),
     pub(crate) close_settings: fn(&mut App),
     pub(crate) back_to_app: fn(&mut App, &mut Tx),
@@ -142,7 +139,7 @@ impl SettingsSplit {
 pub(crate) async fn load_settings_module() -> SettingsModule {
     SettingsModule {
         render_page: |s, p, sz| page(s, p, sz),
-        poll_search_and_models: |s, tx| search::poll(s, tx) | pages::models::poll(s, tx),
+        poll_search_and_models: |s, tx| search::poll(s, tx) | pages::models::poll(s, tx) | pages::orchestrator::poll(s, tx),
         poll_servers_unavailable: |s, tx| pages::servers::unavailable::poll(s, tx),
         poll_worktrees: |s, tx| pages::worktrees::poll(s, tx),
         poll_project: |s, tx| pages::project::poll(s, tx),
@@ -154,10 +151,6 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         open_settings_at: |s, pg| open_settings_at(s, pg),
         open_settings_page: |s, pg, tx| pages::open_page(s, pg, tx),
         open_settings_on_server_tx: |s, srv, pg, tx| open_settings_on_server_tx(s, srv, pg, tx),
-        open_orchestrator_worker: |s, srv, tx| {
-            open_settings_on_server_tx(s, srv, pages::Page::Orchestrator, tx);
-            pages::orchestrator::open_menu_when_shown::<App>(tx, 0);
-        },
         toggle_settings: |s, tx| toggle_settings(s, tx),
         close_settings: |s| close_settings(s),
         back_to_app: |s, tx| back_to_app(s, tx),
@@ -451,10 +444,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 (m.open_settings_on_server_tx)(s, server, pg, tx);
                 page_initialized = true;
             }
-            PendingSettingsAction::OrchestratorWorker(server) => {
-                (m.open_orchestrator_worker)(s, server, tx);
-                page_initialized = true;
-            }
             PendingSettingsAction::OpenFromToggle => {
                 (m.open_settings_at)(s, pages::Page::General);
                 on_toggle_settings_opened_app(s, tx);
@@ -505,12 +494,6 @@ pub(crate) fn open_settings_on_server(s: &mut App, server: ServerKey, pg: pages:
     if let Some(m) = ready_module(s) { (m.open_settings_on_server_tx)(s, server, pg, tx); return; }
     begin_open_deferred(s, pg.clone(), Some(server.clone()), tx.focused().map(str::to_owned));
     enqueue_and_start(s, PendingSettingsAction::OpenOnServer { server, page: pg }, Some(tx));
-}
-
-pub(crate) fn open_orchestrator_worker(s: &mut App, server: ServerKey, tx: &mut Tx) {
-    if let Some(m) = ready_module(s) { (m.open_orchestrator_worker)(s, server, tx); return; }
-    begin_open_deferred(s, pages::Page::Orchestrator, Some(server.clone()), tx.focused().map(str::to_owned));
-    enqueue_and_start(s, PendingSettingsAction::OrchestratorWorker(server), Some(tx));
 }
 
 pub(crate) fn edit_project_app(s: &mut App, dir: &str, tx: &mut Tx) {

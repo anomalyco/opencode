@@ -36,10 +36,12 @@ impl SeqItem for WireAgent {
 }
 
 strict_map!('de, WireAgent, WireAgent(None), |map| {
-    let (mut id, mut model, mut worker) = (None, String::new(), None);
+    let (mut id, mut model, mut worker, mut shown) = (None, String::new(), None, true);
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "id" => id = map.next_value::<StrictLenientString>()?.0,
+            "hidden" => shown &= map.next_value::<StrictLenientBool>()?.0 != Some(true),
+            "mode" => shown &= map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() != Some("subagent"),
             "model" => model = map.next_value::<WireModelValue>()?.0,
             "experimental" => worker = map.next_value::<WireExperimental>()?.0,
             _ => {
@@ -47,7 +49,8 @@ strict_map!('de, WireAgent, WireAgent(None), |map| {
             }
         }
     }
-    if id.as_deref() != Some(AGENT) {
+    // As the composer's agent list (`parse_stream.rs`) skips hidden agents and subagents.
+    if !shown || id.as_deref() != Some(AGENT) {
         return Ok(WireAgent(None));
     }
     Ok(WireAgent(Some(Agent { model: non_empty(model), worker: worker.and_then(non_empty) })))

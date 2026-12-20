@@ -3,7 +3,7 @@
 //! and given its worker by `agents.orchestrator.experimental.subagent_model`. The page is in the
 //! rail while the server lists the agent, as Roles is while Model roles is on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_i18n::t;
@@ -16,7 +16,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
 use rune::{Align, Color, El, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{Page, header_with, page_with, revealable};
 use crate::host::SettingsHost;
@@ -119,6 +119,10 @@ pub struct State {
     pub by_server: HashMap<ServerKey, Snapshot>,
     pub save: Save,
     pub worker_save: Option<WorkerSave>,
+    /// A toast's Choose worker model: the menu opens once Settings shows the page.
+    pub menu_requested: bool,
+    /// Servers this window read for the ready notice (or is reading), each once.
+    pub notice_read: HashSet<ServerKey>,
     attempts: u64,
 }
 
@@ -135,7 +139,8 @@ pub enum Request {
     /// too when `agent`, for the resolved worker.
     Load { key: ServerKey, agent: bool, dir: Option<String> },
     SetEnabled { key: ServerKey, on: bool, attempt: u64 },
-    SetWorker { key: ServerKey, value: Worker, attempt: u64 },
+    /// Writes `subagent_model`: `"inherit"` or a `provider/model` reference.
+    SetWorker { key: ServerKey, reference: String, attempt: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -177,9 +182,14 @@ pub fn show(s: &mut dyn SettingsHost) {
 
 /// Whether Settings shows `server`'s Experimental or Orchestrator page now.
 fn shown(s: &dyn SettingsHost, server: &ServerKey) -> Option<Page> {
-    let st = s.settings_pages();
     let page = super::resolved_page(s);
-    (s.settings_open() && st.server.key == *server && matches!(page, Page::Experimental | Page::Orchestrator)).then_some(page)
+    let on = match page {
+        // Experimental isn't a per-server page: it shows the active server.
+        Page::Experimental => s.active_server_key() == *server,
+        Page::Orchestrator => s.settings_pages().server.key == *server,
+        _ => false,
+    };
+    (s.settings_open() && on).then_some(page)
 }
 
 /// The composer installed the active server's agent list: Orchestrator is there while it lists
@@ -226,13 +236,8 @@ pub async fn execute(srv: &Server, request: Request) -> Reply {
             let (outcome, agent) = set_enabled(srv, on).await;
             Reply::EnabledSaved { key, on, attempt, outcome, config: read_config(srv).await, agent }
         }
-        Request::SetWorker { key, value, attempt } => {
-            let model = match &value {
-                Worker::Automatic => Value::Null,
-                Worker::Inherit => Value::String(INHERIT.to_owned()),
-                Worker::Model(m) => Value::String(m.clone()),
-            };
-            let body = json!({ "agents": { "orchestrator": { "experimental": { "subagent_model": model } } } });
+        Request::SetWorker { key, reference, attempt } => {
+            let body = json!({ "agents": { "orchestrator": { "experimental": { "subagent_model": reference } } } });
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).await.err();
             Reply::WorkerSaved { key, attempt, failed }
         }
@@ -246,6 +251,7 @@ async fn set_enabled(srv: &Server, on: bool) -> (Result<(), SaveError>, Option<O
         return (Err(SaveError::Wire(e)), read_agent(srv, None).await);
     }
     let mut agent = None;
+    let mut overridden = 0;
     for step in 0..SETTLE_STEPS {
         if step > 0 {
             opencode_kit::async_task::sleep_async(SETTLE_STEP).await;
@@ -254,12 +260,22 @@ async fn set_enabled(srv: &Server, on: bool) -> (Result<(), SaveError>, Option<O
         if agent.as_ref().is_some_and(|a| a.is_some() == on) {
             return (Ok(()), agent);
         }
+        // The flag follows the write at once unless something else sets it: two reads that
+        // disagree with it (a step apart, past a slow reload) mean it's overridden.
+        if (step < 2 || overridden > 0) && overrides(srv, on).await {
+            overridden += 1;
+            if overridden == 2 {
+                return (Err(SaveError::Overridden), agent);
+            }
+        }
     }
-    let outcome = match srv.flags(None).await {
-        FlagsOutcome::Loaded { flags, .. } if (flags.get(AGENT).copied() == Some(true)) != on => SaveError::Overridden,
-        _ => SaveError::Unchanged,
-    };
+    let outcome = if overrides(srv, on).await { SaveError::Overridden } else { SaveError::Unchanged };
     (Err(outcome), agent)
+}
+
+/// Whether the server's `orchestrator` flag disagrees with `on`.
+async fn overrides(srv: &Server, on: bool) -> bool {
+    matches!(srv.flags(None).await, FlagsOutcome::Loaded { flags, .. } if (flags.get(AGENT).copied() == Some(true)) != on)
 }
 
 async fn read_config(srv: &Server) -> Option<Snapshot> {
@@ -451,9 +467,9 @@ fn pick(s: &mut dyn SettingsHost, id: &str) {
     if !s.can_write() {
         return;
     }
-    let value = match id.strip_prefix("m/") {
-        Some(reference) => Worker::Model(reference.to_owned()),
-        None => Worker::Inherit,
+    let (value, reference) = match id.strip_prefix("m/") {
+        Some(reference) => (Worker::Model(reference.to_owned()), reference.to_owned()),
+        None => (Worker::Inherit, INHERIT.to_owned()),
     };
     let key = s.settings_pages().server.key.clone();
     let st = &mut s.settings_pages_mut().orchestrator;
@@ -463,14 +479,14 @@ fn pick(s: &mut dyn SettingsHost, id: &str) {
     if snap.worker == value || (value == Worker::Inherit && same_as_main(snap)) {
         return;
     }
-    let previous = std::mem::replace(&mut snap.worker, value.clone());
+    let previous = std::mem::replace(&mut snap.worker, value);
     let previous = match st.worker_save.take() {
         Some(save) if save.server == key => save.previous,
         _ => previous,
     };
     let attempt = st.next_attempt();
     st.worker_save = Some(WorkerSave { server: key.clone(), attempt, previous });
-    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::SetWorker { key, value, attempt }) });
+    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::SetWorker { key, reference, attempt }) });
 }
 
 /// Opens the worker menu on the Orchestrator page.
@@ -484,6 +500,19 @@ pub fn open_menu<H: SettingsHost + PopupHost + 'static>(s: &mut H, tx: &mut Tx) 
         tx.instant();
         pick(s, id);
     });
+}
+
+/// Opens the worker menu a toast asked for ([`State::menu_requested`]) once Settings is open,
+/// from the Settings chunk's poll so the menu's code stays in it.
+pub fn poll<H: SettingsHost + PopupHost + 'static>(s: &mut H, tx: &mut Tx) -> bool {
+    if !s.settings_pages().orchestrator.menu_requested {
+        return false;
+    }
+    s.settings_pages_mut().orchestrator.menu_requested = false;
+    if s.settings_open() {
+        open_menu_when_shown::<H>(tx, 0);
+    }
+    false
 }
 
 /// Opens the worker menu once the Orchestrator page that anchors it is laid out (a frame or two

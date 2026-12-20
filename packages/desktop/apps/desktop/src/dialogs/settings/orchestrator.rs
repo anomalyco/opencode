@@ -21,8 +21,8 @@ static READY_SHOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Button {
-    /// Selects Orchestrator in the composer.
-    Switch,
+    /// Selects Orchestrator in the composer, while the server is still the active one.
+    Switch(ServerKey),
     /// Opens Settings › Orchestrator for the server.
     Settings(ServerKey),
     /// Opens Settings › Orchestrator for the server with the worker menu open.
@@ -46,8 +46,9 @@ pub(crate) fn agents_changed(s: &mut App) {
     let go = model.as_deref().is_some_and(is_go);
     orchestrator::on_agents_changed(s, listed, model);
     // Only a Go user's server adds it by itself; reading its worker and config once tells.
-    if listed && go && may_introduce(s) {
-        let key = s.active_server_key();
+    let key = s.active_server_key();
+    if listed && go && may_introduce(s) && !s.settings_pages().orchestrator.notice_read.contains(&key) {
+        s.settings_pages_mut().orchestrator.notice_read.insert(key.clone());
         let dir = crate::connect::ConnectHost::agent_directory(s);
         read_for_notice(s, key, dir);
     }
@@ -88,12 +89,12 @@ pub(crate) fn loaded(s: &mut App, server: &ServerKey) {
 }
 
 /// A Switch button, where picking an agent is something this window shows.
-fn switch_button(s: &App, primary: bool) -> Option<ToastButton<DesktopToastAction>> {
+fn switch_button(s: &App, server: &ServerKey, primary: bool) -> Option<ToastButton<DesktopToastAction>> {
     if s.window.is_settings() || !s.picker_agent_enabled() {
         return None;
     }
     let label = t!("rune.toast.orchestrator.switch");
-    let action = DesktopToastAction::Orchestrator(Button::Switch);
+    let action = DesktopToastAction::Orchestrator(Button::Switch(server.clone()));
     let button = if primary { ToastButton::primary(label, action) } else { ToastButton::secondary(label, action) };
     Some(button.with_key("toast-orchestrator-switch"))
 }
@@ -106,14 +107,14 @@ pub(crate) fn ready_toast(s: &mut App, server: &ServerKey, main: &str, worker: &
         worker = orchestrator::model_name(s, worker),
     );
     let settings = ToastButton::secondary(t!("rune.toast.orchestrator.settings"), DesktopToastAction::Orchestrator(Button::Settings(server.clone())));
-    let buttons = switch_button(s, true).into_iter().chain([settings.with_key("toast-orchestrator-settings")]).collect();
+    let buttons = switch_button(s, server, true).into_iter().chain([settings.with_key("toast-orchestrator-settings")]).collect();
     show(s, Entry { buttons, ..Entry::new(t!("rune.toast.orchestrator.ready.title"), Some(description), true) }, None);
 }
 
 /// "Orchestrator is on", after turning it on without OpenCode Go: there's no worker to suggest.
 pub(crate) fn on_toast(s: &mut App, server: &ServerKey) {
     let choose = ToastButton::primary(t!("rune.toast.orchestrator.chooseWorker"), DesktopToastAction::Orchestrator(Button::ChooseWorker(server.clone())));
-    let buttons = [choose.with_key("toast-orchestrator-worker")].into_iter().chain(switch_button(s, false)).collect();
+    let buttons = [choose.with_key("toast-orchestrator-worker")].into_iter().chain(switch_button(s, server, false)).collect();
     show(s, Entry { buttons, ..Entry::new(t!("rune.toast.orchestrator.on.title"), None, true) }, None);
 }
 
@@ -137,16 +138,20 @@ pub(crate) fn changed(s: &mut App, server: &ServerKey, enabled: Option<bool>, tx
 pub fn pressed(s: &mut App, id: u64, button: Button, tx: &mut Tx) {
     crate::status_toast::dismiss_id(s, id);
     match button {
-        Button::Switch => switch(s, tx),
+        Button::Switch(server) => switch(s, &server, tx),
         Button::Settings(server) => super::split::open_settings_on_server(s, server, Page::Orchestrator, tx),
-        Button::ChooseWorker(server) => super::split::open_orchestrator_worker(s, server, tx),
+        Button::ChooseWorker(server) => {
+            s.settings_pages_mut().orchestrator.menu_requested = true;
+            super::split::open_settings_on_server(s, server, Page::Orchestrator, tx);
+        }
     }
 }
 
 /// Selects Orchestrator in a top-level session or a draft: from Settings, Home or a subagent's
 /// session it starts a new session for it rather than change what isn't shown.
-fn switch(s: &mut App, tx: &mut Tx) {
-    if s.window.is_settings() {
+fn switch(s: &mut App, server: &ServerKey, tx: &mut Tx) {
+    let listed = s.composer_ext.pickers.catalog_untracked().agents.iter().any(|a| a == orchestrator::AGENT);
+    if s.window.is_settings() || *server != s.active_server_key() || !listed {
         return;
     }
     if s.settings_open() {
