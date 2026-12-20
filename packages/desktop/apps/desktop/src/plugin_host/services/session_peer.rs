@@ -39,7 +39,7 @@ pub fn resolve_server_key(key: &str) -> ServerKey {
     }
 }
 
-pub(super) fn origin_matches_key(origin: &str, key: &ServerKey) -> bool {
+pub(crate) fn origin_matches_key(origin: &str, key: &ServerKey) -> bool {
     let norm = origin.trim_end_matches('/');
     if key.is_sidecar() {
         crate::servers::runtime::own_server().is_some_and(|s| s.base.trim_end_matches('/') == norm)
@@ -641,7 +641,7 @@ pub fn model_version(app: &App, provider: &str, model: &str) -> u64 {
     with_stack_key_parts(&[provider, ":", model], |key| model_version_with_key(app, provider, model, key))
 }
 
-struct ModelsHost;
+struct ModelsHost(Option<std::sync::Arc<str>>);
 
 impl models_binding::Service for ModelsHost {
     fn get(
@@ -650,6 +650,7 @@ impl models_binding::Service for ModelsHost {
         provider_id: String,
         model_id: String,
     ) -> JsResult<Encoded<spec::ModelInfo>> {
+        super::require_active_server(self.0.as_deref(), "Models.Get")?;
         let m = with_app("Models.Get", |app| {
             let p = &app.composer_ext.pickers.catalog;
             let has_provider = p.models.has_provider(&provider_id);
@@ -684,6 +685,7 @@ impl models_binding::Service for ModelsHost {
         // Encode directly instead of rooting a per-server `TypedVal::snapshot("models:<srv>")`
         // array in the VM heap; callers (`plugins/usage`) scan transiently and drop the list.
         let list = with_app("Models.List", |app| {
+            if !super::origin_matches_app(self.0.as_deref(), app) { return Ok(Vec::new()); }
             let p = &app.composer_ext.pickers.catalog;
             let infos = app.provider_infos(None).unwrap_or_default();
             let integrations: rustc_hash::FxHashMap<&str, &str> = infos
@@ -710,7 +712,7 @@ impl models_binding::Service for ModelsHost {
 
 pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    models_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ModelsHost))?;
+    models_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ModelsHost(vmx.half.server.clone())))?;
     let v = vmx.clone();
     method(ctx, obj, models_binding::KEY_SET_BADGES.as_str(), move |ctx, args| {
         const KEY_PROV: Key = Key::new("providerId");
@@ -721,6 +723,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
         if !window {
             return Err(JsError::runtime("Models.SetBadges is only available in the window half"));
         }
+        super::require_active_server(v.half.server.as_deref(), "Models.SetBadges")?;
         let badges = arg_val(args, 0);
         let len = ctx
             .array_len(badges)
@@ -761,6 +764,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
         if !window {
             return Err(JsError::runtime("Models.SetGoUsage is only available in the window half"));
         }
+        super::require_active_server(v.half.server.as_deref(), "Models.SetGoUsage")?;
         let go_val = arg_val(args, 0);
         let parsed = if go_val.is_nullish() {
             None

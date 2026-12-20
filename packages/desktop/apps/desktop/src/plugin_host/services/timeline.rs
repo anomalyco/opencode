@@ -158,6 +158,7 @@ pub(crate) static TIMELINE_NAV: Slot<TimelineNavSlot> = Slot::new();
 
 struct TimelineHost {
     plugin: Rc<str>,
+    server: Option<std::sync::Arc<str>>,
 }
 
 impl binding::Service for TimelineHost {
@@ -170,6 +171,7 @@ impl binding::Service for TimelineHost {
             cx::read(Dep::Routed);
         }
         let turns = with_app("Timeline.Turns", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(Vec::new()); }
             let sid =
                 session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
             if sid.is_empty() {
@@ -184,7 +186,7 @@ impl binding::Service for TimelineHost {
     fn active_message(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
         cx::read(Dep::Routed);
         cx::read(Dep::TimelineActive);
-        with_app("Timeline.ActiveMessage", |app| Ok(active_message(app)))
+        with_app("Timeline.ActiveMessage", |app| Ok(super::origin_matches_app(self.server.as_deref(), app).then(|| active_message(app)).flatten()))
     }
 
     fn scroll_to_message(
@@ -199,6 +201,7 @@ impl binding::Service for TimelineHost {
             return Ok(false);
         }
         with_app("Timeline.ScrollToMessage", |app| {
+            if !super::origin_matches_app(self.server.as_deref(), app) { return Ok(false); }
             let (server, target_sid) = if session_id.is_empty() {
                 let crate::Route::Session { server, id } = &*app.route else {
                     return Ok(false);
@@ -228,7 +231,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(TimelineHost { plugin: vmx.half.id.clone() }),
+        Rc::new(TimelineHost { plugin: vmx.half.id.clone(), server: vmx.half.server.clone() }),
     )?;
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
