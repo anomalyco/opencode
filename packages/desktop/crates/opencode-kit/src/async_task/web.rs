@@ -89,7 +89,7 @@ pub(super) mod queue {
     /// Typed handle around a single non-generic queue implementation (`Send + Sync` when `T: Send`).
     pub(in crate::async_task) struct Inner<T> {
         raw: Arc<RawInner>,
-        _marker: PhantomData<Mutex<T>>,
+        _marker: PhantomData<Arc<Mutex<T>>>,
     }
 
     impl<T> Clone for Inner<T> {
@@ -403,7 +403,7 @@ pub(super) mod latest {
     pub(in crate::async_task) struct WebLatest<T: Send + 'static> {
         state: Arc<Mutex<State>>,
         debounce: Duration,
-        _marker: PhantomData<Mutex<T>>,
+        _marker: PhantomData<Arc<Mutex<T>>>,
     }
 
     impl<T: Send + 'static> WebLatest<T> {
@@ -427,8 +427,7 @@ pub(super) mod latest {
             Fut: Future<Output = T> + 'static,
         {
             let start: WorkFn = Box::new(move || -> BoxFuture<'static, Option<BoxAnySend>> {
-                let fut = work(input);
-                Box::pin(async move { Some(box_any(fut.await)) })
+                Box::pin(async move { Some(box_any(work(input).await)) })
             });
             request_raw(&self.state, self.debounce, key, start);
         }
