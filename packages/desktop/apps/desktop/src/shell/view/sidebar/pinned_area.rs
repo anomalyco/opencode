@@ -231,23 +231,35 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
         menu_on: menus.on.as_ref(),
         drag,
     };
+    let collapsed = crate::shell::navigation::state(s).collapsed.contains("pinned");
+    let head = super::section_head::pinned_header(s, p, collapsed, items.len());
     let mut area = col()
         .key("pinned-area")
         .role("group")
         .label_static(t!("sidebar.recent.pinned"))
         .w_full()
         .gap(3.0)
-        .transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout());
+        .transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout())
+        .child(head);
     if !divider {
-        area = area.pb(16.0);
+        area = area.pb(super::section_head::GROUP_GAP);
     }
-    for item in &items {
-        area = match item {
-            // A pin arriving or leaving fades in or out where it is while the rows around glide,
-            // as a side tab does (`row_motion`).
-            PinItem::Session(r) => area.child(vertical_slot(s, p, r, nav_order, ctx, true)),
-            PinItem::Group(g) => area.child(vertical_group(s, p, g, nav_order, ctx)),
-        };
+    if !collapsed {
+        let mut rows = col()
+            .key("pinned-rows")
+            .w_full()
+            .gap(3.0)
+            .motion(super::row_motion::GLIDE)
+            .transition(super::row_motion::fold(*s.appearance_state.reduced_motion));
+        for item in &items {
+            rows = match item {
+                // A pin arriving or leaving fades in or out where it is while the rows around glide,
+                // as a side tab does (`row_motion`).
+                PinItem::Session(r) => rows.child(vertical_slot(s, p, r, nav_order, ctx, true)),
+                PinItem::Group(g) => rows.child(vertical_group(s, p, g, nav_order, ctx)),
+            };
+        }
+        area = area.child(rows);
     }
     let has_unpinned = s.tabs.iter().any(|t| s.tab_in_strip(t) && !pins::holds(s, t));
     if divider && has_unpinned {

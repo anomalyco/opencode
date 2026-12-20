@@ -424,7 +424,7 @@
   "rune.navigation.sort.recent": "Recent",
   "rune.navigation.sort.title": "Sort",
   "rune.navigation.view.actions": "Actions",
-  "rune.navigation.view.row": "Show on row",
+  "rune.navigation.view.row": "Show",
   "rune.notice.backgroundShell": "Background shell",
   "rune.notice.effortDefault": "Switched effort to Default",
   "rune.notice.effortSwitched": "Switched effort to {{effort}}",
