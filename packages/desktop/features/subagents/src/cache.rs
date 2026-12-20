@@ -117,7 +117,7 @@ struct ScanMeta {
     slot: usize,
 }
 
-struct ScanMiss<'a> {
+struct ScanCommit<'a> {
     scope_key: ScopeKeyRef<'a>,
     version: u64,
     first_id: Option<&'a str>,
@@ -128,9 +128,9 @@ enum BeginScan<'a> {
     Missing,
     Unversioned(&'a [Message]),
     Hit(usize),
-    Suffix { slot: usize, messages: &'a [Message], from: usize },
-    Full { slot: usize, messages: &'a [Message] },
-    Miss { messages: &'a [Message], insert: ScanMiss<'a> },
+    Suffix { slot: usize, messages: &'a [Message], from: usize, commit: ScanCommit<'a> },
+    Full { slot: usize, messages: &'a [Message], commit: ScanCommit<'a> },
+    Miss { messages: &'a [Message], commit: ScanCommit<'a> },
 }
 
 #[derive(Default)]
@@ -149,42 +149,57 @@ impl ScanIndex {
         let Some(version) = host.transcript_version(id) else {
             return BeginScan::Unversioned(messages);
         };
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
+        let tick = self.tick.wrapping_add(1);
         let scope_key = ScopeKeyRef { host: host.host_cache_id(), server: host.server_scope(), session: id };
         let lookup: &dyn ScopeKeyParts = &scope_key;
         let first_id = messages.first().map(Message::id);
         let len = messages.len();
         if let Some(meta) = self.map.get_mut(lookup) {
-            meta.last_used = tick;
             if meta.version == version && meta.len == len && meta.first_id.as_deref() == first_id {
+                self.tick = tick;
+                meta.last_used = tick;
                 return BeginScan::Hit(meta.slot);
             }
+            let slot = meta.slot;
+            let meta_len = meta.len;
+            let same_first = meta.first_id.as_deref() == first_id;
             return match host.transcript_changed_from(id, meta.version) {
-                Some(usize::MAX) if meta.len == len && meta.first_id.as_deref() == first_id => {
+                Some(usize::MAX) if meta_len == len && same_first => {
+                    self.tick = tick;
+                    meta.last_used = tick;
                     meta.version = version;
-                    BeginScan::Hit(meta.slot)
+                    BeginScan::Hit(slot)
                 }
-                Some(from) if from > 0 && from <= len && meta.first_id.as_deref() == first_id => {
-                    meta.version = version;
-                    meta.len = len;
-                    BeginScan::Suffix { slot: meta.slot, messages, from }
+                Some(from) if from > 0 && from <= len && same_first => {
+                    let commit = ScanCommit { scope_key, version, first_id, tick };
+                    BeginScan::Suffix { slot, messages, from, commit }
                 }
                 _ => {
-                    meta.version = version;
-                    meta.len = len;
-                    if meta.first_id.as_deref() != first_id {
-                        meta.first_id = first_id.map(str::to_owned);
-                    }
-                    BeginScan::Full { slot: meta.slot, messages }
+                    let commit = ScanCommit { scope_key, version, first_id, tick };
+                    BeginScan::Full { slot, messages, commit }
                 }
             };
         }
-        BeginScan::Miss { messages, insert: ScanMiss { scope_key, version, first_id, tick } }
+        BeginScan::Miss { messages, commit: ScanCommit { scope_key, version, first_id, tick } }
     }
 
     #[inline(never)]
-    fn commit_miss(&mut self, miss: ScanMiss<'_>, len: usize) -> usize {
+    fn commit_update(&mut self, commit: ScanCommit<'_>, len: usize) {
+        self.tick = commit.tick;
+        let lookup: &dyn ScopeKeyParts = &commit.scope_key;
+        if let Some(meta) = self.map.get_mut(lookup) {
+            meta.version = commit.version;
+            meta.len = len;
+            meta.last_used = commit.tick;
+            if meta.first_id.as_deref() != commit.first_id {
+                meta.first_id = commit.first_id.map(str::to_owned);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn commit_miss(&mut self, commit: ScanCommit<'_>, len: usize) -> usize {
+        self.tick = commit.tick;
         let slot = if self.map.len() >= CALL_CACHE_KEPT
             && let Some(oldest) = self.map.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
         {
@@ -193,16 +208,22 @@ impl ScanIndex {
             self.map.len()
         };
         self.map.insert(
-            ScopeKey::from(miss.scope_key),
+            ScopeKey::from(commit.scope_key),
             ScanMeta {
-                version: miss.version,
-                first_id: miss.first_id.map(str::to_owned),
+                version: commit.version,
+                first_id: commit.first_id.map(str::to_owned),
                 len,
-                last_used: miss.tick,
+                last_used: commit.tick,
                 slot,
             },
         );
         slot
+    }
+
+    #[inline(never)]
+    fn clear(&mut self) {
+        self.map.clear();
+        self.map.shrink_to(0);
     }
 }
 
@@ -217,6 +238,11 @@ impl<T: Clone> TranscriptScanCache<T> {
     pub(crate) fn new() -> Self {
         let empty: Rc<[T]> = Rc::from([]);
         Self { index: ScanIndex::default(), items: std::array::from_fn(|_| Rc::clone(&empty)), empty }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.index.clear();
+        self.items.fill_with(|| Rc::clone(&self.empty));
     }
 
     #[inline]
@@ -243,10 +269,10 @@ impl<T: Clone> TranscriptScanCache<T> {
             BeginScan::Missing => Rc::clone(&self.empty),
             BeginScan::Unversioned(messages) => Self::collect_all(&self.empty, messages, scan_from),
             BeginScan::Hit(slot) => Rc::clone(&self.items[slot]),
-            BeginScan::Suffix { slot, messages, from } => {
-                let cur = &mut self.items[slot];
+            BeginScan::Suffix { slot, messages, from, commit } => {
                 let mut added = Vec::new();
                 scan_from(messages, from, &mut added);
+                let cur = &mut self.items[slot];
                 let kept = cur.iter().filter(|c| item_mi(c) < from).count();
                 if kept < cur.len() || !added.is_empty() {
                     let next = if kept == 0 {
@@ -259,16 +285,19 @@ impl<T: Clone> TranscriptScanCache<T> {
                     };
                     *cur = share_slice(&self.empty, next);
                 }
-                Rc::clone(cur)
-            }
-            BeginScan::Full { slot, messages } => {
-                let shared = Self::collect_all(&self.empty, messages, scan_from);
-                self.items[slot] = Rc::clone(&shared);
+                let shared = Rc::clone(cur);
+                self.index.commit_update(commit, messages.len());
                 shared
             }
-            BeginScan::Miss { messages, insert } => {
+            BeginScan::Full { slot, messages, commit } => {
                 let shared = Self::collect_all(&self.empty, messages, scan_from);
-                let slot = self.index.commit_miss(insert, messages.len());
+                self.items[slot] = Rc::clone(&shared);
+                self.index.commit_update(commit, messages.len());
+                shared
+            }
+            BeginScan::Miss { messages, commit } => {
+                let shared = Self::collect_all(&self.empty, messages, scan_from);
+                let slot = self.index.commit_miss(commit, messages.len());
                 self.items[slot] = Rc::clone(&shared);
                 shared
             }
@@ -291,8 +320,30 @@ struct RunningCacheEntry {
 
 thread_local! {
     static SUBAGENT_CALLS: RefCell<TranscriptScanCache<CachedSubagentCall>> = RefCell::new(TranscriptScanCache::new());
+    static SUBAGENT_CALLS_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
     static RUNNING_CACHE: RefCell<FxHashMap<ScopeKey, RunningCacheEntry>> = RefCell::new(FxHashMap::default());
     static SUBAGENT_LRU_TICK: Cell<u64> = const { Cell::new(0) };
+}
+
+fn clear_subagent_calls_on_rest() {
+    SUBAGENT_CALLS
+        .try_with(|c| {
+            if let Ok(mut cache) = c.try_borrow_mut() {
+                cache.clear();
+            }
+        })
+        .ok();
+}
+
+#[inline]
+fn ensure_subagent_calls_rest_hook() {
+    SUBAGENT_CALLS_REST_REGISTERED
+        .try_with(|registered| {
+            if !registered.replace(true) {
+                rune::register_thread_rest_hook(clear_subagent_calls_on_rest);
+            }
+        })
+        .ok();
 }
 
 fn scan_subagent_calls(messages: &[Message], from: usize, out: &mut Vec<CachedSubagentCall>) {
@@ -400,6 +451,7 @@ pub(crate) fn running_subagents_rc(host: &dyn SubagentsHost, id: &str) -> Rc<[Ru
         }
         return empty;
     }
+    ensure_subagent_calls_rest_hook();
     let calls = SUBAGENT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_subagent_calls));
     let mut pairs: Vec<(Running, Option<i64>)> = below
         .into_iter()
