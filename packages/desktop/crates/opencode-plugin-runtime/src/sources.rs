@@ -490,7 +490,7 @@ fn read_files_checked_with(
         out: Vec::new(),
         total_bytes: 0,
     };
-    walk(&canon_root, &canon_root, &canon_root, 0, &mut state)?;
+    walk(&canon_root, &canon_root, 0, &mut state)?;
     state.out.sort_unstable();
     Ok(state.out)
 }
@@ -506,45 +506,54 @@ struct WalkState<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 { return true; }
+    }
+    meta.file_type().is_symlink()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 enum EntryKind { Link, Dir, File }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn entry_kind(entry: &std::fs::DirEntry, path: &Path) -> Option<EntryKind> {
     #[cfg(windows)]
     let ft = {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         let meta = entry.metadata().or_else(|_| std::fs::symlink_metadata(path)).ok()?;
-        if meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return Some(EntryKind::Link);
-        }
+        if is_reparse_point(&meta) { return Some(EntryKind::Link); }
         meta.file_type()
     };
     #[cfg(not(windows))]
     let ft = entry.file_type().or_else(|_| std::fs::symlink_metadata(path).map(|m| m.file_type())).ok()?;
-    if ft.is_symlink() {
-        Some(EntryKind::Link)
-    } else if ft.is_dir() {
-        Some(EntryKind::Dir)
-    } else if ft.is_file() {
-        Some(EntryKind::File)
-    } else {
-        None
-    }
+    if ft.is_symlink() { Some(EntryKind::Link) }
+    else if ft.is_dir() { Some(EntryKind::Dir) }
+    else if ft.is_file() { Some(EntryKind::File) }
+    else { None }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
+fn read_bounded_utf8(path: &Path, max_bytes: u64, no_follow: bool) -> Result<Option<String>, String> {
     use std::io::Read as _;
-    let Ok(file) = std::fs::File::open(path) else {
-        return Ok(None);
-    };
-    let Ok(meta) = file.metadata() else {
-        return Ok(None);
-    };
-    if !meta.is_file() {
-        return Ok(None);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    if no_follow {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(windows)]
+    if no_follow {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let Ok(file) = opts.open(path) else { return Ok(None) };
+    let Ok(meta) = file.metadata() else { return Ok(None) };
+    if !meta.is_file() || (no_follow && is_reparse_point(&meta)) { return Ok(None); }
     if meta.len() > max_bytes {
         return Err(format!(
             "plugin file exceeds {} MiB limit",
@@ -565,10 +574,8 @@ fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<Option<String>, Stri
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn walk(root: &Path, dir: &Path, parent_canon: &Path, depth: usize, state: &mut WalkState<'_>) -> Result<(), String> {
-    if depth >= MAX_WALK_DEPTH {
-        return Ok(());
-    }
+fn walk(root: &Path, dir: &Path, depth: usize, state: &mut WalkState<'_>) -> Result<(), String> {
+    if depth >= MAX_WALK_DEPTH { return Ok(()); }
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         let Some(kind) = entry_kind(&entry, &path) else { continue };
@@ -582,43 +589,33 @@ fn walk(root: &Path, dir: &Path, parent_canon: &Path, depth: usize, state: &mut 
                     continue;
                 }
                 let Ok(meta) = std::fs::metadata(&canon) else { continue };
-                if meta.is_dir() {
-                    (true, Some(canon))
-                } else if meta.is_file() {
-                    (false, Some(canon))
-                } else {
-                    continue;
-                }
+                if meta.is_dir() { (true, Some(canon)) }
+                else if meta.is_file() { (false, Some(canon)) }
+                else { continue }
             }
         };
         if is_dir {
-            let name = entry.file_name();
-            if skipped_dir_name(&name.to_string_lossy()) {
-                continue;
-            }
+            if skipped_dir_name(&entry.file_name().to_string_lossy()) { continue; }
             let Some(rel) = relative(root, &path) else { continue };
-            if !(state.visit_dir)(&rel) {
-                continue;
-            }
-            // `parent_canon` is already canonical inside `state.canon_root`, and `read_dir` omits
-            // `.` and `..`, so a non-symlink child cannot escape `state.canon_root`.
-            let canon_dir = canon.unwrap_or_else(|| parent_canon.join(name));
-            if !state.visited_dirs.insert(canon_dir.clone()) {
+            if !(state.visit_dir)(&rel) { continue; }
+            // Re-canonicalize before recursing so stale `DirEntry` type metadata cannot escape on swap.
+            let Some(canon_dir) = canon.or_else(|| {
+                std::fs::canonicalize(&path).ok().filter(|c| c.starts_with(&state.canon_root))
+            }) else { continue };
+            if !state.visited_dirs.insert(canon_dir) {
                 // Prevent symlink loops within the plugin folder.
                 continue;
             }
-            walk(root, &path, &canon_dir, depth + 1, state)?;
+            walk(root, &path, depth + 1, state)?;
             continue;
         }
         let Some(rel) = relative(root, &path) else { continue };
-        if !kept(&rel) || !(state.keep)(&rel) {
-            continue;
-        }
+        if !kept(&rel) || !(state.keep)(&rel) { continue; }
         if state.out.len() >= MAX_PLUGIN_FILES {
             return Err(format!("plugin folder exceeds {MAX_PLUGIN_FILES} file limit"));
         }
         let target = canon.as_deref().unwrap_or(&path);
-        let Some(text) = read_bounded_utf8(target, MAX_PLUGIN_FILE_BYTES)? else { continue };
+        let Some(text) = read_bounded_utf8(target, MAX_PLUGIN_FILE_BYTES, canon.is_none())? else { continue };
         state.total_bytes = state.total_bytes.saturating_add(text.len() as u64);
         if state.total_bytes > MAX_PLUGIN_TOTAL_BYTES {
             return Err(format!(
