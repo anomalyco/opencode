@@ -462,7 +462,7 @@ impl Transcript {
         let hint = Text::new(app, "Loading session history…").fg(theme.text.feedback.info.base).visible(false);
         let status = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&hint);
         let root = View::new(app).column().grow(1.0).basis(Length::Auto).min_height(0).child(&scroll).child(&status);
-        let background = background::Hint::new(app, &theme);
+        let background = background::Hint::new(tui, &theme);
         let revert = revert::Banner::new(tui, &theme);
         scroll.add(background.root());
         scroll.add(revert.root());
