@@ -371,6 +371,16 @@ const toCredential = (input: {
     },
   })
 
+/** The credential a refused refresh leaves: still selected, so no other account takes over, but unusable. */
+const invalidated = (credential: Credential.OAuth): Credential.OAuth =>
+  Credential.OAuth.make({
+    ...credential,
+    access: "",
+    refresh: "",
+    expires: 0,
+    metadata: { ...credential.metadata, rejected: true },
+  })
+
 /**
  * Bearer tokens for one credential the caller already selected, or none. It never looks up the active credential
  * itself: it reads and refreshes only the selected row, and one made without a credential stays anonymous. A
@@ -389,21 +399,23 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   const fetchFn = yield* loggedFetch({ server: input.server, target: input.target })
   const run = Effect.runPromiseWith(yield* Effect.context())
   const read = credentials.get(id).pipe(Effect.map((row) => (row?.value.type === "oauth" ? row.value : undefined)))
-  // Only a refresh after a 401 signs out: one ahead of expiry that is rejected still sends the current token.
+  // Only a refresh after a 401 invalidates the credential: one ahead of expiry that is rejected still sends the
+  // current token. Invalidation runs inside the credential's refresh lock so the active slot stays selected (no other
+  // saved account takes over) and a concurrent renewal is never overwritten.
   const refresh = (
     stale: (current: Credential.OAuth, now: number) => boolean,
     options: { readonly signOut: boolean; readonly resourceMetadataUrl?: URL },
   ) =>
     credentials.refresh(id, {
-      stale,
+      stale: (current, now) => current.metadata?.rejected !== true && stale(current, now),
       refresh: (current) =>
         exchange({ target: input.target, fetchFn, current, resourceMetadataUrl: options.resourceMetadataUrl }).pipe(
-          Effect.tapError((error) =>
+          Effect.catch((error) =>
             options.signOut && error instanceof RefreshRejected
               ? Effect.logWarning("mcp oauth credential invalidated", { credentialID: id, reason: error.message }).pipe(
-                  Effect.andThen(credentials.remove(id)),
+                  Effect.as(invalidated(current)),
                 )
-              : Effect.void,
+              : Effect.fail(error),
           ),
         ),
     })
@@ -422,7 +434,9 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           // Refreshing ahead needs the discovery the login saved. If it fails, the current token goes out and a
           // 401 decides.
           const ahead =
-            current?.refresh &&
+            current &&
+            current.metadata?.rejected !== true &&
+            current.refresh &&
             current.refresh !== spent &&
             metadataOf(current).discovery &&
             due(current, yield* Clock.currentTimeMillis)
@@ -438,7 +452,7 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
                 Effect.orElseSucceed(() => current),
               )
             : current
-          presented = value?.access
+          presented = value && value.metadata?.rejected !== true && value.access ? value.access : undefined
           return presented
         }),
       ),
@@ -446,7 +460,8 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
       run(
         Effect.gen(function* () {
           const rejected = presented
-          if (!(yield* read)?.refresh) return yield* Effect.fail(refused())
+          const current = yield* read
+          if (!current || current.metadata?.rejected === true || !current.refresh) return yield* Effect.fail(refused())
           const value = yield* refresh((current) => current.access === rejected, {
             signOut: true,
             resourceMetadataUrl: extractWWWAuthenticateParams(context.response).resourceMetadataUrl,
@@ -470,7 +485,7 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
                   ),
             ),
           )
-          if (!value) return yield* Effect.fail(refused())
+          if (!value || !value.access || value.metadata?.rejected === true) return yield* Effect.fail(refused())
         }),
       ),
   }

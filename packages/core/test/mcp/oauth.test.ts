@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { until, world } from "./harness"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -41,6 +42,7 @@ interface Options {
 type Token =
   | { readonly _tag: "Issue"; readonly body: Record<string, unknown> }
   | { readonly _tag: "Unavailable" }
+  | { readonly _tag: "RateLimited" }
   | { readonly _tag: "Reject"; readonly error: "invalid_grant" | "invalid_client" }
   | { readonly _tag: "Hang" }
   | { readonly _tag: "Html" }
@@ -52,6 +54,7 @@ interface State {
   readonly registrations: unknown[]
   readonly tokens: URLSearchParams[]
   readonly paths: string[]
+  readonly authorizations: Array<string | null>
   readonly aborted: PromiseWithResolvers<true>
 }
 
@@ -78,6 +81,8 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
       return new Promise<Response>(() => {})
     case "Unavailable":
       return new Response("upstream unavailable", { status: 503 })
+    case "RateLimited":
+      return new Response("rate limited", { status: 429 })
     case "Html":
       return new Response("<html>secret echo of the request</html>", { status: 400 })
     case "Reject":
@@ -96,6 +101,7 @@ const authServer = (options: Options = {}) => {
     registrations: [],
     tokens: [],
     paths: [],
+    authorizations: [],
     aborted: Promise.withResolvers<true>(),
   }
   const server = Bun.serve({
@@ -106,6 +112,7 @@ const authServer = (options: Options = {}) => {
       state.paths.push(url.pathname)
       const prm: string | undefined = metadataPaths[options.prm ?? "none"]
       if (url.pathname === "/mcp") {
+        state.authorizations.push(request.headers.get("authorization"))
         if (options.guarded && request.headers.get("authorization") === "Bearer a2") return mcp(request)
         return new Response(null, {
           status: 401,
@@ -688,7 +695,7 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
-    name: "keeps the credential when a refresh ahead of expiry is rejected, and signs out only on the 401",
+    name: "keeps the credential when a refresh ahead of expiry is rejected, and invalidates it in place only on the 401",
     saved: (server) => ({
       expires: Date.now() + 10_000,
       metadata: { discovery: { authorizationServer: server.origin, resource: server.url } },
@@ -698,9 +705,17 @@ const refreshes: ReadonlyArray<{
       const provider = await saved.provider()
       expect([await provider.token(), await provider.token()]).toEqual(["a1", "a1"])
       expect(server.state.tokens).toHaveLength(1)
-      expect((await saved.stored())?.access).toBe("a1")
+      const before = await saved.stored()
+      expect(before?.access).toBe("a1")
+      expect(before?.metadata?.rejected).toBeUndefined()
       expect(await unauthorized(provider, server.url, undefined, true)).toBeInstanceOf(UnauthorizedError)
-      expect(await saved.stored()).toBeUndefined()
+      expect(await saved.stored()).toMatchObject({
+        access: "",
+        refresh: "",
+        expires: 0,
+        metadata: { rejected: true },
+      })
+      expect(await provider.token()).toBeUndefined()
     },
   },
   {
@@ -849,21 +864,51 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
-    name: "signs out when the token endpoint answers invalid_grant",
+    name: "preserves the credential when the token endpoint answers 429",
+    server: { guarded: true },
+    run: async (server, saved) => {
+      server.state.token = { _tag: "RateLimited" }
+      const failed = failure(await connect(await saved.provider(), server.url))
+      expect(failed).toBeInstanceOf(McpClient.ConnectError)
+      expect(failed instanceof McpClient.ConnectError && failed.message).toBe(
+        "Could not refresh the OAuth token: HTTP 429 (temporarily_unavailable)",
+      )
+      const stored = await saved.stored()
+      expect([stored?.access, stored?.refresh, stored?.metadata?.rejected]).toEqual(["a1", "r1", undefined])
+    },
+  },
+  {
+    name: "invalidates the credential in place when the token endpoint answers invalid_grant",
     server: { guarded: true },
     run: async (server, saved) => {
       server.state.token = { _tag: "Reject", error: "invalid_grant" }
       expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
-      expect(await saved.stored()).toBeUndefined()
+      expect(await saved.stored()).toMatchObject({
+        access: "",
+        refresh: "",
+        expires: 0,
+        metadata: { rejected: true },
+      })
+      const tokenCalls = server.state.tokens.length
+      const next = await saved.provider()
+      expect(await next.token()).toBeUndefined()
+      expect(failure(await connect(next, server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      expect(server.state.tokens).toHaveLength(tokenCalls)
+      expect(server.state.authorizations).not.toContain("Bearer ")
     },
   },
   {
-    name: "signs out a credential without client information, without asking",
+    name: "invalidates a credential without client information in place, without asking",
     config: (server) => remote(server.url),
     run: async (server, saved) => {
       expect(await unauthorized(await saved.provider(), server.url)).toBeInstanceOf(UnauthorizedError)
       expect(server.state.tokens).toEqual([])
-      expect(await saved.stored()).toBeUndefined()
+      expect(await saved.stored()).toMatchObject({
+        access: "",
+        refresh: "",
+        expires: 0,
+        metadata: { rejected: true },
+      })
     },
   },
   {
@@ -969,6 +1014,106 @@ describe("MCP OAuth refresh", () => {
     server.server.stop(true)
     expect(server.state.tokens).toEqual([])
   })
+
+  test("invalidates the active account in place on 401 RefreshRejected without switching to another saved account (#73776)", async () => {
+    const server = authServer({ guarded: true })
+    server.state.token = { _tag: "Reject", error: "invalid_grant" }
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const places = yield* world
+          const place = yield* places.open({
+            servers: {
+              srv: new ConfigMCP.Remote({
+                type: "remote",
+                url: server.url,
+                disabled: true,
+                oauth: { client_id: "client" },
+              }),
+            },
+          })
+          const serverIntegration = (yield* place.mcp.servers()).find((item) => item.name === "srv")?.integrationID
+          if (!serverIntegration) throw new Error("Expected integrationID for remote MCP server")
+          const serverMethod = Integration.MethodID.make(serverIntegration)
+
+          // Account B carries the token the server accepts (`a2`); Account A is saved second so it becomes active.
+          const accountB = yield* places.credentials.create({
+            integrationID: serverIntegration,
+            label: "Account B",
+            value: {
+              type: "oauth",
+              methodID: serverMethod,
+              access: "a2",
+              refresh: "refresh-B",
+              expires: 0,
+              metadata: { serverUrl: server.url, tokenType: "Bearer" },
+            },
+          })
+          const accountA = yield* places.credentials.create({
+            integrationID: serverIntegration,
+            label: "Account A",
+            value: {
+              type: "oauth",
+              methodID: serverMethod,
+              access: "a1",
+              refresh: "refresh-A",
+              expires: 0,
+              metadata: { serverUrl: server.url, tokenType: "Bearer" },
+            },
+          })
+          place.events.length = 0
+          server.state.authorizations.length = 0
+          server.state.tokens.length = 0
+
+          yield* place.mcp.connect("srv")
+          expect(yield* place.settled("srv")).toMatchObject({ status: "needs_auth" })
+
+          // Account A stays active (invalidated in place); Account B is never promoted or used.
+          expect(place.published(Credential.Event.Switched)).toEqual([])
+          expect(place.published(Credential.Event.Updated).map((event) => event.data)).toEqual([
+            { integrationID: serverIntegration, credentialID: accountA.id },
+          ])
+          const stored = yield* places.credentials.list(serverIntegration)
+          expect(stored.map((item) => item.id)).toEqual([accountB.id, accountA.id])
+          expect(stored[0]?.value).toMatchObject({ access: "a2", refresh: "refresh-B" })
+          expect(stored[1]?.value).toMatchObject({
+            access: "",
+            refresh: "",
+            expires: 0,
+            metadata: { serverUrl: server.url, rejected: true },
+          })
+          expect(server.state.tokens.map((body) => body.get("refresh_token"))).toEqual(["refresh-A"])
+          expect(server.state.authorizations).not.toContain("Bearer a2")
+          expect(server.state.authorizations).not.toContain("Bearer ")
+
+          // Reconnecting while Account A is invalidated stays in needs_auth without switching or refreshing again.
+          yield* place.mcp.connect("srv")
+          expect(yield* place.settled("srv")).toMatchObject({ status: "needs_auth" })
+          expect(place.published(Credential.Event.Switched)).toEqual([])
+          expect(server.state.tokens).toHaveLength(1)
+          expect(server.state.authorizations).not.toContain("Bearer a2")
+          expect(server.state.authorizations).not.toContain("Bearer ")
+
+          // Re-authenticating with a fresh credential switches to it and connects cleanly.
+          yield* places.credentials.create({
+            integrationID: serverIntegration,
+            label: "Account A (fresh)",
+            value: {
+              type: "oauth",
+              methodID: serverMethod,
+              access: "a2",
+              refresh: "refresh-fresh",
+              expires: 0,
+              metadata: { serverUrl: server.url, tokenType: "Bearer" },
+            },
+          })
+          expect(
+            yield* until("srv to connect after re-auth", place.status("srv"), (status) => status?.status === "connected"),
+          ).toEqual({ status: "connected" })
+        }),
+      ),
+    ).finally(() => server.server.stop(true))
+  })
 })
 
 describe("MCP OAuth across processes", () => {
@@ -1040,6 +1185,26 @@ describe("MCP OAuth across processes", () => {
       UnauthorizedError,
     )
     expect(endpoint.sent).toEqual([])
+  })
+
+  test("needs a sign-in, without a second refresh, when another instance invalidated the credential", async () => {
+    const server = authServer()
+    server.state.token = { _tag: "Reject", error: "invalid_grant" }
+    await using saved = await processes(server.url)
+    const [first, second] = await Promise.all([saved.provider(saved.first), saved.provider(saved.second)])
+    await Promise.all([first.token(), second.token()])
+    expect(await unauthorized(first, server.url, undefined, true)).toBeInstanceOf(UnauthorizedError)
+    expect(
+      await unauthorized(second, server.url, undefined, true).finally(() => server.server.stop(true)),
+    ).toBeInstanceOf(UnauthorizedError)
+    expect(server.state.tokens).toHaveLength(1)
+    expect(await second.token()).toBeUndefined()
+    expect(await saved.stored()).toMatchObject({
+      access: "",
+      refresh: "",
+      expires: 0,
+      metadata: { rejected: true },
+    })
   })
 })
 
