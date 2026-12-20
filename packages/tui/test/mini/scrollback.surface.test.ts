@@ -877,6 +877,30 @@ test.skipIf(process.platform === "win32")(
   },
 )
 
+test("streamed shell output keeps its line breaks when it fails", async () => {
+  // A failing direct shell sends its output as running progress, then the error (#73916).
+  const shell = (next: Pick<StreamCommit, "text" | "phase" | "toolState" | "toolError">): StreamCommit => ({
+    kind: "tool",
+    source: "tool",
+    partID: "shell:1",
+    tool: "shell",
+    shell: { command: "echo hi; echo there; exit 3" },
+    ...next,
+  })
+  const text = await terminalText([
+    shell({ text: "", phase: "start", toolState: "running" }),
+    shell({ text: "hi\nthere\n", phase: "progress", toolState: "running" }),
+    shell({
+      text: "Shell exited with code 3",
+      phase: "final",
+      toolState: "error",
+      toolError: "Shell exited with code 3",
+    }),
+  ])
+  expect(text).toContain("hi\nthere")
+  expect(text).not.toContain("hithere")
+})
+
 test("coalesces same-line tool progress into one snapshot", async () => {
   const out = await setup()
 
