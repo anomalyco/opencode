@@ -311,6 +311,11 @@ impl Feature<App> for NavigationFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NAVIGATION);
         builder.register_slot(&crate::session::meta::open::PENDING_SIDE_EFFECTS);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            builder.add_setup("genui.waker", crate::genui::split::setup_waker);
+            builder.add_close("genui.close", crate::genui::split::on_close);
+        }
         builder.schedule(crate::tick::stage::INGEST_HYDRATE, "tabs.navigation", |s, now, tx| {
             flush(s, tx) | crate::session::meta::open::poll_pending_side_effects(s, now, tx)
         });
