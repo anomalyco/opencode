@@ -67,18 +67,65 @@ fn providers_with_accounts(s: &mut App) {
     );
 }
 
-/// The open session behind Settings, on `page`.
-/// The active server's Orchestrator: `explicit` as the config sets it, and the agent with OpenCode
-/// Go's models when `listed`.
-fn orchestrator(s: &mut App, explicit: Option<bool>, listed: bool) {
-    use super::pages::orchestrator::{Agent, Snapshot};
+/// Models for the Orchestrator scenes: OpenCode Go's and Zen's with a paid DeepSeek V4.1 Flash
+/// (`go`), or another provider's only.
+fn orchestrator_models(go: bool) -> serde_json::Value {
+    use serde_json::json;
+    let model = |provider: &str, group: &str, id: &str, name: &str| json!({ "id": id, "provider": provider, "group": group, "name": name, "limit": { "context": 200000 }, "cost": { "input": 0.4, "output": 1.6 } });
+    let mut models = vec![model("anthropic", "Anthropic", "claude-opus-5-5", "Claude Opus 5.5"), model("anthropic", "Anthropic", "claude-sonnet-5", "Claude Sonnet 5")];
+    if go {
+        models.extend([
+            model("opencode-go", "OpenCode Go", "kimi-k3.1-pro", "Kimi K3.1 Pro"),
+            model("opencode-go", "OpenCode Go", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+            model("opencode-go", "OpenCode Go", "glm-5.3-flash", "GLM-5.3 Flash"),
+            model("opencode", "OpenCode Zen", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+        ]);
+    }
+    json!(models)
+}
+
+/// The active server's Orchestrator through the paths a live server's answers take: the
+/// composer's agent list (`orchestrator` listed when `listed`, on Kimi K3.1 Pro with DeepSeek V4.1
+/// Flash as Core picks them for a Go user, else on Claude with no worker), then Settings' read of
+/// `/api/config` (`explicit` as its `experimental.orchestrator`) and `/api/agent`.
+fn orchestrator(s: &mut App, explicit: Option<bool>, listed: bool, go: bool) {
     use super::SettingsHost as _;
+    use super::pages::orchestrator::{Reply, apply, wire};
+    use serde_json::json;
+    let mut agents = vec![json!({ "id": "build", "mode": "primary" }), json!({ "id": "plan", "mode": "primary" })];
+    if listed {
+        let (model, experimental) = if go {
+            (json!({ "providerID": "opencode-go", "id": "kimi-k3.1-pro" }), json!({ "subagent_model": { "providerID": "opencode-go", "id": "deepseek-v4.1-flash" } }))
+        } else {
+            (json!({ "providerID": "anthropic", "id": "claude-opus-5-5" }), json!({}))
+        };
+        agents.push(json!({ "id": "orchestrator", "name": "Orchestrator", "mode": "primary", "model": model, "experimental": experimental }));
+    }
+    let providers = json!([{ "id": "opencode", "name": "OpenCode Zen", "integrationID": "opencode" }, { "id": "opencode-go", "name": "OpenCode Go", "integrationID": "opencode" }, { "id": "anthropic", "name": "Anthropic" }]);
+    s.composer_ext.pickers.load(&json!({ "models": orchestrator_models(go), "providers": providers, "agents": [] }));
+    s.composer_ext.pickers.load_agents(&json!(agents));
+    super::orchestrator::agents_changed(s);
+    let info = explicit.map_or_else(|| json!({}), |on| json!({ "experimental": { "orchestrator": on } }));
+    let config = json!([{ "type": "document", "path": "~/.config/opencode/opencode.jsonc", "info": info }, { "type": "directory", "path": "~/.config/opencode" }]);
     let key = s.active_server_key();
-    let agent = listed.then(|| Agent { model: Some("opencode-go/kimi-k3.1-pro".into()), worker: Some("opencode-go/deepseek-v4.1-flash".into()) });
-    s.kernel.slots.get_mut(&super::SETTINGS_PAGES).orchestrator.by_server.insert(key, Snapshot { explicit, agent, ..Default::default() });
+    let reply = Reply::Loaded {
+        key,
+        config: wire::parse_config_bytes(config.to_string().as_bytes()).ok().flatten(),
+        agent: wire::parse_agent_bytes(json!({ "location": {}, "data": agents }).to_string().as_bytes()).ok(),
+    };
+    apply(s, reply, &mut Tx::default());
     crate::session::meta::flags::set_fixture(s, None, "orchestrator", explicit != Some(false));
 }
 
+/// [`on`] with the active server's Orchestrator as [`orchestrator`] gives it.
+fn on_orchestrator(s: &mut App, page: Page, explicit: Option<bool>, listed: bool, go: bool) {
+    crate::open_scene(s);
+    s.finish_stream();
+    orchestrator(s, explicit, listed, go);
+    s.open_settings_at(page);
+}
+
+/// The open session behind Settings, on `page`.
 fn on(s: &mut App, page: Page) {
     crate::open_scene(s);
     s.finish_stream();
@@ -161,46 +208,40 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-experimental", |s| on(s, Page::Experimental)),
     // Orchestrator as a Go user's server adds it by itself: Kimi K3.1 Pro with DeepSeek V4.1 Flash.
     ("settings-orchestrator-experimental", |s| {
-        orchestrator(s, None, true);
-        on(s, Page::Experimental);
+        on_orchestrator(s, Page::Experimental, None, true, true);
     }),
     ("settings-orchestrator", |s| {
-        orchestrator(s, None, true);
-        on(s, Page::Orchestrator);
+        on_orchestrator(s, Page::Orchestrator, None, true, true);
     }),
     // Its worker menu, open.
     ("settings-orchestrator-worker", |s| {
-        orchestrator(s, None, true);
-        on(s, Page::Orchestrator);
+        on_orchestrator(s, Page::Orchestrator, None, true, true);
         super::pages::orchestrator::open_menu(s, &mut Tx::default());
     }),
     // The toast a Go user sees once Orchestrator is there.
     ("orchestrator-ready", |s| {
         crate::open_scene(s);
         s.finish_stream();
-        orchestrator(s, None, true);
-        super::orchestrator::ready_toast(s, "opencode-go/kimi-k3.1-pro", "opencode-go/deepseek-v4.1-flash");
+        orchestrator(s, None, true, true);
+        let key = super::SettingsHost::active_server_key(s);
+        super::orchestrator::ready_toast(s, &key, "opencode-go/kimi-k3.1-pro", "opencode-go/deepseek-v4.1-flash");
     }),
     // Turned on without OpenCode Go: no worker to suggest, so the toast offers to choose one.
     ("orchestrator-on", |s| {
-        orchestrator(s, Some(true), false);
+        on_orchestrator(s, Page::Experimental, Some(true), true, false);
         let key = super::SettingsHost::active_server_key(s);
-        if let Some(snap) = s.kernel.slots.get_mut(&super::SETTINGS_PAGES).orchestrator.by_server.get_mut(&key) {
-            snap.agent = Some(Default::default());
-        }
-        on(s, Page::Experimental);
-        super::orchestrator::on_toast(s);
+        super::orchestrator::on_toast(s, &key);
     }),
     // Turned off: the row stays so it can be turned back on, and the rail has no Orchestrator.
     ("orchestrator-off", |s| {
-        orchestrator(s, Some(false), false);
-        on(s, Page::Experimental);
+        on_orchestrator(s, Page::Experimental, Some(false), false, true);
     }),
     // The composer's agent menu, as the server lists its agents.
     ("orchestrator-agents", |s| {
         use crate::pickers::PickerHost as _;
         crate::open_scene(s);
         s.finish_stream();
+        orchestrator(s, None, true, true);
         s.settings.show_agent = true;
         s.open_picker(crate::pickers::Kind::Agent);
     }),

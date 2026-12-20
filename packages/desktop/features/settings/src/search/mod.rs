@@ -229,6 +229,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
             Page::Roles => "subagents agents general explore title model",
+            Page::Orchestrator => "orchestrator subagents worker model delegate coordinate",
             Page::Secrets => "env environment api key secret token",
             _ => "",
         };
@@ -263,6 +264,16 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
         add(page.clone(), target, *title, *section, *description, keywords);
     }
     if selected.availability.can_index() {
+        if pages::orchestrator::enabled(s) {
+            add(
+                Page::Orchestrator,
+                "settings-orchestrator-worker-row",
+                key!("rune.settings.orchestrator.worker.title"),
+                None,
+                Some(key!("rune.settings.orchestrator.worker.description")),
+                "orchestrator worker subagent model delegate inherit same main",
+            );
+        }
         if s.settings().model_roles() {
             add(
                 Page::Roles,

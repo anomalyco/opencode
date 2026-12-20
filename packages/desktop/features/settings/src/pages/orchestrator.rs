@@ -4,6 +4,7 @@
 //! rail while the server lists the agent, as Roles is while Model roles is on.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use opencode_i18n::t;
 use opencode_kit::client::{FlagsOutcome, Server};
@@ -17,18 +18,26 @@ use rune::{Align, Color, El, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
-use super::{header_with, page_with, revealable};
+use super::{Page, header_with, page_with, revealable};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
+
+pub mod wire;
 
 const CTRL: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 
 pub const AGENT: &str = "orchestrator";
 /// The worker the menu recommends, from OpenCode Go and then OpenCode Zen.
 const RECOMMENDED: [(&str, &str); 2] = [("opencode-go", "deepseek-v4.1-flash"), ("opencode", "deepseek-v4.1-flash")];
-const GO: &str = "opencode-go";
+pub const GO: &str = "opencode-go";
 const INHERIT: &str = "inherit";
 pub const WORKER_TARGET: &str = "settings-orchestrator-worker";
+/// How long a switch waits for the server's agent list to follow its config: Core re-reads
+/// agents on `config.updated` by itself, a moment after the write.
+const SETTLE_STEP: Duration = Duration::from_millis(250);
+const SETTLE_STEPS: u32 = 24;
+/// Frames the worker menu waits for its page to be laid out before giving up.
+const MENU_FRAMES: u8 = 30;
 
 /// `agents.orchestrator.experimental.subagent_model` as the config sets it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,7 +47,7 @@ pub enum Worker {
     Automatic,
     /// `"inherit"`: Same as main model.
     Inherit,
-    /// A `provider/model` reference.
+    /// A `provider/model[#variant]` reference.
     Model(String),
 }
 
@@ -46,12 +55,16 @@ pub enum Worker {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Agent {
     pub model: Option<String>,
+    /// The worker it resolved; `None` until `/api/agent` was read, or when it has none.
     pub worker: Option<String>,
 }
 
-/// One server's Orchestrator, from `GET /api/config` and `GET /api/agent`.
+/// One server's Orchestrator: its global config (`GET /api/config`) and its agent, as the
+/// composer's agent list or `GET /api/agent` last showed it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    /// The config was read: until then `explicit`, `configured` and `worker` are unknown.
+    pub read: bool,
     /// `experimental.orchestrator` when the config sets it.
     pub explicit: Option<bool>,
     /// Whether the config has an `agents.orchestrator` entry of its own.
@@ -61,42 +74,67 @@ pub struct Snapshot {
     pub agent: Option<Agent>,
 }
 
-/// The Experimental switch's save: it shows what was asked for until the server answers.
+/// The Experimental switch's save: it shows what was asked for until the server's agent list
+/// follows, or the attempt fails. A newer toggle supersedes an older one's answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Save {
     #[default]
     Idle,
-    Saving { server: ServerKey, on: bool },
+    Saving { server: ServerKey, on: bool, attempt: u64 },
 }
 
 pub enum SaveEvent {
-    Toggle { server: ServerKey, on: bool },
-    Saved { server: ServerKey },
+    Toggle { server: ServerKey, on: bool, attempt: u64 },
+    Saved { attempt: u64 },
 }
 
-pub fn step(state: &mut Save, event: SaveEvent) {
+/// Steps the switch's save; `false` when a `Saved` answers an attempt a newer one replaced.
+pub fn step(state: &mut Save, event: SaveEvent) -> bool {
     match event {
-        SaveEvent::Toggle { server, on } => *state = Save::Saving { server, on },
-        SaveEvent::Saved { server } => {
-            if matches!(state, Save::Saving { server: s, .. } if *s == server) {
+        SaveEvent::Toggle { server, on, attempt } => {
+            *state = Save::Saving { server, on, attempt };
+            true
+        }
+        SaveEvent::Saved { attempt } => {
+            let current = matches!(state, Save::Saving { attempt: a, .. } if *a == attempt);
+            if current {
                 *state = Save::Idle;
             }
+            current
         }
     }
 }
 
-/// Per-server snapshots and the switch's save.
+/// The worker write in flight: only its failure puts `previous` back.
+#[derive(Clone, Debug)]
+pub struct WorkerSave {
+    pub server: ServerKey,
+    pub attempt: u64,
+    pub previous: Worker,
+}
+
+/// Per-server snapshots and the writes in flight.
 #[derive(Default)]
 pub struct State {
     pub by_server: HashMap<ServerKey, Snapshot>,
     pub save: Save,
+    pub worker_save: Option<WorkerSave>,
+    attempts: u64,
+}
+
+impl State {
+    fn next_attempt(&mut self) -> u64 {
+        self.attempts += 1;
+        self.attempts
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Request {
-    Load { key: ServerKey },
-    SetEnabled { key: ServerKey, on: bool },
-    SetWorker { key: ServerKey, value: Worker, previous: Worker },
+    /// Reads the config, and `/api/agent` too when `agent` (for the resolved worker).
+    Load { key: ServerKey, agent: bool },
+    SetEnabled { key: ServerKey, on: bool, attempt: u64 },
+    SetWorker { key: ServerKey, value: Worker, attempt: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -104,67 +142,89 @@ pub enum SaveError {
     Wire(WireError),
     /// `OPENCODE_FLAGS` or a project's config decides instead.
     Overridden,
+    /// The write was saved but the agent list didn't follow in time.
+    Unchanged,
 }
 
 #[derive(Clone, Debug)]
 pub enum Reply {
-    Loaded { key: ServerKey, snapshot: Option<Snapshot> },
-    EnabledSaved { key: ServerKey, on: bool, outcome: Result<(), SaveError>, snapshot: Option<Snapshot> },
-    WorkerSaved { key: ServerKey, previous: Worker, failed: Option<WireError> },
+    /// `agent` is `None` when `/api/agent` wasn't read (or failed), `Some(None)` when it doesn't
+    /// list the agent.
+    Loaded { key: ServerKey, config: Option<Snapshot>, agent: Option<Option<Agent>> },
+    EnabledSaved { key: ServerKey, on: bool, attempt: u64, outcome: Result<(), SaveError>, config: Option<Snapshot>, agent: Option<Option<Agent>> },
+    WorkerSaved { key: ServerKey, attempt: u64, failed: Option<WireError> },
 }
 
-/// Reads `server`'s Orchestrator again.
-pub fn load(s: &mut dyn SettingsHost, key: ServerKey) {
-    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::Load { key }) });
+/// Reads `server`'s Orchestrator: its config, and its agent too when `agent`.
+pub fn load(s: &mut dyn SettingsHost, key: ServerKey, agent: bool) {
+    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::Load { key, agent }) });
 }
 
-/// Reads the active server's Orchestrator, for the Experimental page.
+/// Reads the active server's config, for the Experimental page's row.
 pub fn load_active(s: &mut dyn SettingsHost) {
     let key = s.active_server_key();
-    load(s, key);
+    load(s, key, false);
 }
 
 /// Shows Settings › Orchestrator: the worker menu lists the server's models.
 pub fn show(s: &mut dyn SettingsHost) {
     s.sync_catalogs(None);
     let key = s.settings_pages().server.key.clone();
-    load(s, key);
+    load(s, key, true);
 }
 
-/// The active server's agent list changed: reads its Orchestrator when the agent came or went.
-pub fn on_agents_changed(s: &mut dyn SettingsHost, present: bool) {
+/// Whether Settings shows `server`'s Experimental or Orchestrator page now.
+fn shown(s: &dyn SettingsHost, server: &ServerKey) -> Option<Page> {
+    let st = s.settings_pages();
+    let page = super::resolved_page(s);
+    (s.settings_open() && st.server.key == *server && matches!(page, Page::Experimental | Page::Orchestrator)).then_some(page)
+}
+
+/// The composer installed the active server's agent list: Orchestrator is there while it lists
+/// the agent, with `model`. Nothing is read for a server that never had it; a page that shows
+/// it is read again when it comes or goes.
+pub fn on_agents_changed(s: &mut dyn SettingsHost, listed: bool, model: Option<String>) {
     let key = s.active_server_key();
-    let known = s.settings_pages().orchestrator.by_server.get(&key).map(|snap| snap.agent.is_some());
-    if known != Some(present) {
-        load(s, key);
+    let known = s.settings_pages().orchestrator.by_server.get(&key);
+    if known.is_none() && !listed {
+        return;
+    }
+    let prev = known.and_then(|snap| snap.agent.clone());
+    // The worker Core resolves follows the main model: it's read again when the model changes.
+    let worker = prev.as_ref().filter(|a| a.model == model).and_then(|a| a.worker.clone());
+    let next = listed.then_some(Agent { model, worker });
+    if known.is_some() && next == prev {
+        return;
+    }
+    s.settings_pages_mut().orchestrator.by_server.entry(key.clone()).or_default().agent = next;
+    reload_shown(s, key);
+}
+
+fn reload_shown(s: &mut dyn SettingsHost, key: ServerKey) {
+    if let Some(page) = shown(s, &key) {
+        load(s, key, page == Page::Orchestrator);
     }
 }
 
-/// `config.updated`: the worker or the switch may have changed.
+/// `config.updated`: the worker or the switch may have changed, which only a page showing them
+/// reads again.
 pub fn on_config_updated(s: &mut dyn SettingsHost) {
     let key = s.active_server_key();
-    if s.settings_pages().orchestrator.by_server.contains_key(&key) {
-        load(s, key);
-    }
+    reload_shown(s, key);
 }
 
 pub async fn execute(srv: &Server, request: Request) -> Reply {
     match request {
-        Request::Load { key } => Reply::Loaded { key, snapshot: read(srv).await },
-        Request::SetEnabled { key, on } => {
-            let outcome = match srv.write("PATCH", "/api/experimental/config", Some(json!({ "experimental": { "orchestrator": on } }))).await {
-                Err(e) => Err(SaveError::Wire(e)),
-                Ok(_) => match srv.write("POST", "/api/location/reload", None).await {
-                    Err(e) => Err(SaveError::Wire(e)),
-                    Ok(_) => match srv.flags(None).await {
-                        FlagsOutcome::Loaded { flags, .. } if (flags.get(AGENT).copied() == Some(true)) != on => Err(SaveError::Overridden),
-                        _ => Ok(()),
-                    },
-                },
-            };
-            Reply::EnabledSaved { key, on, outcome, snapshot: read(srv).await }
+        Request::Load { key, agent } => {
+            let config = read_config(srv).await;
+            let agent = if agent { read_agent(srv).await } else { None };
+            Reply::Loaded { key, config, agent }
         }
-        Request::SetWorker { key, value, previous } => {
+        Request::SetEnabled { key, on, attempt } => {
+            let (outcome, agent) = set_enabled(srv, on).await;
+            Reply::EnabledSaved { key, on, attempt, outcome, config: read_config(srv).await, agent }
+        }
+        Request::SetWorker { key, value, attempt } => {
             let model = match &value {
                 Worker::Automatic => Value::Null,
                 Worker::Inherit => Value::String(INHERIT.to_owned()),
@@ -172,86 +232,93 @@ pub async fn execute(srv: &Server, request: Request) -> Reply {
             };
             let body = json!({ "agents": { "orchestrator": { "experimental": { "subagent_model": model } } } });
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).await.err();
-            Reply::WorkerSaved { key, previous, failed }
+            Reply::WorkerSaved { key, attempt, failed }
         }
     }
 }
 
-async fn read(srv: &Server) -> Option<Snapshot> {
-    let config = srv.get_json_with("/api/config", |b| Ok(serde_json::from_slice::<Value>(b).ok())).await.ok().flatten()?;
-    let agents = srv.get_json_with("/api/agent", |b| Ok(serde_json::from_slice::<Value>(b).ok())).await.ok().flatten()?;
-    Some(parse(&config, &agents))
-}
-
-/// The global config documents (up to the first directory, as Roles reads them) and the
-/// `orchestrator` entry of `/api/agent`'s `data`.
-fn parse(config: &Value, agents: &Value) -> Snapshot {
-    let mut snap = Snapshot::default();
-    for entry in config.as_array().into_iter().flatten() {
-        match entry["type"].as_str() {
-            Some("directory") => break,
-            Some("document") => {}
-            _ => continue,
+/// Writes `experimental.orchestrator` and waits for `/api/agent` to follow: Core adds or removes
+/// the agent on `config.updated`, so nothing is reloaded.
+async fn set_enabled(srv: &Server, on: bool) -> (Result<(), SaveError>, Option<Option<Agent>>) {
+    if let Err(e) = srv.write("PATCH", "/api/experimental/config", Some(json!({ "experimental": { "orchestrator": on } }))).await {
+        return (Err(SaveError::Wire(e)), read_agent(srv).await);
+    }
+    let mut agent = None;
+    for step in 0..SETTLE_STEPS {
+        if step > 0 {
+            opencode_kit::async_task::sleep_async(SETTLE_STEP).await;
         }
-        let info = &entry["info"];
-        if let Some(on) = info["experimental"][AGENT].as_bool() {
-            snap.explicit = Some(on);
-        }
-        let own = &info["agents"][AGENT];
-        if own.is_object() {
-            snap.configured = true;
-        }
-        match &own["experimental"]["subagent_model"] {
-            Value::String(v) if v == INHERIT => snap.worker = Worker::Inherit,
-            Value::String(v) if !v.is_empty() => snap.worker = Worker::Model(v.clone()),
-            Value::Object(m) => {
-                if let (Some(p), Some(id)) = (m.get("providerID").and_then(Value::as_str), m.get("model").and_then(Value::as_str)) {
-                    snap.worker = Worker::Model([p, "/", id].concat());
-                }
-            }
-            _ => {}
+        agent = read_agent(srv).await;
+        if agent.as_ref().is_some_and(|a| a.is_some() == on) {
+            return (Ok(()), agent);
         }
     }
-    snap.agent = agents["data"].as_array().into_iter().flatten().find(|a| a["id"].as_str() == Some(AGENT)).map(|a| Agent {
-        model: model_ref(&a["model"]),
-        worker: model_ref(&a["experimental"]["subagent_model"]),
-    });
-    snap
+    let outcome = match srv.flags(None).await {
+        FlagsOutcome::Loaded { flags, .. } if (flags.get(AGENT).copied() == Some(true)) != on => SaveError::Overridden,
+        _ => SaveError::Unchanged,
+    };
+    (Err(outcome), agent)
 }
 
-fn model_ref(v: &Value) -> Option<String> {
-    Some([v["providerID"].as_str()?, "/", v["id"].as_str()?].concat())
+async fn read_config(srv: &Server) -> Option<Snapshot> {
+    srv.get_json_with("/api/config", wire::parse_config_bytes).await.ok().flatten()
+}
+
+async fn read_agent(srv: &Server) -> Option<Option<Agent>> {
+    srv.get_json_with("/api/agent", |b| wire::parse_agent_bytes(b).map(Some)).await.ok().flatten()
+}
+
+/// Puts a read into `key`'s snapshot. A worker write in flight keeps the worker it shows.
+fn merge(st: &mut State, key: &ServerKey, config: Option<Snapshot>, agent: Option<Option<Agent>>) {
+    if config.is_none() && agent.is_none() {
+        return;
+    }
+    let writing = st.worker_save.as_ref().is_some_and(|w| w.server == *key);
+    let snap = st.by_server.entry(key.clone()).or_default();
+    if let Some(config) = config {
+        let worker = if writing { std::mem::take(&mut snap.worker) } else { config.worker };
+        *snap = Snapshot { read: true, worker, agent: snap.agent.take(), ..config };
+    }
+    if let Some(agent) = agent {
+        snap.agent = agent;
+    }
 }
 
 pub fn apply(host: &mut dyn SettingsHost, reply: Reply, tx: &mut Tx) {
     tx.instant();
     match reply {
-        Reply::Loaded { key, snapshot } => {
-            let Some(snapshot) = snapshot else { return };
-            host.settings_pages_mut().orchestrator.by_server.insert(key.clone(), snapshot);
-            host.on_orchestrator_loaded(&key, tx);
-        }
-        Reply::EnabledSaved { key, on, outcome, snapshot } => {
-            step(&mut host.settings_pages_mut().orchestrator.save, SaveEvent::Saved { server: key.clone() });
-            if let Some(snapshot) = snapshot {
-                host.settings_pages_mut().orchestrator.by_server.insert(key.clone(), snapshot);
+        Reply::Loaded { key, config, agent } => {
+            let read_agent = agent.is_some();
+            merge(&mut host.settings_pages_mut().orchestrator, &key, config, agent);
+            if read_agent {
+                host.on_orchestrator_loaded(&key, tx);
             }
+        }
+        Reply::EnabledSaved { key, on, attempt, outcome, config, agent } => {
+            let st = &mut host.settings_pages_mut().orchestrator;
+            if !step(&mut st.save, SaveEvent::Saved { attempt }) {
+                return;
+            }
+            merge(st, &key, config, agent);
             match outcome {
                 Ok(()) => host.on_orchestrator_changed(&key, Some(on), tx),
-                Err(SaveError::Overridden) => {
+                Err(e) => {
                     host.on_orchestrator_changed(&key, None, tx);
-                    host.toast_fail(t!("common.requestFailed").into(), t!("rune.settings.experimental.row.orchestrator.overridden").into());
-                }
-                Err(SaveError::Wire(e)) => {
-                    host.on_orchestrator_changed(&key, None, tx);
-                    host.toast_failed_wire(t!("common.requestFailed").into(), &e);
+                    let title = t!("common.requestFailed").into();
+                    match e {
+                        SaveError::Wire(e) => host.toast_failed_wire(title, &e),
+                        SaveError::Overridden => host.toast_fail(title, t!("rune.settings.experimental.row.orchestrator.overridden").into()),
+                        SaveError::Unchanged => host.toast_fail(title, t!("rune.settings.experimental.row.orchestrator.unchanged").into()),
+                    }
                 }
             }
         }
-        Reply::WorkerSaved { key, previous, failed } => {
+        Reply::WorkerSaved { key, attempt, failed } => {
+            let st = &mut host.settings_pages_mut().orchestrator;
+            let Some(save) = st.worker_save.take_if(|w| w.attempt == attempt) else { return };
             let Some(e) = failed else { return };
-            if let Some(snap) = host.settings_pages_mut().orchestrator.by_server.get_mut(&key) {
-                snap.worker = previous;
+            if let Some(snap) = st.by_server.get_mut(&key) {
+                snap.worker = save.previous;
             }
             host.toast_failed_wire(t!("common.requestFailed").into(), &e);
         }
@@ -264,7 +331,7 @@ fn snapshot<'a>(s: &'a dyn SettingsHost, server: &ServerKey) -> Option<&'a Snaps
 
 /// Whether `server` has Orchestrator: the agent is listed, or the switch was just turned on.
 pub fn present(s: &dyn SettingsHost, server: &ServerKey) -> bool {
-    if let Save::Saving { server: saving, on } = &s.settings_pages().orchestrator.save
+    if let Save::Saving { server: saving, on, .. } = &s.settings_pages().orchestrator.save
         && saving == server
     {
         return *on;
@@ -278,14 +345,20 @@ pub fn enabled(s: &dyn SettingsHost) -> bool {
 }
 
 /// The Experimental row shows where this window can write the server's config (as MCP Apps'
-/// does) and the server's flag is on, or the config sets it either way (so a stable build with
-/// nothing set sees no change, and turning it off can be undone).
+/// does; offline scenes show it too) and the server's flag is on, or the config sets it either
+/// way (so a stable build with nothing set sees no change, and turning it off can be undone).
 pub fn row_visible(s: &dyn SettingsHost) -> bool {
     let key = s.active_server_key();
-    s.can_write() && (s.orchestrator_flag(&key) == Some(true) || snapshot(s, &key).is_some_and(|snap| snap.explicit.is_some()))
+    editable(s) && (s.orchestrator_flag(&key) == Some(true) || snapshot(s, &key).is_some_and(|snap| snap.explicit.is_some()))
 }
 
-/// Whether `server` has OpenCode Go models.
+/// Whether this window may change Orchestrator: it can write the server's config, or it's an
+/// offline scene (which writes nothing).
+fn editable(s: &dyn SettingsHost) -> bool {
+    s.can_write() || !s.is_live()
+}
+
+/// Whether the active server has OpenCode Go models.
 pub fn has_go(s: &dyn SettingsHost) -> bool {
     s.models().iter().any(|m| m.provider() == GO)
 }
@@ -295,8 +368,13 @@ fn listed(m: &Model) -> bool {
     !(matches!(m.provider(), "opencode" | GO) && (m.free() || !m.paid() || m.id().ends_with("-free")))
 }
 
+/// `provider/model`, without a `#variant`.
+fn base(reference: &str) -> &str {
+    reference.split_once('#').map_or(reference, |(base, _)| base)
+}
+
 fn find<'a>(s: &'a dyn SettingsHost, reference: &str) -> Option<&'a Model> {
-    let (provider, id) = reference.split_once('/')?;
+    let (provider, id) = base(reference).split_once('/')?;
     s.models().iter().find(|m| m.provider() == provider && m.id() == id)
 }
 
@@ -305,25 +383,37 @@ pub fn model_name(s: &dyn SettingsHost, reference: &str) -> String {
     find(s, reference).map_or_else(|| reference.to_owned(), |m| m.name.to_string())
 }
 
-fn label(s: &dyn SettingsHost, snap: Option<&Snapshot>) -> String {
+/// What the worker trigger shows: the provider (when a model is picked) and the label.
+fn label(s: &dyn SettingsHost, snap: Option<&Snapshot>) -> (Option<String>, String) {
     match snap.map(|snap| (&snap.worker, snap.agent.as_ref().and_then(|a| a.worker.as_deref()))) {
-        Some((Worker::Model(v), _)) => model_name(s, v),
-        Some((Worker::Automatic, Some(resolved))) => match find(s, resolved) {
-            Some(m) => t!("rune.settings.orchestrator.worker.automatic", model = m.name, provider = m.group),
-            None => t!("rune.settings.orchestrator.worker.automatic", model = resolved, provider = resolved.split('/').next().unwrap_or_default()),
+        Some((Worker::Model(v), _)) => match find(s, v) {
+            Some(m) => (Some(m.group.to_string()), m.name.to_string()),
+            None => (None, v.clone()),
         },
-        _ => t!("rune.settings.orchestrator.worker.inherit").to_owned(),
+        Some((Worker::Automatic, Some(resolved))) => {
+            let (provider, model) = match find(s, resolved) {
+                Some(m) => (m.group.to_string(), m.name.to_string()),
+                None => base(resolved).split_once('/').map_or_else(|| (String::new(), resolved.to_owned()), |(p, m)| (p.to_owned(), m.to_owned())),
+            };
+            (None, t!("rune.settings.orchestrator.worker.automatic", model = model, provider = provider))
+        }
+        _ => (None, t!("rune.settings.orchestrator.worker.inherit").to_owned()),
     }
 }
 
+/// Whether the worker is the main model: set so, or unset with no worker of Core's own.
+fn same_as_main(snap: &Snapshot) -> bool {
+    snap.worker == Worker::Inherit || (snap.worker == Worker::Automatic && snap.agent.as_ref().is_some_and(|a| a.worker.is_none()))
+}
+
 fn menu(s: &dyn SettingsHost) -> Menu {
-    let worker = snapshot(s, &s.settings_pages().server.key).map(|snap| snap.worker.clone()).unwrap_or_default();
-    let checked = |value: &str| matches!(&worker, Worker::Model(v) if v == value);
+    let snap = snapshot(s, &s.settings_pages().server.key).cloned().unwrap_or_default();
+    let checked = |value: &str| matches!(&snap.worker, Worker::Model(v) if base(v) == value);
     let mut menu = Menu::new(t!("rune.settings.orchestrator.worker.title").to_owned())
         .align(Align::End)
         .gap(4.0)
         .min_width(320.0)
-        .item(Item::new(INHERIT, t!("rune.settings.orchestrator.worker.inherit")).checked(worker == Worker::Inherit));
+        .item(Item::new(INHERIT, t!("rune.settings.orchestrator.worker.inherit")).checked(same_as_main(&snap)));
     let recommended: Vec<&Model> = RECOMMENDED
         .into_iter()
         .filter_map(|(p, id)| s.models().iter().find(|m| m.provider() == p && m.id() == id && listed(m)))
@@ -335,40 +425,79 @@ fn menu(s: &dyn SettingsHost) -> Menu {
             menu = menu.item(Item::new(["m/", value.as_str()].concat(), format!("{} · {}", m.name, m.group)).checked(checked(&value)));
         }
     }
-    let shown = |m: &Model| listed(m) && !recommended.iter().any(|r| r.key == m.key);
-    for (_, items) in super::models::group_models(s.models(), "") {
-        let items: Vec<&Model> = items.into_iter().filter(|m| shown(m)).collect();
+    // Every other connected model, a submenu per provider (as Roles lists them).
+    let mut others = false;
+    for (provider, items) in super::models::group_models(s.models(), "") {
+        let items: Vec<&Model> = items.into_iter().filter(|m| listed(m) && !recommended.iter().any(|r| r.key == m.key)).collect();
         let Some(first) = items.first() else { continue };
-        menu = menu.group(first.group.to_string());
+        let title = first.group.to_string();
+        let mut sub = Menu::new(title.clone());
         for m in items {
             let value = [m.provider(), "/", m.id()].concat();
-            menu = menu.item(Item::new(["m/", value.as_str()].concat(), m.name.to_string()).checked(checked(&value)));
+            sub = sub.item(Item::new(["m/", value.as_str()].concat(), m.name.to_string()).checked(checked(&value)));
         }
+        if !others {
+            menu = menu.separator();
+            others = true;
+        }
+        menu = menu.submenu(format!("orchestrator-worker-{provider}"), title, sub);
     }
     menu
 }
 
 fn pick(s: &mut dyn SettingsHost, id: &str) {
+    if !s.can_write() {
+        return;
+    }
     let value = match id.strip_prefix("m/") {
         Some(reference) => Worker::Model(reference.to_owned()),
         None => Worker::Inherit,
     };
     let key = s.settings_pages().server.key.clone();
-    let snap = s.settings_pages_mut().orchestrator.by_server.entry(key.clone()).or_default();
-    if snap.worker == value {
+    let st = &mut s.settings_pages_mut().orchestrator;
+    let snap = st.by_server.entry(key.clone()).or_default();
+    // Picking what it already is writes nothing; "Same as main model" already is an unset
+    // worker's behavior when Core has none to add.
+    if snap.worker == value || (value == Worker::Inherit && same_as_main(snap)) {
         return;
     }
     let previous = std::mem::replace(&mut snap.worker, value.clone());
-    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::SetWorker { key, value, previous }) });
+    let previous = match st.worker_save.take() {
+        Some(save) if save.server == key => save.previous,
+        _ => previous,
+    };
+    let attempt = st.next_attempt();
+    st.worker_save = Some(WorkerSave { server: key.clone(), attempt, previous });
+    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::SetWorker { key, value, attempt }) });
 }
 
 /// Opens the worker menu on the Orchestrator page.
 pub fn open_menu<H: SettingsHost + PopupHost + 'static>(s: &mut H, tx: &mut Tx) {
+    if !editable(s) {
+        return;
+    }
     let menu = menu(s);
     popup::open(s, menu, WORKER_TARGET.to_owned(), tx, |s: &mut H, picked, tx| {
         let Some(id) = picked else { return };
         tx.instant();
         pick(s, id);
+    });
+}
+
+/// Opens the worker menu once the Orchestrator page that anchors it is laid out (a frame or two
+/// after Settings opens on it, or its chunk loads), unless Settings moved on meanwhile.
+pub fn open_menu_when_shown<H: SettingsHost + PopupHost + 'static>(tx: &mut Tx, frames: u8) {
+    tx.read_layout(WORKER_TARGET, move |s: &mut H, rect, tx| {
+        if !s.settings_open() || super::resolved_page(s) != Page::Orchestrator {
+            return;
+        }
+        if rect.is_some() {
+            return open_menu(s, tx);
+        }
+        if frames < MENU_FRAMES {
+            tx.wake_after(Duration::ZERO);
+            open_menu_when_shown::<H>(tx, frames + 1);
+        }
     });
 }
 
@@ -378,13 +507,21 @@ fn toggle(host: &mut dyn SettingsHost) {
     }
     let server = host.active_server_key();
     let on = !present(host, &server);
-    step(&mut host.settings_pages_mut().orchestrator.save, SaveEvent::Toggle { server: server.clone(), on });
-    host.spawn_job(SettingsJob::ForServer { server: server.clone(), request: SettingsRequest::Orchestrator(Request::SetEnabled { key: server, on }) });
+    let st = &mut host.settings_pages_mut().orchestrator;
+    let attempt = st.next_attempt();
+    step(&mut st.save, SaveEvent::Toggle { server: server.clone(), on, attempt });
+    host.spawn_job(SettingsJob::ForServer { server: server.clone(), request: SettingsRequest::Orchestrator(Request::SetEnabled { key: server, on, attempt }) });
 }
 
 /// Settings › Experimental › Orchestrator, a switch like the others.
+#[inline]
 pub fn experimental_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let control = crate::switch(p, "orchestrator-switch", present(s, &s.active_server_key())).on_press(|s: &mut H| toggle(s));
+    experimental_row_with(p, control)
+}
+
+#[inline(never)]
+fn experimental_row_with(p: &Pal, control: El) -> El {
     crate::setting(
         p,
         "settings-orchestrator",
@@ -394,12 +531,28 @@ pub fn experimental_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -
     )
 }
 
-fn trigger<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, value: String) -> El {
-    let open = s.popup().open_at(WORKER_TARGET);
+/// Settings › Orchestrator: the worker model, and a note on where the main model comes from.
+#[inline]
+pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    let trigger = trigger(s, p, s.popup().open_at(WORKER_TARGET)).menu_button(WORKER_TARGET, |s: &mut H, tx: &mut Tx| open_menu(s, tx));
+    view_with(s, p, trigger, super::servers::switcher(s, p))
+}
+
+#[inline(never)]
+fn trigger(s: &dyn SettingsHost, p: &Pal, open: bool) -> El {
+    let (provider, value) = label(s, snapshot(s, &s.settings_pages().server.key));
+    let mut shown = row().center_y().gap(4.0).shrink().min_w(0.0);
+    if let Some(provider) = &provider {
+        shown = shown.child(text(provider.clone()).font(CTRL).color(p.faint).truncate()).child(text("/").font(CTRL).color(p.faint));
+    }
+    let spoken = match &provider {
+        Some(provider) => format!("{provider} / {value}"),
+        None => value.clone(),
+    };
     row()
         .key(WORKER_TARGET)
         .role("button")
-        .label(format!("{}: {value}", t!("rune.settings.orchestrator.worker.title")))
+        .label(format!("{}: {spoken}", t!("rune.settings.orchestrator.worker.title")))
         .expanded(open)
         .h(28.0)
         .px(8.0)
@@ -412,15 +565,13 @@ fn trigger<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, value: String)
         .fill(if open { p.pressed } else { Color::TRANSPARENT })
         .hover(if open { p.pressed } else { p.layer2 })
         .press(p.pressed)
-        .menu_button(WORKER_TARGET, |s: &mut H, tx: &mut Tx| open_menu(s, tx))
-        .child(text(value).font(CTRL).color(p.text).truncate())
+        .child(shown.child(text(value).font(CTRL).color(p.text).truncate()))
         .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted))
 }
 
-/// Settings › Orchestrator: the worker model, and a note on where the main model comes from.
-pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let value = label(s, snapshot(s, &s.settings_pages().server.key));
-    let mut control = row().key("settings-orchestrator-worker-control").min_w(0.0).shrink().center_y().child(trigger(s, p, value));
+#[inline(never)]
+fn view_with(s: &dyn SettingsHost, p: &Pal, trigger: El, switcher: Option<El>) -> El {
+    let mut control = row().key("settings-orchestrator-worker-control").min_w(0.0).shrink().center_y().child(trigger);
     if !crate::rows_wrap() {
         control = control.max_w(400.0);
     }
@@ -437,6 +588,6 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .gap(12.0)
         .child(crate::list(p, "settings-orchestrator-list", vec![revealable(s, p, "settings-orchestrator-worker-row", 20.0, worker)]))
         .child(text(t!("rune.settings.orchestrator.note")).key("settings-orchestrator-note").font(CTRL).color(p.muted).px(4.0).wrap());
-    let header = header_with(p, t!("rune.settings.orchestrator.title"), t!("rune.settings.orchestrator.description"), super::servers::switcher(s, p));
+    let header = header_with(p, t!("rune.settings.orchestrator.title"), t!("rune.settings.orchestrator.description"), switcher);
     page_with(p, "settings-orchestrator-page", header, body, false)
 }

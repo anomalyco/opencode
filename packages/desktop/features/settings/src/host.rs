@@ -59,9 +59,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn orchestrator_flag(&self, _server: &ServerKey) -> Option<bool> {
         None
     }
-    /// `server`'s Orchestrator was read (`pages::orchestrator::Snapshot`).
+    /// `server`'s Orchestrator config and agent were read (`pages::orchestrator::Snapshot`).
     fn on_orchestrator_loaded(&mut self, _server: &ServerKey, _tx: &mut Tx) {}
-    /// Invoked after writing global `experimental.orchestrator` and reloading locations; `enabled`
+    /// Invoked after writing global `experimental.orchestrator` and its agent list followed; `enabled`
     /// is `None` when the write failed or something else decides.
     fn on_orchestrator_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
