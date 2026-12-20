@@ -26,11 +26,12 @@ use crate::App;
 
 /// Appends disjoint, non-zero byte rows for unattributed desktop stores, HTTP/TLS pools, and
 /// rewind recording.
+#[inline(never)]
 pub(super) fn collect(
     app: &App,
     has_rune_rewind: bool,
     seen_bytes: &mut HashSet<usize>,
-    push: &mut impl FnMut(&'static str, usize),
+    push: &mut dyn FnMut(&'static str, usize),
 ) {
     if !has_rune_rewind {
         push("app.diag.rewind", Tracked::untracked(&app.diag.glitch).estimated_bytes());
