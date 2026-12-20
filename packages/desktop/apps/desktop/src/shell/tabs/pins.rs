@@ -14,7 +14,8 @@ pub use opencode_runtime::pins::{AUTO_COLORS, PinColor, PinGroup, PinItem, PinRe
 use rune::Tx;
 
 use crate::App;
-use crate::popup::{Item, Menu};
+use crate::popup::Item;
+use crate::session::meta::status::MarksSnapshot;
 use crate::session_menu::Line;
 use crate::tabs::Tab;
 
@@ -269,10 +270,30 @@ pub enum HiddenMark {
     Unread,
 }
 
+/// Precomputes one shared [`MarksSnapshot`] when at least two pins in `items` live on the active
+/// server (open or closed, since both query marks in [`status_of_tab`]), skipping snapshot
+/// construction when 0 or 1 active-server pins are present.
+pub(crate) fn marks_for_items<'a>(s: &'a App, items: &[PinItem]) -> Option<MarksSnapshot<'a>> {
+    if item_pin_count(items) < 2 {
+        return None;
+    }
+    let active = crate::servers::runtime::active(s);
+    let refs = items.iter().flat_map(|item| match item {
+        PinItem::Session(r) => std::slice::from_ref(r),
+        PinItem::Group(g) => g.sessions.as_slice(),
+    });
+    (refs.filter(|r| r.server == *active).take(2).count() == 2).then(|| s.marks_snapshot())
+}
+
 /// What a collapsed pin group's hidden sessions need (`hiddenMark`, `pinned-area.tsx`): the most
 /// urgent of them, Attention over Failed over Unread. The current session and muted ones' unread
 /// or failed runs don't count.
-pub(crate) fn hidden_mark_with(s: &App, group: &PinGroup, tabs: &TabIndex<'_>) -> Option<HiddenMark> {
+pub(crate) fn hidden_mark_with(
+    s: &App,
+    group: &PinGroup,
+    tabs: &TabIndex<'_>,
+    marks: Option<&MarksSnapshot<'_>>,
+) -> Option<HiddenMark> {
     if !state(s).doc.collapsed.get(&group.id).copied().unwrap_or(false) {
         return None;
     }
@@ -282,7 +303,7 @@ pub(crate) fn hidden_mark_with(s: &App, group: &PinGroup, tabs: &TabIndex<'_>) -
             continue;
         }
         let muted = crate::session_menu::preferences::muted(&r.server, &r.session_id);
-        match status_of_tab(s, r, tabs.get(r)) {
+        match status_of_tab(s, r, tabs.get(r), marks) {
             Some(crate::TabStatus::Attention) => return Some(HiddenMark::Attention),
             Some(crate::TabStatus::Failed) if !muted => failed = true,
             Some(crate::TabStatus::Unread) if !muted => unread = true,
@@ -296,42 +317,40 @@ pub(crate) fn hidden_mark_with(s: &App, group: &PinGroup, tabs: &TabIndex<'_>) -
     }
 }
 
-pub(crate) fn status_of_tab(s: &App, r: &PinRef, tab: Option<&Tab>) -> Option<crate::TabStatus> {
+/// Status mark for pin `r` given `tab = tabs.get(r)` (`None` iff no non-draft tab is open for
+/// `r`). Reuses `marks` when provided; for closed active-server pins, queries marks directly
+/// instead of scanning `s.tabs` via `App::tab_status` (avoiding 3 linear `tab_at` scans and
+/// cross-server fallback on colliding session IDs).
+pub(crate) fn status_of_tab(
+    s: &App,
+    r: &PinRef,
+    tab: Option<&Tab>,
+    marks: Option<&MarksSnapshot<'_>>,
+) -> Option<crate::TabStatus> {
     if let Some(tab) = tab {
-        return s.tab_status_of(tab);
+        return match marks {
+            Some(snap) => s.tab_status_of_with(tab, snap),
+            None => s.tab_status_of(tab),
+        };
     }
     if r.server == *crate::servers::runtime::active(s) {
-        return s.tab_status(&r.session_id);
+        let resolved = match marks {
+            Some(snap) => snap.marks_for_root(&r.session_id),
+            None => s.marks(&r.session_id),
+        };
+        return s.status_from_marks(&r.session_id, resolved);
     }
     None
 }
 
-/// Pin, Unpin, and Add to group submenu rows (`PinMenuItems`, `pinned-area.tsx`).
+/// Pin or Unpin row (`PinMenuItems`, `pinned-area.tsx`; navigation omits the group submenu,
+/// `pinned-area.tsx:629`).
 pub fn menu_lines(s: &App, server: &ServerKey, session_id: &str) -> Vec<Line> {
-    let r = PinRef::new(server.clone(), session_id);
-    let doc = &state(s).doc;
-    let pinned = doc.is_pinned(&r);
-    let current_group = doc.group_of(&r).map(|g| g.id.as_str());
-    let pin_item = Item::new(
+    let pinned = state(s).doc.is_pinned_on(server, session_id);
+    vec![Line::Extra(Item::new(
         if pinned { "pin:unpin" } else { "pin:pin" },
         if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") },
-    );
-    let mut sub = Menu::new(t!("tabs.groups.addToGroup"))
-        .min_width(164.0)
-        .item(Item::new("pin:group-new", t!("tabs.groups.new")).icon(&rune_theme_opencode::icons::PLUS));
-    let groups: Vec<&PinGroup> = doc.groups().collect();
-    if !groups.is_empty() {
-        sub = sub.separator();
-        for g in groups {
-            sub = sub.item(Item::new(format!("pin:group-in:{}", g.id), g.name.clone()).checked(current_group == Some(g.id.as_str())));
-        }
-    }
-    if current_group.is_some() {
-        sub = sub.separator().item(Item::new("pin:group-out", t!("tabs.groups.removeFromGroup")));
-    }
-    // Navigation doesn't group sessions in pin folders (`pinned-area.tsx:629`).
-    let _ = sub;
-    vec![Line::Extra(pin_item)]
+    ))]
 }
 
 fn reveal_pin(s: &App, r: &PinRef, tx: &mut Tx) {

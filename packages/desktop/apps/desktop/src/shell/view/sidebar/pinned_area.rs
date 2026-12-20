@@ -9,6 +9,7 @@ use rune_kit::shell::TabItemStatus;
 
 use super::*;
 use crate::popup::{self, Item, Menu, MenuButton as _};
+use crate::session::meta::status::MarksSnapshot;
 use crate::session_menu::{Spot, Target, preferences};
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use crate::shell::navigation::pin_drag::{self, PinDrag};
@@ -192,6 +193,7 @@ struct VerticalPinCtx<'a> {
     menu_on: Option<&'a Target>,
     drag: &'a PinDrag,
     tabs: &'a pins::TabIndex<'a>,
+    marks: Option<&'a MarksSnapshot<'a>>,
 }
 
 fn vertical_slot(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: VerticalPinCtx<'_>, fade: bool) -> El {
@@ -218,6 +220,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
     let nav_order = if show_hints { nav_order } else { &[] };
     let collapsed = crate::shell::navigation::state(s).collapsed.contains("pinned");
     let tabs = pins::TabIndex::new(&s.tabs, if collapsed { 0 } else { pins::item_pin_count(&items) });
+    let marks = if collapsed { None } else { pins::marks_for_items(s, &items) };
     let ctx = VerticalPinCtx {
         pal_key: (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         icons_ver: (
@@ -234,6 +237,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
         menu_on: menus.on.as_ref(),
         drag,
         tabs: &tabs,
+        marks: marks.as_ref(),
     };
     let head = super::section_head::pinned_header(s, p, collapsed, items.len());
     let mut area = col()
@@ -279,6 +283,7 @@ pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
     }
     let items = pins::visible_items(s);
     let tabs = pins::TabIndex::new(&s.tabs, pins::item_pin_count(&items));
+    let marks = pins::marks_for_items(s, &items);
     let show_hints = crate::tab_hints::shown(s);
     let owned = show_hints.then(|| owned_shortcut_uids(s));
     let mut shortcuts = [""; SHORTCUT_LIMIT];
@@ -294,8 +299,8 @@ pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
         .child(sep("pinned-sep-start"));
     for item in &items {
         bar = match item {
-            PinItem::Session(r) => bar.child(horizontal_session(s, p, r, nav_order, show_hints, &tabs)),
-            PinItem::Group(g) => bar.child(horizontal_group(s, p, g, nav_order, show_hints, &tabs)),
+            PinItem::Session(r) => bar.child(horizontal_session(s, p, r, nav_order, show_hints, &tabs, marks.as_ref())),
+            PinItem::Group(g) => bar.child(horizontal_group(s, p, g, nav_order, show_hints, &tabs, marks.as_ref())),
         };
     }
     Some(bar.child(sep("pinned-sep-end")))
@@ -310,7 +315,7 @@ struct SessionDisplay<'a> {
     shortcut: Option<usize>,
 }
 
-fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::TabIndex<'a>) -> SessionDisplay<'a> {
+fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::TabIndex<'a>, marks: Option<&MarksSnapshot<'_>>) -> SessionDisplay<'a> {
     let tab = tabs.get(r);
     let info = (r.server == *crate::servers::runtime::active(s)).then(|| s.session_untracked(&r.session_id)).flatten();
     let closed = s.gestures.closed.entries().find(|c| c.tab.is(&r.server, &r.session_id));
@@ -324,7 +329,7 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
         .and_then(|i| s.project_for_session(i))
         .or_else(|| tab.and_then(|t| crate::view::tab_strip::face(s, t).project))
         .or_else(|| s.checkout.project(&r.server, &r.session_id));
-    let status = pins::status_of_tab(s, r, tab).map(|st| match st {
+    let status = pins::status_of_tab(s, r, tab, marks).map(|st| match st {
         crate::TabStatus::Busy => TabItemStatus::Busy,
         crate::TabStatus::Attention => TabItemStatus::Attention,
         crate::TabStatus::Unread => TabItemStatus::Unread,
@@ -337,7 +342,7 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
 }
 
 fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {
-    let d = resolve_session(s, r, nav_order, ctx.tabs);
+    let d = resolve_session(s, r, nav_order, ctx.tabs, ctx.marks);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let marked = ctx.menu_on == Some(&target);
     let multi_selected = with_stack_key_parts(&["pinned:", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
@@ -451,8 +456,8 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     })
 }
 
-fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], show_hints: bool, tabs: &pins::TabIndex<'_>) -> El {
-    let d = resolve_session(s, r, nav_order, tabs);
+fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], show_hints: bool, tabs: &pins::TabIndex<'_>, marks: Option<&MarksSnapshot<'_>>) -> El {
+    let d = resolve_session(s, r, nav_order, tabs, marks);
     let has_draft = super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
@@ -543,7 +548,7 @@ fn group_marker(p: &Pal, color: PinColor, hidden: Option<HiddenMark>, vertical: 
 
 fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
-    let hidden = pins::hidden_mark_with(s, g, ctx.tabs);
+    let hidden = pins::hidden_mark_with(s, g, ctx.tabs, ctx.marks);
     let menu_open = with_prefixed_key("pin-group-menu-", &g.id, |menu_key| s.popup.open_at(menu_key));
     let hidden_tag = hidden.map(|m| match m {
         HiddenMark::Attention => 1u8,
@@ -616,10 +621,10 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
     group_col
 }
 
-fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hints: bool, tabs: &pins::TabIndex<'_>) -> El {
+fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hints: bool, tabs: &pins::TabIndex<'_>, marks: Option<&MarksSnapshot<'_>>) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let marker = group_marker(p, g.color, pins::hidden_mark_with(s, g, tabs), false, rtl);
+    let marker = group_marker(p, g.color, pins::hidden_mark_with(s, g, tabs, marks), false, rtl);
     let (_, _, outline) = group_colors(g.color, p.dark);
     let toggle_id = g.id.clone();
     let ctx_id = g.id.clone();
@@ -654,7 +659,7 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hin
         .box_shadow(Pal::ring_in(outline))
         .child(trigger);
     for ses in pins::visible_in_group(s, g) {
-        r = r.child(horizontal_session(s, p, ses, nav_order, show_hints, tabs));
+        r = r.child(horizontal_session(s, p, ses, nav_order, show_hints, tabs, marks));
     }
     r
 }
