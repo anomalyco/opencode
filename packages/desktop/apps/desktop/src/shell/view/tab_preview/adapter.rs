@@ -4,13 +4,15 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use opencode_feature_tab_preview::floating;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_feature_tab_preview::floating::PopupBridge;
-use opencode_feature_tab_preview::floating::{self, TabPreviewPopup};
+use opencode_feature_tab_preview::floating::TabPreviewPopup;
 use opencode_feature_tab_preview::host::{TabCard, TabPreviewHost};
+use opencode_feature_tab_preview::preview::Preview;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_feature_tab_preview::preview::TAB_PREVIEW_SURFACE;
-use opencode_feature_tab_preview::preview::{self, Preview};
 use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{Direction, WindowHandle};
@@ -41,25 +43,57 @@ pub(crate) fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) {
 #[cfg(feature = "perf-monitor")]
 #[inline]
 pub(crate) fn estimated_bytes(app: &App) -> usize {
-    floating::estimated_bytes(app)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        floating::estimated_bytes(app)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        // `opencode_feature_tab_preview::floating` is a zero-sized no-op stub on `wasm32`.
+        let _app = app;
+        0
+    }
 }
 
 pub(crate) fn on_visibility(app: &mut App, shown: bool, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     floating::on_visibility(app, shown, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !shown {
+        app.clear_preview(tx);
+    }
 }
 
 pub(crate) fn trim_idle(app: &App) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     floating::trim_idle(app);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let _app = app;
+    }
 }
 
 #[inline]
 pub(crate) fn wake_epoch(app: &App) -> u64 {
-    floating::wake_epoch(app)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        floating::wake_epoch(app)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let _app = app;
+        0
+    }
 }
 
-/// Whether a menu or rename target is tab `id` (`Tab::uid`).
+/// Whether a menu or rename target is tab `id` (`Tab::uid`), resolved directly against `app.tabs`
+/// without allocating `TabSummary` entries or pulling `<App as SessionMenuHost>` into
+/// `session_overlays`.
 fn target_names(app: &App, target: &crate::session_menu::Target, id: &str) -> bool {
-    target.tab(app).is_some_and(|t| t.uid == id)
+    app.tabs
+        .iter()
+        .find(|t| t.is(&target.server, &target.id))
+        .is_some_and(|t| t.uid_eq(id))
 }
 
 impl TabPreviewHost for App {
@@ -183,39 +217,39 @@ impl App {
     /// Records wheel activity over a scrollable tab strip so speculative warm previews defer
     /// until scroll settles without mutating `Tracked<Preview>` unless an open card closes.
     pub(crate) fn preview_scroll_wheel(&mut self, tx: &mut Tx) {
-        preview::preview_scroll_wheel(self, tx);
+        crate::todos::split::tab_preview_scroll_wheel(self, tx);
     }
 
     /// Notes physical pointer movement on a `TabStrip` so deliberate hover after scroll settles
     /// is never mistaken for a still-pointer scroll pass.
     pub(crate) fn preview_pointer_moved(&self, at: [f32; 2], tx: &mut Tx) {
-        preview::preview_pointer_moved(self, at, tx);
+        crate::todos::split::tab_preview_pointer_moved(self, at, tx);
     }
 
     /// Dismisses any pending or open tab hover card on pointer press without re-asking until the
     /// pointer leaves and re-enters a tab.
     pub(crate) fn preview_pointer_pressed(&mut self, tx: &mut Tx) {
-        preview::preview_pointer_pressed(self, tx);
+        crate::todos::split::tab_preview_pointer_pressed(self, tx);
     }
 
     /// The pointer came onto (`inside`) or left a `TabStrip` tab `id` (anchored at `t-{id}`).
     pub(crate) fn preview_hover(&mut self, id: &str, inside: bool, tx: &mut Tx) {
-        preview::preview_hover(self, id, inside, tx);
+        crate::todos::split::tab_preview_hover(self, id, inside, tx);
     }
 
     /// The pointer came onto (`inside`) or left tab `id`, whose row element is keyed `anchor`.
     pub(crate) fn preview_hover_at(&mut self, id: &str, anchor: &str, inside: bool, tx: &mut Tx) {
-        preview::preview_hover_at(self, id, anchor, inside, tx);
+        crate::todos::split::tab_preview_hover_at(self, id, anchor, inside, tx);
     }
 
     /// Dismisses any pending or open tab hover card (e.g. on window blur).
     pub(crate) fn clear_preview(&mut self, tx: &mut Tx) {
-        preview::clear_preview(self, tx);
+        crate::todos::split::tab_preview_clear(self, tx);
     }
 
     /// The tab uid whose hover card is currently open (kept built in virtualized strips).
     pub(crate) fn previewed_tab(&self) -> Option<&str> {
-        preview::previewed_tab(self)
+        crate::todos::split::tab_previewed_tab(self)
     }
 }
 
@@ -228,10 +262,20 @@ impl Feature<App> for TabPreviewFeature {
 
     fn register(&self, b: &mut KernelBuilder<App>) {
         b.register_slot(&TAB_PREVIEW_POPUP);
-        b.add_setup("tab_preview.waker", |s, w| floating::setup_waker(s, w));
+        b.add_setup("tab_preview.waker", |s, w| {
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            floating::setup_waker(s, w);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::todos::split::setup_waker(s, w);
+        });
         b.add_visibility("tab_preview.visibility", on_visibility);
         b.add_rest("tab_preview.rest", |s, _| trim_idle(s));
-        b.add_close("tab_preview.closing", |s| floating::on_close(s));
+        b.add_close("tab_preview.closing", |s| {
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            floating::on_close(s);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::todos::split::on_close(s);
+        });
         b.register_overlay(
             OverlayRegistration::<App>::new("overlay.tab_preview").with_render(
                 crate::overlays::layer::CHROME_POPUP,
