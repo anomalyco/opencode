@@ -21,10 +21,6 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     description:
       "Enable all flags except opt-in-only flags on any build channel, like OPENCODE_FLAGS=all. Per-flag config settings take precedence over all_flags; false leaves the build defaults in effect.",
   }),
-  orchestrator: Schema.Boolean.pipe(optional).annotate({
-    description:
-      "Enable the built-in Orchestrator agent, which coordinates and reviews the work, does quick work itself, and hands the rest to subagents. Omit to enable it only for OpenCode Go subscribers; false disables it in every build.",
-  }),
   ...Record.map(ConfigFlag.registry, (description, key) =>
     Schema.Boolean.pipe(optional).annotate({
       description:

@@ -3,11 +3,10 @@ export * as OrchestratorPlugin from "./orchestrator.js"
 import { CacheHint } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Document } from "@opencode/schema/config"
 import { Model } from "@opencode/schema/model"
 import { Effect, Semaphore, Stream } from "effect"
 import { Agent } from "../agent.js"
-import { Config } from "../config.js"
+import { Flag } from "../flag.js"
 import { Provider } from "../provider.js"
 
 const orchestratorID = Agent.ID.make("orchestrator")
@@ -56,19 +55,19 @@ const disabled: State = { enabled: false }
 export const Plugin = define({
   id: "opencode.orchestrator",
   effect: Effect.fn(function* (ctx) {
-    const config = yield* Config.Service
+    const flags = yield* Flag.Service
 
     const readState = Effect.fn("OrchestratorPlugin.state")(function* () {
-      const setting = (yield* config.entries()).findLast(
-        (entry): entry is Document => entry.type === "document" && entry.info.experimental?.orchestrator !== undefined,
-      )?.info.experimental?.orchestrator
+      if (!(yield* Flag.enabled("orchestrator"))) return disabled
+      const flagSource = (yield* flags.all).orchestrator.source
       const available = yield* ctx.model.list().pipe(
         Effect.map((result) => result.data),
         Effect.orElseSucceed((): readonly Model.Info[] => []),
       )
       const go = available.some((model) => model.providerID === goProvider && model.enabled)
-      const enabled = setting === true || (setting === undefined && go)
-      if (!enabled) return disabled
+      // An explicit flag setting (config or OPENCODE_FLAGS) enables it on any channel; the build default still
+      // requires OpenCode Go coverage.
+      if (flagSource === "default" && !go) return disabled
       const model = pick(available, goProvider, mainModelID)
       const worker = pick(available, goProvider, workerModelID) ?? pick(available, Provider.ID.opencode, workerModelID)
       return {

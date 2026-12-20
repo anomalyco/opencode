@@ -3177,7 +3177,6 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
-          orchestrator?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
@@ -3204,6 +3203,7 @@ export type ConfigEntry =
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          orchestrator?: boolean
           no_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean

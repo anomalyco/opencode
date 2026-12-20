@@ -2,10 +2,12 @@ import { describe, expect } from "bun:test"
 import { CacheHint, Message, SystemPart } from "@opencode/ai/effect"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
@@ -25,7 +27,7 @@ import { Effect, Layer, Schema } from "effect"
 import { location } from "../fixture/location"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { PluginTestLayer } from "./fixture"
+import { makePluginTestLayer } from "./fixture"
 import { agentHost, host } from "./host"
 
 const testLocation = location({ directory: AbsolutePath.make("/project") })
@@ -35,16 +37,32 @@ const globalLayer = Layer.succeed(
   Global.Service.of(Global.make({ data: "/data", config: "/config", tmp: "/tmp/opencode" })),
 )
 
+let testChannel = "dev"
+const appLayer = Layer.succeed(
+  App.Service,
+  App.Service.of({
+    name: "test",
+    version: "test",
+    get channel() {
+      return testChannel
+    },
+  }),
+)
+const configLayer = Config.testLayer()
 const it = testEffect(
-  Layer.merge(
-    AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node]), [
-      Global.node.replace(globalLayer),
-      Location.node.replace(locationLayer),
-    ]),
-    Config.testLayer(),
+  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node]), [
+    App.node.replace(appLayer),
+    Config.node.replace(configLayer),
+    Global.node.replace(globalLayer),
+    Location.node.replace(locationLayer),
+  ]).pipe(
+    Layer.provideMerge(configLayer),
+    Layer.provide(Layer.succeed(Flag.Overrides, "")),
   ),
 )
-const realIt = testEffect(PluginTestLayer)
+const realIt = testEffect(
+  makePluginTestLayer(undefined, undefined, [App.node.replace(App.configured({ channel: "dev" }))]),
+)
 
 const decode = Schema.decodeUnknownSync(Info)
 const orchestrator = Agent.ID.make("orchestrator")
@@ -126,8 +144,10 @@ const cacheHints = (event: SessionHooks["context"]) =>
 const run = Effect.fnUntraced(function* (input: {
   models: () => readonly Model.Info[]
   config?: readonly Document[]
+  channel?: string
   withConfigAgent?: boolean
 }) {
+  testChannel = input.channel ?? "dev"
   const agents = yield* Agent.Service
   const bus = yield* Bus.Service
   const configTest = yield* Config.Test
@@ -194,6 +214,52 @@ describe("OrchestratorPlugin", () => {
   it.effect("stays absent without Go coverage", () =>
     Effect.gen(function* () {
       const { agents } = yield* run({ models: () => [zenWorker(), zenFree()] })
+      expect(yield* agents.get(orchestrator)).toBeUndefined()
+    }),
+  )
+
+  it.effect("stays off by default on stable builds even with Go coverage", () =>
+    Effect.gen(function* () {
+      const { agents } = yield* run({
+        channel: "latest",
+        models: () => [goKimi(), goWorker(), zenWorker()],
+      })
+      expect(yield* agents.get(orchestrator)).toBeUndefined()
+    }),
+  )
+
+  it.effect("enables by default on dev builds with Go coverage", () =>
+    Effect.gen(function* () {
+      const { agents } = yield* run({
+        channel: "dev",
+        models: () => [goKimi(), goWorker(), zenWorker()],
+      })
+      const agent = yield* agents.get(orchestrator)
+      expect(agent?.model).toEqual(Model.Ref.parse("opencode-go/kimi-k3.1-pro"))
+      expect(agent?.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/deepseek-v4.1-flash"))
+    }),
+  )
+
+  it.effect("enables on stable builds when experimental.orchestrator is explicitly true", () =>
+    Effect.gen(function* () {
+      const { agents } = yield* run({
+        channel: "latest",
+        config: [configDocument({ experimental: { orchestrator: true } })],
+        models: () => [goKimi(), goWorker()],
+      })
+      const agent = yield* agents.get(orchestrator)
+      expect(agent?.model).toEqual(Model.Ref.parse("opencode-go/kimi-k3.1-pro"))
+      expect(agent?.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/deepseek-v4.1-flash"))
+    }),
+  )
+
+  it.effect("stays off on dev builds when experimental.orchestrator is explicitly false", () =>
+    Effect.gen(function* () {
+      const { agents } = yield* run({
+        channel: "dev",
+        config: [configDocument({ experimental: { orchestrator: false } })],
+        models: () => [goKimi(), goWorker()],
+      })
       expect(yield* agents.get(orchestrator)).toBeUndefined()
     }),
   )
