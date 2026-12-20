@@ -156,6 +156,18 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
         }
         None
     }
+    /// Whether the `copy_conversation` UI flag is on for `server`'s Copy submenu.
+    fn copy_conversation_enabled(&self, _server: &ServerKey) -> bool {
+        false
+    }
+    /// Complete fixture transcript for session `id` on `server` (used for Copy as Markdown
+    /// without a live server; live sessions always use the full export retrieval).
+    fn fixture_transcript(&self, server: &ServerKey, id: &str) -> Option<&Transcript> {
+        let _ = (server, id);
+        None
+    }
+    /// Show success only after the clipboard accepts the transcript.
+    fn copy_markdown(&mut self, text: String, tx: &mut Tx);
     /// Runs `f` checked out on a parked `server`, restoring the previous checkout afterwards.
     /// Returns `false` if this window has no half of `server`. (Active-server calls run directly
     /// via `on_server` without needing this hook.)

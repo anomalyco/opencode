@@ -21994,6 +21994,9 @@
               "env_secrets": {
                 "type": "boolean"
               },
+              "copy_conversation": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {

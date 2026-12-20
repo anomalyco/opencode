@@ -1,16 +1,18 @@
 //! Copy submenu for session context menus (`packages/app/src/session/session-copy-menu.tsx`,
-//! `opencode#66576`): copies Session ID, Session title (when non-fallback), or Project ID.
+//! `opencode#66576`): copies Session ID, Session title (when non-fallback), Project ID, and
+//! (behind the `copy_conversation` UI flag) the visible conversation as Markdown.
 
 use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::{self, Menu};
 use rune::Tx;
 
 use crate::host::{SessionMenuHost, on_server};
-use crate::Line;
+use crate::{Line, markdown};
 
 pub const COPY_ID: &str = "copy:id";
 pub const COPY_TITLE: &str = "copy:title";
 pub const COPY_PROJECT_ID: &str = "copy:project-id";
+pub const COPY_MARKDOWN: &str = "copy:markdown";
 
 /// Recognizes missing and historical timestamped root/child fallback titles
 /// (`packages/util/src/session-title-fallback.ts:3,24`):
@@ -47,9 +49,13 @@ pub fn is_fallback_title(title: &str) -> bool {
 /// (`packages/app/src/session/session-copy-menu.tsx:40-87`).
 pub fn submenu(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> Option<Line> {
     let (title, project_id) = host.session_copy_info(server, id)?;
-    let mut sub = Menu::new(opencode_i18n::t!("session.copy"))
-        .min_width(164.0)
-        .item(popup::Item::new(COPY_ID, opencode_i18n::t!("session.copy.id")));
+    let mut sub = Menu::new(opencode_i18n::t!("session.copy")).min_width(164.0);
+    if host.copy_conversation_enabled(server) {
+        sub = sub
+            .item(popup::Item::new(COPY_MARKDOWN, opencode_i18n::t!("rune.session.copyMarkdown")))
+            .separator();
+    }
+    sub = sub.item(popup::Item::new(COPY_ID, opencode_i18n::t!("session.copy.id")));
     if !is_fallback_title(&title) {
         sub = sub.item(popup::Item::new(COPY_TITLE, opencode_i18n::t!("session.copy.title")));
     }
@@ -93,6 +99,51 @@ pub fn run(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, item: &
             }
             true
         }
+        COPY_MARKDOWN => {
+            copy_conversation(host, server, id, tx);
+            true
+        }
         _ => false,
     }
+}
+
+/// Copies the complete visible conversation of `id` on `server` as Markdown: live sessions use
+/// the full export retrieval off the UI thread, fixtures use their complete fixture messages.
+fn copy_conversation(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, tx: &mut Tx) {
+    let client = on_server(host, server, |h| h.live_server().cloned()).flatten();
+    if let Some(client) = client {
+        let Some(deliver) = host.deliverer() else {
+            failed(host, opencode_i18n::t!("rune.session.copyMarkdown.failedDescription").to_owned());
+            return;
+        };
+        let session = id.to_owned();
+        let spawned = rune::task::spawn("session-copy-markdown", move || {
+            let result = client.export_messages(&session).map(|messages| markdown::conversation_markdown(&messages));
+            deliver(Box::new(move |host, tx| match result {
+                Ok(Some(text)) => host.copy_markdown(text, tx),
+                Ok(None) => empty(host),
+                Err(reason) => failed(host, reason.to_string()),
+            }));
+        });
+        if let Err(error) = spawned {
+            failed(host, error.to_string());
+        }
+        return;
+    }
+    match on_server(host, server, |h| h.fixture_transcript(server, id).map(|t| markdown::transcript_markdown(&t.messages))).flatten() {
+        Some(Some(text)) => host.copy_markdown(text, tx),
+        Some(None) => empty(host),
+        None => failed(host, opencode_i18n::t!("rune.session.copyMarkdown.failedDescription").to_owned()),
+    }
+}
+
+fn empty(host: &mut dyn SessionMenuHost) {
+    host.toast_fail(
+        opencode_i18n::t!("rune.session.copyMarkdown.failed"),
+        opencode_i18n::t!("rune.session.copyMarkdown.empty"),
+    );
+}
+
+fn failed(host: &mut dyn SessionMenuHost, reason: String) {
+    host.toast_fail(opencode_i18n::t!("rune.session.copyMarkdown.failed"), &reason);
 }
