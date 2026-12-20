@@ -22,8 +22,9 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 static HELD: Mutex<Option<File>> = Mutex::new(None);
 
@@ -32,6 +33,13 @@ static HOLDS: AtomicU8 = AtomicU8::new(UNDECIDED);
 const UNDECIDED: u8 = 0;
 const HOLDS_IT: u8 = 1;
 const NOT_HELD: u8 = 2;
+
+/// Wakes threads parked in [`wait_holds_profile`] once [`decide`] publishes [`HOLDS`].
+static DECIDED: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
+
+fn decided_waiter() -> &'static (Mutex<()>, Condvar) {
+    DECIDED.get_or_init(|| (Mutex::new(()), Condvar::new()))
+}
 
 pub(super) fn path(db: &Path) -> PathBuf {
     let mut p = db.as_os_str().to_owned();
@@ -165,7 +173,13 @@ pub(super) fn release() {
 /// The open decided: this process holds the profile (it took the lease, or the platform or the
 /// volume has none), or another copy does.
 pub(super) fn decide(holds: bool) {
+    let (lock, cv) = decided_waiter();
+    // Initialize and publish under the mutex before notifying so a concurrent waiter checking
+    // `holds()` under the same mutex cannot miss the wakeup (no StoreLoad reordering).
+    let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     HOLDS.store(if holds { HOLDS_IT } else { NOT_HELD }, Ordering::Release);
+    drop(guard);
+    cv.notify_all();
 }
 
 /// What the windows were shown was held because another copy of the app had the file (its
@@ -187,6 +201,35 @@ pub fn holds() -> Option<bool> {
         HOLDS_IT => Some(true),
         NOT_HELD => Some(false),
         _ => None,
+    }
+}
+
+/// Waits up to `timeout` for [`decide`] to settle whether this process holds the profile, returning
+/// immediately via a lock-free `Acquire` read when already decided. Returns `None` if `timeout`
+/// elapses first.
+pub fn wait_holds_profile(timeout: Duration) -> Option<bool> {
+    if let Some(decided) = holds() {
+        return Some(decided);
+    }
+    if timeout.is_zero() {
+        return None;
+    }
+    let deadline = rune_core::time::now().checked_add(timeout);
+    let (lock, cv) = decided_waiter();
+    let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if let Some(decided) = holds() {
+            return Some(decided);
+        }
+        let Some(limit) = deadline else {
+            guard = cv.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            continue;
+        };
+        let remaining = limit.saturating_duration_since(rune_core::time::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        guard = cv.wait_timeout(guard, remaining).unwrap_or_else(PoisonError::into_inner).0;
     }
 }
 
