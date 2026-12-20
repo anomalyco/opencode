@@ -1,20 +1,20 @@
-//! Effort & speed tuning bar and speed submenu for the preset menu
+//! Effort slider & speed tuning bar and speed submenu for the preset menu
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
-use opencode_kit::model::effort_label;
 use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{
     Align, Color, El, Side, Spring, TextStyle, Transition, Tx, col, icon, row, spacer, text,
 };
 use rune_theme_opencode::icons as ic;
 
-use super::actions::{flip_speed, open_speeds, set_effort, set_speed};
+use super::actions::{flip_speed, open_speeds, set_speed};
+use super::slider::effort_slider;
 use super::state::{Row, row_offer};
 use super::view::{
-    HEADING, ROW_TEXT, SMALL, SMALL_MED, alt_label, offer_tag, speed_icon,
+    HEADING, ROW_TEXT, SMALL, alt_label, offer_tag, speed_icon,
 };
 use super::{
-    Speed, bolts_of, effort_scale, format_factor, ordered_speeds, short_effort_label,
+    Speed, bolts_of, effort_scale, format_factor, ordered_speeds,
     speed_description, speed_name,
 };
 use crate::{PickerHost, Pickers};
@@ -23,61 +23,10 @@ const SPEED_MENU_W: f32 = 320.0;
 const COMPACT_W: f32 = 194.0;
 const SPEED_GAP: f32 = 7.0;
 const MARGIN: f32 = 8.0;
-/// A level's side padding, in letters of its name, when the levels share their track by length.
-const LEVEL_PAD_CHARS: f32 = 3.0;
 const FOOTNOTE: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0);
 
 #[inline(never)]
-fn level_button_face(p: &Pal, level: &str, on: bool, crowded: bool) -> El {
-    let label = short_effort_label(level, crowded);
-    let tip = effort_label(level);
-    let key_name = format!("preset-level-{level}");
-    let btn = row()
-        .key(key_name)
-        .role("button")
-        .label(tip.clone())
-        .help(tip)
-        .help_above()
-        .checked(on)
-        .tab_index(-1)
-        .preserve_focus_on_press(true)
-        // Desktop's levels are `flex: 1 1 auto`: "a longer name takes the room a shorter one
-        // doesn't need" (`preset-menu.css`). Rune's grow has no content basis, so each level
-        // takes a share by the length of its name; equal shares cut "Medium" short beside a
-        // speed chip while "Low" and "Max" had room to spare.
-        .grow(label.chars().count() as f32 + LEVEL_PAD_CHARS)
-        .min_w(0.0)
-        .h(24.0)
-        .px(4.0)
-        .radius(4.0)
-        .center()
-        .fill(if on { p.layer2 } else { Color::TRANSPARENT })
-        .child(
-            text(label)
-                .font(if on { SMALL_MED } else { SMALL })
-                .color(if on { p.text } else { p.muted })
-                .truncate_fade()
-                .shrink()
-                .min_w(0.0),
-        );
-    if !on { btn.hover(p.hover) } else { btn }
-}
-
-#[inline(never)]
-fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
-    let has_levels = !buttons.is_empty();
-    let mut level_track = row()
-        .key("model-presets-levels")
-        .role("group")
-        .label_static(opencode_i18n::t!("model.presets.effort"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .padding(2.0);
-    for btn in buttons {
-        level_track = level_track.child(btn);
-    }
+fn tune_bar_frame(p: &Pal, levels: Option<El>, speed: Option<El>) -> El {
     col()
         .key("model-presets-tune-wrap")
         .w_full()
@@ -86,29 +35,25 @@ fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
             row()
                 .key("model-presets-tune")
                 .w_full()
-                .padding(8.0)
-                .gap(6.0)
-                .center_y()
-                .child(if has_levels { level_track } else { spacer() })
+                .px(12.0)
+                .pt(10.0)
+                .pb(12.0)
+                .gap(8.0)
+                .items_end()
+                .child(levels.unwrap_or_else(spacer))
                 .children(speed),
         )
 }
 
-pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offered: &[Speed], menu_w: f32) -> El {
+pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offered: &[Speed], _menu_w: f32) -> El {
     let levels = effort_scale(row_item.model.effort_levels());
-    let crowded = levels.len() > 6 || (menu_w < 350.0 && levels.len() > 4);
-    let mut buttons = Vec::with_capacity(levels.len());
-    for level in levels {
-        let on = row_item.preset.variant.as_deref() == Some(level.as_str());
-        let face = level_button_face(p, &level, on, crowded);
-        buttons.push(face.on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            set_effort(s, level.clone(), true);
-        }));
-    }
+    let effort_drag = s.pickers().preset_menu.effort_drag;
+    let slider = (!levels.is_empty()).then(|| {
+        effort_slider::<S>(p, &row_item.model.name, levels, row_item.preset.variant.as_deref(), effort_drag)
+    });
     tune_bar_frame(
         p,
-        buttons,
+        slider,
         speed_button::<S>(s, p, row_item.preset.speed.as_deref(), offered),
     )
 }
