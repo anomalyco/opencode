@@ -31,10 +31,11 @@ fn wait_win_launch_target(
     initial_software: bool,
     is_current: impl Fn() -> bool,
 ) -> Option<(bool, Option<(i32, u32)>)> {
-    use crate::client::{WinStartupTier, win_startup_tier_gate};
+    use std::sync::Once;
+
+    use crate::client::{WinStartupTier, notify_win_startup_tier_gate, win_startup_tier_gate};
     const HANDOVER_TIMEOUT: Duration = Duration::from_secs(10);
-    const INITIAL_POLL_SLICE: Duration = Duration::from_millis(16);
-    const MAX_POLL_SLICE: Duration = Duration::from_millis(250);
+    static LUID_HOOK: Once = Once::new();
 
     if initial_software {
         return Some((true, None));
@@ -43,8 +44,12 @@ fn wait_win_launch_target(
         return Some((false, Some(luid)));
     }
     let started = Instant::now();
-    let mut poll_slice = INITIAL_POLL_SLICE;
     let (lock, cvar) = win_startup_tier_gate();
+    // Subscribe after initializing the gate and before locking it so `on_adapter_luid`'s immediate
+    // callback (when already published) cannot deadlock and no publication is missed.
+    LUID_HOOK.call_once(|| {
+        rune::native_surface::windows::on_adapter_luid(|_| notify_win_startup_tier_gate());
+    });
     let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         if !is_current() {
@@ -66,16 +71,7 @@ fn wait_win_launch_target(
                     // Never spawn accelerated D3D11 mode without a settled DX12 adapter LUID.
                     return Some((luid.is_none(), luid));
                 }
-                // Rune updates `adapter_luid()` without notifying this gate, and continuous input
-                // can pause handover before `note_render_tier` fires; back off 16 -> 250 ms while
-                // keeping condvar wakeups for cancellations and render-tier updates.
-                let (next, wait) = cvar
-                    .wait_timeout(state, remaining.min(poll_slice))
-                    .unwrap_or_else(PoisonError::into_inner);
-                state = next;
-                if wait.timed_out() {
-                    poll_slice = (poll_slice * 2).min(MAX_POLL_SLICE);
-                }
+                state = cvar.wait_timeout(state, remaining).unwrap_or_else(PoisonError::into_inner).0;
             }
         }
     }
