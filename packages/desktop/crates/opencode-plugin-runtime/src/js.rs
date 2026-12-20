@@ -12,6 +12,8 @@ pub use rune_psychoscript::bridge::{DirectArgs, FnHandle, HostCtx, Key, Session,
 pub use rune_psychoscript::{Completer, Data, Host, JsError, JsFn, JsObj, JsResult, JsVal, Record};
 use serde::de::DeserializeOwned;
 
+mod de;
+
 // ---- Argument access abstraction --------------------------------------------------------------
 
 /// Uniform read-only argument list shared by direct (`DirectArgs`) and slice (`&[Val]`) callbacks.
@@ -250,16 +252,9 @@ fn opt_arg<T>(
     if v.is_nullish() { Ok(None) } else { parse(v).map(Some) }
 }
 
-/// Decodes `data` through `&serde_json::Value` so callers share the borrowed-value deserializer
-/// family (used by `dormant::contribs_of`) instead of instantiating owned-`Value` visitors.
+/// Decodes `data` directly via Serde without allocating an intermediate `serde_json::Value` tree.
 pub fn decode_data<T: DeserializeOwned>(data: &Data) -> Result<T, serde_json::Error> {
-    let json = data.to_json();
-    T::deserialize(&json)
-}
-
-#[inline(never)]
-fn val_to_json(ctx: &HostCtx<'_>, val: Val) -> serde_json::Value {
-    Data::from_val(ctx, val).to_json()
+    de::deserialize_data(data)
 }
 
 #[cold]
@@ -273,8 +268,8 @@ pub(crate) fn decode_val_as<T: DeserializeOwned>(
     val: Val,
     label: &str,
 ) -> JsResult<T> {
-    let json = val_to_json(ctx, val);
-    T::deserialize(&json).map_err(|e| decode_err(label, e))
+    let data = Data::from_val(ctx, val);
+    de::deserialize_data(&data).map_err(|e| decode_err(label, e))
 }
 
 #[cold]

@@ -15,10 +15,9 @@ use std::marker::PhantomData;
 use opencode_plugin_spec as spec;
 use rune_psychoscript::bridge::{DirectArgs, HostCtx, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsResult, JsVal};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::js::{decode_err, decode_val_as, non_string_arg_err};
+use crate::js::{decode_data, decode_err, decode_val_as, non_string_arg_err};
 
 pub use crate::generated::{records, services};
 
@@ -81,10 +80,10 @@ pub fn arg_opt_str_vec(
 }
 
 #[inline(never)]
-fn record_vec_json(ctx: &HostCtx<'_>, val: Val) -> Option<serde_json::Value> {
+fn record_vec_data(ctx: &HostCtx<'_>, val: Val) -> Option<Data> {
     match Data::from_val(ctx, val) {
         Data::Map(m) if m.is_empty() => None,
-        other => Some(other.to_json()),
+        other => Some(other),
     }
 }
 
@@ -96,10 +95,10 @@ pub fn arg_record_vec<T: DeserializeOwned>(
     index: usize,
     label: &str,
 ) -> JsResult<Vec<T>> {
-    let Some(json) = record_vec_json(ctx, args.get(index)) else {
+    let Some(data) = record_vec_data(ctx, args.get(index)) else {
         return Ok(Vec::new());
     };
-    Vec::<T>::deserialize(&json).map_err(|e| decode_err(label, e))
+    decode_data(&data).map_err(|e| decode_err(label, e))
 }
 
 /// Decoded contract record paired with its original JS object [`Val`] so hosts can inspect
