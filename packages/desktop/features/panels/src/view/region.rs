@@ -15,7 +15,7 @@ use self::frame::{
     prepare_side_frame, prepare_story_card, side_bottom_corners, side_card_base,
     side_region_outer_base, wrap_body_clip, wrap_side_body_inner,
 };
-pub(crate) use self::slot::SLOT_EPS;
+pub(crate) use self::slot::{SLOT_EPS, arm_pending_slots};
 use self::slot::{SlotAxis, SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot};
 use super::{pane_box, split_handle};
 use crate::SessionPane;
@@ -45,15 +45,29 @@ fn apply_slot<H: PanelsHost + 'static>(
     let (m_mount, l_mount) = (Rc::clone(motion), slot.clone());
     let (m_done, l_done) = (Rc::clone(motion), slot.clone());
     node.on_mount(move |_: &mut H, tx| {
-        if !matches!(
-            dispatch_slot(&m_mount, &l_mount, SlotEvent::Mounted(token)),
-            SlotPhase::Resting(_)
-        ) {
+        let next = dispatch_slot(&m_mount, &l_mount, SlotEvent::Mounted(token));
+        if matches!(next, SlotPhase::Arming(f) if f.token == token) {
+            m_mount.seeded_frame.set(tx.frame_id());
+            // Keep `live_only` so `deliver_mounts` does not re-commit before this frame's
+            // `latch_live` snaps `from`; the next frame's poll still runs and arms the flight.
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        if !matches!(next, SlotPhase::Resting(_)) {
             tx.live_only();
         }
     })
-    .on_anim_complete(move |_: &mut H, token, _, _| {
-        dispatch_slot(&m_done, &l_done, SlotEvent::Completed(token));
+    .on_anim_complete(move |_: &mut H, token, _, tx| {
+        let was_flying = matches!(m_done.phase.get(), SlotPhase::Flying(_));
+        if was_flying
+            && matches!(
+                dispatch_slot(&m_done, &l_done, SlotEvent::Completed(token)),
+                SlotPhase::Resting(_)
+            )
+        {
+            // If a same-frame re-toggle re-arms on this same node, `on_mount` stays seen
+            // and will not re-fire; wake the next frame's poll as a fallback.
+            tx.wake_after(std::time::Duration::ZERO);
+        }
     })
 }
 
@@ -110,7 +124,7 @@ pub fn side_region<H: PanelsHost + 'static>(
     cx: &mut Cx<H>,
 ) -> El {
     let scale = cx.env().scale;
-    let prep = prepare_side_frame(host, zoomed_w, scale, main[1]);
+    let mut prep = prepare_side_frame(host, zoomed_w, scale, main[1]);
     let side = host.side();
     let mut outer = apply_slot_width(
         host,
@@ -121,10 +135,14 @@ pub fn side_region<H: PanelsHost + 'static>(
         prep.animate,
         prep.resizing_w,
     );
-    let sliding = matches!(
-        side.live_size.side_motion.phase.get(),
-        SlotPhase::Arming(_) | SlotPhase::Flying(_)
-    );
+    let side_phase = side.live_size.side_motion.phase.get();
+    let sliding = matches!(side_phase, SlotPhase::Arming(_) | SlotPhase::Flying(_));
+    if prep.col_open && prep.sidebar_flying {
+        prep.follow_sidebar |= matches!(
+            side_phase,
+            SlotPhase::Arming(f) | SlotPhase::Flying(f) if f.from > SLOT_EPS
+        );
+    }
     let shown = prep.col_open || sliding;
     if !shown {
         outer = outer.a11y_hidden();
