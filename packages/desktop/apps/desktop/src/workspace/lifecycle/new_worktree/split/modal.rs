@@ -18,12 +18,13 @@ use rune_theme_opencode::icons;
 use session_view::palette::Pal;
 
 use super::WORKSPACE_TOOLS_SPLIT;
-use super::lazy::{
+use super::actions::{
     dismiss_branch_picker, is_branch_picker_pending_open, retry_branch_picker, retry_browse,
-    schedule_if_eligible, schedule_poll_now, toggle_branch_picker,
+    toggle_branch_picker,
 };
+use super::lazy::{schedule_if_eligible, schedule_poll_now};
+use super::pending::{BRANCH_TRIGGER, is_settings_open};
 use super::stash::pending_draft_base;
-use super::pending::BRANCH_TRIGGER;
 use crate::App;
 use crate::palette::kit;
 use crate::surfaces::split::{LoadPhase, reload_browser_page, skeleton_bar, toast_load_failure};
@@ -204,6 +205,9 @@ pub(super) fn render_branch_picker(s: &App, p: &Pal) -> Option<[El; 2]> {
         schedule_poll_now(s);
         return None;
     }
+    if is_settings_open(s, true) {
+        return None;
+    }
     if split.phase != LoadPhase::Initialized && split.slot.value().is_some() {
         schedule_poll_now(s);
     } else if split.phase == LoadPhase::Initialized {
@@ -254,6 +258,9 @@ pub(super) fn render_browse(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let split = s.kernel.slots.get(&WORKSPACE_TOOLS_SPLIT);
     if split.lazy.check_browse(s, true) != Some(true) {
         schedule_poll_now(s);
+        return Vec::new();
+    }
+    if is_settings_open(s, true) {
         return Vec::new();
     }
     if split.phase != LoadPhase::Initialized && split.slot.value().is_some() {

@@ -5,10 +5,10 @@
 //! `<App as HomeSearchHost>` vtable sit behind `#[rune::split("workspace_tools")]` in
 //! `crate::new_worktree::split`. `HOME_SEARCH` and its synchronous readers remain eager.
 
-pub use opencode_feature_workspace_tools::home_search::{
-    Effect, Event, HOME_SESSION_INDEX_LIMIT, HOME_SESSION_LIMIT, HomeHold, HomeSearch,
-    HomeSearchHost, Search, Status, is_automation, looks_like_session_id,
-};
+pub use opencode_feature_workspace_tools::home_search::{HOME_SESSION_LIMIT, HomeHold};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use opencode_feature_workspace_tools::home_search::Status;
+use opencode_feature_workspace_tools::home_search::{HomeSearch, HomeSearchHost};
 
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
@@ -160,6 +160,7 @@ fn poll_home_search_unloaded(s: &mut App, tx: &mut Tx) -> bool {
             s.search.focused = false;
         }
         split::stash::cancel_pending_home_search(s);
+        split::stash::clear_project_scope_failure(s);
         return changed;
     }
     if s.settings_open() {
@@ -172,10 +173,10 @@ fn poll_home_search_unloaded(s: &mut App, tx: &mut Tx) -> bool {
     }
     split::stash::cancel_pending_home_search(s);
     let (scope, connected) = home_search_scope(s);
-    if connected
-        && s.home_selected().is_some_and(|proj| !proj.directory.trim().is_empty())
-        && s.live_server_cloned().is_some()
-    {
+    let has_project = s.home_selected().is_some_and(|proj| !proj.directory.trim().is_empty());
+    if !has_project {
+        split::stash::clear_project_scope_failure(s);
+    } else if connected && s.live_server_cloned().is_some() {
         split::stash::ensure_project_sessions_loaded(s, &scope, tx);
     }
     changed

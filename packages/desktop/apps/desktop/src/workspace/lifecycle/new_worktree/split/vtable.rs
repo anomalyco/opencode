@@ -13,11 +13,7 @@ use std::collections::HashSet;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_feature_workspace_tools::home_search::Status;
 use opencode_feature_workspace_tools::new_worktree::TriggerBranch;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_feature_workspace_tools::new_worktree::{NewWorktree, NewWorktreeHost};
 use opencode_feature_workspace_tools::{home_search, new_worktree};
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_kit::client::Request;
 use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
@@ -60,8 +56,6 @@ pub(crate) struct WorkspaceToolsModule {
     pub(crate) poll_branch_picker: fn(&mut App, f64, &mut Tx) -> bool,
     pub(crate) trigger: for<'a> fn(&App, &Pal, TriggerBranch<'a>) -> El,
     pub(crate) picker: fn(&App, &Pal) -> Option<[El; 2]>,
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(super) restore_pending_draft: fn(&mut App, &str, Option<String>),
 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(super) home_search_set_waker: fn(&mut App, Waker),
@@ -129,39 +123,6 @@ fn home_search_estimated_bytes_impl(
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-struct PendingDraftHost<'a> {
-    nw: &'a mut NewWorktree,
-    draft_id: &'a str,
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-impl NewWorktreeHost for PendingDraftHost<'_> {
-    fn new_worktree(&self) -> &NewWorktree { self.nw }
-    fn new_worktree_mut(&mut self) -> &mut NewWorktree { self.nw }
-    fn draft_id(&self) -> Option<&str> { Some(self.draft_id) }
-    fn draft_dir(&self) -> &str { "" }
-    fn set_draft_dir(&mut self, _directory: String) {}
-    fn draft_project(&self) -> Option<&Project> { None }
-    fn projects(&self) -> &[Project] { &[] }
-    fn project(&self, _id: &str) -> Option<&Project> { None }
-    fn project_at(&self, _dir: &str) -> Option<&Project> { None }
-    fn touch_project(&mut self, _id: &str) {}
-    fn set_composer_focused(&mut self, _focused: bool) {}
-    fn open_git_location(&mut self, _base: bool, _tx: &mut Tx) {}
-    fn send_request(&self, _req: Request) {}
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn restore_pending_draft_impl(s: &mut App, draft_id: &str, base: Option<String>) {
-    let nw = s.kernel.slots.get_mut(&super::super::NEW_WORKTREE);
-    let mut host = PendingDraftHost { nw, draft_id };
-    new_worktree::choose_new_worktree(&mut host, "", String::new());
-    if base.is_some() {
-        new_worktree::set_draft_base(&mut host, base);
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn hide_home_project_sessions_impl(s: &mut App, server: &ServerKey, ids: &[String]) -> bool {
     let hs = s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH);
     let has_exact = hs.search.exact().is_some_and(|info| ids.iter().any(|id| id == &info.id))
@@ -217,8 +178,6 @@ pub(super) fn build_module() -> WorkspaceToolsModule {
         poll_branch_picker: |s, now, tx| new_worktree::poll_branch_picker(s, now, tx),
         trigger: trigger_impl,
         picker: new_worktree::picker::<App>,
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        restore_pending_draft: restore_pending_draft_impl,
 
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         home_search_set_waker: |s, w| s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).set_waker(w),

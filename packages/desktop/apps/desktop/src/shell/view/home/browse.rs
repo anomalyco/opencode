@@ -142,7 +142,7 @@ pub(crate) fn close(s: &mut App, tx: &mut Tx) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         if let Some(m) = split::ready_module(s) { (m.browse_close)(s, tx); } else { dismiss(s, true, tx); }
-        split::lazy::cancel_pending_browse(s);
+        split::actions::cancel_pending_browse(s);
     }
 }
 
@@ -162,7 +162,7 @@ pub(crate) fn open(s: &mut App, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (split::eager_module().browse_open)(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { split::lazy::cancel_pending_browse(s); (m.browse_open)(s, tx); } else { split::lazy::request_browse_open(s, tx); }
+    if let Some(m) = split::ready_module(s) { split::actions::cancel_pending_browse(s); (m.browse_open)(s, tx); } else { split::actions::request_browse_open(s, tx); }
 }
 
 pub(crate) fn history_impl(s: &mut App, key: &ServerKey, project: &model::Project, tx: &mut Tx) {
@@ -190,10 +190,10 @@ pub(crate) fn history(s: &mut App, key: &ServerKey, project: &model::Project, tx
     (split::eager_module().browse_history)(s, key, project, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = split::ready_module(s) {
-        split::lazy::cancel_pending_browse(s);
+        split::actions::cancel_pending_browse(s);
         (m.browse_history)(s, key, project, tx);
     } else {
-        split::lazy::request_browse_history(s, key, project, tx);
+        split::actions::request_browse_history(s, key, project, tx);
     }
 }
 
@@ -437,16 +437,18 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     { (split::eager_module().browse_key)(s, ev, tx) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     match split::ready_module(s) {
-        Some(m) if !split::lazy::has_pending_browse(s) => (m.browse_key)(s, ev, tx),
+        Some(m) if !split::actions::has_pending_browse(s) => (m.browse_key)(s, ev, tx),
         _ => {
-            if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed) {
+            if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed)
+                || s.settings_open()
+            {
                 return false;
             }
             if ev.key == Key::Escape {
                 close(s, tx);
                 return true;
             }
-            split::lazy::browse_pending_key(ev, tx)
+            split::actions::browse_pending_key(ev, tx)
         }
     }
 }
@@ -541,12 +543,12 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     { (split::eager_module().browse_view)(s, p, cx) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     match split::lazy::ready_tracked(s) {
-        Some(m) if !split::lazy::has_pending_browse(s) => (m.browse_view)(s, p, cx),
+        Some(m) if !split::actions::has_pending_browse(s) => (m.browse_view)(s, p, cx),
         _ => {
             if matches!(s.kernel.slots.get(&crate::projects::HOME_STATE).browser, Browser::Closed) {
                 Vec::new()
             } else {
-                split::lazy::pending_browse_view(s, p, cx)
+                split::actions::pending_browse_view(s, p, cx)
             }
         }
     }

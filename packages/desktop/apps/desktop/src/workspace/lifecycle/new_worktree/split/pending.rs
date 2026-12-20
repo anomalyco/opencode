@@ -8,22 +8,32 @@ use std::sync::Weak;
 use opencode_kernel::AppOverlays;
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
+use rune::tracked::Paused;
 use rune::{Key, KeyEvent, Tracked, Tx};
 
-use super::WorkspaceToolsModule;
+use super::vtable::WorkspaceToolsModule;
 use crate::projects::HOME_STATE;
 use crate::projects::home::Browser;
-use crate::servers::runtime::{active, desired, same_peer_key, signed_out, with_server_no_snap};
+use crate::servers::runtime::{
+    active, desired, listed, same_peer_key, signed_out, with_server_no_snap,
+};
 use crate::settings::SETTINGS_SCREEN;
 use crate::view::home::browse;
 use crate::{App, Route, Source};
 
-/// Maximum entries retained per background stash (`u32` bitmask in [`DropFlags`]).
-pub(super) const MAX_STASHED: usize = 32;
 pub(super) const WORKTREE_PICKER_OVERLAY_ID: &str = "overlay.worktree_picker";
 pub(super) const BRANCH_TRIGGER: &str = "location-branch";
 
-/// Route-independent server checkout identity and connection generation (`token_alive() &&
+fn server_signed_out(key: &ServerKey) -> bool {
+    if signed_out(key) {
+        return true;
+    }
+    listed().iter().any(|entry| {
+        same_peer_key(&entry.key, key) && (entry.signed_out || signed_out(&entry.key))
+    })
+}
+
+/// Exact server checkout identity and connection generation (`token_alive() && Weak::ptr_eq &&
 /// same_peer_key`), preserving the exact original requested key alongside the resolved checkout key
 /// so deferred actions never rewrite keys to aliases or execute across a server switch,
 /// reconnect/refit, peer removal, rekey, or sign-out.
@@ -44,27 +54,24 @@ impl ServerOrigin {
         Self { requested, resolved, base, token: s.server_jobs_token() }
     }
 
-    pub(super) fn capture_active(s: &App) -> Self {
-        let cur = s.checkout.active_untracked().clone();
-        Self::capture_checked_out(s, cur.clone(), cur)
-    }
-
     pub(super) fn capture_for(s: &mut App, server: &ServerKey) -> Option<Self> {
-        if signed_out(server) {
+        if server_signed_out(server) {
             return None;
         }
         let resolved = s.checkout.resolve_server(server)?;
-        if signed_out(&resolved) || !same_peer_key(server, &resolved) || *server != resolved {
+        if server_signed_out(&resolved) || !same_peer_key(server, &resolved) || *server != resolved {
             return None;
         }
         let requested = server.clone();
-        if *s.checkout.active_untracked() == resolved {
-            return Some(Self::capture_checked_out(s, requested, resolved));
-        }
-        let resolved_copy = resolved.clone();
-        with_server_no_snap(s, &resolved, move |app| {
-            Self::capture_checked_out(app, requested, resolved_copy)
-        })
+        let origin = if *s.checkout.active_untracked() == resolved {
+            Self::capture_checked_out(s, requested, resolved)
+        } else {
+            let resolved_copy = resolved.clone();
+            with_server_no_snap(s, &resolved, move |app| {
+                Self::capture_checked_out(app, requested, resolved_copy)
+            })?
+        };
+        origin.token_alive().then_some(origin)
     }
 
     pub(super) fn token_alive(&self) -> bool {
@@ -77,11 +84,16 @@ impl ServerOrigin {
             && !signed_out(&self.resolved)
             && self.requested == self.resolved
             && same_peer_key(&self.requested, &self.resolved)
+            && (self.base.is_none()
+                || (!server_signed_out(&self.requested) && !server_signed_out(&self.resolved)))
     }
 
     pub(super) fn matches_active(&self, s: &App) -> bool {
         let cur = s.checkout.active_untracked();
-        if !self.is_live_and_signed_in() || signed_out(cur) {
+        if !self.is_live_and_signed_in()
+            || signed_out(cur)
+            || (self.base.is_some() && server_signed_out(cur))
+        {
             return false;
         }
         let cur_base = match Tracked::untracked(&s.source) {
@@ -93,9 +105,10 @@ impl ServerOrigin {
             && *cur == self.requested
             && *cur == self.resolved
             && same_peer_key(&self.resolved, cur)
+            && Weak::ptr_eq(&self.token, &s.server_jobs_token())
     }
 
-    pub(super) fn matches_server(&self, s: &mut App) -> bool {
+    pub(super) fn matches_shallow(&self, s: &App) -> bool {
         if !self.is_live_and_signed_in() {
             return false;
         }
@@ -103,16 +116,24 @@ impl ServerOrigin {
             return false;
         };
         if signed_out(&current)
+            || (self.base.is_some() && server_signed_out(&current))
             || current != self.requested
             || current != self.resolved
             || !same_peer_key(&self.requested, &current)
         {
             return false;
         }
-        if *s.checkout.active_untracked() == current {
+        *s.checkout.active_untracked() != current || self.matches_active(s)
+    }
+
+    pub(super) fn matches_server(&self, s: &mut App) -> bool {
+        if !self.matches_shallow(s) {
+            return false;
+        }
+        if *s.checkout.active_untracked() == self.requested {
             self.matches_active(s)
         } else {
-            with_server_no_snap(s, &current, |app| self.matches_active(app)).unwrap_or(false)
+            with_server_no_snap(s, &self.requested, |app| self.matches_active(app)) == Some(true)
         }
     }
 }
@@ -140,7 +161,7 @@ fn active_session_dir(s: &App, tracked: bool) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn is_settings_open(s: &App, tracked: bool) -> bool {
+pub(super) fn is_settings_open(s: &App, tracked: bool) -> bool {
     if tracked {
         s.settings_open()
     } else {
@@ -148,53 +169,75 @@ fn is_settings_open(s: &App, tracked: bool) -> bool {
     }
 }
 
+/// Captures permanent UI/server origin for a deferred action. Temporary Settings visits and
+/// permission/question docks are gated in [`surface_is_clear`] / [`surface_clear_for`] rather than
+/// permanently invalidating queued items.
 pub(super) struct UiOrigin {
-    server: ServerKey,
-    server_origin: Option<ServerOrigin>,
+    server: ServerOrigin,
     route: Route,
     nav_index: usize,
-    settings_open: bool,
     draft_dir: Option<String>,
     session_dir: Option<String>,
 }
 
 impl UiOrigin {
-    pub(super) fn capture_active(s: &mut App) -> Box<Self> {
+    pub(super) fn capture_active(s: &mut App) -> Option<Box<Self>> {
         s.sync_history();
-        let origin = ServerOrigin::capture_active(s);
-        let server = origin.requested.clone();
-        Box::new(Self {
+        let active_key = s.checkout.active_untracked().clone();
+        let server = ServerOrigin::capture_for(s, &active_key)?;
+        Some(Box::new(Self {
             server,
-            server_origin: Some(origin),
             route: Tracked::untracked(&s.route).clone(),
             nav_index: Tracked::untracked(&s.nav).index(),
-            settings_open: is_settings_open(s, false),
             draft_dir: active_draft_dir(s, false),
             session_dir: active_session_dir(s, false),
-        })
+        }))
     }
 
     /// Captures the window's page-level UI origin even when `browse::history` is invoked inside a
     /// temporary `runtime::with_server` checkout targeting a parked server. Returns whether `s` is
     /// currently checked out on a different server than `page_server`.
-    pub(super) fn capture_for_browse(s: &mut App) -> (Box<Self>, bool) {
+    pub(super) fn capture_for_browse(s: &mut App) -> Option<(Box<Self>, bool)> {
         s.sync_history();
         let page_server = {
-            let _paused = rune::tracked::Paused::new();
+            let _paused = Paused::new();
             if s.live() { desired(s) } else { s.checkout.active_untracked().clone() }
         };
         let temp_swapped = *s.checkout.active_untracked() != page_server;
-        let server_origin = ServerOrigin::capture_for(s, &page_server);
+        let server = ServerOrigin::capture_for(s, &page_server)?;
+        let (draft_dir, session_dir) = if temp_swapped {
+            with_server_no_snap(s, &page_server, |app| {
+                (active_draft_dir(app, false), active_session_dir(app, false))
+            })?
+        } else {
+            (active_draft_dir(s, false), active_session_dir(s, false))
+        };
         let origin = Box::new(Self {
-            server: page_server,
-            server_origin,
+            server,
             route: Tracked::untracked(&s.route).clone(),
             nav_index: Tracked::untracked(&s.nav).index(),
-            settings_open: is_settings_open(s, false),
-            draft_dir: active_draft_dir(s, false),
-            session_dir: active_session_dir(s, false),
+            draft_dir,
+            session_dir,
         });
-        (origin, temp_swapped)
+        Some((origin, temp_swapped))
+    }
+
+    fn nav_matches(&self, s: &App, tracked: bool, settings_open: bool) -> bool {
+        if settings_open {
+            return true;
+        }
+        let nav = if tracked { &*s.nav } else { Tracked::untracked(&s.nav) };
+        let cur = nav.index();
+        if cur == self.nav_index {
+            return true;
+        }
+        let (lo, hi) = (cur.min(self.nav_index), cur.max(self.nav_index));
+        let places = nav.places();
+        let Some(span) = places.get(lo..=hi) else {
+            return false;
+        };
+        span.iter().any(|place| place.settings.is_some())
+            && span.iter().all(|place| place.route == self.route)
     }
 
     pub(super) fn matches(&self, s: &App, tracked: bool) -> bool {
@@ -202,47 +245,41 @@ impl UiOrigin {
             let _src = &*s.source;
             let _act = active(s);
         }
-        let server_ok = match self.server_origin.as_ref() {
-            Some(origin) => origin.matches_active(s),
-            None => *s.checkout.active_untracked() == self.server,
+        let settings_open = is_settings_open(s, tracked);
+        let server_ok = if settings_open {
+            self.server.matches_shallow(s)
+        } else {
+            self.server.matches_active(s)
         };
         if !server_ok {
             return false;
         }
         let same_route =
             if tracked { *s.route == self.route } else { *Tracked::untracked(&s.route) == self.route };
-        let nav_index = if tracked { s.nav.index() } else { Tracked::untracked(&s.nav).index() };
-        same_route
-            && nav_index == self.nav_index
-            && is_settings_open(s, tracked) == self.settings_open
-            && active_draft_dir(s, tracked) == self.draft_dir
+        if !same_route || !self.nav_matches(s, tracked, settings_open) {
+            return false;
+        }
+        if settings_open && *s.checkout.active_untracked() != self.server.requested {
+            return true;
+        }
+        active_draft_dir(s, tracked) == self.draft_dir
             && active_session_dir(s, tracked) == self.session_dir
     }
 }
 
-pub(super) struct PendingDraft {
+/// Read-through mirror of an entry written directly into `NEW_WORKTREE.drafts` via `SlotMutHost`
+/// while `workspace_tools` is unloaded (strictly for `&App` getters; never replayed on load).
+pub(super) struct DraftMirror {
     pub(super) server_origin: ServerOrigin,
-    pub(super) draft_id: String,
     pub(super) base: Option<String>,
 }
 
-pub(super) struct PendingWorktrees {
+/// Read-through mirror of an entry written directly into `NEW_WORKTREE.{listed,managed}` via
+/// `SlotMutHost` while `workspace_tools` is unloaded (strictly for `&App` getters; never replayed).
+pub(super) struct WorktreesMirror {
     pub(super) server_origin: ServerOrigin,
-    pub(super) project: String,
     pub(super) directories: Vec<String>,
     pub(super) managed: Vec<String>,
-}
-
-pub(super) struct PendingExisting {
-    pub(super) server_origin: ServerOrigin,
-    pub(super) project: String,
-    pub(super) dir: String,
-}
-
-pub(super) struct SyncState {
-    pub(super) drafts: Vec<PendingDraft>,
-    pub(super) worktrees: Vec<PendingWorktrees>,
-    pub(super) existing: Vec<PendingExisting>,
 }
 
 pub(super) struct PendingBranchPicker {
@@ -267,10 +304,10 @@ pub(super) enum BrowseRequest {
 }
 
 impl BrowseRequest {
-    fn server_alive(&self) -> bool {
+    fn server_matches_shallow(&self, s: &App) -> bool {
         match self {
             Self::Projects => true,
-            Self::History { server_origin, .. } => server_origin.is_live_and_signed_in(),
+            Self::History { server_origin, .. } => server_origin.matches_shallow(s),
         }
     }
 }
@@ -291,11 +328,10 @@ pub(super) struct PendingCycle {
     pub(super) event: Box<KeyEvent>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct DropFlags {
-    pub(super) dead_drafts: u32,
-    pub(super) dead_worktrees: u32,
-    pub(super) dead_existing: u32,
+    pub(super) dead_drafts: Vec<(ServerKey, String)>,
+    pub(super) dead_worktrees: Vec<(ServerKey, String)>,
     pub(super) branch_picker: bool,
     pub(super) stale_branch_picker: bool,
     pub(super) browse: bool,
@@ -305,10 +341,9 @@ pub(super) struct DropFlags {
 }
 
 impl DropFlags {
-    pub(super) fn any(self) -> bool {
-        self.dead_drafts != 0
-            || self.dead_worktrees != 0
-            || self.dead_existing != 0
+    pub(super) fn any(&self) -> bool {
+        !self.dead_drafts.is_empty()
+            || !self.dead_worktrees.is_empty()
             || self.branch_picker
             || self.stale_branch_picker
             || self.browse
@@ -318,12 +353,18 @@ impl DropFlags {
     }
 }
 
+fn ui_blocked(s: &App) -> bool {
+    let _paused = Paused::new();
+    s.settings_open() || s.dock_shown()
+}
+
 pub(super) fn surface_is_clear(s: &App) -> bool {
-    !Tracked::untracked(&s.popup).is_open() && s.kernel.overlays.top().is_none()
+    !ui_blocked(s) && !Tracked::untracked(&s.popup).is_open() && s.kernel.overlays.top().is_none()
 }
 
 pub(super) fn surface_clear_for(s: &App, own_id: &'static str) -> bool {
-    !Tracked::untracked(&s.popup).is_open()
+    !ui_blocked(s)
+        && !Tracked::untracked(&s.popup).is_open()
         && s.kernel.overlays.top().is_none_or(|entry| entry.id == own_id)
 }
 
@@ -362,16 +403,17 @@ fn on_draft(s: &App, draft_id: &str, tracked: bool) -> bool {
     matches!(route, Route::Draft(id) if id.as_str() == draft_id)
 }
 
-pub(super) fn draft_valid(s: &App, item: &PendingDraft) -> bool {
-    item.server_origin.is_live_and_signed_in()
-        && (on_draft(s, &item.draft_id, false)
-            || Tracked::untracked(&s.tabs).iter().any(|t| t.is_draft() && t.id == item.draft_id))
+pub(super) fn draft_mirror_valid(s: &App, draft_id: &str, item: &DraftMirror) -> bool {
+    item.server_origin.matches_shallow(s)
+        && (on_draft(s, draft_id, false)
+            || Tracked::untracked(&s.tabs).iter().any(|t| t.is_draft() && t.id == draft_id))
 }
 
-/// Temporary popups or overlays defer replay rather than permanently invalidating queued UI items.
+/// Temporary popups, Settings, docks, or overlays defer replay rather than permanently invalidating
+/// queued UI items.
 pub(super) fn branch_picker_valid(s: &App, item: &PendingBranchPicker, tracked: bool) -> bool {
     item.ui.matches(s, tracked)
-        && item.server_origin.is_live_and_signed_in()
+        && item.server_origin.matches_shallow(s)
         && on_draft(s, &item.draft_id, tracked)
 }
 
@@ -381,7 +423,7 @@ pub(super) fn stale_branch_picker_valid(s: &App, item: &StaleBranchPicker, track
 
 pub(super) fn browse_valid(s: &App, item: &PendingBrowse, tracked: bool) -> bool {
     item.ui.matches(s, tracked)
-        && item.request.server_alive()
+        && item.request.server_matches_shallow(s)
         && browser_matches_request(s, &item.request, tracked)
 }
 
@@ -391,46 +433,8 @@ pub(super) fn stale_browse_valid(s: &App, item: &StaleBrowse, tracked: bool) -> 
 
 pub(super) fn cycle_valid(s: &App, item: &PendingCycle) -> bool {
     item.ui.matches(s, false)
-        && item.server_origin.is_live_and_signed_in()
+        && item.server_origin.matches_shallow(s)
         && on_draft(s, &item.draft_id, false)
-}
-
-fn run_on_server(s: &mut App, origin: &ServerOrigin, f: impl FnOnce(&mut App)) -> bool {
-    if !origin.matches_server(s) {
-        return false;
-    }
-    if *s.checkout.active_untracked() == origin.requested {
-        f(s);
-        true
-    } else {
-        with_server_no_snap(s, &origin.requested, f).is_some()
-    }
-}
-
-pub(super) fn replay_sync_state(s: &mut App, m: WorkspaceToolsModule, sync: SyncState) -> bool {
-    let mut changed = false;
-    for draft in sync.drafts {
-        if !draft_valid(s, &draft) {
-            continue;
-        }
-        let PendingDraft { server_origin, draft_id, base } = draft;
-        changed |= run_on_server(s, &server_origin, |app| {
-            (m.restore_pending_draft)(app, &draft_id, base);
-        });
-    }
-    for listed in sync.worktrees {
-        let PendingWorktrees { server_origin, project, directories, managed } = listed;
-        changed |= run_on_server(s, &server_origin, |app| {
-            (m.worktrees_listed)(app, project, directories, managed);
-        });
-    }
-    for existing in sync.existing {
-        let PendingExisting { server_origin, project, dir } = existing;
-        changed |= run_on_server(s, &server_origin, |app| {
-            (m.note_existing_worktree)(app, &project, dir);
-        });
-    }
-    changed
 }
 
 pub(super) fn replay_branch_picker(
@@ -505,29 +509,4 @@ pub(super) fn hash_str(value: &str) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
-}
-
-pub(super) fn upsert_capped<T>(items: &mut Vec<T>, item: T, same: impl Fn(&T, &T) -> bool) {
-    if let Some(slot) = items.iter_mut().find(|cur| same(cur, &item)) {
-        *slot = item;
-        return;
-    }
-    if items.len() >= MAX_STASHED {
-        let _evicted = items.remove(0);
-    }
-    items.push(item);
-}
-
-pub(super) fn retain_mask<T>(items: &mut Vec<T>, dead_mask: u32) -> bool {
-    if dead_mask == 0 {
-        return false;
-    }
-    let before = items.len();
-    let mut idx = 0usize;
-    items.retain(|_| {
-        let keep = idx >= MAX_STASHED || (dead_mask & (1u32 << idx)) == 0;
-        idx += 1;
-        keep
-    });
-    items.len() != before
 }

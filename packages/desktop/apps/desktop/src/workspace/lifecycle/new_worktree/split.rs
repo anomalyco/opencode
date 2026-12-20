@@ -14,6 +14,8 @@
 #![deny(unsafe_code)]
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod actions;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod lazy;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod modal;
@@ -34,7 +36,7 @@ use rune::split::{SplitSlot, slot};
 
 use crate::App;
 use crate::surfaces::split::LoadPhase;
-pub(crate) use vtable::WorkspaceToolsModule;
+use vtable::WorkspaceToolsModule;
 
 /// Per-window split slot and lazy coordination state (`0` new `App` fields).
 pub(super) static WORKSPACE_TOOLS_SPLIT: Slot<WorkspaceToolsSplit> = Slot::new_untracked_mut();

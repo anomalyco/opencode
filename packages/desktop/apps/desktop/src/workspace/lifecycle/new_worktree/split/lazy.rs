@@ -4,29 +4,24 @@
 #![deny(unsafe_code)]
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use opencode_feature_workspace_tools::new_worktree::TriggerBranch;
 use opencode_kernel::AppOverlays;
-use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
-use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker};
-use session_view::palette::Pal;
+use rune::{Tracked, Tx, Waker};
 
-use super::modal::{
-    BROWSE_BUTTON_KEYS, PICKER_BUTTON_KEYS, render_branch_picker, render_browse,
-    render_unloaded_trigger,
-};
 use super::pending::{
-    BRANCH_TRIGGER, BrowseRequest, DropFlags, MAX_STASHED, PendingBranchPicker, PendingBrowse,
-    PendingCycle, PendingDraft, PendingExisting, PendingWorktrees, ServerOrigin, StaleBranchPicker,
-    StaleBrowse, SyncState, UiOrigin, WORKTREE_PICKER_OVERLAY_ID, branch_picker_valid,
-    browse_valid, browser_is_open, consumes_pending_key, cycle_valid, draft_valid,
-    replay_branch_picker, replay_browse, replay_cycle, replay_sync_state, retain_mask,
-    stale_branch_picker_valid, stale_browse_valid, surface_clear_for, surface_is_clear,
+    DraftMirror, DropFlags, PendingBranchPicker, PendingBrowse, PendingCycle, StaleBranchPicker,
+    StaleBrowse, WORKTREE_PICKER_OVERLAY_ID, WorktreesMirror, branch_picker_valid, browse_valid,
+    browser_is_open, cycle_valid, draft_mirror_valid, replay_branch_picker, replay_browse,
+    replay_cycle, stale_branch_picker_valid, stale_browse_valid, surface_clear_for,
+    surface_is_clear,
 };
+use super::stash::PROJECT_SCOPE_RETRY_COOLDOWN;
 use super::wake::{WakeGate, arm_deadline, build_poll_waker};
-use super::{WORKSPACE_TOOLS_SPLIT, WorkspaceToolsModule, WorkspaceToolsSplit, ready_module};
+use super::vtable::WorkspaceToolsModule;
+use super::{WORKSPACE_TOOLS_SPLIT, WorkspaceToolsSplit, ready_module};
 use crate::home_search::{HOME_SEARCH, HomeHold};
 use crate::new_worktree::NEW_WORKTREE;
 use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
@@ -40,29 +35,23 @@ pub(super) struct State {
     schedule_poll: Option<Waker>,
     home_search_waker: Option<Waker>,
     wake_gate: Arc<WakeGate>,
-    pub(super) pending_drafts: Vec<PendingDraft>,
-    pub(super) pending_worktrees: Vec<PendingWorktrees>,
-    pub(super) pending_existing: Vec<PendingExisting>,
-    pending_branch_picker: Option<PendingBranchPicker>,
-    stale_branch_picker: Option<StaleBranchPicker>,
-    pending_browse: Option<PendingBrowse>,
-    stale_browse: Option<StaleBrowse>,
-    pending_cycle: Option<PendingCycle>,
+    pub(super) drafts_mirror: HashMap<(ServerKey, String), DraftMirror>,
+    pub(super) worktrees_mirror: HashMap<(ServerKey, String), WorktreesMirror>,
+    pub(super) pending_branch_picker: Option<PendingBranchPicker>,
+    pub(super) stale_branch_picker: Option<StaleBranchPicker>,
+    pub(super) pending_browse: Option<PendingBrowse>,
+    pub(super) stale_browse: Option<StaleBrowse>,
+    pub(super) pending_cycle: Option<PendingCycle>,
     pub(super) pending_home_query: bool,
     pub(super) last_home_hash: Option<u64>,
     pub(super) queued_home_hash: Cell<Option<u64>>,
-    pub(super) last_project_scope_hash: Option<u64>,
+    pub(super) pending_project_scope_hash: Option<u64>,
+    pub(super) failed_project_scope: Option<(u64, f64)>,
     pub(super) explicit_request: bool,
     failure_toast_shown: bool,
 }
 
 impl State {
-    fn has_sync_state(&self) -> bool {
-        !self.pending_drafts.is_empty()
-            || !self.pending_worktrees.is_empty()
-            || !self.pending_existing.is_empty()
-    }
-
     fn has_active_intent(&self) -> bool {
         self.pending_branch_picker.is_some()
             || self.pending_browse.is_some()
@@ -70,18 +59,21 @@ impl State {
             || self.pending_home_query
     }
 
+    fn has_stale_ui(&self) -> bool {
+        self.stale_branch_picker.is_some() || self.stale_browse.is_some()
+    }
+
     fn has_eligible_pending(&self, surface_clear: bool, picker_clear: bool, browse_clear: bool) -> bool {
-        self.has_sync_state()
-            || (picker_clear && self.pending_branch_picker.is_some())
+        (picker_clear && self.pending_branch_picker.is_some())
             || (browse_clear && self.pending_browse.is_some())
             || (surface_clear && self.pending_cycle.is_some())
     }
 
-    fn has_branch_picker(&self) -> bool {
+    pub(super) fn has_branch_picker(&self) -> bool {
         self.pending_branch_picker.is_some() || self.stale_branch_picker.is_some()
     }
 
-    fn has_browse(&self) -> bool {
+    pub(super) fn has_browse(&self) -> bool {
         self.pending_browse.is_some() || self.stale_browse.is_some()
     }
 
@@ -105,13 +97,12 @@ impl State {
 #[derive(Clone, Copy)]
 enum Outcome {
     Pending { loading: bool },
-    Failed { stale: bool, show_toast: bool },
+    Failed { stale: bool, show_toast: bool, retry_wake: Option<f64> },
     Ready { became_ready: bool },
 }
 
 enum ReplayBatch {
     None,
-    SyncState(Box<SyncState>),
     BranchPicker(Box<PendingBranchPicker>),
     Browse(Box<PendingBrowse>),
     Cycle(Box<PendingCycle>),
@@ -142,17 +133,29 @@ fn empty_step(changed: bool, closed: CloseFlags, outcome: Outcome) -> PollStep {
     PollStep { changed, closed, outcome, module: None, home_search_waker: None, replay: ReplayBatch::None }
 }
 
-fn is_slot_stale(st: &WorkspaceToolsSplit) -> bool {
+pub(super) fn is_slot_stale(st: &WorkspaceToolsSplit) -> bool {
     matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true)
 }
 
+/// Resets transient `Failed { stale: false }` back to `Idle` once the last visible failed UI or
+/// active intent is dismissed so the next explicit action retries cleanly.
 pub(super) fn restore_phase_if_idle(st: &mut WorkspaceToolsSplit) {
-    if st.lazy.has_active_intent() {
+    if st.lazy.has_active_intent()
+        || st.lazy.has_stale_ui()
+        || st.phase == LoadPhase::Initialized
+        || matches!(st.phase, LoadPhase::Failed { stale: true })
+    {
         return;
     }
     st.lazy.explicit_request = false;
-    if st.phase.is_requested() && !st.slot.is_loading() && !st.slot.is_waiting_retry() {
-        st.phase = slot_failed_stale(&st.slot).map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
+    if !st.slot.is_loading() && !st.slot.is_waiting_retry() {
+        st.phase = match slot_failed_stale(&st.slot) {
+            Some(true) => LoadPhase::Failed { stale: true },
+            Some(false) | None => {
+                st.lazy.failure_toast_shown = false;
+                LoadPhase::Idle
+            }
+        };
     }
 }
 
@@ -165,21 +168,25 @@ fn apply_closes(s: &mut App, closed: CloseFlags) {
     }
 }
 
-fn mask_dead<T>(items: &[T], valid: impl Fn(&T) -> bool) -> u32 {
-    let mut mask = 0u32;
-    for (idx, item) in items.iter().enumerate() {
-        if idx < MAX_STASHED && !valid(item) {
-            mask |= 1u32 << idx;
+fn compute_drops(s: &App, st: &WorkspaceToolsSplit) -> DropFlags {
+    let mut dead_drafts = Vec::new();
+    for (key, item) in &st.lazy.drafts_mirror {
+        if !draft_mirror_valid(s, &key.1, item) {
+            dead_drafts.push(key.clone());
         }
     }
-    mask
-}
-
-fn compute_drops(s: &App, st: &WorkspaceToolsSplit) -> DropFlags {
+    let active_key = s.checkout.active_untracked();
+    let nw_untracked = s.kernel.slots.try_untracked(&NEW_WORKTREE);
+    let mut dead_worktrees = Vec::new();
+    for (key, item) in &st.lazy.worktrees_mirror {
+        let pruned_active = key.0 == *active_key && nw_untracked.is_some_and(|nw| !nw.is_listed(&key.1));
+        if pruned_active || !item.server_origin.matches_shallow(s) {
+            dead_worktrees.push(key.clone());
+        }
+    }
     DropFlags {
-        dead_drafts: mask_dead(&st.lazy.pending_drafts, |d| draft_valid(s, d)),
-        dead_worktrees: mask_dead(&st.lazy.pending_worktrees, |w| w.server_origin.is_live_and_signed_in()),
-        dead_existing: mask_dead(&st.lazy.pending_existing, |e| e.server_origin.is_live_and_signed_in()),
+        dead_drafts,
+        dead_worktrees,
         branch_picker: st.lazy.pending_branch_picker.as_ref().is_some_and(|p| !branch_picker_valid(s, p, false)),
         stale_branch_picker: st.lazy.stale_branch_picker.as_ref().is_some_and(|p| !stale_branch_picker_valid(s, p, false)),
         browse: st.lazy.pending_browse.as_ref().is_some_and(|p| !browse_valid(s, p, false)),
@@ -190,9 +197,13 @@ fn compute_drops(s: &App, st: &WorkspaceToolsSplit) -> DropFlags {
 }
 
 fn drop_invalid(st: &mut WorkspaceToolsSplit, flags: DropFlags) -> (bool, CloseFlags) {
-    let mut changed = retain_mask(&mut st.lazy.pending_drafts, flags.dead_drafts)
-        | retain_mask(&mut st.lazy.pending_worktrees, flags.dead_worktrees)
-        | retain_mask(&mut st.lazy.pending_existing, flags.dead_existing);
+    let mut changed = false;
+    for key in flags.dead_drafts {
+        changed |= st.lazy.drafts_mirror.remove(&key).is_some();
+    }
+    for key in flags.dead_worktrees {
+        changed |= st.lazy.worktrees_mirror.remove(&key).is_some();
+    }
     let mut closed = CloseFlags { branch_picker: false, browse: flags.orphan_browse };
     if flags.branch_picker && st.lazy.pending_branch_picker.take().is_some() {
         changed = true;
@@ -219,13 +230,21 @@ fn drop_invalid(st: &mut WorkspaceToolsSplit, flags: DropFlags) -> (bool, CloseF
     (changed || flags.orphan_browse, closed)
 }
 
-fn mark_stale(st: &mut WorkspaceToolsSplit) -> bool {
+pub(super) fn mark_stale(st: &mut WorkspaceToolsSplit) -> bool {
     let was_stale = matches!(st.phase, LoadPhase::Failed { stale: true });
     st.phase = LoadPhase::Failed { stale: true };
     st.lazy.explicit_request = false;
     st.lazy.pending_home_query = false;
+    st.lazy.last_home_hash = None;
     st.lazy.queued_home_hash.set(None);
+    st.lazy.pending_project_scope_hash = None;
+    st.lazy.failed_project_scope = None;
     st.lazy.wake_gate.disarm();
+    // Clear abandoned read-through worktree mirror and queued cycle action; `NEW_WORKTREE` remains
+    // authoritative and `drafts_mirror` stays alive only for open drafts (pruned in `compute_drops`)
+    // so `start_write` preserves `StartInNewWorktree` before the user reloads.
+    let had_worktrees = !st.lazy.worktrees_mirror.is_empty();
+    st.lazy.worktrees_mirror.clear();
     let had_cycle = st.lazy.pending_cycle.take().is_some();
     let mut moved = false;
     if let Some(item) = st.lazy.pending_branch_picker.take() {
@@ -236,7 +255,7 @@ fn mark_stale(st: &mut WorkspaceToolsSplit) -> bool {
         st.lazy.stale_browse = Some(StaleBrowse { ui: item.ui });
         moved = true;
     }
-    !was_stale || had_cycle || moved
+    !was_stale || had_worktrees || had_cycle || moved
 }
 
 fn drive_requested(st: &mut WorkspaceToolsSplit, tx: &mut Tx) -> bool {
@@ -326,10 +345,20 @@ pub(super) fn request_load_inner(s: &mut App, explicit: bool, allow_retry: bool,
             }
         } else {
             st.lazy.explicit_request |= explicit;
+            if explicit {
+                st.lazy.failed_project_scope = None;
+            }
             match st.phase {
                 LoadPhase::Idle => {
-                    st.phase = LoadPhase::Requested { retry: false };
-                    changed = true;
+                    let slot_failed = slot_failed_stale(&st.slot) == Some(false);
+                    if !slot_failed || explicit || allow_retry {
+                        if slot_failed {
+                            st.lazy.failure_toast_shown = false;
+                            st.lazy.wake_gate.disarm();
+                        }
+                        st.phase = LoadPhase::Requested { retry: slot_failed };
+                        changed = true;
+                    }
                 }
                 LoadPhase::Failed { stale: false } if explicit || allow_retry => {
                     st.lazy.failure_toast_shown = false;
@@ -352,8 +381,13 @@ pub(super) fn request_load_inner(s: &mut App, explicit: bool, allow_retry: bool,
         toast_load_failure(s, SURFACE_NAME, true);
         return;
     }
+    let stay_idle = s
+        .kernel
+        .slots
+        .try_untracked(&WORKSPACE_TOOLS_SPLIT)
+        .is_some_and(|st| st.phase == LoadPhase::Idle);
     if let Some(tx_ref) = tx {
-        if settled {
+        if settled && !stay_idle {
             let _polled = poll(s, tx_ref);
         } else {
             sync_wake_timer(s, tx_ref.clock());
@@ -361,7 +395,7 @@ pub(super) fn request_load_inner(s: &mut App, explicit: bool, allow_retry: bool,
                 wake_app(s);
             }
         }
-    } else if changed || settled {
+    } else if changed || (settled && !stay_idle) {
         schedule_poll_now(s);
         wake_app(s);
     }
@@ -371,260 +405,7 @@ pub(crate) fn request_background_load(s: &mut App, tx: Option<&mut Tx>) {
     request_load_inner(s, false, false, tx);
 }
 
-pub(super) fn request_cycle_location(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
-    let draft_id = match Tracked::untracked(&s.route) { Route::Draft(id) => id.clone(), _ => return };
-    let server_origin = ServerOrigin::capture_active(s);
-    if !server_origin.is_live_and_signed_in() {
-        return;
-    }
-    let ui = UiOrigin::capture_active(s);
-    let stale = {
-        let st = s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_TOOLS_SPLIT);
-        if is_slot_stale(st) {
-            let _changed = mark_stale(st);
-            true
-        } else {
-            st.lazy.pending_cycle = Some(PendingCycle { ui, server_origin, draft_id, event: Box::new(ev.clone()) });
-            false
-        }
-    };
-    s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
-    if stale {
-        toast_load_failure(s, SURFACE_NAME, true);
-    } else {
-        request_load_inner(s, true, true, Some(tx));
-    }
-}
-
-pub(in super::super) fn request_branch_picker(s: &mut App, tx: &mut Tx) {
-    let draft_id = match Tracked::untracked(&s.route) { Route::Draft(id) => id.clone(), _ => return };
-    let server_origin = ServerOrigin::capture_active(s);
-    if !server_origin.is_live_and_signed_in() {
-        return;
-    }
-    let ui = UiOrigin::capture_active(s);
-    let composer_focused = Tracked::untracked(&s.composer).focused;
-    let (is_stale, prev_open) = {
-        let st = s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_TOOLS_SPLIT);
-        let prev_open = st.lazy.has_branch_picker();
-        let prev_restore = st
-            .lazy
-            .pending_branch_picker
-            .as_ref()
-            .map(|p| p.restore_composer)
-            .or_else(|| st.lazy.stale_branch_picker.as_ref().map(|p| p.restore_composer))
-            .unwrap_or(false);
-        let restore_composer = composer_focused || prev_restore;
-        st.lazy.pending_branch_picker = None;
-        st.lazy.stale_branch_picker = None;
-        if is_slot_stale(st) {
-            let _changed = mark_stale(st);
-            st.lazy.stale_branch_picker = Some(StaleBranchPicker { ui, restore_composer });
-            (true, prev_open)
-        } else {
-            st.lazy.pending_branch_picker = Some(PendingBranchPicker { ui, server_origin, draft_id, restore_composer });
-            (false, prev_open)
-        }
-    };
-    if composer_focused {
-        s.composer.focused = false;
-    }
-    tx.instant();
-    s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
-    if !prev_open {
-        AppOverlays::on_overlay_opened(s, WORKTREE_PICKER_OVERLAY_ID, Some(BRANCH_TRIGGER.to_owned()));
-    }
-    if is_stale {
-        if !prev_open {
-            toast_load_failure(s, "branch picker", true);
-        }
-    } else {
-        request_load_inner(s, true, true, Some(tx));
-    }
-}
-
-pub(super) fn toggle_branch_picker(s: &mut App, tx: &mut Tx) {
-    if let Some(m) = ready_module(s) {
-        if s.kernel.slots.get(&NEW_WORKTREE).picker.is_open() {
-            (m.close_branch_picker)(s, tx);
-        } else {
-            (m.open_branch_picker)(s, tx);
-        }
-        return;
-    }
-    let open = s.kernel.slots.try_untracked(&WORKSPACE_TOOLS_SPLIT).is_some_and(|st| st.lazy.has_branch_picker());
-    if open {
-        dismiss_branch_picker(s, true, tx);
-    } else {
-        request_branch_picker(s, tx);
-    }
-}
-
-pub(in super::super) fn dismiss_branch_picker(s: &mut App, restore: bool, tx: &mut Tx) {
-    let removed = s.kernel.slots.try_get_mut_untracked(&WORKSPACE_TOOLS_SPLIT).and_then(|st| {
-        let pending = st.lazy.pending_branch_picker.take().map(|p| p.restore_composer);
-        let stale = st.lazy.stale_branch_picker.take().map(|p| p.restore_composer);
-        let restore_composer = pending.or(stale)?;
-        restore_phase_if_idle(st);
-        Some(restore_composer)
-    });
-    let Some(restore_composer) = removed else { return };
-    tx.instant();
-    s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
-    AppOverlays::on_overlay_closed(s, WORKTREE_PICKER_OVERLAY_ID);
-    if restore && restore_composer && s.fixture_run.stage.is_none() && s.has_composer() {
-        s.composer.focused = true;
-    }
-    schedule_if_eligible(s);
-}
-
-pub(in super::super) fn dismiss_branch_picker_overlay(s: &mut App, tx: &mut Tx) {
-    dismiss_branch_picker(s, true, tx);
-}
-
-pub(super) fn retry_branch_picker(s: &mut App, tx: &mut Tx) {
-    let valid = s
-        .kernel
-        .slots
-        .try_untracked(&WORKSPACE_TOOLS_SPLIT)
-        .and_then(|st| st.lazy.pending_branch_picker.as_ref())
-        .is_some_and(|p| branch_picker_valid(s, p, false));
-    if valid {
-        request_load_inner(s, true, true, Some(tx));
-    } else {
-        dismiss_branch_picker(s, true, tx);
-    }
-}
-
-pub(in super::super) fn is_branch_picker_pending_open(s: &App) -> bool {
-    let st = s.kernel.slots.get(&WORKSPACE_TOOLS_SPLIT);
-    let Some(valid) = st.lazy.check_branch_picker(s, true) else { return false };
-    if !valid || (st.phase != LoadPhase::Initialized && st.slot.value().is_some()) {
-        schedule_poll_now(s);
-    } else if st.phase == LoadPhase::Initialized {
-        schedule_if_eligible(s);
-    }
-    valid
-}
-
-pub(in super::super) fn branch_picker_pending_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(valid) = s
-        .kernel
-        .slots
-        .try_untracked(&WORKSPACE_TOOLS_SPLIT)
-        .and_then(|st| st.lazy.check_branch_picker(s, false))
-    else {
-        return false;
-    };
-    if ev.key == Key::Escape {
-        dismiss_branch_picker(s, true, tx);
-        return valid;
-    }
-    valid && consumes_pending_key(ev, tx, PICKER_BUTTON_KEYS)
-}
-
-pub(in super::super) fn unloaded_trigger(s: &App, p: &Pal, current: TriggerBranch<'_>) -> El {
-    render_unloaded_trigger(s, p, current)
-}
-
-pub(in super::super) fn pending_branch_picker_view(s: &App, p: &Pal) -> Option<[El; 2]> {
-    render_branch_picker(s, p)
-}
-
-fn install_browse(
-    s: &mut App,
-    ui: Box<UiOrigin>,
-    request: BrowseRequest,
-    was_open: bool,
-    temp_swapped: bool,
-    tx: &mut Tx,
-) {
-    let is_stale = {
-        let st = s.kernel.slots.get_or_default_mut_untracked(&WORKSPACE_TOOLS_SPLIT);
-        st.lazy.pending_browse = None;
-        st.lazy.stale_browse = None;
-        if is_slot_stale(st) {
-            let _changed = mark_stale(st);
-            st.lazy.stale_browse = Some(StaleBrowse { ui });
-            true
-        } else {
-            st.lazy.pending_browse = Some(PendingBrowse { ui, request });
-            false
-        }
-    };
-    s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
-    if is_stale {
-        if !was_open {
-            toast_load_failure(s, "project browser", true);
-        }
-    } else {
-        request_load_inner(s, true, true, (!temp_swapped).then_some(tx));
-    }
-}
-
-pub(crate) fn request_browse_open(s: &mut App, tx: &mut Tx) {
-    let (ui, temp_swapped) = UiOrigin::capture_for_browse(s);
-    let was_open = browse::begin_unloaded_projects(s, tx);
-    install_browse(s, ui, BrowseRequest::Projects, was_open, temp_swapped, tx);
-}
-
-pub(crate) fn request_browse_history(s: &mut App, key: &ServerKey, project: &Project, tx: &mut Tx) {
-    let Some(server_origin) = ServerOrigin::capture_for(s, key) else { return };
-    let (ui, temp_swapped) = UiOrigin::capture_for_browse(s);
-    let was_open = browse::begin_unloaded_history(s, key, project, tx);
-    let request = BrowseRequest::History { server_origin, server: key.clone(), project: project.clone() };
-    install_browse(s, ui, request, was_open, temp_swapped, tx);
-}
-
-pub(crate) fn cancel_pending_browse(s: &mut App) {
-    let cleared = s.kernel.slots.try_get_mut_untracked(&WORKSPACE_TOOLS_SPLIT).is_some_and(|st| {
-        let had = st.lazy.pending_browse.take().is_some() | st.lazy.stale_browse.take().is_some();
-        if had {
-            restore_phase_if_idle(st);
-        }
-        had
-    });
-    if cleared {
-        s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
-        schedule_if_eligible(s);
-    }
-}
-
-pub(crate) fn has_pending_browse(s: &App) -> bool {
-    s.kernel.slots.get(&WORKSPACE_TOOLS_SPLIT).lazy.has_browse()
-}
-
-pub(super) fn retry_browse(s: &mut App, tx: &mut Tx) {
-    let valid = s
-        .kernel
-        .slots
-        .try_untracked(&WORKSPACE_TOOLS_SPLIT)
-        .and_then(|st| st.lazy.pending_browse.as_ref())
-        .is_some_and(|p| browse_valid(s, p, false));
-    if valid {
-        request_load_inner(s, true, true, Some(tx));
-    } else {
-        browse::close(s, tx);
-    }
-}
-
-pub(crate) fn browse_pending_key(ev: &KeyEvent, tx: &Tx) -> bool {
-    consumes_pending_key(ev, tx, BROWSE_BUTTON_KEYS)
-}
-
-pub(crate) fn pending_browse_view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
-    render_browse(s, p, cx)
-}
-
 fn take_next_batch(st: &mut WorkspaceToolsSplit, clear: (bool, bool, bool)) -> ReplayBatch {
-    if st.lazy.has_sync_state() {
-        let sync = SyncState {
-            drafts: std::mem::take(&mut st.lazy.pending_drafts),
-            worktrees: std::mem::take(&mut st.lazy.pending_worktrees),
-            existing: std::mem::take(&mut st.lazy.pending_existing),
-        };
-        return ReplayBatch::SyncState(Box::new(sync));
-    }
     if clear.1 && let Some(item) = st.lazy.pending_branch_picker.take() {
         return ReplayBatch::BranchPicker(Box::new(item));
     }
@@ -653,7 +434,10 @@ fn step_slot(s: &mut App, drops: DropFlags, clear: (bool, bool, bool), tx: &mut 
             st.lazy.pending_home_query = false;
             st.lazy.last_home_hash = None;
             st.lazy.queued_home_hash.set(None);
-            st.lazy.last_project_scope_hash = None;
+            st.lazy.pending_project_scope_hash = None;
+            st.lazy.failed_project_scope = None;
+            st.lazy.drafts_mirror.clear();
+            st.lazy.worktrees_mirror.clear();
             st.lazy.wake_gate.disarm();
         }
         let stale_closed = CloseFlags {
@@ -678,18 +462,30 @@ fn step_slot(s: &mut App, drops: DropFlags, clear: (bool, bool, bool), tx: &mut 
         let had_intent = st.lazy.has_active_intent();
         let transitioned = !matches!(st.phase, LoadPhase::Failed { stale: prev } if prev == stale);
         let show_toast = transitioned && had_intent && st.lazy.explicit_request && !st.lazy.failure_toast_shown;
+        let mut retry_wake = None;
         let cleared = if stale {
             mark_stale(st)
         } else {
             st.phase = LoadPhase::Failed { stale: false };
             st.lazy.pending_home_query = false;
+            if let Some(scope_hash) = st.lazy.pending_project_scope_hash.take() {
+                let now = tx.clock();
+                st.lazy.failed_project_scope = Some((scope_hash, now));
+                if transitioned && now.is_finite() {
+                    retry_wake = Some(now + PROJECT_SCOPE_RETRY_COOLDOWN);
+                }
+            }
             st.lazy.pending_cycle.take().is_some()
         };
         st.lazy.explicit_request = false;
         if transitioned {
             st.lazy.failure_toast_shown |= show_toast;
         }
-        return empty_step(changed || cleared || transitioned, closed, Outcome::Failed { stale, show_toast });
+        return empty_step(
+            changed || cleared || transitioned,
+            closed,
+            Outcome::Failed { stale, show_toast, retry_wake },
+        );
     }
     let loading = st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.next_wake_at().is_some();
     empty_step(changed, closed, Outcome::Pending { loading })
@@ -708,7 +504,11 @@ fn should_wake_home_search(s: &App) -> bool {
 }
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let clear = (surface_is_clear(s), surface_clear_for(s, WORKTREE_PICKER_OVERLAY_ID), surface_clear_for(s, browse::OVERLAY_ID));
+    let clear = (
+        surface_is_clear(s),
+        surface_clear_for(s, WORKTREE_PICKER_OVERLAY_ID),
+        surface_clear_for(s, browse::OVERLAY_ID),
+    );
     let Some((needs_step, drops)) = s.kernel.slots.try_untracked(&WORKSPACE_TOOLS_SPLIT).map(|st| {
         let has_eligible = st.phase == LoadPhase::Initialized && st.lazy.has_eligible_pending(clear.0, clear.1, clear.2);
         let needs_step = st.phase.is_requested()
@@ -748,7 +548,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
             step.changed
         }
-        Outcome::Failed { stale, show_toast } => {
+        Outcome::Failed { stale, show_toast, retry_wake } => {
+            if let Some(due) = retry_wake {
+                tx.wake_at(due);
+            }
             if show_toast {
                 toast_load_failure(s, SURFACE_NAME, stale);
             }
@@ -764,7 +567,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
             replayed |= match step.replay {
                 ReplayBatch::None => false,
-                ReplayBatch::SyncState(sync) => replay_sync_state(s, module, *sync),
                 ReplayBatch::BranchPicker(item) => replay_branch_picker(s, module, *item, tx),
                 ReplayBatch::Browse(item) => replay_browse(s, module, *item, tx),
                 ReplayBatch::Cycle(item) => replay_cycle(s, module, *item, tx),
