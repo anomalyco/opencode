@@ -247,13 +247,38 @@ fn is_atx_heading(line: &str) -> bool {
         && rest.as_bytes().get(hashes).is_none_or(|&b| b == b' ' || b == b'\t')
 }
 
-fn is_list_or_quote(line: &str) -> bool {
+/// Horizontal code-block padding (`USER_MD.code_pad.0 * 2.0 + 1.0`) matching `user_markdown/height.rs:61`.
+const CODE_BLOCK_PAD_X: f32 = 21.0;
+/// Monospace code cell width (`CODE.size * 0.6`, `13.0 * 0.6`) matching `user_markdown/height.rs:62`.
+const CODE_CELL_W: f32 = 7.8;
+/// Horizontal blockquote indent matching `user_markdown/height.rs:144`.
+const QUOTE_INDENT_X: f32 = 8.5;
+/// Top-level and nested list indents (`USER_MD.list.0` / `list_nested`) matching `user_markdown/height.rs:124-130`.
+const LIST_INDENT_X: f32 = 20.0;
+const LIST_NESTED_INDENT_X: f32 = 22.0;
+
+fn strip_quote_prefix(mut line: &str, max_depth: usize) -> (usize, &str) {
+    let mut depth = 0usize;
+    while depth < max_depth {
+        let Some(after) = line.trim_start_matches([' ', '\t']).strip_prefix('>') else {
+            break;
+        };
+        depth = depth.saturating_add(1);
+        line = after;
+    }
+    (depth, line)
+}
+
+fn leading_indent_cols(line: &str) -> usize {
+    line.bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .map(|b| if b == b'\t' { 2 } else { 1 })
+        .sum()
+}
+
+fn is_list_item(line: &str) -> bool {
     let rest = line.trim_start_matches([' ', '\t']);
-    if rest.starts_with('>')
-        || rest.starts_with("- ")
-        || rest.starts_with("* ")
-        || rest.starts_with("+ ")
-    {
+    if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
         return true;
     }
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -289,31 +314,58 @@ fn line_units(line: &str, cap: usize) -> usize {
     units
 }
 
+fn cols_for_width(avail: f32, cell_w: f32) -> usize {
+    ((avail.max(0.0) / cell_w).floor() as usize).max(1)
+}
+
 fn estimate_markdown_lines(trimmed: &str, width: f32) -> usize {
     if trimmed.is_empty() || !width.is_finite() || width <= 0.0 {
         return 0;
     }
     // Conservative upper-bound unit width (`0.6 * em`, matching `CODE.size * 0.6` in
     // `user_markdown/height.rs`; `2` units for wide ASCII and non-ASCII/CJK/emoji) so `cpl` is a
-    // lower bound on characters per line and wrapped bold/CJK/heading lines are never missed.
+    // lower bound on characters per line and wrapped bold/CJK/heading/code lines are never missed.
     let cell_w = (crate::style::bubble_font(true).size.max(1.0) * 0.6).max(1.0);
-    let cpl = ((width / cell_w).floor() as usize).max(1);
-    let unit_cap = cpl.saturating_mul(OVER.saturating_add(1));
+    let code_cell_w = cell_w.max(CODE_CELL_W);
     let mut est = 0usize;
     let mut in_fence = false;
+    let mut fence_quote_depth = 0usize;
+    let mut fence_indent_x = 0.0f32;
     for line in trimmed.split('\n') {
-        if is_fence(line) {
+        let max_q = if in_fence { fence_quote_depth } else { usize::MAX };
+        let (quote_depth, rest) = strip_quote_prefix(line, max_q);
+        let quote_indent_x = (quote_depth as f32) * QUOTE_INDENT_X;
+        let indent_cols = leading_indent_cols(rest);
+        if is_fence(rest) {
             in_fence = !in_fence;
+            fence_quote_depth = quote_depth;
+            fence_indent_x = quote_indent_x + ((indent_cols / 2) as f32) * LIST_NESTED_INDENT_X;
             est = est.saturating_add(2);
         } else if in_fence {
-            est = est.saturating_add(line_units(line, unit_cap).div_ceil(cpl).max(1));
-        } else if line.trim().is_empty() {
+            let inner_w = width - fence_indent_x.max(quote_indent_x) - CODE_BLOCK_PAD_X;
+            let cpl = cols_for_width(inner_w, code_cell_w);
+            let cap = cpl.saturating_mul(OVER.saturating_add(1));
+            est = est.saturating_add(line_units(rest, cap).div_ceil(cpl).max(1));
+        } else if rest.trim().is_empty() {
             est = est.saturating_add(1);
         } else {
-            let wrapped = line_units(line, unit_cap).div_ceil(cpl).max(1);
-            let add = if is_atx_heading(line) || line.contains('|') {
+            let list = is_list_item(rest);
+            let indented_code = !list && indent_cols >= 4;
+            let list_indent_x = if list {
+                LIST_INDENT_X + ((indent_cols / 2) as f32) * LIST_NESTED_INDENT_X
+            } else if indented_code {
+                CODE_BLOCK_PAD_X
+            } else {
+                0.0
+            };
+            let line_cell_w = if indented_code { code_cell_w } else { cell_w };
+            let cpl = cols_for_width(width - quote_indent_x - list_indent_x, line_cell_w);
+            let cap = cpl.saturating_mul(OVER.saturating_add(1));
+            let content = if indented_code { rest } else { rest.trim_start_matches([' ', '\t']) };
+            let wrapped = line_units(content, cap).div_ceil(cpl).max(1);
+            let add = if is_atx_heading(rest) || rest.contains('|') {
                 wrapped.saturating_mul(2)
-            } else if is_list_or_quote(line) {
+            } else if list || quote_depth > 0 {
                 wrapped.saturating_add(1)
             } else {
                 wrapped
