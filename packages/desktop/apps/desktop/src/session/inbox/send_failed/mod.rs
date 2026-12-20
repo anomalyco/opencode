@@ -376,7 +376,7 @@ pub(crate) mod fallback {
     use std::hash::{Hash, Hasher};
     use std::ops::Range;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use opencode_feature_inbox::send_failed::Sent;
     use opencode_i18n::t;
@@ -708,5 +708,49 @@ pub(crate) mod fallback {
         } else {
             hint
         })
+    }
+
+    /// Deduplicates `setTimeout` retry wakes for the `inbox` split slot.
+    #[derive(Default)]
+    pub(crate) struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64 }
+
+    impl WakeGate {
+        fn arm(&self, bits: u64) -> Option<u64> {
+            if self.armed_gen.load(Ordering::Acquire) != 0 && self.bits.load(Ordering::Acquire) == bits { return None; }
+            let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
+            self.bits.store(bits, Ordering::Release);
+            self.armed_gen.store(id, Ordering::Release);
+            Some(id)
+        }
+        pub(crate) fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); }
+        fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
+    }
+
+    pub(crate) fn sync_wake_timer(s: &App, tx: &mut Tx) {
+        let now = tx.clock();
+        let Some(st) = s.kernel.slots.try_untracked(&crate::queue::split::INBOX_SPLIT) else { return };
+        let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else { st.lazy.wake_gate.disarm(); return };
+        if now >= due { st.lazy.wake_gate.disarm(); return; }
+        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
+        let Some(id) = st.lazy.wake_gate.arm(due.to_bits()) else { return };
+        let gate = Arc::clone(&st.lazy.wake_gate);
+        let delay_ms = ((due - now) * 1000.0).ceil().clamp(1.0, 300_000.0);
+        let mut scheduled = false;
+        let promise = js_sys::Promise::new(&mut |resolve, _| {
+            if let Ok(tfn) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
+                && let Ok(f) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(tfn)
+                && f.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
+            {
+                scheduled = true;
+                return;
+            }
+            drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
+        });
+        if !scheduled { tx.wake_at(due); return; }
+        wasm_bindgen_futures::spawn_local(async move {
+            drop(wasm_bindgen_futures::JsFuture::from(promise).await);
+            if gate.take_fired(id) { schedule(); }
+        });
     }
 }

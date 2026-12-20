@@ -109,10 +109,8 @@ pub(crate) struct InboxSplit {
 impl Default for InboxSplit {
     fn default() -> Self {
         Self {
-            slot: slot(loader::load_inbox_module),
-            phase: LoadPhase::Idle,
-            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            lazy: lazy::State::default(),
+            slot: slot(loader::load_inbox_module), phase: LoadPhase::Idle,
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))] lazy: lazy::State::default(),
         }
     }
 }
@@ -339,11 +337,11 @@ pub(crate) mod lazy {
 
     use super::{INBOX_SPLIT, InboxModule};
     use crate::jobs::Apply;
-    use crate::send_failed::fallback::{composer_fingerprint, start_target_fingerprint};
+    use crate::send_failed::fallback::{WakeGate, composer_fingerprint, start_target_fingerprint, sync_wake_timer};
     use crate::send_failed::split::{
-        CancelledEntry, InFlightPersist, ServerOrigin, StaleJournaled, WakeGate,
-        fail_pending_stale, on_persist_failed, prune_in_flight_server, remove_in_flight,
-        sync_wake_timer, with_server_or_active,
+        CancelledEntry, FailedUnjournaled, InFlightPersist, ServerOrigin, StaleJournaled,
+        fail_pending_stale, on_persist_failed, prune_in_flight_server, prune_in_flight_sessions,
+        remove_in_flight, with_server_or_active,
     };
     use crate::servers::runtime::same_peer_key;
     use crate::surfaces::split::{
@@ -360,8 +358,9 @@ pub(crate) mod lazy {
 
     pub(crate) struct PendingSend {
         pub(crate) origin: ServerOrigin, pub(crate) sent: Sent, pub(crate) write: Write,
-        pub(crate) operation: Operation, pub(crate) admitted: bool, pub(crate) first: bool,
-        pub(crate) durable_base: Option<String>, pub(crate) seq: i64, pub(crate) persist_failed: Arc<AtomicBool>,
+        pub(crate) operation: Operation, pub(crate) why: String, pub(crate) admitted: bool,
+        pub(crate) first: bool, pub(crate) durable_base: Option<String>, pub(crate) seq: i64,
+        pub(crate) persist_failed: Arc<AtomicBool>, pub(crate) committed_once: Arc<AtomicBool>,
     }
     pub(crate) struct PendingFirst {
         pub(crate) origin: ServerOrigin, pub(crate) session: String, pub(crate) session_known: bool,
@@ -387,9 +386,7 @@ pub(crate) mod lazy {
     }
 
     impl PendingAction {
-        fn is_durable(&self) -> bool {
-            matches!(self, Self::Send(_) | Self::First(_) | Self::Unwithdraw(_) | Self::SendFailed(_) | Self::SendId(_))
-        }
+        fn is_durable(&self) -> bool { matches!(self, Self::Send(_) | Self::First(_) | Self::Unwithdraw(_) | Self::SendFailed(_) | Self::SendId(_)) }
         fn token_alive(&self) -> bool {
             match self {
                 Self::Send(x) => x.origin.token_alive(), Self::First(x) => x.origin.token_alive(),
@@ -410,12 +407,9 @@ pub(crate) mod lazy {
         }
         fn session(&self) -> Option<&str> {
             match self {
-                Self::Send(x) => Some(&x.sent.session),
-                Self::First(x) => Some(&x.session),
-                Self::Item(x) => Some(&x.session),
-                Self::Draft(x) => Some(&x.session),
-                Self::Reorder(x) => Some(&x.session),
-                Self::Unwithdraw(x) => Some(&x.session),
+                Self::Send(x) => Some(&x.sent.session), Self::First(x) => Some(&x.session),
+                Self::Item(x) => Some(&x.session), Self::Draft(x) => Some(&x.session),
+                Self::Reorder(x) => Some(&x.session), Self::Unwithdraw(x) => Some(&x.session),
                 _ => None,
             }
         }
@@ -431,18 +425,16 @@ pub(crate) mod lazy {
         pub(crate) cancelled_outbox: Vec<CancelledEntry>,
         pub(crate) in_flight: Arc<Mutex<Vec<InFlightPersist>>>,
         pub(crate) stale_journaled: Vec<StaleJournaled>,
+        pub(crate) failed_unjournaled: Vec<FailedUnjournaled>,
         pub(crate) pending: VecDeque<PendingAction>,
-        pub(crate) last_sent_id: Option<(ServerKey, String)>,
+        pub(crate) last_sent_id: Option<(ServerKey, String, String)>,
         explicit_request: bool,
         failure_toast_shown: bool,
         pub(crate) view_requested: Cell<bool>,
     }
 
     pub(crate) fn push_non_send(queue: &mut VecDeque<PendingAction>, action: PendingAction) {
-        if queue.len() >= MAX_PENDING_ACTIONS {
-            let Some(pos) = queue.iter().position(|a| !matches!(a, PendingAction::Send(_))) else { return };
-            queue.remove(pos);
-        }
+        if queue.len() >= MAX_PENDING_ACTIONS { let Some(pos) = queue.iter().position(|a| !matches!(a, PendingAction::Send(_))) else { return }; queue.remove(pos); }
         queue.push_back(action);
     }
 
@@ -473,11 +465,8 @@ pub(crate) mod lazy {
     }
 
     fn schedule_poll_now(s: &App) {
-        if let Some(schedule) = s.kernel.slots.try_untracked(&INBOX_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) {
-            schedule();
-        } else {
-            s.later(Box::new(|app: &mut App, tx: &mut Tx| { poll_load(app, tx); }));
-        }
+        if let Some(f) = s.kernel.slots.try_untracked(&INBOX_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) { f(); }
+        else { s.later(Box::new(|app: &mut App, tx: &mut Tx| { poll_load(app, tx); })); }
     }
 
     pub(crate) fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
@@ -528,24 +517,34 @@ pub(crate) mod lazy {
             let pos = st.lazy.pending.iter().position(|a| matches!(a, PendingAction::Send(x) if same_peer_key(&x.origin.server, server) && x.sent.id == id))?;
             let entry = match st.lazy.pending.remove(pos) { Some(PendingAction::Send(x)) => *x, _ => return None };
             remove_in_flight(&st.lazy.in_flight, server, id);
-            if st.lazy.last_sent_id.as_ref().is_some_and(|(k, lid)| same_peer_key(k, server) && lid == id) { st.lazy.last_sent_id = None; }
+            if st.lazy.last_sent_id.as_ref().is_some_and(|(k, _, lid)| same_peer_key(k, server) && lid == id) { st.lazy.last_sent_id = None; }
             entry
         };
         s.kernel.slots.touch(&INBOX_SPLIT);
         Some(entry)
     }
 
-    pub(crate) fn take_pending_send(s: &mut App, server: &ServerKey, id: &str) -> Option<String> {
-        take_pending_send_entry(s, server, id).map(|e| e.sent.session)
-    }
+    pub(crate) fn take_pending_send(s: &mut App, server: &ServerKey, id: &str) -> Option<String> { take_pending_send_entry(s, server, id).map(|e| e.sent.session) }
 
     pub(crate) fn take_stale_journaled(s: &mut App, server: &ServerKey, id: &str) -> Option<StaleJournaled> {
-        let item = {
-            let st = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT)?;
-            let pos = st.lazy.stale_journaled.iter().position(|x| same_peer_key(&x.origin.server, server) && x.id == id)?;
-            remove_in_flight(&st.lazy.in_flight, server, id);
-            st.lazy.stale_journaled.swap_remove(pos)
-        };
+        let st = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT)?;
+        let pos = st.lazy.stale_journaled.iter().position(|x| same_peer_key(&x.origin.server, server) && x.id == id)?;
+        remove_in_flight(&st.lazy.in_flight, server, id);
+        let item = st.lazy.stale_journaled.swap_remove(pos);
+        s.kernel.slots.touch(&INBOX_SPLIT);
+        Some(item)
+    }
+
+    pub(crate) fn record_failed_unjournaled(s: &mut App, item: FailedUnjournaled) {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
+        st.lazy.failed_unjournaled.retain(|x| !(same_peer_key(&x.origin.server, &item.origin.server) && x.entry.id == item.entry.id));
+        st.lazy.failed_unjournaled.push(item);
+    }
+
+    pub(crate) fn take_failed_unjournaled(s: &mut App, server: &ServerKey, id: &str) -> Option<FailedUnjournaled> {
+        let st = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT)?;
+        let pos = st.lazy.failed_unjournaled.iter().position(|x| same_peer_key(&x.origin.server, server) && x.entry.id == id)?;
+        let item = st.lazy.failed_unjournaled.swap_remove(pos);
         s.kernel.slots.touch(&INBOX_SPLIT);
         Some(item)
     }
@@ -582,7 +581,7 @@ pub(crate) mod lazy {
             return false;
         }
         enum Outcome { Pending, Failed { stale: bool, show_toast: bool }, Ready { became_ready: bool } }
-        struct PollStep { changed: bool, outcome: Outcome, module: Option<InboxModule>, pending: VecDeque<PendingAction>, opened: Vec<ServerKey>, cancelled: Vec<CancelledEntry>, probe_hit: bool }
+        struct PollStep { changed: bool, outcome: Outcome, module: Option<InboxModule>, pending: VecDeque<PendingAction>, opened: Vec<ServerKey>, cancelled: Vec<CancelledEntry>, failed: Vec<FailedUnjournaled>, probe_hit: bool }
         let step = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
             st.lazy.view_requested.set(false);
@@ -605,8 +604,9 @@ pub(crate) mod lazy {
                 let pending = std::mem::take(&mut st.lazy.pending);
                 let opened = if became_ready { std::mem::take(&mut st.lazy.opened_outbox) } else { Vec::new() };
                 let cancelled = if became_ready { std::mem::take(&mut st.lazy.cancelled_outbox) } else { Vec::new() };
+                let failed = if became_ready { std::mem::take(&mut st.lazy.failed_unjournaled) } else { Vec::new() };
                 let probe_hit = st.lazy.probe_hit.swap(false, Ordering::AcqRel);
-                PollStep { changed: changed || became_ready || !pending.is_empty(), outcome: Outcome::Ready { became_ready }, module: Some(module), pending, opened, cancelled, probe_hit }
+                PollStep { changed: changed || became_ready || !pending.is_empty(), outcome: Outcome::Ready { became_ready }, module: Some(module), pending, opened, cancelled, failed, probe_hit }
             } else if let Some(stale) = slot_failed_stale(&st.slot) {
                 st.lazy.wake_gate.disarm();
                 let pending = if stale {
@@ -629,10 +629,10 @@ pub(crate) mod lazy {
                     changed = true;
                     Outcome::Failed { stale, show_toast }
                 };
-                PollStep { changed: changed || !pending.is_empty(), outcome, module: None, pending, opened: Vec::new(), cancelled: Vec::new(), probe_hit: false }
+                PollStep { changed: changed || !pending.is_empty(), outcome, module: None, pending, opened: Vec::new(), cancelled: Vec::new(), failed: Vec::new(), probe_hit: false }
             } else {
                 st.lazy.pending.retain(PendingAction::token_alive);
-                PollStep { changed, outcome: Outcome::Pending, module: None, pending: VecDeque::new(), opened: Vec::new(), cancelled: Vec::new(), probe_hit: false }
+                PollStep { changed, outcome: Outcome::Pending, module: None, pending: VecDeque::new(), opened: Vec::new(), cancelled: Vec::new(), failed: Vec::new(), probe_hit: false }
             }
         };
         if step.changed { s.kernel.slots.touch(&INBOX_SPLIT); }
@@ -645,7 +645,7 @@ pub(crate) mod lazy {
             }
             Outcome::Ready { became_ready } => {
                 let Some(module) = step.module else { return step.changed };
-                if became_ready { init_loaded(s, module, &step.opened, step.cancelled); }
+                if became_ready { init_loaded(s, module, &step.opened, step.cancelled, step.failed); }
                 let mut replayed = false;
                 for action in step.pending {
                     let ran = replay_action(s, module, action, tx);
@@ -661,16 +661,16 @@ pub(crate) mod lazy {
         }
     }
 
-    fn init_loaded(s: &mut App, m: InboxModule, opened: &[ServerKey], cancelled: Vec<CancelledEntry>) {
-        for key in opened {
-            with_server_or_active(s, key, |s| { (m.open_outbox)(s); (m.listen_outbox)(s); });
-        }
-        // Install unloaded cancellations into `Store::Reading`'s fence before draining any snapshot.
+    fn init_loaded(s: &mut App, m: InboxModule, opened: &[ServerKey], cancelled: Vec<CancelledEntry>, failed: Vec<FailedUnjournaled>) {
+        for key in opened { with_server_or_active(s, key, |s| { (m.open_outbox)(s); (m.listen_outbox)(s); }); }
+        // Install unloaded cancellations into `Store::Reading`'s fence and restore unjournaled
+        // failed entries wiped by `open_outbox`'s `Log::default()` reset before draining snapshots.
         for c in cancelled {
-            with_server_or_active(s, &c.server, |s| {
-                let data = serde_json::json!({ "inboxID": c.id });
-                let _ = (m.apply_inbox)(s, "session.inbox.cancelled", &data, &c.session);
-            });
+            with_server_or_active(s, &c.server, |s| { let _ = (m.apply_inbox)(s, "session.inbox.cancelled", &serde_json::json!({ "inboxID": c.id }), &c.session); });
+        }
+        for FailedUnjournaled { origin, entry } in failed {
+            if !origin.token_alive() { continue; }
+            with_server_or_active(s, &origin.server, |s| { if origin.matches_checkout(s) && s.unsent.get(&entry.id).is_none() { s.unsent.note(entry); } });
         }
     }
 
@@ -679,8 +679,8 @@ pub(crate) mod lazy {
         let mut ran = false;
         match action {
             PendingAction::Send(send) => {
-                let PendingSend { origin, sent, write, admitted, first, persist_failed, .. } = *send;
-                if persist_failed.load(Ordering::Acquire) { return on_persist_failed(s, &origin.server, &sent.id); }
+                let PendingSend { origin, sent, write, admitted, first, persist_failed, committed_once, .. } = *send;
+                if persist_failed.load(Ordering::Acquire) && !committed_once.load(Ordering::Acquire) { return on_persist_failed(s, &origin.server, &sent.id); }
                 with_server_or_active(s, &origin.server, |s| {
                     if !origin.matches_checkout(s) { return; }
                     let id = sent.id.clone();
@@ -766,19 +766,23 @@ pub(crate) mod lazy {
         st.lazy.opened_outbox.retain(|k| !same_peer_key(k, server));
         st.lazy.probed_outbox.retain(|(k, _)| !same_peer_key(k, server));
         st.lazy.cancelled_outbox.retain(|c| !same_peer_key(&c.server, server));
+        let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
         st.lazy.stale_journaled.retain(|x| !x.origin.belongs_to_server(server));
+        st.lazy.failed_unjournaled.retain(|x| !x.origin.belongs_to_server(server));
         prune_in_flight_server(&st.lazy.in_flight, server);
-        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, _)| same_peer_key(k, server)) { st.lazy.last_sent_id = None; }
-        let before = st.lazy.pending.len();
+        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, _, _)| same_peer_key(k, server)) { st.lazy.last_sent_id = None; }
         st.lazy.pending.retain(|a| !a.belongs_to_server(server));
-        if st.lazy.pending.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
+        if st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
     }
 
     pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT) else { return };
+        let before = st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len();
         st.lazy.stale_journaled.retain(|x| !(x.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &x.session)));
-        let before = st.lazy.pending.len();
+        st.lazy.failed_unjournaled.retain(|x| !(x.origin.belongs_to_server(server) && ids.iter().any(|sid| sid == &x.entry.session)));
+        prune_in_flight_sessions(&st.lazy.in_flight, server, ids);
+        if st.lazy.last_sent_id.as_ref().is_some_and(|(k, ses, _)| same_peer_key(k, server) && ids.iter().any(|sid| sid == ses)) { st.lazy.last_sent_id = None; }
         st.lazy.pending.retain(|a| !(a.belongs_to_server(server) && a.session().is_some_and(|sid| ids.iter().any(|x| x == sid))));
-        if st.lazy.pending.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
+        if st.lazy.pending.len() + st.lazy.stale_journaled.len() + st.lazy.failed_unjournaled.len() != before { s.kernel.slots.touch(&INBOX_SPLIT); }
     }
 }
