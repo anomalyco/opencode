@@ -243,7 +243,15 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         }
         None if s.window.is_settings() => { clear_rendered_dock(s); settings_window::shell(s, cx) }
         None if crate::servers::connect_screen::should_show(s) => { clear_rendered_dock(s); crate::servers::connect_screen::view(s, p, cx) }
-        None => shell(s, cx, zoom),
+        None => {
+            let perf_spans = crate::shell::perf::active_span_handle(s);
+            crate::shell::perf::spans::record_opt(
+                perf_spans.as_ref(),
+                crate::shell::perf::spans::VIEW_SHELL,
+                None,
+                || shell(s, p, cx, zoom),
+            )
+        }
     };
     inner = inner
         .children(s.kernel.overlay_dispatcher.render_all(s, cx))
@@ -370,37 +378,14 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .child(crate::knobs::layer(s, p.dark))
 }
 
-/// Skips `DerefMut` on `Tracked<BrowserPane>` when the root window size is invalid or unchanged.
-/// Keyed by `(Tracked::id, host_ptr)` so concurrent windows on the same thread and replaced panes never collide.
+/// Updates the host window size via `Tracked::untracked` (`Cell`), taking `DerefMut` on
+/// `Tracked<BrowserPane>` only when the resize must close an open extension popup.
 #[cfg(not(target_arch = "wasm32"))]
 fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
-    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+    if !rune::Tracked::untracked(&s.workspace_panes.browser).host.record_window_size(w, h) {
         return false;
     }
-    const CAP: usize = 32;
-    thread_local! {
-        static LAST: std::cell::RefCell<Vec<((u64, usize), (u32, u32))>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let key = {
-        let b = rune::Tracked::untracked(&s.workspace_panes.browser);
-        (rune::Tracked::id(&s.workspace_panes.browser), std::ptr::from_ref(&b.host) as usize)
-    };
-    let bits = (w.to_bits(), h.to_bits());
-    if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {
-        return false;
-    }
-    let closed = s.workspace_panes.browser.host.observe_window_size(w, h);
-    LAST.with_borrow_mut(|entries| {
-        if let Some((_, v)) = entries.iter_mut().find(|(k, _)| *k == key) {
-            *v = bits;
-        } else {
-            if entries.len() >= CAP {
-                entries.remove(0);
-            }
-            entries.push((key, bits));
-        }
-    });
-    closed
+    s.workspace_panes.browser.host.observe_window_size(w, h)
 }
 
 /// Whether the routed session's conversation timeline is currently drawn in [`shell`] (not
@@ -423,8 +408,7 @@ fn clear_rendered_dock(s: &App) {
     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
 }
 
-fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
-    let p = &pal(s.dark(cx));
+fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     cx.time_scale(crate::knobs::time_scale(s));
     let w = sidebar::effective_w(s);
     let sidebar_drag = *s.gestures.sidebar_drag;
@@ -445,17 +429,31 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // at h = 0. `bottom_dock_active` covers open, open/close spring flight, and active resize drag.
     // Keep `narrow` in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
     let bottom_needs_w = bottom_candidate && (crate::panels::view::bottom_dock_active(s) || sidebar::docked_flight(s));
-    let measured_w = if s.side_mounted() || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
-        cx.layout_with("window-main", |r| r[2])
+    let side_mounted = s.side_mounted();
+    // Reuse the cached `window-main` width during a pure chat-divider drag (no sidebar drag,
+    // server cover, or right-edge slot) to avoid registering an unquantized `window-main` layout read.
+    let chat_drag_cached = (side_mounted
+        && !sidebar_dragging
+        && !covered
+        && s.kernel.slots.get(&crate::panels::SIDE).chat_resize.dragging()
+        && !window_slots::has_right_edge(s))
+    .then(|| s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get())
+    .filter(|cached| cached.is_finite() && *cached > 0.0);
+    let measured_w = if let Some(cached) = chat_drag_cached {
+        cached
+    } else if side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+        let measured = cx
+            .layout_with("window-main", |r| r[2])
             .or_else(|| cx.layout_with("zoom", |r| r[2]))
-            .unwrap_or(0.0)
+            .unwrap_or(0.0);
+        if measured.is_finite() && measured > 0.0 {
+            s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.set(measured);
+        }
+        measured
     } else {
         0.0
     };
-    if measured_w.is_finite() && measured_w > 0.0 {
-        s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
-    }
-    let win_w = if s.side_mounted() { measured_w } else { 0.0 };
+    let win_w = if side_mounted { measured_w } else { 0.0 };
     let home_needs_panel = s.home_shown();
     let need_panel_sz = home_needs_panel
         || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))

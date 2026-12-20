@@ -14,6 +14,7 @@
 //!   exact status/length/range checks, single-encoded remote paths, and generation-guarded errors).
 
 mod fetch;
+mod reload;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -32,6 +33,7 @@ pub use fetch::{
     bind_preview_tab, bind_preview_tab_for, has_pending_preview_work, pump_preview_fetches,
     revoke_preview_binding,
 };
+pub use reload::{PreviewReload, plan_preview_reload};
 
 use super::activity::mark_browser_tab_unseen;
 use super::host::{BrowserPaneTarget, BrowserSurfaceHost, browser_panel_key};

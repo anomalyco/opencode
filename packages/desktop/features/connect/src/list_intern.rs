@@ -22,7 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use opencode_kit::model::ReasoningText;
+use opencode_kit::model::{ReasoningText, content_hash_bytes};
 use rustc_hash::FxHashMap;
 use serde_json::{Number, Value};
 
@@ -136,13 +136,6 @@ impl StoredList {
     }
 }
 
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(FNV_OFFSET, |h, &b| (h ^ u64::from(b)).wrapping_mul(FNV_PRIME))
-}
-
 fn hash_bytes(tag: u8, bytes: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     tag.hash(&mut h);
@@ -192,11 +185,11 @@ fn insert_interned(
 fn intern_bytes(kind: u8, bytes: Vec<u8>) -> Arc<InternedBytes> {
     let text = String::from_utf8(bytes).unwrap_or_else(|_| "[]".to_owned());
     let hash = hash_bytes(kind, text.as_bytes());
-    let fnv = fnv1a64(text.as_bytes());
+    let content_hash = content_hash_bytes(text.as_bytes());
     // Fast path: match `(hash, kind, raw_len, content_hash)` under lock, verify bytes outside lock.
     let candidates = {
         let mut table = global_intern().lock().unwrap_or_else(PoisonError::into_inner);
-        candidates_for(&mut table, hash, kind, text.len(), fnv)
+        candidates_for(&mut table, hash, kind, text.len(), content_hash)
     };
     if let Some(hit) = candidates.into_iter().find(|e| e.payload.as_cow().as_ref() == text.as_str()) {
         return hit;
@@ -206,7 +199,7 @@ fn intern_bytes(kind: u8, bytes: Vec<u8>) -> Arc<InternedBytes> {
     // Re-check for concurrent inserts without ever decompressing while holding `GLOBAL_INTERN`.
     let raced = {
         let mut table = global_intern().lock().unwrap_or_else(PoisonError::into_inner);
-        let cands = candidates_for(&mut table, hash, kind, payload.len(), fnv);
+        let cands = candidates_for(&mut table, hash, kind, payload.len(), content_hash);
         if cands.is_empty() {
             return insert_interned(&mut table, hash, kind, payload);
         }

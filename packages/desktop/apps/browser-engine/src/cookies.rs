@@ -515,7 +515,7 @@ impl Draining {
 
 /// Ends one draining action when dropped (after its callback ran, or with it if it never runs),
 /// waking the engine loop when draining reaches zero so any waiting initial copy starts immediately.
-struct DrainGuard {
+pub(crate) struct DrainGuard {
     count: Arc<AtomicUsize>,
     pump: Sender<crate::Event>,
 }
@@ -538,6 +538,8 @@ pub struct CookieController {
     gates: SignInGates,
     /// Navigations released from `gates` ready to be dispatched by `EngineManager`.
     released_loads: Vec<HeldNav>,
+    /// Active profile-wide wipe operations (including the default profile with zero remotes).
+    pending_ops: Arc<AtomicUsize>,
     dirty_all_profile: Arc<AtomicBool>,
     last_periodic: Instant,
     pump: Sender<crate::Event>,
@@ -551,10 +553,17 @@ impl CookieController {
             draining: HashMap::new(),
             gates: SignInGates::default(),
             released_loads: Vec::new(),
+            pending_ops: Arc::new(AtomicUsize::new(0)),
             dirty_all_profile: Arc::new(AtomicBool::new(false)),
             last_periodic: Instant::now(),
             pump,
         }
+    }
+
+    /// Tracks an async profile-wide wipe/clear operation until dropped, waking the main loop when
+    /// the last tracked operation finishes.
+    pub(crate) fn track_op(&self) -> DrainGuard {
+        Draining::new(self.pending_ops.clone(), self.pump.clone()).start()
     }
 
     /// Ensures the initial profile -> remote sign-in copy has been armed and started for
@@ -567,10 +576,14 @@ impl CookieController {
         let Some(ctx) = contexts.remote_context(partition) else {
             return;
         };
+        let had_mirrors = !self.mirrors.is_empty();
         if !self.mirrors.contains_key(partition) {
             self.gates.begin_copy(partition, Instant::now());
         }
         self.reconcile_partition(partition, ctx, LinkSide::Profile, None);
+        if !had_mirrors && !self.mirrors.is_empty() {
+            self.last_periodic = Instant::now();
+        }
     }
 
     /// Holds an HTTP/HTTPS navigation on `partition` while its initial sign-in copy is still in
@@ -796,6 +809,11 @@ impl CookieController {
         let Some(mgr) = cef::cookie_manager_get_global_manager(None) else {
             return done(false);
         };
+        let op_guard = self.track_op();
+        let done = Box::new(move |ok| {
+            drop(op_guard);
+            done(ok);
+        });
         // `done` once every partition's sign-ins and cookies are gone and flushed: each remote's
         // HTTP sign-ins and cookies, the shared profile's HTTP sign-ins and cookies.
         let join = Join::new(2 * remotes.len() + 2, done);
@@ -850,6 +868,7 @@ impl CookieController {
                 }
                 self.reconcile_partition(&partition, ctx, LinkSide::Profile, None);
             }
+            self.last_periodic = Instant::now();
             return;
         }
         // Disabling: end every mirror (a reconcile in flight writes nothing more and, once its last
@@ -899,9 +918,10 @@ impl CookieController {
     }
 
     pub fn on_profile_dirty(&mut self, contexts: &ContextPool) {
-        if !self.share_sign_ins {
+        if !self.share_sign_ins || !contexts.has_remote_partitions() {
             return;
         }
+        self.last_periodic = Instant::now();
         for (partition, ctx) in contexts.remote_partitions() {
             self.reconcile_partition(&partition, ctx, LinkSide::Profile, None);
         }
@@ -927,8 +947,77 @@ impl CookieController {
         self.reconcile_partition(partition, ctx, changed, Some((request_id, out_tx)));
     }
 
+    /// Reconciles idle remote partitions immediately when tabs wake from dormancy so cookies
+    /// written while periodic polling was paused sync right away, without queueing a duplicate
+    /// pass behind any mirror whose reconcile is already in flight (such as a newly created
+    /// partition's initial copy).
+    pub fn flush_on_wake(&mut self, contexts: &ContextPool) {
+        if !self.share_sign_ins || !contexts.has_remote_partitions() {
+            return;
+        }
+        if self.dirty_all_profile.swap(false, Ordering::AcqRel) {
+            self.on_profile_dirty(contexts);
+            let _ = self.pump.send(crate::Event::Pump(0));
+            return;
+        }
+        let mut started_any = false;
+        for (partition, ctx) in contexts.remote_partitions() {
+            let busy = self
+                .mirrors
+                .get(&partition)
+                .is_some_and(|e| e.in_flight.load(Ordering::Acquire));
+            if busy {
+                continue;
+            }
+            let waiting_start =
+                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
+            let side = if waiting_start {
+                LinkSide::Profile
+            } else {
+                self.mirrors
+                    .get(&partition)
+                    .and_then(|e| e.pending_side.lock().unwrap().take())
+                    .unwrap_or(LinkSide::Other)
+            };
+            self.reconcile_partition(&partition, ctx, side, None);
+            started_any = true;
+        }
+        self.last_periodic = Instant::now();
+        if started_any || !self.released_loads.is_empty() {
+            let _ = self.pump.send(crate::Event::Pump(0));
+        }
+    }
+
+    /// Whether any remote cookie mirror, wipe, sign-in copy gate, or deferred dirty flush is
+    /// currently pending or in flight.
+    pub fn has_in_flight(&self) -> bool {
+        if self.dirty_all_profile.load(Ordering::Acquire)
+            || !self.released_loads.is_empty()
+            || self.pending_ops.load(Ordering::Acquire) > 0
+            || self.gates.has_copying()
+            || self.draining.values().any(|c| c.load(Ordering::Acquire) > 0)
+        {
+            return true;
+        }
+        self.mirrors.values().any(|e| {
+            e.in_flight.load(Ordering::Acquire) || e.pending_side.lock().unwrap().is_some()
+        })
+    }
+
+    /// Earliest instant at which the main loop must wake to service a deferred cookie flush,
+    /// initial sign-in gate timeout, or (while awake with remote partitions) periodic mirror poll.
+    pub fn next_wake(&self, now: Instant, has_awake: bool, contexts: &ContextPool) -> Option<Instant> {
+        if self.dirty_all_profile.load(Ordering::Acquire) || !self.released_loads.is_empty() {
+            return Some(now);
+        }
+        let gate_wake = self.gates.next_deadline();
+        let periodic_wake = (has_awake && self.share_sign_ins && contexts.has_remote_partitions())
+            .then(|| self.last_periodic + MIRROR_POLL_INTERVAL);
+        [gate_wake, periodic_wake].into_iter().flatten().min()
+    }
+
     /// Periodic & deferred-dirty mirror reconciliation driven by `EngineManager::poll_picks`.
-    pub fn poll(&mut self, contexts: &ContextPool) {
+    pub fn poll(&mut self, contexts: &ContextPool, allow_periodic: bool) {
         let settled_partitions: Vec<String> = self
             .mirrors
             .iter()
@@ -940,7 +1029,8 @@ impl CookieController {
         for partition in settled_partitions {
             self.released_loads.extend(self.gates.settle(&partition));
         }
-        for (partition, timed_out) in self.gates.tick(Instant::now()) {
+        let now = Instant::now();
+        for (partition, timed_out) in self.gates.tick(now) {
             eprintln!(
                 "cookies: initial sign-in copy timed out for partition {partition}; releasing {} held navigation(s)",
                 timed_out.len()
@@ -956,24 +1046,43 @@ impl CookieController {
             self.on_profile_dirty(contexts);
             return;
         }
-        // Reconcile any partitions waiting for a prior wipe to drain, queued while a previous sync
-        // was in flight, or periodically every 1.5 s to pick up JS `document.cookie` / XHR writes.
-        let periodic = self.last_periodic.elapsed() >= MIRROR_POLL_INTERVAL;
+        if !contexts.has_remote_partitions() {
+            return;
+        }
+        let has_deferred = self.gates.has_copying()
+            || self.mirrors.values().any(|e| {
+                !e.in_flight.load(Ordering::Acquire) && e.pending_side.lock().unwrap().is_some()
+            });
+        // Reconcile partitions waiting for a prior wipe to drain or queued while a previous sync
+        // was in flight; run the 1.5 s periodic fallback only while at least one tab is awake so
+        // dormant engines sleep without polling (and flush immediately on the next tab wake).
+        let periodic = allow_periodic
+            && now.saturating_duration_since(self.last_periodic) >= MIRROR_POLL_INTERVAL;
+        if !has_deferred && !periodic {
+            return;
+        }
         if periodic {
-            self.last_periodic = Instant::now();
+            self.last_periodic = now;
         }
         for (partition, ctx) in contexts.remote_partitions() {
-            let waiting_start =
-                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
-            let pending = self
+            let busy = self
                 .mirrors
                 .get(&partition)
-                .and_then(|e| e.pending_side.lock().unwrap().take());
+                .is_some_and(|e| e.in_flight.load(Ordering::Acquire));
+            let waiting_start =
+                self.gates.is_copying(&partition) && !self.mirrors.contains_key(&partition);
+            let pending = (!busy)
+                .then(|| {
+                    self.mirrors
+                        .get(&partition)
+                        .and_then(|e| e.pending_side.lock().unwrap().take())
+                })
+                .flatten();
             if waiting_start {
                 self.reconcile_partition(&partition, ctx, LinkSide::Profile, None);
             } else if let Some(side) = pending {
                 self.reconcile_partition(&partition, ctx, side, None);
-            } else if periodic {
+            } else if periodic && !busy {
                 self.reconcile_partition(&partition, ctx, LinkSide::Other, None);
             }
         }

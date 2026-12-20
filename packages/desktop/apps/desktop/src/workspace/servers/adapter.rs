@@ -27,7 +27,7 @@ use serde_json::Value;
 
 pub use checkout::with_server;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use checkout::{all_cache_refs, live_server_for_key, same_cache_refs};
+pub(crate) use checkout::{all_cache_refs, live_server_for_key, same_cache_refs, visit_parked_stores};
 pub(crate) use checkout::{
     runtime_drop_peer, runtime_keep_peer, runtime_peer, with_server_no_snap,
 };
@@ -204,6 +204,31 @@ impl ServerRuntimeHost for App {
 
     fn health_wake_slot(&self) -> Option<&Cell<HealthWake>> {
         self.kernel.slots.try_untracked(&health::HEALTH_WAKE)
+    }
+
+    fn multi_server_health_visible(&self) -> bool {
+        let sl = &self.kernel.slots;
+        *Tracked::untracked(&self.route) == Route::Home
+            || self.settings_open_untracked()
+            || Tracked::untracked(&self.window).is_settings()
+            || super::dialog::is_open(self)
+            || super::connect_screen::should_show(self)
+            || sl.try_untracked(&crate::switcher::SWITCHER).is_some_and(|sw| sw.is_open())
+            || sl.try_untracked(&crate::project_switcher::PROJECT_SWITCHER).is_some_and(|ps| ps.is_open())
+            || sl.try_untracked(&crate::projects::HOME_STATE)
+                .is_some_and(|h| !matches!(h.browser, crate::projects::home::Browser::Closed))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn window_id_untracked(&self) -> &str {
+        Tracked::untracked(&self.window).id.as_str()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wake_window_by_id(&self, id: &str) {
+        if let Some(app) = crate::windows::app_handle_of(id) {
+            app.wake();
+        }
     }
 
     fn inbox_or_window_waker(&self) -> Option<Waker> {
@@ -463,6 +488,7 @@ impl ServerRuntimeHost for App {
     }
 
     fn finish_server_switch(&mut self) {
+        crate::start_location::cancel_pending_new_session(self);
         crate::surfaces::split::on_server_switch(self);
         if matches!(
             &*self.source,
@@ -475,7 +501,6 @@ impl ServerRuntimeHost for App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn retry_sidecar_plugins_if_failed(&mut self, key: &ServerKey) {
         crate::plugin_host::retry_sidecar_plugins_if_failed(self, key);
     }
@@ -643,6 +668,9 @@ pub fn health_streaming(s: &App, key: &ServerKey, up: bool, tx: &mut Tx) {
 }
 pub fn health_poll(s: &mut App, tx: &mut Tx) -> bool {
     health::poll_host(s, tx)
+}
+pub fn health_on_visibility(s: &App, shown: bool, tx: &mut Tx) {
+    health::on_visibility_host(s, shown, tx);
 }
 
 pub fn registry_list(s: &App) -> Vec<registry::Entry> {

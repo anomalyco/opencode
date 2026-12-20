@@ -85,6 +85,63 @@ impl PluginLiveChart {
     }
 }
 
+/// Read-only O(1) check mirroring [`try_defer_live_poll`]: returns `true` strictly when a live
+/// visible panel would defer at `clock` without arming/cancelling a wake, freezing, raising its
+/// ceiling, or flushing a cache delta. Any optional third-party `plugin_live` chart refreshes on
+/// `poll_clock`'s `PERF_POLL_CADENCE_SECS` (`250 ms`) deadline (and on non-fast-exit polls) rather
+/// than vetoing every intermediate high-refresh frame.
+#[inline]
+pub(super) fn can_fast_exit(slot: &super::WindowPerf, clock: f64) -> bool {
+    use crate::shell::tick_cadence::PerfPollClock;
+    if slot.wake_slot.get() != super::WakeSlot::Synced {
+        return false;
+    }
+    let PanelLifecycle::Visible { capture_lease, timer, published, control_sync, .. } =
+        slot.state.lifecycle()
+    else {
+        return false;
+    };
+    if *control_sync != ControlSync::Clean || matches!(published, PublishedPhase::Initial) {
+        return false;
+    }
+    let frozen_now = slot.state.is_frozen();
+    if matches!(capture_lease, CaptureLease::Live) && frozen_now {
+        return false;
+    }
+    if !frozen_now && !matches!(slot.cache_baseline, super::CacheBaseline::Synced(_)) {
+        return false;
+    }
+    let timer_due = matches!(
+        *timer,
+        IdleTimer::TrailingFlush { due_clock } | IdleTimer::IdleSettle { due_clock }
+            if clock + 1e-6 >= due_clock
+    );
+    if timer_due {
+        return false;
+    }
+    let ceil_rose = published.snapshot().and_then(|s| s.window.ceil_ms).is_some_and(|prev| {
+        let c = slot.state.ceil_ms();
+        c.is_finite() && c > prev
+    });
+    if ceil_rose {
+        return false;
+    }
+    let trailing_armed = matches!(*timer, IdleTimer::TrailingFlush { .. });
+    match slot.poll_clock.get() {
+        PerfPollClock::Unpolled => false,
+        PerfPollClock::Polled { .. } if frozen_now => true,
+        PerfPollClock::WakeArmed { .. } if frozen_now => false,
+        PerfPollClock::Polled { last_clock, last_drawn_seq, next_due_clock } => {
+            clock >= last_clock
+                && clock + 1e-6 < next_due_clock
+                && (trailing_armed || slot.activity_seq.get() == last_drawn_seq)
+        }
+        PerfPollClock::WakeArmed { last_clock, next_due_clock } => {
+            clock >= last_clock && clock + 1e-6 < next_due_clock
+        }
+    }
+}
+
 /// Fast-path deferral for [`super::poll`]: while the panel is live and settled within
 /// `PERF_POLL_CADENCE_SECS` (`4 Hz`), skips `rune::time::now()`, `process::ingest_outside_lock()`,
 /// and `process::with_feed(...)` mutex locks without missing trigger freezes, Y-axis ceiling

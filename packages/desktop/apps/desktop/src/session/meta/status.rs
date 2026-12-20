@@ -68,7 +68,7 @@ impl<'a> MarksSnapshot<'a> {
     pub(crate) fn marks_for_root(&self, root_id: &str) -> Marks {
         let (permission, form) = self.family_requests(root_id);
         let attention = permission.is_some() || form.is_some();
-        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some());
+        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some() || self.app.run_expected(root_id));
         Marks {
             attention,
             busy,
@@ -210,7 +210,7 @@ impl App {
         let (permission, form) = if root { self.family_requests(id) } else { self.subtree_requests(id) };
         let attention = permission.is_some() || form.is_some();
         let active = || if root { self.family_busy(id) } else { self.own_busy(id) };
-        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some());
+        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some() || self.run_expected(id));
         Marks {
             attention,
             busy,

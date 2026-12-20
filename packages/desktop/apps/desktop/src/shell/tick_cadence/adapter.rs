@@ -6,6 +6,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod browser;
 mod cert;
+mod fast_exit;
+
+pub(crate) use fast_exit::{FastExitState, try_certify_fast_exit, try_fast_exit};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,14 +91,29 @@ pub(crate) fn ensure_wrapped_inbox_wake(
 }
 
 #[inline]
+pub(crate) fn wakers_current(cache: PreambleCache, s: &App) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let browser_ver = Tracked::version(&s.workspace_panes.browser);
+    #[cfg(target_arch = "wasm32")]
+    let browser_ver = 0;
+    cache.wakers_current(Tracked::version(&s.launch), browser_ver)
+}
+
+#[inline]
+pub(crate) fn sync_preamble(cache: &mut PreambleCache, s: &mut App, now: f64, tx: &Tx) -> bool {
+    cache.sync_without_wakers(s, now, tx)
+}
+
+#[inline]
 pub(crate) fn run_preamble(
     cache: &mut PreambleCache,
     s: &mut App,
     now: f64,
+    tx: &Tx,
     parked_wake_seq: &Arc<AtomicU64>,
     host_inbox_mail_seq: &Arc<AtomicU64>,
 ) -> bool {
-    core_cert::run_preamble(cache, s, now, parked_wake_seq, host_inbox_mail_seq)
+    core_cert::run_preamble(cache, s, now, tx, parked_wake_seq, host_inbox_mail_seq)
 }
 
 #[inline]
@@ -623,11 +641,12 @@ impl TickCadenceHost for App {
     fn sync_preamble(
         &mut self,
         now: f64,
+        tx: &Tx,
         scale: &mut Option<(ScaleKey, f32)>,
         history: &mut Option<HistoryKey>,
         last_clock_sec: &mut Option<i64>,
     ) -> bool {
-        cert::sync_preamble(self, now, scale, history, last_clock_sec)
+        cert::sync_preamble(self, now, tx, scale, history, last_clock_sec)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

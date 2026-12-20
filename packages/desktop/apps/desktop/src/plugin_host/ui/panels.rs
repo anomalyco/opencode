@@ -14,7 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use super::panel_cache::{AnswerKeyRef, ListedKeyRef, deps_may_reenter};
-pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, DepDeduper, Listed, ListedKey, answer_key_session, hash_cached_deps};
+pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, DepDeduper, Listed, ListedKey, answer_key_session, has_side_width_dep, hash_cached_deps};
 use super::surfaces::{render_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;
@@ -22,7 +22,8 @@ use crate::panels::width::quantize_bucket;
 use crate::panels::{ClosedPanelTab, ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane, SessionTabs};
 use crate::plugin_host::icons::{intern, resolve};
 use crate::plugin_host::services::map;
-use crate::plugin_host::{Plugin, commands, cx, dormant, epoch};
+use crate::plugin_host::bridge::command_flags;
+use crate::plugin_host::{Plugin, Tier, commands, cx, dormant, epoch};
 
 /// `f(args)` of plugin `i`, the last answer while nothing it read changed.
 pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) -> Option<Data> {
@@ -297,32 +298,42 @@ fn store_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, 
     map.insert(key.to_owned(), value);
 }
 
-fn resolve_drag_axis(prev: Option<i64>, exact: i64, resizing: bool) -> i64 {
+fn resolve_drag_axis(prev: Option<i64>, exact: i64, resizing: bool, bucket_step: bool) -> i64 {
     if !resizing { return exact; }
+    if !bucket_step { return prev.unwrap_or(exact); }
     let bucket = quantize_bucket(exact as f32);
     prev.filter(|&p| quantize_bucket(p as f32) == bucket).unwrap_or(bucket as i64)
 }
 
-fn resolve_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, (i64, i64)>>, surface: &str, exact: (i64, i64), resize_w: bool, resize_h: bool, compact: bool) -> (i64, i64) {
+fn resolve_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, (i64, i64)>>, surface: &str, exact: (i64, i64), resizing: (bool, bool), compact: bool, bucket_step: bool) -> (i64, i64) {
     let prev = cache.borrow().get(surface).copied();
     if compact {
         if prev.is_some() { cache.borrow_mut().remove(surface); }
         return exact;
     }
-    let resolved = (resolve_drag_axis(prev.map(|(w, _)| w), exact.0, resize_w), resolve_drag_axis(prev.map(|(_, h)| h), exact.1, resize_h));
+    let resolved = (resolve_drag_axis(prev.map(|(w, _)| w), exact.0, resizing.0, bucket_step), resolve_drag_axis(prev.map(|(_, h)| h), exact.1, resizing.1, bucket_step));
     if prev != Some(resolved) { store_drag_size(cache, surface, resolved); }
     resolved
 }
 
-/// Whether any mounted plugin surface or cached panel/titlebar/pill query reads `Dep::SideWidth`.
-pub(crate) fn has_side_width_dep(app: &App) -> bool {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    plugins.running().any(|(_, p)| p.half.reads.borrow().values().any(|d| d.contains(&cx::Dep::SideWidth)))
-        || plugins.panel_answers.borrow().values().any(|(_, _, d)| d.contains(&cx::Dep::SideWidth))
-        || plugins.panel_listed.borrow().values().any(|l| l.reads.contains(&cx::Dep::SideWidth))
-        || plugins.pill_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth))
-        || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth))
+/// Skip 32 pt drag commits for built-in browser panes unless device emulation, an editor, or home is active.
+#[cfg(not(target_arch = "wasm32"))]
+fn browser_drag_exempt(app: &App, plugin: &str, tab_id: &str) -> bool {
+    let b = crate::surfaces::browser::PLUGIN;
+    plugin == b && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(b) && !super::editors::plugin_focused(app, b)
+        && tab_id.parse::<u64>().is_ok_and(|id| rune::Tracked::untracked(&app.workspace_panes.browser).host.tab(id).is_some_and(|t| t.device.is_none() && !t.url.is_empty() && t.url != "about:blank"))
 }
+#[cfg(target_arch = "wasm32")]
+fn browser_drag_exempt(_: &App, _: &str, _: &str) -> bool { false }
+
+/// Skip 32 pt drag commits for built-in terminal panes so drags hold the drag-start grid size and
+/// emit a single `ensure_fit` PTY resize on `Phase::Up`.
+fn terminal_drag_exempt(app: &App, plugin: &str) -> bool {
+    let t = crate::surfaces::terminal::PLUGIN;
+    plugin == t && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(t)
+}
+/// Skip 32 pt drag commits for the built-in context panel so drags hold breakpoints while its fluid flex mosaic scales; thresholds settle on `Phase::Up`.
+fn context_drag_exempt(app: &App, plugin: &str) -> bool { plugin == "context" && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(plugin) }
 
 /// Only the displayed tab consumes dimensions. Use the same resolved fallback as
 /// pane_box, without re-entering plugin list callbacks from a pointer move.
@@ -335,7 +346,7 @@ pub(crate) fn needs_drag_bucket_commits(app: &App, pane: SessionPane) -> bool {
         let tabs = if let Some(st) = session { &st.tab_state.tabs } else { SessionTabs::empty() };
         let active = reg.pane_active(pane, tabs);
         if let Some(entry) = active.as_deref().and_then(|key| reg.entry(key)) {
-            return entry.plugin != "file" || !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file");
+            return if entry.plugin == "file" { !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file") } else { !browser_drag_exempt(app, entry.plugin, &entry.tab.id) && !terminal_drag_exempt(app, entry.plugin) && !context_drag_exempt(app, entry.plugin) };
         }
     }
     session.is_some_and(|st| crate::panels::tabs::session_pane_tab(&st.tab_state.tabs, pane).is_some()
@@ -411,17 +422,9 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let placement = if ctx.mobile { "mobile" } else { "side" };
     struct RestoreScale<'a>(&'a crate::plugin_host::PanelScale, f32);
-    impl Drop for RestoreScale<'_> {
-        fn drop(&mut self) {
-            self.0.replace(self.1);
-        }
-    }
+    impl Drop for RestoreScale<'_> { fn drop(&mut self) { self.0.replace(self.1); } }
     struct RestoreWidth<'a>(&'a std::cell::Cell<f32>, f32);
-    impl Drop for RestoreWidth<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.1);
-        }
-    }
+    impl Drop for RestoreWidth<'_> { fn drop(&mut self) { self.0.set(self.1); } }
     let instance_opt = is_instance.then_some(ctx.tab.id.as_str());
     let instance = instance_opt.unwrap_or("");
     let suffix = if ctx.mobile { ":mobile" } else { "" };
@@ -445,9 +448,10 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     };
     let (resize_w, resize_h) = active_resize_axes(app, ctx.pane, ctx.mobile);
     let file_drag = shared_file && resize_w && !compact;
+    let hold_drag = !compact && (resize_w || resize_h) && (browser_drag_exempt(app, ctx.plugin, &ctx.tab.id) || terminal_drag_exempt(app, ctx.plugin) || context_drag_exempt(app, ctx.plugin));
     let width = if file_drag { files_drag_width(app, ctx, &surface) } else { ctx.pane_size.0 };
     let exact = (width.round() as i64, ctx.pane_size.1.round() as i64);
-    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, resize_w && !file_drag, resize_h, compact);
+    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, (resize_w && !file_drag, resize_h), compact, !hold_drag);
     let active_panel_w = if !compact && resize_w && !file_drag { w_px as f32 } else { width };
     let _restore_scale = RestoreScale(&plugins.panel_scale, plugins.panel_scale.replace(ctx.env_scale));
     let _restore_width = RestoreWidth(&plugins.panel_width, plugins.panel_width.replace(active_panel_w));
@@ -597,22 +601,22 @@ pub fn launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> {
     out
 }
 
-/// [`launchers`] of a dormant plugin, from its record: its single panels and `session.panel` items,
-/// but for those that answer `enabled` or `when`, which wait for it to start (in idle time).
+/// [`launchers`] of a dormant plugin, from its record: single panels and `session.panel` items
+/// without dynamic `enabled`/`when`, plus natively evaluated bundled ones; others wait to start.
 fn asleep_launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> {
     let Some((i, p)) = rune::Tracked::untracked(&app.plugins).listed().find(|(_, p)| p.manifest.id == ctx.plugin && !p.running()) else { return Vec::new() };
-    let id = p.manifest.id.as_str();
+    let (id, bundled) = (p.manifest.id.as_str(), p.tier == Tier::Bundled);
     let fns = |key: &str, name: &str| dormant::recorded_fn(app, id, "panels", key, name);
     let c = p.half.contribs.borrow();
-    if dormant::launchers_visible(app, ctx.session_id)
-        && (c.panels.iter().any(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")))
-    {
+    let need_panel = c.panels.iter().any(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && fns(q.key, "enabled") && !(bundled && command_flags::handles_panel(id, q.key)));
+    let need_menu = c.menu_items.iter().any(|m| m.spec.menu == opencode_plugin_spec::MenuName::SessionPanel && dormant::recorded_fn(app, id, "menu_items", m.key, "when") && !(bundled && command_flags::handles_panel_menu(id, m.key, "when")));
+    if dormant::launchers_visible(app, ctx.session_id) && (need_panel || need_menu) {
         dormant::want_now(app, id);
     }
     let mut out: Vec<PanelLauncherDesc> = c
         .panels
         .iter()
-        .filter(|q| !fns(q.key, "list") && !fns(q.key, "enabled") && q.spec.launcher != Some(false) && q.spec.enabled != Some(false))
+        .filter(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && if fns(q.key, "enabled") { bundled && command_flags::evaluate_panel(app, id, q.key) == Some(true) } else { q.spec.enabled != Some(false) })
         .map(|q| {
             let description = q.spec.description.clone().or_else(|| p.manifest.description.clone());
             PanelLauncherDesc::new(intern(&q.spec.id), q.spec.title.clone(), icon_of(id, &q.spec), q.spec.order.unwrap_or(0) as i32).description(description).opened(ctx.open_ids.contains(&q.spec.id))

@@ -37,6 +37,15 @@ pub enum ReadMode {
     Untracked,
 }
 
+/// Explicit per-window deferral state for queued `Wait::Next` dormant plugin wakes.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum NextDefer {
+    #[default]
+    Idle,
+    Deferred { first_deferred: f64, wake_armed: f64 },
+    PendingCancel,
+}
+
 /// Interior-mutable warmth and code-block scan cache handles stored inside the window's dormant
 /// state (accessed untracked so periodic sweep probes never dirty reactive plugin cells).
 #[derive(Clone, Copy)]
@@ -270,6 +279,8 @@ pub enum HostQuery<'a> {
     DebugBarShown,
     MemoryLogActive,
     Headless,
+    CanThrottle,
+    FrameBusy,
     FlagPluginsEager,
     StorageReady,
     SettingsOpen,
@@ -290,6 +301,11 @@ pub enum HostQuery<'a> {
     AnyPickerOpen,
     ModelPickerOpen,
     ShowsLaunchers(&'a str),
+    LauncherNeeds {
+        id: &'a str,
+        bundled: bool,
+        record: &'a Record,
+    },
     RecordNeedsWake {
         id: &'a str,
         bundled: bool,
@@ -444,6 +460,8 @@ pub trait PluginDormancyHost {
     fn watchdog_retries_mut(&mut self) -> &mut BTreeMap<String, u8>;
     fn warmth_untracked(&self) -> WarmthRefs<'_>;
     fn idle_wake_untracked(&self) -> &DormantWake;
+    fn next_defer_cell(&self) -> Option<&Cell<NextDefer>>;
+    fn next_defer_cell_or_init(&mut self) -> &Cell<NextDefer>;
     fn poll_slot_untracked(&self) -> Option<&PluginPollSlot>;
 
     fn query(&self, query: HostQuery<'_>) -> bool;

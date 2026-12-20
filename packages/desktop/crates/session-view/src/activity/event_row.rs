@@ -592,7 +592,8 @@ fn subagent_tile<S: TimelineHost>(
             _ => SubagentStage::Started,
         };
         let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
-        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting)), err)
+        let live = run.live_time.filter(|_| running || waiting);
+        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting, live)), err)
     } else {
         let stage = if e.failed { SubagentStage::Failed }
             else if e.verb == Verb::Stopped { SubagentStage::Stopped }
@@ -603,7 +604,7 @@ fn subagent_tile<S: TimelineHost>(
             .filter(|run| run.state != crate::subagent_card::State::Running)
             .and_then(|run| run.ms)
             .filter(|&ms| ms > 0)
-            .map(|ms| (ms, false));
+            .map(|ms| (ms, false, None));
         (stage, time, None)
     };
     let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
@@ -619,13 +620,20 @@ fn subagent_tile<S: TimelineHost>(
         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
         .child(title_el)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
-    let odo_key = match (call, raw_time) {
+    let odo_key = match (call, raw_time.as_ref()) {
         (Some((id, _)), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
             Some(format!("tile-time-{session}-{id}"))
         }
         _ => None,
     };
-    let time = raw_time.map(|(ms, running)| TimeSpec { key: odo_key.as_deref(), ms, running, mode: opts.timer, reduced_motion: opts.reduced_motion });
+    let time = raw_time.as_ref().map(|(ms, running, live)| TimeSpec {
+        key: odo_key.as_deref(),
+        ms: *ms,
+        running: *running,
+        mode: opts.timer,
+        reduced_motion: opts.reduced_motion,
+        live: live.as_ref(),
+    });
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
     let glyph = resolved.as_deref()
         .and_then(|child| s.subagent_model_ref(child))

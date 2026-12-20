@@ -24,7 +24,7 @@ pub(crate) use debounce::{
 };
 pub use draft_text::DraftText;
 pub(crate) use draft_text::{
-    fnv1a64, map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x, shrink_vec_2x,
+    map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x, shrink_vec_2x,
     vec_has_slack,
 };
 

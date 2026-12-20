@@ -1,9 +1,9 @@
 //! JSON persistence (`ui.json`) and the zero-allocation change stamp for `SideState`.
 
 use std::collections::{HashMap, HashSet};
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use rustc_hash::FxHasher;
 use serde_json::{Value, json};
 
 use crate::{SESSION_PANES, SessionPane};
@@ -117,7 +117,7 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
     panes.len().hash(h);
     let (mut panes_sum_a, mut panes_sum_b, mut panes_xor) = (0u64, 0u64, 0u64);
     for (pk, pane) in panes {
-        let mut ph = DefaultHasher::new();
+        let mut ph = FxHasher::default();
         pk.hash(&mut ph);
         pane.name().hash(&mut ph);
         let a = ph.finish();
@@ -201,7 +201,7 @@ fn finish_side_stamp(
     xor_a: u64,
     xor_b: u64,
 ) -> (u64, u64) {
-    let mut out = DefaultHasher::new();
+    let mut out = FxHasher::default();
     layout.hash(&mut out);
     count.hash(&mut out);
     sum_a.hash(&mut out);
@@ -226,7 +226,7 @@ impl SideState {
                 continue;
             }
             count += 1;
-            let mut eh = DefaultHasher::new();
+            let mut eh = FxHasher::default();
             hash_session_side_entry(k, st, &mut eh);
             let a = eh.finish();
             1u8.hash(&mut eh);
@@ -249,7 +249,7 @@ impl SideState {
                 continue;
             };
             count += 1;
-            let mut eh = DefaultHasher::new();
+            let mut eh = FxHasher::default();
             hash_session_side_entry(k, st, &mut eh);
             let a = eh.finish();
             1u8.hash(&mut eh);

@@ -498,9 +498,11 @@ impl RowSpec {
         self.wrap_row(s, None, el, None, None, max_w, pl, streaming, landing)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn wrap_thought<S: TimelineHost>(
         &self,
         s: &S,
+        steps: &[crate::turns::Step<'_>],
         streaming: bool,
         adaptive: bool,
         release_floor: bool,
@@ -523,7 +525,21 @@ impl RowSpec {
             active,
             None,
         );
-        if active { row.adaptive_stream(room) } else { row }
+        if active {
+            return row.adaptive_stream(room);
+        }
+        if !s.software_decorative_reduced()
+            && s.expanded().has_timed()
+            && let Some(crate::turns::Step::Thought { msg, index, .. }) = steps.first()
+            && let Some(rkey) = crate::disclosure::with_thought_key(msg, *index, |k| {
+                matches!(s.expanded().get(k), Some(Disclosure::Opening { .. })).then(|| k.to_owned())
+            })
+        {
+            return row.on_growth_settled_tx(move |s: &mut S, tx: &mut rune::Tx| {
+                crate::disclosure::settle_open::<S>(s, tx, &rkey);
+            });
+        }
+        row
     }
 
     pub(super) fn wrap_question<S: TimelineHost>(

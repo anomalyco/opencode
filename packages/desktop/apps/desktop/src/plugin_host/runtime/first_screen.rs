@@ -42,8 +42,8 @@ use opencode_plugin_runtime::sources::{Found, Tier};
 use serde_json::Value;
 
 use super::lifecycle::host::{
-    ActiveRoute, HostAction as A, HostQuery as Q, HostText, PluginLifeKind, PluginLifecycleHost,
-    ReadMode, RoAction as R,
+    ActiveRoute, FindPlugin, HostAction as A, HostQuery as Q, HostText, PluginLifeKind,
+    PluginLifecycleHost, ReadMode, RoAction as R,
 };
 
 /// Target slot name recorded on a dormant `slots` contribution entry.
@@ -268,31 +268,52 @@ pub(super) fn boot_app_halves(
     start_dormant_app_halves(host);
 }
 
+/// Dormant bundled plugins whose `app_half` should start (remembered `ServerSource` plugins and
+/// `pairing` with Keep Screen Active enabled).
+pub(super) fn dormant_app_half_ids(host: &dyn PluginLifecycleHost) -> Vec<String> {
+    let pairing_awake = pairing_keep_screen_active(host);
+    let mut ids: Vec<String> = Vec::new();
+    host.visit_plugins(&mut |id, s| {
+        if s.tier != Tier::Bundled || !matches!(s.life, PluginLifeKind::Dormant) || !s.has_app_manifest {
+            return;
+        }
+        let server_source =
+            host.source_contributions(id).contains(&"ServerSource") && host.query(Q::ServerSourceRemembers(id));
+        if server_source || (id == "pairing" && pairing_awake) {
+            ids.push(id.to_owned());
+        }
+    });
+    ids
+}
+
+/// Starts `app_half` (and wakes `window_half` when viewing a non-`Ready` cover server) for one
+/// plugin returned by [`dormant_app_half_ids`]. Returns `true` when either half transitioned.
+pub(super) fn start_dormant_app_half(host: &mut dyn PluginLifecycleHost, id: &str) -> bool {
+    let started = super::lifecycle::start_app_half(host, id);
+    let mut woke = false;
+    if host.source_contributions(id).contains(&"ServerSource")
+        && host.query(Q::RouteOnNonReadyServerCover { id, record: None })
+    {
+        let was_dormant = host
+            .find_plugin_by(FindPlugin::Id(id))
+            .and_then(|i| host.plugin_summary(i))
+            .is_some_and(|s| matches!(s.life, PluginLifeKind::Dormant));
+        host.run(A::WakeDormantUse(id));
+        woke = was_dormant
+            && host
+                .find_plugin_by(FindPlugin::Id(id))
+                .and_then(|i| host.plugin_summary(i))
+                .is_none_or(|s| !matches!(s.life, PluginLifeKind::Dormant));
+    }
+    started || woke
+}
+
 /// Starts `app_half` only (leaving `window_half` dormant) for any dormant bundled `ServerSource`
 /// plugin with remembered servers or `pairing` with Keep Screen Active enabled whose store values
 /// are ready. Wakes `window_half` too when the active route views a non-`Ready` cover server.
 pub(super) fn start_dormant_app_halves(host: &mut dyn PluginLifecycleHost) {
-    let pairing_awake = pairing_keep_screen_active(host);
-    let mut ids: Vec<(String, bool)> = Vec::new();
-    {
-        let ro: &dyn PluginLifecycleHost = &*host;
-        ro.visit_plugins(&mut |id, s| {
-            if s.tier != Tier::Bundled || !matches!(s.life, PluginLifeKind::Dormant) || !s.has_app_manifest {
-                return;
-            }
-            let server_source =
-                ro.source_contributions(id).contains(&"ServerSource") && ro.query(Q::ServerSourceRemembers(id));
-            let pairing = id == "pairing" && pairing_awake;
-            if server_source || pairing {
-                ids.push((id.to_owned(), server_source));
-            }
-        });
-    }
-    for (id, server_source) in ids {
-        super::lifecycle::start_app_half(host, &id);
-        if server_source && host.query(Q::RouteOnNonReadyServerCover { id: &id, record: None }) {
-            host.run(A::WakeDormantUse(&id));
-        }
+    for id in dormant_app_half_ids(host) {
+        let _ = start_dormant_app_half(host, &id);
     }
 }
 
@@ -395,7 +416,12 @@ pub(super) fn plan(host: &dyn PluginLifecycleHost, builtins: &[Found]) -> Plan {
     let empty_side = !panes.narrow && panes.side_open && !panes.has_side_tab;
     if !with_tabs.is_empty() || empty_side {
         let launcher = |id: &str| {
-            has(id, &["Panel", "MenuItem", "Slot"]) && record(id).is_none_or(|rec| host.query(Q::LauncherNeeds(rec)))
+            has(id, &["Panel", "MenuItem", "Slot"])
+                && builtins.iter().find(|f| f.manifest.id == id).is_none_or(|found| {
+                    host.kept_dormant_record(id, &found.origin, found.tier).is_none_or(|rec| {
+                        host.query(Q::LauncherNeeds { id, bundled: found.tier == Tier::Bundled, record: rec })
+                    })
+                })
         };
         // Only wake FileViewer plugins (e.g. `microsoft-office`) when a shown `file://` tab matches
         // their recorded extensions; opening another file later wakes via `surfaces::file_viewer`.

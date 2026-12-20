@@ -64,6 +64,24 @@ fn sidebar_rows(s: &mut App, time: bool, project: bool, server: bool) {
     (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
 }
 
+/// The Recent sidebar with three sessions hidden (forever, for a day, until reply), its Hidden
+/// section folded or `open`.
+#[cfg(not(target_arch = "wasm32"))]
+fn sidebar_hidden(s: &mut App, open: bool) {
+    use crate::session_menu::preferences;
+    sidebar_rows(s, false, false, false);
+    crate::session_menu::hydrate(s);
+    let srv = crate::servers::runtime::active(s).clone();
+    preferences::update(s, preferences::Kind::Hidden, &srv, "ses_fx0005aaaaaaaaaaaaaaaaaa", true);
+    let until = s.now_minute_ms() + 24 * 60 * 60 * 1000;
+    preferences::hide_until(s, &srv, "ses_fx0009aaaaaaaaaaaaaaaaaa", until);
+    let now = *s.now_ms;
+    preferences::hide_until_reply(s, &srv, "ses_fx0011aaaaaaaaaaaaaaaaaa", now);
+    if open {
+        crate::shell::navigation::state_mut(s).collapsed.insert(crate::shell::navigation::view_model::HIDDEN.to_owned());
+    }
+}
+
 /// The Sidebar sorted by Manual, showing the given Show on row items.
 #[cfg(not(target_arch = "wasm32"))]
 fn manual_rows(s: &mut App, time: bool, project: bool, server: bool) {
@@ -238,6 +256,26 @@ rune_register::register!(SCENE_LIST: Scene = [
         sidebar_rows(s, false, false, false);
         pin_two(s);
     }),
+    // Pinned rows carry Show on row's details as every other row does.
+    ("sidebar-recent-pinned-time-project", |s| {
+        sidebar_rows(s, true, true, false);
+        pin_two(s);
+    }),
+    // Time alone: each row's end slot shows its status, or its age when it has none.
+    ("sidebar-recent-pinned-time", |s| {
+        sidebar_rows(s, true, false, false);
+        pin_two(s);
+    }),
+    ("sidebar-rows-time-actions", |s| {
+        sidebar_rows(s, true, false, false);
+        s.settings.new_navigation.row_actions = opencode_feature_settings::new_navigation::RowAction::ALL.to_vec();
+    }),
+    ("sidebar-manual-pinned-time-project", |s| {
+        manual_rows(s, true, true, false);
+        pin_two(s);
+    }),
+    ("sidebar-hidden", |s| sidebar_hidden(s, false)),
+    ("sidebar-hidden-open", |s| sidebar_hidden(s, true)),
     ("sidebar-manual", |s| {
         busy_scene(s);
         side_tabs(s);
@@ -246,6 +284,15 @@ rune_register::register!(SCENE_LIST: Scene = [
         busy_scene(s);
         side_tabs(s);
         pin_two(s);
+    }),
+    ("sidebar-manual-time", |s| manual_rows(s, true, false, false)),
+    ("sidebar-manual-pinned-time", |s| {
+        manual_rows(s, true, false, false);
+        pin_two(s);
+    }),
+    ("sidebar-manual-time-actions", |s| {
+        manual_rows(s, true, false, false);
+        s.settings.new_navigation.row_actions = opencode_feature_settings::new_navigation::RowAction::ALL.to_vec();
     }),
     ("sidebar-manual-time-project", |s| manual_rows(s, true, true, false)),
     ("sidebar-manual-project-server", |s| manual_rows(s, false, true, true)),

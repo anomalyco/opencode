@@ -817,15 +817,23 @@ impl Popup {
         view.empty.visible(state.rows.is_empty());
         view.body.min_height(usize::from(tui.app.size().1).saturating_sub(14).min(MIN_ROWS).min(cap) as u32);
         let tree = tree_shape(&state);
-        let badge_of = |row: &Row, armed: bool| match (row.clock, armed) {
+        let status_of = |row: &Row, armed: bool| match (row.clock, armed) {
             (_, true) => "ctrl+d again to stop".to_owned(),
             (Some(start), _) => super::clock((now - start) / 1000.0),
             (None, _) => row.badge.replace('⠋', spinner),
         };
-        // Badges share one width where models show beside them, so the models line up in a column.
+        let badge_len = |cost: Option<&str>, status: &str| match (cost, width(status)) {
+            (Some(cost), 0) => width(cost),
+            (Some(cost), status_w) => width(cost) + width(" · ") + status_w,
+            (None, status_w) => status_w,
+        };
+        // Badges (including optional spend) share one width where models show beside them, so models line up.
         let shown = state.rows.iter().skip(state.offset).take(cap);
-        let badge_width =
-            if inner >= 76 { shown.map(|row| width(&badge_of(row, false))).max().unwrap_or(0) } else { 0 };
+        let badge_width = if inner >= 76 {
+            shown.map(|row| badge_len(row.cost.as_deref(), &status_of(row, false))).max().unwrap_or(0)
+        } else {
+            0
+        };
         let (mut live, mut clocks) = (false, false);
         for (slot_index, slot) in view.slots.iter().enumerate() {
             let index = state.offset + slot_index;
@@ -843,9 +851,12 @@ impl Popup {
             let dim = if focused { theme.text.action.secondary.focused } else { theme.text.muted };
             live |= row.glyph == Some(Glyph::Working) || row.badge.contains('⠋');
             clocks |= row.clock.is_some();
-            // Right: the model, muted, where the row is wide; then the badge, its spinner and clock live.
-            let badge = badge_of(row, armed);
-            let badge = format!("{}{badge}", " ".repeat(badge_width.saturating_sub(width(&badge))));
+            // Right: the model, muted, where the row is wide; then optional spend and the live status/clock badge.
+            let cost = (!armed).then_some(row.cost.as_deref()).flatten();
+            let status = status_of(row, armed);
+            let shown_w = badge_len(cost, &status);
+            let pad = badge_width.saturating_sub(shown_w);
+            let total_badge_w = pad + shown_w;
             let badge_color = match (armed, row.tone) {
                 (true, _) => theme.text.feedback.error.base,
                 _ if focused => foreground,
@@ -856,13 +867,23 @@ impl Popup {
             let prefix = if tree { 2 * row.depth + 2 } else { 0 } + if row.glyph.is_some() { 2 } else { 0 };
             let parent = row.parent.as_ref().map(|parent| format!("  in {}", cut(parent, 24))).unwrap_or_default();
             let room = |right: usize| inner.saturating_sub(right + 2 + prefix + width(&parent));
-            let model = row.model.as_ref().filter(|model| inner >= 76 && room(width(&badge) + width(model) + 2) >= 32);
-            let right_width = width(&badge) + model.map_or(0, |model| width(model) + 2);
+            let model = row.model.as_ref().filter(|model| inner >= 76 && room(total_badge_w + width(model) + 2) >= 32);
+            let right_width = total_badge_w + model.map_or(0, |model| width(model) + 2);
             let mut right = Vec::new();
             if let Some(model) = model {
                 right.push(Span::styled(format!("{model}  "), Style::new().fg(dim)));
             }
-            right.push(Span::styled(badge, Style::new().fg(badge_color)));
+            if pad > 0 {
+                right.push(Span::raw(" ".repeat(pad)));
+            }
+            if let Some(cost) = cost {
+                let cost_color = if focused { foreground } else { theme.text.muted };
+                let text = if status.is_empty() { cost.to_owned() } else { format!("{cost} · ") };
+                right.push(Span::styled(text, Style::new().fg(cost_color)));
+            }
+            if !status.is_empty() {
+                right.push(Span::styled(status, Style::new().fg(badge_color)));
+            }
             slot.right.set_text(right);
             // Left: the current item's `▪` in the padding, as `Select` marks it; then the title first, cut at its end.
             let mut spans = Vec::new();

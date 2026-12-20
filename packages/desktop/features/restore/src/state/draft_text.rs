@@ -5,24 +5,10 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use opencode_kit::model::ProseText;
+use opencode_kit::model::{ProseText, content_hash_bytes};
 
 /// Maximum UTF-8 bytes cached for a compressed draft's sidebar title preview line.
 const FIRST_LINE_CACHE_MAX_BYTES: usize = 128;
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-/// Stable FNV-1a 64-bit hash matching [`ProseText::content_hash`] for canonical draft stamping.
-#[inline]
-pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h = FNV_OFFSET;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
-}
-
 fn extract_first_line(text: &str) -> Option<&str> {
     let line = text
         .split(opencode_ui::style::is_line_break)
@@ -236,9 +222,9 @@ impl DraftText {
     #[inline]
     pub fn content_hash(&self) -> u64 {
         match &self.0 {
-            DraftStorage::Empty => FNV_OFFSET,
-            DraftStorage::Live(s) => fnv1a64(s.as_bytes()),
-            DraftStorage::SettledPlain(s) => fnv1a64(s.as_bytes()),
+            DraftStorage::Empty => content_hash_bytes(&[]),
+            DraftStorage::Live(s) => content_hash_bytes(s.as_bytes()),
+            DraftStorage::SettledPlain(s) => content_hash_bytes(s.as_bytes()),
             DraftStorage::Compressed(c) => c.body.content_hash(),
         }
     }

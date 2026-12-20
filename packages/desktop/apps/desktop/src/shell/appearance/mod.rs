@@ -205,13 +205,18 @@ pub(crate) fn invalidate_settings_cache() {
     *SETTINGS_CACHE.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
+/// Whether `id` could resolve to a disk-loaded custom theme on startup. `sync_custom_themes`
+/// drops entries whose id matches a bundled theme, and an empty id resolves to [`themes::DEFAULT`].
+fn may_need_custom_themes(id: &str) -> bool {
+    !id.is_empty() && !themes::is_bundled(id)
+}
+
 /// Warms the process-wide `Pal` and `Kit` caches on the background `theme-warm` thread for this
 /// launch's actual saved theme, readability flag, and polarity first (also populating
 /// `SETTINGS_CACHE` off the main thread). Explicit light/dark schemes warm only the active
 /// polarity; `Scheme::System` warms the predicted polarity first and the opposite second.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn warm_launch_theme() {
-    custom_themes::warm_initial();
     let env = adapter::launch_env();
     let use_saved = cli_arg("--fixture").is_none()
         && !(env.demo_requested)()
@@ -220,6 +225,9 @@ pub(crate) fn warm_launch_theme() {
     let theme_id = cli_arg("--color-theme")
         .or_else(|| saved.as_ref().map(|s| s.theme.clone()))
         .unwrap_or_else(|| themes::DEFAULT.to_owned());
+    if may_need_custom_themes(&theme_id) {
+        custom_themes::warm_initial();
+    }
     let scheme = cli_arg("--scheme")
         .map(|name| Scheme::parse(&name))
         .or_else(|| saved.as_ref().map(|s| s.scheme))
@@ -327,7 +335,11 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
 
 pub(super) fn apply_appearance_host(host: &mut dyn AppearanceHost) {
     language::apply_host(host);
-    custom_themes::ensure_initial_loaded(host);
+    // Bundled themes cannot be overridden by custom themes; defer discovery to post-Frame-1
+    // `custom_themes::poll` (and picker rescans when opened).
+    if may_need_custom_themes(&host.settings().theme) {
+        custom_themes::ensure_initial_loaded(host);
+    }
     themes::set_active(&host.settings().theme);
     opencode_ui::keymap::overrides::apply(&host.settings().keybinds);
     apply_reduce_motion_host(host);

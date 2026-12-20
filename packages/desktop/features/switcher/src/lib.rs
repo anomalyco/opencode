@@ -189,6 +189,17 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn shared_remote_server_seeds(&mut self, archived: bool, _include_used_projects: bool) -> Vec<SharedRemoteSeed> {
         self.remote_server_seeds(archived).into_iter().map(SharedRemoteSeed::from).collect()
     }
+    /// Shared zero-clone snapshots holding at least the newest `limit` matching root sessions per
+    /// visible parked server for empty-query opening frames. Defaults to
+    /// [`Self::shared_remote_server_seeds`].
+    fn recent_remote_server_seeds(
+        &mut self,
+        archived: bool,
+        include_used_projects: bool,
+        _limit: usize,
+    ) -> Vec<SharedRemoteSeed> {
+        self.shared_remote_server_seeds(archived, include_used_projects)
+    }
     fn switch_server(&mut self, _server: &ServerKey) {}
     /// Dispatches an unarchive write for `id`; returns `true` when sent to a live server.
     fn unarchive_session(&mut self, _id: String) -> bool { false }
@@ -293,6 +304,20 @@ pub(crate) enum Restore {
     Detached { server: ServerKey, session: String, fallback: Box<SessionInfo> },
 }
 
+/// Tracks whether the palette is still on the frame in which it opened so heavy full-list warmup
+/// (`session_snapshot`) waits until Frame 0 paints unless the user types first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum OpenFrame {
+    #[default]
+    Ready,
+    /// Opened while `view_runs() == view_run`; awaiting the first `search_index::poll` to arm its
+    /// deadline against the poll's live clock (instead of a potentially stale `host.clock()`).
+    PendingUnarmed { view_run: u64 },
+    /// Deferred on `view_run` until `view_runs()` advances or `due` (`tx.clock()` seconds) elapses,
+    /// with `OPEN_DEFER_WAKE_KEY` armed for `wake_at`.
+    PendingArmed { view_run: u64, due: f64, wake_at: f64 },
+}
+
 /// A source's answer to the request that carried `attempt`; `Err` when it failed.
 pub(crate) struct Reply<T> {
     pub attempt: rune::machine::Attempt,
@@ -351,6 +376,10 @@ pub struct Switcher {
     pub(crate) restore: Restore,
     /// The other servers' session sources while it searches sessions (`servers.rs`).
     pub(crate) remotes: Vec<servers::Remote>,
+    /// Loading phase of [`Self::remotes`] (`servers.rs`).
+    pub(crate) remote_seeds: servers::RemoteSeeds,
+    /// Opening-frame deferral state for [`search_index::poll`].
+    pub(crate) open_frame: OpenFrame,
     /// The session last prefetched since it opened ([`prefetch`]).
     pub(crate) prefetched: RefCell<Option<String>>,
     /// Monotonic revision bumped whenever `loaded` merges server hits or searches reset.
@@ -488,8 +517,25 @@ pub(crate) fn folder_name(dir: &str) -> String {
     Some(opencode_kit::path::basename(dir)).filter(|n| !n.is_empty()).unwrap_or(dir).to_owned()
 }
 
-pub(crate) fn is_automation(title: &str) -> bool {
+pub fn is_automation(title: &str) -> bool {
     title.starts_with("flow:")
+}
+
+/// Inserts `item` into `out`, keeping at most the `limit` smallest elements according to `cmp`
+/// in ascending `cmp` order (pass a descending comparator for top-K).
+#[inline]
+pub fn insert_top_k<T>(out: &mut Vec<T>, limit: usize, item: T, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    if limit == 0 {
+        return;
+    }
+    if out.len() == limit && cmp(&item, &out[limit - 1]) != std::cmp::Ordering::Less {
+        return;
+    }
+    let pos = out.partition_point(|cur| cmp(cur, &item) != std::cmp::Ordering::Greater);
+    if out.len() == limit {
+        out.pop();
+    }
+    out.insert(pos, item);
 }
 
 #[allow(clippy::too_many_arguments)]

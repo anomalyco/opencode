@@ -9,6 +9,17 @@ use rune::Tx;
 use crate::data::{ChangeList, FULL_DIFF_CONTEXT, insert_folder_nodes};
 use crate::{ChangeMode, ReviewHost, ReviewJob, SessionReview};
 
+/// Cached tree hashes for `SessionReview`, stored in one `Cell` so `bump_tree_rev` clears both.
+#[derive(Clone, Copy)]
+pub(crate) struct CachedTreeVersions {
+    pub(crate) rev: u64,
+    pub(crate) visible_len: usize,
+    pub(crate) visible_ids: Option<u64>,
+    pub(crate) snapshot: Option<(u64, bool)>,
+}
+
+pub(crate) type TreeVersionCache = std::cell::Cell<Option<CachedTreeVersions>>;
+
 #[derive(Default)]
 pub(crate) enum Listing {
     #[default]
@@ -64,6 +75,52 @@ impl SessionReview {
             Listing::Failed => Some(opencode_i18n::t!("plugin.review.folder.failed").to_owned()),
             _ => None,
         }
+    }
+
+    /// Cached semantic hash of visible tree rows, folder-label states (without allocating
+    /// `String` labels), and `listed` file statuses, keyed by `(tree_rev, tree.visible_len())`.
+    /// Also returns whether any visible folder displays a localized label (`more` or `failed`).
+    pub fn tree_snapshot_version(&self) -> (u64, bool) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let rev = self.tree_rev;
+        let len = self.tree.visible_len();
+        let cached = self.tree_version_cache.get().filter(|c| c.rev == rev && c.visible_len == len);
+        if let Some(snap) = cached.and_then(|c| c.snapshot) {
+            return snap;
+        }
+        let mut h = DefaultHasher::new();
+        let mut localized = false;
+        len.hash(&mut h);
+        for i in 0..len {
+            if let Some((node, tr)) = self.tree.row(i) {
+                let label_key = self.folders.get(tr.id).map_or((0u8, 0usize), |listing| match listing {
+                    Listing::Ready { entries, more: true } => {
+                        localized = true;
+                        (1, *entries)
+                    }
+                    Listing::Ready { entries, more: false } => (2, *entries),
+                    Listing::Failed => {
+                        localized = true;
+                        (3, 0)
+                    }
+                    Listing::Unopened | Listing::Loading(_) => (0, 0),
+                });
+                (tr.id, node.dir, tr.depth, node.dir && self.tree.is_expanded(tr.id), label_key).hash(&mut h);
+            }
+        }
+        self.listed.len().hash(&mut h);
+        for path in &self.listed {
+            let st = self.tree.get(path).and_then(|n| n.data.as_ref()).map(|m| m.status);
+            (path, st).hash(&mut h);
+        }
+        let snap = (h.finish(), localized);
+        self.tree_version_cache.set(Some(CachedTreeVersions {
+            rev,
+            visible_len: len,
+            visible_ids: cached.and_then(|c| c.visible_ids),
+            snapshot: Some(snap),
+        }));
+        snap
     }
 
     pub(crate) fn add_folder_nodes(&mut self) {
@@ -241,6 +298,7 @@ pub(crate) fn apply_loaded(
         if let Some(state) = sr.folders.get_mut(path) {
             *state = Listing::Unopened;
         }
+        sr.bump_tree_rev();
         sr.stamp += 1;
         host.on_review_changed(sid);
         tx.instant();
@@ -336,9 +394,9 @@ pub(crate) fn apply_loaded(
                         sr.tree.set_expanded(&folder, open);
                     }
                 }
-                sr.bump_tree_rev();
             }
         }
+        sr.bump_tree_rev();
         sr.stamp += 1;
     }
     host.on_review_changed(sid);

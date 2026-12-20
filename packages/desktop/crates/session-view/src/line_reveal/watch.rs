@@ -53,15 +53,23 @@ impl<'a> WatchPart<'a> {
     }
 }
 
-fn trailing_thought_settled_open(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThoughtWatch {
+    Off,
+    Open,
+    Shutting,
+}
+
+fn trailing_thought_watch(
     t: &Transcript,
     detail: &crate::detail::Detail,
     executing: bool,
     expanded: &crate::disclosure::Disclosures,
     default_open: bool,
-) -> bool {
+) -> ThoughtWatch {
+    let default = if default_open { ThoughtWatch::Open } else { ThoughtWatch::Off };
     if expanded.none_touched() {
-        return default_open;
+        return default;
     }
     let (mut first_nonblank, mut first_any) = (None, None);
     crate::working::walk_trailing_thoughts(&t.messages, detail, executing, |msg, ord, body, _| {
@@ -71,8 +79,13 @@ fn trailing_thought_settled_open(
         }
         true
     });
-    let Some((msg, ord)) = first_nonblank.or(first_any) else { return false };
-    if msg.is_empty() { default_open } else { expanded.is_settled_open(&format!("r-{msg}-{ord}"), default_open) }
+    let Some((msg, ord)) = first_nonblank.or(first_any) else { return ThoughtWatch::Off };
+    crate::disclosure::with_thought_key(msg, ord, |key| match expanded.get(key) {
+        None => default,
+        Some(crate::disclosure::Disclosure::Open) => ThoughtWatch::Open,
+        Some(crate::disclosure::Disclosure::Shutting { .. }) => ThoughtWatch::Shutting,
+        Some(_) => ThoughtWatch::Off,
+    })
 }
 
 #[inline(never)]
@@ -318,7 +331,7 @@ fn step_transcript(
     let mut keep_len = 0usize;
     let mut live_keys = hold.live_keys_scratch.borrow_mut();
     live_keys.clear();
-    let mut reasoning_open: Option<bool> = None;
+    let mut reasoning_watch: Option<ThoughtWatch> = None;
     for idx in 0..pending.len() {
         let (mi, i) = pending[idx];
         let Some(Message::Assistant(a)) = t.messages.get(mi) else {
@@ -365,14 +378,30 @@ fn step_transcript(
             && a.completed.is_none()
             && last_idle.is_none_or(|idle_mi| mi > idle_mi);
         if let WatchPart::Reasoning { completed, .. } = text {
-            let open_ok = !completed
-                && part_live
-                && *reasoning_open.get_or_insert_with(|| {
-                    trailing_thought_settled_open(t, &p.detail, p.executing, p.expanded, p.thinking.1)
-                });
-            if !open_ok {
-                if let Some((proof, _)) = t.reasoning_append_lineage(mi, i) {
+            let watch = if !completed && part_live {
+                *reasoning_watch.get_or_insert_with(|| {
+                    trailing_thought_watch(t, &p.detail, p.executing, p.expanded, p.thinking.1)
+                })
+            } else {
+                ThoughtWatch::Off
+            };
+            if watch != ThoughtWatch::Open {
+                let lineage = t.reasoning_append_lineage(mi, i);
+                if let Some((proof, _)) = lineage {
                     let _ = hold.observe(proof.epoch, text.len());
+                }
+                // Keep an active drip frozen at its last `shown` offset without advancing or arming
+                // a wake while the thought folds shut, unless the part was replaced or shrunk.
+                if watch == ThoughtWatch::Shutting
+                    && !p.instant
+                    && let Some(d) = drip_mut(&mut drip, sid, &a.id, i)
+                    && d.phase != DripPhase::AwaitingEnd
+                    && d.shown <= text.len()
+                    && (d.is_current(a.part_gen(i))
+                        || lineage.is_some_and(|(proof, _)| d.same_epoch(proof.epoch, text.len())))
+                {
+                    d.message = mi;
+                    live_keys.push((mi, i));
                 }
                 continue;
             }

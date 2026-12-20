@@ -74,7 +74,7 @@ fn list_section_inner(
         .py(4.0)
         .px(7.0);
 
-    if entry_list.is_empty() {
+    let windowed = if entry_list.is_empty() {
         body = body.child(
             row()
                 .key("model-presets-empty")
@@ -87,6 +87,7 @@ fn list_section_inner(
                         .color(p.faint),
                 ),
         );
+        false
     } else {
         let mut total_h = 8.0_f32;
         for (idx, entry) in entry_list.iter().enumerate() {
@@ -96,8 +97,12 @@ fn list_section_inner(
                 Entry::Moved | Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
             };
         }
-        let window = pop::ViewportWindow::read("model-presets-scroll", "model-presets-list", max_h)
-            .clamped(total_h, max_h);
+        let window = pop::ViewportWindow::read_if_overflow(
+            "model-presets-scroll",
+            "model-presets-list",
+            total_h,
+            max_h,
+        );
         let mut y = 4.0_f32;
         let mut skipped: Option<(usize, usize)> = None;
         let flush_gap = |body: El, skipped: &mut Option<(usize, usize)>| -> El {
@@ -134,7 +139,7 @@ fn list_section_inner(
                     if is_active
                         || is_cur
                         || matches!(drag, Some((_, Placement::Lifted(_))))
-                        || window.contains(y, PRESET_ROW_H)
+                        || window.is_none_or(|w| w.contains(y, PRESET_ROW_H))
                     {
                         body = flush_gap(body, &mut skipped);
                         let offered = if r.preset.speed.is_some() {
@@ -290,19 +295,18 @@ fn list_section_inner(
             }
         }
         body = flush_gap(body, &mut skipped);
-    }
+        window.is_some()
+    };
 
-    // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
-    let viewport = col()
-        .w_full()
-        .max_h(max_h)
-        .shrink()
-        .min_h(0.0)
-        .on_scroll_offset(|_| {})
-        .scroll_drag_auto_scroll(
-            rune::DragAutoScroll::new(EDGE, 360.0)
-                .on_pointer_drag(pk.preset_menu.drag.can_scroll()),
-        );
+    let mut viewport = col().w_full().max_h(max_h).shrink().min_h(0.0);
+    if windowed {
+        // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+        viewport = viewport.on_scroll_offset(|_| {});
+    }
+    let viewport = viewport.scroll_drag_auto_scroll(
+        rune::DragAutoScroll::new(EDGE, 360.0)
+            .on_pointer_drag(pk.preset_menu.drag.can_scroll()),
+    );
     opencode_ui::scroller::scroller("model-presets-scroll").hidden(viewport, body)
 }
 

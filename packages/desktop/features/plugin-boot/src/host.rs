@@ -9,8 +9,9 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-#[cfg(target_arch = "wasm32")]
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(target_arch = "wasm32")]
@@ -20,9 +21,13 @@ use opencode_plugin_runtime::boot::Boot;
 use opencode_plugin_runtime::dormant::{Record, Wait};
 use opencode_plugin_runtime::machines::{LifeEvent, Trust};
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_plugin_spec::Channel;
 use opencode_plugin_spec::Manifest;
 use rune::{KeyEvent, Tx, Waker};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::deferred::BootSliceQueue;
 #[cfg(target_arch = "wasm32")]
 use super::page_later::{PageLaterEffect, PageLaterEvent};
 #[cfg(not(target_arch = "wasm32"))]
@@ -122,6 +127,16 @@ pub struct CompileHooks {
     pub tag_thread: fn(),
 }
 
+/// Snapshot of immutable host filters passed to the native initial folder-scan worker so eligible
+/// discovered plugins precompile off the UI thread without touching thread-local host state.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct FolderScanFilter {
+    pub channel: Channel,
+    pub disabled: BTreeSet<String>,
+    pub trusted: BTreeMap<String, String>,
+    pub existing: Vec<(String, Tier)>,
+}
+
 /// Which off-thread plugin folder scan to enqueue and deliver back to the window thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderScan {
@@ -152,6 +167,8 @@ pub enum HostQuery<'a> {
     Narrow,
     SettingsOpen,
     SwitcherOpen,
+    #[cfg(not(target_arch = "wasm32"))]
+    AnyPickerOpen,
     HasTerminalTab,
     DebugBarShown,
     StoresAnswerAll,
@@ -222,6 +239,8 @@ pub enum StringListQuery<'a> {
     VisibleTabPlugins(&'a str),
     MatchingCommandOverrides { ev: &'a KeyEvent, tx: &'a Tx },
     DormantRouteSlots,
+    #[cfg(not(target_arch = "wasm32"))]
+    DormantAppHalves,
 }
 
 /// Void host side effects dispatched by [`PluginBootHost::run`].
@@ -236,6 +255,8 @@ pub enum BootAction<'a> {
     EnsureDormantRead,
     BootAppHalves(Vec<(&'static str, Record)>),
     StartDormantAppHalves,
+    #[cfg(not(target_arch = "wasm32"))]
+    PrecompileDormant(&'a str),
     WakeSettings,
     WakeMobileTabOwners,
     WakeWindow,
@@ -278,6 +299,8 @@ pub enum BoolAction<'a> {
     NeedStorage,
     WakeUse(&'a str),
     SleepRecorded(&'a str),
+    #[cfg(not(target_arch = "wasm32"))]
+    StartDormantAppHalf(&'a str),
 }
 
 /// Non-generic, object-safe per-window host boundary for staged plugin boot.
@@ -345,6 +368,14 @@ pub trait PluginBootHost {
     /// Returns `Send + Sync` compilation hooks for scoped native batch-boot workers.
     #[cfg(not(target_arch = "wasm32"))]
     fn compile_hooks(&self) -> CompileHooks;
+
+    /// Untracked read of the per-window deferred boot-slice queue (when initialized).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn boot_slice_untracked(&self) -> Option<&BootSliceQueue>;
+
+    /// Untracked mutable borrow of the per-window deferred boot-slice queue (initializing on use).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn boot_slice_mut(&mut self) -> &mut BootSliceQueue;
 
     /// Steps the untracked `wasm32` single-flight deferred-boot pacing state machine.
     #[cfg(target_arch = "wasm32")]

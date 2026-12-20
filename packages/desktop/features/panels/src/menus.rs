@@ -278,7 +278,7 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
             .child(scroller);
     }
 
-    if let Some(spec) = pose_spec {
+    if opencode_ui::scroller::use_legacy_retained_layer() && let Some(spec) = pose_spec {
         scroller = scroller.retained_layer(spec);
     }
 

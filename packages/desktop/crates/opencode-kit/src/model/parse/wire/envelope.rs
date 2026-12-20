@@ -27,6 +27,13 @@ pub(super) struct ParsedEnvelope {
 
 pub(super) struct OptEnvelope(pub(super) Option<ParsedEnvelope>);
 
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::large_enum_variant)]
+pub(super) enum RawEnvelope {
+    Ready(Option<ParsedEnvelope>),
+    DeferredUser,
+}
+
 impl<'de> de::Deserialize<'de> for OptEnvelope {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         d.deserialize_any(EnvVisitor)
@@ -35,13 +42,51 @@ impl<'de> de::Deserialize<'de> for OptEnvelope {
 
 pub(super) struct EnvVisitor;
 
+pub(super) fn parse_envelope_str(clean: &str) -> Result<OptEnvelope, serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_str(clean);
+    let env = de.deserialize_any(EnvVisitor)?;
+    de.end()?;
+    Ok(env)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn parse_envelope_parallel(clean: &str) -> Result<RawEnvelope, serde_json::Error> {
+    struct DeferUserVisitor;
+    impl<'de> Visitor<'de> for DeferUserVisitor {
+        lenient_arms!(RawEnvelope, RawEnvelope::Ready(None));
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<RawEnvelope, A::Error> {
+            drain_seq(seq)?;
+            Ok(RawEnvelope::Ready(None))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawEnvelope, A::Error> {
+            match visit_env_map(map, true)? {
+                Some(opt) => Ok(RawEnvelope::Ready(Some(opt))),
+                None => Ok(RawEnvelope::DeferredUser),
+            }
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(clean);
+    let env = de.deserialize_any(DeferUserVisitor)?;
+    de.end()?;
+    Ok(env)
+}
+
 impl<'de> Visitor<'de> for EnvVisitor {
     lenient_arms!(OptEnvelope, OptEnvelope(None));
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<OptEnvelope, A::Error> {
         drain_seq(seq)?;
         Ok(OptEnvelope(None))
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<OptEnvelope, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<OptEnvelope, A::Error> {
+        Ok(OptEnvelope(visit_env_map(map, false)?))
+    }
+}
+
+/// Returns `Ok(None)` solely when `defer_user` is `true` and the winning `"type"` is `"user"`.
+fn visit_env_map<'de, A: MapAccess<'de>>(
+    mut map: A,
+    defer_user: bool,
+) -> Result<Option<ParsedEnvelope>, A::Error> {
         let mut ty: Option<Cow<'de, str>> = None;
         let mut id: Option<String> = None;
         let mut time = WireEnvTime::default();
@@ -93,6 +138,15 @@ impl<'de> Visitor<'de> for EnvVisitor {
             }
         }
 
+        if defer_user && ty.as_deref() == Some("user") {
+            // Validate `metadata` eagerly (pure, zero global writes) so parallel callers see
+            // every possible user-envelope parse error before hydrating any `"user"` message.
+            if let Some(raw) = metadata_raw {
+                let _ = serde_json::from_str::<WireUserMetadata<'de>>(raw.get())
+                    .map_err(de::Error::custom)?;
+            }
+            return Ok(None);
+        }
         let kind = match ty.as_deref() {
             Some("assistant") => MessageStubKind::Assistant,
             Some("user" | "shell") => MessageStubKind::Prompt,
@@ -255,8 +309,7 @@ impl<'de> Visitor<'de> for EnvVisitor {
             }
         };
 
-        Ok(OptEnvelope(Some(ParsedEnvelope { stub, sort_created, sort_id, message })))
-    }
+        Ok(Some(ParsedEnvelope { stub, sort_created, sort_id, message }))
 }
 
 fn hydrate_user_message<'de>(

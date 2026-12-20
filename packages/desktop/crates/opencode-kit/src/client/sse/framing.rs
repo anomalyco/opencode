@@ -326,7 +326,7 @@ impl SseLineBuffer {
     }
 }
 
-pub(in crate::client) use crate::client::{DeltaKind, PartLifecycleKind};
+pub(in crate::client) use crate::client::{DeltaKind, PartLifecycleKind, ToolEventKind};
 
 /// Zero-DOM borrowed representation of top-level `"location"` (`packages/schema/src/location.ts`).
 pub(in crate::client) struct BorrowedLocation<'a> {
@@ -390,15 +390,6 @@ pub(in crate::client) struct BorrowedUsageUpdated<'a> {
     pub session_id: Cow<'a, str>,
     pub cost: Option<serde_json::Number>,
     pub tokens: Option<crate::model::Tokens>,
-}
-
-/// Tool lifecycle SSE event kind decoded without a `serde_json::Value` DOM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::client) enum ToolEventKind {
-    InputStarted,
-    Called,
-    Success,
-    Failed,
 }
 
 /// Zero-DOM borrowed representation of a standard `session.tool.input.started`,

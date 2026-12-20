@@ -98,9 +98,15 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
 }
 
 /// `content` with the find bar over its top right.
+///
+/// Keeps `find-host` mounted whether `bar` is open or closed so toggling Find never changes
+/// `content`'s ancestor path, `NodeId`, or `ScrollState`.
 pub fn over(content: El, bar: Option<El>) -> El {
-    match bar {
-        Some(bar) => col().key("find-host").w_full().grow(1.0).min_h(0.0).child(content).child(bar),
-        None => content,
-    }
+    col()
+        .key("find-host")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(content)
+        .children(bar)
 }

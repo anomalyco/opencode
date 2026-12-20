@@ -25,6 +25,19 @@ pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     let max_w = crate::style::content_w().max(0.0);
     let sides = crate::style::sides();
     let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
+    if let Some(held_w) = crate::timeline::held_width() {
+        if !crate::timeline::keep_layout_rect("timeline-area") {
+            match s.timeline_frame() {
+                Some(frame) => {
+                    let _ = crate::timeline::keep_layout_rect(frame);
+                }
+                None => {
+                    let _ = with_prefixed_key("scroll-", session, crate::timeline::keep_layout_rect);
+                }
+            }
+        }
+        return (max_w, Some(pred([0.0, 0.0, held_w, 0.0])));
+    }
     let hit = rune::memo::layout_with("timeline-area", pred).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, pred),
         None => opencode_ui::virtual_key::with_prefixed_key("scroll-", session, |key| {

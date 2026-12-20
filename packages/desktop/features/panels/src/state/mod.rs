@@ -293,6 +293,9 @@ pub struct SideState {
     /// Last idle `side-column` height plus `bottom_reserve`, so bottom-dock drags compute the
     /// exact proportional split height live without registering a raw `layout_with` read.
     pub(crate) col_base_h: Cell<Option<f32>>,
+    /// Available vertical budget (`cx.window_height() - top - col_bottom`) recorded when
+    /// `col_drag_h` was last measured, so horizontal drags reuse it without reading `layout_with`.
+    pub(crate) col_drag_win_h: Cell<Option<f32>>,
     pub(crate) side_handle_anchor_x: Cell<Option<f32>>,
     pub(crate) split_handle_anchor_h: Cell<Option<f32>>,
     pub bottom_drag_w: Cell<Option<f32>>,
@@ -459,7 +462,7 @@ impl Default for SideState {
             closing: Default::default(),
             menu: SideMenu::Closed,
             strips: Rc::default(),
-            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
+            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), col_drag_win_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
             resolved: Default::default(),
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),

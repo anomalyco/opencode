@@ -4,10 +4,11 @@ use opencode_plugin::abi::interact::{Event, Handled};
 use opencode_plugin::abi::v2::{ContentRef, MountId, Node, Place, Source, Surface, SurfaceInput};
 use opencode_plugin::abi::{self, Absolute, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap};
 use opencode_plugin::slot;
+use opencode_tui_ui::locale::{format_percent, string_width, truncate_width};
 use unicode_width::UnicodeWidthStr;
 
 use super::goal::{self, Goal, Goals};
-use super::sidebar_context::{self, Last, Usage, money};
+use super::sidebar_context::{self, Last, Snapshot, Usage, cache_line, money};
 use super::{hidden, kept};
 
 use crate::prelude::*;
@@ -266,7 +267,7 @@ impl Footer {
                 // The host sends the image of this percent in the ring's colour and names its id.
                 Glyphs::Placeholders(..) => self
                     .printed
-                    .and_then(|(usage, _)| usage?.percent)
+                    .and_then(|snapshot| snapshot.usage?.percent)
                     .and_then(|percent| {
                         let color = read.color(role(percent).unwrap_or(PIE_ROLES[usize::from(hovered)]))?;
                         let abi::Rgba { r, g, b, a } = color;
@@ -277,7 +278,7 @@ impl Footer {
                     .unwrap_or(Glyphs::Quarters),
                 glyphs => glyphs,
             },
-            pie: pie(self.printed.and_then(|(usage, _)| usage?.percent), hovered),
+            pie: pie(self.printed.and_then(|snapshot| snapshot.usage?.percent), hovered),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -319,8 +320,8 @@ fn view(model: &Model, session: &str) -> Node {
     let budget = room(model.width).saturating_sub(if live_width > 0 { live_width + 2 } else { 0 });
     let hint_fits = commands.is_some() && hint_width <= budget;
     let usage_room = if hint_fits { budget.saturating_sub(hint_width + 2) } else { budget };
-    let numbers = model.usage.map_or_else(Vec::new, |(usage, cost)| {
-        fitted_in(usage, cost, model.width, usage_room, model.sidebar, model.cost, model.glyphs)
+    let numbers = model.usage.map_or_else(Vec::new, |snapshot| {
+        fitted_in(snapshot, model.width, usage_room, model.sidebar, model.cost, model.glyphs)
     });
     let usage = !numbers.is_empty();
     let shortcuts = if model.home { model.hints && model.width >= 44 } else { hint_fits };
@@ -390,8 +391,8 @@ fn view(model: &Model, session: &str) -> Node {
                     status.push(indicator.fg("text.muted").hover_fg("text.base").on_click(toggle));
                 }
             }
-            if let (true, Some((usage, cost))) = (model.hovered, model.usage) {
-                status.push(tip(words(usage, cost)));
+            if let (true, Some(snapshot)) = (model.hovered, model.usage) {
+                status.push(tip(words(snapshot), model.width));
             }
         }
         children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
@@ -412,31 +413,28 @@ enum Detail {
     Percent,
     Tokens,
     Cost,
+    /// Warm prompt cache hit percentage (`99.5% cache`); suppressed on cold start.
+    Cache,
+    /// Root session's descendant spend breakdown (`$0.45 sub`), gated with [`COST`].
+    Sub,
 }
 
-/// The indicator in `room` cells: the cost goes first (and below [`NARROW`] columns), then the tokens, then the ring
-/// and the percent, leaving nothing.
-fn fitted_in(
-    usage: Option<Usage>,
-    cost: f64,
-    width: u16,
-    room: usize,
-    sidebar: bool,
-    show_cost: bool,
-    glyphs: Glyphs,
-) -> Vec<Span> {
+/// The indicator in `room` cells: extras go first (subagent breakdown, then cache hit %), then the cost (and both
+/// cost parts below [`NARROW`] columns), then the tokens, then the percent and the ring, leaving nothing.
+fn fitted_in(snapshot: Snapshot, width: u16, room: usize, sidebar: bool, show_cost: bool, glyphs: Glyphs) -> Vec<Span> {
     let fits = |spans: &Vec<Span>| spans.iter().map(|span| span.text.width()).sum::<usize>() <= room;
-    let first = if sidebar {
-        Detail::Ring
-    } else if show_cost && width >= NARROW {
-        Detail::Cost
+    let allow_cost = show_cost && width >= NARROW;
+    let cost = if allow_cost && snapshot.cost.is_finite() && snapshot.cost > 0.0 { snapshot.cost } else { 0.0 };
+    let subagent_cost = if allow_cost && cost > 0.0 && snapshot.subagent_cost.is_finite() {
+        snapshot.subagent_cost.max(0.0)
     } else {
-        Detail::Tokens
+        0.0
     };
-    [Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
+    let first = if sidebar { Detail::Ring } else { Detail::Sub };
+    [Detail::Sub, Detail::Cache, Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
         .into_iter()
         .filter(|detail| *detail <= first && (!sidebar || *detail == Detail::Ring))
-        .map(|detail| indicator(usage, cost, detail, glyphs))
+        .map(|detail| indicator(snapshot.usage, cost, subagent_cost, detail, glyphs))
         .find(fits)
         .unwrap_or_default()
 }
@@ -447,9 +445,9 @@ fn room(width: u16) -> usize {
     (width - (width / 2).min(28)) as usize
 }
 
-/// The usage up to `detail`: the ring, then `429k $3.1k`, with the percent before them once the context
-/// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
-fn indicator(usage: Option<Usage>, cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
+/// The usage up to `detail`: the ring, then `429k $3.1k  99.5% cache  $0.45 sub`, with the percent before them once
+/// the context nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
+fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
     let ring = percent.map(|percent| glyphs.ring(percent));
     let lead = percent
@@ -457,11 +455,31 @@ fn indicator(usage: Option<Usage>, cost: f64, detail: Detail, glyphs: Glyphs) ->
         .and_then(|percent| Some(Span::new(format!("{percent}%")).fg(role(percent)?)));
     let tokens = usage.filter(|_| detail >= Detail::Tokens).map(|usage| compact(usage.tokens));
     let figures: Vec<String> =
-        [tokens, (detail >= Detail::Cost && cost > 0.0).then(|| short_money(cost))].into_iter().flatten().collect();
+        [tokens, (detail >= Detail::Cost && cost.is_finite() && cost > 0.0).then(|| short_money(cost))]
+            .into_iter()
+            .flatten()
+            .collect();
     let figures = (!figures.is_empty()).then(|| Span::new(figures.join(" ")));
-    let parts: Vec<Span> = [ring, lead, figures].into_iter().flatten().collect();
-    let gaps = (0..parts.len()).map(|index| (index > 0).then(|| Span::new(" ")));
-    gaps.zip(parts).flat_map(|(gap, part)| gap.into_iter().chain([part])).collect()
+    let cache = usage
+        .filter(|usage| detail >= Detail::Cache && !usage.cold_start)
+        .and_then(|usage| usage.cache_hit_percent)
+        .map(|hit| Span::new(format!("{} cache", format_percent(hit))));
+    let sub = (detail >= Detail::Sub && subagent_cost.is_finite() && subagent_cost > 0.0)
+        .then(|| Span::new(format!("{} sub", short_money(subagent_cost))));
+    let mut spans = Vec::new();
+    let mut push = |span: Option<Span>, gap: &'static str| {
+        let Some(span) = span else { return };
+        if !spans.is_empty() {
+            spans.push(Span::new(gap));
+        }
+        spans.push(span);
+    };
+    push(ring, " ");
+    push(lead, " ");
+    push(figures, " ");
+    push(cache, "  ");
+    push(sub, "  ");
+    spans
 }
 
 /// A cost in at most six characters, rounded to the unit it shows: `$4.31`, `$312`, `$3.1k`, `$120k`.
@@ -478,29 +496,42 @@ fn short_money(cost: f64) -> String {
     format!("${:.0}k", (cost / 1000.0).round())
 }
 
-/// What the indicator says on hover: the context and its window, then the session's exact cost.
-fn words(usage: Option<Usage>, cost: f64) -> (String, Option<String>) {
-    let context = match usage {
-        Some(Usage { tokens, percent: Some(percent), window: Some(window) }) => {
+/// What the indicator says on hover: the context and its window, cache status, and the session's exact cost.
+fn words(snapshot: Snapshot) -> (String, Vec<String>) {
+    let context = match snapshot.usage {
+        Some(Usage { tokens, percent: Some(percent), window: Some(window), .. }) => {
             format!("{} of {} context ({percent}%)", compact(tokens), compact(window as f64))
         }
         Some(usage) => format!("{} context", compact(usage.tokens)),
         None => "No context yet".to_owned(),
     };
-    (context, (cost > 0.0).then(|| format!("{} this session", money(cost))))
+    let mut details = Vec::new();
+    if let Some(line) = snapshot.usage.and_then(cache_line) {
+        details.push(line);
+    }
+    if snapshot.cost.is_finite() && snapshot.cost > 0.0 {
+        details.push(format!("{} this session", money(snapshot.cost)));
+        if snapshot.subagent_cost.is_finite() && snapshot.subagent_cost > 0.0 {
+            details.push(format!("{} subagents", money(snapshot.subagent_cost)));
+        }
+    }
+    (context, details)
 }
 
 /// The hover's words over the indicator, drawn as the tab tooltip is, its right edge on the footer's.
-fn tip((title, detail): (String, Option<String>)) -> Node {
-    let width = title.width().max(detail.as_deref().map_or(0, UnicodeWidthStr::width)) + 2;
+fn tip((title, details): (String, Vec<String>), max_width: u16) -> Node {
+    let wanted = details.iter().map(|line| string_width(line)).fold(string_width(&title), usize::max) + 2;
+    let width = wanted.min(usize::from(max_width)).max(3);
+    let inner = width - 2;
     let edge =
         |glyph: &str| Node::text([Span::new(glyph.repeat(width)).fg("background.raised.base").bg("background.base")]);
     let line = |text: String, role: &'static str| {
-        let pad = width - 1 - text.width();
-        Node::text([Span::new(format!(" {text}{}", " ".repeat(pad))).fg(role).bg("background.raised.base")])
+        let fitted = truncate_width(&text, inner);
+        let pad = inner.saturating_sub(string_width(&fitted)) + 1;
+        Node::text([Span::new(format!(" {fitted}{}", " ".repeat(pad))).fg(role).bg("background.raised.base")])
     };
     let mut rows = vec![edge("▄"), line(title, "text.base")];
-    rows.extend(detail.map(|detail| line(detail, "text.muted")));
+    rows.extend(details.into_iter().map(|detail| line(detail, "text.muted")));
     rows.push(edge("▀"));
     let height = rows.len() as i16;
     let place = Absolute { top: Some(-height), right: Some(0), z: 2000, ..Absolute::default() };
@@ -725,44 +756,109 @@ mod tests {
     #[test]
     fn the_percent_shows_iff_the_context_nears_full() {
         for percent in 0..=150 {
-            let usage = Some(Usage { tokens: 1000.0, percent: Some(percent), window: None });
-            let spans = indicator(usage, 1.0, Detail::Cost, Glyphs::Quarters);
+            let usage = Some(Usage {
+                tokens: 1000.0,
+                percent: Some(percent),
+                window: None,
+                cache_hit_percent: None,
+                cold_start: false,
+            });
+            let spans = indicator(usage, 1.0, 0.0, Detail::Cost, Glyphs::Quarters);
             let lead = spans.iter().find(|span| span.text == format!("{percent}%"));
             let error = lead.is_some_and(|span| span.fg == Some("text.feedback.error.base".into()));
             assert_eq!(lead.is_some(), percent >= NEAR, "{percent}");
             assert_eq!(error, percent >= FULL, "{percent}");
             // While the sidebar shows the numbers, the indicator repeats none of them.
-            let ring: String = fitted_in(usage, 1.0, 200, 80, true, true, Glyphs::Quarters)
-                .into_iter()
-                .map(|span| span.text)
-                .collect();
+            let snapshot = Snapshot { usage, cost: 1.0, subagent_cost: 0.25 };
+            let ring: String =
+                fitted_in(snapshot, 200, 80, true, true, Glyphs::Quarters).into_iter().map(|span| span.text).collect();
             assert_eq!(ring, super::ring(percent).to_string());
         }
     }
 
     #[test]
-    fn the_indicator_fits_its_room_and_drops_the_cost_first() {
-        for (percent, cost) in [(43, 3108.02), (86, 3140.1), (99, 0.0), (12, 123_456.78)] {
-            let usage = Usage { tokens: 2000.0 * percent as f64, percent: Some(percent), window: None };
+    fn the_indicator_fits_its_room_and_drops_extras_then_cost_first() {
+        let plain = |spans: Vec<Span>| spans.into_iter().map(|span| span.text).collect::<String>();
+        for (percent, cost, sub) in [(43, 3108.02, 42.5), (86, 3140.1, 0.0), (99, 0.0, 0.0), (12, 123_456.78, 1200.0)] {
+            let usage = Usage {
+                tokens: 2000.0 * percent as f64,
+                percent: Some(percent),
+                window: None,
+                cache_hit_percent: Some(99.5),
+                cold_start: false,
+            };
+            let snapshot = Snapshot { usage: Some(usage), cost, subagent_cost: sub };
             for show in [false, true] {
-                let mut wider = (false, false);
-                for room in 0..=40 {
-                    let spans = fitted_in(Some(usage), cost, 200, room, false, show, Glyphs::Quarters);
-                    let text: String = spans.into_iter().map(|span| span.text).collect();
-                    let shown = (text.contains(&compact(usage.tokens)), text.contains('$'));
+                let mut wider = (false, false, false, false);
+                for room in 0..=60 {
+                    let text = plain(fitted_in(snapshot, 200, room, false, show, Glyphs::Quarters));
+                    let has_tokens = text.contains(&compact(usage.tokens));
+                    let has_sub = text.contains(" sub");
+                    let has_cache = text.contains("99.5% cache");
+                    let has_cost = text.contains(&short_money(cost));
                     assert!(text.width() <= room, "{room}: {text}");
-                    assert!(shown.0 || !shown.1, "{room}: the cost went after the tokens: {text}");
-                    assert!(show || !shown.1, "{room}: a cost not chosen: {text}");
-                    assert!(shown.0 >= wider.0 && shown.1 >= wider.1, "{room}: more room shows less: {text}");
+                    assert!(has_tokens || !has_cost || cost == 0.0, "{room}: cost went after tokens: {text}");
+                    assert!(has_tokens || !has_cache, "{room}: cache went after tokens: {text}");
+                    assert!(has_cache || !has_sub, "{room}: sub went after cache: {text}");
+                    if show && cost > 0.0 {
+                        assert!(has_cost || !has_cache, "{room}: cache outlived cost: {text}");
+                        assert!(has_cost || !has_sub, "{room}: sub outlived cost: {text}");
+                    } else {
+                        assert!(!text.contains('$'), "{room}: a cost not chosen: {text}");
+                    }
+                    let shown = (has_tokens, show && cost > 0.0 && has_cost, has_cache, has_sub);
+                    assert!(
+                        shown.0 >= wider.0 && shown.1 >= wider.1 && shown.2 >= wider.2 && shown.3 >= wider.3,
+                        "{room}: more room shows less: {text}"
+                    );
                     wider = shown;
                 }
-                let narrow: String = fitted_in(Some(usage), cost, NARROW - 1, 40, false, show, Glyphs::Quarters)
-                    .into_iter()
-                    .map(|span| span.text)
-                    .collect();
+                let narrow = plain(fitted_in(snapshot, NARROW - 1, 60, false, show, Glyphs::Quarters));
                 assert!(!narrow.contains('$'), "{narrow}");
+                assert!(!narrow.contains(" sub"), "{narrow}");
             }
         }
+        // Warm cache + subagent breakdown match TS labels (no leading `+`), and cold start is hidden in the footer.
+        let warm = Snapshot {
+            usage: Some(Usage {
+                tokens: 100_100.0,
+                percent: Some(50),
+                window: Some(200_000),
+                cache_hit_percent: Some(99.5),
+                cold_start: false,
+            }),
+            cost: 1.45,
+            subagent_cost: 0.45,
+        };
+        let text = plain(fitted_in(warm, 100, 60, false, true, Glyphs::Quarters));
+        assert!(text.contains("$1.45"), "{text}");
+        assert!(text.contains("99.5% cache"), "{text}");
+        assert!(text.contains("$0.45 sub"), "{text}");
+        assert!(!text.contains("+$0.45 sub"), "{text}");
+        let cold = Snapshot {
+            usage: Some(Usage { cache_hit_percent: Some(0.0), cold_start: true, ..warm.usage.unwrap() }),
+            ..warm
+        };
+        assert!(!plain(fitted_in(cold, 100, 60, false, true, Glyphs::Quarters)).contains("cache"));
+        assert!(plain(fitted_in(warm, 100, 60, true, true, Glyphs::Quarters)) == "◑");
+        assert_eq!(
+            words(warm),
+            (
+                "100k of 200k context (50%)".to_owned(),
+                vec!["99.5% cached".to_owned(), "$1.45 this session".to_owned(), "$0.45 subagents".to_owned()],
+            )
+        );
+        assert_eq!(words(cold).1[0], "cold start · 0% cached");
+        // Exact NARROW boundary keeps cost when room allows; `usage: None` still formats cost and subagent spend.
+        let at_narrow = plain(fitted_in(warm, NARROW, 60, false, true, Glyphs::Quarters));
+        assert!(at_narrow.contains("$1.45") && at_narrow.contains("$0.45 sub"), "{at_narrow}");
+        let cost_only = Snapshot { usage: None, cost: 1.45, subagent_cost: 0.45 };
+        assert_eq!(plain(fitted_in(cost_only, NARROW, 60, false, true, Glyphs::Quarters)), "$1.45  $0.45 sub");
+        // Tooltip clamps cleanly to narrow terminal widths without underflowing.
+        let mut clamped = tip(words(warm), 12);
+        assert_eq!(clamped.layout_mut().and_then(|layout| layout.width), Some(Width::Cells(12)));
+        let mut tiny = tip(words(warm), 0);
+        assert_eq!(tiny.layout_mut().and_then(|layout| layout.width), Some(Width::Cells(3)));
     }
 
     #[test]

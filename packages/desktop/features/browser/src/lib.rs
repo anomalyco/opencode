@@ -62,6 +62,100 @@ mod state {
     use rune::time::Instant;
     use rustc_hash::{FxHashMap, FxHashSet};
 
+    /// Maximum buffered mutations while `history.sqlite` opens or loads off the UI thread.
+    const MAX_PENDING_HISTORY_OPS: usize = 4_096;
+
+    /// Outcome produced by the background history open/prepare worker.
+    pub type HistoryOpenResult = Result<Box<browser_pane::history::HistoryStore>, String>;
+
+    /// Explicit state inside [`HistoryOpenWaiter`] so waiters distinguish still-running from
+    /// already-claimed results without spinning.
+    #[derive(Default)]
+    pub enum HistoryOpenWaitState {
+        #[default]
+        Running,
+        Done(Option<HistoryOpenResult>),
+    }
+
+    /// One-shot handoff shared between [`PendingHistory`] and its background worker so explicit
+    /// synchronous operations (`Clear`, `Forget`, `Import`) can await the in-flight open instead
+    /// of returning early.
+    #[derive(Default)]
+    pub struct HistoryOpenWaiter {
+        pub state: std::sync::Mutex<HistoryOpenWaitState>,
+        pub ready: std::sync::Condvar,
+    }
+
+    /// One background history write buffered while `HistoryStore` is opening or loading off-UI.
+    pub enum PendingHistoryOp {
+        Visit { url: String, title: String, typed: bool },
+        Retitle { url: String, title: String },
+        Adopt(Vec<(String, String)>),
+    }
+
+    /// What work the in-flight background history worker is executing (and whether to prepare next).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum HistoryLoadMode {
+        /// Opening `history.sqlite` only; keeps `PageIndex` unloaded until a search or prepare.
+        OpenOnly,
+        /// Opening `history.sqlite`; a prepare or search arrived mid-flight, so load `PageIndex` next.
+        OpenThenPrepare,
+        /// Opening (or reusing) the store and running `prepare()` off the UI thread.
+        Preparing,
+    }
+
+    /// Transient queue owned by [`HistorySlot::Loading`] while the background worker runs.
+    pub struct PendingHistory {
+        pub id: u64,
+        pub mode: HistoryLoadMode,
+        pub ops: Vec<PendingHistoryOp>,
+        pub waiter: std::sync::Arc<HistoryOpenWaiter>,
+    }
+
+    impl PendingHistory {
+        /// Appends `op` in arrival order while below [`MAX_PENDING_HISTORY_OPS`].
+        pub fn push(&mut self, op: PendingHistoryOp) {
+            if self.ops.len() < MAX_PENDING_HISTORY_OPS {
+                self.ops.push(op);
+            }
+        }
+    }
+
+    /// Lifecycle state of the window's SQLite browsing history store (`None` = unopened).
+    ///
+    /// Stored inside `RefCell<Option<HistorySlot>>` on [`BrowserPane`] so existing close, memory
+    /// reclaim, and perf breakdown callers (`*h = None`, `h.as_mut()`, `h.as_ref()`) keep working
+    /// without edits. Both payloads are boxed so `Option<HistorySlot>` stays 16 bytes inline.
+    pub enum HistorySlot {
+        Loading(Box<PendingHistory>),
+        Ready(Box<browser_pane::history::HistoryStore>),
+        Failed,
+    }
+
+    impl HistorySlot {
+        /// Drops the in-memory omnibox `PageIndex` when ready (no-op otherwise).
+        pub fn evict_index(&mut self) {
+            if let Self::Ready(store) = self {
+                store.evict_index();
+            }
+        }
+
+        /// Schedules an off-UI WAL checkpoint when ready (no-op otherwise).
+        pub fn checkpoint_idle(&mut self) {
+            if let Self::Ready(store) = self {
+                store.checkpoint_idle();
+            }
+        }
+
+        /// Approximate heap bytes held by the loaded `PageIndex` (`0` unless ready).
+        pub fn index_bytes(&self) -> usize {
+            match self {
+                Self::Ready(store) => store.index_bytes(),
+                Self::Loading(_) | Self::Failed => 0,
+            }
+        }
+    }
+
     /// One DevTools call in flight for a plugin or MCP tool.
     pub struct PendingDevtools {
         pub done: rune_psychoscript::Completer,
@@ -98,8 +192,8 @@ mod state {
         /// Active host-owned app-scheme link reviews keyed by `tab_id` (rendered natively above
         /// the browser panel with a 128-bit CSPRNG token and 500 ms visible+stationary guard).
         pub active_app_reviews: std::cell::RefCell<FxHashMap<u64, super::links::AppLinkReview>>,
-        /// Persistent SQLite browsing history store (`history.sqlite`, lazily opened).
-        pub history: std::cell::RefCell<Option<browser_pane::history::HistoryStore>>,
+        /// Persistent SQLite browsing history store (`history.sqlite`), opened off the UI thread.
+        pub history: std::cell::RefCell<Option<HistorySlot>>,
         /// Serializes human download OS Save dialogs (`EngineMsg::DownloadSaveRequest`) one at a time.
         pub save_dialog_open: bool,
         /// Tabs an agent opened or drove while hidden (`machine.ts` `unseen`, blue `tab.activity` dot).
@@ -132,4 +226,7 @@ mod state {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use state::{BrowserPane, PendingDevtools};
+pub use state::{
+    BrowserPane, HistoryLoadMode, HistoryOpenResult, HistoryOpenWaitState, HistoryOpenWaiter,
+    HistorySlot, PendingDevtools, PendingHistory, PendingHistoryOp,
+};

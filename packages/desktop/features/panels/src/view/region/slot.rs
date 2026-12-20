@@ -187,7 +187,7 @@ pub(super) fn prepare_slot(
     rune::Tracked::token(&motion.settled).record();
     let binding = slot
         .smooth_with(SIDE_SPRING.completion(token))
-        .rest_within(0.01);
+        .rest_within(0.25);
     let mut node = match axis {
         SlotAxis::Width => node.live_width(binding),
         SlotAxis::Height => node.live_height(binding),

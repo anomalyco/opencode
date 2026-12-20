@@ -2,6 +2,10 @@ const ui = require("@opencode/ui");
 
 const icons = { image: "photo", video: "outline-video", audio: "waveform", document: "file-document" };
 const thumbnailSize = 384;
+// Rows past the visible ones that get their thumbnails, and how close to the end the next page loads.
+const overscan = 6;
+const prefetch = 4;
+const gap = 10;
 
 function action(key, text, onPress, selected) {
     return ui.button({ key, text, size: "small", variant: selected ? "neutral" : "ghost-muted", onPress });
@@ -66,28 +70,32 @@ function preview(env, { images, index }) {
     }, body);
 }
 
-function tile(env, props, item) {
+// Cached per item: each landing thumbnail redraws the panel, which lays out every loaded item again.
+function file(env, props, item) {
+    const key = `${item.id}:${item.blobID || ""}:${item.path || ""}:${props.directory || ""}`;
+    const cached = env.state.files.get(key);
+    if (cached) return cached;
     const name = item.name || item.path || item.mime;
     const path = item.environmentID === "local" && item.path
         ? env.Workspace.Relative(item.path, props.directory) : null;
     const src = item.type === "image" && item.blobID
         ? `/api/experimental/blob/${env.Server.EncodeUri(item.blobID)}/content` : null;
-    const file = { name, path, src };
-    const image = item.type === "image" && (src || (path && env.Server.IsLocal())) ? load(env, file, thumbnailSize) : null;
-    return { ...item, file, image };
+    const out = { name, path, src, preview: item.type === "image" && Boolean(src || (path && env.Server.IsLocal())) };
+    env.state.files.set(key, out);
+    return out;
 }
 
 function card(env, props, item, width) {
-    const { file, image } = item;
-    const { name, path } = file;
+    const { name, path } = item.file;
+    const image = item.file.preview ? load(env, item.file, thumbnailSize) : null;
     const fallback = ui.icon(icons[item.type], { size: 24, color: "text-muted" });
-    const open = image ? () => env.Dialog.Open("image", { images: props.images, index: props.images.indexOf(file) })
+    const open = item.file.preview ? () => env.Dialog.Open("image", { images: props.images, index: props.images.indexOf(item.file) })
         : path ? () => env.Workspace.OpenFile(props.sessionId, path) : undefined;
     const height = Math.floor(width * 0.68);
     const face = image ? ui.image({ image, w: "full", h: height, fit: "cover", radius: 6 }, fallback) : fallback;
     return ui.col({
         key: `media-card-${item.id}`, w: width, gap: 4, radius: 6, label: name,
-        help: env.I18n.T(image ? "preview" : path ? "openFile" : "unavailable"),
+        help: env.I18n.T(item.file.preview ? "preview" : path ? "openFile" : "unavailable"),
         role: open ? "button" : undefined, hover: open ? "surface-hover" : undefined, onPress: open,
     }, [
         ui.row({ w: "full", h: height, center: true, fill: "surface-2", radius: 6, clip: true }, [face]),
@@ -97,20 +105,15 @@ function card(env, props, item, width) {
     ]);
 }
 
-function grid(env, props, items) {
-    const available = Math.max(96, props.width - 28);
-    const columns = Math.max(1, Math.min(4, Math.floor((available + 10) / 206)));
-    const width = Math.floor((available - (columns - 1) * 10) / columns);
-    const rows = [];
+function chunk(rows, items, columns) {
     for (let i = 0; i < items.length; i += columns) {
-        rows.push(ui.row({ gap: 10, w: "full" },
-            items.slice(i, i + columns).map((item) => card(env, props, item, width))));
+        const slice = items.slice(i, i + columns);
+        rows.push({ key: `cards-${slice[0].id}`, items: slice });
     }
-    return ui.col({ gap: 12, w: "full" }, rows);
 }
 
 // Earlier messages have no loaded turn to jump to.
-function grouped(env, props, items) {
+function grouped(env, props, items, columns) {
     const prompts = env.Timeline.Turns(props.sessionId).filter((turn) => turn.role === "user");
     const turn = env.state.turn;
     const selected = turn ? prompts.findIndex((prompt) => prompt.messageId === turn.id) : -1;
@@ -126,87 +129,161 @@ function grouped(env, props, items) {
         }
         group.items.push(item);
     }
-    return ui.col({ gap: 16, w: "full" }, groups.map((group) => {
-        const prompt = prompts[group.index];
-        const title = prompt ? env.I18n.T("turn", { number: group.index + 1 }) : env.I18n.T("earlier");
-        const label = prompt && prompt.text ? `${title}  ·  ${prompt.text.split("\n")[0]}` : title;
-        const text = caption(label, "text-muted");
-        const header = prompt ? ui.row({
-            key: `media-turn-${prompt.messageId}`, role: "button", label, help: env.I18n.T("jump"),
-            w: "full", align: "center", px: 4, py: 4, gap: 4, radius: 4, hover: "surface-hover",
-            onPress: () => env.Timeline.ScrollToMessage(props.sessionId, prompt.messageId, { highlight: true }),
-        }, [text, ui.icon("arrow-up-right", { size: 14, color: "text-muted" })]) : text;
-        return ui.col({ gap: 6, w: "full" }, [header, grid(env, props, group.items)]);
-    }));
+    const rows = [];
+    for (const group of groups) {
+        rows.push({ key: `turn-${group.items[0].id}`, prompt: prompts[group.index], index: group.index, first: !rows.length });
+        chunk(rows, group.items, columns);
+    }
+    return rows;
+}
+
+function heading(env, props, row) {
+    const prompt = row.prompt;
+    const title = prompt ? env.I18n.T("turn", { number: row.index + 1 }) : env.I18n.T("earlier");
+    const label = prompt && prompt.text ? `${title}  ·  ${prompt.text.split("\n")[0]}` : title;
+    const text = caption(label, "text-muted");
+    const header = prompt ? ui.row({
+        key: `media-turn-${prompt.messageId}`, role: "button", label, help: env.I18n.T("jump"),
+        w: "full", align: "center", px: 4, py: 4, gap: 4, radius: 4, hover: "surface-hover",
+        onPress: () => env.Timeline.ScrollToMessage(props.sessionId, prompt.messageId, { highlight: true }),
+    }, [text, ui.icon("arrow-up-right", { size: 14, color: "text-muted" })]) : ui.row({ w: "full", px: 4, py: 4 }, [text]);
+    return ui.col({ key: `media-${row.key}`, w: "full", h: row.h, justify: "end" }, [header]);
+}
+
+// Every loaded page, newest first. While a refresh moves a later page's cursor, the list keeps
+// what it showed instead of shrinking back to the first page.
+function collect(env, props) {
+    const state = env.state;
+    const key = `${props.sessionId}:${state.turn ? state.turn.id : ""}:${state.filter}`;
+    const items = [];
+    const seen = new Set();
+    let counts = null;
+    let cursor = "";
+    let status = "ready";
+    for (let n = 0; n < state.pages; n++) {
+        const res = env.page(props.sessionId, state.filter, cursor, state.turn);
+        const page = res.json;
+        if (res.status === "error" || !page || !Array.isArray(page.data) || !page.counts) {
+            status = res.status === "loading" ? "loading" : "failed";
+            break;
+        }
+        counts = counts || page.counts;
+        for (const item of page.data) {
+            if (seen.has(item.id)) continue;
+            seen.add(item.id);
+            items.push(item);
+        }
+        cursor = page.cursor && page.cursor.next;
+        if (!cursor) break;
+    }
+    const last = state.shown;
+    if (status === "loading" && last && last.key === key && last.items.length > items.length) return last;
+    state.shown = { key, items, counts, status, pages: state.pages, more: status === "ready" && Boolean(cursor) };
+    return state.shown;
 }
 
 function render(env, props) {
     const { I18n, state, kinds } = env;
-    const cursor = state.cursors[state.cursors.length - 1];
-    const res = env.page(props.sessionId, state.filter, cursor, state.turn);
-    const page = res.json;
-    const ok = page && Array.isArray(page.data) && page.counts && res.status !== "error";
-    const counts = ok ? page.counts : {};
+    const list = collect(env, props);
+    const counts = list.counts || {};
     const count = state.filter === "all" ? env.total(counts) : counts[state.filter];
     const filters = ["all", ...kinds].map((kind) => ({
         id: kind, key: `media-filter-${kind}`, icon: icons[kind] || "dot-grid",
-        label: I18n.T(kind) + (ok && kind !== "all" ? ` (${counts[kind]})` : ""),
+        label: I18n.T(kind) + (list.counts && kind !== "all" ? ` (${counts[kind]})` : ""),
     }));
     const toolbar = ui.row({ w: "full", align: "center", gap: 6, px: 12, py: 8 }, [
         ui.segmented({
             key: "media-filter", items: filters, value: state.filter,
             onChange(event) {
                 state.filter = event.value || "all";
-                env.reset();
+                env.restart();
             },
         }),
         ui.row({ grow: 1 }, []),
         state.turn ? action("media-session", I18n.T("session"), () => {
             state.turn = null;
-            env.reset();
+            env.restart();
         }, false) : action("media-group", I18n.T(state.group ? "grid" : "byTurn"), () => {
             state.group = !state.group;
+            state.scroll = 0;
             env.changed.Fire();
         }, false),
     ]);
-    const body = [];
-    if (ok) {
-        body.push(ui.row({ w: "full", align: "center", gap: 6 }, [
-            caption(`${I18n.T(state.filter)}  ·  ${I18n.Number(count)}`, "text-muted"),
-            ui.row({ grow: 1 }, []),
-            ui.iconButton({ key: "media-refresh", icon: "refresh", size: "small", variant: "ghost-muted", label: I18n.T("refresh"), onPress: env.reset }),
-        ]));
-        if (page.data.length) {
-            const items = page.data.map((item) => tile(env, props, item));
-            // Keep the page's image order across turn headings, even if the index refreshes while open.
-            const images = items.filter((item) => item.image).map((item) => item.file);
-            const layout = state.turn || state.group ? grouped : grid;
-            body.push(layout(env, { ...props, images }, items));
-        } else body.push(caption(I18n.T("empty"), "text-muted"));
-        const nav = [];
-        if (cursor) nav.push(action("media-newer", I18n.T("newer"), () => {
-            state.cursors.pop();
-            env.changed.Fire();
-        }, true));
-        if (page.cursor && page.cursor.next) nav.push(action("media-older", I18n.T("older"), () => {
-            // Bound back history even when a session has thousands of items.
-            if (state.cursors.length === 64) state.cursors.shift();
-            state.cursors.push(page.cursor.next);
-            env.changed.Fire();
-        }, true));
-        if (nav.length) body.push(ui.row({ gap: 8, center: true, w: "full" }, nav));
-    } else if (res.status === "loading") {
-        body.push(caption(I18n.T("loading"), "text-muted"));
-    } else {
-        body.push(ui.text(I18n.T("failed"), { size: 13, lineHeight: 20, color: "text-muted", wrap: true }));
-        body.push(action("media-retry", I18n.T("retry"), env.reset, true));
+    const frame = (children) => ui.col({ key: "media-panel", w: "full", h: "full", fill: "bg-base" }, [toolbar, ...children]);
+    if (!list.counts) {
+        const body = list.status === "loading" ? [caption(I18n.T("loading"), "text-muted")] : [
+            ui.text(I18n.T("failed"), { size: 13, lineHeight: 20, color: "text-muted", wrap: true }),
+            action("media-retry", I18n.T("retry"), env.reset, true),
+        ];
+        return frame([ui.col({ w: "full", gap: 12, px: 12, pb: 16 }, body)]);
     }
-    return ui.col({ key: "media-panel", w: "full", h: "full", fill: "bg-base" }, [
-        toolbar,
-        ui.col({ key: `media-list-${state.turn ? state.turn.id : "session"}-${state.filter}-${cursor || "first"}`, w: "full", grow: 1, minH: 0, scrollY: true }, [
-            ui.col({ w: "full", gap: 12, px: 12, pb: 16 }, body),
-        ]),
+    const summary = ui.row({ w: "full", align: "center", gap: 6, px: 12, pb: 8 }, [
+        caption(`${I18n.T(state.filter)}  ·  ${I18n.Number(count)}`, "text-muted"),
+        ui.row({ grow: 1 }, []),
+        ui.iconButton({ key: "media-refresh", icon: "refresh", size: "small", variant: "ghost-muted", label: I18n.T("refresh"), onPress: env.reset }),
     ]);
+    if (!list.items.length) return frame([summary, ui.col({ w: "full", px: 12 }, [caption(I18n.T("empty"), "text-muted")])]);
+
+    const available = Math.max(96, props.width - 28);
+    const columns = Math.max(1, Math.min(4, Math.floor((available + 10) / 206)));
+    const width = Math.floor((available - (columns - 1) * 10) / columns);
+    const items = list.items.map((item) => ({ ...item, file: file(env, props, item) }));
+    // Keep the loaded image order across turn headings, even if the index refreshes while open.
+    const images = items.filter((item) => item.file.preview).map((item) => item.file);
+    const rows = [];
+    if (state.turn || state.group) rows.push(...grouped(env, props, items, columns));
+    else chunk(rows, items, columns);
+    if (list.more || list.status !== "ready") rows.push({ key: "footer", footer: true });
+
+    // Rows have fixed heights, so the column windows itself: only rows near the view are built
+    // (and load thumbnails); spacers stand in for the rest.
+    const cardHeight = Math.floor(width * 0.68);
+    const tops = [];
+    let total = 0;
+    for (const row of rows) {
+        row.h = row.items ? cardHeight + 44 : row.footer ? 34 : row.first ? 26 : 34;
+        tops.push(total);
+        total += row.h + gap;
+    }
+    const viewport = Math.max(200, props.height);
+    const at = (y) => {
+        let index = 0;
+        while (index < rows.length - 1 && tops[index + 1] <= y) index++;
+        return index;
+    };
+    const first = at(state.scroll);
+    const last = at(state.scroll + viewport);
+    // Load the next page before the end comes into view.
+    if (list.more && last >= rows.length - prefetch && state.pages === list.pages) {
+        state.pages++;
+        return render(env, props);
+    }
+    const lo = Math.max(0, first - overscan);
+    const hi = Math.min(rows.length, last + overscan + 1);
+    const cardProps = { ...props, images };
+    const built = rows.slice(lo, hi).map((row) => {
+        if (row.footer) return ui.row({ key: "media-footer", w: "full", h: row.h, center: true, gap: 8 }, list.status === "failed"
+            ? [caption(I18n.T("failed"), "text-muted"), action("media-retry", I18n.T("retry"), env.reset, true)]
+            : [caption(I18n.T("loading"), "text-muted")]);
+        if (!row.items) return heading(env, props, row);
+        return ui.row({ key: `media-${row.key}`, gap: 10, w: "full", h: row.h }, row.items.map((item) => card(env, cardProps, item, width)));
+    });
+    const above = lo > 0 ? [ui.box({ key: "media-above", w: "full", h: tops[lo] - gap })] : [];
+    const below = hi < rows.length ? [ui.box({ key: "media-below", w: "full", h: total - gap - tops[hi] })] : [];
+    const listKey = `media-list-${state.turn ? state.turn.id : "session"}-${state.filter}-${state.group ? "turns" : "grid"}`;
+    return frame([summary, ui.col({
+        key: listKey, w: "full", grow: 1, minH: 0, scrollY: true,
+        onScroll(event) {
+            state.scroll = event.y;
+            const top = at(event.y);
+            const bottom = at(event.y + viewport);
+            const escaped = (top < lo + 2 && lo > 0) || (bottom > hi - 3 && hi < rows.length);
+            const more = list.more && bottom >= rows.length - prefetch;
+            if (escaped || more) env.changed.Fire();
+        },
+    }, [
+        ui.col({ w: "full", gap, px: 12, pb: 16 }, [...above, ...built, ...below]),
+    ])]);
 }
 
 module.exports = { render, preview };

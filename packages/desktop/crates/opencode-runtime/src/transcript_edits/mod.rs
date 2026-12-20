@@ -16,7 +16,7 @@ mod ring;
 use child_summary::{ChildStampCache, EventPreCheck, SummaryImpact};
 
 use classify::{is_intra_step_delta_event, is_pack_boundary_event};
-use ring::{EPOCH_MASK, EditRing, LOCAL_BITS, LOCAL_MASK, SessionEditLog, next_epoch, pack_version};
+use ring::{EPOCH_MASK, EditKind, EditRing, LOCAL_BITS, LOCAL_MASK, SessionEditLog, next_epoch, pack_version};
 
 const MAP_RING_CAP: usize = 32;
 
@@ -364,15 +364,27 @@ impl TranscriptEdits {
         removed
     }
 
+    /// Records that the immediately preceding accounted write purely prepended `by` older
+    /// messages ahead of `id`'s existing slice without mutating any prior message.
+    pub fn record_prepend(&mut self, id: &str, by: usize) {
+        if by > 0 {
+            self.touched_kind(id, EditKind::Prepend(by), SummaryImpact::From(0));
+        }
+    }
+
     /// Records that the preceding accounted write mutated `id` starting at message `at` with the
     /// given parent-visible child-card summary impact.
     fn touched_with(&mut self, id: &str, at: usize, impact: SummaryImpact) {
+        self.touched_kind(id, EditKind::From(at), impact);
+    }
+
+    fn touched_kind(&mut self, id: &str, kind: EditKind, impact: SummaryImpact) {
         let base_ver = pack_version(self.base_epoch, 0);
         let ok = match self.sessions.get_mut(id) {
-            Some(log) => log.note(at, impact),
+            Some(log) => log.note_kind(kind, impact),
             None => {
                 let mut log = SessionEditLog::new(Some(base_ver));
-                let ok = log.note(at, impact);
+                let ok = log.note_kind(kind, impact);
                 self.sessions.insert(id.to_owned(), log);
                 ok
             }
@@ -451,6 +463,23 @@ impl TranscriptEdits {
     pub fn changed_from(&self, cell: u64, now: u64, session: &str, present: bool, since: u64) -> Option<usize> {
         let current = self.own_version(cell, now, session, present);
         self.ring_changed_from((cell, now), session, present, since, current, |log| &log.all)
+    }
+
+    /// Returns `(prepended, dirty_from)` in current message indices since `since`, preserving
+    /// verified pure-prepend prefixes so timeline caches can shift instead of wiping at index 0.
+    pub fn change_since(&self, cell: u64, now: u64, session: &str, present: bool, since: u64) -> Option<(usize, usize)> {
+        let current = self.own_version(cell, now, session, present);
+        if since == current { return Some((0, usize::MAX)); }
+        if !present || !self.is_synced(cell, now) { return None; }
+        let log = self.sessions.get(session)?;
+        let (since_epoch, since_local) = ((since >> LOCAL_BITS) & EPOCH_MASK, since & LOCAL_MASK);
+        if since_epoch == log.epoch {
+            log.all.change_since(since_local)
+        } else if log.prev_base == Some(since) {
+            log.all.change_since(0)
+        } else {
+            None
+        }
     }
 
     pub fn summary_changed_from(&self, cell: u64, now: u64, session: &str, present: bool, since: u64) -> Option<usize> {

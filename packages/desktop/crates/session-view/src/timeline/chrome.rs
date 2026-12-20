@@ -7,37 +7,17 @@ use opencode_kit::model::{self, Inbox, Message, Part, Transcript};
 use rune::{El, KeyboardDismissMode, ScrollSpec, col, el, row, text};
 
 use super::{
-    FULLY_PROJECTED, Projection, RowContent, TAIL, attachments, echoes_user_shell_in, interrupted,
-    lru, projection, span,
+    Projection, RowContent, TAIL, attachments, echoes_user_shell_in, interrupted, span,
 };
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::UI;
 use crate::turns;
 
-#[inline(never)]
-pub(super) fn is_fully_projected_cached(source_id: u64, session: &str) -> bool {
-    let lookup = (source_id, session);
-    FULLY_PROJECTED.with_borrow(|m| m.get(&lookup as &dyn lru::SessionKey).is_some())
-}
-
-#[inline(never)]
-pub(super) fn record_fully_projected(source_id: u64, session: &str) {
-    let lookup = (source_id, session);
-    FULLY_PROJECTED.with_borrow_mut(|m| {
-        if projection::is_climbing() {
-            m.remove(&lookup as &dyn lru::SessionKey);
-        } else {
-            m.insert_or_evict(lru::OwnedSessionKey(source_id, session.to_owned()), ());
-        }
-    });
-}
-
 pub(super) struct ScrollFactsInput {
     pub(super) sticky: f32,
     pub(super) top: f32,
     pub(super) has_inline_header: bool,
-    pub(super) sticky_fade: bool,
     pub(super) t_eager: Option<bool>,
     pub(super) nested: bool,
     pub(super) more_above: bool,
@@ -49,14 +29,11 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
     marks.set_header(input.sticky);
     let mut facts = crate::recall::ScrollFacts::timeline(
         input.top > 0.0 || input.has_inline_header,
-        input.has_inline_header || input.sticky_fade,
+        input.has_inline_header,
         input.t_eager,
         input.nested,
         input.more_above,
     );
-    if input.sticky_fade {
-        facts.0 |= crate::recall::ScrollFacts::FADE;
-    }
     if input.lane > 0.0 {
         facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE;
     }
@@ -230,25 +207,20 @@ pub(super) fn timeline_viewport_shell(
     scroll_key: std::rc::Rc<str>,
     top: f32,
     header: Option<El>,
-    sticky_fade: bool,
     more_above: bool,
     stack: El,
 ) -> El {
     let top_slot = header.or_else(|| {
         (top > 0.0).then(|| {
-            let spacer = el()
-                .key("header-spacer")
+            el().key("header-spacer")
                 .w_full()
                 .h(crate::style::HEADER_H)
                 .shrink_by(0.0)
                 .inert()
-                .a11y_hidden();
-            // Pinning the spacer as the scrollport's first child anchors `ScrollFade::below_sticky`
-            // at the bottom of the stationary identity header (`HEADER_H`) with zero layout shift.
-            if sticky_fade { spacer.sticky_top(0.0) } else { spacer } // motion-check: spacer
+                .a11y_hidden()
         })
     });
-    let scroll = marks
+    marks
         .view(col())
         .key(scroll_key)
         .grow(1.0)
@@ -277,18 +249,7 @@ pub(super) fn timeline_viewport_shell(
         // this they started at the top and moved down by what the viewport had left (70 pt in a
         // 1200 px window) when the server's page landed. A whole short session starts at the top.
         .children(more_above.then(|| el().key("above").grow(1.0)))
-        .child(stack);
-    if sticky_fade {
-        scroll.scroll_fade(
-            rune::ScrollFade::strength(crate::jump::TOP_FADE_HEIGHT)
-                .linear()
-                .full_at(0.01)
-                .below_sticky()
-                .with_end(rune::ScrollFade::strength(0.0)),
-        )
-    } else {
-        scroll
-    }
+        .child(stack)
 }
 
 #[inline(never)]

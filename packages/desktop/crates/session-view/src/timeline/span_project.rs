@@ -57,7 +57,9 @@ pub(super) fn project_inner(
     let turn_diffs = inp.turn_diffs();
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
-    let mut run = if base { run_at(t, range.start, fork_at) } else { None };
+    // Only needed when `turn_diffs` is enabled and an `Idle` notice inside `range` can flush it.
+    let track_run = turn_diffs && t.prev_idle_before(range.end).is_some_and(|i| i >= range.start);
+    let mut run = if base && track_run { run_at(t, range.start, fork_at) } else { None };
     let mut open = Open {
         turn: messages
             .get(range.start)
@@ -268,7 +270,9 @@ pub(super) fn project_inner(
                 }
             }
             Message::User { id, .. } => {
-                run.get_or_insert_with(|| (id.clone(), Default::default()));
+                if track_run {
+                    run.get_or_insert_with(|| (id.clone(), Default::default()));
+                }
                 let mut end = delivery::end(
                     turn_build.prefix_range(),
                     turn_build.steps(),

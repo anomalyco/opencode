@@ -15,12 +15,12 @@ const KEPT: usize = 32;
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
     /// Its console shows: the follower runs, in its generation.
-    Shown { generation: u64, directory: String, tail: Tail },
+    Shown { generation: u64, directory: String, tail: Tail, rev: u64 },
     /// Its console is gone; what was read, and whether it was read to the end once the shell stopped.
-    Kept { text: Text, complete: bool },
+    Kept { text: Text, complete: bool, rev: u64 },
     /// The server no longer knows the shell; retains any previously read output within the `KEPT`
     /// LRU budget and clears `text.output` to `0 B` once evicted while keeping the tombstone.
-    Missing { text: Text },
+    Missing { text: Text, rev: u64 },
 }
 
 /// A read or wait the caller runs for shell `id`'s follower in `generation`.
@@ -41,6 +41,8 @@ pub struct Followers {
     issued: u64,
     /// Moves whenever any output read changes.
     version: u64,
+    /// Monotonic per-entry revision counter so evicted and re-inserted shells never collide.
+    next_entry_rev: u64,
 }
 
 impl Followers {
@@ -66,7 +68,17 @@ impl Followers {
             .find(|((s, k), _)| s.as_str() == self.active_scope.as_str() && k == id)
             .map(|(_, e)| match e {
                 Entry::Shown { tail, .. } => tail.text().output.as_str(),
-                Entry::Kept { text, .. } | Entry::Missing { text } => text.output.as_str(),
+                Entry::Kept { text, .. } | Entry::Missing { text, .. } => text.output.as_str(),
+            })
+    }
+
+    /// Monotonic revision of shell `id`'s output on the active server scope for O(1) stamping.
+    pub fn output_rev(&self, id: &str) -> Option<u64> {
+        self.entries
+            .iter()
+            .find(|((s, k), _)| s.as_str() == self.active_scope.as_str() && k == id)
+            .map(|(_, e)| match e {
+                Entry::Shown { rev, .. } | Entry::Kept { rev, .. } | Entry::Missing { rev, .. } => *rev,
             })
     }
 
@@ -85,7 +97,7 @@ impl Followers {
                         .saturating_add(directory.capacity())
                         .saturating_add(tail.text().output.capacity());
                 }
-                Entry::Kept { text, .. } | Entry::Missing { text } => {
+                Entry::Kept { text, .. } | Entry::Missing { text, .. } => {
                     total = total.saturating_add(text.output.capacity());
                 }
             }
@@ -111,9 +123,10 @@ impl Followers {
         }
         let mut out = Vec::new();
         for ((entry_scope, id), entry) in &mut self.entries {
-            if let Entry::Shown { tail, .. } = entry
+            if let Entry::Shown { tail, rev, .. } = entry
                 && (entry_scope.as_str() != scope || !shown.iter().any(|(s, ..)| s == id))
             {
+                let rev = *rev;
                 let complete = matches!(tail, Tail::Complete { .. });
                 let missing = matches!(tail, Tail::Missing { .. });
                 let mut text = match tail {
@@ -124,26 +137,33 @@ impl Followers {
                     | Tail::Missing { text } => std::mem::take(text),
                 };
                 text.output.shrink_to_fit();
-                *entry = if missing { Entry::Missing { text } } else { Entry::Kept { text, complete } };
+                *entry = if missing { Entry::Missing { text, rev } } else { Entry::Kept { text, complete, rev } };
             }
         }
         for (id, directory, running) in shown {
             let at = self.entries.iter().position(|((s, k), _)| s.as_str() == scope && k == id);
             let entry = at.map(|i| self.entries.remove(i).1);
             let (entry, effects) = match entry {
-                Some(Entry::Shown { generation, directory, tail }) => {
+                Some(Entry::Shown { generation, directory, tail, rev }) => {
                     let (tail, effects) = tail::step(tail, TailEvent::Running(*running));
-                    (Entry::Shown { generation, directory, tail }, effects.into_iter().map(|e| (generation, e)).collect())
+                    (Entry::Shown { generation, directory, tail, rev }, effects.into_iter().map(|e| (generation, e)).collect())
                 }
-                Some(Entry::Missing { text }) => (Entry::Missing { text }, Vec::new()),
+                Some(Entry::Missing { text, rev }) => (Entry::Missing { text, rev }, Vec::new()),
                 kept => {
                     self.issued += 1;
                     self.version += 1;
-                    let (tail, effects) = match kept {
-                        Some(Entry::Kept { text, complete }) => tail::resume(text, complete, *running),
-                        _ => tail::start(*running),
+                    let (tail, effects, rev) = match kept {
+                        Some(Entry::Kept { text, complete, rev }) => {
+                            let (tail, effects) = tail::resume(text, complete, *running);
+                            (tail, effects, rev)
+                        }
+                        _ => {
+                            let (tail, effects) = tail::start(*running);
+                            self.next_entry_rev = self.next_entry_rev.wrapping_add(1);
+                            (tail, effects, self.next_entry_rev)
+                        }
                     };
-                    (Entry::Shown { generation: self.issued, directory: directory.clone(), tail }, effects.into_iter().map(|e| (self.issued, e)).collect())
+                    (Entry::Shown { generation: self.issued, directory: directory.clone(), tail, rev }, effects.into_iter().map(|e| (self.issued, e)).collect())
                 }
             };
             out.extend(effects.into_iter().map(|(generation, effect)| Effect {
@@ -163,11 +183,12 @@ impl Followers {
             .iter()
             .filter(|(_, e)| {
                 matches!(e, Entry::Kept { .. })
-                    || matches!(e, Entry::Missing { text } if !text.output.is_empty())
+                    || matches!(e, Entry::Missing { text, .. } if !text.output.is_empty())
             })
             .count()
             .saturating_sub(KEPT);
         if over > 0 {
+            let next_rev = &mut self.next_entry_rev;
             self.entries.retain_mut(|(_, e)| {
                 if over == 0 {
                     return true;
@@ -177,14 +198,17 @@ impl Followers {
                         over -= 1;
                         false
                     }
-                    Entry::Missing { text } if !text.output.is_empty() => {
+                    Entry::Missing { text, rev } if !text.output.is_empty() => {
                         over -= 1;
                         text.output = String::new();
+                        *next_rev = next_rev.wrapping_add(1);
+                        *rev = *next_rev;
                         true
                     }
                     Entry::Shown { .. } | Entry::Missing { .. } => true,
                 }
             });
+            self.version += 1;
             if self.entries.capacity() > self.entries.len().saturating_mul(2).saturating_add(16) {
                 self.entries.shrink_to(self.entries.len().saturating_add(8));
             }
@@ -209,7 +233,7 @@ impl Followers {
     }
 
     fn tell(&mut self, scope: &str, id: &str, generation: u64, event: TailEvent) -> Vec<Effect> {
-        let Some((_, Entry::Shown { generation: g, directory, tail })) =
+        let Some((_, Entry::Shown { generation: g, directory, tail, rev })) =
             self.entries.iter_mut().find(|((s, k), _)| s.as_str() == scope && k == id)
         else {
             return Vec::new();
@@ -218,9 +242,16 @@ impl Followers {
             return Vec::new();
         }
         let before = tail.text().cursor;
+        let appended = matches!(
+            (&*tail, &event),
+            (Tail::Reading { attempt, .. }, TailEvent::Read { attempt: a, page })
+                if a == attempt && !page.output.is_empty()
+        );
         let (next, effects) = tail::step(std::mem::replace(tail, Tail::Complete { text: Text::default() }), event);
-        if next.text().cursor != before {
+        if next.text().cursor != before || appended {
             self.version += 1;
+            self.next_entry_rev = self.next_entry_rev.wrapping_add(1);
+            *rev = self.next_entry_rev;
         }
         *tail = next;
         effects

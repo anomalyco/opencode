@@ -134,7 +134,7 @@ fn is_low_surrogate(code: u16) -> bool {
 /// Operates directly on raw bytes: multi-byte UTF-8 sequences only contain bytes `>= 0x80`, so
 /// they never collide with `"`, `\`, `u`, or ASCII hex digits. Returns `None` without allocating
 /// when no unpaired surrogate escape is present.
-fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
     if !may_contain_surrogate_escape(bytes) {
         return None;
     }

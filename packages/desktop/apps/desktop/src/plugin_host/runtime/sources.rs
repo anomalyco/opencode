@@ -75,12 +75,15 @@ mod disk {
                     continue;
                 }
                 let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-                let files = opencode_plugin_runtime::sources::read_files(&dir);
+                let files = opencode_plugin_runtime::sources::read_files_matching(
+                    &dir,
+                    |rel| rel != "locales",
+                    opencode_plugin_runtime::sources::is_script,
+                );
                 // Borrow kinds straight from the sources (no per-match `String` or per-file `Vec`),
                 // then sort + dedup before leaking so only unique names stay resident.
                 let mut kinds: Vec<&str> = files
                     .iter()
-                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| src.split("ctx.Add").skip(1).filter_map(|rest| rest.split_once('(').map(|(k, _)| k)))
                     .filter(|k| !k.is_empty() && k.chars().all(char::is_alphanumeric))
                     .collect();
@@ -89,7 +92,6 @@ mod disk {
                 let kinds: Vec<&'static str> = kinds.into_iter().map(|k| &*Box::leak(Box::<str>::from(k))).collect();
                 let mut sigs: Vec<String> = files
                     .iter()
-                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| extract_signals(src))
                     .collect();
                 sigs.sort_unstable();
@@ -142,7 +144,17 @@ mod disk {
         if let Some(cached) = cached {
             return cached;
         }
-        let files = opencode_plugin_runtime::sources::read_files(&root().join(plugin_id));
+        let matches_lang = |code: &str| code == lang || code == "en";
+        let is_locale = |rel: &str| {
+            rel.strip_prefix("locales/")
+                .and_then(|s| s.strip_suffix(".json"))
+                .is_some_and(|s| matches_lang(s) || s.strip_prefix("fill/").is_some_and(matches_lang))
+        };
+        let files = opencode_plugin_runtime::sources::read_files_matching(
+            &root().join(plugin_id),
+            |rel| rel == "locales" || rel == "locales/fill",
+            is_locale,
+        );
         let catalogs = opencode_plugin_runtime::catalogs::Catalogs::folder(&files);
         let text = catalogs.get(lang, key).or_else(|| catalogs.get("en", key)).map(|s| {
             let leaked: &'static str = Box::leak(s.into_owned().into_boxed_str());
@@ -197,6 +209,7 @@ impl EmbeddedBuiltin {
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         }
     }
 }
@@ -440,8 +453,18 @@ pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The compiled `HASHES` digest of built-in `id` on `wasm32`, used to verify pre-baked records.
-#[cfg(target_arch = "wasm32")]
+/// Manifest ids of built-ins resolved from `repo_root()` in debug builds with `embed-plugins`,
+/// so `prebaked::seed` skips directory-backed built-ins and preserves their SHA-256 records.
+#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+pub(super) fn repo_builtin_ids() -> rustc_hash::FxHashSet<String> {
+    opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root())
+        .into_iter()
+        .map(|f| f.manifest.id)
+        .collect()
+}
+
+/// The compiled `HASHES` digest of built-in `id`, used to verify pre-baked records.
+#[cfg(any(target_arch = "wasm32", not(disk_builtins)))]
 pub(super) fn embedded_hash(id: &str) -> Option<&'static str> {
     #[cfg(disk_builtins)]
     {

@@ -9,7 +9,6 @@
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
 use opencode_kit::model::ToolStatus;
-use opencode_ui::metrics_cache::StampCache;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
@@ -29,56 +28,6 @@ const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
     .lh(11.0)
     .features("\"tnum\", \"lnum\"");
 
-/// Optical `(dx, dy)` shift in points centering `label`'s rendered glyph ink inside its laid-out
-/// text box at the active display scale (matching `opencode_ui::keycap::optical_offset`), so
-/// `×N` mono glyphs (`×` flush-left, digit right side-bearing) sit dead-center inside the pill.
-fn badge_optical_offset(label: &str, style: TextStyle, scale: f32) -> Option<(f32, f32)> {
-    let (w, h) = rune::text::measure(label, &[], style, None);
-    let f = scale / 8.0;
-    let optical_size = match style.optical_size {
-        rune::OpticalSize::Auto => rune::OpticalSize::Fixed(style.size),
-        other => other,
-    };
-    let at_scale = TextStyle {
-        size: style.size * f,
-        line_height: style.line_height * f,
-        tracking: style.tracking * f,
-        optical_size,
-        ..style
-    };
-    let [cx, cy] = rune::text::ink(label, at_scale)
-        .map(|coarse| coarse.centre().map(|v| v / f))
-        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))?;
-    let snap = |v: f32| (v * scale).round() / scale;
-    Some((snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy)))
-}
-
-const BADGE_OFFSET_CACHE_CAP: usize = 64;
-
-type BadgeOffsetKey = (u64, u32, &'static str);
-
-thread_local! {
-    static BADGE_OFFSETS: StampCache<BadgeOffsetKey, (f32, f32), BADGE_OFFSET_CACHE_CAP> =
-        const { StampCache::new() };
-}
-
-fn clear_badge_offsets_on_rest() {
-    BADGE_OFFSETS.try_with(StampCache::clear).ok();
-}
-
-fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
-    let scale = crate::scroller::device_scale().max(1.0);
-    let key: BadgeOffsetKey = (n, scale.to_bits(), opencode_i18n::locale().id());
-    BADGE_OFFSETS
-        .try_with(|cache| {
-            cache.get_or_measure(key, clear_badge_offsets_on_rest, || {
-                badge_optical_offset(label, BADGE_FONT, scale).map(|off| (off, true))
-            })
-        })
-        .unwrap_or_else(|_| badge_optical_offset(label, BADGE_FONT, scale))
-        .unwrap_or((0.0, 0.0))
-}
-
 /// The repeat badge and its 6 pt gap, when present.
 pub(super) fn repeat_width(count: Option<u64>) -> f32 {
     count.filter(|&n| n > 1).map_or(0.0, |n| {
@@ -92,7 +41,7 @@ pub(super) fn repeat_width(count: Option<u64>) -> f32 {
 pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
     let n = count.filter(|&n| n > 1)?;
     let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
-    let (dx, dy) = cached_badge_offset(n, &label);
+    let (dx, dy) = opencode_ui::keycap::badge_optical_offset(&label, BADGE_FONT);
     Some(
         micro_badge(
             p,

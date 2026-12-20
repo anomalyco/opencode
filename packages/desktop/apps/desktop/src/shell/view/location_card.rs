@@ -701,3 +701,15 @@ pub(crate) fn reveal(dir: &str) -> Result<(), String> {
     }
     harness_log::reveal(&verified.path).map(|_| ()).map_err(|e| e.to_string())
 }
+
+/// Reveal for project `proj` (Home's project menu, a project group's header): its folder in the
+/// file manager, or a toast saying why not.
+pub(crate) fn reveal_project(s: &mut App, proj: &opencode_kit::model::Project) {
+    let Err(e) = reveal_target(s, &proj.directory).and_then(|t| reveal(&t)) else { return };
+    if e == MISSING_DIR_ERR {
+        let name = super::project_or_dir(Some(proj), &proj.directory);
+        crate::status_toast::fail(s, t!("home.project.missing.title"), t!("home.project.missing.description", name = name));
+    } else {
+        crate::status_toast::fail(s, t!("common.requestFailed"), e);
+    }
+}

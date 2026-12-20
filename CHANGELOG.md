@@ -2,6 +2,75 @@
 
 Release notes for OpenCode V2, newest first.
 
+## v2.6.5 — 2026-12-19
+
+### Highlights
+
+- **Configurable Prompt Shortcuts**: In **Settings › Shortcuts › Prompt**, you can rebind all five send and newline actions, including using `Mod+Enter` to send and `Enter` for a newline. ([#73023](https://github.com/anomalyco/opencode/pull/73023))
+- **Project Sidebar Actions**: Hover a project group’s header to start a session in that project, or right-click it for bulk actions such as marking sessions read, hiding them, or closing tabs. ([#72958](https://github.com/anomalyco/opencode/pull/72958))
+- **Full-Width File Previews**: Use the new **Full width** toolbar button in rendered Markdown and HTML previews to fill the file panel; your choice persists across restarts. ([#72826](https://github.com/anomalyco/opencode/pull/72826))
+- **Gemini Helium by Default**: New Google AI plan sessions and native TUI sign-ins now select Gemini Helium at `high` effort by default, while preserving your configured default. ([#73058](https://github.com/anomalyco/opencode/pull/73058))
+
+### Core
+
+#### Improvements
+
+- Made Gemini Helium the default Google AI plan model while retaining Hydrogen and the other supported models. ([#73058](https://github.com/anomalyco/opencode/pull/73058))
+- Continue model execution after an empty stop response instead of prematurely ending the session. ([#73539](https://github.com/anomalyco/opencode/pull/73539))
+- Made Code Mode `llm()` calls stateless so they no longer create temporary session history, while still recording usage against the parent session. ([#73209](https://github.com/anomalyco/opencode/pull/73209))
+
+#### Bug fixes
+
+- Publish the first streamed model delta immediately instead of waiting for another event. ([#72486](https://github.com/anomalyco/opencode/pull/72486))
+- Accept bare tool names from Claude Agent integrations. ([#73106](https://github.com/anomalyco/opencode/pull/73106))
+- Send configured MCP headers during same-origin OAuth requests. ([#72662](https://github.com/anomalyco/opencode/pull/72662))
+- Avoid activating idle locations merely to list pending permissions. ([#72908](https://github.com/anomalyco/opencode/pull/72908))
+
+### TUI
+
+#### Improvements
+
+- Select Gemini Helium at `high` effort after signing into a Google AI plan. ([#73079](https://github.com/anomalyco/opencode/pull/73079))
+- Added cache telemetry to the native TUI and Mini views. ([#71897](https://github.com/anomalyco/opencode/pull/71897))
+
+#### Bug fixes
+
+- Open the current session timeline immediately while older prompts load, and show a delayed loading overlay while `--continue` resolves. ([#71471](https://github.com/anomalyco/opencode/pull/71471), [#71459](https://github.com/anomalyco/opencode/pull/71459))
+- Complete nested files correctly in configured prompt references. ([#71427](https://github.com/anomalyco/opencode/pull/71427))
+- Skip empty permission and form writes while synchronizing a session family. ([#72910](https://github.com/anomalyco/opencode/pull/72910))
+
+### Desktop
+
+#### Improvements
+
+- Added configurable send, alternate-send, queue-first, send-in-place, and newline shortcuts under **Settings › Shortcuts › Prompt**. ([#73023](https://github.com/anomalyco/opencode/pull/73023))
+- Added new-session and bulk-action menus to project group headers. ([#72958](https://github.com/anomalyco/opencode/pull/72958))
+- Added a persistent **Full width** toggle to rendered Markdown and HTML file previews. ([#72826](https://github.com/anomalyco/opencode/pull/72826))
+- Reworked the sidebar around a permanent **Sessions** header, optional session counts, project grouping for Recent sessions, and a bottom **Hidden** section. ([#72954](https://github.com/anomalyco/opencode/pull/72954), [#72957](https://github.com/anomalyco/opencode/pull/72957), [#73373](https://github.com/anomalyco/opencode/pull/73373), [#73477](https://github.com/anomalyco/opencode/pull/73477))
+- Added **Pin** to the session header menu, session renaming and pinned sessions in narrow layouts, and drag reordering for pinned chats. ([#72819](https://github.com/anomalyco/opencode/pull/72819), [#72851](https://github.com/anomalyco/opencode/pull/72851), [#72854](https://github.com/anomalyco/opencode/pull/72854), [#73334](https://github.com/anomalyco/opencode/pull/73334))
+- Added Kabyle (Taqbaylit) to the language picker. ([#72821](https://github.com/anomalyco/opencode/pull/72821))
+- Added **File › Quit** and `Ctrl+Q` on Linux. ([#73501](https://github.com/anomalyco/opencode/pull/73501))
+- Added native MP4 recording support to `rune-drive`. ([#73078](https://github.com/anomalyco/opencode/pull/73078))
+- Improved responsiveness across large timelines, file search, browser history, model pickers, sidebar navigation, tab switching, plugin startup, and browser rendering.
+
+#### Bug fixes
+
+- Fixed shortcut overrides across the composer, terminal, menus, browser pane, and settings search; also preserved Return and IME behavior and prevented printable shortcuts from firing while typing. Thanks [@CasualDeveloper](https://github.com/CasualDeveloper) for the Return/IME fix. ([#73015](https://github.com/anomalyco/opencode/pull/73015), [#55313](https://github.com/anomalyco/opencode/pull/55313), [#72830](https://github.com/anomalyco/opencode/pull/72830))
+- Fixed pasted images for non-vision models, failed slash-command draft preservation, queued question handlers, timeline pinning during composer edits, and macOS text replacements. ([#72907](https://github.com/anomalyco/opencode/pull/72907), [#73257](https://github.com/anomalyco/opencode/pull/73257), [#72865](https://github.com/anomalyco/opencode/pull/72865), [#72967](https://github.com/anomalyco/opencode/pull/72967), [#73085](https://github.com/anomalyco/opencode/pull/73085))
+- Fixed WSL launching a second sidecar, sidecar plugin discovery outside active locations, and cold-start GUI plugin synchronization races. ([#73537](https://github.com/anomalyco/opencode/pull/73537), [#73328](https://github.com/anomalyco/opencode/pull/73328), [#73592](https://github.com/anomalyco/opencode/pull/73592))
+- Fixed file trees disappearing after many handle allocations or location shutdowns, binary preview downloads, preview reload position, and scroll position after closing search. ([#73371](https://github.com/anomalyco/opencode/pull/73371), [#73394](https://github.com/anomalyco/opencode/pull/73394), [#73133](https://github.com/anomalyco/opencode/pull/73133), [#73441](https://github.com/anomalyco/opencode/pull/73441), [#73491](https://github.com/anomalyco/opencode/pull/73491))
+- Fixed browser file URLs containing percent-encoded UTF-8, browser reloads, resumed RPC attachment, pinch zoom, right-click dragging, Linux browser pumping, and macOS select popups. ([#73582](https://github.com/anomalyco/opencode/pull/73582), [#73437](https://github.com/anomalyco/opencode/pull/73437), [#73316](https://github.com/anomalyco/opencode/pull/73316), [#72861](https://github.com/anomalyco/opencode/pull/72861), [#73234](https://github.com/anomalyco/opencode/pull/73234), [#73065](https://github.com/anomalyco/opencode/pull/73065), [#72911](https://github.com/anomalyco/opencode/pull/72911))
+- Fixed hidden-session search and resurfacing, project ordering and matching, draft grouping, new-session running status, and Home behavior after closing all tabs. ([#73528](https://github.com/anomalyco/opencode/pull/73528), [#72906](https://github.com/anomalyco/opencode/pull/72906), [#72964](https://github.com/anomalyco/opencode/pull/72964), [#73497](https://github.com/anomalyco/opencode/pull/73497), [#73001](https://github.com/anomalyco/opencode/pull/73001), [#73352](https://github.com/anomalyco/opencode/pull/73352), [#73393](https://github.com/anomalyco/opencode/pull/73393))
+- Fixed model picker scrolling on mobile, free-model search, effort ordering, and keyboard navigation. ([#72989](https://github.com/anomalyco/opencode/pull/72989), [#73218](https://github.com/anomalyco/opencode/pull/73218), [#73468](https://github.com/anomalyco/opencode/pull/73468), [#72985](https://github.com/anomalyco/opencode/pull/72985), [#73323](https://github.com/anomalyco/opencode/pull/73323))
+- Fixed Chinese regional font shaping, custom and plugin theme token resolution, Windows touch-keyboard layout, and narrow drawers on short viewports. ([#73476](https://github.com/anomalyco/opencode/pull/73476), [#73479](https://github.com/anomalyco/opencode/pull/73479), [#73037](https://github.com/anomalyco/opencode/pull/73037), [#72997](https://github.com/anomalyco/opencode/pull/72997), [#73590](https://github.com/anomalyco/opencode/pull/73590))
+- Improved accessibility for timeline headings and diffs, message navigation, permissions, browser dialogs, docks, code and diff viewers, tabs, notices, shortcuts, and terminal search. ([#72806](https://github.com/anomalyco/opencode/pull/72806), [#72832](https://github.com/anomalyco/opencode/pull/72832), [#73285](https://github.com/anomalyco/opencode/pull/73285), [#73289](https://github.com/anomalyco/opencode/pull/73289), [#73311](https://github.com/anomalyco/opencode/pull/73311), [#73320](https://github.com/anomalyco/opencode/pull/73320), [#73322](https://github.com/anomalyco/opencode/pull/73322))
+
+### Extensions
+
+#### Bug fixes
+
+- `Composer.IsEmpty()` now treats files that are still loading or uploading as attachments. ([#72827](https://github.com/anomalyco/opencode/pull/72827))
+
 ## v2.6.4 — 2026-12-18
 
 ### Highlights

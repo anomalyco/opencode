@@ -516,7 +516,7 @@ fn consolidate_aliases(host: &mut dyn RestoreHost, only_id: Option<&str>) {
 
 /// Encodes `messages` and its payload signature on a background worker thread, queuing them for
 /// [`flush_encoded`].
-pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Vec<Message>) {
+pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Arc<[Message]>) {
     consolidate_aliases(host, Some(&id));
     let server = host.normalize_peer_key(&server);
     let wake = host.waker();

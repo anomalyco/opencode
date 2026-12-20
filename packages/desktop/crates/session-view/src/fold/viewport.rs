@@ -44,6 +44,19 @@ fn read_timeline_width<T: PartialEq + 'static>(
     session: &str,
     f: impl Fn([f32; 4]) -> T + Copy + 'static,
 ) -> Option<T> {
+    if let Some(held_w) = crate::timeline::held_width() {
+        if !crate::timeline::keep_layout_rect("timeline") {
+            match s.timeline_frame() {
+                Some(frame) => {
+                    let _ = crate::timeline::keep_layout_rect(frame);
+                }
+                None => {
+                    let _ = with_prefixed_key("scroll-", session, crate::timeline::keep_layout_rect);
+                }
+            }
+        }
+        return Some(f([0.0, 0.0, held_w, 0.0]));
+    }
     rune::memo::layout_with("timeline", f).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, f),
         None => with_prefixed_key("scroll-", session, |key| rune::memo::layout_with(key, f)),

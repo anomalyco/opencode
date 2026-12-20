@@ -218,6 +218,16 @@ fn desktop() -> &'static [Arc<Info>] {
     DESKTOP.get_or_init(web::initial_desktop)
 }
 
+/// Whether `id` names one of Desktop's bundled themes (case-sensitive, matching [`index`] and
+/// [`sync_custom_themes`]). Reads only bundled headers without parsing token maps or populating
+/// [`all`], and short-circuits [`DEFAULT`] without scanning `themes.json`.
+pub fn is_bundled(id: &str) -> bool {
+    if id == DEFAULT {
+        return true;
+    }
+    !id.is_empty() && desktop().iter().any(|t| t.id == id)
+}
+
 /// The list, Desktop's themes then the ones the host registered (reference-counted so replacing
 /// or removing plugin themes never leaks memory).
 static LIST: RwLock<Option<Arc<[Arc<Info>]>>> = RwLock::new(None);

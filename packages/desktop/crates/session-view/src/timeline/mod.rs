@@ -39,7 +39,7 @@ pub use parts::*;
 pub use pose::{NEAR_TOP_PT, pose_layer_id};
 pub use projection::{
     Projection, TurnMeta, is_climbing as projection_climbing, poll as projection_poll, rows,
-    wanted as projection_wanted,
+    wanted_for as projection_wanted_for,
 };
 pub(crate) use row_height::{
     held_width, hold_layout_rects, keep_layout_rect, math_version_tracked, note_math_changed,
@@ -55,12 +55,11 @@ pub(crate) use turn_of::{forget_turn_of, rest_turn_of, turn_of_cache_bytes};
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FULLY_PROJECTED: std::cell::RefCell<lru::SessionLru<lru::OwnedSessionKey, (), 32>> = std::cell::RefCell::new(lru::SessionLru::new());
 }
 
 /// Updates visible-row recall state and requests a commit on sticky-clamp flips or when a
-/// subagent row enters the viewport while tile timers are active for a running subagent (so a row
-/// already mounted in overscan refreshes immediately and re-arms `run_clock`).
+/// *running* subagent row enters the viewport (even if a completed subagent row was already in
+/// view), refreshing cached drawn state and re-arming any disarmed timer for overscan rows.
 fn handle_visible_rows<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -69,23 +68,21 @@ fn handle_visible_rows<S: TimelineHost>(
     shown: std::ops::Range<usize>,
 ) -> bool {
     let check_subagent = s.timeline_tiles() && s.has_running_subagent(session);
-    let had_subagent = check_subagent && marks.has_drawn_subagent_row();
+    let had_running = check_subagent
+        && s.drawn_running_subagent(session, false).unwrap_or_else(|| marks.has_drawn_subagent_row());
     chrome::update_visible_rows(marks, specs, shown);
     let sticky = marks.sync_clamped_sticky_for_commit();
-    sticky || (check_subagent && !had_subagent && marks.has_drawn_subagent_row())
+    let now_running = check_subagent
+        && s.drawn_running_subagent(session, !had_running).unwrap_or_else(|| marks.has_drawn_subagent_row());
+    sticky || (!had_running && now_running)
 }
 
 /// Whether `session`'s transcript is already fully projected (no unprojected tail slicing pending).
 /// Used to gate `at_end` in `timeline_fx_stamp` so scrolling 1 px off/onto bottom on a settled,
 /// already-projected transcript invalidates zero `fade_inputs` bits.
 pub fn is_fully_projected<S: TimelineHost>(s: &S, session: &str) -> bool {
-    if projection::is_climbing() {
-        return false;
-    }
-    if s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true) {
-        return true;
-    }
-    chrome::is_fully_projected_cached(s.transcript_source_id(), session)
+    projection::cached_fully_projected(s.transcript_source_id(), session)
+        .unwrap_or_else(|| s.with_transcript(session, |t| t.messages.len() <= projection::FIRST) == Some(true))
 }
 
 /// Logical input ranges visited by reply discovery, not Markdown parser bytes.
@@ -386,9 +383,6 @@ fn timeline_inner<S: TimelineHost>(
     let (word_fade, growth_spec) =
         chrome::stream_growth_spec(s.knobs(), s.software_decorative_reduced());
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
-    if let Some(t) = t {
-        chrome::record_fully_projected(s.transcript_source_id(), t.session.as_str());
-    }
     let eager = EAGER_ROWS.get();
     let assistive = s.assistive();
     // Keep keep-mounted disabled on `wasm32`, where `assistive_technology()` is always true.
@@ -399,14 +393,12 @@ fn timeline_inner<S: TimelineHost>(
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
     let _ = marks.take_clamped_dirty();
-    let sticky_fade = top > 0.0 && header.is_none() && marks.has_clamped_sticky();
     chrome::record_scroll_facts(
         &marks,
         chrome::ScrollFactsInput {
             sticky,
             top,
             has_inline_header: header.is_some(),
-            sticky_fade,
             t_eager: t.map(|_| eager),
             nested,
             more_above,
@@ -555,6 +547,13 @@ fn timeline_inner<S: TimelineHost>(
                 if native_assistive { NATIVE_AT_OVERSCAN } else { BOTTOM_OVERSCAN },
                 0.25,
             )
+            // Keep overscan explicit so `pinned_rows()` stays 0, and stop after the visible
+            // viewport + guard so tab switches schedule zero unsolicited `VIRTUAL_FILL` frames.
+            .virtual_fill(if native_assistive {
+                rune::VirtualFill::Budgeted
+            } else {
+                rune::VirtualFill::Lazy
+            })
             .virtual_keep_mounted_up_to(if native_assistive { NATIVE_AT_MOUNT_CAP } else { 0 });
         if has_stable {
             let env_h = std::rc::Rc::clone(&env);
@@ -636,7 +635,7 @@ fn timeline_inner<S: TimelineHost>(
         }
     }
     let near_id = session_id;
-    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, sticky_fade, more_above, stack)
+    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {
             s.on_timeline_near_top(&near_id, near)

@@ -24,25 +24,37 @@ pub(super) fn pack_version(epoch: u64, local: u64) -> u64 {
     ((epoch & EPOCH_MASK) << LOCAL_BITS) | (local & LOCAL_MASK)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditKind {
+    From(usize),
+    Prepend(usize),
+}
+
+impl Default for EditKind {
+    fn default() -> Self { Self::From(0) }
+}
+
 #[derive(Clone, Copy, Default)]
-struct RingSpan { from_edit: u64, to_edit: u64, low: usize }
+struct RingSpan { from_edit: u64, to_edit: u64, kind: EditKind }
 
 #[derive(Default)]
 pub(super) struct EditRing { pub(super) edits: u64, ring: [RingSpan; RING_CAP], head: usize, len: usize }
 
 impl EditRing {
-    fn note(&mut self, low: usize) -> bool {
+    fn note(&mut self, low: usize) -> bool { self.note_kind(EditKind::From(low)) }
+
+    fn note_kind(&mut self, kind: EditKind) -> bool {
         if self.edits >= LOCAL_MASK { return false; }
         let edit = self.edits + 1;
         self.edits = edit;
-        if self.len > 0 {
+        if matches!(kind, EditKind::From(_)) && self.len > 0 {
             let last = (self.head + self.len - 1) % RING_CAP;
-            if self.ring[last].low == low && self.ring[last].to_edit + 1 == edit {
+            if self.ring[last].kind == kind && self.ring[last].to_edit + 1 == edit {
                 self.ring[last].to_edit = edit;
                 return true;
             }
         }
-        let span = RingSpan { from_edit: edit, to_edit: edit, low };
+        let span = RingSpan { from_edit: edit, to_edit: edit, kind };
         if self.len < RING_CAP {
             let idx = (self.head + self.len) % RING_CAP;
             self.ring[idx] = span;
@@ -54,15 +66,36 @@ impl EditRing {
         true
     }
 
-    pub(super) fn changed_from(&self, since_local: u64) -> Option<usize> {
-        if since_local == self.edits { return Some(usize::MAX); }
+    /// Returns `(prepended, dirty_from)` in current indices: `0..prepended` were inserted ahead of
+    /// the prior slice, `prepended..dirty_from` stayed byte-identical to prior
+    /// `0..(dirty_from - prepended)`, and `dirty_from..` may have changed.
+    pub(super) fn change_since(&self, since_local: u64) -> Option<(usize, usize)> {
+        if since_local == self.edits { return Some((0, usize::MAX)); }
         if since_local > self.edits || self.len == 0 || self.ring[self.head].from_edit > since_local + 1 { return None; }
-        let mut low = usize::MAX;
+        let (mut prepended, mut dirty) = (0usize, usize::MAX);
         for i in 0..self.len {
             let span = self.ring[(self.head + i) % RING_CAP];
-            if span.to_edit > since_local { low = low.min(span.low); }
+            if span.to_edit <= since_local { continue; }
+            match span.kind {
+                EditKind::Prepend(by) => {
+                    let Some(next_p) = prepended.checked_add(by) else { return Some((0, 0)); };
+                    prepended = next_p;
+                    if dirty != usize::MAX {
+                        let Some(next_d) = dirty.checked_add(by).filter(|&d| d < usize::MAX) else { return Some((0, 0)); };
+                        dirty = next_d;
+                    }
+                }
+                EditKind::From(at) => {
+                    if at < prepended { return Some((0, 0)); }
+                    dirty = dirty.min(at);
+                }
+            }
         }
-        Some(low)
+        Some((prepended, dirty))
+    }
+
+    pub(super) fn changed_from(&self, since_local: u64) -> Option<usize> {
+        self.change_since(since_local).map(|(prepended, dirty)| if prepended > 0 { 0 } else { dirty })
     }
 }
 
@@ -86,8 +119,8 @@ impl SessionEditLog {
         Self { epoch: next_epoch(), prev_base, all: EditRing::default(), summary: EditRing::default(), settled_edits: 0 }
     }
 
-    pub(super) fn note(&mut self, low: usize, impact: SummaryImpact) -> bool {
-        if !self.all.note(low) { return false; }
+    pub(super) fn note_kind(&mut self, kind: EditKind, impact: SummaryImpact) -> bool {
+        if !self.all.note_kind(kind) { return false; }
         match impact {
             SummaryImpact::None => true,
             SummaryImpact::RunningInvariant | SummaryImpact::From(_) => {

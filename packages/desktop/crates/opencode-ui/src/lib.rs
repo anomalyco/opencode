@@ -12,6 +12,7 @@ pub mod compact_comment;
 pub mod dialog;
 pub mod drum;
 mod field_selection;
+pub use field_selection::{SystemAccentGuard, enter_system_accent};
 pub mod find_bar;
 pub mod focus;
 pub mod go_meter;

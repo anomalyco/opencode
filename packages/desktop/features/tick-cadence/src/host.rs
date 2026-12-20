@@ -162,6 +162,7 @@ pub trait TickCadenceHost {
     fn sync_preamble(
         &mut self,
         now: f64,
+        tx: &Tx,
         scale: &mut Option<(ScaleKey, f32)>,
         history: &mut Option<HistoryKey>,
         last_clock_sec: &mut Option<i64>,
