@@ -238,26 +238,13 @@ impl Mcp {
             .is_some_and(|o| o.server == *server && o.dir == dir && !matches!(o.detail, Detail::Closed))
     }
 
-    /// Applies [`McpReply::ServersListed`] without pulling dialog error-view or OAuth transition
-    /// code when no MCP detail view is open for `(server, dir)`. Returns `Some(reply)` otherwise.
-    ///
-    /// Hosts wrapping `Mcp` in a reactive cell should inspect [`Self::has_open_detail`] via an
-    /// untracked read before taking `&mut self` to avoid bumping the cell on replies that do not
-    /// insert a server list.
-    pub fn apply_list_reply_on(&mut self, server: &ServerKey, reply: McpReply, tx: &mut Tx) -> Option<McpReply> {
-        match reply {
-            McpReply::ServersListed { dir, result } => {
-                let Ok(list) = result else { return None };
-                if self.has_open_detail(server, &dir) {
-                    return Some(McpReply::ServersListed { dir, result: Ok(list) });
-                }
-                tx.instant();
-                self.servers.insert((server.clone(), dir), list);
-                None
-            }
-            McpReply::None => None,
-            other => Some(other),
-        }
+    /// Stores a fetched server list for `(server, dir)` and marks `tx` instant, without updating
+    /// an open error detail view. Callers should check [`Self::has_open_detail`] via an untracked
+    /// read first so replies for an open detail view route to [`apply_reply_on`] without bumping
+    /// reactive state.
+    pub fn insert_list(&mut self, server: &ServerKey, dir: String, list: Vec<McpServer>, tx: &mut Tx) {
+        tx.instant();
+        self.servers.insert((server.clone(), dir), list);
     }
 
     pub fn is_open(&self) -> bool {
@@ -419,12 +406,11 @@ pub fn apply_list_reply_on(host: &mut dyn McpHost, server: &ServerKey, reply: Mc
     match reply {
         McpReply::ServersListed { dir, result } => {
             let Ok(list) = result else { return None };
-            let open_detail = host.mcp_untracked().is_some_and(|m| m.has_open_detail(server, &dir));
-            let listed = McpReply::ServersListed { dir, result: Ok(list) };
-            if open_detail {
-                return Some(listed);
+            if host.mcp_untracked().is_some_and(|m| m.has_open_detail(server, &dir)) {
+                return Some(McpReply::ServersListed { dir, result: Ok(list) });
             }
-            host.mcp_mut().apply_list_reply_on(server, listed, tx)
+            host.mcp_mut().insert_list(server, dir, list, tx);
+            None
         }
         McpReply::None => None,
         other => Some(other),

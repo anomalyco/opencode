@@ -125,17 +125,16 @@ fn apply_mcp_reply_split(s: &mut App, target: &ServerKey, reply: McpReply, tx: &
                 .slots
                 .try_untracked(&crate::mcp::MCP)
                 .is_some_and(|m| m.has_open_detail(target, &dir));
-            let listed = McpReply::ServersListed { dir, result: Ok(list) };
             if open_detail {
-                Some(listed)
+                McpReply::ServersListed { dir, result: Ok(list) }
             } else {
-                s.kernel.slots.get_mut(&crate::mcp::MCP).apply_list_reply_on(target, listed, tx)
+                s.kernel.slots.get_mut(&crate::mcp::MCP).insert_list(target, dir, list, tx);
+                return;
             }
         }
-        McpReply::None => None,
-        other => Some(other),
+        McpReply::None => return,
+        other => other,
     };
-    let Some(remaining) = remaining else { return };
     if let Some(m) = split::ready_or_loaded(s) {
         (m.apply_mcp_reply_on)(s, target, remaining, tx);
     } else {

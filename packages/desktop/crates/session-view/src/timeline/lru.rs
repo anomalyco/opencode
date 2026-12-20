@@ -62,38 +62,70 @@ impl<K: Eq + Hash, V, const N: usize> SessionLru<K, V, N> {
         self.map.capacity().saturating_mul(std::mem::size_of::<K>() + std::mem::size_of::<Slot<V>>() + 1)
     }
 
-    /// Retains entries matching `keep` and shrinks excess map capacity.
-    pub(crate) fn retain_and_shrink(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
-        let before = self.map.len();
-        self.map.retain(|k, s| keep(k, &mut s.value));
-        if self.map.is_empty() {
-            self.map.shrink_to_fit();
-        } else if self.map.len() < before || self.map.capacity() > self.map.len().max(4).saturating_mul(2) {
-            self.map.shrink_to(self.map.len());
+    #[inline(never)]
+    fn shrink_after_evict(&mut self, removed: bool) {
+        match desired_shrink_cap(self.map.len(), self.map.capacity(), removed) {
+            Some(0) => self.map.shrink_to_fit(),
+            Some(target) => self.map.shrink_to(target),
+            None => {}
         }
     }
 
+    #[inline(never)]
+    fn retain_slots_and_shrink(&mut self, force_shrink: bool, keep: &mut dyn FnMut(&K, &mut Slot<V>) -> bool) {
+        let before = self.map.len();
+        self.map.retain(keep);
+        self.shrink_after_evict(force_shrink || self.map.len() < before);
+    }
+
+    /// Retains entries matching `keep` and shrinks excess map capacity.
+    #[inline]
+    pub(crate) fn retain_and_shrink(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        self.retain_slots_and_shrink(false, &mut |k, s| keep(k, &mut s.value));
+    }
+
     /// Retains at most the `keep` most recently used entries and trims excess map capacity.
+    #[inline(never)]
     pub(crate) fn trim_to(&mut self, keep: usize) {
-        if keep == 0 {
-            self.map.clear();
-            self.map.shrink_to_fit();
+        let len = self.map.len();
+        if keep == 0 || len <= keep {
+            if keep == 0 {
+                self.map.clear();
+            }
+            self.shrink_after_evict(keep == 0);
             return;
         }
-        let evicted = self.map.len() > keep;
-        if evicted {
-            let mut ticks: Vec<u64> = self.map.values().map(|s| s.last_used).collect();
-            let pivot = ticks.len() - keep;
-            let (_, cutoff, _) = ticks.select_nth_unstable(pivot);
-            let min_tick = *cutoff;
-            self.map.retain(|_, s| s.last_used >= min_tick);
-        }
-        if self.map.is_empty() {
-            self.map.shrink_to_fit();
-        } else if evicted || self.map.capacity() > self.map.len().max(4).saturating_mul(2) {
-            self.map.shrink_to(self.map.len());
-        }
+        let min_tick = {
+            let mut values = self.map.values();
+            cutoff_tick(len, keep, &mut || values.next().map(|s| s.last_used))
+        };
+        self.retain_slots_and_shrink(true, &mut |_, s| s.last_used >= min_tick);
     }
+}
+
+/// Returns the target map capacity after a retain or trim pass, or `None` to keep current capacity.
+/// `Some(0)` denotes an empty map so the caller invokes `shrink_to_fit`.
+#[inline(never)]
+fn desired_shrink_cap(len: usize, cap: usize, removed: bool) -> Option<usize> {
+    if len == 0 {
+        return Some(0);
+    }
+    if removed || cap > len.max(4).saturating_mul(2) {
+        return Some(len);
+    }
+    None
+}
+
+/// Selects the `keep`-th largest timestamp from `next_tick` (`keep > 0`, `len > keep`).
+#[inline(never)]
+fn cutoff_tick(len: usize, keep: usize, next_tick: &mut dyn FnMut() -> Option<u64>) -> u64 {
+    let mut ticks = Vec::with_capacity(len);
+    while let Some(tick) = next_tick() {
+        ticks.push(tick);
+    }
+    let pivot = ticks.len() - keep;
+    let (_, cutoff, _) = ticks.select_nth_unstable(pivot);
+    *cutoff
 }
 
 /// True when `(by, dirty)` is a verified prepend whose prior leading/trailing anchors match `t`.
@@ -184,6 +216,11 @@ borrowed_tuple_key! {
     trait SessionKey -> (u64, &str) { |k| (k.0, &k.1) }
 }
 
+#[inline(never)]
+fn kept_contains_session(kept: &[(u64, String)], key: &OwnedSessionKey) -> bool {
+    kept.iter().any(|(src, id)| *src == key.0 && id == &key.1)
+}
+
 pub(super) fn trim_kept_sessions<V, const N: usize>(
     cell: &std::cell::RefCell<SessionLru<OwnedSessionKey, V, N>>,
     kept: &[(u64, String)],
@@ -194,10 +231,10 @@ pub(super) fn trim_kept_sessions<V, const N: usize>(
         m.trim_to(0);
         return;
     }
-    m.retain_and_shrink(|k, sc| {
-        let keep = kept.iter().any(|(src, id)| *src == k.0 && id == &k.1);
+    m.retain_slots_and_shrink(false, &mut |k, s| {
+        let keep = kept_contains_session(kept, k);
         if keep {
-            on_kept(sc);
+            on_kept(&mut s.value);
         }
         keep
     });
@@ -218,6 +255,7 @@ impl<K: Eq + Hash + Clone, V, const N: usize> SessionLru<K, V, N> {
         self.tick
     }
 
+    #[inline(never)]
     pub(crate) fn insert_or_evict(&mut self, key: K, value: V) -> &mut V {
         let tick = self.prepare(&key);
         match self.map.entry(key) {
