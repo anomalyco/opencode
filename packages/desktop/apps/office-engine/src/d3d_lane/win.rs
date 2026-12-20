@@ -13,20 +13,68 @@ use vello::wgpu;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
 
 use super::dx12::{
-    self, OwnedHandle, SharedAllocation, check_device_alive, create_ready_fence,
-    create_shared_fence, create_shared_texture, device_adapter_luid, fence_completed_value,
+    self, FenceWait, OwnedHandle, SharedAllocation, check_device_alive, create_ready_fence,
+    create_release_event, create_shared_fence, create_shared_texture, device_adapter_luid,
+    fence_completed_value,
 };
 use super::pool::{GpuSlotPool, PoolSlot, SlotPick, SlotState};
 use super::swizzle::BgraSwizzle;
 use super::{ExportOutcome, SlotCredits};
 
+/// Fallback poll interval used only if arming a D3D12/Win32 event wait fails for a slot.
 const FENCE_POLL_SLICE: Duration = Duration::from_millis(2);
 const RELEASE_FENCE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct WinSlotFence {
-    release_fence: ID3D12Fence,
+    // Declared before `release_fence` and `event` so any active threadpool wait is always
+    // unregistered before the COM fence releases and `CloseHandle(event)` runs.
+    wait: FenceWait,
+    release_fence: Option<ID3D12Fence>,
+    event: Option<OwnedHandle>,
     _handle: OwnedHandle,
+    failed_seq: Option<u64>,
     name: String,
+}
+
+impl WinSlotFence {
+    fn completed_value(&self) -> u64 {
+        self.release_fence.as_ref().map_or(u64::MAX, fence_completed_value)
+    }
+
+    fn disarm_wait(&mut self) {
+        self.wait.disarm();
+        self.failed_seq = None;
+    }
+
+    fn arm_wait(&mut self, seq: u64, credits: &Arc<SlotCredits>) -> bool {
+        if self.failed_seq == Some(seq) {
+            return false;
+        }
+        let Some(fence) = self.release_fence.as_ref() else {
+            return false;
+        };
+        if self.event.is_none() {
+            self.event = create_release_event();
+        }
+        let Some(event) = self.event.as_ref() else {
+            self.failed_seq = Some(seq);
+            return false;
+        };
+        if self.wait.arm(fence, event, seq, credits) {
+            return true;
+        }
+        self.failed_seq = Some(seq);
+        false
+    }
+
+    fn take_pending_fence(&mut self) -> Option<(ID3D12Fence, OwnedHandle)> {
+        let target = self.wait.last_event_seq();
+        // `u64::MAX` signals device removal, so `completed_value() >= target` skips dead devices.
+        if target == 0 || self.completed_value() >= target || self.event.is_none() {
+            return None;
+        }
+        Some((self.release_fence.take()?, self.event.take()?))
+    }
 }
 
 /// Explicit lifecycle state machine for the producer's D3D12 ready fence.
@@ -48,12 +96,20 @@ pub struct D3dLane {
 
 impl Drop for D3dLane {
     fn drop(&mut self) {
+        let mut pending = Vec::new();
         if let ReadyFenceState::InFlight { fence, event, .. } =
             std::mem::replace(&mut self.ready, ReadyFenceState::Retired)
             && fence_completed_value(&fence) != u64::MAX
         {
-            dx12::retire_ready_fence(&self.device, &self.queue, fence, event);
+            pending.push((fence, event));
         }
+        for slot in &mut self.pool.slots {
+            slot.extra.disarm_wait();
+            if let Some(pair) = slot.extra.take_pending_fence() {
+                pending.push(pair);
+            }
+        }
+        dx12::retire_fences(&self.device, &self.queue, pending);
     }
 }
 
@@ -122,13 +178,7 @@ impl D3dLane {
         let slot_idx = match self.pool.acquire(
             apply_release,
             |pool| poll_waiting_fences(pool, out),
-            |pool, rem| {
-                if pool.slots.iter().any(|s| matches!(s.state, SlotState::WaitingGpuFence { .. })) {
-                    rem.min(FENCE_POLL_SLICE)
-                } else {
-                    rem
-                }
-            },
+            arm_waiting_fences,
             |pool| prepare_slot(pool, device, nonce, width, height, need_bytes, out),
         ) {
             Ok(Some(idx)) => idx,
@@ -221,14 +271,16 @@ fn poll_waiting_fences(
     let mut stalled = Vec::new();
     for (idx, slot) in pool.slots.iter_mut().enumerate() {
         let SlotState::WaitingGpuFence { seq, since } = slot.state else { continue };
-        let completed = fence_completed_value(&slot.extra.release_fence);
+        let completed = slot.extra.completed_value();
         if completed == u64::MAX {
             return Err(("D3D12 device removed while polling slot release fence".to_owned(), true));
         }
         if completed >= seq {
+            slot.extra.disarm_wait();
             pool.use_seq = pool.use_seq.saturating_add(1);
             slot.state = SlotState::Free { last_used: pool.use_seq };
         } else if now.saturating_duration_since(since) >= RELEASE_FENCE_STALL_TIMEOUT {
+            slot.extra.disarm_wait();
             stalled.push(idx);
         }
     }
@@ -236,6 +288,31 @@ fn poll_waiting_fences(
         pool.retire_slot(idx, out)?;
     }
     Ok(())
+}
+
+fn arm_waiting_fences(
+    pool: &mut GpuSlotPool<SharedAllocation, WinSlotFence>,
+    remaining: Duration,
+) -> Duration {
+    // Clear before checking fences and arming waits so a callback firing mid-loop leaves
+    // `fence_ready` latched and prevents `SlotCredits::wait_release` from sleeping past it.
+    pool.credits.clear_fence_ready();
+    let credits = &pool.credits;
+    let now = Instant::now();
+    let mut cap = remaining;
+    for slot in &mut pool.slots {
+        let SlotState::WaitingGpuFence { seq, since } = slot.state else { continue };
+        let until_stall =
+            RELEASE_FENCE_STALL_TIMEOUT.saturating_sub(now.saturating_duration_since(since));
+        if until_stall.is_zero() || slot.extra.completed_value() >= seq {
+            return Duration::ZERO;
+        }
+        cap = cap.min(until_stall);
+        if !slot.extra.arm_wait(seq, credits) {
+            cap = cap.min(FENCE_POLL_SLICE);
+        }
+    }
+    cap
 }
 
 fn prepare_slot(
@@ -252,7 +329,14 @@ fn prepare_slot(
         let name = fence_handle_name(nonce, epoch, slot_id);
         let (release_fence, _handle) = create_shared_fence(device, &name, slot_id)
             .map_err(|reason| (reason, check_device_alive(device).is_err()))?;
-        Ok(WinSlotFence { release_fence, _handle, name })
+        Ok(WinSlotFence {
+            wait: FenceWait::default(),
+            release_fence: Some(release_fence),
+            event: None,
+            _handle,
+            failed_seq: None,
+            name,
+        })
     })? {
         SlotPick::Reuse(idx) => return Ok(Some(idx)),
         SlotPick::Prepare(idx) => idx,
