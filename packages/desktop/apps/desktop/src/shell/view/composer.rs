@@ -380,7 +380,7 @@ impl ComposerHost for App {
             .collect();
         self.composer_ext.attach.files.retain(|f| crate::attachments::identity(f) != id);
         for key in removed_keys {
-            crate::mentions::demote_attachment_pills(&mut self.composer, &key);
+            crate::mentions::remove_attachment_pills(&mut self.composer, &key);
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
@@ -505,7 +505,7 @@ impl ComposerHost for App {
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
         self.composer_ext.attach.paths.retain(|f| f.path != path);
-        crate::mentions::demote_attachment_pills(&mut self.composer, &opencode_kit::prompt::path_attachment_key(path));
+        crate::mentions::remove_attachment_pills(&mut self.composer, &opencode_kit::prompt::path_attachment_key(path));
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
     }
