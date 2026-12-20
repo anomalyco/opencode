@@ -236,7 +236,9 @@ impl DiffSyntaxData {
         let (doc_id, cid, epoch) = (self.doc.id(), self.content_id, settled_epoch());
         let (mut seen, mut pending, mut budget) = (SeenChunks::new(), Vec::new(), 96usize);
         for f in only.map_or(0..files.len(), |f| f..f.saturating_add(1).min(files.len())) {
+            if budget == 0 { break; }
             let Some(lang) = lang_for_path(files[f].path()) else { continue };
+            let mut cached_src = None;
             for l in files[f].hunks.iter().flat_map(|h| &h.lines) {
                 if budget == 0 { break; }
                 budget -= 1;
@@ -244,7 +246,7 @@ impl DiffSyntaxData {
                     let Some(n) = l.number(side) else { continue };
                     let (c, key) = (n.saturating_sub(1) / CHUNK_LINES, (f as u32, side, n.saturating_sub(1) / CHUNK_LINES));
                     if !seen.insert(key) { continue; }
-                    let src = self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s);
+                    let src = *cached_src.get_or_insert_with(|| self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s));
                     let (ch, pend) = fetch_chunk(doc_id, cid, f, &files[f], src, lang, side, c, None, true);
                     if let Some((base, cap)) = pend {
                         let skey = SessionKey::Diff { doc: doc_id, file: f as u32, side };
@@ -411,11 +413,21 @@ impl DiffSyntax {
                 }
             } else {
                 let mut keep = Vec::with_capacity(d.attached.len().min(1));
+                let total = d.attached.len().saturating_add(d.deferred.len());
+                let mut deferred_set = (d.attached.len() > 1 && total > SMALL_SET_MAX).then(|| {
+                    let mut set = HashSet::with_capacity(total);
+                    set.extend(d.deferred.iter().map(|(df, _)| *df));
+                    set
+                });
                 for (f, src) in d.attached.drain(..) {
                     if f == active {
                         keep.push((f, src));
                     } else {
-                        if !d.deferred.iter().any(|(df, _)| *df == f) {
+                        let is_new = deferred_set.as_mut().map_or_else(
+                            || !d.deferred.iter().any(|(df, _)| *df == f),
+                            |set| set.insert(f),
+                        );
+                        if is_new {
                             d.deferred.push((f, Arc::clone(&src.text)));
                         }
                         detached.push((f, src));
