@@ -8,7 +8,7 @@ use std::rc::Rc;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
-use rune::{Anim, Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
@@ -72,7 +72,6 @@ pub(super) fn session_link<H: AutomationsHost + 'static>(p: &Pal, key: &str, ser
         .hover_group()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(move |s: &mut H, tx: &mut Tx| super::open_session(s, &server, &session, tx))
         .child(name.truncate().dir(Direction::Auto))
         .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon))
@@ -107,7 +106,6 @@ pub(super) fn copy_path_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, id:
         .focus_inset(p)
         .hover_group()
         .hover(p.hover)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(path_copy.clone());
             s.mark_copied(copy_key.clone(), tx);
@@ -133,8 +131,30 @@ pub(super) struct Section {
     pub kind: Body,
 }
 
+trait SectionRenderOps {
+    fn fold_toggle(&self, p: &Pal, key: String, open: bool) -> El;
+    fn copy_button(&self, p: &Pal, key: String, body: Rc<str>) -> El;
+}
+
+const _: Option<&dyn SectionRenderOps> = None;
+
+impl<H: AutomationsHost + 'static> SectionRenderOps for H {
+    fn fold_toggle(&self, p: &Pal, key: String, open: bool) -> El {
+        fold_toggle::<H>(p, key, open)
+    }
+
+    fn copy_button(&self, p: &Pal, key: String, body: Rc<str>) -> El {
+        copy_button(self, p, key, body)
+    }
+}
+
 impl Section {
     pub fn render<H: AutomationsHost + 'static>(self, s: &H, p: &Pal, id: &str) -> El {
+        self.render_inner(s, p, id, s)
+    }
+
+    #[inline(never)]
+    fn render_inner(self, s: &dyn AutomationsHost, p: &Pal, id: &str, ops: &dyn SectionRenderOps) -> El {
         let slot = self.slot;
         let body = self.body;
         let style = match self.kind {
@@ -170,7 +190,7 @@ impl Section {
             if !open {
                 clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
             }
-            toggle = Some(fold_toggle::<H>(p, key, open));
+            toggle = Some(ops.fold_toggle(p, key, open));
         }
 
         col()
@@ -183,7 +203,7 @@ impl Section {
                 row().w_full().center_y().gap(8.0)
                     .child(icon(self.glyph, 16.0).color(p.icon_muted))
                     .child(text(self.title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
-                    .child(copy_button(s, p, format!("automation-copy:{id}:{slot}"), body)),
+                    .child(ops.copy_button(p, format!("automation-copy:{id}:{slot}"), body)),
             )
             .children(self.description)
             .child(clip.mt(12.0))
@@ -325,7 +345,6 @@ fn fold_toggle<H: AutomationsHost + 'static>(p: &Pal, fold_key: String, open: bo
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .instant_changes()
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.instant();
@@ -356,7 +375,6 @@ fn copy_button<H: AutomationsHost + 'static>(s: &H, p: &Pal, copy_key: String, b
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(&*body);
             s.mark_copied(copy_key.clone(), tx);

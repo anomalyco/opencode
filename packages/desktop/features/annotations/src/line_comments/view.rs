@@ -23,7 +23,6 @@ use opencode_ui::popup::{Item, Menu, PopupHost, menu_button as ui_menu_button, o
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Cursor, Drag, El, Icon, Phase, TextStyle, Tx, col, el, icon, row, text};
 use session_view::palette::{Elevate as _, Pal};
-use session_view::style::INSTANT;
 
 use super::machine::{Event, GripEvent};
 use super::{CommentMenuPick, LineComment, LineCommentsHost, Range, Spot, Surface, line_comment};
@@ -166,7 +165,6 @@ fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .elevate(p.raised)
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             col()
                 .key("column")
@@ -208,8 +206,7 @@ fn menu_button(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineCommen
         .label(label)
         .focus_default(p)
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT);
+        .press(p.pressed);
     // `menu-v2` at its 160 floor, its end under the trigger's.
     let menu = Menu::new(label)
         .min_width(160.0)
@@ -247,7 +244,6 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .box_shadow(Pal::ring_out(ring))
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             row()
                 .key("head")

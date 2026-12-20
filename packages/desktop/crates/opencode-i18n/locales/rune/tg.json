@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Барои намоиш дар ин ҷо хеле калон аст ({{size}})",
   "rune.search.draft": "Сиёҳнавис",
   "rune.search.partial": "Ҳангоми тартиб додани индекси таърих танҳо як қисми натиҷаҳо нишон дода мешавад",
+  "rune.search.type": "Навъ",
   "rune.send.disconnected": "Ба сервери OpenCode пайваст нест",
   "rune.send.failed": "Фиристодан нашуд",
   "rune.send.nothingSent": "Ҳеҷ чиз фиристода нашуд",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Таҳрири худкорсозӣ",
   "rune.automations.edit.tooOften": "Онро на бештар аз як бор дар як дақиқа иҷро кунед",
   "rune.automations.edit.tooOftenCode": "Онро на зудтар аз ҳар 15 сония иҷро кунед",
-  "rune.automations.edit.yourZone": "минтақаи вақти шумо ({{zone}})"
+  "rune.automations.edit.yourZone": "минтақаи вақти шумо ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Сессияҳо, лоиҳаҳо ва фармонҳоро аз як равзанаи муколама бо варақаҳо ҷустуҷӯ кунед ва сессияҳоро аз рӯи лоиҳа маҳдуд намоед.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Ҷустуҷӯи ягона"
 }

@@ -448,28 +448,15 @@ fn run_version(binary: &Path) -> Result<String, String> {
             tx.send(buf).ok();
         })
         .ok();
-    let deadline = rune::time::Instant::now() + RUN_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if rune::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Timed out reading CLI version".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Failed waiting for CLI version: {e}"));
-            }
+    use super::shell_env::{WaitOutput, wait_child_with_stdout};
+    match wait_child_with_stdout(&mut child, &rx, RUN_TIMEOUT) {
+        WaitOutput::Exited(status, _) if !status.success() => {
+            Err(format!("CLI --version exited with status {status}"))
         }
-    };
-    if !status.success() {
-        return Err(format!("CLI --version exited with status {status}"));
+        WaitOutput::Exited(_, bytes) => Ok(String::from_utf8_lossy(&bytes).trim().to_owned()),
+        WaitOutput::TimedOut => Err("Timed out reading CLI version".into()),
+        WaitOutput::Error(e) => Err(format!("Failed waiting for CLI version: {e}")),
     }
-    let bytes = rx.recv_timeout(Duration::from_millis(250)).unwrap_or_default();
-    Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]

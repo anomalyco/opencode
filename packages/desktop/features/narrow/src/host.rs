@@ -170,6 +170,11 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
         let _ = tx;
     }
     /// Opens session search (from the tabs drawer).
+    /// What the drawer's search row says ("Search sessions", or "Search" for the unified dialog).
+    fn search_label(&self) -> &'static str {
+        opencode_i18n::t!("command.session.search")
+    }
+
     fn open_session_search(&mut self, tx: &mut Tx) {
         let _ = tx;
     }

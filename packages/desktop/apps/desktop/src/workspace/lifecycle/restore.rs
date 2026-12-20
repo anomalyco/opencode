@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::{App, Route};
 
-pub(crate) static RESTORE: Slot<Restore> = Slot::new();
+pub(crate) static RESTORE: Slot<Restore> = Slot::new_untracked_mut();
 static KEPT_PLACES: Slot<places::Kept> = Slot::new();
 static SIDE_PERSIST: Slot<SidePersistCache> = Slot::new();
 
@@ -217,10 +217,9 @@ impl RestoreHost for App {
         RESTORE => get: restore, mut: restore_mut -> Restore;
         KEPT_PLACES => get: kept_places, mut: kept_places_mut -> places::Kept;
     }
-    crate::kernel::delegate_app_host_methods!(
-        window_id, stage_active, composer, settings_open, active_server,
-        transcript, toast_fail, toast_succeed,
-    );
+    fn restore_mut_untracked(&mut self) -> &mut Restore { self.kernel.slots.get_or_default_mut_untracked(&RESTORE) }
+    fn has_queue_edit(&self, session: &str) -> bool { self.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS).is_some_and(|ops| ops.has_edit(session)) }
+    crate::kernel::delegate_app_host_methods!(window_id, stage_active, composer, settings_open, active_server, transcript, toast_fail, toast_succeed);
     crate::kernel::forward_app_methods! {
         fn park_queue_edit(&mut self, session: &str);
         fn resume_queue_edit(&mut self, session: &str);
@@ -358,12 +357,12 @@ impl RestoreHost for App {
     }
     fn add_attach_file(&mut self, file: Attachment) -> bool { self.composer_ext.attach.add(file) }
     fn add_attach_path(&mut self, path: PathAttachment) { self.composer_ext.attach.add_path(path); }
-    fn take_attach_files(&mut self) -> Vec<Attachment> { std::mem::take(&mut self.composer_ext.attach.files) }
-    fn take_attach_paths(&mut self) -> Vec<PathAttachment> { std::mem::take(&mut self.composer_ext.attach.paths) }
-    fn take_attach_context(&mut self) -> Vec<ContextFile> { std::mem::take(&mut self.composer_ext.attach.context) }
-    fn set_attach_files(&mut self, files: Vec<Attachment>) { self.composer_ext.attach.files = files; }
-    fn set_attach_paths(&mut self, paths: Vec<PathAttachment>) { self.composer_ext.attach.paths = paths; }
-    fn set_attach_context(&mut self, context: Vec<ContextFile>) { self.composer_ext.attach.context = context; }
+    fn take_attach_files(&mut self) -> Vec<Attachment> { if rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).files.is_empty() { return Vec::new(); } std::mem::take(&mut self.composer_ext.attach.files) }
+    fn take_attach_paths(&mut self) -> Vec<PathAttachment> { if rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).paths.is_empty() { return Vec::new(); } std::mem::take(&mut self.composer_ext.attach.paths) }
+    fn take_attach_context(&mut self) -> Vec<ContextFile> { if rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).context.is_empty() { return Vec::new(); } std::mem::take(&mut self.composer_ext.attach.context) }
+    fn set_attach_files(&mut self, files: Vec<Attachment>) { if !files.is_empty() || !rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).files.is_empty() { self.composer_ext.attach.files = files; } }
+    fn set_attach_paths(&mut self, paths: Vec<PathAttachment>) { if !paths.is_empty() || !rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).paths.is_empty() { self.composer_ext.attach.paths = paths; } }
+    fn set_attach_context(&mut self, context: Vec<ContextFile>) { if !context.is_empty() || !rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).context.is_empty() { self.composer_ext.attach.context = context; } }
 
     fn quote_any(&self) -> bool { self.kernel.slots.get(&crate::quote::QUOTE).any() }
     fn quote_revision(&self) -> u64 {

@@ -705,6 +705,12 @@ pub(super) fn run_at(t: &Transcript, c: usize, fork_at: Option<usize>) -> Option
     Some((id.clone(), files))
 }
 
+/// Whether a run is open immediately before `c` (same predicate as [`run_at`] without scanning or
+/// allocating changed-file sets).
+pub(super) fn has_open_run(t: &Transcript, c: usize, fork_at: Option<usize>) -> bool {
+    run_start(t, c, fork_at).is_some_and(|first| matches!(t.messages.get(first), Some(Message::User { .. })))
+}
+
 /// Where the run under way at message `c` started: its first prompt since the last run ended,
 /// clamped at `fork_at` when `c >= fork_at` (`O(log T)` via `Transcript`'s idle and user indices).
 fn run_start(t: &Transcript, c: usize, fork_at: Option<usize>) -> Option<usize> {

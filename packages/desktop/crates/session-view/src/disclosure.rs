@@ -396,6 +396,10 @@ pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) { ops::set_op
 #[inline]
 pub fn settle_open<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) { ops::settle_open(s, tx, key); }
 
+/// Finishes a closing `Shutting` disclosure on the frame its fold row lands (no-op otherwise).
+#[inline]
+pub fn settle_shut<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) -> bool { ops::settle_shut(s, tx, key) }
+
 /// Spring disclosures only with Smooth Timeline and motion enabled.
 #[inline]
 pub fn springing<S: TimelineHost>(s: &S) -> bool { ops::springing(s) }
@@ -478,12 +482,6 @@ pub fn body_slot(body: El, closing: bool) -> El {
     let wrap = if closing { wrap.h(0.0) } else { wrap };
     wrap.child(body)
 }
-
-/// A press handler that opens or shuts `key` without layout or growth motion, keeping `hold` in
-/// place when scrolled up: a file diff, whose content mounts and unmounts directly under its
-/// header rather than re-running its parent group's fold glide (#1362).
-#[inline]
-pub fn set_instant<S: TimelineHost>(key: String, default_open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static { move |s: &mut S, tx: &mut Tx| ops::set_instant(s, tx, &key, default_open, &hold) }
 
 /// Steps the open session's follow state with a disclosure opening or shutting, `row` the
 /// opened row and `header` the pressed one: at the end, nothing; scrolled up, `follow::step`.

@@ -1914,7 +1914,7 @@ module.exports = plugin.defineWindow((ctx) => {
         keybind: "browser.open",
         order: 15,
         when(sid) {
-            return Sessions.Get(sid) != null && Browser.Available();
+            return Boolean(sid) && Browser.Available() && Sessions.Get(sid) != null;
         },
         hover() {
             Browser.Prepare();

@@ -21,7 +21,7 @@ fn picker_ime_ops(s: &mut dyn ops::HostOps, ime: &Ime, tx: &mut Tx) -> bool {
     let (model_open, was_composing, has_flyout_option) = {
         let pk = s.pickers();
         let has_opt = pk.hover.option().is_some()
-            && pk.hover.flyout_model().is_some_and(|id| pk.catalog.models.iter().any(|m| m.key.as_ref() == id));
+            && pk.hover.flyout_model().is_some_and(|id| pk.catalog.models.find_first_key(id).is_some());
         (pk.open() == Some(Kind::Model), pk.hover.is_composing(), has_opt)
     };
     let flyout_active =
@@ -220,7 +220,7 @@ fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.pickers().hover.is_composing() || s.pickers().search.is_composing() { return false; }
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
-    let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };
+    let Some(model) = s.pickers().catalog.models.find_first_key(&id) else { return false };
     let count = model.variants.len() + 2;
     let backward = if opencode_i18n::direction() == opencode_i18n::Direction::Ltr { Key::Left } else { Key::Right };
     let option = match &ev.key {

@@ -516,10 +516,7 @@ fn end_poll(s: &mut App, tx: &mut Tx) {
     incoming::flush_resync_sound(s);
     s.finish_tail_change(tx);
     crate::panels::state::flight::end_poll(s, tx);
-    // A same-frame instant poll must not snap the dock's dim or toggle glyphs.
-    if crate::view::sidebar::dock_arming(s) {
-        tx.animated();
-    }
+    crate::view::sidebar::end_poll(s, tx);
 }
 
 fn run_poll_tail(s: &mut App, tx: &mut Tx, app_changed: bool) -> bool {
@@ -700,7 +697,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // Run outside quiet-scroll `skip_mask` (O(1) when `mounted == 0`) without short-circuiting
     // so sticky-fade crossings never wait on `SKIP_TIMELINE_QUIET` (80 ms) or get skipped when
     // another system already set `app_changed = true`.
-    let app_changed = app_changed | crate::view::pose::poll_sticky_fade(s);
+    let app_changed = app_changed | crate::view::pose::poll_timeline(s, now, tx);
     let fast_exit_ok = skip_plan.as_ref().is_some_and(|sp| sp.fast_exit_ok);
     if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
     drop(poll_mode_guard);
@@ -772,6 +769,7 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) { tf.fast_exit.set(FastExitState::Uncertified); }
     incoming::on_visibility(s, shown, tx);
+    crate::servers::health::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
     if shown {

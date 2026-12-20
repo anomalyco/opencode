@@ -6,11 +6,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::{Cx, El, Image, Spring, SpringPair, Transition, Tx, el};
-use rune_kit::Preview;
 
 use opencode_kit::model::Attachment;
 
-use super::{Dragged, draggable};
+use super::Dragged;
 use crate::TimelineHost;
 use crate::palette::Pal;
 
@@ -254,6 +253,7 @@ pub(crate) fn open<S: TimelineHost>(s: &mut S, v: Viewing, tx: &mut Tx) { ops::o
 ///
 /// `strip`: the gallery it belongs to, which the viewer steps through with ← and → (a lone
 /// image is a strip of one).
+#[inline]
 pub fn opens<S: TimelineHost>(
     s: &S,
     thumb: El,
@@ -262,30 +262,7 @@ pub fn opens<S: TimelineHost>(
     image: Image,
     message: Option<&str>,
 ) -> El {
-    let id = strip.id();
-    if s.media_store().viewing.as_ref().is_some_and(|v| v.id == id) {
-        return held.key(HELD);
-    }
-    let dragged = Dragged::File(strip.files[strip.at].clone());
-    let thumb =
-        super::menu::on_image::<S>(draggable::<S>(thumb, dragged.clone()), dragged, message);
-    thumb
-        .matched(id.clone())
-        .token_motion(flight(s))
-        .role("button")
-        .focusable(true)
-        .cursor(rune::Cursor::ZoomIn)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
-            let v = Viewing::for_attachment(
-                s.media_store(),
-                id.clone(),
-                strip.files[strip.at].clone(),
-                image.clone(),
-                Some(gallery),
-            );
-            open(s, v, tx);
-        })
+    opens_inner(s, s, OpensArgs { thumb, held, strip, image, message })
 }
 
 /// Opens the viewer on the `index`th of `files`, the gallery keyed `key`, as pressing its
@@ -478,58 +455,168 @@ enum Landing {
     HeaderFade,
 }
 
-/// The open viewer, over the whole window: a scrim, and the preview.
-pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
-    let Some(v) = &s.media_store().viewing else {
+struct OpensArgs<'a> {
+    thumb: El,
+    held: El,
+    strip: Strip,
+    image: Image,
+    message: Option<&'a str>,
+}
+
+struct PreviewArgs<'a> {
+    name: String,
+    natural: [f32; 2],
+    image: El,
+    fade: SpringPair,
+    labels: [&'static str; 4],
+    zoom: &'a rune_kit::ImageZoom,
+    window: [f32; 2],
+    reduced_motion: bool,
+    landing: Landing,
+}
+
+mod view_ops {
+    use rune::{El, Image, Transition, Tx};
+    use rune_kit::Preview;
+
+    use super::super::{Dragged, draggable, menu};
+    use super::{PreviewArgs, Strip, build_attachment_viewing, open, ops, reply_strip};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+
+    pub(super) trait ViewerViewOps: 'static {
+        fn wrap_thumb(&self, thumb: El, dragged: Dragged, message: Option<&str>) -> El;
+        fn wire_open(&self, thumb: El, id: String, strip: Strip, image: Image) -> El;
+        fn wrap_menu(&self, e: El, dragged: Dragged) -> El;
+        fn build_preview(&self, p: &Pal, a: PreviewArgs<'_>) -> El;
+    }
+
+    const _: Option<&dyn ViewerViewOps> = None;
+
+    impl<S: TimelineHost> ViewerViewOps for S {
+        fn wrap_thumb(&self, thumb: El, dragged: Dragged, message: Option<&str>) -> El {
+            menu::on_image::<S>(draggable::<S>(thumb, dragged.clone()), dragged, message)
+        }
+        fn wire_open(&self, thumb: El, id: String, strip: Strip, image: Image) -> El {
+            let retain = strip.files.get(strip.at).and_then(|f| <S as TimelineHost>::media_store(self).retain_pin(f));
+            thumb.on_press(move |s: &mut S, tx: &mut Tx| {
+                let _ = &retain;
+                let reply = reply_strip(s, &id);
+                let v = build_attachment_viewing(<S as TimelineHost>::media_store(s), &id, &strip, &image, reply);
+                open(s, v, tx);
+            })
+        }
+        fn wrap_menu(&self, e: El, dragged: Dragged) -> El {
+            menu::on_image::<S>(e, dragged, None)
+        }
+        fn build_preview(&self, p: &Pal, a: PreviewArgs<'_>) -> El {
+            let [zoom_out, fit, zoom_in, close] = a.labels;
+            let landing = a.landing;
+            Preview::new(|s: &mut S| &mut s.media_store_mut().zoom, a.natural, a.image)
+                .label(a.name)
+                .icons(&rune_theme_opencode::icons::MINUS, &rune_theme_opencode::icons::PLUS)
+                .labels(zoom_out, fit, zoom_in, close)
+                .format_level(|n| opencode_i18n::percent(f64::from(n) / 100.0))
+                .controls_transition(Transition::opacity().springs(a.fade))
+                // A zoomed image keeps the arrow: official's grab and grabbing there
+                // (`packages/ui/src/components/image-preview.css:134,139`) are reset to the default
+                // cursor (`packages/desktop/src/renderer/styles.css:7-8`). Dragging still pans.
+                .pan_cursors(false)
+                .on_close(move |s: &mut S, tx: &mut Tx| ops::close(s, tx, &landing))
+                // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
+                .on_key(|s: &mut S, ev, tx| ops::arrow(s, ev, tx))
+                .build(a.zoom, &crate::palette::kit(p), a.window, a.reduced_motion)
+        }
+    }
+}
+
+#[inline(never)]
+fn build_attachment_viewing(
+    store: &super::MediaStore,
+    id: &str,
+    strip: &Strip,
+    image: &Image,
+    reply: Option<GalleryStrip>,
+) -> Viewing {
+    let gallery = reply.unwrap_or_else(|| GalleryStrip::from_strip(strip));
+    Viewing::for_attachment(
+        store,
+        id.to_owned(),
+        strip.files[strip.at].clone(),
+        image.clone(),
+        Some(gallery),
+    )
+}
+
+#[inline(never)]
+fn opens_inner(s: &dyn ops::ViewerOps, vops: &dyn view_ops::ViewerViewOps, a: OpensArgs<'_>) -> El {
+    let OpensArgs { thumb, held, strip, image, message } = a;
+    let id = strip.id();
+    if s.media_store().viewing.as_ref().is_some_and(|v| v.id == id) {
+        return held.key(HELD);
+    }
+    let dragged = Dragged::File(strip.files[strip.at].clone());
+    let thumb = vops
+        .wrap_thumb(thumb, dragged, message)
+        .matched(id.clone())
+        .token_motion(ops::flight(s.knobs()))
+        .role("button")
+        .focusable(true)
+        .cursor(rune::Cursor::ZoomIn);
+    vops.wire_open(thumb, id, strip, image)
+}
+
+#[inline(never)]
+fn viewer_inner(
+    s: &dyn ops::ViewerOps,
+    vops: &dyn view_ops::ViewerViewOps,
+    p: &Pal,
+    layout_size: &dyn Fn(&str) -> Option<[f32; 2]>,
+    window_layout: &dyn Fn(&str) -> Option<[f32; 4]>,
+    reduced_motion: bool,
+) -> Vec<El> {
+    let store = s.media_store();
+    let Some(v) = &store.viewing else {
         return Vec::new();
     };
     // The preview fills the overlay layer it's drawn in, so it fits the image to its own box. The
     // shell's `window` row is shorter under a plugin's bottom bar, and a story's stage has none
     // (the image then fitted a made-up 1280 × 820 and ran off the stage). Before the preview
     // has a box of its own, the `zoomed` layer it sits in stands in.
-    let window = cx
-        .layout_size(rune_kit::image_zoom::KEY)
-        .or_else(|| cx.layout_size("zoomed"))
-        .or_else(|| cx.layout_size("window"))
+    let window = layout_size(rune_kit::image_zoom::KEY)
+        .or_else(|| layout_size("zoomed"))
+        .or_else(|| layout_size("window"))
         .unwrap_or([1280.0, 820.0]);
     let fade = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0));
-    let store = s.media_store();
-    let (scrim, picture, natural) = inner::viewer_scrim_and_picture(p, v, store, flight(s), fade);
-    let image = super::menu::on_image::<S>(el(), v.dragged.clone(), None)
+    let (scrim, picture, natural) = inner::viewer_scrim_and_picture(p, v, store, ops::flight(s.knobs()), fade);
+    let image = vops
+        .wrap_menu(el(), v.dragged.clone())
         .key("image-viewer")
         .role("img")
         .label(v.name.clone())
         .transition(Transition::none())
         .child(picture);
-    let landing = ops::landing(s, &v.id, &|key| cx.window_layout(key));
-    let preview = Preview::new(|s: &mut S| &mut s.media_store_mut().zoom, natural, image)
-        .label(v.name.clone())
-        .icons(
-            &rune_theme_opencode::icons::MINUS,
-            &rune_theme_opencode::icons::PLUS,
-        )
-        .labels(
-            opencode_i18n::t!("ui.imagePreview.zoomOut"),
-            opencode_i18n::t!("ui.imagePreview.zoomToFit"),
-            opencode_i18n::t!("ui.imagePreview.zoomIn"),
-            opencode_i18n::t!("ui.common.close"),
-        )
-        .format_level(|n| opencode_i18n::percent(f64::from(n) / 100.0))
-        .controls_transition(Transition::opacity().springs(fade))
-        // A zoomed image keeps the arrow: official's grab and grabbing there
-        // (`packages/ui/src/components/image-preview.css:134,139`) are reset to the default
-        // cursor (`packages/desktop/src/renderer/styles.css:7-8`). Dragging still pans.
-        .pan_cursors(false)
-        .on_close(move |s: &mut S, tx: &mut Tx| ops::close(s, tx, &landing))
-        // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
-        .on_key(|s: &mut S, ev, tx| ops::arrow(s, ev, tx))
-        .build(
-            &store.zoom,
-            &crate::palette::kit(p),
-            window,
-            cx.is_reduced_motion(),
-        );
+    let landing = ops::landing(s, &v.id, window_layout);
+    let labels = [
+        opencode_i18n::t!("ui.imagePreview.zoomOut"),
+        opencode_i18n::t!("ui.imagePreview.zoomToFit"),
+        opencode_i18n::t!("ui.imagePreview.zoomIn"),
+        opencode_i18n::t!("ui.common.close"),
+    ];
+    let preview = vops.build_preview(
+        p,
+        PreviewArgs { name: v.name.clone(), natural, image, fade, labels, zoom: &store.zoom, window, reduced_motion, landing },
+    );
     vec![scrim, preview]
+}
+
+/// The open viewer, over the whole window: a scrim, and the preview.
+#[inline]
+pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
+    if s.media_store().viewing.is_none() {
+        return Vec::new();
+    }
+    viewer_inner(s, s, p, &|k| cx.layout_size(k), &|k| cx.window_layout(k), cx.is_reduced_motion())
 }
 
 #[inline]

@@ -6,7 +6,7 @@
 use std::ops::ControlFlow;
 
 use opencode_kit::model::Pending;
-use rune::{Anim, Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
+use rune::{Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
 
 use crate::composer::ComposerHost;
 use crate::focus::FocusExt;
@@ -216,7 +216,6 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         .center_y()
         .radius(6.0)
         .fill(fill)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .child(text(label.to_owned()).font(BUTTON).color(fg))
         .children(hint.map(|h| text(h.to_owned()).key("hint").font(BUTTON).color(fg).opacity(0.6)));
     // Disabled, as `button-v2` dims it: 0.4 for Submit and Contrast (`submit.css`), else 0.5.

@@ -4,7 +4,7 @@
 use opencode_kit::servers::ServerKey;
 use opencode_search::file_rank::parse_path_and_line;
 use opencode_ui::keymap::Bind;
-use rune::{Key, KeyEvent, Phase, PointerEvent, TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, Phase, PointerEvent, TextEdit, Tx};
 
 use crate::{
     Action, OVERLAY_ID, OpenFrame, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers,
@@ -84,12 +84,20 @@ fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus
     let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let now = host.clock();
     let open_frame = host.view_runs();
+    let unified = host.unified_search();
     {
         let sw = host.switcher_mut();
         sw.phase = SwitcherPhase::Open { restore_composer, restore_focus: restore_focus.clone(), pointer: None };
         sw.mode = mode;
         *sw.order.get_mut() = Default::default();
-        sw.search = TextEdit::new("");
+        // Another tab searches what's typed, in the project it was narrowed to (`tabs.rs`); a
+        // search that opens starts empty, over every project.
+        if !was_open || !unified {
+            sw.search = TextEdit::new("");
+        }
+        if !was_open {
+            sw.filter = None;
+        }
         sw.search.focused = true;
         sw.active.clear();
         sw.loaded.clear();
@@ -139,6 +147,7 @@ fn close_inner(host: &mut dyn SwitcherHost, restore: bool, mut tx: Option<&mut T
         };
         sw.search.focused = false;
         sw.search.cancel_composition();
+        sw.filter = None;
         sw.active.clear();
         sw.loaded.clear();
         sw.loaded.shrink_to_fit();
@@ -175,6 +184,12 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     // One pick at a time: Enter or a click while a session restores does nothing.
     if matches!(host.switcher().restore, Restore::Restoring { .. }) {
         return;
+    }
+    // A project shows its sessions: the Sessions tab narrowed to it, a new session there first.
+    if host.unified_search()
+        && let Action::Project { server, id, .. } = action
+    {
+        return crate::scope::drill(host, crate::scope::ProjectFilter { server, id }, tx);
     }
     let restore = host.switcher().mode == SwitcherMode::Archived;
     // An archived session is restored on its own server first, and opens once that server has
@@ -242,7 +257,9 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
             host.open_session(&id, find.as_deref().map(|m| (q.as_str(), m)), tx);
         }
         Action::RemoteSession { .. } => {}
-        Action::Project { server, directory } => host.open_project(&server, &directory, tx),
+        Action::NewSession { server, directory } => host.open_project(&server, &directory, tx),
+        // Without the unified dialog a project starts a new session there, as Quick Open did.
+        Action::Project { server, directory, .. } => host.open_project(&server, &directory, tx),
         Action::Command(id) => {
             host.switcher_mut().phase = SwitcherPhase::Dispatching { restore_composer: back, restore_focus: back_focus.clone() };
             host.run_command(id, tx);
@@ -316,6 +333,9 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if host.switcher().search.is_composing() {
         return false;
     }
+    if crate::tabs::key(host, ev, tx) {
+        return true;
+    }
     if let Some(mv) = move_for(ev, tx) {
         servers::ensure_full_if_queried(host, tx);
         let rows = entries(host);
@@ -332,11 +352,22 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter if !ev.mods.shift => {
             servers::ensure_full_if_queried(host, tx);
             let rows = entries(host);
-            if let Some(key) = active(host, &rows)
+            if rows.is_empty() && crate::entries::empty(host) == shown::Empty::NoResults {
+                // Nothing to open: Enter narrows to the project the query names, as Tab does.
+                crate::scope::accept(host, tx);
+            } else if let Some(key) = active(host, &rows)
                 && let Some(entry) = rows.into_iter().find(|e| e.key == key)
             {
                 run_action(host, entry.action, tx);
             }
+            true
+        }
+        // Tab narrows a session tab to the project the query names (`scope.rs`); without one it
+        // goes on to the rows.
+        Key::Tab if ev.mods == Mods::NONE && crate::scope::accept(host, tx) => true,
+        // Backspace in an empty field searches every project again.
+        Key::Backspace if ev.mods == Mods::NONE && host.switcher().search.text.is_empty() && crate::scope::active(host).is_some() => {
+            crate::scope::set(host, None, tx);
             true
         }
         Key::Escape => {

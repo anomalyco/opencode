@@ -254,7 +254,6 @@ pub fn code_block_actions(p: &Pal, language: Option<&str>, source: &str) -> Vec<
                     .radius(6.0)
                     .hover(p.hover)
                     .press(p.pressed)
-                    .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
                     .on_press(move |s: &mut App, tx: &mut Tx| super::commands::run_code_block_action(s, key, &code, &lang, tx))
                     .child(icon(resolve(&a.plugin, &a.icon), 16.0).color(p.icon_muted))
             })

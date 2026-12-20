@@ -158,6 +158,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         crate::keymap::overrides::version(),
         home_open,
         auto_open,
+        s.search_label(),
     );
     let nav = rune::memo("titlebar-nav", nav_ver, || {
         row()
@@ -166,7 +167,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             .center_y()
             .no_window_drag()
             .child(home_button(p, home_open))
-            .child(search_button(p))
+            .child(search_button(p, s.search_label()))
             .child(automations_button(p, auto_open))
     });
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
@@ -226,7 +227,6 @@ fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bo
         // `ghost-muted`'s `:active` brightens the icon to `icon-base`; its pressed wash loses to the
         // hover rule, whose `:not([data-expanded])` makes it the more specific, so the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if pressed { p.icon } else { p.icon_muted }));
     if pressed { b.fill(p.pressed) } else { b }
 }
@@ -248,9 +248,9 @@ fn home_button(p: &Pal, open: bool) -> El {
         })
 }
 
-fn search_button(p: &Pal) -> El {
-    nav_button(p, "search", t!("command.session.search"), &ic::MAGNIFYING_GLASS, false)
-        .help(t!("command.session.search")).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
+fn search_button(p: &Pal, label: &'static str) -> El {
+    nav_button(p, "search", label, &ic::MAGNIFYING_GLASS, false)
+        .help(label).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
         .matched(NAV_SEARCH).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.close_settings();
@@ -272,7 +272,6 @@ fn new_button(p: &Pal) -> El {
         .hover(p.hover)
         // As `nav_button`: pressed, the icon brightens and the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .help(t!("command.session.new")).help_keys(crate::keymap::Bind::TabNew.keycaps())
         .matched(NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)

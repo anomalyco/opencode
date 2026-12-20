@@ -485,14 +485,14 @@ impl App {
         }
         if ty == "plugin.updated" {
             crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::PluginUpdated(data["eventLocation"]["directory"].as_str()));
+            let srv = servers::runtime::active(self).clone();
+            crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
         }
         #[cfg(not(target_arch = "wasm32"))]
         match ty {
             "plugin.updated" => {
-                // `active(self)` also resolves to the parked server during `servers::runtime::poll_background`.
                 let srv = servers::runtime::active(self).clone();
                 crate::surfaces::browser::rpc::on_plugin_updated(self, &srv);
-                crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
             }
             t if t == opencode_kit::browser_rpc::CONTROL_EVENT => {
                 let srv = servers::runtime::active(self).clone();

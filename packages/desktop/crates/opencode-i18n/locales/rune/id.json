@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Terlalu besar untuk ditampilkan di sini ({{size}})",
   "rune.search.draft": "Draf",
   "rune.search.partial": "Hasil sementara selama riwayat diindeks",
+  "rune.search.type": "Jenis",
   "rune.send.disconnected": "Tidak terhubung ke server OpenCode",
   "rune.send.failed": "Gagal mengirim",
   "rune.send.nothingSent": "Tidak ada yang terkirim",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Sunting otomatisasi",
   "rune.automations.edit.tooOften": "Jalankan paling sering sekali per menit",
   "rune.automations.edit.tooOftenCode": "Jalankan paling sering setiap 15 detik",
-  "rune.automations.edit.yourZone": "zona waktu Anda ({{zone}})"
+  "rune.automations.edit.yourZone": "zona waktu Anda ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Cari sesi, proyek, dan perintah dari satu dialog bertab, serta saring sesi berdasarkan proyek.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Pencarian terpadu"
 }

@@ -52,6 +52,10 @@ impl Switcher {
             .capacity()
             .saturating_add(undo.saturating_add(redo).saturating_mul(64));
 
+        if let Some(filter) = &self.filter {
+            total = total.saturating_add(filter.id.capacity());
+        }
+
         if let Highlight::Chosen { key, .. } = &self.active {
             total = total.saturating_add(key.capacity());
         }

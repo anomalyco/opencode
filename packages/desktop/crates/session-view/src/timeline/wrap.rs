@@ -72,6 +72,103 @@ fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
         )
 }
 
+struct WrapOpts {
+    tail_fold: Option<super::tail::TailFold>,
+    body_open: Option<bool>,
+    max_w: f32,
+    pl: f32,
+    streaming: bool,
+    landing: Option<crate::working::LandingOwner>,
+}
+
+impl WrapOpts {
+    #[inline]
+    fn new(streaming: bool) -> Self {
+        Self { tail_fold: None, body_open: None, max_w: crate::style::content_w(), pl: 0.0, streaming, landing: None }
+    }
+}
+
+#[inline(never)]
+fn check_settling_layout(rect: [f32; 4], drawn: &rune::Live<[f32; 4]>, target: &rune::Live<[f32; 4]>, tx: &mut rune::Tx) -> bool {
+    target.set(rect);
+    let [_, _, dw, dh] = drawn.get();
+    if dh > 0.0 && dw > 0.0 && (dh - rect[3]).abs() < 0.001 && (dw - rect[2]).abs() < 0.001 {
+        return true;
+    }
+    tx.live_only();
+    if dh <= 0.0 || dw <= 0.0 {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    false
+}
+
+mod ops {
+    use opencode_kit::model::{ToolPayload, ToolStatus};
+    use rune::{El, Live, Tx};
+
+    use super::{Detail, Disclosures, TimelineHost, check_settling_layout};
+    use crate::tools::{Call, Ctx};
+    use crate::working::LandingOwner;
+
+    pub(super) trait WrapOps: 'static {
+        fn expanded(&self) -> &Disclosures;
+        fn knobs(&self) -> &rune_knobs::Knobs;
+        fn timeline_detail(&self) -> Detail;
+        fn software_decorative_reduced(&self) -> bool;
+        fn smooth_timeline(&self) -> bool;
+        fn reduced_motion(&self) -> bool;
+        fn springing(&self) -> bool;
+        fn assistive(&self) -> bool;
+        fn settling_owner(&self, owner: &LandingOwner) -> bool;
+        fn drawn_and_target(&self, session: &str, row_key: &str) -> Option<[Live<[f32; 4]>; 2]>;
+        fn question_open(&self, id: &str, status: &ToolStatus, payload: &ToolPayload) -> bool;
+        fn shows_body_with(&self, cx: Ctx<'_>, call: &Call<'_>, after_changes: bool) -> bool;
+        fn on_layout_settling(&self, row: El, drawn: Live<[f32; 4]>, target: Live<[f32; 4]>, owner: LandingOwner) -> El;
+        fn on_growth_settled(&self, row: El, owner: Option<LandingOwner>) -> El;
+        fn on_thought_settled(&self, row: El, rkey: String) -> El;
+    }
+
+    const _: Option<&dyn WrapOps> = None;
+
+    impl<S: TimelineHost> WrapOps for S {
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn knobs(&self) -> &rune_knobs::Knobs { <S as TimelineHost>::knobs(self) }
+        fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
+        fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
+        fn smooth_timeline(&self) -> bool { <S as TimelineHost>::smooth_timeline(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn springing(&self) -> bool { crate::disclosure::springing(self) }
+        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn settling_owner(&self, owner: &LandingOwner) -> bool { <S as TimelineHost>::working_state(self).settling_owner(owner) }
+        fn drawn_and_target(&self, session: &str, row_key: &str) -> Option<[Live<[f32; 4]>; 2]> {
+            <S as TimelineHost>::ends(self).recall.marks(session).drawn_and_target(row_key)
+        }
+        fn question_open(&self, id: &str, status: &ToolStatus, payload: &ToolPayload) -> bool {
+            crate::question_row::is_open(self, id, status, payload)
+        }
+        fn shows_body_with(&self, cx: Ctx<'_>, call: &Call<'_>, after_changes: bool) -> bool {
+            crate::tools::shows_body_with(self, cx, call, after_changes)
+        }
+        fn on_layout_settling(&self, row: El, drawn: Live<[f32; 4]>, target: Live<[f32; 4]>, owner: LandingOwner) -> El {
+            row.on_layout_tx(move |s: &mut S, rect, tx| {
+                if check_settling_layout(rect, &drawn, &target, tx) {
+                    crate::working::on_growth_settled_row::<S>(s, tx, owner.clone());
+                }
+            })
+        }
+        fn on_growth_settled(&self, row: El, owner: Option<LandingOwner>) -> El {
+            row.on_growth_settled_tx(move |s: &mut S, tx: &mut Tx| {
+                if let Some(owner) = &owner {
+                    crate::working::on_growth_settled_row::<S>(s, tx, owner.clone());
+                }
+            })
+        }
+        fn on_thought_settled(&self, row: El, rkey: String) -> El {
+            row.on_growth_settled_tx(move |s: &mut S, tx: &mut Tx| crate::disclosure::settle_open::<S>(s, tx, &rkey))
+        }
+    }
+}
+
 struct WrapContext<'a> {
     expanded: &'a Disclosures,
     knobs: &'a rune_knobs::Knobs,
@@ -363,8 +460,16 @@ impl RowSpec {
         if is_shutting(self.get_disclosure(expanded)) {
             return true;
         }
+        let (prefix, rest) = self.disclosure_parts();
+        if expanded.any_shutting_parts(prefix, rest, ":item-")
+            || expanded.any_shutting_parts(prefix, rest, ":solo:")
+        {
+            return true;
+        }
         if let Some(id) = self.key.strip_prefix("c-ev-")
-            && is_shutting(expanded.get_prefixed("ev-", id))
+            && (is_shutting(expanded.get_prefixed("ev-", id))
+                || expanded.any_shutting_parts("ev-", id, ":item-")
+                || expanded.any_shutting_parts("ev-", id, ":solo:"))
         {
             return true;
         }
@@ -424,17 +529,22 @@ impl RowSpec {
         } else if self.key.starts_with("th-") {
             !self.get_disclosure(expanded).map_or(detail.expanded(Category::Thinking), Disclosure::is_open)
         } else if self.key.starts_with("c-") {
-            let ev_open = self
-                .key
-                .strip_prefix("c-ev-")
-                .is_some_and(|id| expanded.get_prefixed("ev-", id).is_some_and(Disclosure::is_open));
+            let solo_open = |p: &str, r: &str| {
+                expanded.iter().any(|k| k.strip_prefix(p).and_then(|s| s.strip_prefix(r)).is_some_and(|s| s.starts_with(":solo:")))
+            };
+            let ev_open = self.key.strip_prefix("c-ev-").is_some_and(|id| {
+                expanded.get_prefixed("ev-", id).is_some_and(Disclosure::is_open) || solo_open("ev-", id)
+            });
             !ev_open && {
                 let parts = self.disclosure_parts();
                 let default_open = detail.expanded(Category::Thinking) && parts_start_with(parts, "r-");
                 !get_disclosure_parts(expanded, parts.0, parts.1).map_or(default_open, Disclosure::is_open)
+                    && !solo_open(parts.0, parts.1)
             }
         } else if is_notice_or_quiet() {
+            let parts = self.disclosure_parts();
             !self.get_disclosure(expanded).is_some_and(Disclosure::is_open)
+                && !expanded.iter().any(|k| k.strip_prefix(parts.0).and_then(|s| s.strip_prefix(parts.1)).is_some_and(|s| s.starts_with(":solo:")))
         } else {
             // `e-` (`RowContent::Error`) and any unmatched disclosure stay at `0.0` feather (#1362).
             false
@@ -472,59 +582,69 @@ impl RowSpec {
         .then_some(false)
     }
 
+    #[inline]
     pub(super) fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
-        self.wrap_row(
-            s,
-            None,
-            el,
-            None,
-            None,
-            crate::style::content_w(),
-            0.0,
-            self.streaming,
-            None,
-        )
+        self.wrap_row_ops(s, None, el, WrapOpts::new(self.streaming))
     }
 
+    #[inline]
     pub(super) fn wrap_text<S: TimelineHost>(
-        &self,
-        s: &S,
-        max_w: f32,
-        pl: f32,
-        streaming: bool,
-        landing: Option<crate::working::LandingOwner>,
-        el: El,
+        &self, s: &S, max_w: f32, pl: f32, streaming: bool, landing: Option<crate::working::LandingOwner>, el: El,
     ) -> El {
-        self.wrap_row(s, None, el, None, None, max_w, pl, streaming, landing)
+        self.wrap_row_ops(s, None, el, WrapOpts { tail_fold: None, body_open: None, max_w, pl, streaming, landing })
     }
 
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn wrap_thought<S: TimelineHost>(
-        &self,
-        s: &S,
-        steps: &[crate::turns::Step<'_>],
-        streaming: bool,
-        adaptive: bool,
-        release_floor: bool,
-        room: f32,
-        el: El,
+        &self, s: &S, steps: &[crate::turns::Step<'_>], streaming: bool, adaptive: bool, release_floor: bool, room: f32, el: El,
     ) -> El {
-        let active = streaming
-            && adaptive
-            && !release_floor
-            && !s.reduced_motion()
-            && !s.software_decorative_reduced();
-        let row = self.wrap_row(
-            s,
-            None,
-            el,
-            None,
-            None,
-            crate::style::content_w(),
-            0.0,
-            active,
-            None,
-        );
+        self.wrap_thought_ops(s, steps, (streaming, adaptive, release_floor), room, el)
+    }
+
+    #[inline]
+    pub(super) fn wrap_question<S: TimelineHost>(
+        &self, s: &S, id: &str, status: &opencode_kit::model::ToolStatus, payload: &opencode_kit::model::ToolPayload, el: El,
+    ) -> El {
+        self.wrap_question_ops(s, id, status, payload, el)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn wrap_calls<S: TimelineHost>(
+        &self, s: &S, session: &str, kind: crate::turns::Calls, steps: &[crate::turns::Step<'_>], live: bool, after_changes: bool, el: El,
+    ) -> El {
+        self.wrap_calls_ops(s, session, kind, steps, (live, after_changes), el)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn wrap_block<S: TimelineHost>(
+        &self, s: &S, session: &str, blocks: &[crate::turns::Block<'_>], block: usize, live: bool, flat_exec: bool, el: El,
+    ) -> El {
+        self.wrap_block_ops(s, session, blocks, block, (live, flat_exec), el)
+    }
+
+    #[inline]
+    pub(super) fn wrap_tail<S: TimelineHost>(&self, s: &S, el: El, fold: super::tail::TailFold) -> El {
+        self.wrap_row_ops(s, None, el, WrapOpts { tail_fold: Some(fold), ..WrapOpts::new(self.streaming) })
+    }
+
+    /// A prompt's row: [`Self::wrap`] with its turn heading first, so a reader reaches the
+    /// heading, then the prompt.
+    #[inline]
+    pub(super) fn wrap_turn<S: TimelineHost>(
+        &self, s: &S, turn: (usize, usize), more: bool, text: &str, bubble: El,
+    ) -> El {
+        self.wrap_turn_ops(s, turn, more, text, bubble)
+    }
+
+    #[inline(never)]
+    fn wrap_thought_ops(
+        &self, s: &dyn ops::WrapOps, steps: &[crate::turns::Step<'_>], (streaming, adaptive, release_floor): (bool, bool, bool), room: f32, el: El,
+    ) -> El {
+        let active = streaming && adaptive && !release_floor && !s.reduced_motion() && !s.software_decorative_reduced();
+        let row = self.wrap_row_ops(s, None, el, WrapOpts::new(active));
         if active {
             return row.adaptive_stream(room);
         }
@@ -535,180 +655,74 @@ impl RowSpec {
                 matches!(s.expanded().get(k), Some(Disclosure::Opening { .. })).then(|| k.to_owned())
             })
         {
-            return row.on_growth_settled_tx(move |s: &mut S, tx: &mut rune::Tx| {
-                crate::disclosure::settle_open::<S>(s, tx, &rkey);
-            });
+            return s.on_thought_settled(row, rkey);
         }
         row
     }
 
-    pub(super) fn wrap_question<S: TimelineHost>(
-        &self,
-        s: &S,
-        id: &str,
-        status: &opencode_kit::model::ToolStatus,
-        payload: &opencode_kit::model::ToolPayload,
-        el: El,
+    #[inline(never)]
+    fn wrap_question_ops(
+        &self, s: &dyn ops::WrapOps, id: &str, status: &opencode_kit::model::ToolStatus, payload: &opencode_kit::model::ToolPayload, el: El,
     ) -> El {
-        let open = crate::question_row::is_open(s, id, status, payload);
-        self.wrap_row(
-            s,
-            None,
-            el,
-            None,
-            Some(open),
-            crate::style::content_w(),
-            0.0,
-            self.streaming,
-            None,
-        )
+        let open = s.question_open(id, status, payload);
+        self.wrap_row_ops(s, None, el, WrapOpts { body_open: Some(open), ..WrapOpts::new(self.streaming) })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn wrap_calls<S: TimelineHost>(
-        &self,
-        s: &S,
-        session: &str,
-        kind: crate::turns::Calls,
-        steps: &[crate::turns::Step<'_>],
-        live: bool,
-        after_changes: bool,
-        el: El,
+    #[inline(never)]
+    fn wrap_calls_ops(
+        &self, s: &dyn ops::WrapOps, session: &str, kind: crate::turns::Calls, steps: &[crate::turns::Step<'_>], (live, after_changes): (bool, bool), el: El,
     ) -> El {
         let open = match kind {
             crate::turns::Calls::Files => true,
             crate::turns::Calls::Reads => self.get_disclosure(s.expanded()).is_some_and(Disclosure::is_open),
-            crate::turns::Calls::One => steps
-                .first()
-                .and_then(crate::turns::Step::tool_ref)
-                .is_some_and(|t| {
-                    !t.files.is_empty() || {
-                        let cx = crate::tools::Ctx {
-                            session,
-                            live,
-                            sticky: 0.0,
-                        };
-                        let call =
-                            crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
-                        crate::tools::shows_body_with(s, cx, &call, after_changes)
-                    }
-                }),
+            crate::turns::Calls::One => steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
+                !t.files.is_empty() || {
+                    let cx = crate::tools::Ctx { session, live, sticky: 0.0 };
+                    let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
+                    s.shows_body_with(cx, &call, after_changes)
+                }
+            }),
         };
-        let row = self.wrap_row(
-            s,
-            None,
-            el,
-            None,
-            Some(open),
-            crate::style::content_w(),
-            0.0,
-            self.streaming,
-            None,
-        );
+        let row = self.wrap_row_ops(s, None, el, WrapOpts { body_open: Some(open), ..WrapOpts::new(self.streaming) });
         // Claimed results are standalone calls. Their inner clip feathers the
         // ink; retain the closing row clip without fading the rim a second time.
-        if !self.streaming && steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
-            t.name == "wait" && *t.status == opencode_kit::model::ToolStatus::Completed
-        }) && self.shutting_in(s.expanded()) {
+        if !self.streaming
+            && steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
+                t.name == "wait" && *t.status == opencode_kit::model::ToolStatus::Completed
+            })
+            && self.shutting_in(s.expanded())
+        {
             return row.fold_feather(0.0);
         }
         row
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn wrap_block<S: TimelineHost>(
-        &self,
-        s: &S,
-        session: &str,
-        blocks: &[crate::turns::Block<'_>],
-        block: usize,
-        live: bool,
-        flat_exec: bool,
-        el: El,
+    #[inline(never)]
+    fn wrap_block_ops(
+        &self, s: &dyn ops::WrapOps, session: &str, blocks: &[crate::turns::Block<'_>], block: usize, (live, flat_exec): (bool, bool), el: El,
     ) -> El {
         match blocks.get(block) {
-            Some(crate::turns::Block::Question {
-                id,
-                status,
-                payload,
-                ..
-            }) => self.wrap_question(s, id, status, payload, el),
+            Some(crate::turns::Block::Question { id, status, payload, .. }) => self.wrap_question_ops(s, id, status, payload, el),
             Some(crate::turns::Block::Calls { kind, steps, .. }) => {
                 let after = *kind == crate::turns::Calls::One
                     && flat_exec
-                    && steps
-                        .first()
-                        .and_then(crate::turns::Step::tool_ref)
-                        .is_some_and(|t| {
-                            crate::turns::script_output_for_blocks(blocks, true)
-                                .after_changes
-                                .contains(t.id)
-                        });
-                self.wrap_calls(s, session, *kind, steps, live, after, el)
+                    && steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
+                        crate::turns::script_output_for_blocks(blocks, true).after_changes.contains(t.id)
+                    });
+                self.wrap_calls_ops(s, session, *kind, steps, (live, after), el)
             }
-            _ => self.wrap(s, el),
+            _ => self.wrap_row_ops(s, None, el, WrapOpts::new(self.streaming)),
         }
     }
 
-    pub(super) fn wrap_tail<S: TimelineHost>(
-        &self,
-        s: &S,
-        el: El,
-        fold: super::tail::TailFold,
-    ) -> El {
-        self.wrap_row(
-            s,
-            None,
-            el,
-            Some(fold),
-            None,
-            crate::style::content_w(),
-            0.0,
-            self.streaming,
-            None,
-        )
+    #[inline(never)]
+    fn wrap_turn_ops(&self, s: &dyn ops::WrapOps, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El {
+        let heading = s.assistive().then(|| turn_heading_el(turn, more, text));
+        self.wrap_row_ops(s, heading, bubble, WrapOpts::new(self.streaming))
     }
 
-    /// A prompt's row: [`Self::wrap`] with its turn heading first, so a reader reaches the
-    /// heading, then the prompt.
-    pub(super) fn wrap_turn<S: TimelineHost>(
-        &self,
-        s: &S,
-        turn: (usize, usize),
-        more: bool,
-        text: &str,
-        bubble: El,
-    ) -> El {
-        if !s.assistive() {
-            return self.wrap(s, bubble);
-        }
-        let heading = turn_heading_el(turn, more, text);
-        self.wrap_row(
-            s,
-            Some(heading),
-            bubble,
-            None,
-            None,
-            crate::style::content_w(),
-            0.0,
-            self.streaming,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn wrap_row<S: TimelineHost>(
-        &self,
-        s: &S,
-        heading: Option<El>,
-        el: El,
-        tail_fold: Option<super::tail::TailFold>,
-        body_open: Option<bool>,
-        max_w: f32,
-        pl: f32,
-        streaming: bool,
-        landing: Option<crate::working::LandingOwner>,
-    ) -> El {
+    #[inline(never)]
+    fn wrap_row_ops(&self, s: &dyn ops::WrapOps, heading: Option<El>, el: El, opts: WrapOpts) -> El {
         let software_decorative_reduced = s.software_decorative_reduced();
         let cx = WrapContext {
             expanded: s.expanded(),
@@ -717,58 +731,31 @@ impl RowSpec {
             software_decorative_reduced,
             smooth: s.smooth_timeline(),
             reduced_motion: s.reduced_motion(),
-            springing: crate::disclosure::springing(s),
-            streaming,
-            tail_fold,
-            body_open,
-            max_w,
-            pl,
+            springing: s.springing(),
+            streaming: opts.streaming,
+            tail_fold: opts.tail_fold,
+            body_open: opts.body_open,
+            max_w: opts.max_w,
+            pl: opts.pl,
         };
         let mut row = wrap_row_shell(self, &cx, heading, el);
         if software_decorative_reduced {
             return row;
         }
-        let claiming = landing
-            .as_ref()
-            .is_some_and(|owner| s.working_state().settling_owner(owner));
+        let claiming = opts.landing.as_ref().is_some_and(|owner| s.settling_owner(owner));
         // While settling the row is unshaped: write its laid-out target and release Copy immediately
         // when drawn already rests at target, or wake once on first paint if never drawn yet.
         if claiming
-            && let Some(owner) = &landing
-            && let Some([drawn, target]) = s
-                .ends()
-                .recall
-                .marks(&owner.session)
-                .drawn_and_target(&owner.row_key)
+            && let Some(owner) = &opts.landing
+            && let Some([drawn, target]) = s.drawn_and_target(&owner.session, &owner.row_key)
         {
-            let owner = owner.clone();
-            row = row.on_layout_tx(move |s: &mut S, rect, tx| {
-                target.set(rect);
-                let [_, _, dw, dh] = drawn.get();
-                if dh > 0.0
-                    && dw > 0.0
-                    && (dh - rect[3]).abs() < 0.001
-                    && (dw - rect[2]).abs() < 0.001
-                {
-                    crate::working::on_growth_settled_row::<S>(s, tx, owner.clone());
-                } else {
-                    tx.live_only();
-                    if dh <= 0.0 || dw <= 0.0 {
-                        tx.wake_after(std::time::Duration::ZERO);
-                    }
-                }
-            });
+            row = s.on_layout_settling(row, drawn, target, owner.clone());
         }
         // Register the owning row's handler while settling, even after it stops streaming: the
         // ordinary text row would otherwise drop the callback before its final growth lands.
-        if streaming || claiming {
-            let owner = landing.clone();
-            let row = if streaming { row.streaming(true) } else { row };
-            return row.on_growth_settled_tx(move |s: &mut S, tx: &mut rune::Tx| {
-                if let Some(owner) = &owner {
-                    crate::working::on_growth_settled_row::<S>(s, tx, owner.clone());
-                }
-            });
+        if opts.streaming || claiming {
+            let row = if opts.streaming { row.streaming(true) } else { row };
+            return s.on_growth_settled(row, opts.landing);
         }
         wrap_row_settled(self, &cx, row)
     }

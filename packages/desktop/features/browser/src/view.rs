@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::odometer::odometer_end;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::popover::{MENU, surface as popover_surface};
+use opencode_ui::popover::MENU;
 use opencode_ui::style::{UI_MED, UI_SMALL};
 use rune::{El, Spring, Tx, col, el, icon, row, text};
 use rune_kit::ButtonVariant;
@@ -156,23 +156,141 @@ pub fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: Option<
     h.finish()
 }
 
+fn on_ext_popup_backdrop_press(app: &mut dyn BrowserSurfaceHost, tab_id: u64, tx: &mut Tx) {
+    if app.active_browser_tab_id() == Some(tab_id) {
+        app.browser_mut().host.close_extension_popup_without_engine_focus();
+        tx.focus("browser-surface", false);
+        app.focus_browser_page(tab_id);
+        app.browser_mut().host.focus_tab(tab_id);
+    } else {
+        super::extensions::dismiss_popup_preserving_focus(app, tx.focused());
+    }
+}
+
+fn on_page_stack_layout(app: &mut dyn BrowserSurfaceHost, w: f32, h: f32, tx: &mut Tx) {
+    set_browser_pane_size(app, w, h);
+    let browser = app.browser_untracked();
+    if matches!(browser.overlay.state, super::comment::Overlay::Idle)
+        && browser.host.popup_tab_id().is_none()
+    {
+        tx.live_only();
+    }
+}
+
+mod ops {
+    use opencode_ui::palette::{Pal, kit};
+    use opencode_ui::popover::{MENU, surface as popover_surface};
+    use rune::{El, MagnifyEvent, Tx};
+    use rune_kit::ButtonVariant;
+
+    use super::{
+        BrowserSurfaceHost, on_ext_popup_backdrop_press, on_page_stack_layout, open_external_btn,
+        with_browser_viewport_sync,
+    };
+
+    pub(super) trait SurfaceOps: 'static {
+        fn open_external_btn(&self, p: &Pal, tab_id: u64) -> Option<El>;
+        fn install_btn(&self, p: &Pal, label: &str, variant: ButtonVariant) -> El;
+        fn view_bars(&self, p: &Pal, tab_id: u64) -> Vec<El>;
+        fn view_modal(&self, p: &Pal, tab_id: u64) -> Option<El>;
+        fn comment_overlay(&self, p: &Pal, tab_id: u64) -> Option<El>;
+        fn popup_surface(&self, surface_id: u64, scale: f32, zoom: f32) -> Option<El>;
+        fn ext_popup_card(&self, p: &Pal, label: &str) -> El;
+        fn wire_ext_popup_backdrop(&self, backdrop: El, tab_id: u64) -> El;
+        fn page_surface(&self, surface_id: u64, tab_id: u64, scale: f32, zoom: f32) -> El;
+        fn wire_page_stack_layout(&self, stack: El) -> El;
+        fn wire_magnify(&self, viewport: El, tab_id: u64) -> El;
+    }
+
+    const _: Option<&dyn SurfaceOps> = None;
+
+    impl<H: BrowserSurfaceHost + 'static> SurfaceOps for H {
+        fn open_external_btn(&self, p: &Pal, tab_id: u64) -> Option<El> {
+            open_external_btn(self, p, tab_id)
+        }
+        fn install_btn(&self, p: &Pal, label: &str, variant: ButtonVariant) -> El {
+            opencode_ui::widgets::button(label, variant)
+                .on_press(|s: &mut H| s.start_browser_install())
+                .build(&kit(p))
+        }
+        fn view_bars(&self, p: &Pal, tab_id: u64) -> Vec<El> {
+            super::super::prompts::view_bars(self, p, tab_id)
+        }
+        fn view_modal(&self, p: &Pal, tab_id: u64) -> Option<El> {
+            super::super::prompts::view_modal(self, p, tab_id)
+        }
+        fn comment_overlay(&self, p: &Pal, tab_id: u64) -> Option<El> {
+            super::super::comment::view(self, p, tab_id)
+        }
+        fn popup_surface(&self, surface_id: u64, scale: f32, zoom: f32) -> Option<El> {
+            self.browser().host.popup_surface_el(
+                "browser-ext-popup",
+                surface_id,
+                scale / zoom,
+                zoom,
+                |app: &mut H| &mut app.browser_mut().host,
+            )
+        }
+        fn ext_popup_card(&self, p: &Pal, label: &str) -> El {
+            popover_surface::<H>(p, MENU, "browser-ext-popup-card", label)
+        }
+        fn wire_ext_popup_backdrop(&self, backdrop: El, tab_id: u64) -> El {
+            backdrop.on_press(move |app: &mut H, tx: &mut Tx| on_ext_popup_backdrop_press(app, tab_id, tx))
+        }
+        fn page_surface(&self, surface_id: u64, tab_id: u64, scale: f32, zoom: f32) -> El {
+            self.browser().host.surface_el_with_read_and_layout(
+                "browser-surface",
+                surface_id,
+                tab_id,
+                scale / zoom,
+                zoom,
+                |app: &H| &app.browser_untracked().host,
+                |app: &mut H| &mut app.browser_mut().host,
+                with_browser_viewport_sync::<H>,
+                |app: &mut H, id| app.focus_browser_page(id),
+            )
+        }
+        fn wire_page_stack_layout(&self, stack: El) -> El {
+            stack.on_layout_tx(|app: &mut H, [_, _, w, h], tx| on_page_stack_layout(app, w, h, tx))
+        }
+        fn wire_magnify(&self, viewport: El, tab_id: u64) -> El {
+            viewport.on_magnify(move |app: &mut H, _: MagnifyEvent, tx: &mut Tx| {
+                app.browser_untracked().host.reset_zoom_wheel(tab_id);
+                tx.live_only();
+                true
+            })
+        }
+    }
+}
+
 /// Page `tab_id`'s surface for instance `surface_id`, `scale` device pixels a point, or the
 /// engine's state while it can't show pages; `None` when the engine is ready and the page isn't open.
+#[inline]
 pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Option<El> {
+    surface_inner(s, s, p, surface_id, tab_id, scale)
+}
+
+#[inline(never)]
+fn surface_inner(
+    s: &dyn BrowserSurfaceHost,
+    ops: &dyn ops::SurfaceOps,
+    p: &Pal,
+    surface_id: u64,
+    tab_id: u64,
+    scale: f32,
+) -> Option<El> {
     let status = s.browser().host.status();
     // The background download, when the pane opens on it, shows here and goes on.
     if let Some(card) = engine_progress_card(p, &status, BROWSER_PROGRESS_KEYS, || {
-        open_external_btn(s, p, tab_id).map(|b| b.mt(4.0))
+        ops.open_external_btn(p, tab_id).map(|b| b.mt(4.0))
     }) {
         return Some(card);
     }
     Some(match status {
-        EngineStatus::Unsupported => unsupported(p, requested_url(s, p, tab_id), open_external_btn(s, p, tab_id)),
+        EngineStatus::Unsupported => unsupported(p, requested_url(s, p, tab_id), ops.open_external_btn(p, tab_id)),
         EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Paused(_) => unreachable!(),
         EngineStatus::NotInstalled => {
-            let dl_btn = opencode_ui::widgets::button(opencode_i18n::t!("plugin.file.view.download"), ButtonVariant::Contrast)
-                .on_press(|s: &mut H| s.start_browser_install())
-                .build(&kit(p))
+            let dl_btn = ops.install_btn(p, opencode_i18n::t!("plugin.file.view.download"), ButtonVariant::Contrast)
                 .key("browser-download-btn")
                 .label_static(opencode_i18n::t!("rune.browser.engine.download"))
                 .focus_default(p);
@@ -185,14 +303,12 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
                 .gap(14.0)
                 .child(icon(&ic::GLOBE, 20.0).color(p.icon_muted))
                 .child(text(opencode_i18n::t!("rune.browser.engine.needsDownload", size = ENGINE_DOWNLOAD_MB)).font(UI_MED).color(p.text).truncate_fade())
-                .child(row().gap(8.0).center_y().child(dl_btn).children(open_external_btn(s, p, tab_id)))
+                .child(row().gap(8.0).center_y().child(dl_btn).children(ops.open_external_btn(p, tab_id)))
         }
         EngineStatus::Failed(failure) => {
-            let ext_btn = open_external_btn(s, p, tab_id);
+            let ext_btn = ops.open_external_btn(p, tab_id);
             let retry_btn = failure.fault.retryable().then(|| {
-                opencode_ui::widgets::button(opencode_i18n::t!("rune.home.noServer.retryShort"), ButtonVariant::Neutral)
-                    .on_press(|s: &mut H| s.start_browser_install())
-                    .build(&kit(p))
+                ops.install_btn(p, opencode_i18n::t!("rune.home.noServer.retryShort"), ButtonVariant::Neutral)
                     .key("browser-retry-btn")
                     .label_static(opencode_i18n::t!("rune.browser.engine.retryDownload"))
                     .focus_default(p)
@@ -215,97 +331,59 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
         EngineStatus::Unchecked | EngineStatus::Installed | EngineStatus::Connecting | EngineStatus::Ready => {
             let tab = s.browser().host.tab(tab_id)?;
             super::poll::note_surface_drawn(tab.id);
-            let bars = super::prompts::view_bars(s, p, tab.id);
-            let modal = super::prompts::view_modal(s, p, tab.id);
+            let bars = ops.view_bars(p, tab.id);
+            let modal = ops.view_modal(p, tab.id);
             let zoom = s.zoom();
-            let ext_popup = s
-                .browser()
-                .host
-                .popup_surface_el(
-                    "browser-ext-popup",
-                    surface_id,
-                    scale / zoom,
-                    zoom,
-                    |app: &mut H| &mut app.browser_mut().host,
-                )
-                .map(|surface| {
-                    // Canonical concentric `popover::MENU` floating surface (`inset 2 + row 4 = 6 pt`);
-                    // the clip goes on the inner column so the outer floating shadow is never clipped.
-                    let popup_ime = s.browser().host.popup_focused().then(|| {
-                        let (x, y, w, h) = s.browser().host.popup_ime_rect(zoom);
-                        el().key("browser-ext-popup-ime")
-                            .absolute(x, y)
-                            .size(w, h)
-                            .a11y_hidden()
-                            .ime_cursor()
-                    });
-                    let card = popover_surface::<H>(p, MENU, "browser-ext-popup-card", opencode_i18n::t!("settings.tab.extensions"))
-                        .pin(Some(4.0), Some(8.0), None, None)
-                        .padding(MENU.inset)
-                        .child(col().clip_rounded(MENU.row_radius).child(surface).children(popup_ime));
-                    el().key("browser-ext-popup-backdrop")
-                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .on_press(move |app: &mut H, tx: &mut Tx| {
-                            if app.active_browser_tab_id() == Some(tab_id) {
-                                app.browser_mut().host.close_extension_popup_without_engine_focus();
-                                tx.focus("browser-surface", false);
-                                app.focus_browser_page(tab_id);
-                                app.browser_mut().host.focus_tab(tab_id);
-                            } else {
-                                super::extensions::dismiss_popup_preserving_focus(app, tx.focused());
-                            }
-                        })
-                        .child(card)
+            let ext_popup = ops.popup_surface(surface_id, scale, zoom).map(|surface| {
+                // Canonical concentric `popover::MENU` floating surface (`inset 2 + row 4 = 6 pt`);
+                // the clip goes on the inner column so the outer floating shadow is never clipped.
+                let popup_ime = s.browser().host.popup_focused().then(|| {
+                    let (x, y, w, h) = s.browser().host.popup_ime_rect(zoom);
+                    el().key("browser-ext-popup-ime")
+                        .absolute(x, y)
+                        .size(w, h)
+                        .a11y_hidden()
+                        .ime_cursor()
                 });
-            let comment_overlay = super::comment::view(s, p, tab.id);
+                let card = ops.ext_popup_card(p, opencode_i18n::t!("settings.tab.extensions"))
+                    .pin(Some(4.0), Some(8.0), None, None)
+                    .padding(MENU.inset)
+                    .child(col().clip_rounded(MENU.row_radius).child(surface).children(popup_ime));
+                ops.wire_ext_popup_backdrop(
+                    el().key("browser-ext-popup-backdrop").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+                    tab_id,
+                )
+                .child(card)
+            });
+            let comment_overlay = ops.comment_overlay(p, tab.id);
             // `embeds.View`: the page on the pane's base background, with top prompt/popup bars
             // above the page and any comment/note overlay, page modal, or extension popup overlaid.
-            let page_stack = col()
-                .key("browser-page-stack")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .on_layout_tx(|app: &mut H, [_, _, w, h], tx| {
-                    set_browser_pane_size(app, w, h);
-                    let browser = app.browser_untracked();
-                    if matches!(browser.overlay.state, super::comment::Overlay::Idle)
-                        && browser.host.popup_tab_id().is_none()
-                    {
-                        tx.live_only();
-                    }
-                })
+            let page_stack = ops
+                .wire_page_stack_layout(
+                    col()
+                        .key("browser-page-stack")
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .w_full(),
+                )
                 .child(
-                    s.browser()
-                        .host
-                        .surface_el_with_read_and_layout(
-                            "browser-surface",
-                            surface_id,
-                            tab.id,
-                            scale / zoom,
-                            zoom,
-                            |app: &H| &app.browser_untracked().host,
-                            |app: &mut H| &mut app.browser_mut().host,
-                            with_browser_viewport_sync::<H>,
-                            |app: &mut H, id| app.focus_browser_page(id),
-                        )
+                    ops.page_surface(surface_id, tab.id, scale, zoom)
                         .description_static(opencode_i18n::t!("rune.a11y.browser.leave")),
                 )
                 .children(ext_popup)
                 .children(comment_overlay)
                 .children(modal);
-            col()
-                .key("browser-viewport")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .fill(p.bg_base)
-                .children(bars)
-                .child(page_stack)
-                .on_magnify(move |app: &mut H, _: rune::MagnifyEvent, tx: &mut Tx| {
-                    app.browser_untracked().host.reset_zoom_wheel(tab_id);
-                    tx.live_only();
-                    true
-                })
+            ops.wire_magnify(
+                col()
+                    .key("browser-viewport")
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .w_full()
+                    .fill(p.bg_base)
+                    .children(bars)
+                    .child(page_stack),
+                tab_id,
+            )
         }
     })
 }

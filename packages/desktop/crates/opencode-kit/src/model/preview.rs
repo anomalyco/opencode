@@ -16,9 +16,10 @@ use super::{Attachment, Message, ModelRef, Outcome, ProseText, Tokens, ToolPaylo
 use crate::mention::{MentionKind, UserMention};
 use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
+mod search;
+pub use search::for_each_search_body;
 
-/// Oldest layout [`decode`] still reads (`2`, `4`, and `5` share the pre-`ToolPayload` wire layout;
-/// `3` had `context_tokens`; `6` packs raw `ToolPayload` slices uncompressed; `7` adds `codec`).
+/// Oldest layout [`decode`] still reads (`2`/`4`/`5` pre-`ToolPayload`, `3` `context_tokens`, `6` raw `ToolPayload`, `7` `codec`).
 pub const MIN_VERSION: u8 = 2;
 /// First layout version that writes the 1-byte compression codec tag after `count`.
 const FIRST_CODEC_VERSION: u8 = 7;
@@ -37,8 +38,7 @@ const MAX_DECOMPRESSED_BYTES: usize = 8 << 20;
 /// Caps libzstd's internal sliding window to `2^23 = 8 MiB` matching [`MAX_DECOMPRESSED_BYTES`].
 #[cfg(not(target_arch = "wasm32"))]
 const ZSTD_WINDOW_LOG_MAX: u32 = 23;
-/// An inline file larger than this keeps its name and kind but not its bytes (the server's
-/// copy fills it in once it answers): a preview stays a few pages of the database.
+/// Inline files larger than this keep only name and kind (the server fills bytes) so previews stay small.
 pub(super) const INLINE_MAX: usize = 4 * 1024;
 
 fn varint_len(mut v: usize) -> usize {
@@ -81,16 +81,23 @@ pub(super) fn compress_smaller(body: &[u8]) -> Option<(u8, Vec<u8>)> {
 
 fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     if src.is_empty() { return None; }
-    let cap = src.len().saturating_mul(4).min(max_bytes).min(64 * 1024);
-    let mut out = Vec::with_capacity(cap);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if codec != CODEC_ZSTD { return None; }
+        if let Ok(Some(raw_len)) = zstd::zstd_safe::get_frame_content_size(src)
+            && raw_len <= max_bytes as u64
+            && let Ok(len) = usize::try_from(raw_len)
+            && zstd::zstd_safe::find_frame_compressed_size(src) == Ok(src.len())
+            && let Some(out) = super::tool::ColdStr::decompress_frame_exact(src, len)
+        { return Some(out); }
+    }
+    let mut out = Vec::with_capacity(src.len().saturating_mul(4).min(max_bytes).min(64 * 1024));
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::io::Read as _;
-        if codec != CODEC_ZSTD { return None; }
-        let limit = (max_bytes as u64).saturating_add(1);
         let mut dec = zstd::stream::read::Decoder::with_buffer(src).ok()?.single_frame();
         dec.window_log_max(ZSTD_WINDOW_LOG_MAX).ok()?;
-        dec.by_ref().take(limit).read_to_end(&mut out).ok()?;
+        dec.by_ref().take((max_bytes as u64).saturating_add(1)).read_to_end(&mut out).ok()?;
         (out.len() <= max_bytes && dec.finish().is_empty()).then_some(out)
     }
     #[cfg(target_arch = "wasm32")]
@@ -115,21 +122,15 @@ impl RawEncoded {
     /// Number of messages serialized into this payload.
     pub fn count(&self) -> usize { self.count }
 
-    /// Compresses the serialized body (when `>= 512 B` and strictly smaller) and returns the final
-    /// versioned wire bytes, bit-for-bit identical to [`encode_suffix_within`] /
-    /// [`encode_prefix_within`].
+    /// Compresses the body when `>= 512 B` and smaller, matching [`encode_suffix_within`] / [`encode_prefix_within`].
     pub fn finish(self) -> Vec<u8> { finish_packed(self.raw, self.header_len) }
 
     /// Returns the uncompressed versioned wire payload (`[VERSION, count_varint, CODEC_RAW, body...]`)
     /// without running compression, remaining 100% backwards-compatible with [`decode`] and [`count`].
     pub fn into_raw(self) -> Vec<u8> { self.raw }
 
-    /// Finalizes into valid `v7` wire bytes bounded by `max_bytes`:
-    /// - When `self.raw.len() <= max_bytes`, returns `CODEC_RAW` directly with zero compression cost.
-    /// - When a single oversized final message exceeds `max_bytes`, attempts compression so
-    ///   compressible giant messages stay within budget; if the compressed payload still exceeds
-    ///   `max_bytes`, returns a valid empty `v7` payload (`[VERSION, 0, CODEC_RAW]`) so persisted
-    ///   previews/copies never grow unbounded.
+    /// Finalizes into valid `v7` wire bytes within `max_bytes`: returns `CODEC_RAW` when already
+    /// in budget, otherwise compresses (returning `[VERSION, 0, CODEC_RAW]` if still oversized).
     pub fn finish_raw_or_compress_within(self, max_bytes: usize) -> Vec<u8> {
         if self.raw.len() <= max_bytes {
             return self.raw;
@@ -190,7 +191,7 @@ fn finish_packed(raw: Vec<u8>, header_len: usize) -> Vec<u8> {
 #[cfg(not(target_arch = "wasm32"))]
 fn finish_scratch(scratch: &mut Vec<u8>, header_len: usize) -> Vec<u8> {
     try_pack_raw(scratch, header_len).unwrap_or_else(|| {
-        if scratch.capacity() > super::tool::ColdStr::MAX_TLS_SCRATCH_CAP { std::mem::take(scratch) } else { scratch.to_vec() }
+        if scratch.capacity() > super::tool::ColdStr::MAX_RETAINED_TLS_SCRATCH_CAP { std::mem::take(scratch) } else { scratch.to_vec() }
     })
 }
 

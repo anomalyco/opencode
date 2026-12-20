@@ -34,7 +34,7 @@ use chrome::{
 };
 use lines::{PreparedLines, wrapped_counts};
 use tree::{TreeLine, build_tree};
-use zone::{SheetPal, zone};
+use zone::SheetPal;
 
 const RADIUS: f32 = 10.0;
 const HEADER_H: f32 = 38.0;
@@ -70,9 +70,13 @@ fn strip_key<'a>(k: &'a str, session: &str) -> Option<&'a str> {
 
 mod ops {
     use opencode_kit::model::Transcript;
+    use rune::El;
 
+    use super::zone::{SheetPal, ZoneContent, ZoneSpec, zone};
+    use super::{NamedCall, calls, close_button_face, close_overlay, fold_row, on_close_press};
     use crate::TimelineHost;
     use crate::disclosure::Disclosures;
+    use crate::palette::Pal;
 
     pub(super) trait DetailsOps: 'static {
         fn active_session_id(&self) -> Option<&str>;
@@ -81,6 +85,12 @@ mod ops {
         fn transcript_source_id(&self) -> u64;
         fn transcript_version(&self, session: &str) -> Option<u64>;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn reduced_motion(&self) -> bool;
+        fn close_button(&self, p: &Pal) -> El;
+        fn zone(&self, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, content: ZoneContent<'_>) -> El;
+        fn fold_row(&self, p: &Pal, sp: &SheetPal, key_label: (&'static str, &'static str), open: bool, toggle: String) -> El;
+        fn calls_list(&self, p: &Pal, sp: &SheetPal, key_prefix: &str, list: &[NamedCall], max_h: f32) -> El;
+        fn wrap_modal(&self, sheet: El) -> El;
     }
 
     const _: Option<&dyn DetailsOps> = None;
@@ -96,6 +106,18 @@ mod ops {
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
             let _ = <S as TimelineHost>::with_transcript(self, session, f);
         }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn close_button(&self, p: &Pal) -> El { close_button_face(p).on_press(on_close_press::<S>) }
+        fn zone(&self, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, content: ZoneContent<'_>) -> El {
+            zone(self, p, sp, spec, content)
+        }
+        fn fold_row(&self, p: &Pal, sp: &SheetPal, (key, label): (&'static str, &'static str), open: bool, toggle: String) -> El {
+            fold_row::<S>(p, sp, key, label, open, toggle)
+        }
+        fn calls_list(&self, p: &Pal, sp: &SheetPal, key_prefix: &str, list: &[NamedCall], max_h: f32) -> El {
+            calls::list(self, p, sp, key_prefix, list, max_h)
+        }
+        fn wrap_modal(&self, sheet: El) -> El { sheet.modal(true, close_overlay::<S>) }
     }
 }
 
@@ -456,8 +478,24 @@ fn resolve_prepared(s: &dyn ops::DetailsOps, session: &str, id: &str, m: &Metric
     prepared
 }
 
+#[inline(never)]
+fn close_overlay_inner(s: &mut dyn ops::DetailsOps) {
+    let sid = s.active_session_id().map(str::to_owned);
+    s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
+}
+
+fn close_overlay<S: TimelineHost>(s: &mut S) { close_overlay_inner(s); }
+
+fn on_close_press<S: TimelineHost>(s: &mut S, _tx: &mut Tx) { close_overlay_inner(s); }
+
 /// The open dialog, over the whole window: a scrim, and the Editor Sheet dialog.
+#[inline]
 pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
+    overlay_inner(s, p, &|| cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]))
+}
+
+#[inline(never)]
+fn overlay_inner(s: &dyn ops::DetailsOps, p: &Pal, window_size: &dyn Fn() -> [f32; 2]) -> Vec<El> {
     let Some(session) = s.active_session_id() else {
         clear_details_cache();
         return Vec::new();
@@ -469,7 +507,7 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         clear_details_cache();
         return Vec::new();
     };
-    let [win_w, win_h] = cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]);
+    let [win_w, win_h] = window_size();
     let size = sheet_size(win_w, win_h);
     let Some((id, prep)) = std::iter::once(first)
         .chain(ids)
@@ -480,10 +518,6 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     };
     let d = &prep.details;
     let sp = SheetPal::new(p);
-    let close = move |s: &mut S| {
-        let sid = s.active_session_id().map(str::to_owned);
-        s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
-    };
 
     let code_key = format!("execute-details-code:{session}:{id}");
     let calls_key = format!("execute-details-calls:{session}:{id}");
@@ -492,33 +526,33 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let calls_natural = f.calls_open.then(|| calls::natural_h(&d.calls, &|n| s.expanded().contains(&format!("{call_prefix}{n}"))));
     let h = heights(&prep, &size, &f, calls_natural);
 
-    let close_btn = close_button_face(p).on_press(move |s: &mut S, _: &mut Tx| close(s));
+    let close_btn = s.close_button(p);
     let mut body = body_frame(p, &sp, d, size.hairline, close_btn);
 
     if f.has_result {
-        body = body.child(zone(s, p, &sp, result_spec(&prep, &size, &h), result_content(&prep, p, session, id)));
+        body = body.child(s.zone(p, &sp, result_spec(&prep, &size, &h), result_content(&prep, p, session, id)));
         if f.has_code {
             body = body
                 .child(rule("code-rule", size.hairline, p))
-                .child(fold_row::<S>(p, &sp, "code-fold", opencode_i18n::t!("ui.tool.execute.code"), f.code_open, code_key));
+                .child(s.fold_row(p, &sp, ("code-fold", opencode_i18n::t!("ui.tool.execute.code")), f.code_open, code_key));
         }
     }
 
     if f.code_open {
-        body = body.child(rule("code-zone-rule", size.hairline, p)).child(zone(s, p, &sp, code_spec(&prep, &size, &h), code_content(d)));
+        body = body.child(rule("code-zone-rule", size.hairline, p)).child(s.zone(p, &sp, code_spec(&prep, &size, &h), code_content(d)));
     }
 
     if f.calls_row {
         body = body
             .child(rule("calls-rule", size.hairline, p))
-            .child(fold_row::<S>(p, &sp, "calls-fold", opencode_i18n::t!("rune.execute.calls"), f.calls_open, calls_key));
+            .child(s.fold_row(p, &sp, ("calls-fold", opencode_i18n::t!("rune.execute.calls")), f.calls_open, calls_key));
         if let Some(calls_h) = h.calls {
-            body = body.child(rule("calls-list-rule", size.hairline, p)).child(calls::list(s, p, &sp, &call_prefix, &d.calls, calls_h));
+            body = body.child(rule("calls-list-rule", size.hairline, p)).child(s.calls_list(p, &sp, &call_prefix, &d.calls, calls_h));
         }
     }
 
     let (scrim, sheet) = sheet_frame(&sp, win_w, &size, s.reduced_motion(), body);
-    vec![scrim, sheet.modal(true, close)]
+    vec![scrim, s.wrap_modal(sheet)]
 }
 
 /// A `Code` or `Calls` row toggling `toggle` in the reader's state. The section opens and shuts

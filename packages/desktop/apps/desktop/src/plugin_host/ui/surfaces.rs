@@ -15,6 +15,9 @@ use crate::plugin_host::services::{self, map};
 use crate::plugin_host::{Life, LiveVm, console, cx, dormant, epoch, icons, reload_plugin, runtime::engine, surface_epoch_for_key};
 use crate::view::UI_MED;
 
+mod memo;
+
+pub(crate) use self::memo::hash_data;
 pub(crate) use super::slots::{PillAnswerCache, TitlebarAnswerCache};
 
 thread_local! {
@@ -61,6 +64,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     let half = &plugin.half;
     let chrome = surface.starts_with("slot:");
     let settings_page = surface.starts_with("page:");
+    let is_window = surface.starts_with("window:");
     if half.failed.borrow().contains(surface) {
         return settings_page.then(|| page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, None));
     }
@@ -81,8 +85,9 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     });
     let panel_scale = (surface.starts_with("panel:") || surface.starts_with("file:"))
         .then(|| plugins.panel_scale.get().to_bits());
+    let vm_id = f.vm_id();
     (
-        (half.surface_version(Some(vm)), f.vm_id(), surface_epoch_for_key(surface)),
+        (half.surface_version(Some(vm)), vm_id, surface_epoch_for_key(surface)),
         (p.theme, p.generation, p.dark, reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),
@@ -91,13 +96,15 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
             opencode_ui::style::hover_none(),
             settings_layout,
         ),
-        (dep_stamp, props_hash),
+        props_hash,
     )
         .hash(&mut h);
-    let version = h.finish();
+    let lease = memo::begin(is_window, rune::Tracked::id(&app.plugins), vm_id, surface, &mut h, dep_stamp);
+    let version = lease.version;
     enum Miss { Hit, Present, Absent, LoggedError, Errored }
-    let (mut executed, mut outcome, mut read) = (false, Miss::Hit, Vec::new());
+    let (mut executed, mut outcome, mut read, mut in_live_pass, mut mutated_mid_render) = (false, Miss::Hit, Vec::new(), false, false);
     let mut run_miss = || {
+        in_live_pass = lease.pass_matches();
         struct Restore(bool, u32);
         impl Drop for Restore { fn drop(&mut self) { FAILED.set(self.0); RENDER_DEPTH.set(self.1); } }
         let restore = Restore(FAILED.replace(false), RENDER_DEPTH.replace(RENDER_DEPTH.get() + 1));
@@ -117,6 +124,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         let _browser_surface_guard = crate::surfaces::browser::view::begin_surface_render();
         let perf_spans = crate::shell::perf::active_span_handle(app);
         let perf_label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(plugin.tier, &plugin.manifest.id));
+        let (store_gen, ep, scope_ep, sig_ep, console_ver, shaders_ver) = (services::store::generation(), epoch(), surface_epoch_for_key(surface), crate::plugin_host::signal_epoch(), console::version(), services::shaders::version(app));
         let (res, rec) = crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::VIEW_PLUGIN_SURFACE, perf_label,
             || cx::recording(|| cx::rendering_surface(&id, surface, &props, || super::tooltip::with_surface(surface, || {
@@ -143,6 +151,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         };
         if ran {
             executed = true;
+            mutated_mid_render = services::store::generation() != store_gen || epoch() != ep || surface_epoch_for_key(surface) != scope_ep || crate::plugin_host::signal_epoch() != sig_ep || (console::version() != console_ver && rec.contains(&cx::Dep::Console)) || (services::shaders::version(app) != shaders_ver && rec.contains(&cx::Dep::Shaders));
             read = rec;
             if let (Some(t0), Some(args_str)) = (t0, trace_args) {
                 crate::files::trace::plugin(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);
@@ -151,16 +160,20 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         }
         built
     };
-    let built = if surface.starts_with("window:") { run_miss() } else {
+    let built = if is_window { run_miss() } else {
         opencode_ui::virtual_key::with_prefixed_key(script.memo_prefix(), surface, |k| {
             rune::memo::memo_with_hash(k, version, run_miss)
         })
     };
     super::dep_stamps::lookup(matches!(outcome, Miss::Hit));
-    if matches!(outcome, Miss::LoggedError | Miss::Errored) && (chrome || settings_page) {
-        half.failed.borrow_mut().insert(surface.to_owned());
-        if chrome { half.empty.borrow_mut().remove(surface); }
-        return settings_page.then_some(built);
+    if matches!(outcome, Miss::LoggedError | Miss::Errored) {
+        if chrome || settings_page {
+            if in_live_pass { lease.remove(surface); }
+            half.failed.borrow_mut().insert(surface.to_owned());
+            if chrome { half.empty.borrow_mut().remove(surface); }
+            return settings_page.then_some(built);
+        }
+        if in_live_pass { lease.store_if_missed(surface, dep_stamp); }
     }
     if chrome && matches!(outcome, Miss::Absent | Miss::Present) {
         let mut empty = half.empty.borrow_mut();
@@ -168,8 +181,15 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     }
     if executed {
         // Subscribe the enclosing `region_with` to non-PluginHost `Tracked` deps on Frame 1
-        // (outside `memo_with_hash`'s `Tracked::Paused`).
-        if !read.is_empty() { let _ = stamp_surface_deps(app, plugins, &read); }
+        // (outside `memo_with_hash`'s `Tracked::Paused`) and rekey when the render did not mutate.
+        let dep_hash = stamp_surface_deps(app, plugins, &read);
+        if in_live_pass && matches!(outcome, Miss::Present | Miss::Absent) {
+            if mutated_mid_render {
+                lease.store_if_missed(surface, dep_stamp);
+            } else {
+                lease.rekey(surface, dep_stamp, (dep_hash, settings_page.then(|| page_progress(app, &read)).flatten()));
+            }
+        }
         let mut reads = half.reads.borrow_mut();
         if matches!(outcome, Miss::Errored) {
             let entry = reads.entry(surface.to_owned()).or_default();
@@ -179,7 +199,10 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         services::timeline::invalidate_reader_cache();
         services::composer_state::refresh_composer_text_observers(app);
         plugins.renders.set(plugins.renders.get() + 1);
-    } else if !matches!(outcome, Miss::Errored) { plugins.hits.set(plugins.hits.get() + 1); }
+    } else if !matches!(outcome, Miss::Errored) {
+        if in_live_pass && matches!(outcome, Miss::Present | Miss::Absent) { lease.store_if_missed(surface, dep_stamp); }
+        plugins.hits.set(plugins.hits.get() + 1);
+    }
     // Nested renders (a file viewer inside `ui.codeView`) propagate reads to the enclosing surface.
     if RENDER_DEPTH.get() > 0 {
         half.reads.borrow().get(surface).into_iter().flatten().for_each(|dep| cx::read(dep.clone()));
@@ -249,48 +272,16 @@ fn page_progress(app: &App, deps: &[cx::Dep]) -> Option<u64> {
 #[track_caller]
 pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::PluginHost, deps: &[cx::Dep]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
+    deps.len().hash(&mut h);
     for dep in deps {
         let _probe = super::dep_stamps::probe(dep);
+        dep.hash(&mut h);
         match dep {
             cx::Dep::TimelineActive => services::timeline::active_message(app).hash(&mut h),
             _ => hash_dep_unprobed(app, plugins, dep, &mut h),
         }
     }
     h.finish()
-}
-
-/// Zero-allocation structural hash of a `Data` payload (replaces `format!("{props:?}")`).
-pub(crate) fn hash_data(d: &Data, h: &mut impl Hasher) {
-    match d {
-        Data::Nil => 0u8.hash(h),
-        Data::Bool(b) => (1u8, b).hash(h),
-        Data::Integer(i) => (2u8, i).hash(h),
-        Data::Number(n) => {
-            let bits = if *n == 0.0 {
-                0.0f64.to_bits()
-            } else if n.is_nan() {
-                f64::NAN.to_bits()
-            } else {
-                n.to_bits()
-            };
-            (3u8, bits).hash(h);
-        }
-        Data::String(s) => (4u8, s).hash(h),
-        Data::Bytes(b) => (5u8, b).hash(h),
-        Data::List(items) => {
-            (6u8, items.len()).hash(h);
-            for item in items {
-                hash_data(item, h);
-            }
-        }
-        Data::Map(fields) => {
-            (7u8, fields.len()).hash(h);
-            for (k, v) in fields {
-                k.hash(h);
-                hash_data(v, h);
-            }
-        }
-    }
 }
 
 /// `--plugin-bench`: the first three times a surface rebuilds (the first often runs before its

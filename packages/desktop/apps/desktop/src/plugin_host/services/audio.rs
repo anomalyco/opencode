@@ -83,9 +83,9 @@ impl binding::Service for AudioHost {
     }
 
     fn play_file_async(&self, _ctx: &mut HostCtx<'_>, src: String, opts: Option<spec::AudioPlayOptions>, done: TypedCompleter<bool>) -> JsResult<()> {
-        let (volume, plugin, vm) = (volume_from_opts(opts), &self.vmx.half.id, current_vm(&self.vmx));
+        let (volume, plugin, origin, vm) = (volume_from_opts(opts), &self.vmx.half.id, self.vmx.half.server.as_deref(), current_vm(&self.vmx));
         on_window("Audio.PlayFileAsync needs a window", |app| {
-            let source = match resolve_media(app, plugin, &src) {
+            let source = match resolve_media(app, plugin, origin, &src) {
                 ResolvedMedia::Url(u) => AudioSource::Url(u),
                 #[cfg(not(target_arch = "wasm32"))]
                 ResolvedMedia::File(p) => AudioSource::File(p),

@@ -55,17 +55,19 @@ fn subsequence(query: &str, hay: &str) -> bool {
 pub fn list_key(host: &mut dyn McpHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let names: Vec<String> = rows(host).into_iter().map(|m| m.name).collect();
     let Some(open) = host.mcp_mut().open.as_mut() else { return false };
-    if !matches!(open.detail, Detail::Closed) {
+    if !matches!(open.detail, Detail::Closed) || open.search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Down | Key::Up if !names.is_empty() => {
-            let at = open.active.as_ref().and_then(|a| names.iter().position(|n| n == a)).unwrap_or(0);
-            let n = names.len();
-            open.active = Some(names[if ev.key == Key::Down { (at + 1) % n } else { (at + n - 1) % n }].clone());
-            tx.instant();
-            true
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if names.is_empty() {
+            return false;
         }
+        let at = open.active.as_ref().and_then(|a| names.iter().position(|n| n == a));
+        open.active = Some(names[opencode_ui::popover::cycle(names.len(), at, step)].clone());
+        tx.instant();
+        return true;
+    }
+    match ev.key {
         Key::Enter => {
             let Some(name) = open.active.clone().or_else(|| names.first().cloned()) else { return false };
             select(host, &name, tx);
@@ -201,7 +203,13 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, n
         .disabled(busy)
         .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &s2, &d2, &n2, true, tx))
         .build(&kit(p));
-    build_detail_layout::<H>(p, name, error, DetailButtons { back, close, copy_btn, disable_btn, retry_btn })
+    build_detail_layout(
+        p,
+        name,
+        error,
+        DetailButtons { back, close, copy_btn, disable_btn, retry_btn },
+        &|viewport, content| scroller("mcp-error-scroll").build::<H>(p, viewport, content),
+    )
 }
 
 struct DetailButtons {
@@ -278,7 +286,8 @@ fn action_shell(p: &Pal, key: &str, label: &str, a11y: &str, busy: bool) -> El {
     if busy { e.opacity(0.5) } else { e.hover(p.hover).press(p.pressed) }
 }
 
-fn build_detail_layout<H: 'static>(p: &Pal, name: &str, error: &str, buttons: DetailButtons) -> El {
+#[inline(never)]
+fn build_detail_layout(p: &Pal, name: &str, error: &str, buttons: DetailButtons, build_scroll: &dyn Fn(El, El) -> El) -> El {
     let header = row()
         .key("mcp-error-header")
         .w_full()
@@ -317,8 +326,7 @@ fn build_detail_layout<H: 'static>(p: &Pal, name: &str, error: &str, buttons: De
                 .px(16.0)
                 .pb(16.0)
                 .gap(12.0)
-                .child(scroller("mcp-error-scroll").build::<H>(
-                    p,
+                .child(build_scroll(
                     // A long server stack stays in its block, so Copy / Disable / Retry never leave the card.
                     col()
                         .w_full()

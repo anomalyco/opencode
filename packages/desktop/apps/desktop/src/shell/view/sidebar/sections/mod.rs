@@ -53,7 +53,10 @@ pub(crate) fn row_slot(s: &App, row: El) -> El {
 
 /// A section's block, in either sort: its header over its rows' group, gliding on `GLIDE`.
 /// `rows` is `None` while folded, so the group wipes shut as one and the blocks below glide up.
-pub(crate) fn section_block(s: &App, id: &str, above: f32, header: Option<El>, rows: Option<Vec<El>>, created: bool, rows_top: f32) -> El {
+/// When `rail` is `Some(color)`, rows indent to the leading-icon header's text spine with a 1 pt
+/// vertical guide rail centered under the 16 pt icon.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn section_block(s: &App, id: &str, above: f32, header: Option<El>, rows: Option<Vec<El>>, created: bool, rows_top: f32, rail: Option<Color>) -> El {
     let block = col()
         .key(format!("sec-block-{id}"))
         .w_full()
@@ -63,11 +66,23 @@ pub(crate) fn section_block(s: &App, id: &str, above: f32, header: Option<El>, r
         .transition(block_transition(*s.appearance_state.reduced_motion))
         .children(header);
     let Some(rows) = rows else { return block };
+    let mut group = col()
+        .key(format!("sec-rows-{id}"))
+        .w_full()
+        .pt(rows_top);
+    if let Some(color) = rail {
+        group = group
+            .pl(super::section_head::GROUP_INDENT)
+            .child(
+                el().key("group-rail")
+                    .pin(Some(super::section_head::PAD_START + 7.5), Some(4.0), None, Some(5.0 + rows_top))
+                    .w(1.0)
+                    .fill(color)
+                    .a11y_hidden(),
+            );
+    }
     block.child(
-        col()
-            .key(format!("sec-rows-{id}"))
-            .w_full()
-            .pt(rows_top)
+        group
             .children(rows)
             .motion(GLIDE)
             .transition(if created { rune::Transition::none() } else { fold(*s.appearance_state.reduced_motion) }),
@@ -90,8 +105,10 @@ fn block_transition(reduced_motion: bool) -> rune::Transition {
 pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let laid = sec::laid(s);
     let st = sec::state(s);
-    let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
+    // Shortcut numbers (1..=9) are only visible while Mod hints are active; skip `s.nav_order()`
+    // and its `Vec` allocation/clones whenever `!show_hints`.
+    let nav_order = if show_hints { s.nav_order() } else { Vec::new() };
     let row_ctx = row::RowCtx::new(s, p, show_hints);
     let style = look::section_style(s);
     let preview_on = st.drag.shows_preview() && preview::surface_open(s);
@@ -267,7 +284,8 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     flush_rows(&mut rows_out, &mut row_run);
                     rows = Some(rows_out);
                 }
-                let mut block = section_block(s, &section.id, above, Some(header), rows, created, REACH);
+                let rail = grouped.then_some(p.border_muted);
+                let mut block = section_block(s, &section.id, above, Some(header), rows, created, REACH, rail);
                 // Vertical spacing matches `model::measure` so overlay drag stays locked.
                 if after > 0.0 {
                     block = block.mb(after);

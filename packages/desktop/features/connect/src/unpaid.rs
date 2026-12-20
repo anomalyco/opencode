@@ -10,7 +10,7 @@ use opencode_ui::dialog::DialogSize;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{
-    Color, Cx, El, Key, KeyEvent, Mods, Spring, TextStyle, Transition, Tx, col, el, icon, row,
+    Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, icon, row,
     spacer, text,
 };
 use rune_theme_opencode::icons as ic;
@@ -184,44 +184,40 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     let list = targets(host);
-    match ev.key {
-        Key::Escape => close(host, tx),
-        Key::Down | Key::Up
-            if ev.mods == Mods::default()
-                && !tx.key_modifier_state().hyper()
-                && !tx.key_modifier_state().xkb_meta()
-                && !list.is_empty() =>
-        {
-            let n = list.len();
-            let focused = tx.focused();
-            let current = focused
-                .and_then(|key| list.iter().position(|t| t.matches_key(key)))
-                .or_else(|| {
-                    (focused != Some("unpaid-models-close"))
-                        .then_some(active)
-                        .flatten()
-                });
-            let next = match (current, ev.key == Key::Down) {
-                (None, true) => 0,
-                (None, false) => n - 1,
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-            };
-            tx.instant();
-            if let Modal::Unpaid { active } = &mut host.connect_mut().modal {
-                *active = Some(next);
-            }
-            if let Some(next_key) = list.get(next).map(Target::element_key) {
-                tx.scroll_into_view_in("unpaid-models-scroll", next_key.clone());
-                tx.focus_in("unpaid-models-dialog", next_key, true);
-            }
+    if ev.key == Key::Escape {
+        close(host, tx);
+    } else if !list.is_empty()
+        && !tx.key_modifier_state().hyper()
+        && !tx.key_modifier_state().xkb_meta()
+        && let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx)
+    {
+        let n = list.len();
+        let focused = tx.focused();
+        let current = focused
+            .and_then(|key| list.iter().position(|t| t.matches_key(key)))
+            .or_else(|| {
+                (focused != Some("unpaid-models-close"))
+                    .then_some(active)
+                    .flatten()
+            });
+        let next = match (current, step > 0) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        tx.instant();
+        if let Modal::Unpaid { active } = &mut host.connect_mut().modal {
+            *active = Some(next);
         }
-        Key::Enter => {
-            if let Some(target) = active.and_then(|i| list.into_iter().nth(i)) {
-                activate(host, target, tx);
-            }
+        if let Some(next_key) = list.get(next).map(Target::element_key) {
+            tx.scroll_into_view_in("unpaid-models-scroll", next_key.clone());
+            tx.focus_in("unpaid-models-dialog", next_key, true);
         }
-        _ => {}
+    } else if ev.key == Key::Enter
+        && let Some(target) = active.and_then(|i| list.into_iter().nth(i))
+    {
+        activate(host, target, tx);
     }
     true
 }

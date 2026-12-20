@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Bu ýerde görkezmek üçin örän uly ({{size}})",
   "rune.search.draft": "Garalama",
   "rune.search.partial": "Taryh indekslenýärkä bölekleýin netijeler",
+  "rune.search.type": "Görnüş",
   "rune.send.disconnected": "OpenCode serwerine birikmedik",
   "rune.send.failed": "Iberip bolmady",
   "rune.send.nothingSent": "Hiç zat iberilmedi",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Awtomatlaşdyrmany redaktirläň",
   "rune.automations.edit.tooOften": "Iň köp minutda bir gezek işlediň",
   "rune.automations.edit.tooOftenCode": "Iň köp 15 sekuntda bir gezek işlediň",
-  "rune.automations.edit.yourZone": "siziň sagat guşagyňyz ({{zone}})"
+  "rune.automations.edit.yourZone": "siziň sagat guşagyňyz ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Sessiýalary, taslamalary we buýruklary goýmaly ýeke-täk penjireden gözläň we sessiýalary bir taslama bilen çäklendiriň.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Bitewi gözleg"
 }

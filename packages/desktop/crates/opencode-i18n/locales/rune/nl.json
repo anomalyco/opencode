@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Te groot om hier weer te geven ({{size}})",
   "rune.search.draft": "Concept",
   "rune.search.partial": "Gedeeltelijke resultaten tijdens het indexeren van de geschiedenis",
+  "rune.search.type": "Type",
   "rune.send.disconnected": "Niet verbonden met een OpenCode-server",
   "rune.send.failed": "Versturen mislukt",
   "rune.send.nothingSent": "Er is niets verstuurd",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Automatisering bewerken",
   "rune.automations.edit.tooOften": "Voer dit hoogstens één keer per minuut uit",
   "rune.automations.edit.tooOftenCode": "Voer dit hoogstens elke 15 seconden uit",
-  "rune.automations.edit.yourZone": "jouw tijdzone ({{zone}})"
+  "rune.automations.edit.yourZone": "jouw tijdzone ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Doorzoek sessies, projecten en opdrachten vanuit één dialoogvenster met tabbladen en beperk sessies tot een project.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Geïntegreerd zoeken"
 }

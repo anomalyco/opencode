@@ -14,7 +14,7 @@ use rune_knobs::Knobs;
 use serde_json::Value;
 use session_view::focus::FocusExt;
 use session_view::palette::Pal;
-use session_view::style::{INSTANT, UI};
+use session_view::style::UI;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -674,7 +674,7 @@ fn default_chip(knobs: &Knobs, p: &Pal, key: &str, label: String, open: bool) ->
     let chip = row().key(key).role("button").label(label).expanded(open).focus_default(p)
         .h(session_view::jump::chip_height())
         .px(10.0).gap(8.0).center_y().radius(knobs.get(&session_view::knobs::CAPSULE_RADIUS)).fill(bg)
-        .box_shadow(far).box_shadow(near).box_shadow(ring).box_shadow(edge).hover_motion(INSTANT, INSTANT);
+        .box_shadow(far).box_shadow(near).box_shadow(ring).box_shadow(edge);
     if open { chip } else { chip.hover(p.hover).press(p.pressed) }
 }
 

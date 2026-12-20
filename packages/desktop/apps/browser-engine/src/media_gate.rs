@@ -243,11 +243,79 @@ pub fn media_gate_script(binding: &str, answer: &str) -> String {
     )
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum BindingPayload {
     Playback { playback: bool },
     Ask { id: u32, audio: bool, video: bool },
+}
+
+// Single-pass map decoder preserving `#[serde(untagged)]` variant order (`Playback`, `Ask`)
+// without monomorphizing Serde's `ContentDeserializer`.
+impl<'de> Deserialize<'de> for BindingPayload {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Field {
+            Playback,
+            Id,
+            Audio,
+            Video,
+            #[serde(other)]
+            Ignore,
+        }
+
+        fn take<'a, A: MapAccess<'a>, T: Deserialize<'a>>(
+            slot: &mut Option<T>,
+            map: &mut A,
+            name: &'static str,
+        ) -> Result<(), A::Error> {
+            if slot.is_some() {
+                return Err(de::Error::duplicate_field(name));
+            }
+            *slot = Some(map.next_value()?);
+            Ok(())
+        }
+
+        struct BindingPayloadVisitor;
+
+        impl<'de> Visitor<'de> for BindingPayloadVisitor {
+            type Value = BindingPayload;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a media gate binding payload object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut playback = None;
+                let mut id = None;
+                let mut audio = None;
+                let mut video = None;
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::Playback => take(&mut playback, &mut map, "playback")?,
+                        Field::Id => take(&mut id, &mut map, "id")?,
+                        Field::Audio => take(&mut audio, &mut map, "audio")?,
+                        Field::Video => take(&mut video, &mut map, "video")?,
+                        Field::Ignore => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                if let Some(playback) = playback {
+                    return Ok(BindingPayload::Playback { playback });
+                }
+                if let (Some(id), Some(audio), Some(video)) = (id, audio, video) {
+                    return Ok(BindingPayload::Ask { id, audio, video });
+                }
+                Err(de::Error::custom(
+                    "data did not match any variant of untagged enum BindingPayload",
+                ))
+            }
+        }
+
+        deserializer.deserialize_map(BindingPayloadVisitor)
+    }
 }
 
 pub struct MediaAsk {

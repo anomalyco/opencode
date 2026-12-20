@@ -22,18 +22,18 @@ use rune::machine::Attempt;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use super::adapter::{
-    health_nudge as nudge, health_poll as poll, health_retry as retry,
-    health_retry_quiet as retry_quiet, health_streaming as streaming,
+    health_nudge as nudge, health_on_visibility as on_visibility, health_poll as poll,
+    health_retry as retry, health_retry_quiet as retry_quiet, health_streaming as streaming,
 };
 use super::host::ServerRuntimeHost;
 
-/// The poll's timer (`TimerStart` / `TimerStop`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The poll's timer (`TimerStart` / `TimerStop`), stored in the shared monotonic clock domain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Timer {
     #[default]
     Stopped,
-    /// The next poll is due at this app clock time.
-    Every { due: f64, interval: f64 },
+    /// The next poll is due at this process-wide monotonic instant.
+    Every { due: rune::time::Instant, interval: std::time::Duration },
 }
 
 /// Per-window armed wake state so `health::poll` schedules each 10 s deadline once per window
@@ -45,23 +45,22 @@ pub(crate) enum HealthWake {
     Armed { due: f64 },
 }
 
+/// Keyed, cancellable per-window wake for periodic 10 s health polling (`"srv_hlth"`).
+const HEALTH_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7372_765f_686c_7468);
+
 pub(crate) static HEALTH_WAKE: opencode_kernel::Slot<std::cell::Cell<HealthWake>> = opencode_kernel::Slot::new();
 
-fn sync_wake(host: &dyn ServerRuntimeHost, want_due: Option<f64>, tx: &mut Tx) {
-    let now = host.clock();
+/// Arms or cancels this window's keyed wake using a real runtime `Tx` and persistent checkout.
+fn sync_wake(host: &dyn ServerRuntimeHost, now: f64, want_due: Option<f64>, tx: &mut Tx) {
     let Some(cell) = host.health_wake_slot() else {
-        if let Some(due) = want_due {
-            tx.wake_at(due);
-        }
+        if let Some(due) = want_due { tx.wake_at_key(HEALTH_WAKE_KEY, due); } else { tx.cancel_wake(HEALTH_WAKE_KEY); }
         return;
     };
     let next = match (cell.get(), want_due) {
-        (_, None) => HealthWake::Idle,
-        (HealthWake::Armed { due: prev }, Some(due)) if prev > now + 1e-6 && prev <= due + 1e-6 => return,
-        (_, Some(due)) => {
-            tx.wake_at(due);
-            HealthWake::Armed { due }
-        }
+        (HealthWake::Idle, None) => return,
+        (HealthWake::Armed { .. }, None) => { tx.cancel_wake(HEALTH_WAKE_KEY); HealthWake::Idle }
+        (HealthWake::Armed { due: prev }, Some(due)) if prev > now + 1e-3 && (prev - due).abs() <= 1e-2 => return,
+        (_, Some(due)) => { tx.wake_at_key(HEALTH_WAKE_KEY, due); HealthWake::Armed { due } }
     };
     cell.set(next);
 }
@@ -87,7 +86,7 @@ enum Answer {
 const INFO_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(750);
 
 #[cfg(target_arch = "wasm32")]
-fn page_hidden() -> bool {
+fn page_hidden(_tx: &Tx) -> bool {
     web_sys::window()
         .and_then(|win| js_sys::Reflect::get(&win, &"document".into()).ok())
         .filter(|v| !v.is_null() && !v.is_undefined())
@@ -97,9 +96,9 @@ fn page_hidden() -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn page_hidden() -> bool {
-    false
-}
+fn page_hidden(tx: &Tx) -> bool { !tx.window_visible() }
+
+struct WindowDemand { id: String, visible: bool, active: ServerKey, multi: bool }
 
 struct Runtime {
     state: health::State,
@@ -127,6 +126,10 @@ struct Runtime {
     version: u64,
     /// Last `(servers::version, server_sources::version, runtime::sidecar_stamp, source_ver, local_server_version)` synced.
     registry_stamp: Option<(u64, u64, u64, u64, u64)>,
+    /// Per-window visibility, checked-out server, and multi-server surface demand (`""` for headless/web).
+    windows: Vec<WindowDemand>,
+    /// Servers that were `!Staged && !stands_down` on the last completed health effect pass.
+    polling_keys: Vec<ServerKey>,
 }
 
 impl Runtime {
@@ -158,6 +161,8 @@ impl Default for Runtime {
             resolved: FxHashSet::default(),
             version: 0,
             registry_stamp: None,
+            windows: Vec::new(),
+            polling_keys: Vec::new(),
         }
     }
 }
@@ -209,7 +214,7 @@ pub(super) fn retry_host(host: &dyn ServerRuntimeHost, tx: &mut Tx) -> Option<u6
         h.waiters += 1;
         (h.waiters, before, health::step(&mut h.state, Event::RetryRequested(h.waiters)))
     });
-    run(host, before, fx, tx);
+    run(host, before, fx, false, tx);
     Some(id)
 }
 
@@ -243,6 +248,84 @@ pub(super) fn streaming_host(host: &dyn ServerRuntimeHost, key: &ServerKey, up: 
     }
     let key = HEALTH.with_borrow(|h| h.resolve(key).clone());
     dispatch(host, Event::Streaming { key, up }, tx);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn remove_window(id: &str) { HEALTH.with_borrow_mut(|h| h.windows.retain(|w| w.id != id)); }
+
+/// Suspends this window's 10 s wake while hidden/minimized/occluded, and checks due polls on show.
+pub(super) fn on_visibility_host(host: &dyn ServerRuntimeHost, shown: bool, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")] if host.launch_waiting() { return; }
+    if host.is_live() { sync_demand_and_timer(host, shown && !page_hidden(tx), tx.clock(), tx); }
+}
+
+fn window_id(host: &dyn ServerRuntimeHost) -> &str {
+    #[cfg(not(target_arch = "wasm32"))] { host.window_id_untracked() }
+    #[cfg(target_arch = "wasm32")] { let _ = host; "" }
+}
+fn watches(w: &[WindowDemand], key: &ServerKey) -> bool { w.iter().any(|x| x.visible && (x.multi || x.active == *key)) }
+fn is_polling(state: &health::State, key: &ServerKey, slot: &health::Slot) -> bool {
+    !matches!(slot, health::Slot::Staged { .. }) && !state.stands_down(key, slot)
+}
+fn window_due(h: &Runtime, visible: bool, raw_active: &ServerKey, multi: bool, now: f64, now_inst: rune::time::Instant) -> Option<f64> {
+    let active = h.resolve(raw_active);
+    match h.timer {
+        Timer::Every { due, .. } if visible && h.state.polling_where(|k| multi || k == active) => Some(now + due.saturating_duration_since(now_inst).as_secs_f64()),
+        _ => None,
+    }
+}
+
+/// Called only from `poll_host` and `on_visibility_host` (persistent checkout, live `Tx`): updates
+/// demand, runs overdue polls or newly-watched nudges, wakes visible siblings on hide, and arms
+/// this window's keyed wake in its own `tx.clock()` domain.
+fn sync_demand_and_timer(host: &dyn ServerRuntimeHost, visible: bool, now: f64, tx: &mut Tx) {
+    let (id, raw_active, now_inst) = (window_id(host), host.checkout().active_untracked(), rune::time::Instant::now());
+    let multi = visible && host.multi_server_health_visible();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut wake_siblings = Vec::new();
+    let (fire_fx, mut next_due) = HEALTH.with_borrow_mut(|h| {
+        #[cfg(not(target_arch = "wasm32"))] let was_visible = h.windows.iter().any(|w| w.id == id && w.visible);
+        let had_visible = h.windows.iter().any(|w| w.visible);
+        let unchanged = {
+            let active = h.resolve(raw_active);
+            h.windows.iter().any(|w| w.id == id && w.visible == visible && w.multi == multi && w.active == *active)
+        };
+        let prev_all = !unchanged && visible && had_visible && h.windows.iter().any(|w| w.visible && w.multi);
+        let prev_keys: Vec<ServerKey> = if !unchanged && visible && had_visible && !prev_all {
+            h.windows.iter().filter(|w| w.visible).map(|w| w.active.clone()).collect()
+        } else { Vec::new() };
+        if !unchanged {
+            let active = h.resolve(raw_active).clone();
+            if let Some(w) = h.windows.iter_mut().find(|w| w.id == id) {
+                (w.visible, w.multi) = (visible, multi);
+                if w.active != active { w.active = active; }
+            } else { h.windows.push(WindowDemand { id: id.to_owned(), visible, active, multi }); }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if was_visible && !visible && matches!(h.timer, Timer::Every { .. }) {
+            wake_siblings.extend(h.windows.iter()
+                .filter(|w| w.id != id && !w.id.is_empty() && w.visible && h.state.polling_where(|k| w.multi || *k == w.active))
+                .map(|w| w.id.clone()));
+        }
+        let due_interval = match h.timer { Timer::Every { due, interval } if visible && due <= now_inst => Some(interval), _ => None };
+        let due_ready = due_interval.filter(|_| h.state.polling_where(|k| watches(&h.windows, k)));
+        let nudge = due_interval.is_none() && visible && !unchanged && had_visible && !prev_all && matches!(h.timer, Timer::Every { .. });
+        let fire_fx = if due_ready.is_some() || nudge {
+            let prev = shown(h);
+            if let Some(interval) = due_ready { h.timer = Timer::Every { due: now_inst + interval, interval }; }
+            let windows = &h.windows;
+            let fx = h.state.poll_due_where(|k| watches(windows, k) && (due_ready.is_some() || !prev_keys.contains(k)));
+            (!fx.is_empty()).then_some((prev, fx))
+        } else { None };
+        (fire_fx, window_due(h, visible, raw_active, multi, now, now_inst))
+    });
+    if let Some((prev, fx)) = fire_fx {
+        run(host, prev, fx, true, tx);
+        next_due = HEALTH.with_borrow(|h| window_due(h, visible, raw_active, multi, now, rune::time::Instant::now()));
+    }
+    sync_wake(host, now, next_due, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    for sib in wake_siblings { host.wake_window_by_id(&sib); }
 }
 
 /// Whether `retry` caller `id`'s probes have all answered (it's forgotten once asked).
@@ -315,7 +398,7 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
         HEALTH.with_borrow_mut(|h| sync_entries(h, entries, reg_stamp, true))
     };
     if let Some((prev, fx)) = synced {
-        run(host, prev, fx, tx);
+        run(host, prev, fx, true, tx);
     }
     let answers: Vec<Answer> = if HEALTH.with_borrow(|h| h.has_answers.swap(false, Ordering::AcqRel)) {
         HEALTH.with_borrow(|h| h.answers.1.try_iter().collect())
@@ -367,7 +450,6 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
             if let Some(version) = version {
                 host.observe_sidecar_healthy(pid, version, notice_gen);
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if !was_healthy {
                 host.retry_sidecar_plugins_if_failed(&key);
             }
@@ -382,7 +464,7 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
             let entries = super::registry::list_host(host);
             let stamp = registry_stamp(host);
             if let Some((prev, fx)) = HEALTH.with_borrow_mut(|h| sync_entries(h, entries, stamp, false)) {
-                run(host, prev, fx, tx);
+                run(host, prev, fx, true, tx);
             }
             continue;
         }
@@ -400,57 +482,26 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
                 h.recent.insert(auth, (result.clone(), now + INFO_CACHE_TTL));
             }
         });
-        dispatch(host, Event::ProbeSettled { key, attempt, result }, tx);
+        dispatch_in(host, Event::ProbeSettled { key, attempt, result }, true, tx);
     }
-    let due = HEALTH.with_borrow(|h| match h.timer {
-        Timer::Every { due, .. } => Some(due),
-        Timer::Stopped => None,
-    });
-    if let Some(due) = due {
-        // Suspend periodic 10 s `/api/info` polling while the browser tab is hidden; resume as
-        // soon as the tab becomes visible again.
-        if page_hidden() {
-            sync_wake(host, None, tx);
-        } else {
-            let now = host.clock();
-            if due <= now {
-                let (prev, fx) = HEALTH.with_borrow_mut(|h| {
-                    let prev = shown(h);
-                    if let Timer::Every { interval, .. } = h.timer {
-                        h.timer = Timer::Every { due: now + interval, interval };
-                    }
-                    (prev, health::step(&mut h.state, Event::PollDue))
-                });
-                run(host, prev, fx, tx);
-            }
-            let next_due = HEALTH.with_borrow(|h| match h.timer {
-                Timer::Every { due, .. } => Some(due),
-                Timer::Stopped => None,
-            });
-            sync_wake(host, next_due, tx);
-        }
-    } else {
-        sync_wake(host, None, tx);
-    }
+    sync_demand_and_timer(host, !page_hidden(tx), tx.clock(), tx);
     let health_changed = version() != before;
     host.poll_dialog(tx) || health_changed
 }
 
 type Shown = Vec<(ServerKey, Health, Option<String>)>;
 
-fn dispatch(host: &dyn ServerRuntimeHost, event: Event, tx: &mut Tx) {
-    let (before, fx) = HEALTH.with_borrow_mut(|h| {
-        let before = shown(h);
-        (before, health::step(&mut h.state, event))
-    });
-    run(host, before, fx, tx);
+fn dispatch(host: &dyn ServerRuntimeHost, event: Event, tx: &mut Tx) { dispatch_in(host, event, false, tx); }
+
+fn dispatch_in(host: &dyn ServerRuntimeHost, event: Event, in_sync: bool, tx: &mut Tx) {
+    let (before, fx) = HEALTH.with_borrow_mut(|h| (shown(h), health::step(&mut h.state, event)));
+    run(host, before, fx, in_sync, tx);
 }
 
-fn run(host: &dyn ServerRuntimeHost, before: Shown, fx: rune::machine::Effects<Effect>, tx: &mut Tx) {
+fn run(host: &dyn ServerRuntimeHost, before: Shown, fx: rune::machine::Effects<Effect>, in_sync: bool, tx: &mut Tx) {
     // Only what rows show moves the version and asks for a frame: an answer that says what the
     // last one did (an unreachable server's every 10 s) changes nothing on screen.
-    let mut changed = false;
-    let mut known = Vec::new();
+    let (mut changed, mut timer_changed, mut known) = (false, false, Vec::new());
     for effect in fx {
         match effect {
             Effect::Probe { key, attempt, .. } => {
@@ -484,28 +535,51 @@ fn run(host: &dyn ServerRuntimeHost, before: Shown, fx: rune::machine::Effects<E
                 }
             }
             Effect::TimerStart { interval_ms } => {
-                let interval = interval_ms as f64 / 1000.0;
-                let due = host.clock() + interval;
-                HEALTH.with_borrow_mut(|h| h.timer = Timer::Every { due, interval });
-                sync_wake(host, (!page_hidden()).then_some(due), tx);
+                let interval = std::time::Duration::from_millis(interval_ms);
+                HEALTH.with_borrow_mut(|h| h.timer = Timer::Every { due: rune::time::Instant::now() + interval, interval });
+                timer_changed = true;
             }
-            Effect::TimerStop => {
-                HEALTH.with_borrow_mut(|h| h.timer = Timer::Stopped);
-                sync_wake(host, None, tx);
-            }
+            Effect::TimerStop => { HEALTH.with_borrow_mut(|h| h.timer = Timer::Stopped); timer_changed = true; }
             Effect::ResolveWaiters(ids) => {
                 HEALTH.with_borrow_mut(|h| h.resolved.extend(ids));
                 changed = true;
             }
         }
     }
+    // Never mutate `HEALTH_WAKE` or read `host.checkout()` here: callers may pass `Tx::default()`
+    // or run inside a temporary parked checkout. Wake affected visible windows to re-sync instead.
+    let (self_id, mut wake_self) = (window_id(host), false);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut wake_others = Vec::new();
+    HEALTH.with_borrow_mut(|h| {
+        let any_changed = timer_changed
+            || h.state.entries.iter().any(|(k, s)| is_polling(&h.state, k, s) && !h.polling_keys.contains(k))
+            || h.polling_keys.iter().any(|k| !h.state.get(k).is_some_and(|s| is_polling(&h.state, k, s)));
+        if !any_changed { return; }
+        let prev_polling = std::mem::take(&mut h.polling_keys);
+        h.polling_keys = h.state.entries.iter().filter(|(k, s)| is_polling(&h.state, k, s)).map(|(k, _)| k.clone()).collect();
+        for w in &h.windows {
+            if !w.visible { continue; }
+            let watches_w = |k: &ServerKey| w.multi || *k == w.active;
+            let cares = (timer_changed && h.polling_keys.iter().any(|k| watches_w(k)))
+                || h.polling_keys.iter().any(|k| watches_w(k) && !prev_polling.contains(k))
+                || prev_polling.iter().any(|k| watches_w(k) && !h.polling_keys.contains(k));
+            if !cares { continue; }
+            if w.id == self_id { wake_self |= !in_sync; }
+            #[cfg(not(target_arch = "wasm32"))]
+            if w.id != self_id && !w.id.is_empty() { wake_others.push(w.id.clone()); }
+        }
+    });
+    if wake_self && let Some(waker) = host.inbox_or_window_waker() { waker(); }
+    #[cfg(not(target_arch = "wasm32"))]
+    for id in wake_others { host.wake_window_by_id(&id); }
     changed |= HEALTH.with_borrow(shown) != before;
     if changed {
         HEALTH.with_borrow_mut(|h| h.version += 1);
         tx.instant();
     }
     for (key, attempt, result) in known {
-        dispatch(host, Event::ProbeSettled { key, attempt, result }, tx);
+        dispatch_in(host, Event::ProbeSettled { key, attempt, result }, in_sync, tx);
     }
 }
 

@@ -8,7 +8,7 @@ use super::{Call, file_name, files_count, relative};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, TOOL_CODE, UI, arrow, readable};
+use crate::style::{TOOL_CODE, UI, arrow, readable};
 
 /// The card of failed call `c` in session `session`, among a turn's rows: its 24 pt trigger
 /// (`tool-error-card.css`) in a 28 pt line, the rest of the 12 pt between Desktop's tool rows
@@ -23,11 +23,17 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     card_in(s, p, session, c, default_open, line_h, 0.0)
 }
 
+#[inline]
 pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, default_open: bool, line_h: f32, inset: f32) -> El {
+    card_in_ops(s, p, session, c, default_open, line_h, inset)
+}
+
+#[inline(never)]
+fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, default_open: bool, line_h: f32, inset: f32) -> El {
     let k = super::key(c.id);
-    let open = crate::disclosure::is_open(s, &k, default_open);
+    let open = s.is_open(&k, default_open);
     // A fold springing shut keeps its body mounted under the row's clip until it lands.
-    let shutting = !open && crate::disclosure::is_shutting(s, &k);
+    let shutting = !open && s.is_shutting(&k);
     let raw = c.summary().error().unwrap_or("");
     let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim().to_owned();
     let id = format!("tool-{}", c.id);
@@ -35,13 +41,13 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
     let shell = matches!(c.name, "shell" | "bash");
     let sub_font = if shell { TOOL_CODE } else { UI.features("\"tnum\"") };
     let sub = subtitle(s, session, c);
-    let code = super::source_execute_code_action(s, p, session, c);
+    let code = s.source_execute_code_action(p, session, c);
     // Measured as the shut row lays it out: a subtitle it can't show whole moves into the body.
     let clipped = sub.as_deref().is_some_and(|t| {
         t.contains('\n') || {
             let action = if code.is_some() { 26.0 } else { 0.0 };
             let needed = inset + trigger_width(&title, Some(t), sub_font) + super::codemode::repeat_width(c.summary().repeat_count()) + action;
-            super::lists::column_below(s, session, needed)
+            s.column_below(session, needed)
         }
     });
     // A failed call reads like the other rows (`timeline-next/tools/error-card.tsx`,
@@ -72,9 +78,9 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
         .label(opencode_i18n::t!("rune.tool.failed", tool = title))
         .expanded(open)
         .radius(4.0)
-        .focus_default(p)
-        .hover_motion(INSTANT, INSTANT)
-        .on_press(crate::disclosure::set::<S>(k.clone(), default_open, id.clone()))
+        .focus_default(p);
+    let button = s
+        .attach_toggle(button, k.clone(), default_open, id.clone())
         .child(words)
         .child(el().key("arrow").size(14.0, 14.0).ml(6.0).center().child(arrow(p, open).color(p.faint)));
     let actions: Vec<El> = code
@@ -90,12 +96,7 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
         return card;
     }
     let copy_key = format!("copy-tool-{}-error", c.id);
-    let glyph = crate::copied::glyph_of(s, &copy_key, 16.0, p.text, &rune_theme_opencode::icons::COPY);
-    let copy = crate::copied::icon_button::<S>(
-        p, "copy", copy_key.clone(), crate::copied::is_copied(s, &copy_key),
-        opencode_i18n::t!("ui.toolErrorCard.copyError"), false, glyph, cleaned.clone(),
-    );
-    let copy = crate::style::hover_reveal(copy);
+    let copy = crate::style::hover_reveal(s.copy_button(p, copy_key, cleaned.clone()));
     // `tool-error-card.css:151-172`: a selection in the content is state-bg-danger under text-base,
     // the window active or not.
     let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
@@ -106,16 +107,16 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
         // `tool-error-card-subtitle`: a plain `overflow-y: auto` box's bar (`tool-error-card.css:117-122`).
         let full = col().w_full().max_h(super::console::MAX_H).mb(4.0);
         let words = readable(p, text(t).font(if shell { TOOL_CODE } else { UI.lh(20.0) }).color(p.muted).wrap_anywhere()).selection_style(picked).w_full();
-        content = content.child(crate::scroller::scroller("subtitle-full").build::<S>(p, full, words));
+        content = content.child(s.scroll_subtitle(p, full, words));
     }
     let report = if c.summary().from_execute() {
-        super::execute::error_report::<S>(p, &cleaned)
+        s.execute_error_report(p, &cleaned)
     } else {
         readable(p, text(cleaned).font(UI.lh(20.0)).color(p.danger).wrap_anywhere()).selection_style(picked).w_full()
     };
     content = content.child(report).child(copy.pin(None, Some(0.0), Some(0.0), None));
     // The error hangs from the nested line like any other row's content; clicking the rail collapses it.
-    let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, crate::style::NESTED_GAP, content, crate::disclosure::collapse::<S>(k, default_open, id)));
+    let body = s.reveal_body(p, content, k, default_open, id);
     // Shutting, the error's height drops now so its row springs at once, its words still
     // painted under the row's clip until the fold lands.
     card.child(crate::disclosure::body_slot(body, shutting))
@@ -129,17 +130,45 @@ fn trigger_width(title: &str, sub: Option<&str>, font: rune::TextStyle) -> f32 {
 }
 
 mod ops {
+    use rune::El;
+
+    use super::Call;
     use crate::TimelineHost;
+    use crate::palette::Pal;
 
     pub(super) trait ErrorOps: 'static {
         fn session_directory(&self, session: &str) -> Option<&str>;
+        fn is_open(&self, key: &str, default_open: bool) -> bool;
+        fn is_shutting(&self, key: &str) -> bool;
+        fn source_execute_code_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El>;
+        fn column_below(&self, session: &str, needed: f32) -> bool;
+        fn attach_toggle(&self, btn: El, key: String, default_open: bool, id: String) -> El;
+        fn tool_row_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El>;
+        fn copy_button(&self, p: &Pal, copy_key: String, cleaned: String) -> El;
+        fn scroll_subtitle(&self, p: &Pal, full: El, words: El) -> El;
+        fn execute_error_report(&self, p: &Pal, cleaned: &str) -> El;
+        fn reveal_body(&self, p: &Pal, content: El, key: String, default_open: bool, id: String) -> El;
     }
 
     const _: Option<&dyn ErrorOps> = None;
 
     impl<S: TimelineHost> ErrorOps for S {
-        fn session_directory(&self, session: &str) -> Option<&str> {
-            <S as TimelineHost>::session_directory(self, session)
+        fn session_directory(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_directory(self, session) }
+        fn is_open(&self, key: &str, default_open: bool) -> bool { crate::disclosure::is_open(self, key, default_open) }
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn source_execute_code_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> { super::super::source_execute_code_action(self, p, session, c) }
+        fn column_below(&self, session: &str, needed: f32) -> bool { super::super::lists::column_below(self, session, needed) }
+        fn attach_toggle(&self, btn: El, key: String, default_open: bool, id: String) -> El { btn.on_press(crate::disclosure::set::<S>(key, default_open, id)) }
+        fn tool_row_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> { <S as TimelineHost>::tool_row_action(self, p, session, c) }
+        fn copy_button(&self, p: &Pal, copy_key: String, cleaned: String) -> El {
+            let glyph = crate::copied::glyph_of(self, &copy_key, 16.0, p.text, &rune_theme_opencode::icons::COPY);
+            let copied = crate::copied::is_copied(self, &copy_key);
+            crate::copied::icon_button::<S>(p, "copy", copy_key, copied, opencode_i18n::t!("ui.toolErrorCard.copyError"), false, glyph, cleaned)
+        }
+        fn scroll_subtitle(&self, p: &Pal, full: El, words: El) -> El { crate::scroller::scroller("subtitle-full").build::<S>(p, full, words) }
+        fn execute_error_report(&self, p: &Pal, cleaned: &str) -> El { super::super::execute::error_report::<S>(p, cleaned) }
+        fn reveal_body(&self, p: &Pal, content: El, key: String, default_open: bool, id: String) -> El {
+            crate::disclosure::reveal(<S as TimelineHost>::knobs(self), crate::style::nested_collapsible(p, crate::style::NESTED_GAP, content, crate::disclosure::collapse::<S>(key, default_open, id)))
         }
     }
 }

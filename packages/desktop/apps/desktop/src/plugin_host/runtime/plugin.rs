@@ -36,6 +36,8 @@ pub struct Half {
     pub options: RefCell<Arc<serde_json::Value>>,
     /// Optional provenance label (e.g. npm package name/version) shown in trust UI and Settings.
     pub provenance: RefCell<Option<String>>,
+    /// Originating server key for remote package plugins (None for local or built-in plugins).
+    pub server: Option<Arc<str>>,
     /// Ownership token tracked by process-wide services (`askpass`) to prune entries when dropped.
     pub token: Rc<()>,
     /// A migrated bundled half explicitly invalidates its surfaces; other 1.0 plugins keep the implicit redraw.
@@ -282,6 +284,7 @@ impl Half {
         capabilities: CapabilitySet,
         options: Arc<serde_json::Value>,
         provenance: Option<String>,
+        server: Option<Arc<str>>,
     ) -> Rc<Half> {
         Rc::new(Half {
             instance_id: NEXT_HALF_INSTANCE.fetch_add(1, Ordering::Relaxed),
@@ -291,6 +294,7 @@ impl Half {
             capabilities: Cell::new(capabilities),
             options: RefCell::new(options),
             provenance: RefCell::new(provenance),
+            server,
             token: Rc::new(()),
             owns_redraw: super::redraw::explicit(tier, id),
             made: RefCell::default(),

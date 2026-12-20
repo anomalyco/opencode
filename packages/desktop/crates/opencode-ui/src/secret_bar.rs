@@ -5,7 +5,7 @@
 use opencode_i18n::t;
 use opencode_kit::model::{EnvSecretScope, is_valid_secret_name, normalize_secret_name};
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{ButtonVariant, ControlSize, Select, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Select, TextInput};
 use rune_theme_opencode::icons as ic;
 
 use crate::focus::FocusExt;
@@ -370,127 +370,118 @@ fn finish_bar(p: &Pal, key_prefix: &str, bar: &BarState, submit_live: bool, part
     out
 }
 
-/// Renders `InlineSecretBar` (`inline-secret-bar.tsx`, `inline-secret.css`).
-#[allow(clippy::too_many_arguments)]
-pub fn view<H: PopupHost + 'static>(
-    s: &H,
-    p: &Pal,
-    key_prefix: &'static str,
-    bar: &BarState,
-    projects: &[ProjectOption],
+trait SecretBarOps {
+    fn popup_open_at(&self, anchor: &str) -> bool;
+    fn wire_name(&self, input: TextInput) -> TextInput;
+    fn wire_value(&self, input: TextInput) -> TextInput;
+    fn wire_eye(&self, btn: El) -> El;
+    fn wire_scope(&self, btn: El) -> El;
+    fn wire_project(&self, trigger: El, spec: ProjectPickerSpec) -> El;
+    fn wire_submit(&self, btn: Button, submit_live: bool) -> Button;
+    fn wire_close(&self, btn: El) -> El;
+}
+
+const _: Option<&dyn SecretBarOps> = None;
+
+struct HostSecretBar<'a, H> {
+    host: &'a H,
     get_mut: fn(&mut H) -> Option<&mut BarState>,
     on_submit: fn(&mut H, &mut Tx),
     on_cancel: fn(&mut H, &mut Tx),
-) -> El {
-    let rotate = bar.is_rotate();
-    let can_project = bar.can_project(projects);
-    let busy = bar.busy;
-    let has_error = bar.error.is_some();
-    let k = kit(p);
-    let cancel = move |s: &mut H, tx: &mut Tx| {
-        if let Some(b) = get_mut(s) {
-            b.clear_secret();
-        }
-        on_cancel(s, tx);
-    };
-    let on_escape = move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-        if ev.key == Key::Escape {
-            cancel(s, tx);
-            return true;
-        }
-        false
-    };
+}
 
-    let name_el = TextInput::new(&bar.name)
-        .placeholder("ELEVENLABS_API_KEY")
-        .label(t!("settings.secrets.field.name.label"))
-        .spellcheck(false)
-        .width(Some(170.0))
-        .height(26.0)
-        .plain()
-        .text_style(NAME_INPUT)
-        .selection_style(p.field_selection)
-        .disabled(rotate || busy)
-        .on_edit_opt(move |s: &mut H| get_mut(s).map(|b| &mut b.name))
-        .on_change(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            if let Some(b) = get_mut(s) {
-                b.name.text.make_ascii_uppercase();
-                b.error = None;
-            }
-        })
-        .on_key(on_escape)
-        .on_submit(move |s: &mut H, tx: &mut Tx| on_submit(s, tx))
-        .build(&k);
+fn cancel_bar<H>(
+    s: &mut H,
+    tx: &mut Tx,
+    get_mut: fn(&mut H) -> Option<&mut BarState>,
+    on_cancel: fn(&mut H, &mut Tx),
+) {
+    if let Some(b) = get_mut(s) {
+        b.clear_secret();
+    }
+    on_cancel(s, tx);
+}
 
-    let mut value_input = TextInput::new(&bar.value)
-        .placeholder(t!("settings.secrets.field.value.placeholder"))
-        .label(t!("settings.secrets.field.value.label"))
-        .spellcheck(false)
-        .width(None)
-        .height(26.0)
-        .plain()
-        .text_style(VALUE_INPUT)
-        .selection_style(p.field_selection)
-        .disabled(busy)
-        .invalid(has_error)
-        .on_edit_opt(move |s: &mut H| get_mut(s).map(|b| &mut b.value))
-        .on_change(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            if let Some(b) = get_mut(s) {
-                b.error = None;
-            }
-        })
-        .on_key(on_escape)
-        .on_submit(move |s: &mut H, tx: &mut Tx| on_submit(s, tx));
-    if !bar.revealed {
-        value_input = value_input.secure();
+fn escape_bar<H>(
+    s: &mut H,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    get_mut: fn(&mut H) -> Option<&mut BarState>,
+    on_cancel: fn(&mut H, &mut Tx),
+) -> bool {
+    if ev.key == Key::Escape {
+        cancel_bar(s, tx, get_mut, on_cancel);
+        return true;
     }
-    if let Some(msg) = &bar.error {
-        value_input = value_input.description(msg.as_str());
-    }
-    let mut value_el = value_input.build(&k);
-    if has_error {
-        value_el = value_el.described_by(format!("{key_prefix}-error"));
+    false
+}
+
+impl<H: PopupHost + 'static> SecretBarOps for HostSecretBar<'_, H> {
+    fn popup_open_at(&self, anchor: &str) -> bool {
+        self.host.popup().open_at(anchor)
     }
 
-    let eye = eye_btn_shell(p, key_prefix, bar.revealed).on_press(move |s: &mut H, tx: &mut Tx| {
-        tx.instant();
-        if let Some(b) = get_mut(s) {
-            b.revealed = !b.revealed;
-        }
-    });
-
-    let scope_btn = (can_project || rotate).then(|| {
-        let (btn, interactive) = scope_btn_shell(p, key_prefix, bar, can_project, rotate);
-        if interactive {
-            btn.on_press(move |s: &mut H, tx: &mut Tx| {
+    fn wire_name(&self, input: TextInput) -> TextInput {
+        let (get_mut, on_submit, on_cancel) = (self.get_mut, self.on_submit, self.on_cancel);
+        input
+            .on_edit_opt(move |s: &mut H| get_mut(s).map(|b| &mut b.name))
+            .on_change(move |s: &mut H, tx: &mut Tx| {
                 tx.instant();
                 if let Some(b) = get_mut(s) {
-                    b.scope = if b.scope == EnvSecretScope::Project {
-                        EnvSecretScope::Global
-                    } else {
-                        EnvSecretScope::Project
-                    };
+                    b.name.text.make_ascii_uppercase();
+                    b.error = None;
                 }
             })
-        } else {
-            btn
-        }
-    });
+            .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+                escape_bar(s, ev, tx, get_mut, on_cancel)
+            })
+            .on_submit(on_submit)
+    }
 
-    let project_picker = project_picker_spec(key_prefix, bar, projects).map(|spec| {
-        let open = s.popup().open_at(&spec.anchor);
+    fn wire_value(&self, input: TextInput) -> TextInput {
+        let (get_mut, on_submit, on_cancel) = (self.get_mut, self.on_submit, self.on_cancel);
+        input
+            .on_edit_opt(move |s: &mut H| get_mut(s).map(|b| &mut b.value))
+            .on_change(move |s: &mut H, tx: &mut Tx| {
+                tx.instant();
+                if let Some(b) = get_mut(s) {
+                    b.error = None;
+                }
+            })
+            .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+                escape_bar(s, ev, tx, get_mut, on_cancel)
+            })
+            .on_submit(on_submit)
+    }
+
+    fn wire_eye(&self, btn: El) -> El {
+        let get_mut = self.get_mut;
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            if let Some(b) = get_mut(s) {
+                b.revealed = !b.revealed;
+            }
+        })
+    }
+
+    fn wire_scope(&self, btn: El) -> El {
+        let get_mut = self.get_mut;
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            if let Some(b) = get_mut(s) {
+                b.scope = if b.scope == EnvSecretScope::Project {
+                    EnvSecretScope::Global
+                } else {
+                    EnvSecretScope::Project
+                };
+            }
+        })
+    }
+
+    fn wire_project(&self, trigger: El, spec: ProjectPickerSpec) -> El {
+        let get_mut = self.get_mut;
         let anchor_key = spec.anchor.clone();
-        Select::new(
-            format!("{key_prefix}-project"),
-            &[spec.current_label.as_str()],
-        )
-        .current(Some(&spec.current_label))
-        .label(t!("settings.secrets.field.project.label"))
-        .open(open)
-        .trigger(&k)
-        .menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
+        trigger.menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
             let menu = Menu::picker(
                 t!("settings.secrets.field.project.label"),
                 spec.options.clone(),
@@ -512,6 +503,94 @@ pub fn view<H: PopupHost + 'static>(
                 },
             );
         })
+    }
+
+    fn wire_submit(&self, btn: Button, submit_live: bool) -> Button {
+        let on_submit = self.on_submit;
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            if submit_live {
+                on_submit(s, tx);
+            }
+        })
+    }
+
+    fn wire_close(&self, btn: El) -> El {
+        let (get_mut, on_cancel) = (self.get_mut, self.on_cancel);
+        btn.on_press(move |s: &mut H, tx: &mut Tx| cancel_bar(s, tx, get_mut, on_cancel))
+    }
+}
+
+#[inline(never)]
+fn view_inner(
+    p: &Pal,
+    key_prefix: &'static str,
+    bar: &BarState,
+    projects: &[ProjectOption],
+    ops: &dyn SecretBarOps,
+) -> El {
+    let rotate = bar.is_rotate();
+    let can_project = bar.can_project(projects);
+    let busy = bar.busy;
+    let has_error = bar.error.is_some();
+    let k = kit(p);
+
+    let name_el = ops
+        .wire_name(
+            TextInput::new(&bar.name)
+                .placeholder("ELEVENLABS_API_KEY")
+                .label(t!("settings.secrets.field.name.label"))
+                .spellcheck(false)
+                .width(Some(170.0))
+                .height(26.0)
+                .plain()
+                .text_style(NAME_INPUT)
+                .selection_style(p.field_selection)
+                .disabled(rotate || busy),
+        )
+        .build(&k);
+
+    let mut value_input = ops.wire_value(
+        TextInput::new(&bar.value)
+            .placeholder(t!("settings.secrets.field.value.placeholder"))
+            .label(t!("settings.secrets.field.value.label"))
+            .spellcheck(false)
+            .width(None)
+            .height(26.0)
+            .plain()
+            .text_style(VALUE_INPUT)
+            .selection_style(p.field_selection)
+            .disabled(busy)
+            .invalid(has_error),
+    );
+    if !bar.revealed {
+        value_input = value_input.secure();
+    }
+    if let Some(msg) = &bar.error {
+        value_input = value_input.description(msg.as_str());
+    }
+    let mut value_el = value_input.build(&k);
+    if has_error {
+        value_el = value_el.described_by(format!("{key_prefix}-error"));
+    }
+
+    let eye = ops.wire_eye(eye_btn_shell(p, key_prefix, bar.revealed));
+
+    let scope_btn = (can_project || rotate).then(|| {
+        let (btn, interactive) = scope_btn_shell(p, key_prefix, bar, can_project, rotate);
+        if interactive { ops.wire_scope(btn) } else { btn }
+    });
+
+    let project_picker = project_picker_spec(key_prefix, bar, projects).map(|spec| {
+        let open = ops.popup_open_at(&spec.anchor);
+        let trigger = Select::new(
+            format!("{key_prefix}-project"),
+            &[spec.current_label.as_str()],
+        )
+        .current(Some(&spec.current_label))
+        .label(t!("settings.secrets.field.project.label"))
+        .open(open)
+        .trigger(&k);
+        ops.wire_project(trigger, spec)
     });
 
     let submit_live = !busy && !bar.name.text.trim().is_empty() && !bar.value.text.is_empty();
@@ -520,19 +599,19 @@ pub fn view<H: PopupHost + 'static>(
     } else {
         t!("common.save")
     };
-    let submit_btn = widgets::button(submit_label, ButtonVariant::Contrast)
-        .control_size(ControlSize::Small)
-        .disabled(!submit_live)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            if submit_live {
-                on_submit(s, tx);
-            }
-        })
+    let submit_btn = ops
+        .wire_submit(
+            widgets::button(submit_label, ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .disabled(!submit_live),
+            submit_live,
+        )
         .build(&k);
 
-    let close_btn = icon_btn_shell(p, key_prefix, "close", &ic::XMARK_SMALL)
-        .label_static(t!("common.cancel"))
-        .on_press(cancel);
+    let close_btn = ops.wire_close(
+        icon_btn_shell(p, key_prefix, "close", &ic::XMARK_SMALL)
+            .label_static(t!("common.cancel")),
+    );
 
     finish_bar(
         p,
@@ -549,4 +628,20 @@ pub fn view<H: PopupHost + 'static>(
             close_btn,
         },
     )
+}
+
+/// Renders `InlineSecretBar` (`inline-secret-bar.tsx`, `inline-secret.css`).
+#[allow(clippy::too_many_arguments)]
+pub fn view<H: PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    key_prefix: &'static str,
+    bar: &BarState,
+    projects: &[ProjectOption],
+    get_mut: fn(&mut H) -> Option<&mut BarState>,
+    on_submit: fn(&mut H, &mut Tx),
+    on_cancel: fn(&mut H, &mut Tx),
+) -> El {
+    let ops = HostSecretBar { host: s, get_mut, on_submit, on_cancel };
+    view_inner(p, key_prefix, bar, projects, &ops)
 }

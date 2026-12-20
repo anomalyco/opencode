@@ -1,5 +1,6 @@
 //! ⌘K, ⇧⌘P, ⌘P, ⇧⌘F, ⌘O and ⇧⌘O — Desktop's "Search everything" command/file/session palette
-//! (`shell/commands/{dialog,palette,search}.ts(x)`), shared root-session search index, and
+//! (`shell/commands/{dialog,palette,search}.ts(x)`) as one Search dialog, each mode a type tab
+//! under its field (`tabs.rs`); the shared root-session search index; and the
 //! project/worktree/branch location switcher (`new-session/location/dialog.tsx`).
 //!
 //! All crate entrypoints operate on non-generic `&dyn SwitcherHost` / `&mut dyn SwitcherHost`
@@ -16,11 +17,13 @@ mod order;
 pub mod poll;
 pub mod project;
 mod quick_open;
+mod scope;
 mod search;
 pub mod search_index;
 pub mod servers;
 mod session_index;
 pub mod shown;
+mod tabs;
 mod unarchive;
 pub mod view;
 
@@ -89,7 +92,8 @@ pub enum SwitcherMode {
     /// The Inbox's Archived button: archived sessions, each restored as it opens
     /// (`DialogSessionSearch archived`).
     Archived,
-    /// ⌘O: session search with projects ahead of its sessions (`DialogSessionSearch projects`).
+    /// ⌘O: every server's projects (`DialogSessionSearch projects`, without its sessions, which
+    /// have a tab of their own).
     QuickOpen,
 }
 
@@ -166,6 +170,9 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn settings_open(&self) -> bool { false }
     fn is_stage(&self) -> bool { false }
     fn home_search_active(&self) -> bool { false }
+    /// Experimental › Unified search: one Search dialog with type tabs, a typed project filter and
+    /// project drill-in (`tabs.rs`, `scope.rs`). Off, the palette's modes are separate dialogs.
+    fn unified_search(&self) -> bool { false }
     fn view_runs(&self) -> u64 { 2 }
     /// Shared peer waker for multi-window session index builds (defaults to [`opencode_kernel::AppEnv::waker`]).
     fn peer_waker(&self) -> Option<Waker> { self.waker() }
@@ -185,7 +192,8 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     /// Snapshots of other visible servers when opening cross-server Sessions or Archived search.
     fn remote_server_seeds(&mut self, _archived: bool) -> Vec<RemoteSeed> { Vec::new() }
     /// Shared zero-clone snapshots of other visible servers when opening cross-server search.
-    /// `include_used_projects` is true only for Quick Open (`⌘O`).
+    /// `include_used_projects` is true for the Projects tab (`⌘O`) and Search everything, which
+    /// list projects.
     fn shared_remote_server_seeds(&mut self, archived: bool, _include_used_projects: bool) -> Vec<SharedRemoteSeed> {
         self.remote_server_seeds(archived).into_iter().map(SharedRemoteSeed::from).collect()
     }
@@ -353,6 +361,8 @@ pub struct Switcher {
     pub phase: SwitcherPhase,
     pub mode: SwitcherMode,
     pub search: TextEdit,
+    /// The project the session tabs are narrowed to (`scope.rs`), kept from tab to tab.
+    pub(crate) filter: Option<scope::ProjectFilter>,
     /// The lit row: the first until the keys or the pointer choose one, and the first again
     /// for each new query (`SearchList`).
     pub(crate) active: Highlight,

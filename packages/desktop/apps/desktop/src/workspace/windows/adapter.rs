@@ -73,6 +73,7 @@ fn scale_arg() -> Option<f32> {
 fn on_window_removed(id: &str) {
     OPEN_APPS.with(|a| a.borrow_mut().retain(|(k, _)| k != id));
     pages::remove_window(id);
+    crate::servers::health::remove_window(id);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

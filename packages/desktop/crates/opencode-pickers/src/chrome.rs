@@ -24,7 +24,6 @@ pub(crate) fn ghost_with(p: &Pal, key: &str, label: El, chevron: bool, open: boo
         .radius(6.0)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .focus_inset(p)
         .child(label)
         .children(room.then(|| {

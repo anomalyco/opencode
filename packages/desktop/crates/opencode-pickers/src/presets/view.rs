@@ -10,7 +10,8 @@ use opencode_ui::popover as pop;
 use opencode_ui::style::UI;
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
-use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset, entries};
+use super::actions::ops as preset_ops;
+use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset};
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
 use crate::{Kind, PickerHost, menu};
 
@@ -102,21 +103,39 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let item = current_model(s).filter(|_| pk.is_model_available(&sel));
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
+    let show_go = crate::go_badge::is_go(item.map_or(sel.provider.as_str(), Model::provider));
+    let variant = cur.as_ref().and_then(|c| c.variant.as_deref());
+    let speed = item.zip(cur.as_ref().and_then(|c| c.speed.as_deref()));
+    let account = item.and_then(trigger_account);
+    let has_trailing = variant.is_some() || speed.is_some() || (chevron && account.is_some());
     let mut current = name.trim().to_owned();
     let mut words = row().key("preset-trigger-words").shrink().min_w(0.0).gap(6.0).center_y();
-    words = words.child(text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade());
-    if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
+    let name_el = text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade();
+    // Wrap without a gap so `words`'s 6 pt gap does not double `go_badge::BEFORE`.
+    let name_el = if show_go {
+        row()
+            .key("model-go")
+            .shrink()
+            .min_w(0.0)
+            .center_y()
+            .child(name_el)
+            .child(crate::go_badge::badge(p, chevron && !has_trailing))
+    } else {
+        name_el
+    };
+    words = words.child(name_el);
+    if let Some(variant) = variant {
         let label = effort_label(variant);
         crate::view::push_label_part(&mut current, &label);
         words = words.child(text(label).key("preset-variant").font(BUTTON).color(effort_ink(p)));
     }
-    if let (Some(item), Some(sp)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
+    if let Some((item, sp)) = speed {
         let offered = pk.speeds_for(&item.key);
         crate::view::push_label_part(&mut current, &speed_name(Some(sp)));
         words = words.child(speed_mark(p, sp, &offered));
     }
     // Fold the account with the chevron before the model name has to truncate.
-    if chevron && let Some(account) = item.and_then(trigger_account) {
+    if chevron && let Some(account) = account {
         crate::view::push_label_part(&mut current, account);
         words = words
             .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
@@ -159,27 +178,121 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
     let item = current_model(s).filter(|_| pk.is_model_available(&sel));
     let cur = item.and_then(|_| current_preset(s));
     let name = pk.model_name(&sel);
+    let show_go = crate::go_badge::is_go(item.map_or(sel.provider.as_str(), Model::provider));
+    let variant = cur.as_ref().and_then(|c| c.variant.as_deref());
+    let speed = item.zip(cur.as_ref().and_then(|c| c.speed.as_deref()));
+    let account = item.and_then(trigger_account);
     let mut w = measure(&name);
-    if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
+    if let Some(variant) = variant {
         w += 6.0 + measure(&effort_label(variant));
     }
-    if let (Some(item), Some(speed)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
+    if let Some((item, speed)) = speed {
         w += 6.0 + SPEED_SIZE;
         if bolts_of(speed, &pk.speeds_for(&item.key)) > 1 {
             w += BOLT_OFFSET;
         }
     }
-    let full = item.and_then(trigger_account).map_or(w, |account| w + 6.0 + measure("·") + 6.0 + measure(account));
-    [w, full]
+    let has_trailing_chev = variant.is_some() || speed.is_some() || account.is_some();
+    let go_no = if show_go { crate::go_badge::room(false) } else { 0.0 };
+    let go_chev = if show_go { crate::go_badge::room(!has_trailing_chev) } else { 0.0 };
+    let full = account.map_or(w, |account| w + 6.0 + measure("·") + 6.0 + measure(account));
+    [w + go_no, full + go_chev]
 }
 
-/// Full overlay layer: outside scrim, anchored preset popover, and optional speed submenu.
-pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
-    let scrim = pop::scrim_with::<S>("picker-presets-dismiss", |s: &S| s.knobs(), |s: &mut S, tx| {
-        s.close_picker_with(menu::CloseReason::Outside, tx);
-    })
-    .press_on_down()
-    .press_focuses_below();
+mod layer_ops {
+    use opencode_ui::palette::Pal;
+    use opencode_ui::popover as pop;
+    use rune::{El, Side};
+    use rune_knobs::Knobs;
+
+    use super::super::state::{Entry, Row};
+    use super::super::{Preset, Speed, tune};
+    use super::sections;
+    use crate::{PickerHost, menu};
+
+    pub(super) struct ListSectionArgs<'a, 'b> {
+        pub(super) query: &'a str,
+        pub(super) entry_list: &'a [Entry<'b>],
+        pub(super) active: Option<&'a Row<'b>>,
+        pub(super) current: Option<&'a Preset>,
+        pub(super) scroll_max_h: f32,
+    }
+
+    pub(super) struct SpeedSubmenuArgs<'a, 'b> {
+        pub(super) row: &'a Row<'b>,
+        pub(super) active_speeds: &'a [Speed],
+        pub(super) sel_idx: usize,
+        pub(super) menu_w: f32,
+        pub(super) win_w: f32,
+    }
+
+    pub(super) trait LayerOps {
+        fn knobs(&self) -> &Knobs;
+        fn number_hints(&self) -> bool;
+        fn presets_side(&self) -> Side;
+        fn scrim(&self) -> El;
+        fn search_header(&self, p: &Pal, active_desc: String) -> El;
+        fn list_section(&self, p: &Pal, args: ListSectionArgs<'_, '_>) -> El;
+        fn tune_bar(&self, p: &Pal, row: &Row<'_>, offered: &[Speed], menu_w: f32) -> El;
+        fn wire_surface(&self, surface: El) -> El;
+        fn speed_submenu(&self, p: &Pal, args: SpeedSubmenuArgs<'_, '_>) -> El;
+    }
+
+    const _: Option<&dyn LayerOps> = None;
+
+    impl<S: PickerHost> LayerOps for S {
+        fn knobs(&self) -> &Knobs { <S as PickerHost>::knobs(self) }
+        fn number_hints(&self) -> bool { self.picker_number_hints() }
+        fn presets_side(&self) -> Side { self.picker_presets_side() }
+        fn scrim(&self) -> El {
+            pop::scrim_with::<S>(
+                "picker-presets-dismiss",
+                <S as PickerHost>::knobs,
+                |s: &mut S, tx| s.close_picker_with(menu::CloseReason::Outside, tx),
+            )
+        }
+        fn search_header(&self, p: &Pal, active_desc: String) -> El {
+            super::search_header::<S>(self, p, active_desc)
+        }
+        fn list_section(&self, p: &Pal, args: ListSectionArgs<'_, '_>) -> El {
+            sections::list_section::<S>(
+                self,
+                p,
+                args.query,
+                args.entry_list,
+                args.active,
+                args.current,
+                args.scroll_max_h,
+            )
+        }
+        fn tune_bar(&self, p: &Pal, row: &Row<'_>, offered: &[Speed], menu_w: f32) -> El {
+            tune::tune_bar::<S>(self, p, row, offered, menu_w)
+        }
+        fn wire_surface(&self, surface: El) -> El {
+            surface.on_press(|_: &mut S| {})
+        }
+        fn speed_submenu(&self, p: &Pal, args: SpeedSubmenuArgs<'_, '_>) -> El {
+            tune::speed_submenu::<S>(
+                self,
+                p,
+                args.row,
+                args.active_speeds,
+                args.sel_idx,
+                args.menu_w,
+                args.win_w,
+            )
+        }
+    }
+}
+
+#[inline(never)]
+fn layer_inner(
+    s: &dyn preset_ops::PresetOps,
+    p: &Pal,
+    host_type: std::any::TypeId,
+    ops: &dyn layer_ops::LayerOps,
+) -> Vec<El> {
+    let scrim = ops.scrim().press_on_down().press_focuses_below();
 
     let [win_w, win_h] = rune::memo::layout_size("zoom").unwrap_or([1200.0, 800.0]);
     let menu_w = MENU_W.min((win_w - 16.0).max(280.0));
@@ -187,7 +300,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
     let sel = s.selection();
     let inputs = (
-        std::any::TypeId::of::<S>(),
+        host_type,
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         (opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
         (
@@ -198,7 +311,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         ),
         (menu_w.to_bits(), scroll_max_h.to_bits()),
         (&sel.agent, &sel.model, sel.effort as u8),
-        s.picker_number_hints(),
+        ops.number_hints(),
     );
     let mut open_submenu: Option<(Row<'_>, Vec<Speed>)> = None;
     // Memoize the clipped interior (leaving the outer `"model-presets"` surface and
@@ -206,9 +319,9 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let inner = rune::region_with("model-presets-surface", inputs, || {
         let pk = s.pickers();
         let query = pk.search.text.trim();
-        let entry_list = entries(s);
+        let entry_list = preset_ops::entries(s);
         let active = active_row_in(&entry_list, &pk.preset_menu.active);
-        let current = current_preset(s);
+        let current = preset_ops::current_preset(s);
         let active_speeds: Vec<Speed> = active
             .map(|r| pk.speeds_for(&r.model.key))
             .unwrap_or_default();
@@ -220,11 +333,20 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
                 .map(|speed| super::tune::option_key(speed.as_deref())),
             _ => active.map(|r| format!("model-presets-row-{}", r.id)),
         };
-        let search_bar = search_header::<S>(s, p, active_desc.unwrap_or_default());
-        let list_body = sections::list_section::<S>(s, p, query, &entry_list, active, current.as_ref(), scroll_max_h);
+        let search_bar = ops.search_header(p, active_desc.unwrap_or_default());
+        let list_body = ops.list_section(
+            p,
+            layer_ops::ListSectionArgs {
+                query,
+                entry_list: &entry_list,
+                active,
+                current: current.as_ref(),
+                scroll_max_h,
+            },
+        );
         let tune = active
             .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
-            .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds, menu_w));
+            .map(|row| ops.tune_bar(p, row, &active_speeds, menu_w));
         if pk.preset_menu.speed_menu.is_open()
             && let Some(row) = active
             && !active_speeds.is_empty()
@@ -243,31 +365,33 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             .children(tune)
     });
 
-    let surface = col()
-        .key("model-presets")
-        .role("menu")
-        .label_static(opencode_i18n::t!("model.presets.label"))
-        .w(menu_w)
-        .radius(8.0)
-        .fill(p.layer1)
-        .elevate(p.floating)
-        .transition(Transition::none())
-        .motion(Spring::NONE)
-        .instant_changes()
-        .preserve_focus_on_press(true)
-        .on_press(|_: &mut S| {})
+    let surface = ops
+        .wire_surface(
+            col()
+                .key("model-presets")
+                .role("menu")
+                .label_static(opencode_i18n::t!("model.presets.label"))
+                .w(menu_w)
+                .radius(8.0)
+                .fill(p.layer1)
+                .elevate(p.floating)
+                .transition(Transition::none())
+                .motion(Spring::NONE)
+                .instant_changes()
+                .preserve_focus_on_press(true),
+        )
         .child(inner);
 
     // One side for as long as it is open. Official's is Kobalte's `placement="top-start"` with
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
+    let anchored = pop::place_pinned(ops.knobs(), surface, Kind::Model.key(), ops.presets_side(), Align::Start, 6.0);
     let mut out = vec![scrim, anchored];
 
     if let SpeedMenu::Open(sel_idx) = s.pickers().preset_menu.speed_menu {
         let resolved = open_submenu.or_else(|| {
-            let entry_list = entries(s);
+            let entry_list = preset_ops::entries(s);
             let pk = s.pickers();
             let row = active_row_in(&entry_list, &pk.preset_menu.active)?.clone();
             let speeds = pk.speeds_for(&row.model.key);
@@ -276,10 +400,24 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         if let Some((row, active_speeds)) = resolved
             && !active_speeds.is_empty()
         {
-            out.push(super::tune::speed_submenu::<S>(s, p, &row, &active_speeds, sel_idx, menu_w, win_w));
+            out.push(ops.speed_submenu(
+                p,
+                layer_ops::SpeedSubmenuArgs {
+                    row: &row,
+                    active_speeds: &active_speeds,
+                    sel_idx,
+                    menu_w,
+                    win_w,
+                },
+            ));
         }
     }
     out
+}
+
+/// Full overlay layer: outside scrim, anchored preset popover, and optional speed submenu.
+pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
+    layer_inner(s, p, std::any::TypeId::of::<S>(), s)
 }
 
 fn search_header<S: PickerHost>(s: &S, p: &Pal, active_desc: String) -> El {

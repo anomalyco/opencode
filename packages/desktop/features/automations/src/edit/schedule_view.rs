@@ -1,5 +1,7 @@
 //! The schedule part of the edit dialog: how it runs, the fields for that, and what they mean.
 
+use std::marker::PhantomData;
+
 use opencode_i18n::date::{self, Width};
 use opencode_i18n::t;
 use opencode_kit::model::AutomationTrigger;
@@ -19,7 +21,49 @@ const WEEK: [usize; 7] = [1, 2, 3, 4, 5, 6, 0];
 const KIND_KEYS: [&str; 4] = ["auto-edit-kind-once", "auto-edit-kind-interval", "auto-edit-kind-daily", "auto-edit-kind-cron"];
 const DAY_KEYS: [&str; 7] = ["auto-edit-day-0", "auto-edit-day-1", "auto-edit-day-2", "auto-edit-day-3", "auto-edit-day-4", "auto-edit-day-5", "auto-edit-day-6"];
 
+trait ScheduleViewOps {
+    fn wire_picker(&self, picker: SegmentedControl) -> SegmentedControl;
+    fn wire_once(&self, field: DateTimeField) -> DateTimeField;
+    fn interval(&self, p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El;
+    fn daily(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El;
+    fn wire_cron(&self, input: TextInput) -> TextInput;
+}
+
+const _: Option<&dyn ScheduleViewOps> = None;
+
+impl<H: AutomationsHost + 'static> ScheduleViewOps for PhantomData<H> {
+    fn wire_picker(&self, picker: SegmentedControl) -> SegmentedControl {
+        picker.on_pick(|s: &mut H, i: usize, tx: &mut Tx| super::pick(s, i, tx))
+    }
+
+    fn wire_once(&self, field: DateTimeField) -> DateTimeField {
+        field
+            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.once)
+            .on_change(|s: &mut H, _| super::touched(s))
+    }
+
+    fn interval(&self, p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El {
+        interval::<H>(p, k, f, units, saving)
+    }
+
+    fn daily(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
+        daily::<H>(p, k, f, saving)
+    }
+
+    fn wire_cron(&self, input: TextInput) -> TextInput {
+        input
+            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.cron)
+            .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
+            .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
+    }
+}
+
 pub(super) fn view<H: AutomationsHost + 'static>(p: &Pal, form: &Form, f: &Fields, now: i64, saving: bool, layer: &mut Vec<El>) -> El {
+    view_inner(p, form, f, (now, saving), layer, &PhantomData::<H>)
+}
+
+#[inline(never)]
+fn view_inner(p: &Pal, form: &Form, f: &Fields, (now, saving): (i64, bool), layer: &mut Vec<El>, ops: &dyn ScheduleViewOps) -> El {
     let k = &kit(p);
     let heading = label(p, t!("rune.automations.edit.schedule"));
     let (units, zone) = match &form.schedule {
@@ -45,35 +89,34 @@ pub(super) fn view<H: AutomationsHost + 'static>(p: &Pal, form: &Form, f: &Field
         .fold(SegmentedControl::new(&kinds, Some(f.kind.index())), |control, (i, key)| control.segment_key(i, *key))
         .label(t!("rune.automations.edit.schedule"))
         .fit()
-        .aria_disabled(saving)
-        .on_pick(|s: &mut H, i: usize, tx: &mut Tx| super::pick(s, i, tx))
-        .build(k)
-        .key("auto-edit-kind");
+        .aria_disabled(saving);
+    let picker = ops.wire_picker(picker).build(k).key("auto-edit-kind");
     let input = match f.kind {
         // The calendar popover anchors to the field by this key, so the built field keeps it.
-        Kind::Once => DateTimeField::new(&f.once)
-            .key("auto-edit-once")
-            .locale(opencode_i18n::locale().tag())
-            .hour_cycle(k.hour_cycle())
-            .large()
-            .label(t!("rune.automations.edit.once"))
-            .disabled(saving)
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.once)
-            .on_change(|s: &mut H, _| super::touched(s))
+        Kind::Once => ops
+            .wire_once(
+                DateTimeField::new(&f.once)
+                    .key("auto-edit-once")
+                    .locale(opencode_i18n::locale().tag())
+                    .hour_cycle(k.hour_cycle())
+                    .large()
+                    .label(t!("rune.automations.edit.once"))
+                    .disabled(saving),
+            )
             .build_with_picker(k, layer),
-        Kind::Interval => interval::<H>(p, k, f, units, saving),
-        Kind::Daily => daily::<H>(p, k, f, saving),
-        Kind::Cron => TextInput::new(&f.cron)
-            .large()
-            .width(None)
-            .placeholder("0 9 * * 1-5")
-            .label(t!("rune.automations.edit.cron"))
-            .spellcheck(false)
-            .selection_style(p.field_selection)
-            .disabled(saving)
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.cron)
-            .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
-            .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
+        Kind::Interval => ops.interval(p, k, f, units, saving),
+        Kind::Daily => ops.daily(p, k, f, saving),
+        Kind::Cron => ops
+            .wire_cron(
+                TextInput::new(&f.cron)
+                    .large()
+                    .width(None)
+                    .placeholder("0 9 * * 1-5")
+                    .label(t!("rune.automations.edit.cron"))
+                    .spellcheck(false)
+                    .selection_style(p.field_selection)
+                    .disabled(saving),
+            )
             .build(k)
             .key("auto-edit-cron"),
     };

@@ -231,23 +231,35 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
         menu_on: menus.on.as_ref(),
         drag,
     };
+    let collapsed = crate::shell::navigation::state(s).collapsed.contains("pinned");
+    let head = super::section_head::pinned_header(s, p, collapsed, items.len());
     let mut area = col()
         .key("pinned-area")
         .role("group")
         .label_static(t!("sidebar.recent.pinned"))
         .w_full()
         .gap(3.0)
-        .transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout());
+        .transition(super::row_motion::fade(*s.appearance_state.reduced_motion).hold_layout())
+        .child(head);
     if !divider {
-        area = area.pb(16.0);
+        area = area.pb(super::section_head::GROUP_GAP);
     }
-    for item in &items {
-        area = match item {
-            // A pin arriving or leaving fades in or out where it is while the rows around glide,
-            // as a side tab does (`row_motion`).
-            PinItem::Session(r) => area.child(vertical_slot(s, p, r, nav_order, ctx, true)),
-            PinItem::Group(g) => area.child(vertical_group(s, p, g, nav_order, ctx)),
-        };
+    if !collapsed {
+        let mut rows = col()
+            .key("pinned-rows")
+            .w_full()
+            .gap(3.0)
+            .motion(super::row_motion::GLIDE)
+            .transition(super::row_motion::fold(*s.appearance_state.reduced_motion));
+        for item in &items {
+            rows = match item {
+                // A pin arriving or leaving fades in or out where it is while the rows around glide,
+                // as a side tab does (`row_motion`).
+                PinItem::Session(r) => rows.child(vertical_slot(s, p, r, nav_order, ctx, true)),
+                PinItem::Group(g) => rows.child(vertical_group(s, p, g, nav_order, ctx)),
+            };
+        }
+        area = area.child(rows);
     }
     let has_unpinned = s.tabs.iter().any(|t| s.tab_in_strip(t) && !pins::holds(s, t));
     if divider && has_unpinned {
@@ -370,7 +382,6 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             .hover_group_focus()
             .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
             .hover(if highlighted || marked { Color::TRANSPARENT } else { p.hover })
-            .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 if press_uid.as_deref().is_some_and(|u| pin_drag::take_press(s, u)) {
                     return;
@@ -484,7 +495,6 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], show_hin
         .focus_inset(p)
         .fill(if d.active { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
         .hover(if d.active || marked { Color::TRANSPARENT } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
         // A middle click unpins it and closes its tab (`onMiddleClick`, opencode#66265).
         .closable_tab(move |s: &mut App, tx: &mut Tx| pins::close(s, &pin_close, tx))
@@ -651,16 +661,14 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let (server, id) = (r.server.clone(), r.session_id.clone());
     let pin = r.clone();
-    let read = crate::servers::runtime::with_server(s, &server, |s| {
-        crate::session_menu::lines(s, &target).into_iter().find(|line| {
-            matches!(line, crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread"))
-        })
+    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, &server, |s| {
+        (
+            crate::session_menu::read_toggle_line(s, &target),
+            crate::session_menu::copy::submenu(s, &server, &id),
+            crate::session_menu::plugin_lines(s, &id),
+        )
     })
-    .flatten();
-    let copy_sub = crate::servers::runtime::with_server(s, &server, |s| {
-        crate::session_menu::copy::submenu(s, &server, &id)
-    })
-    .flatten();
+    .unwrap_or_default();
     let known = copy_sub.is_some();
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
     let mut lines = vec![
@@ -688,6 +696,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     lines.push(crate::session_menu::Line::Extra(
         Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(known && !s.exporting(&server, &id)),
     ));
+    lines.extend(plugins);
     lines.push(crate::session_menu::Line::Sep);
     lines.push(crate::session_menu::Line::Extra(Item::new("close", t!("common.closeTab"))));
     let menu = crate::session_menu::menu(&lines);
@@ -704,7 +713,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             Some("mute") => preferences::update(s, preferences::Kind::Muted, &server, &id, !muted),
             Some("close") => pins::close(s, &pin, tx),
             Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
-            Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
+            Some(action) if action.starts_with("copy:") || action.starts_with("plugin:") => crate::session_menu::run(s, &target, action, tx),
             Some(menu_id) => {
                 pins::run_menu(s, &server, &id, menu_id, tx);
             }
