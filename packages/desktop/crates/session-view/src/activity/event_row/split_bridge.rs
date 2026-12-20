@@ -1,21 +1,24 @@
 //! Hook-registration, readiness, and unloaded placeholder bridge for
-//! `session_view::activity::event_row` under `all(target_arch = "wasm32", rune_wasm_split)`.
+//! `session_view::activity::event_row` and `notice_glyph::{tile, classic}` under
+//! `all(target_arch = "wasm32", rune_wasm_split)`.
 //!
-//! Keeps `event_row`'s rendering bodies and `activity::shell_event` behind
-//! `#[rune::split("activity_rows")]` while exporting `#[doc(hidden)]` `activity_rows_*`
-//! inherent methods on `DetailsSplitBridge` so `activity/mod.rs` and `lib.rs` stay untouched.
+//! Keeps `event_row`'s rendering bodies, `activity::shell_event`, and `notice_glyph` /
+//! `script_notice` row renderers behind `#[rune::split("activity_rows")]` while exporting
+//! `#[doc(hidden)]` `activity_rows_*` inherent methods on `DetailsSplitBridge` so
+//! `event_row.rs`, `activity/mod.rs`, and `lib.rs` stay untouched.
 
 use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use opencode_kit::model::ToolStatus;
+use opencode_kit::model::{Notice, NoticeKind, ToolStatus};
 use opencode_ui::virtual_key::{format_u64, with_stack_key_parts};
 use rune::{El, Tracked, Transition, Tx, col, row, text};
 
 use super::{grouped_view_in_row, subagent_with_impl, view_in_row_impl};
 use crate::TimelineHost;
 use crate::activity::events::{Event, Kind, Verb};
+use crate::activity::notice_glyph;
 use crate::diagram::DetailsSplitBridge;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -52,10 +55,19 @@ struct SubagentArgs<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct NoticeArgs<'a> {
+    session: &'a str,
+    notice: &'a Notice,
+    row_key: &'a str,
+}
+
+#[derive(Clone, Copy)]
 struct ActivityRowsHooks {
     view_in_row: fn(&dyn Any, &Pal, EventRowArgs<'_>) -> El,
     grouped_view: fn(&dyn Any, &Pal, EventRowArgs<'_>) -> El,
     subagent_with: fn(&dyn Any, &Pal, SubagentArgs<'_>) -> El,
+    notice_tile: fn(&dyn Any, &Pal, NoticeArgs<'_>) -> El,
+    notice_classic: fn(&dyn Any, &Pal, NoticeArgs<'_>) -> El,
 }
 
 thread_local! {
@@ -122,6 +134,16 @@ fn subagent_with_hook<S: TimelineHost>(host: &dyn Any, p: &Pal, a: SubagentArgs<
         .map_or_else(col, |s| subagent_with_impl(s, p, a.session, a.event, a.call, a.stagger))
 }
 
+fn notice_tile_hook<S: TimelineHost>(host: &dyn Any, p: &Pal, a: NoticeArgs<'_>) -> El {
+    host.downcast_ref::<S>()
+        .map_or_else(col, |s| notice_glyph::tile_impl(s, p, a.session, a.notice, a.row_key))
+}
+
+fn notice_classic_hook<S: TimelineHost>(host: &dyn Any, p: &Pal, a: NoticeArgs<'_>) -> El {
+    host.downcast_ref::<S>()
+        .map_or_else(col, |s| notice_glyph::classic_impl(s, p, a.session, a.notice, a.row_key))
+}
+
 impl DetailsSplitBridge {
     #[doc(hidden)]
     pub fn activity_rows_register_host<S: TimelineHost>(wake: fn(), reload: fn(&mut dyn Any)) {
@@ -151,8 +173,28 @@ impl DetailsSplitBridge {
             view_in_row: view_in_row_hook::<S>,
             grouped_view: grouped_view_hook::<S>,
             subagent_with: subagent_with_hook::<S>,
+            notice_tile: notice_tile_hook::<S>,
+            notice_classic: notice_classic_hook::<S>,
         }));
         DEFERRED_RENDERED.replace(false)
+    }
+
+    pub(crate) fn activity_rows_notice_tile<S: TimelineHost>(
+        s: &S, p: &Pal, session: &str, notice: &Notice, row_key: &str,
+    ) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.notice_tile)(s, p, NoticeArgs { session, notice, row_key });
+        }
+        unloaded_notice(p, "ar-nt-", session, notice, row_key)
+    }
+
+    pub(crate) fn activity_rows_notice_classic<S: TimelineHost>(
+        s: &S, p: &Pal, session: &str, notice: &Notice, row_key: &str,
+    ) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.notice_classic)(s, p, NoticeArgs { session, notice, row_key });
+        }
+        unloaded_notice(p, "ar-nc-", session, notice, row_key)
     }
 }
 
@@ -203,8 +245,12 @@ fn recovery_button(p: &Pal, stale: bool) -> El {
 }
 
 fn unloaded_face(p: &Pal, label: &'static str, state: ActivityRowsLoadState) -> El {
-    let base = row().w_full().h(ROW_H).gap(6.0).center_y()
-        .child(text(label).key("title").font(UI).color(p.muted));
+    let base = row()
+        .w_full()
+        .h(ROW_H)
+        .gap(6.0)
+        .center_y()
+        .children((!label.is_empty()).then(|| text(label).key("title").font(UI).color(p.muted)));
     match state {
         ActivityRowsLoadState::Failed { stale } => base.child(recovery_button(p, stale).key("action")),
         ActivityRowsLoadState::Idle | ActivityRowsLoadState::Loading | ActivityRowsLoadState::Ready => {
@@ -243,6 +289,21 @@ fn unloaded_events(
     };
     let height = ROW_H + (items as f32) * (ROW_H + ROW_GAP);
     unloaded_region(p, &[prefix, ids.0, "-", ids.1], opencode_i18n::t!("ui.tool.shell"), height)
+}
+
+fn notice_placeholder_label(kind: &NoticeKind) -> Option<&'static str> {
+    match kind {
+        NoticeKind::Instructions { .. } => Some(opencode_i18n::t!("ui.sessionTimeline.notice.instructionsUpdated")),
+        NoticeKind::Restart => Some(opencode_i18n::t!("ui.sessionTimeline.notice.restart")),
+        NoticeKind::Job { script: Some(_), .. } => Some(opencode_i18n::t!("ui.timeline.script.title")),
+        NoticeKind::Job { .. } | NoticeKind::Text(_) => Some(""),
+        _ => None,
+    }
+}
+
+fn unloaded_notice(p: &Pal, prefix: &'static str, session: &str, notice: &Notice, row_key: &str) -> El {
+    let Some(label) = notice_placeholder_label(&notice.kind) else { return col() };
+    unloaded_region(p, &[prefix, session, "-", row_key, "-", &notice.id], label, ROW_H)
 }
 
 pub(super) fn view_in_row<S: TimelineHost, P, C>(
