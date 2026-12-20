@@ -377,6 +377,7 @@ mod lazy {
             s.composer.focused = false;
             tx.instant();
         }
+        s.sync_history();
         let pending = PendingOpen { origin: ActionOrigin::capture(s), request };
         request_load_inner(s, Some(pending), true, true, return_focus, tx)
     }
@@ -492,7 +493,7 @@ mod lazy {
     }
 
     /// Polls the `pickers_overlay` split slot, clears invalidated opens, and replays once ready.
-    pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    pub(in super::super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let (direct_open, direct_manage) = direct_state_untracked(s);
         let (initialized, needs_step, drop_pending, drop_failed) = match s.kernel.slots.try_untracked(&PICKERS_SPLIT) {
             Some(st) => {
@@ -542,7 +543,8 @@ mod lazy {
             let had_pending = st.state.pending.is_some();
             // Preserve `pending` across retryable failures (`stale == false`); clear on stale.
             let stale_banner = stale.then(|| st.state.pending.take().map(|p| (p.request, p.origin))).flatten();
-            if stale_banner.is_none() && st.phase == LoadPhase::Failed { stale } {
+            let same_failure = st.phase == LoadPhase::Failed { stale };
+            if stale_banner.is_none() && same_failure {
                 Outcome::Pending
             } else {
                 st.phase = LoadPhase::Failed { stale };
@@ -580,7 +582,8 @@ mod lazy {
             }
             Outcome::Ready { became_ready, module, pending } => {
                 sync_overlay_stack(s, false, None);
-                changed || became_ready || pending.is_some_and(|req| replay_pending(s, module, req, tx))
+                let replayed = pending.is_some_and(|req| replay_pending(s, module, req, tx));
+                changed || became_ready || replayed
             }
         }
     }
@@ -639,7 +642,11 @@ mod lazy {
     }
 
     /// Dismisses any loading/failed placeholder and clears any direct unloaded picker state.
-    pub(super) fn dismiss_overlay(s: &mut App, tx: &mut Tx) {
+    pub(in super::super) fn dismiss_overlay(s: &mut App, tx: &mut Tx) {
+        dismiss_overlay_with(s, menu::CloseReason::Escape, tx);
+    }
+
+    fn dismiss_overlay_with(s: &mut App, reason: menu::CloseReason, tx: &mut Tx) {
         if ready_module(s).is_some() { return; }
         let (open, had_direct_manage) = direct_state_untracked(s);
         let had_direct_menu = open.is_some();
@@ -647,18 +654,20 @@ mod lazy {
         let prior_focus = s.kernel.overlays.take_dismissed_focus(OVERLAY_ID);
         cancel_pending(s);
         let return_focus = prior_focus.or_else(|| s.kernel.overlays.take_dismissed_focus(OVERLAY_ID));
-        if had_direct_menu { close_picker_state_only(s, menu::CloseReason::Escape, tx); }
+        if had_direct_menu { close_picker_state_only(s, reason, tx); }
         if had_direct_manage { s.composer_ext.pickers.close_manage(); }
-        match (had_direct_menu, return_focus) {
-            (false, Some(key)) => tx.return_focus(key, tx.by_keys()),
-            (false, None) => s.composer.focused = true,
-            (true, _) => {}
+        if reason != menu::CloseReason::Outside {
+            match (had_direct_menu, return_focus) {
+                (false, Some(key)) => tx.return_focus(key, tx.by_keys()),
+                (false, None) => s.composer.focused = true,
+                (true, _) => {}
+            }
+            tx.instant();
         }
-        tx.instant();
     }
 
     /// Handles Escape, Tab, and Retry/Reload/Close while `pickers_overlay` is unloaded and visible.
-    pub(super) fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    pub(in super::super) fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ready_module(s).is_some() || !has_unloaded_overlay(s) { return false; }
         if ev.key == Key::Escape { dismiss_overlay(s, tx); return true; }
         if !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd
@@ -720,7 +729,7 @@ mod lazy {
             .w(if kind == Kind::Model { 280.0 } else { 220.0 })
             .child(body);
         vec![
-            popover::scrim_with::<App>("picker-split-dismiss", |app: &App| &app.diag.knobs, dismiss_overlay).press_on_down().press_focuses_below(),
+            popover::scrim_with::<App>("picker-split-dismiss", |app: &App| &app.diag.knobs, |app: &mut App, tx| dismiss_overlay_with(app, menu::CloseReason::Outside, tx)).press_on_down().press_focuses_below(),
             popover::place(&s.diag.knobs, surface, kind.key(), side, Align::Start, 6.0),
         ]
     }
