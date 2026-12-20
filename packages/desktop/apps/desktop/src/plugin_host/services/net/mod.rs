@@ -58,11 +58,24 @@ pub(super) fn relative_path(path: String, directory: String) -> JsResult<Option<
 /// Constrains server/RPC requests from a remote package plugin to its originating server so
 /// neither an explicit `options.server` nor the `local:` prefix (or `app_half`'s default) can
 /// reach the local sidecar or a different remote server.
+pub(super) fn validate_server_path(path: &str) -> Result<(), String> {
+    let clean = path.strip_prefix("local:").unwrap_or(path);
+    if !clean.starts_with('/')
+        || clean.starts_with("//")
+        || clean.contains('\\')
+        || clean.bytes().any(|b| b.is_ascii_control())
+    {
+        return Err(format!("Server request path must start with '/': {path:?}"));
+    }
+    Ok(())
+}
+
 pub(super) fn enforce_server_scope(
     origin_server: Option<&str>,
     explicit_server: Option<String>,
     path: &str,
 ) -> Result<Option<String>, String> {
+    validate_server_path(path)?;
     let Some(origin) = origin_server else {
         return Ok(explicit_server);
     };

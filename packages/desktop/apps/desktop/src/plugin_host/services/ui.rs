@@ -105,7 +105,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         "Popover" => super::ui_bindings::register_popover(ctx, obj, half, p),
         "Dialog" => super::ui_bindings::register_dialog(ctx, obj, half, p),
         "Menu" => super::ui_bindings::register_menu(ctx, obj, half, p),
-        "Layout" => super::ui_bindings::register_layout(ctx, obj, half, p),
+        "Layout" => super::ui_bindings::register_layout(ctx, obj, half, p, vmx.half.server.clone()),
         "Links" => super::ui_bindings::register_links(ctx, obj, half, p),
         "Commands" => super::ui_bindings::register_commands(ctx, obj, half, vmx.half.clone()),
         _ => super::notifications::build(ctx, vmx, obj),

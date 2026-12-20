@@ -263,7 +263,16 @@ impl app_binding::Service for AppHost {
 
     fn route(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::RouteInfo>> {
         cx::read(cx::Dep::Route);
-        super::with_app("App.Route", |app| Ok(current_route_info(app).into()))
+        let origin = self.vmx.half.server.as_deref();
+        super::with_app("App.Route", |app| {
+            let mut info = current_route_info(app);
+            if let Some(orig) = origin
+                && info.server.as_deref().is_some_and(|s| !super::session_peer::origin_matches_key(orig, &super::session_peer::resolve_server_key(s)))
+            {
+                info = spec::RouteInfo { kind: "home".to_owned(), server: None, session_id: None, directory: None, settings_page: None };
+            }
+            Ok(info.into())
+        })
     }
 
     fn set_badge(&self, _ctx: &mut HostCtx<'_>, count: Option<i64>) -> JsResult<()> {
