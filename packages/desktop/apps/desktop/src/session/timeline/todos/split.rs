@@ -160,6 +160,7 @@ pub(crate) fn tab_preview_scroll_wheel(s: &mut App, tx: &mut Tx) {
         (m.tp_scroll_wheel)(s, tx);
     } else {
         actions::on_scroll_wheel(s, tx);
+        lazy::sync_wake_after_clear(s, Some(tx));
     }
 }
 
@@ -183,6 +184,7 @@ pub(crate) fn tab_preview_pointer_pressed(s: &mut App, tx: &mut Tx) {
         (m.tp_pointer_pressed)(s, tx);
     } else {
         actions::on_pointer_pressed(s);
+        lazy::sync_wake_after_clear(s, None);
     }
 }
 
@@ -196,6 +198,7 @@ pub(crate) fn tab_preview_hover(s: &mut App, id: &str, inside: bool, tx: &mut Tx
     } else {
         let anchor = format!("t-{id}");
         actions::request_hover_at(s, id, &anchor, inside, tx);
+        lazy::sync_wake_after_clear(s, Some(tx));
     }
 }
 
@@ -208,6 +211,7 @@ pub(crate) fn tab_preview_hover_at(s: &mut App, id: &str, anchor: &str, inside: 
         (m.tp_hover_at)(s, id, anchor, inside, tx);
     } else {
         actions::request_hover_at(s, id, anchor, inside, tx);
+        lazy::sync_wake_after_clear(s, Some(tx));
     }
 }
 
@@ -220,6 +224,7 @@ pub(crate) fn tab_preview_clear(s: &mut App, tx: &mut Tx) {
         (m.tp_clear)(s, tx);
     } else {
         actions::on_clear_preview(s);
+        lazy::sync_wake_after_clear(s, None);
     }
 }
 
@@ -375,7 +380,10 @@ pub(super) fn dismiss_todos(s: &mut App) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     crate::pill_menu::close(s, PillMenu::Todos);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    actions::dismiss_todos(s);
+    {
+        actions::dismiss_todos(s);
+        lazy::sync_wake_after_clear(s, None);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -439,7 +447,9 @@ pub(crate) fn dismiss_tool_step(s: &mut App, tx: &mut Tx) -> bool {
         let _cancelled = actions::cancel_pending_tool_open(s, tx);
         (m.tool_dismiss_step)(s, tx)
     } else {
-        actions::cancel_pending_tool_open(s, tx)
+        let cancelled = actions::cancel_pending_tool_open(s, tx);
+        lazy::sync_wake_after_clear(s, Some(tx));
+        cancelled
     }
 }
 
@@ -460,7 +470,11 @@ pub(crate) fn cancel_pending_tool_open(s: &mut App, tx: &mut Tx) -> bool {
         false
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    actions::cancel_pending_tool_open(s, tx)
+    {
+        let cancelled = actions::cancel_pending_tool_open(s, tx);
+        lazy::sync_wake_after_clear(s, Some(tx));
+        cancelled
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -553,7 +567,7 @@ pub(crate) mod extras {
             }
             let prev = *app.now_ms;
             *app.now_ms = note.now_ms;
-            let mut guard = NowMsGuard { app, prev };
+            let guard = NowMsGuard { app, prev };
             (m.ar_note_agent)(guard.app, note.ty, &note.data, &note.sid)
         };
         if *s.checkout.active_untracked() == note.server {
@@ -610,7 +624,9 @@ pub(crate) mod extras {
     }
 
     pub(crate) fn mark_agent_rows_read(s: &App) {
-        if let Some(st) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT) {
+        if let Some(st) = s.kernel.slots.try_untracked(&SESSION_OVERLAYS_SPLIT)
+            && !lazy::is_slot_stale(st)
+        {
             st.extras.agent_rows_dirty.set(true);
         }
     }
@@ -672,7 +688,7 @@ pub(crate) mod extras {
             st.extras.agent_notes = notes;
         }
         if dropped {
-            lazy::sync_after_clear(s);
+            lazy::sync_wake_after_clear(s, None);
         }
     }
 }

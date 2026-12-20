@@ -202,6 +202,7 @@ fn note_agent_unloaded(s: &mut App, ty: &str, data: &Value, sid: &str) -> bool {
                 cap_called(&mut rows.called);
             }
         }
+        split::extras::mark_agent_rows_read(s);
         split::extras::schedule_bg_load(s);
     }
     if sid.is_empty() || s.session_untracked(sid).is_some_and(|i| i.parent.is_none()) {
