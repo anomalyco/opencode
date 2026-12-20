@@ -392,6 +392,26 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
     }),
   )
 
+  it.effect("does not revive an agent disabled between a real entry and an experimental-only entry", () =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const entries = [
+        new Document({ type: "document", info: decode({ agents: { custom: { system: "Prompt" } } }) }),
+        new Document({ type: "document", info: decode({ agents: { custom: { disabled: true } } }) }),
+        new Document({
+          type: "document",
+          info: decode({
+            agents: { custom: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash" } } },
+          }),
+        }),
+      ]
+      yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+        Effect.provide(Config.testLayer(entries)),
+      )
+      expect(yield* agents.get(Agent.ID.make("custom"))).toBeUndefined()
+    }),
+  )
+
   it.effect("creates an agent for an empty config entry but not for experimental-only settings", () =>
     Effect.gen(function* () {
       const agents = yield* Agent.Service

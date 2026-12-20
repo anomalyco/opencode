@@ -71,14 +71,7 @@ export const Plugin = define({
         editor.update(current.id, (agent) => agent.permissions.push(...permissions))
       }
 
-      const realAgents = new Set(
-        loaded.documents.flatMap((document) =>
-          Object.entries(document.info.agents ?? {}).flatMap(([id, item]) =>
-            item.disabled === true || onlyExperimental(item) ? [] : [id],
-          ),
-        ),
-      )
-      for (const document of loaded.documents) {
+      for (const [index, document] of loaded.documents.entries()) {
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
           if (item.disabled) {
@@ -88,7 +81,7 @@ export const Plugin = define({
 
           const exists = editor.get(agentID) !== undefined
           // Experimental settings only adjust an existing agent; they do not define one on their own.
-          if (!exists && onlyExperimental(item) && !realAgents.has(id)) continue
+          if (!exists && onlyExperimental(item) && !definedLater(loaded.documents, index, id)) continue
           editor.update(agentID, (agent) => {
             if (!exists) agent.permissions.push(...permissions)
             if (item.model !== undefined)
@@ -139,6 +132,16 @@ function onlyExperimental(item: ConfigAgent.Info) {
     item.experimental !== undefined &&
     Object.entries(item).every(([key, value]) => key === "experimental" || value === undefined)
   )
+}
+
+function definedLater(documents: readonly Document[], index: number, id: string) {
+  for (const document of documents.slice(index + 1)) {
+    const item = document.info.agents?.[id]
+    if (item === undefined) continue
+    if (item.disabled === true) return false
+    if (!onlyExperimental(item)) return true
+  }
+  return false
 }
 
 function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
