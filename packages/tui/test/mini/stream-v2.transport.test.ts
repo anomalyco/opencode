@@ -721,6 +721,76 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
+  test.each([
+    ["before its live events", ""],
+    ["halfway through its live events", "One "],
+  ])("prints a reply once when the stored message is read %s and tools are disabled", async (_, early) => {
+    const events = feed()
+    events.push(connected())
+    const ui = footer()
+    const messages: Record<string, SessionMessages> = { ses_1: [] }
+    const titles: string[] = []
+    const transport = await createSessionTransport({
+      sdk: sdk({ streams: [events], messages }),
+      onSessionTitle: (title) => titles.push(title),
+      sessionID: "ses_1",
+      thinking: false,
+      tools: false,
+      footer: ui.api,
+    })
+    const text = "One two."
+    const reply = { sessionID: "ses_1", assistantMessageID: "msg_reply", ordinal: 0 }
+    const seen = async (id: string, title: string) => {
+      events.push({
+        id,
+        created: 9,
+        type: "session.renamed",
+        durable: durable("ses_1", 9),
+        data: { sessionID: "ses_1", title },
+      })
+      while (titles.at(-1) !== title) await Bun.sleep(0)
+    }
+
+    if (early) events.push({ id: "evt_1", created: 1, type: "session.text.delta", data: { ...reply, delta: early } })
+    await seen("evt_2", "early")
+    messages.ses_1 = [
+      {
+        id: "msg_reply",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        content: [{ type: "text", text }],
+        time: { created: 1, completed: 2 },
+      },
+    ]
+    await transport.waitForIdle()
+    const delta = text.slice(early.length)
+    events.push({ id: "evt_3", created: 3, type: "session.text.delta", data: { ...reply, delta } })
+    events.push({
+      id: "evt_4",
+      created: 4,
+      type: "session.text.ended",
+      durable: durable("ses_1", 4),
+      data: { ...reply, text },
+    })
+    events.push({
+      id: "evt_5",
+      created: 5,
+      type: "session.execution.succeeded",
+      durable: durable("ses_1", 5),
+      data: { sessionID: "ses_1" },
+    })
+    await seen("evt_6", "late")
+
+    expect(
+      ui.commits
+        .filter((commit) => commit.kind === "assistant")
+        .map((commit) => commit.text)
+        .join(""),
+    ).toBe(text)
+    await transport.close()
+  })
+
   test("hides tool-side assistant narration from hydrated history when tools are disabled", async () => {
     const events = feed()
     events.push(connected())

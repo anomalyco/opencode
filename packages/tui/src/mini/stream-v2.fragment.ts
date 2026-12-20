@@ -6,11 +6,14 @@ export type FragmentRef = {
 type FragmentState = {
   text: string
   projected?: string
+  /** What is on screen, or was left out on purpose. Hidden tools hold text back, so it can be less than `text`. */
+  printed?: string
 }
 
 export type FragmentUpdate = FragmentRef & {
   key: string
   previous: string
+  printed: string
   text: string
 }
 
@@ -38,8 +41,9 @@ export function createFragmentReconciler() {
       fragments.set(id, {
         text,
         projected: visible ? text : current?.projected,
+        printed: text,
       })
-      return { ...fragment, key: id, previous: current?.text ?? "", text }
+      return { ...fragment, key: id, previous: current?.text ?? "", printed: current?.printed ?? "", text }
     },
     delta(fragment: FragmentRef, delta: string): FragmentUpdate | undefined {
       const id = key(fragment)
@@ -53,25 +57,30 @@ export function createFragmentReconciler() {
       }
       const previous = current?.text ?? ""
       const text = previous + delta
-      fragments.set(id, { text, projected: current?.projected })
-      return { ...fragment, key: id, previous, text }
+      fragments.set(id, { text, projected: current?.projected, printed: current?.printed })
+      return { ...fragment, key: id, previous, printed: current?.printed ?? "", text }
     },
     end(fragment: FragmentRef, text: string): FragmentUpdate {
       const id = key(fragment)
-      const previous = fragments.get(id)?.text ?? ""
-      fragments.set(id, { text })
-      return { ...fragment, key: id, previous, text }
+      const current = fragments.get(id)
+      fragments.set(id, { text, printed: current?.printed })
+      return { ...fragment, key: id, previous: current?.text ?? "", printed: current?.printed ?? "", text }
+    },
+    /** Text that was held back is on screen now. */
+    print(fragment: FragmentRef) {
+      const current = fragments.get(key(fragment))
+      if (current) current.printed = current.text
     },
     restore(fragment: FragmentRef, text: string): FragmentRestore {
       const id = key(fragment)
       const current = fragments.get(id)
       if (!current) {
-        fragments.set(id, { text, projected: text })
+        fragments.set(id, { text, projected: text, printed: text })
         return { type: "append", suffix: text }
       }
       if (text.startsWith(current.text)) {
         const suffix = text.slice(current.text.length)
-        fragments.set(id, { text, projected: text })
+        fragments.set(id, { text, projected: text, printed: text })
         return { type: "append", suffix }
       }
       if (current.text.startsWith(text)) return { type: "covered" }

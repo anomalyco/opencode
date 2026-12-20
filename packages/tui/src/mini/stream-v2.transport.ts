@@ -695,7 +695,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
   }
 
   const bufferQuietText = (messageID: string, partID: string, text: string, replace: boolean) => {
-    if (!text || state.toolMessages.has(messageID)) return
+    if (state.toolMessages.has(messageID)) return
     const parts = state.quietText.get(messageID) ?? []
     const current = parts.find((part) => part.partID === partID)
     if (current) {
@@ -710,6 +710,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     const parts = state.quietText.get(messageID)
     state.quietText.delete(messageID)
     if (!parts || state.toolMessages.has(messageID)) return
+    for (const part of parts) state.fragments.print({ messageID, partID: part.partID })
     write(
       parts
         .filter((part) => part.text)
@@ -852,6 +853,8 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     state.messageIDs.add(message.id)
     const hasTools = message.content.some((item) => item.type === "tool")
     if (hasTools) rememberToolMessage(message.id)
+    // The stored message has all the text that was held back, and prints it below.
+    state.quietText.delete(message.id)
     let textOrdinal = 0
     let reasoningOrdinal = 0
     for (const item of message.content) {
@@ -859,12 +862,13 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         const fragment = fragmentRef(message.id, "text", textOrdinal++)
         const visible = render && (showTools() || !hasTools)
         const update = state.fragments.project(fragment, item.text, visible)
-        if (visible && item.text.length > update.previous.length)
+        const shown = showTools() ? update.previous : update.printed
+        if (visible && item.text.length > shown.length)
           write([
             {
               kind: "assistant",
               source: "assistant",
-              text: item.text.slice(update.previous.length),
+              text: item.text.slice(shown.length),
               phase: "progress",
               messageID: message.id,
               partID: fragment.partID,
@@ -1043,8 +1047,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     if (!current(attempt)) return
     const client = attempt.client
     if (catalogEvents.has(event.type)) {
-      if (input.location && event.location && event.location.directory !== input.location.directory)
-        return
+      if (input.location && event.location && event.location.directory !== input.location.directory) return
       void refreshCatalog(attempt)
       return
     }
@@ -1227,7 +1230,8 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         event.data.text,
       )
       if (!showTools()) {
-        bufferQuietText(event.data.assistantMessageID, update.partID, event.data.text, true)
+        const held = event.data.text.slice(update.printed.length)
+        bufferQuietText(event.data.assistantMessageID, update.partID, held, true)
         return
       }
       if (event.data.text.length > update.previous.length)
