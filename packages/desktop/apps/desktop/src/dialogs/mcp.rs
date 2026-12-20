@@ -60,24 +60,19 @@ impl McpHost for App {
     }
 
     fn is_toggle_bind(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::McpToggle.matches_tx(ev, tx)
+        is_mcp_toggle_bind(ev, tx)
     }
 
     fn can_toggle_shortcut(&self) -> bool {
-        !self.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
-            && !crate::connect::is_loading_connect_modal(self)
+        can_toggle_mcp_shortcut(self)
     }
 
     fn before_dialog_open(&mut self) {
-        self.close_picker(false);
-        self.composer.focused = false;
+        before_mcp_dialog_open(self);
     }
 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
-        if crate::auto_focus_composer(tx) {
-            let mcp = self.kernel.slots.get(&MCP);
-            self.composer.focused = self.has_composer() && !self.settings_open() && mcp.open.is_none() && mcp.sign_in.is_none();
-        }
+        auto_focus_after_mcp(self, tx);
     }
 
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
@@ -107,6 +102,31 @@ impl McpHost for App {
 /// The server MCP operations currently work against, without referencing `McpHost`.
 pub(crate) fn active_mcp_server(s: &App) -> ServerKey {
     crate::servers::runtime::active(s).clone()
+}
+
+/// Whether `ev` matches the configured MCP toggle shortcut, without referencing `McpHost`.
+pub(crate) fn is_mcp_toggle_bind(ev: &KeyEvent, tx: &Tx) -> bool {
+    Bind::McpToggle.matches_tx(ev, tx)
+}
+
+/// Whether the MCP toggle shortcut may fire right now, without referencing `McpHost`.
+pub(crate) fn can_toggle_mcp_shortcut(s: &App) -> bool {
+    !s.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
+        && !crate::connect::is_loading_connect_modal(s)
+}
+
+/// Prepares the shell before opening the MCPs dialog, without referencing `McpHost`.
+pub(crate) fn before_mcp_dialog_open(s: &mut App) {
+    s.close_picker(false);
+    s.composer.focused = false;
+}
+
+/// Restores composer focus after closing the MCP or sign-in dialog, without referencing `McpHost`.
+pub(crate) fn auto_focus_after_mcp(s: &mut App, tx: &Tx) {
+    if crate::auto_focus_composer(tx) {
+        let mcp = s.kernel.slots.get(&MCP);
+        s.composer.focused = s.has_composer() && !s.settings_open() && mcp.open.is_none() && mcp.sign_in.is_none();
+    }
 }
 
 /// Folder opened when toggling the MCPs dialog, without referencing `McpHost`.
