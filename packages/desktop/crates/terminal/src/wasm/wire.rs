@@ -57,17 +57,19 @@ fn key_from_i32(raw: i32) -> Option<GhosttyKey> {
 pub(crate) struct WireRowCache {
     map: Option<rune_core::HashMap<u128, Arc<TerminalRow>>>,
     lru: VecDeque<u128>,
+    cached_row_bytes: usize,
 }
 
 impl WireRowCache {
     pub(crate) const fn new() -> Self {
-        Self { map: None, lru: VecDeque::new() }
+        Self { map: None, lru: VecDeque::new(), cached_row_bytes: 0 }
     }
 
     pub(crate) fn clear(&mut self) {
         self.map = None;
         self.lru.clear();
         self.lru.shrink_to(0);
+        self.cached_row_bytes = 0;
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -80,8 +82,15 @@ impl WireRowCache {
 
     pub(crate) fn record(&mut self, row: Arc<TerminalRow>) {
         let id = row.id;
+        let added = row.estimated_bytes();
         let map = self.map.get_or_insert_with(rune_core::HashMap::default);
-        if map.insert(id, row).is_none() {
+        if let Some(prev) = map.insert(id, row) {
+            self.cached_row_bytes = self
+                .cached_row_bytes
+                .saturating_sub(prev.estimated_bytes())
+                .saturating_add(added);
+        } else {
+            self.cached_row_bytes = self.cached_row_bytes.saturating_add(added);
             self.lru.push_back(id);
         }
     }
@@ -92,15 +101,33 @@ impl WireRowCache {
             return;
         };
         let mut remaining = self.lru.len();
+        let mut checked = 0usize;
+        let mut keep_set: Option<rune_core::HashMap<u128, ()>> = None;
         while map.len() > ROW_CACHE_CAP && remaining > 0 {
             remaining -= 1;
             let Some(old) = self.lru.pop_front() else {
                 break;
             };
-            if keep.iter().any(|r| r.id == old) {
-                self.lru.push_back(old);
+            let is_kept = if keep.len() > 8 && (checked > 0 || map.len() > ROW_CACHE_CAP + 1) {
+                keep_set
+                    .get_or_insert_with(|| {
+                        let mut set: rune_core::HashMap<u128, ()> = rune_core::HashMap::default();
+                        set.reserve(keep.len());
+                        for row in keep {
+                            set.insert(row.id, ());
+                        }
+                        set
+                    })
+                    .contains_key(&old)
             } else {
-                map.remove(&old);
+                keep.iter().any(|r| r.id == old)
+            };
+            checked += 1;
+            if is_kept {
+                self.lru.push_back(old);
+            } else if let Some(removed) = map.remove(&old) {
+                self.cached_row_bytes =
+                    self.cached_row_bytes.saturating_sub(removed.estimated_bytes());
             }
         }
     }
@@ -108,18 +135,62 @@ impl WireRowCache {
     pub(crate) fn estimated_bytes(&self, exclude: &[Arc<TerminalRow>]) -> usize {
         let mut total = self.lru.capacity().saturating_mul(std::mem::size_of::<u128>());
         if let Some(map) = self.map.as_ref() {
+            debug_assert_eq!(
+                self.cached_row_bytes,
+                map.values()
+                    .map(|r| r.estimated_bytes())
+                    .fold(0, usize::saturating_add),
+            );
             total = total.saturating_add(
                 map.capacity()
                     .saturating_mul(std::mem::size_of::<(u128, Arc<TerminalRow>)>() + 8),
             );
-            for row in map.values() {
-                if !exclude.iter().any(|v| Arc::ptr_eq(v, row)) {
-                    total = total.saturating_add(row.estimated_bytes());
-                }
-            }
+            let shared = shared_row_bytes(map, exclude);
+            total = total.saturating_add(self.cached_row_bytes.saturating_sub(shared));
         }
         total
     }
+}
+
+fn shared_row_bytes(
+    map: &rune_core::HashMap<u128, Arc<TerminalRow>>,
+    rows: &[Arc<TerminalRow>],
+) -> usize {
+    if map.is_empty() || rows.is_empty() {
+        return 0;
+    }
+    let mut shared = 0usize;
+    let mut first: Option<u128> = None;
+    let mut seen: Option<rune_core::HashMap<u128, ()>> = None;
+    for row in rows {
+        let Some(cached) = map.get(&row.id) else {
+            continue;
+        };
+        if !Arc::ptr_eq(cached, row) {
+            continue;
+        }
+        let fresh = if let Some(set) = seen.as_mut() {
+            set.insert(row.id, ()).is_none()
+        } else if let Some(prev) = first {
+            if prev == row.id {
+                false
+            } else {
+                let mut set: rune_core::HashMap<u128, ()> = rune_core::HashMap::default();
+                set.reserve(rows.len());
+                set.insert(prev, ());
+                set.insert(row.id, ());
+                seen = Some(set);
+                true
+            }
+        } else {
+            first = Some(row.id);
+            true
+        };
+        if fresh {
+            shared = shared.saturating_add(cached.estimated_bytes());
+        }
+    }
+    shared
 }
 
 pub(super) struct Writer<'a>(pub(super) &'a mut Vec<u8>);
