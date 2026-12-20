@@ -13,7 +13,6 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use opencode_kit::model::FileChangeStatus;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{El, Tracked, Tx, col, el, row, text};
 
@@ -29,7 +28,7 @@ use crate::turn_diff::TurnDiffFile;
 const ROW_H: f32 = 32.0;
 const OVERLAP_ROW_H: f32 = 31.0;
 const TRIGGER_H: f32 = 28.0;
-const LINEAR_PATH_LIMIT: usize = 16;
+const LINEAR_PATH_LIMIT: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum FileToolsLoadState {
@@ -40,10 +39,12 @@ enum FileToolsLoadState {
     Failed { stale: bool },
 }
 
+type ShutFilesFn = fn(&dyn Any, &Pal, Ctx<'_>, &str, &[TurnDiffFile], usize, bool) -> El;
+
 #[derive(Clone, Copy)]
 struct FileToolsHooks {
     group: fn(&dyn Any, &Pal, Ctx<'_>, &[Call<'_>]) -> El,
-    shut_files: fn(&dyn Any, &Pal, Ctx<'_>, &str, &[TurnDiffFile], usize, bool) -> El,
+    shut_files: ShutFilesFn,
     fallback_view: fn(&dyn Any, &Pal, fallback::ViewArgs<'_>) -> El,
     script_changes:
         fn(&dyn Any, &Pal, Ctx<'_>, &[script::ScriptChange<'_>], script::OutputAfter<'_>) -> El,
@@ -280,11 +281,11 @@ pub(super) fn shut_files<S: TimelineHost>(
     if let Some(h) = HOOKS.get() {
         return (h.shut_files)(s, p, cx, call_id, files, shown, closing);
     }
-    let count = files.iter().filter(|f| f.is_changed()).count();
+    let count = count_turn_diff_rows(files);
     if count == 0 {
         return col();
     }
-    let rows = count.min(shown).max(1);
+    let rows = if closing { count.min(shown).max(1) } else { count };
     defer_load();
     unloaded_card(
         p,
@@ -342,7 +343,7 @@ pub(in super::super) fn script_changes<S: TimelineHost>(
     let Some(&(msg, script_id, index, ..)) = list.first() else {
         return col().key("script-changes").w_full();
     };
-    let (rows, height) = estimate_script_placeholder(list, &output);
+    let (rows, height) = estimate_script_placeholder(s, cx.session, list, &output);
     let key_id = script::change_id(msg, script_id, index);
     defer_load();
     let card = unloaded_card(
@@ -413,7 +414,20 @@ fn count_call_rows(calls: &[Call<'_>]) -> usize {
     unique_len(&seen, &set)
 }
 
-fn estimate_script_placeholder(
+fn count_turn_diff_rows(files: &[TurnDiffFile]) -> usize {
+    let mut seen = Vec::new();
+    let mut set = None;
+    for f in files {
+        if f.is_changed() && let Some(path) = f.file.as_deref() {
+            push_unique(&mut seen, &mut set, path);
+        }
+    }
+    unique_len(&seen, &set)
+}
+
+fn estimate_script_placeholder<S: TimelineHost>(
+    s: &S,
+    session: &str,
     list: &[script::ScriptChange<'_>],
     output: &script::OutputAfter<'_>,
 ) -> (usize, f32) {
@@ -428,8 +442,8 @@ fn estimate_script_placeholder(
         let mut seen = Vec::new();
         let mut set = None;
         let mut count_rows = 0usize;
-        for &(_, _, _, file, _) in &list[block] {
-            if file.is_card() || file.status != Some(FileChangeStatus::Deleted) {
+        for &(msg, _, _, file, _) in &list[block] {
+            if script::is_expandable(s, session, msg, file) {
                 let path: &str = &file.file;
                 push_unique(&mut seen, &mut set, path);
             } else {
