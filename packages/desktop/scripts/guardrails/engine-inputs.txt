@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 71
+revision 72
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -119,11 +119,12 @@ d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.
 30a86347290c311e7d8829600cf6b093fe3ae53e apps/browser-engine/src/prompts.rs
 a150449b39b233c6f1ae7d32b8176769536cacbd apps/browser-engine/src/selection.rs
 5f6a48d7cdaa6b2c7815c308e6b9200391fae350 apps/browser-engine/src/startup/launch_mode.rs
-6d9d1b790ef59af0dd7297cfe10f29e258c29315 apps/browser-engine/src/startup/mod.rs
+daf59942f8704f3ec2b2524bf3e94d8ea24a97e1 apps/browser-engine/src/startup/mod.rs
 1bbbff66d43ca03abc42a035b01605645e18d2a4 apps/browser-engine/src/startup/temp.rs
 7102e33d4ff61237ed14bbac399059855b718999 apps/browser-engine/src/tab_client.rs
-318fb3c3abefbfb55f57e4da274e4dd496a0e78a apps/browser-engine/src/wire/mod.rs
-66fe012a00102695fa8cc0d0c3c19ff3051a0042 apps/browser-engine/src/wire/types.rs
+d0336849995ae31ab380d09d98064b6cafee4a26 apps/browser-engine/src/wire/host.rs
+32d8bfb279c06f7a7ca62f5d63d5a025c762d0d9 apps/browser-engine/src/wire/mod.rs
+3bb67e4334c140c9f8768e1289d5f542b0428901 apps/browser-engine/src/wire/types.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
 d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
 fd695c91463f02fc003e27b99e1561cccbbde8e1 crates/browser-extensions/src/integrity.rs
