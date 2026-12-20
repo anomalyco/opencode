@@ -50,14 +50,11 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         let has_named_visible = visible_hits.iter().any(|(score, _)| search::named(*score));
         let hidden_hits: Vec<(i64, &Model)> = pk.catalog.models.iter()
             .filter(|m| pk.discoverable_in_search(m) && matches_provider(m))
-            .filter_map(|m| {
-                let score = if has_named_visible {
-                    query.score(&[m.name.as_ref(), m.id()])
-                } else {
-                    score_model(m)
-                }?;
-                search::named(score).then_some((score, m))
+            .filter(|m| {
+                query.matches_named(&[m.name.as_ref(), m.id()])
+                    || (!has_named_visible && query.matches_named(&[m.group.as_ref(), m.provider()]))
             })
+            .filter_map(|m| score_model(m).map(|score| (score, m)))
             .collect();
         let hits: Vec<(i64, &Model)> = if has_named_visible {
             visible_hits.into_iter().chain(hidden_hits).collect()

@@ -1,5 +1,6 @@
-//! Model names, IDs and providers. Keep compact matches (`gpt5` → `GPT-5.5`) ahead
-//! of reordered terms (`sol6` → `GPT-6.3 Sol`), then fall back to letters in order.
+//! Keep the compact matches from `providers/models/search.ts` (`gpt5` → `GPT-5.5`).
+//! Model names often put the version first, so also match reordered terms
+//! (`sol6` → `GPT-6.3 Sol`) before falling back to letters in order.
 
 use std::borrow::Cow;
 
@@ -14,13 +15,21 @@ pub struct Query {
 
 impl Query {
     pub fn new(query: &str) -> Self {
-        let mut tight = normalize(query);
+        let mut text = normalized(query, true);
         let mut terms = Vec::new();
-        tokenize_borrowed(&tight, Mode::Query, |_, range, _| {
-            terms.push(tight[range].to_owned());
-        });
-        tight.retain(|c| c != ' ');
-        Self { tight, terms }
+        for word in text.split_whitespace() {
+            // Keep short IDs (o3, 4o, r1) and sizes (7B) intact. Reordering
+            // a lone letter and a digit made "o3" match "Gemini 3 Pro".
+            if word.bytes().filter(u8::is_ascii_alphabetic).count() == 1 && word.is_ascii() {
+                terms.push(word.to_owned());
+                continue;
+            }
+            tokenize_borrowed(word, Mode::Query, |_, range, _| {
+                terms.push(word[range].to_owned());
+            });
+        }
+        text.retain(|c| c != ' ');
+        Self { tight: text, terms }
     }
 
     pub fn exact(&self, field: &str) -> bool {
@@ -32,13 +41,22 @@ impl Query {
     }
 
     pub fn score(&self, fields: &[&str]) -> Option<i64> {
-        score_fields(&self.tight, &self.terms, fields)
+        score_fields(&self.tight, &self.terms, fields, scattered)
+    }
+
+    /// Hidden models can only enter results on a direct hit. Skip subsequence
+    /// scoring while checking the catalog for eligible names and IDs.
+    pub fn matches_named(&self, fields: &[&str]) -> bool {
+        !self.tight.is_empty()
+            && fields.iter().any(|field| {
+                score_fields(&self.tight, &self.terms, &[*field], |_, _| None).is_some()
+            })
     }
 }
 
-/// A field that starts with the query: Desktop's own best match.
+/// A field that starts with the query.
 const PREFIX: i64 = 20_000;
-/// The query inside a field: any other match Desktop makes.
+/// The query inside a field.
 const CONTAINS: i64 = 10_000;
 /// All terms occur in a field, in any order.
 const TERMS: i64 = 7_500;
@@ -50,8 +68,12 @@ const FIELD: i64 = 100;
 /// overtaking an earlier field (`EXACT < FIELD`).
 const EXACT: i64 = 50;
 
-/// Lowercase and separate words, keeping the digits of a version together.
+/// `normalizeModelSearch`: lowercase and separate words at punctuation.
 pub fn normalize(value: &str) -> String {
+    normalized(value, false)
+}
+
+fn normalized(value: &str, model: bool) -> String {
     // ASCII needs no Unicode case mapping (or its whole-string copy): fold each char as it is
     // pushed. Anything else lowercases once up front, keeping `str::to_lowercase`'s final-sigma rule.
     let lowered;
@@ -65,9 +87,12 @@ pub fn normalize(value: &str) -> String {
     let mut gap = false;
     let bytes = text.as_bytes();
     for (i, c) in text.char_indices() {
-        // A single-digit minor also appears in IDs like claude-opus-4-6.
+        // Accept "opus 4 6" alongside "4.6" and IDs like claude-opus-4-6.
         // Keep sizes separate in "Llama 3.1 405B" and "Qwen2.5-7B".
-        if (c == '.' || (c == '-' && !bytes.get(i + 2).is_some_and(u8::is_ascii_alphanumeric)))
+        if model
+            && (c == '.'
+                || (matches!(c, '-' | ' ')
+                    && !bytes.get(i + 2).is_some_and(u8::is_ascii_alphanumeric)))
             && i > 0
             && bytes[i - 1].is_ascii_digit()
             && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
@@ -98,17 +123,22 @@ pub fn named(score: i64) -> bool {
 /// three beat letters in order; ties within a tier leave ordering to the caller.
 pub fn score(query: &str, fields: &[&str]) -> Option<i64> {
     let needle = normalize(query);
-    score_fields(&strip_spaces(&needle), &[], fields)
+    score_fields(&strip_spaces(&needle), &[], fields, scattered)
 }
 
-fn score_fields(tight: &str, terms: &[String], fields: &[&str]) -> Option<i64> {
+fn score_fields(
+    tight: &str,
+    terms: &[String],
+    fields: &[&str],
+    loose: impl Fn(&str, &str) -> Option<i64>,
+) -> Option<i64> {
     if tight.is_empty() {
         return Some(0);
     }
     let mut best: Option<i64> = None;
     for (n, field) in fields.iter().enumerate() {
         let near = -(n as i64) * FIELD;
-        let text = normalize(field);
+        let text = normalized(field, !terms.is_empty());
         let packed = strip_spaces(&text);
         let hit = if packed == tight {
             Some(PREFIX + EXACT + near)
@@ -120,8 +150,8 @@ fn score_fields(tight: &str, terms: &[String], fields: &[&str]) -> Option<i64> {
         } else if packed.contains(tight) {
             Some(CONTAINS + near)
         } else {
-            reordered(terms, &text, &packed)
-                .or_else(|| scattered(tight, &text).map(|s| s.min(SCATTERED - 1)))
+            reordered(terms, &text, &packed, &loose)
+                .or_else(|| loose(tight, &text).map(|s| s.min(SCATTERED - 1)))
                 .map(|s| (s + near).max(1))
         };
         best = best.max(hit);
@@ -132,7 +162,7 @@ fn score_fields(tight: &str, terms: &[String], fields: &[&str]) -> Option<i64> {
 fn versions_match(terms: &[String], text: &str) -> bool {
     terms
         .iter()
-        .filter(|term| term.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|term| term.bytes().all(|b| b.is_ascii_digit()))
         .all(|term| {
             text.split(|c: char| !c.is_ascii_digit())
                 .any(|v| v.starts_with(term))
@@ -140,14 +170,19 @@ fn versions_match(terms: &[String], text: &str) -> bool {
 }
 
 /// Reordered terms must still refer to the same field.
-fn reordered(terms: &[String], text: &str, packed: &str) -> Option<i64> {
+fn reordered(
+    terms: &[String],
+    text: &str,
+    packed: &str,
+    loose: impl Fn(&str, &str) -> Option<i64>,
+) -> Option<i64> {
     if terms.len() < 2 {
         return None;
     }
     let mut score = TERMS;
     for term in terms {
         if !packed.contains(term) {
-            score = score.min(scattered(term, text)?.clamp(1, SCATTERED - 1));
+            score = score.min(loose(term, text)?.clamp(1, SCATTERED - 1));
         }
     }
     Some(score)

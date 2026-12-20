@@ -677,12 +677,8 @@ pub(super) fn entries_inner<'a>(
             .iter()
             .filter(|m| pk.discoverable_in_search(m))
             .filter(|model| {
-                let hit = if has_named_visible {
-                    query.score(&[model.name.as_ref(), model.id()])
-                } else {
-                    query.score(&[model.name.as_ref(), model.id(), model.group.as_ref()])
-                };
-                hit.is_some_and(search::named)
+                query.matches_named(&[model.name.as_ref(), model.id()])
+                    || (!has_named_visible && query.matches_named(&[model.group.as_ref()]))
             })
             .collect();
         let hidden_hits: Vec<Row<'a>> = by_provider(pk, &valid, hidden)
