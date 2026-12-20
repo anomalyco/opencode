@@ -223,6 +223,9 @@ pub struct Pickers {
     pub search: Tracked<TextEdit>,
     /// Open state of the model preset menu.
     pub preset_menu: Tracked<presets::state::PresetMenuState>,
+    /// The details card beside the preset menu, in a cell of its own: the pointer crossing rows
+    /// changes it, and the list doesn't read it.
+    pub preset_details: Tracked<presets::details::Card>,
     state: Tracked<PickersState>,
 }
 
