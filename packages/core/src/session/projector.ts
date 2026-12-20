@@ -929,6 +929,7 @@ const layer = Layer.effectDiscard(
             directory: SessionTable.directory,
             projectID: SessionTable.project_id,
             canonical: ProjectTable.worktree,
+            vcs: ProjectTable.vcs,
           })
           .from(SessionTable)
           .innerJoin(ProjectTable, eq(SessionTable.project_id, ProjectTable.id))
@@ -950,9 +951,10 @@ const layer = Layer.effectDiscard(
         yield* Effect.forEach(
           rows,
           (row) => {
-            const directory = event.data.adopted?.includes(row.projectID)
-              ? row.canonical
-              : AbsolutePath.make(path.resolve(row.directory))
+            const directory =
+              event.data.adopted?.includes(row.projectID) && row.vcs === null
+                ? row.canonical
+                : AbsolutePath.make(path.resolve(row.directory))
             if (!FSUtil.contains(event.data.directory, directory)) return Effect.void
             return setSession(db, row.id, {
               project_id: event.data.projectID,

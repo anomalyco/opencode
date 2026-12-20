@@ -1385,4 +1385,75 @@ describe("Project.resolve", () => {
         }).pipe(Effect.provide(layer))
       }),
   )
+
+  it.live("archives superseded git project rows when the root commit changes", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* Effect.promise(() => initRepo(tmp.path, { commit: true }))
+      const project = yield* Project.Service
+      const first = yield* project.resolve(abs(tmp.path))
+
+      yield* Effect.promise(async () => {
+        await $`git checkout -q --orphan rewritten`.cwd(tmp.path).quiet()
+        await $`git commit -q --allow-empty -m root2`.cwd(tmp.path).quiet()
+        await $`git branch -q -D main`.cwd(tmp.path).nothrow().quiet()
+        await $`git branch -q -D master`.cwd(tmp.path).nothrow().quiet()
+        await $`git branch -q -m main`.cwd(tmp.path).quiet()
+      })
+
+      const second = yield* project.resolve(abs(tmp.path))
+      expect(second.id).not.toBe(first.id)
+      const active = yield* project.list()
+      expect(active.map((item) => item.id)).toEqual([second.id])
+      const all = yield* project.list({ archived: true })
+      expect(all.find((item) => item.id === first.id)?.time.archived).toBeNumber()
+    }),
+  )
+
+  it.live("archives a prior markerless directory row once git initializes the directory", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const project = yield* Project.Service
+      const markerless = yield* project.resolve(abs(tmp.path))
+      expect(markerless.vcs).toBeUndefined()
+
+      yield* Effect.promise(() => initRepo(tmp.path, { commit: true }))
+      const gitProject = yield* project.resolve(abs(tmp.path))
+      expect(gitProject.id).not.toBe(markerless.id)
+      expect((yield* project.list()).map((item) => item.id)).toEqual([gitProject.id])
+    }),
+  )
+
+  it.live("keeps a surviving clone active when another clone rewrites its root commit", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const first = path.join(tmp.path, "first")
+      const second = path.join(tmp.path, "second")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(first)
+        await initRepo(first, { commit: true })
+        await $`git clone --no-hardlinks ${first} ${second}`.quiet()
+        await $`git remote remove origin`.cwd(second).quiet()
+      })
+      const project = yield* Project.Service
+      const initial = yield* project.resolve(abs(first))
+      const secondResolved = yield* project.resolve(abs(second))
+      expect(secondResolved.id).toBe(initial.id)
+
+      yield* Effect.promise(async () => {
+        await $`git checkout -q --orphan rewritten`.cwd(first).quiet()
+        await $`git commit -q --allow-empty -m root2`.cwd(first).quiet()
+        await $`git branch -q -D main`.cwd(first).nothrow().quiet()
+        await $`git branch -q -D master`.cwd(first).nothrow().quiet()
+        await $`git branch -q -m main`.cwd(first).quiet()
+      })
+
+      const rewritten = yield* project.resolve(abs(first))
+      expect(rewritten.id).not.toBe(initial.id)
+      const active = yield* project.list()
+      expect(active.map((item) => item.id).toSorted()).toEqual([initial.id, rewritten.id].toSorted())
+      expect(active.find((item) => item.id === initial.id)?.canonical).toBe(yield* real(second))
+      expect(active.find((item) => item.id === rewritten.id)?.canonical).toBe(yield* real(first))
+    }),
+  )
 })

@@ -396,6 +396,28 @@ const layer = Layer.effect(
           }
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
           const dirID = directoryID(directory)
+          const targetDirs = directory === item.directory ? [item.directory] : [item.directory, directory]
+          const priorWorktrees = yield* db
+            .select({ id: WorktreeTable.project_id })
+            .from(WorktreeTable)
+            .where(and(inArray(WorktreeTable.directory, targetDirs), ne(WorktreeTable.project_id, item.projectID)))
+            .all()
+            .pipe(Effect.orDie)
+          const priorProjects = yield* db
+            .select({ id: ProjectTable.id })
+            .from(ProjectTable)
+            .where(
+              and(
+                inArray(ProjectTable.worktree, targetDirs),
+                ne(ProjectTable.id, item.projectID),
+                ne(ProjectTable.id, ID.global),
+              ),
+            )
+            .all()
+            .pipe(Effect.orDie)
+          const superseded = [
+            ...new Set([...priorWorktrees.map((row) => row.id), ...priorProjects.map((row) => row.id)]),
+          ].filter((id) => id !== item.projectID && id !== ID.global)
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
             .from(ProjectTable)
@@ -436,10 +458,11 @@ const layer = Layer.effect(
           const adoptedIDs = [
             ...new Set([
               ...adopted.map((candidate) => candidate.id),
+              ...superseded,
               ...(legacyRow && cachedPrevious && cachedPrevious !== item.projectID ? [cachedPrevious] : []),
               ...(legacyRow && dirRow && dirID !== item.projectID ? [dirID] : []),
             ]),
-          ]
+          ].filter((id) => id !== item.projectID && id !== resolvedPrevious)
           yield* bus.publish(
             Worktree.Event.Resolved,
             {
@@ -450,14 +473,55 @@ const layer = Layer.effect(
             },
             {
               commit: () =>
-                db
-                  .insert(WorktreeTable)
-                  .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
-                  .onConflictDoNothing()
-                  .run()
-                  .pipe(Effect.orDie, Effect.asVoid),
+                Effect.gen(function* () {
+                  yield* db
+                    .insert(WorktreeTable)
+                    .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
+                    .onConflictDoNothing()
+                    .run()
+                    .pipe(Effect.orDie)
+                  yield* db
+                    .delete(WorktreeTable)
+                    .where(
+                      and(inArray(WorktreeTable.directory, targetDirs), ne(WorktreeTable.project_id, item.projectID)),
+                    )
+                    .run()
+                    .pipe(Effect.orDie)
+                }),
             },
           )
+          const retiredIDs = [...new Set([...superseded, ...adopted.map((candidate) => candidate.id)])].filter(
+            (id) => id !== item.projectID && id !== ID.global,
+          )
+          for (const oldID of retiredIDs) {
+            const remaining = yield* db
+              .select()
+              .from(WorktreeTable)
+              .where(eq(WorktreeTable.project_id, oldID))
+              .all()
+              .pipe(Effect.orDie)
+            if (remaining.length > 0) {
+              const main = remaining.find((row) => !row.strategy)
+              if (!main) continue
+              const moved = yield* db
+                .update(ProjectTable)
+                .set({ worktree: main.directory })
+                .where(and(eq(ProjectTable.id, oldID), inArray(ProjectTable.worktree, targetDirs)))
+                .returning()
+                .get()
+                .pipe(Effect.orDie)
+              if (moved) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(moved))
+              continue
+            }
+            const archived = yield* db
+              .update(ProjectTable)
+              .set({ time_archived: now(), time_updated: sql`${ProjectTable.time_updated}` })
+              .where(and(eq(ProjectTable.id, oldID), isNull(ProjectTable.time_archived)))
+              .returning()
+              .get()
+              .pipe(Effect.orDie)
+            if (archived) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(archived))
+          }
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
       }
       if (legacyRow && legacyRow.time_archived === null) {
