@@ -68,7 +68,8 @@ fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(St
 /// The model list, as Desktop's (`packages/app/src/providers/models/picker-sections.ts`
 /// `pickerSections`, `select-dialog.tsx`): with no search, Favorites then Recent lead it, each
 /// only when it has a model (with their provider after the name), and their models leave their
-/// provider's group, so none is listed twice. Console workspace providers list together at the
+/// provider's group, so none is listed twice. Recent is left out while `show_recent` is off
+/// (Settings › General › Show recent models). Console workspace providers list together at the
 /// first managed provider's position (even when a search hides the workspace root). Free models
 /// leave their provider for a group of their own, always last (both when browsing and searching).
 ///
@@ -79,7 +80,7 @@ fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(St
 ///
 /// With no search, each provider's shown models go newest first and the providers in Desktop's
 /// order (`select-dialog.tsx:85-98`, `:496`): its popular ones first, then the rest by name.
-pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
+pub(super) fn model_items(pk: &Pickers, current: &str, show_recent: bool) -> Vec<Item> {
     // Rows are grouped by the provider's id; the header says its name as sent.
     let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
         key: m.key.to_string(), label: m.name.to_string(), group: group.to_owned(), heading: heading.to_owned(),
@@ -142,14 +143,20 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         };
         let cur = find(current);
         let favorites = dedup_aliases(prefs.favorites.iter().filter_map(|k| find(k)), current, prefs);
-        let recent = dedup_aliases(
-            prefs.recent.iter()
-                .filter_map(|k| find(k))
-                .filter(|m| !favorites.iter().any(|f| same_name(m, f)))
-                .map(|m| cur.filter(|c| same_name(m, c)).unwrap_or(m)),
-            current,
-            prefs,
-        );
+        // With Show recent models off, Recent lists nothing and so takes no model out of its
+        // provider's group.
+        let recent = if show_recent {
+            dedup_aliases(
+                prefs.recent.iter()
+                    .filter_map(|k| find(k))
+                    .filter(|m| !favorites.iter().any(|f| same_name(m, f)))
+                    .map(|m| cur.filter(|c| same_name(m, c)).unwrap_or(m)),
+                current,
+                prefs,
+            )
+        } else {
+            Vec::new()
+        };
         let mut rest: Vec<(usize, &Model)> = dedup_aliases(
             pk.catalog.models.iter()
                 .filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),

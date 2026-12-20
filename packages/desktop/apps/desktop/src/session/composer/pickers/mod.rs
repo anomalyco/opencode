@@ -96,6 +96,9 @@ impl PickerHost for App {
             crate::attachments::stage_incompatible_audio(self);
         }
     }
+    fn picker_show_recent(&self) -> bool {
+        self.settings.show_recent_models
+    }
     fn picker_agent_enabled(&self) -> bool {
         if self.settings.show_agent {
             return true;

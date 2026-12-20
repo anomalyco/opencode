@@ -45,9 +45,13 @@ fn recent_at_open_ops(s: &dyn ops::PresetOps) -> Vec<String> {
 }
 
 /// The models Recent lists, as the menu opens: the model in use when no favorite is it, then the
-/// models used last that are not starred.
+/// models used last that are not starred. None while Settings › General › Show recent models is
+/// off; every model keeps its row in its account's group either way.
 #[inline]
 pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
+    if !s.picker_show_recent() {
+        return Vec::new();
+    }
     recent_at_open_ops(s)
 }
 

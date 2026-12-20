@@ -2,7 +2,8 @@
 //! effort in the toolbar. Its variants open the model list or show a pick the next prompt will
 //! switch the session to, Recent (the current model first) and Favorites leading it, a search
 //! that mistypes Gemini, or one that finds nothing. M opens and closes the list, E cycles the
-//! effort (⇧⌘D), A the agent (⌘.), F stars the lit model (⌘F), T types a typo, R replays.
+//! effort (⇧⌘D), A the agent (⌘.), F stars the lit model (⌘F), T types a typo, H shows or hides
+//! Recent (Settings › General › Show recent models), R replays.
 
 use crate::pickers::PickerHost as _;
 use rune::{Play, TextEdit};
@@ -20,6 +21,14 @@ pub const KEYS: &[Trigger] = &[
         if let Some(key) = s.picker_active() { s.toggle_favorite(&key, false); }
     } },
     Trigger { key: 't', label: "Search a typo (gemiin)", run: |s, _| search(s, "gemiin") },
+    Trigger { key: 'h', label: "Show or hide Recent", run: |s, _| {
+        s.settings.show_recent_models = !s.settings.show_recent_models;
+        // The preset menu takes its Recent rows as it opens.
+        if s.composer_ext.pickers.open() == Some(Kind::Model) {
+            s.close_picker(false);
+            s.open_picker(Kind::Model);
+        }
+    } },
 ];
 
 pub const VARIANTS: &[(&str, usize)] = &[
