@@ -176,6 +176,22 @@ export const Plugin = {
             }).pipe(
               Effect.mapError((error) => {
                 const fallback = `Unable to search the web for ${input.query}`
+                if (Schema.is(WebSearch.ProviderRequiredError)(error))
+                  return new ToolFailure({
+                    message:
+                      "No web search provider is available. Connect one with /connect or set its API key environment variable.",
+                    error,
+                  })
+                if (Schema.is(WebSearch.ProviderNotFoundError)(error))
+                  return new ToolFailure({
+                    message: `Web search provider "${error.providerID}" is not available. Choose an available provider with websearch.provider in opencode.jsonc.`,
+                    error,
+                  })
+                if (Schema.is(WebSearch.DisabledError)(error))
+                  return new ToolFailure({
+                    message: "Web search is disabled. Re-enable it by setting websearch.provider in opencode.jsonc.",
+                    error,
+                  })
                 if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
                 const status = HttpClientError.isHttpClientError(error.cause) ? error.cause.response?.status : undefined
                 return new ToolFailure({
