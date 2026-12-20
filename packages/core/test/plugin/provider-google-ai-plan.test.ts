@@ -424,6 +424,24 @@ it.effect("rewrites plan errors and allowances into Google's copy, and keeps per
       ),
     )
     expect(disabled).toMatchObject({ status: 403 })
+
+    // Account verification is not plan eligibility.
+    const verify = yield* respond(
+      Response.json(
+        {
+          error: {
+            code: "permission_denied",
+            message:
+              "Your account must be verified before it can continue using the Gemini API. Verify your account at https://aistudio.google.com/verify-account. Learn more at https://aistudio.google.com/docs/verification#verify-account.",
+          },
+        },
+        { status: 403 },
+      ),
+    )
+    expect(verify.status).toBe(402)
+    expect(verify.body).toContain("https://aistudio.google.com/verify-account")
+    expect(verify.body).not.toContain("eligible")
+    expect(verify.body).not.toContain("ai.dev/ultra")
   }),
 )
 
