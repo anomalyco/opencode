@@ -537,7 +537,7 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
     let md = match opts.pictures {
         Some(pictures) => {
             let (md, state) = render::prepare_image_binding(md, pictures, base, sid, path, row);
-            md.image_frame(move |img, f| match render::prepare_image_frame(&state, img, f.src, f.alt, &f.image) {
+            md.image_frame(move |img, f| match render::prepare_image_frame(&state, img, f.src, f.alt, f.image) {
                 render::ImageFrameOut::Done(out) => out,
                 render::ImageFrameOut::Zoom { card, id, name, dir, resolved_src, fallback } => {
                     el().w_full().child(zoomable(&pal, card, move |s: &mut H, tx| {

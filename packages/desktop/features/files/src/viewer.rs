@@ -72,19 +72,15 @@ fn toggle_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx
     markdown::set_file_wrap(host, sid, path, !wrap);
 }
 
-type MainAction = fn(&mut dyn FilesHost, &str, &str, &mut Tx);
+enum MainAction<'a> {
+    At(&'a str, fn(&mut dyn FilesHost, &str, &str, &mut Tx)),
+    ToggleWidth,
+    CopyPath(&'a str),
+}
 
 fn open_browser_preview(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
     tx.instant();
     host.open_workspace_preview(sid, path, tx);
-}
-
-fn toggle_width_action(host: &mut dyn FilesHost, _sid: &str, _path: &str, tx: &mut Tx) {
-    markdown::toggle_read_width(host, tx);
-}
-
-fn copy_path_action(_host: &mut dyn FilesHost, _sid: &str, path: &str, tx: &mut Tx) {
-    tx.copy(path.to_owned());
 }
 
 struct FilesMainArgs<'a> {
@@ -97,7 +93,7 @@ struct FilesMainArgs<'a> {
 }
 
 struct FilesMainHooks<'a> {
-    tool: &'a dyn Fn(El, &str, MainAction) -> El,
+    tool: &'a dyn Fn(El, MainAction<'_>) -> El,
     open_in: &'a dyn Fn(&str) -> Option<El>,
     content: &'a dyn Fn(&SessionFiles, &str) -> El,
 }
@@ -146,8 +142,7 @@ fn files_main_inner(
         let label = opencode_i18n::t!("plugin.file.view.openInBrowser");
         actions.push((hooks.tool)(
             tool_shell(p, "files-open-browser-btn", &ic::GLOBE, false, label, label),
-            path,
-            open_browser_preview,
+            MainAction::At(path, open_browser_preview),
         ));
     }
     if previewable {
@@ -158,8 +153,7 @@ fn files_main_inner(
         };
         actions.push((hooks.tool)(
             tool_shell(p, "files-render-btn", glyph, false, label, label),
-            path,
-            markdown::toggle_rendered,
+            MainAction::At(path, markdown::toggle_rendered),
         ));
     }
     if widenable(ws, path, rendered) {
@@ -173,8 +167,7 @@ fn files_main_inner(
                 lbl,
                 lbl,
             ),
-            path,
-            toggle_width_action,
+            MainAction::ToggleWidth,
         ));
     }
     if lines {
@@ -182,8 +175,7 @@ fn files_main_inner(
         actions.push(
             (hooks.tool)(
                 tool_shell(p, "files-find-btn", &ic::MAGNIFYING_GLASS, find_on, lbl, lbl),
-                path,
-                toggle_file_find,
+                MainAction::At(path, toggle_file_find),
             )
             .help_keys(Bind::Find.keycaps()),
         );
@@ -192,15 +184,13 @@ fn files_main_inner(
         let lbl = opencode_i18n::t!("plugin.review.settings.wrapLines.title");
         actions.push((hooks.tool)(
             tool_shell(p, "files-wrap-btn", &WRAP_ICON, wrap_on, lbl, lbl),
-            path,
-            toggle_file_wrap,
+            MainAction::At(path, toggle_file_wrap),
         ));
     }
     let copy_lbl = opencode_i18n::t!("plugin.file.open.copyPath");
     actions.push((hooks.tool)(
         tool_shell(p, "files-copy-path", &ic::COPY, false, copy_lbl, copy_lbl),
-        path,
-        copy_path_action,
+        MainAction::CopyPath(path),
     ));
     if let Some(open_in) = (hooks.open_in)(path) {
         actions.push(open_in);
@@ -226,9 +216,16 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
         p,
         FilesMainArgs { session_id, proj_title, ws, active_path, placeholder, sidebar_open },
         &FilesMainHooks {
-            tool: &|btn, path, f| {
-                let (sid, at) = (session_id.to_owned(), path.to_owned());
-                btn.on_press(move |s: &mut H, tx: &mut Tx| f(s, &sid, &at, tx))
+            tool: &|btn, action| match action {
+                MainAction::At(path, f) => {
+                    let (sid, at) = (session_id.to_owned(), path.to_owned());
+                    btn.on_press(move |s: &mut H, tx: &mut Tx| f(s, &sid, &at, tx))
+                }
+                MainAction::ToggleWidth => btn.on_press(|s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx)),
+                MainAction::CopyPath(path) => {
+                    let at = path.to_owned();
+                    btn.on_press(move |_s: &mut H, tx: &mut Tx| tx.copy(at.clone()))
+                }
             },
             open_in: &|path| open_in_button(s, p, "files-open-in", path),
             content: &|ws, path| {
