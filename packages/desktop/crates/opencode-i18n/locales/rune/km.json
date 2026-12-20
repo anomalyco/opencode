@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "ម៉ូដែលចម្បងរបស់អ្នកសម្របសម្រួល និងពិនិត្យ ខណៈភ្នាក់ងាររងធ្វើការងារជាក់ស្តែងភាគច្រើន។ ការបើកវានឹងបន្ថែមទំព័រ Orchestrator ទៅរបារចំហៀង។",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ឬការកំណត់រចនាសម្ព័ន្ធគម្រោងកំណត់ Orchestrator ដូច្នេះការកំណត់នេះមិនមានប្រសិទ្ធភាពទេ។",
+  "rune.settings.experimental.row.orchestrator.unchanged": "ការកំណត់ត្រូវបានរក្សាទុក ប៉ុន្តែម៉ាស៊ីនមេមិនទាន់បានអាប់ដេត Orchestrator នៅឡើយទេ។ សូមព្យាយាមម្តងទៀតក្នុងពេលបន្តិចទៀត។",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "ម៉ូដែលចម្បងរបស់អ្នកសម្របសម្រួល និងពិនិត្យ។ ភ្នាក់ងាររងធ្វើការងារជាក់ស្តែងភាគច្រើន។",
   "rune.settings.orchestrator.note": "ម៉ូដែលចម្បងគឺជាម៉ូដែលដែលអ្នកជ្រើសក្នុងប្រអប់សរសេរ។",

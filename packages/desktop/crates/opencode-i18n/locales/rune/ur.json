@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "آپ کا مرکزی ماڈل رابطہ کاری اور جائزہ لیتا ہے، جبکہ ذیلی ایجنٹس زیادہ تر عملی کام کرتے ہیں۔ اسے آن کرنے سے سائیڈ بار میں Orchestrator کا صفحہ شامل ہو جاتا ہے۔",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS یا کسی پروجیکٹ کی کنفیگ Orchestrator متعین کرتی ہے، اس لیے اس ترتیب کا کوئی اثر نہیں ہوتا۔",
+  "rune.settings.experimental.row.orchestrator.unchanged": "ترتیب محفوظ ہو گئی، لیکن سرور نے ابھی تک Orchestrator کو اپ ڈیٹ نہیں کیا۔ کچھ دیر بعد دوبارہ کوشش کریں۔",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "آپ کا مرکزی ماڈل رابطہ کاری اور جائزہ لیتا ہے۔ ذیلی ایجنٹس زیادہ تر عملی کام کرتے ہیں۔",
   "rune.settings.orchestrator.note": "مرکزی ماڈل وہ ہے جسے آپ کمپوزر میں منتخب کرتے ہیں۔",

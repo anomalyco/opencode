@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "تہاڈا مرکزی ماڈل تال میل تے جائزہ لیندا اے، تے سب ایجنٹ زیادہ تر عملی کم کردے نیں۔ اینوں آن کرن نال سائیڈ بار وچ Orchestrator دا صفحہ شامل ہو جاندا اے۔",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS یا کسے پروجیکٹ دی کنفیگ Orchestrator مقرر کردی اے، ایس لئی ایس سیٹنگ دا کوئی اثر نئیں۔",
+  "rune.settings.experimental.row.orchestrator.unchanged": "سیٹنگ محفوظ ہو گئی اے، پر سرور نے ہلے تک Orchestrator نوں اپ ڈیٹ نئیں کیتا۔ تھوڑی دیر بعد فیر کوشش کرو۔",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "تہاڈا مرکزی ماڈل تال میل تے جائزہ لیندا اے۔ سب ایجنٹ زیادہ تر عملی کم کردے نیں۔",
   "rune.settings.orchestrator.note": "مرکزی ماڈل اوہ اے جہڑا تسی کمپوزر وچ چُندے او۔",

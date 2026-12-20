@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Høvuðsmodellið samskipar og eftirkannar, meðan undiragentar gera tað mesta av tí verkliga arbeiðinum. Tá tað verður tendrað, verður ein Orchestrator-síða løgd í síðubjálkan.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ella uppsetingin hjá eini verkætlan ásetur Orchestrator, so henda stillingin hevur onga ávirkan.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Stillingin varð goymd, men ambætarin hevur ikki dagført Orchestrator enn. Royn aftur um eina løtu.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Høvuðsmodellið samskipar og eftirkannar. Undiragentar gera tað mesta av tí verkliga arbeiðinum.",
   "rune.settings.orchestrator.note": "Høvuðsmodellið er tað, tú velur í skrivifeltinum.",

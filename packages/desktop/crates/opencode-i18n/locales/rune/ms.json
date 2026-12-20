@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Model utama anda menyelaras dan menyemak, manakala subejen melakukan kebanyakan kerja praktikal. Menghidupkannya menambah halaman Orchestrator pada bar sisi.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS atau konfigurasi projek menetapkan Orchestrator, jadi tetapan ini tidak berkuat kuasa.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Tetapan telah disimpan, tetapi pelayan belum mengemas kini Orchestrator. Cuba lagi sebentar lagi.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Model utama anda menyelaras dan menyemak. Subejen melakukan kebanyakan kerja praktikal.",
   "rune.settings.orchestrator.note": "Model utama ialah model yang anda pilih dalam ruang karang.",

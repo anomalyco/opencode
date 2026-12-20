@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "기본 모델이 조정하고 검토하며, 하위 에이전트가 대부분의 실무를 처리합니다. 켜면 사이드바에 Orchestrator 페이지가 추가됩니다.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS 또는 프로젝트 구성이 Orchestrator를 설정하므로 이 설정은 적용되지 않습니다.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "설정은 저장되었지만 서버에서 아직 Orchestrator가 업데이트되지 않았습니다. 잠시 후 다시 시도하세요.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "기본 모델이 조정하고 검토합니다. 하위 에이전트가 대부분의 실무를 처리합니다.",
   "rune.settings.orchestrator.note": "기본 모델은 입력창에서 선택한 모델입니다.",

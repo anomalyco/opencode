@@ -876,6 +876,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Your main model coordinates and reviews, and subagents do most of the hands-on work. Turning it on adds an Orchestrator page to the sidebar.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS or a project's config sets Orchestrator, so this setting has no effect.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "The setting was saved, but the server hasn't updated Orchestrator yet. Try again in a moment.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Your main model coordinates and reviews. Subagents do most of the hands-on work.",
   "rune.settings.orchestrator.note": "The main model is the one you pick in the composer.",

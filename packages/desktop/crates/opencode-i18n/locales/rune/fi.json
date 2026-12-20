@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Päämallisi koordinoi ja tarkistaa, ja aliagentit tekevät suurimman osan käytännön työstä. Käyttöönotto lisää Orchestrator-sivun sivupalkkiin.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS tai projektin määritykset asettavat Orchestratorin, joten tällä asetuksella ei ole vaikutusta.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Asetus tallennettiin, mutta Orchestrator ei ole vielä päivittynyt palvelimella. Yritä hetken kuluttua uudelleen.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Päämallisi koordinoi ja tarkistaa. Aliagentit tekevät suurimman osan käytännön työstä.",
   "rune.settings.orchestrator.note": "Päämalli on viestikentässä valitsemasi malli.",

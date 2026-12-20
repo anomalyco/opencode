@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "तपाईंको मुख्य मोडेलले समन्वय र समीक्षा गर्छ, अनि उप-एजेन्टहरूले अधिकांश व्यावहारिक काम गर्छन्। यसलाई खोल्दा साइडबारमा Orchestrator पृष्ठ थपिन्छ।",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS वा परियोजनाको कन्फिगले Orchestrator सेट गर्छ, त्यसैले यो सेटिङले कुनै असर गर्दैन।",
+  "rune.settings.experimental.row.orchestrator.unchanged": "सेटिङ सेभ भयो, तर सर्भरले अझै Orchestrator अपडेट गरेको छैन। केही बेरपछि फेरि प्रयास गर्नुहोस्।",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "तपाईंको मुख्य मोडेलले समन्वय र समीक्षा गर्छ। उप-एजेन्टहरूले अधिकांश व्यावहारिक काम गर्छन्।",
   "rune.settings.orchestrator.note": "मुख्य मोडेल भनेको तपाईंले लेखन बाकसमा चयन गर्ने मोडेल हो।",

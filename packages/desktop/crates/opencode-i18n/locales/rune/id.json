@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Model utama Anda mengoordinasikan dan meninjau, sedangkan subagen mengerjakan sebagian besar pekerjaan langsung. Mengaktifkannya akan menambahkan halaman Orchestrator ke bilah samping.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS atau konfigurasi proyek menetapkan Orchestrator, jadi pengaturan ini tidak berpengaruh.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Pengaturan telah disimpan, tetapi server belum memperbarui Orchestrator. Coba lagi sebentar lagi.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Model utama Anda mengoordinasikan dan meninjau. Subagen mengerjakan sebagian besar pekerjaan langsung.",
   "rune.settings.orchestrator.note": "Model utama adalah model yang Anda pilih di komposer.",

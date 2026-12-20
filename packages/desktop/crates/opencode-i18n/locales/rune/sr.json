@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Ваш главни модел координира и прегледа, а подагенти обављају већину практичног посла. Укључивањем се додаје Orchestrator страница на бочну траку.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS или конфигурација пројекта подешава Orchestrator, па ово подешавање нема ефекта.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Подешавање је сачувано, али сервер још није ажурирао Orchestrator. Покушајте поново за неколико тренутака.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Ваш главни модел координира и прегледа. Подагенти обављају већину практичног посла.",
   "rune.settings.orchestrator.note": "Главни модел је онај који изаберете у пољу за писање.",

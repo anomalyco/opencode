@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Din hovedmodel koordinerer og gennemgår, mens underagenter udfører det meste af det praktiske arbejde. Når den slås til, føjes en Orchestrator-side til sidepanelet.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS eller projektets konfiguration indstiller Orchestrator, så denne indstilling har ingen effekt.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Indstillingen blev gemt, men serveren har endnu ikke opdateret Orchestrator. Prøv igen om et øjeblik.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Din hovedmodel koordinerer og gennemgår. Underagenter udfører det meste af det praktiske arbejde.",
   "rune.settings.orchestrator.note": "Hovedmodellen er den, du vælger i skrivefeltet.",

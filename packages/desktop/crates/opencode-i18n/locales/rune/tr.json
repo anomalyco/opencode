@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Ana modeliniz koordinasyon ve inceleme yapar, alt ajanlar ise uygulamalı işlerin çoğunu üstlenir. Açıldığında kenar çubuğuna bir Orchestrator sayfası eklenir.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS veya proje yapılandırması Orchestrator ayarını belirlediği için bu ayarın etkisi yoktur.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Ayar kaydedildi ancak sunucu Orchestrator'ı henüz güncellemedi. Biraz sonra tekrar deneyin.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Ana modeliniz koordinasyon ve inceleme yapar. Alt ajanlar uygulamalı işlerin çoğunu üstlenir.",
   "rune.settings.orchestrator.note": "Ana model, oluşturucuda seçtiğiniz modeldir.",

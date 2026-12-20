@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Mô hình chính của bạn điều phối và đánh giá, còn các tác nhân phụ thực hiện phần lớn công việc trực tiếp. Khi bật, trang Orchestrator sẽ được thêm vào thanh bên.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS hoặc cấu hình của dự án đặt Orchestrator, nên cài đặt này không có hiệu lực.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Cài đặt đã được lưu, nhưng máy chủ chưa cập nhật Orchestrator. Hãy thử lại sau giây lát.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Mô hình chính của bạn điều phối và đánh giá. Các tác nhân phụ thực hiện phần lớn công việc trực tiếp.",
   "rune.settings.orchestrator.note": "Mô hình chính là mô hình bạn chọn trong khung soạn thảo.",

@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Pagrindinis modelis koordinuoja ir peržiūri, o subagentai atlieka didžiąją dalį praktinio darbo. Įjungus šoninėje juostoje atsiras Orchestrator puslapis.",
   "rune.settings.experimental.row.orchestrator.overridden": "Orchestrator nustato OPENCODE_FLAGS arba projekto konfigūracija, todėl šis nustatymas neturi poveikio.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Nustatymas išsaugotas, bet serveris dar neatnaujino Orchestrator. Po kelių akimirkų bandykite dar kartą.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Pagrindinis modelis koordinuoja ir peržiūri. Subagentai atlieka didžiąją dalį praktinio darbo.",
   "rune.settings.orchestrator.note": "Pagrindinis modelis yra tas, kurį pasirenkate rašymo lauke.",

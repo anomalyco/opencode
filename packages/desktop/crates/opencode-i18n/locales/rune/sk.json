@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Hlavný model koordinuje a kontroluje, zatiaľ čo subagenti vykonávajú väčšinu praktickej práce. Zapnutím sa do bočného panela pridá stránka Orchestrator.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS alebo konfigurácia projektu nastavuje Orchestrator, takže toto nastavenie nemá žiadny účinok.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Nastavenie bolo uložené, ale server ešte neaktualizoval Orchestrator. Skúste to o chvíľu znova.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Hlavný model koordinuje a kontroluje. Subagenti vykonávajú väčšinu praktickej práce.",
   "rune.settings.orchestrator.note": "Hlavný model je ten, ktorý vyberiete v poli na písanie.",

@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Modelul principal coordonează și verifică, iar subagenții fac cea mai mare parte a muncii practice. Activarea adaugă o pagină Orchestrator în bara laterală.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS sau configurația proiectului setează Orchestrator, deci această setare nu are efect.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Setarea a fost salvată, dar serverul nu a actualizat încă Orchestrator. Încercați din nou peste câteva momente.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Modelul principal coordonează și verifică. Subagenții fac cea mai mare parte a muncii practice.",
   "rune.settings.orchestrator.note": "Modelul principal este cel ales în câmpul de compunere.",

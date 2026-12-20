@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Modeli yt koordinon dhe shqyrton, ndërsa nënagjentët bëjnë pjesën më të madhe të punës praktike. Aktivizimi shton një faqe Orchestrator në shiritin anësor.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ose konfigurimi i projektit cakton Orchestrator, ndaj ky cilësim nuk ka efekt.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Cilësimi u ruajt, por serveri nuk e ka përditësuar ende Orchestrator. Provojeni përsëri pas pak çastesh.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Modeli yt koordinon dhe shqyrton. Nënagjentët bëjnë pjesën më të madhe të punës praktike.",
   "rune.settings.orchestrator.note": "Modeli kryesor është ai që zgjedh në fushën e shkrimit.",

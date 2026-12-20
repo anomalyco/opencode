@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Aðallíkanið þitt samhæfir og yfirfer en undirfulltrúar vinna mest af verklegu vinnunni. Þegar kveikt er á þessu bætist Orchestrator-síða við hliðarstikuna.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS eða stillingar verkefnisins stýra Orchestrator, svo þessi stilling hefur engin áhrif.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Stillingin var vistuð, en þjónninn hefur ekki uppfært Orchestrator enn. Reyndu aftur eftir smástund.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Aðallíkanið þitt samhæfir og yfirfer. Undirfulltrúar vinna mest af verklegu vinnunni.",
   "rune.settings.orchestrator.note": "Aðallíkanið er líkanið sem þú velur í innsláttarreitnum.",

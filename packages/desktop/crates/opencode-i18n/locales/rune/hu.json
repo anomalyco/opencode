@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "A fő modell koordinál és ellenőriz, míg az alügynökök végzik a gyakorlati munka nagy részét. Bekapcsoláskor egy Orchestrator-oldal kerül az oldalsávba.",
   "rune.settings.experimental.row.orchestrator.overridden": "Az OPENCODE_FLAGS vagy egy projekt konfigurációja állítja be az Orchestrator funkciót, ezért ez a beállítás hatástalan.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "A beállítás mentve lett, de a kiszolgáló még nem frissítette az Orchestrator funkciót. Próbálja újra néhány pillanat múlva.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "A fő modell koordinál és ellenőriz. Az alügynökök végzik a gyakorlati munka nagy részét.",
   "rune.settings.orchestrator.note": "A fő modell az, amelyet az üzenetszerkesztőben választasz.",

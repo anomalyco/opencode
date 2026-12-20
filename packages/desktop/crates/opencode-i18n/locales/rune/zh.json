@@ -569,6 +569,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "你的主模型负责协调和审查，子代理完成大部分实际工作。开启后，侧边栏中会新增 Orchestrator 页面。",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS 或项目配置已设置 Orchestrator，因此此设置不会生效。",
+  "rune.settings.experimental.row.orchestrator.unchanged": "设置已保存，但服务器尚未更新 Orchestrator。请稍后重试。",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "你的主模型负责协调和审查。子代理完成大部分实际工作。",
   "rune.settings.orchestrator.note": "主模型是你在输入框中选择的模型。",

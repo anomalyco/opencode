@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Põhimudel koordineerib ja vaatab üle, alamagentid teevad aga suurema osa praktilisest tööst. Sisselülitamisel lisatakse külgribale Orchestratori leht.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS või projekti konfiguratsioon määrab Orchestratori, seega sellel sättel pole mõju.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Säte salvestati, kuid server pole Orchestratorit veel värskendanud. Proovige mõne hetke pärast uuesti.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Põhimudel koordineerib ja vaatab üle. Alamagentid teevad suurema osa praktilisest tööst.",
   "rune.settings.orchestrator.note": "Põhimudel on see, mille valid koostajas.",

@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Esasy modeliňiz utgaşdyrýar we gözden geçirýär, kömekçi agentler bolsa amaly işiň köpüsini ýerine ýetirýär. Ony açmak gapdal panele Orchestrator sahypasyny goşýar.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ýa-da taslamanyň konfigurasiýasy Orchestrator-y belleýär, şonuň üçin bu sazlama täsir etmeýär.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Sazlama ýatda saklandy, ýöne serwer Orchestrator-y entek täzelemedi. Biraz wagtdan gaýtadan synanyşyň.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Esasy modeliňiz utgaşdyrýar we gözden geçirýär. Kömekçi agentler amaly işiň köpüsini ýerine ýetirýär.",
   "rune.settings.orchestrator.note": "Esasy model ýazuw meýdanynda saýlaýan modeliňizdir.",

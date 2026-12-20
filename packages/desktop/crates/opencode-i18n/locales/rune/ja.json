@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "メインモデルが調整とレビューを行い、サブエージェントが実作業の大部分を担います。有効にすると、サイドバーに Orchestrator ページが追加されます。",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS またはプロジェクトの設定で Orchestrator が指定されているため、この設定は反映されません。",
+  "rune.settings.experimental.row.orchestrator.unchanged": "設定は保存されましたが、サーバー側では Orchestrator がまだ更新されていません。しばらくしてからもう一度お試しください。",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "メインモデルが調整とレビューを行います。サブエージェントが実作業の大部分を担います。",
   "rune.settings.orchestrator.note": "メインモデルは入力欄で選択したモデルです。",

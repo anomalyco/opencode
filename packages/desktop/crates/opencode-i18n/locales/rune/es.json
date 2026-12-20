@@ -519,6 +519,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Tu modelo principal coordina y revisa, y los subagentes realizan la mayor parte del trabajo práctico. Al activarlo, se añade una página de Orchestrator a la barra lateral.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS o la configuración del proyecto establece Orchestrator, por lo que este ajuste no tiene efecto.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "El ajuste se guardó, pero el servidor aún no ha actualizado Orchestrator. Inténtalo de nuevo en unos instantes.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Tu modelo principal coordina y revisa. Los subagentes realizan la mayor parte del trabajo práctico.",
   "rune.settings.orchestrator.note": "El modelo principal es el que eliges en el cuadro de redacción.",

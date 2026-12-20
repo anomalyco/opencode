@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "သင်၏ ပင်မမော်ဒယ်က ညှိနှိုင်းပြီး ပြန်လည်သုံးသပ်ကာ လက်အောက်ခံ အေးဂျင့်များက လက်တွေ့အလုပ်အများစုကို လုပ်ဆောင်သည်။ ဖွင့်လိုက်ပါက ဘေးဘားတွင် Orchestrator စာမျက်နှာကို ထည့်ပေးသည်။",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS သို့မဟုတ် ပရောဂျက်၏ ကွန်ဖစ်က Orchestrator ကို သတ်မှတ်ထားသောကြောင့် ဤဆက်တင်သည် သက်ရောက်မှုမရှိပါ။",
+  "rune.settings.experimental.row.orchestrator.unchanged": "ဆက်တင်ကို သိမ်းဆည်းပြီးပါပြီ၊ သို့သော် ဆာဗာက Orchestrator ကို မအပ်ဒိတ်လုပ်ရသေးပါ။ ခဏအကြာတွင် ထပ်မံကြိုးစားပါ။",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "သင်၏ ပင်မမော်ဒယ်က ညှိနှိုင်းပြီး ပြန်လည်သုံးသပ်သည်။ လက်အောက်ခံ အေးဂျင့်များက လက်တွေ့အလုပ်အများစုကို လုပ်ဆောင်သည်။",
   "rune.settings.orchestrator.note": "ပင်မမော်ဒယ်သည် စာရေးအကွက်တွင် သင်ရွေးသည့် မော်ဒယ်ဖြစ်သည်။",

@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "თქვენი მთავარი მოდელი კოორდინაციასა და მიმოხილვას ახორციელებს, ქვეაგენტები კი პრაქტიკული სამუშაოს უმეტესობას ასრულებენ. ჩართვისას გვერდით ზოლს Orchestrator-ის გვერდი ემატება.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ან პროექტის კონფიგურაცია განსაზღვრავს Orchestrator-ს, ამიტომ ეს პარამეტრი არ მოქმედებს.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "პარამეტრი შენახულია, მაგრამ სერვერს Orchestrator ჯერ არ განუახლებია. ცოტა ხანში კვლავ სცადეთ.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "თქვენი მთავარი მოდელი კოორდინაციასა და მიმოხილვას ახორციელებს. ქვეაგენტები პრაქტიკული სამუშაოს უმეტესობას ასრულებენ.",
   "rune.settings.orchestrator.note": "მთავარი მოდელი არის ის, რომელსაც შეყვანის ველში ირჩევთ.",

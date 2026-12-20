@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "ዋናው ሞዴልዎ ያስተባብራል እና ይገመግማል፤ ንዑስ ወኪሎች አብዛኛውን ተግባራዊ ሥራ ይሠራሉ። ማብራት የOrchestrator ገጽን ወደ ጎን አሞሌው ያክላል።",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ወይም የፕሮጀክት ውቅር Orchestratorን ይወስናል፤ ስለዚህ ይህ ቅንብር ተፅዕኖ የለውም።",
+  "rune.settings.experimental.row.orchestrator.unchanged": "ቅንብሩ ተቀምጧል፣ ነገር ግን አገልጋዩ Orchestratorን እስካሁን አላዘመነም። ከትንሽ ጊዜ በኋላ እንደገና ይሞክሩ።",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "ዋናው ሞዴልዎ ያስተባብራል እና ይገመግማል። ንዑስ ወኪሎች አብዛኛውን ተግባራዊ ሥራ ይሠራሉ።",
   "rune.settings.orchestrator.note": "ዋናው ሞዴል በመጻፊያው ውስጥ የሚመርጡት ነው።",

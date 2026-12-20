@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Основният ви модел координира и преглежда, а субагентите вършат повечето практическа работа. Включването добавя страница Orchestrator в страничната лента.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS или конфигурацията на проекта задава Orchestrator, затова тази настройка няма ефект.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Настройката е запазена, но сървърът все още не е актуализирал Orchestrator. Опитайте отново след малко.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Основният ви модел координира и преглежда. Субагентите вършат повечето практическа работа.",
   "rune.settings.orchestrator.note": "Основният модел е този, който избирате в полето за въвеждане.",

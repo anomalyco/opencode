@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Το κύριο μοντέλο σας συντονίζει και ελέγχει, ενώ οι υποπράκτορες κάνουν το μεγαλύτερο μέρος της πρακτικής εργασίας. Η ενεργοποίηση προσθέτει μια σελίδα Orchestrator στην πλευρική γραμμή.",
   "rune.settings.experimental.row.orchestrator.overridden": "Το OPENCODE_FLAGS ή η διαμόρφωση ενός έργου ορίζει το Orchestrator, επομένως αυτή η ρύθμιση δεν έχει αποτέλεσμα.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Η ρύθμιση αποθηκεύτηκε, αλλά ο διακομιστής δεν έχει ενημερώσει ακόμη το Orchestrator. Δοκιμάστε ξανά σε λίγο.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Το κύριο μοντέλο σας συντονίζει και ελέγχει. Οι υποπράκτορες κάνουν το μεγαλύτερο μέρος της πρακτικής εργασίας.",
   "rune.settings.orchestrator.note": "Το κύριο μοντέλο είναι αυτό που επιλέγετε στον συντάκτη.",

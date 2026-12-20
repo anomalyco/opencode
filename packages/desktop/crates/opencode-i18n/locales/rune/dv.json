@@ -231,6 +231,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "މައި މޮޑެލް ކޯޑިނޭޓްކޮށް ރިވިއުކުރާއިރު، ސަބްއޭޖެންޓުން ގިނަ ޢަމަލީ މަސައްކަތް ކުރާނެއެވެ. މިއީ އޮންކުރުމުން ސައިޑްބާރަށް Orchestrator ޞަފްޙާއެއް އިތުރުވާނެއެވެ.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ނުވަތަ ޕްރޮޖެކްޓް ކޮންފިގުން Orchestrator ކަނޑައަޅާތީ މި ސެޓިންގެއްގެ އަސަރެއް ނެތެވެ.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "ސެޓިންގް ސޭވް ކުރެވިއްޖެ، ނަމަވެސް ސާވަރުން Orchestrator އަދި އަޕްޑޭޓް ނުކުރޭ. ކުޑަ ވަގުތަކުން އަލުން މައްސަލަ ކުރައްވާ.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "މައި މޮޑެލް ކޯޑިނޭޓްކޮށް ރިވިއުކުރާނެއެވެ. ސަބްއޭޖެންޓުން ގިނަ ޢަމަލީ މަސައްކަތް ކުރާނެއެވެ.",
   "rune.settings.orchestrator.note": "މައި މޮޑެލަކީ ކޮމްޕޯޒަރުގައި ހޮވާ މޮޑެލެވެ.",

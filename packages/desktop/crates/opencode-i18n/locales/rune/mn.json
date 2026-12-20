@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Таны үндсэн загвар зохицуулж, хянадаг бөгөөд дэд агентууд бодит ажлын ихэнхийг гүйцэтгэнэ. Асаахад хажуугийн самбарт Orchestrator хуудас нэмэгдэнэ.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS эсвэл төслийн тохиргоо Orchestrator-ийг тохируулсан тул энэ тохиргоо үйлчлэхгүй.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Тохиргоог хадгалсан боловч сервер Orchestrator-ийг хараахан шинэчлээгүй байна. Түр хүлээгээд дахин оролдоно уу.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Таны үндсэн загвар зохицуулж, хянадаг. Дэд агентууд бодит ажлын ихэнхийг гүйцэтгэнэ.",
   "rune.settings.orchestrator.note": "Үндсэн загвар нь бичих талбарт таны сонгосон загвар юм.",

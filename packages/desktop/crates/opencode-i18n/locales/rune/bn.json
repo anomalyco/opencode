@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "আপনার প্রধান মডেল সমন্বয় ও পর্যালোচনা করে, আর সাবএজেন্টগুলো বেশির ভাগ হাতে-কলমে কাজ করে। এটি চালু করলে সাইডবারে একটি Orchestrator পৃষ্ঠা যোগ হয়।",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS বা কোনো প্রকল্পের কনফিগ Orchestrator নির্ধারণ করে, তাই এই সেটিংটির কোনো প্রভাব নেই।",
+  "rune.settings.experimental.row.orchestrator.unchanged": "সেটিংটি সেভ হয়েছে, কিন্তু সার্ভার এখনও Orchestrator আপডেট করেনি। কিছুক্ষণ পর আবার চেষ্টা করুন।",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "আপনার প্রধান মডেল সমন্বয় ও পর্যালোচনা করে। সাবএজেন্টগুলো বেশির ভাগ হাতে-কলমে কাজ করে।",
   "rune.settings.orchestrator.note": "প্রধান মডেলটি হলো কম্পোজারে আপনার বেছে নেওয়া মডেল।",

@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "مدل اصلی شما هماهنگ و بازبینی می‌کند و عامل‌های فرعی بیشتر کارهای عملی را انجام می‌دهند. با روشن کردن آن، صفحهٔ Orchestrator به نوار کناری اضافه می‌شود.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS یا پیکربندی پروژه Orchestrator را تعیین می‌کند، بنابراین این تنظیم اثری ندارد.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "تنظیم ذخیره شد، اما سرور هنوز Orchestrator را به‌روزرسانی نکرده است. چند لحظهٔ دیگر دوباره تلاش کنید.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "مدل اصلی شما هماهنگ و بازبینی می‌کند. عامل‌های فرعی بیشتر کارهای عملی را انجام می‌دهند.",
   "rune.settings.orchestrator.note": "مدل اصلی همان مدلی است که در کادر پیام انتخاب می‌کنید.",

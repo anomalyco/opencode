@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "ينسّق النموذج الرئيسي ويراجع، بينما تنجز الوكلاء الفرعية معظم العمل الفعلي. يؤدي تفعيله إلى إضافة صفحة Orchestrator إلى الشريط الجانبي.",
   "rune.settings.experimental.row.orchestrator.overridden": "يُعيّن OPENCODE_FLAGS أو تكوين المشروع Orchestrator، لذا لا يؤثر هذا الإعداد.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "تم حفظ الإعداد، لكن الخادم لم يحدّث Orchestrator بعد. حاول مرة أخرى بعد قليل.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "ينسّق النموذج الرئيسي ويراجع. تنجز الوكلاء الفرعية معظم العمل الفعلي.",
   "rune.settings.orchestrator.note": "النموذج الرئيسي هو الذي تختاره في المحرر.",

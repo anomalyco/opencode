@@ -358,6 +358,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Model główny koordynuje i sprawdza, a subagenci wykonują większość pracy praktycznej. Włączenie tej opcji dodaje stronę Orchestrator do panelu bocznego.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS lub konfiguracja projektu ustawia Orchestrator, więc to ustawienie nie ma wpływu.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Ustawienie zostało zapisane, ale serwer nie zaktualizował jeszcze Orchestrator. Spróbuj ponownie za chwilę.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Model główny koordynuje i sprawdza. Subagenci wykonują większość pracy praktycznej.",
   "rune.settings.orchestrator.note": "Model główny wybierasz w polu wiadomości.",

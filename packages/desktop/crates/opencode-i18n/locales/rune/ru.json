@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Основная модель координирует и проверяет, а субагенты выполняют большую часть практической работы. При включении в боковую панель добавляется страница Orchestrator.",
   "rune.settings.experimental.row.orchestrator.overridden": "Orchestrator задан через OPENCODE_FLAGS или конфигурацию проекта, поэтому эта настройка не действует.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Настройка сохранена, но сервер ещё не обновил Orchestrator. Повторите попытку через несколько секунд.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Основная модель координирует и проверяет. Субагенты выполняют большую часть практической работы.",
   "rune.settings.orchestrator.note": "Основная модель — та, которую вы выбираете в поле ввода.",

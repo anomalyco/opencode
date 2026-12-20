@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Հիմնական մոդելը համակարգում և ստուգում է, իսկ ենթագործակալները կատարում են գործնական աշխատանքի մեծ մասը։ Միացնելու դեպքում կողագոտում ավելանում է Orchestrator էջ։",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS-ը կամ նախագծի կազմաձևը սահմանում է Orchestrator-ը, ուստի այս կարգավորումն ազդեցություն չունի։",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Կարգավորումը պահվեց, սակայն սերվերը դեռ չի թարմացրել Orchestrator-ը։ Մի փոքր անց կրկին փորձեք։",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Հիմնական մոդելը համակարգում և ստուգում է։ Ենթագործակալները կատարում են գործնական աշխատանքի մեծ մասը։",
   "rune.settings.orchestrator.note": "Հիմնական մոդելն այն է, որն ընտրում եք մուտքագրման դաշտում։",

@@ -196,6 +196,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "ཁྱོད་ཀྱི་དཔེ་ཚད་གཙོ་བོ་གིས་མཉམ་འབྲེལ་དང་བསྐྱར་ཞིབ་འབདཝ་ཨིན། ཡན་ལག་ལས་ཚབ་ཚུ་གིས་ལཱ་ངོ་མ་མང་ཤོས་འབདཝ་ཨིན། འདི་ཨཱོན་འབདཝ་ད་ཟུར་ཁའི་ཕྲ་རིང་ནང་ Orchestrator ཤོག་ལེབ་ཁ་སྐོང་འབདཝ་ཨིན།",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ཡང་ན་ལས་འགུལ་གྱི་སྒྲིག་བཀོད་ཀྱིས་ Orchestrator གཏན་འཁེལ་འབདཝ་ལས་ སྒྲིག་སྟངས་འདི་གིས་ཕན་གནོད་མེད།",
+  "rune.settings.experimental.row.orchestrator.unchanged": "སྒྲིག་སྟངས་འདི་སྲུང་བཞག་འབད་ཡི། ཨིན་རུང་ སར་བར་གྱིས་ Orchestrator ད་ཚུན་དུས་མཐུན་མ་བཟོ་བས། དུས་ཡུན་ཐུང་ཀུ་ཅིག་གི་ཤུལ་ལས་ལོག་སྟེ་འབད་གནང་།",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "ཁྱོད་ཀྱི་དཔེ་ཚད་གཙོ་བོ་གིས་མཉམ་འབྲེལ་དང་བསྐྱར་ཞིབ་འབདཝ་ཨིན། ཡན་ལག་ལས་ཚབ་ཚུ་གིས་ལཱ་ངོ་མ་མང་ཤོས་འབདཝ་ཨིན།",
   "rune.settings.orchestrator.note": "དཔེ་ཚད་གཙོ་བོ་འདི་རྩོམ་སྒྲིག་པའི་ནང་ཁྱོད་ཀྱིས་གདམ་ཁ་རྐྱབ་མི་འདི་ཨིན།",

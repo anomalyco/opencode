@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Je hoofdmodel coördineert en beoordeelt, terwijl subagents het meeste praktische werk doen. Als je dit inschakelt, wordt een Orchestrator-pagina aan de zijbalk toegevoegd.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS of de projectconfiguratie stelt Orchestrator in. Deze instelling heeft daarom geen effect.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "De instelling is opgeslagen, maar de server heeft Orchestrator nog niet bijgewerkt. Probeer het zo meteen opnieuw.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Je hoofdmodel coördineert en beoordeelt. Subagents doen het meeste praktische werk.",
   "rune.settings.orchestrator.note": "Het hoofdmodel is het model dat je in het invoerveld kiest.",

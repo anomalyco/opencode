@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "โมเดลหลักของคุณทำหน้าที่ประสานงานและตรวจสอบ ส่วนเอเจนต์ย่อยทำงานส่วนใหญ่ที่ต้องลงมือจริง เมื่อเปิดใช้ ระบบจะเพิ่มหน้า Orchestrator ในแถบด้านข้าง",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS หรือการกำหนดค่าของโปรเจกต์เป็นตัวกำหนด Orchestrator ดังนั้นการตั้งค่านี้จึงไม่มีผล",
+  "rune.settings.experimental.row.orchestrator.unchanged": "บันทึกการตั้งค่าแล้ว แต่เซิร์ฟเวอร์ยังไม่ได้อัปเดต Orchestrator โปรดลองอีกครั้งในอีกสักครู่",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "โมเดลหลักของคุณทำหน้าที่ประสานงานและตรวจสอบ เอเจนต์ย่อยทำงานส่วนใหญ่ที่ต้องลงมือจริง",
   "rune.settings.orchestrator.note": "โมเดลหลักคือโมเดลที่คุณเลือกในช่องเขียนข้อความ",

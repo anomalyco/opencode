@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Galvenais modelis koordinē un pārskata, bet apakšaģenti veic lielāko daļu praktiskā darba. Ieslēdzot sānjoslai tiek pievienota Orchestrator lapa.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS vai projekta konfigurācija nosaka Orchestrator, tāpēc šim iestatījumam nav ietekmes.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Iestatījums tika saglabāts, bet serveris vēl nav atjauninājis Orchestrator. Pēc brīža mēģiniet vēlreiz.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Galvenais modelis koordinē un pārskata. Apakšaģenti veic lielāko daļu praktiskā darba.",
   "rune.settings.orchestrator.note": "Galvenais modelis ir tas, kuru izvēlaties rakstīšanas laukā.",

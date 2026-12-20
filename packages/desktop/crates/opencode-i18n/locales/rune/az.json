@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "Əsas modeliniz koordinasiya və yoxlama aparır, alt-agentlər isə praktiki işlərin çoxunu görür. Aktivləşdirildikdə yan panelə Orchestrator səhifəsi əlavə olunur.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS və ya layihə konfiqurasiyası Orchestrator-u təyin edir, buna görə bu parametr təsir etmir.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "Parametr yadda saxlanıldı, lakin server Orchestrator-u hələ yeniləməyib. Bir az sonra yenidən cəhd edin.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "Əsas modeliniz koordinasiya və yoxlama aparır. Alt-agentlər praktiki işlərin çoxunu görür.",
   "rune.settings.orchestrator.note": "Əsas model redaktorda seçdiyiniz modeldir.",

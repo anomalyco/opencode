@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "ຕົວແບບຫຼັກຂອງທ່ານປະສານງານ ແລະ ກວດທານ ສ່ວນເອເຈນຍ່ອຍເຮັດວຽກຕົວຈິງສ່ວນໃຫຍ່. ເມື່ອເປີດ ຈະເພີ່ມໜ້າ Orchestrator ໃສ່ແຖບດ້ານຂ້າງ.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ຫຼື ການຕັ້ງຄ່າໂຄງການກຳນົດ Orchestrator ຢູ່ ດັ່ງນັ້ນການຕັ້ງຄ່ານີ້ຈຶ່ງບໍ່ມີຜົນ.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "ບັນທຶກການຕັ້ງຄ່າແລ້ວ ແຕ່ເຊີບເວີຍັງບໍ່ໄດ້ອັບເດດ Orchestrator. ລອງໃໝ່ອີກຄັ້ງໃນອີກບໍ່ດົນ.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "ຕົວແບບຫຼັກຂອງທ່ານປະສານງານ ແລະ ກວດທານ. ເອເຈນຍ່ອຍເຮັດວຽກຕົວຈິງສ່ວນໃຫຍ່.",
   "rune.settings.orchestrator.note": "ຕົວແບບຫຼັກແມ່ນຕົວທີ່ທ່ານເລືອກໃນຊ່ອງຂຽນ.",

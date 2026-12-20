@@ -356,6 +356,7 @@
   "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
   "rune.settings.experimental.row.orchestrator.description": "המודל הראשי מתאם ובודק, וסוכני המשנה מבצעים את רוב העבודה המעשית. ההפעלה מוסיפה דף Orchestrator לסרגל הצד.",
   "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS או תצורת הפרויקט מגדירים את Orchestrator, ולכן להגדרה זו אין השפעה.",
+  "rune.settings.experimental.row.orchestrator.unchanged": "ההגדרה נשמרה, אך השרת עדיין לא עדכן את Orchestrator. נסו שוב בעוד רגע.",
   "rune.settings.orchestrator.title": "Orchestrator",
   "rune.settings.orchestrator.description": "המודל הראשי מתאם ובודק. סוכני המשנה מבצעים את רוב העבודה המעשית.",
   "rune.settings.orchestrator.note": "המודל הראשי הוא זה שנבחר בתיבת הכתיבה.",
