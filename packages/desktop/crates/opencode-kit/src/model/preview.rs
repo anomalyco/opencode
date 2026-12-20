@@ -16,6 +16,8 @@ use super::{Attachment, Message, ModelRef, Outcome, ProseText, Tokens, ToolPaylo
 use crate::mention::{MentionKind, UserMention};
 use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
+mod search;
+pub use search::for_each_search_body;
 
 /// Oldest layout [`decode`] still reads (`2`/`4`/`5` pre-`ToolPayload`, `3` `context_tokens`, `6` raw `ToolPayload`, `7` `codec`).
 pub const MIN_VERSION: u8 = 2;
