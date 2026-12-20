@@ -13,7 +13,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU, Opt};
 use opencode_ui::style::UI_MED;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Cursor, DragHandler, El, EscapeBand, Key, TextEdit, Tx, col, row, text};
+use rune::{Cursor, DragHandler, El, EscapeBand, TextEdit, Tx, col, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHashSet;
 
@@ -148,8 +148,113 @@ impl Pickers {
     }
 }
 
-/// The scrim and the dialog over the window while Manage models is open.
-pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
+mod layer_ops {
+    use opencode_ui::palette::Pal;
+    use opencode_ui::popover::ViewportWindow;
+    use rune::{El, Key, Tx};
+    use rustc_hash::FxHashSet;
+
+    use super::super::{ModelAction, PickerHost, Pickers};
+    use super::{ManageSection, ui};
+
+    pub(super) struct RowsWindow<'a> {
+        pub(super) rows_top: f32,
+        pub(super) window: ViewportWindow,
+        pub(super) active_drag_key: Option<&'a str>,
+    }
+
+    pub(super) trait LayerOps {
+        fn pickers(&self) -> &Pickers;
+        fn wire_search(&self, field: El) -> El;
+        fn header(
+            &self,
+            p: &Pal,
+            sec: &ManageSection<'_>,
+            open: bool,
+            searching: bool,
+            menu: Option<(Option<usize>, Vec<String>)>,
+        ) -> El;
+        fn rows<'a>(
+            &self,
+            p: &Pal,
+            sec: &ManageSection<'a>,
+            view: RowsWindow<'_>,
+            mounted_keys: &mut FxHashSet<&'a str>,
+        ) -> El;
+        fn model_actions(&self) -> Vec<ModelAction>;
+        fn connect(&self, p: &Pal) -> El;
+        fn wire_dialog(&self, dialog: El) -> El;
+    }
+
+    const _: Option<&dyn LayerOps> = None;
+
+    impl<S: PickerHost> LayerOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn wire_search(&self, field: El) -> El {
+            field
+                .on_edit_opt(|s: &mut S| s.pickers_mut().manage_search_mut())
+                .on_input_change(|s: &mut S, _: &mut Tx| {
+                    // Clear any open inline-portaled provider menu so filtering out its section never
+                    // leaves a hidden menu consuming Escape.
+                    if let Some(m) = s.pickers_mut().manage.as_mut() {
+                        m.menu = None;
+                    }
+                })
+                .on_input_key(|s: &mut S, ev, tx: &mut Tx| {
+                    if ev.key != Key::Escape
+                        || <S as PickerHost>::pickers(s)
+                            .manage
+                            .as_ref()
+                            .is_some_and(|m| m.search.is_composing())
+                    {
+                        return false;
+                    }
+                    if ui::close_menu(s.pickers_mut(), true, tx) {
+                        return true;
+                    }
+                    tx.instant();
+                    s.pickers_mut().close_manage();
+                    true
+                })
+        }
+        fn header(
+            &self,
+            p: &Pal,
+            sec: &ManageSection<'_>,
+            open: bool,
+            searching: bool,
+            menu: Option<(Option<usize>, Vec<String>)>,
+        ) -> El {
+            super::header::<S>(self, p, sec, open, searching, menu)
+        }
+        fn rows<'a>(
+            &self,
+            p: &Pal,
+            sec: &ManageSection<'a>,
+            view: RowsWindow<'_>,
+            mounted_keys: &mut FxHashSet<&'a str>,
+        ) -> El {
+            super::rows(
+                self,
+                p,
+                &sec.category,
+                &sec.models,
+                view.rows_top,
+                view.window,
+                view.active_drag_key,
+                mounted_keys,
+            )
+        }
+        fn model_actions(&self) -> Vec<ModelAction> { self.picker_model_actions() }
+        fn connect(&self, p: &Pal) -> El { super::connect::<S>(p) }
+        fn wire_dialog(&self, dialog: El) -> El {
+            dialog.modal(true, |s: &mut S| s.pickers_mut().close_manage())
+        }
+    }
+}
+
+#[inline(never)]
+fn layer_inner(s: &dyn layer_ops::LayerOps, p: &Pal) -> Vec<El> {
     let pk = s.pickers();
     let Some(m) = &pk.manage else {
         return Vec::new();
@@ -157,31 +262,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let sections = pk.manage_sections();
     let searching = !m.search.text.trim().is_empty();
 
-    let field = ui::search_field_face(p, &m.search)
-        .on_edit_opt(|s: &mut S| s.pickers_mut().manage_search_mut())
-        .on_input_change(|s: &mut S, _: &mut Tx| {
-            // Clear any open inline-portaled provider menu so filtering out its section never
-            // leaves a hidden menu consuming Escape.
-            if let Some(m) = s.pickers_mut().manage.as_mut() {
-                m.menu = None;
-            }
-        })
-        .on_input_key(|s: &mut S, ev, tx: &mut Tx| {
-            if ev.key != Key::Escape
-                || s.pickers()
-                    .manage
-                    .as_ref()
-                    .is_some_and(|m| m.search.is_composing())
-            {
-                return false;
-            }
-            if ui::close_menu(s.pickers_mut(), true, tx) {
-                return true;
-            }
-            tx.instant();
-            s.pickers_mut().close_manage();
-            true
-        });
+    let field = s.wire_search(ui::search_field_face(p, &m.search));
     let search_el = ui::search_row(p, field);
     let window = ui::viewport_window(&sections, &m.collapsed, searching);
 
@@ -207,17 +288,17 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             .as_ref()
             .filter(|menu| menu.provider == sec.category)
             .map(|menu| (menu.active, ui::section_menu_keys(pk, sec)));
-        let header_el = header::<S>(s, p, sec, open, searching, menu);
+        let header_el = s.header(p, sec, open, searching, menu);
         let rows_el = open.then(|| {
             let rows_top = y + ui::SECTION_HEADER_H + ui::SECTION_MODELS_TOP_H;
-            rows(
-                s,
+            s.rows(
                 p,
-                &sec.category,
-                &sec.models,
-                rows_top,
-                window,
-                active_drag_key,
+                sec,
+                layer_ops::RowsWindow {
+                    rows_top,
+                    window,
+                    active_drag_key,
+                },
                 &mut mounted_keys,
             )
         });
@@ -232,12 +313,16 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     m.paint.retain_keys(|k| mounted_keys.contains(k));
 
     let connect_btn = s
-        .picker_model_actions()
+        .model_actions()
         .contains(&ModelAction::Connect)
-        .then(|| connect::<S>(p));
-    let dialog = ui::dialog_shell(p, search_el, body, connect_btn)
-        .modal(true, |s: &mut S| s.pickers_mut().close_manage());
+        .then(|| s.connect(p));
+    let dialog = s.wire_dialog(ui::dialog_shell(p, search_el, body, connect_btn));
     ui::modal_layers(p, dialog)
+}
+
+/// The scrim and the dialog over the window while Manage models is open.
+pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
+    layer_inner(s, p)
 }
 
 /// A provider's header (`provider-group.tsx:222-270`, `manage.css:34-60`): icon, name, chevron to
