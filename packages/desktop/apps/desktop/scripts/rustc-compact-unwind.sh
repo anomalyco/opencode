@@ -13,10 +13,11 @@
 #                           needs; clang builds arm64 macOS code this way, and Intel macOS drops
 #                           per-instruction async __eh_frame rows too.
 #   -Cllvm-args=--emit-compact-unwind-non-canonical
-#                           (Apple silicon only: aarch64-apple-darwin) LLVM keeps the compact form
-#                           from functions whose landing pads use a personality other than C++'s or
-#                           Objective-C's, so from every Rust function with a destructor on its
-#                           stack. The linker takes up to three personalities; the exe has two.
+#                           (all macOS: aarch64-apple-darwin and x86_64-apple-darwin) LLVM keeps the
+#                           compact form from functions whose landing pads use a personality other
+#                           than C++'s or Objective-C's, so from every Rust function with a
+#                           destructor on its stack. The linker takes up to three personalities; the
+#                           exe has two.
 # Panics still unwind and are caught (catch_unwind, a thread's join); crash reports and samplers
 # walk frame pointers and the compact table.
 #
@@ -71,23 +72,20 @@ compact_unwind=${OPENCODE_RUNE_COMPACT_UNWIND:-1}
 sync_unwind=${OPENCODE_RUNE_SYNC_UNWIND:-$compact_unwind}
 if [ "$sync_unwind" = 1 ] || [ "$compact_unwind" = 1 ]; then
   is_darwin=0
-  is_darwin_arm64=0
   case "$target" in
-    aarch64-apple-darwin)
-      is_darwin=1
-      is_darwin_arm64=1
-      ;;
-    x86_64-apple-darwin)
+    aarch64-apple-darwin | x86_64-apple-darwin)
       is_darwin=1
       ;;
     "")
-      case "$(uname -sm)" in
-        "Darwin arm64")
+      # Prefer Bash's built-in host variables over forking `uname` on every compile unit.
+      case "${OSTYPE:-}:${HOSTTYPE:-}" in
+        darwin*:arm64 | darwin*:aarch64 | darwin*:x86_64)
           is_darwin=1
-          is_darwin_arm64=1
           ;;
-        "Darwin x86_64")
-          is_darwin=1
+        darwin*:* | :*)
+          case "$(uname -sm)" in
+            "Darwin arm64" | "Darwin x86_64") is_darwin=1 ;;
+          esac
           ;;
       esac
       ;;
@@ -96,7 +94,7 @@ if [ "$sync_unwind" = 1 ] || [ "$compact_unwind" = 1 ]; then
     extra+=(-Zuse-sync-unwind=yes)
     needs_bootstrap=1
   fi
-  if [ "$is_darwin_arm64" = 1 ] && [ "$compact_unwind" = 1 ]; then
+  if [ "$is_darwin" = 1 ] && [ "$compact_unwind" = 1 ]; then
     extra+=(-Cllvm-args=--emit-compact-unwind-non-canonical)
   fi
 fi
