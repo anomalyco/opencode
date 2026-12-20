@@ -2,6 +2,7 @@ import type { Clock } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import type { AgentInfo, ModelInfo, SessionInfo } from "@opencode/client"
 import path from "node:path"
+import { Show } from "solid-js"
 import { ConfigProvider } from "../../src/config"
 import { ArgsProvider, type Args } from "../../src/context/args"
 import { ClientProvider } from "../../src/context/client"
@@ -11,8 +12,9 @@ import { Keymap } from "../../src/context/keymap"
 import { LocationProvider, useLocation } from "../../src/context/location"
 import { PermissionProvider } from "../../src/context/permission"
 import { RouteProvider, useRoute } from "../../src/context/route"
+import { StorageProvider } from "../../src/context/storage"
 import { ThemeProvider } from "../../src/context/theme"
-import { ToastProvider } from "../../src/ui/toast"
+import { ToastProvider, useToast } from "../../src/ui/toast"
 import { DialogProvider, useDialog } from "../../src/ui/dialog"
 import type { ModelPreference } from "../../src/model-preference"
 import { tmpdir } from "./fixture"
@@ -31,6 +33,8 @@ export async function renderLocal(
     config?: Parameters<typeof createTuiResolvedConfig>[0]
     fetch?: FetchHandler
     clock?: Clock
+    /** Mounts the TUI storage under the test's state directory. */
+    storage?: boolean
   } = {},
 ) {
   const temporary = await tmpdir()
@@ -50,6 +54,7 @@ export async function renderLocal(
   let data!: ReturnType<typeof useData>
   let location!: ReturnType<typeof useLocation>
   let dialog!: ReturnType<typeof useDialog>
+  let toast!: ReturnType<typeof useToast>
 
   function Probe() {
     local = useLocal()
@@ -57,6 +62,7 @@ export async function renderLocal(
     data = useData()
     location = useLocation()
     dialog = useDialog()
+    toast = useToast()
     return <box />
   }
 
@@ -74,9 +80,20 @@ export async function renderLocal(
                         <LocationProvider>
                           <PermissionProvider>
                             <LocalProvider>
-                              <DialogProvider>
-                                <Probe />
-                              </DialogProvider>
+                              <Show
+                                when={input.storage}
+                                fallback={
+                                  <DialogProvider>
+                                    <Probe />
+                                  </DialogProvider>
+                                }
+                              >
+                                <StorageProvider>
+                                  <DialogProvider>
+                                    <Probe />
+                                  </DialogProvider>
+                                </StorageProvider>
+                              </Show>
                             </LocalProvider>
                           </PermissionProvider>
                         </LocationProvider>
@@ -101,6 +118,7 @@ export async function renderLocal(
     data,
     location,
     dialog,
+    toast,
     events,
     state: temporary.path,
     async [Symbol.asyncDispose]() {

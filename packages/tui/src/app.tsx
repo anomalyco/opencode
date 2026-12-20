@@ -78,6 +78,7 @@ import { claim } from "./util/highlights"
 import { DialogThemeList } from "./component/dialog-theme-list"
 import { DialogHelp } from "./ui/dialog-help"
 import { DialogAgent } from "./component/dialog-agent"
+import { claimOrchestratorIntro, DialogOrchestrator, useOrchestratorState } from "./component/dialog-orchestrator"
 import { DialogSessionList } from "./component/dialog-session-list"
 import { DialogOpen, DialogOpenKey, moveOpenSession } from "./component/dialog-open"
 import { SessionTabs } from "./component/session-tabs"
@@ -803,6 +804,30 @@ function App() {
       .catch(toast.error)
   })
 
+  // Tells the user once when Core's built-in Orchestrator appears on its own, on an idle home screen at startup.
+  const orchestrator = useOrchestratorState()
+  const orchestratorSkipped =
+    !!(args.prompt || args.continue || args.sessionID || args.newSessionID) ||
+    !!(process.env.OPENCODE_DRIVE || process.env.OPENCODE_STORY || process.env.OPENCODE_ROUTE)
+  let orchestratorNoticed = false
+  createEffect(() => {
+    if (orchestratorSkipped || orchestratorNoticed) return
+    if (!plugins.ready() || client.connection.status() !== "connected") return
+    if (route.data.type !== "home" || dialog.stack.length > 0 || !orchestrator.automatic()) return
+    orchestratorNoticed = true
+    void claimOrchestratorIntro(storage)
+      .then((show) => {
+        if (show && !disposed)
+          toast.show({
+            title: "Orchestrator is available",
+            message: "shift+tab to switch · /orchestrator to configure",
+            variant: "info",
+            duration: 12000,
+          })
+      })
+      .catch(toast.error)
+  })
+
   const connected = useConnected()
   const appCommands = createMemo(() =>
     [
@@ -1000,6 +1025,19 @@ function App() {
           local.model.cycleFavorite(-1)
         },
       },
+      ...(orchestrator.available()
+        ? [
+            {
+              name: "orchestrator.configure",
+              title: "Configure Orchestrator",
+              category: "Agent",
+              slash: { name: "orchestrator" },
+              run: () => {
+                dialog.replace(() => <DialogOrchestrator />)
+              },
+            },
+          ]
+        : []),
       {
         name: "agent.list",
         title: "Switch agent",
