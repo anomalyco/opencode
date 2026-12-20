@@ -483,11 +483,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // 2.2.7 Tabs through Home, Search sessions, New session, a reply's buttons and the
             // prompt, where AppKit's rule left only the prompt and the tab strip.
             .tab_visits_controls(true)
-            // On macOS, `launch_prewarm_effects()` returns `PrewarmEffects::NONE` so unused blur
-            // and isolation Metal PSOs compile lazily on first use. Elsewhere, prewarm
-            // `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for hardware
-            // windows while skipping speculative effect prewarming on explicit CPU-only launches
-            // (under `Auto`, `SoftwareDeferred` windows do zero speculative prewarming).
+            // `launch_prewarm_effects()` returns `PrewarmEffects::NONE` so effect PSOs compile lazily.
             // On Linux/glibc, C libraries (Mesa/Vulkan, GLib/GIO, fontconfig) still allocate via
             // glibc while Rust uses mimalloc; opt in to Rune's off-UI-thread malloc_trim, which
             // runs both on `App::on_rest` and every 30 s of sustained active drawing via
@@ -506,6 +502,8 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = app
         .virtual_row_cold_budget(NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, NATIVE_VIRTUAL_ROW_COLD_BUDGET.1)
         .lazy_pua_fonts(lazy_pua_fonts())
+        .release_gpu_when_minimized(std::time::Duration::from_secs(30))
+        .release_gpu_when_closed()
         .on_open_files(diag_viewer::on_open_files);
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
     #[cfg(windows)]
@@ -729,12 +727,13 @@ pub fn run_native() {
         .on_window_released(move |_| preview_rel.on_window_released());
     #[cfg(target_os = "macos")]
     let app = app.titlebar(view::saved_mac_titlebar());
-    let handle = app.handle();
+    let mut ready_handle = Some(app.handle());
     let mut motion_log = motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
     let app = app
         .on_ready(move |_| {
+            let Some(handle) = ready_handle.take() else { return };
             let wake = launch::inbox_waker(handle.clone());
             let browser = launch::browser_waker(handle.clone());
             handle.update_if(move |s, tx| {
