@@ -410,8 +410,7 @@ pub(crate) fn grouped_live_thoughts<'a, S: TimelineHost>(
 
 /// Both the memo key and the row must agree on static opacity vs a Live binding.
 pub(super) fn live_tracks<S: TimelineHost>(s: &S, session: &str, f: &Fades, on: bool, landing: bool) -> bool {
-    !(s.reduced_motion() || s.software_decorative_reduced())
-        && (on || landing || !f.resting() || s.working_state().has_session_state(session))
+    live_tracks_ops(s, session, f, on, landing)
 }
 
 fn live_tracks_ops(s: &dyn ops::TailOps, session: &str, f: &Fades, on: bool, landing: bool) -> bool {

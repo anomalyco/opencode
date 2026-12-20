@@ -34,7 +34,7 @@ use chrome::{
 };
 use lines::{PreparedLines, wrapped_counts};
 use tree::{TreeLine, build_tree};
-use zone::{SheetPal, zone};
+use zone::SheetPal;
 
 const RADIUS: f32 = 10.0;
 const HEADER_H: f32 = 38.0;

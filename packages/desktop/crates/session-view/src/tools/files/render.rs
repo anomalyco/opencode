@@ -239,6 +239,7 @@ pub(super) fn group_entries_inner<'a>(
 
 /// One row inside a stacked file accordion, and under it the change while open, and the file's
 /// errors.
+#[inline(never)]
 fn file_item_inner(
     s: &dyn FileOps,
     p: &Pal,
