@@ -25,7 +25,7 @@ use rune::tracked::Paused;
 use rune::{Tracked, Tx, WakeKey, Waker};
 use session_view::genui::{
     GenuiLoadState, has_deferred, has_request, install_split_hooks, register_host, set_load_state,
-    take_deferred, take_requests,
+    take_deferred, take_deferred_find, take_requests,
 };
 
 use crate::App;
@@ -256,6 +256,7 @@ pub(crate) fn setup_waker(s: &mut App, waker: Waker) {
 pub(crate) fn on_close(s: &mut App) {
     HOST_WAKE.with(|cell| *cell.borrow_mut() = None);
     let _discarded = take_requests();
+    let _discarded_find = take_deferred_find();
     CLOSED.set(true);
     NEEDS_CANCEL_WAKE.set(true);
     if let Some(st) = slot_mut(s) {
@@ -382,6 +383,27 @@ fn needs_poll_step(st: Option<&GenuiSplit>, load_req: bool, retry_req: bool, now
     needs_drive || active_load || backoff_due || failed_unreported || st.slot.value().is_some()
 }
 
+/// Forces Find's `sync_session` to cancel workers, retire cached results, and rescan once
+/// `genui` hooks are installed, without calling into or loading the `find` split chunk.
+fn invalidate_deferred_find(s: &mut App, tx: &mut Tx) {
+    if !take_deferred_find() {
+        return;
+    }
+    let stale_id = Tracked::id(&s.transcripts).wrapping_sub(1);
+    let has_open_query = s.kernel.slots.try_untracked(&crate::find::FIND).is_some_and(|f| {
+        matches!(f.state, crate::find::State::Open(_)) && !f.input.text.trim().is_empty()
+    });
+    if !has_open_query {
+        return;
+    }
+    if let Some(f) = s.kernel.slots.try_get_mut(&crate::find::FIND)
+        && let crate::find::State::Open(open) = &mut f.state
+    {
+        open.source_id = stale_id;
+    }
+    tx.request_poll();
+}
+
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if CLOSED.get() {
         let _discarded = take_requests();
@@ -411,6 +433,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             if take_deferred() {
                 tx.invalidate_memos_by_prefix("");
             }
+            invalidate_deferred_find(s, tx);
             sync_wake(s, tx, None, tx.clock());
             tx.instant();
             wake_app(s);

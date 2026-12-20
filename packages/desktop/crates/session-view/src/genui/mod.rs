@@ -62,9 +62,30 @@ fn may_open_ui(line: &str) -> bool {
     n >= 3 && "ui".starts_with(t[n..].trim_end())
 }
 
-/// Whether `body` contains a ```` ```ui ```` or `~~~ui` fence marker.
+/// Whether `body` opens a top-level ```` ```ui ```` or `~~~ui` fence (matching `parse_note`:
+/// `<= 3` leading spaces, `>= 3` fence bytes, first info-string token `"ui"`).
 fn has_ui_fence(body: &str) -> bool {
-    body.contains("```ui") || body.contains("~~~ui")
+    if !body.contains("ui") || (!body.contains("```") && !body.contains("~~~")) { return false; }
+    let mut open: Option<(u8, usize)> = None;
+    for raw in body.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let b = line.as_bytes();
+        let indent = b.iter().take_while(|&&c| c == b' ').count();
+        if indent > 3 { continue; }
+        let rest = &b[indent..];
+        let Some(&fc) = rest.first().filter(|&&c| c == b'`' || c == b'~') else { continue };
+        let run = rest.iter().take_while(|&&c| c == fc).count();
+        if run < 3 { continue; }
+        let after = &line[indent + run..];
+        if let Some((oc, on)) = open {
+            if fc == oc && run >= on && after.bytes().all(|c| c == b' ' || c == b'\t') { open = None; }
+            continue;
+        }
+        if fc == b'`' && after.as_bytes().contains(&b'`') { continue; }
+        if after.split_whitespace().next() == Some("ui") { return true; }
+        open = Some((fc, run));
+    }
+    false
 }
 
 /// Whether `body` contains a ```` ```ui ```` / `~~~ui` outline or (while `streaming`) ends on an
@@ -572,7 +593,7 @@ pub fn theme(p: &Pal) -> PartsTheme {
 #[doc(hidden)]
 pub use split_bridge::{
     GenuiLoadState, has_deferred, has_request, install_split_hooks, register_host, set_load_state,
-    take_deferred, take_requests,
+    take_deferred, take_deferred_find, take_requests,
 };
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -582,19 +603,14 @@ mod split_bridge {
     use std::hash::{Hash, Hasher};
     use std::ops::Range;
     use std::rc::Rc;
-
     use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
     use rune::{El, Tracked, Tx, col, row, text};
     use rune_kit::markdown;
-
-    use super::{
-        ReplyInArgs, Seg, find_impl, folded, has_ui_fence, may_have_ui, reply_in_impl, split_impl,
-        standalone_impl, width_for,
-    };
-    use crate::TimelineHost;
+    use super::{ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl, width_for};
     use crate::focus::FocusExt;
     use crate::palette::Pal;
     use crate::style::{UI, markdown_style, markdown_styled};
+    use crate::TimelineHost;
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub enum GenuiLoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
@@ -619,12 +635,11 @@ mod split_bridge {
         static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
         static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
         static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
+        static DEFERRED_FIND: Cell<bool> = const { Cell::new(false) };
+        static STANDALONE_SEQ: Cell<(u64, u64)> = const { Cell::new((u64::MAX, 0)) };
     }
 
-    pub fn register_host(wake: fn(), reload: fn(&mut dyn Any)) {
-        HOST_WAKE.set(Some(wake));
-        HOST_RELOAD.set(Some(reload));
-    }
+    pub fn register_host(wake: fn(), reload: fn(&mut dyn Any)) { HOST_WAKE.set(Some(wake)); HOST_RELOAD.set(Some(reload)); }
 
     pub fn set_load_state(next: GenuiLoadState) {
         if LOAD_STATE.replace(next) != next {
@@ -633,13 +648,11 @@ mod split_bridge {
         }
     }
 
-    #[inline]
-    pub fn has_request() -> bool { LOAD_REQ.get() || RETRY_REQ.get() }
+    #[inline] pub fn has_request() -> bool { LOAD_REQ.get() || RETRY_REQ.get() }
     pub fn take_requests() -> (bool, bool) { (LOAD_REQ.replace(false), RETRY_REQ.replace(false)) }
-    #[inline]
-    pub fn has_deferred() -> bool { DEFERRED_RENDERED.get() }
-    #[inline]
-    pub fn take_deferred() -> bool { DEFERRED_RENDERED.replace(false) }
+    #[inline] pub fn has_deferred() -> bool { DEFERRED_RENDERED.get() }
+    #[inline] pub fn take_deferred() -> bool { DEFERRED_RENDERED.replace(false) }
+    #[inline] pub fn take_deferred_find() -> bool { DEFERRED_FIND.replace(false) }
 
     #[inline]
     fn subscribe_ready() {
@@ -648,18 +661,10 @@ mod split_bridge {
     }
 
     fn request_load() {
-        if LOAD_STATE.get() == GenuiLoadState::Idle && !LOAD_REQ.replace(true)
-            && let Some(wake) = HOST_WAKE.get()
-        {
-            wake();
-        }
+        if LOAD_STATE.get() == GenuiLoadState::Idle && !LOAD_REQ.replace(true) && let Some(wake) = HOST_WAKE.get() { wake(); }
     }
 
-    fn defer_load() {
-        DEFERRED_RENDERED.set(true);
-        subscribe_ready();
-        request_load();
-    }
+    fn defer_load() { DEFERRED_RENDERED.set(true); subscribe_ready(); request_load(); }
 
     fn request_retry() {
         if !matches!(LOAD_STATE.get(), GenuiLoadState::Failed { stale: false }) { return; }
@@ -669,30 +674,43 @@ mod split_bridge {
         if let Some(wake) = HOST_WAKE.get() { wake(); }
     }
 
+    fn completed_lines(body: &str, streaming: bool) -> &str {
+        if streaming && !body.ends_with('\n') { &body[..body.rfind('\n').map_or(0, |i| i + 1)] } else { body }
+    }
+
+    fn standalone_slot() -> u64 {
+        // Disambiguate identical standalone nodes within one build pass; outside a memo pass
+        // (or during debug verify probes), fall back to 0 so single-node keys stay stable.
+        match rune::memo::build_scope_pass() {
+            Some((pass, _, _)) => {
+                let (prev, seq) = STANDALONE_SEQ.get();
+                let next = if prev == pass { seq.wrapping_add(1) } else { 0 };
+                STANDALONE_SEQ.set((pass, next));
+                next
+            }
+            None => 0,
+        }
+    }
+
     fn reply_in_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, a: ReplyInArgs<'_>, fade: &mut dyn FnMut() -> f32) -> Option<El> {
         h.downcast_ref::<S>().and_then(|s| reply_in_impl(s, p, a, fade))
     }
 
     pub fn install_split_hooks<S: TimelineHost>() {
-        HOOKS.set(Some(GenuiHooks {
-            split: split_impl,
-            find: find_impl,
-            reply_in: reply_in_hook::<S>,
-            standalone: standalone_impl::<S>,
-        }));
+        HOOKS.set(Some(GenuiHooks { split: split_impl, find: find_impl, reply_in: reply_in_hook::<S>, standalone: standalone_impl::<S> }));
     }
 
     pub(super) fn split(body: &str, streaming: bool) -> Option<Vec<Seg>> {
         if let Some(h) = HOOKS.get() { return (h.split)(body, streaming); }
-        // Wait for an explicit ```` ```ui ```` / `~~~ui` marker so streaming unrelated fences
-        // (e.g. ```` ```rust ````) never downloads `rune-parts`.
-        if has_ui_fence(body) { defer_load(); }
+        // Wait for a completed top-level ```` ```ui ```` / `~~~ui` fence line so streaming
+        // unrelated fences (e.g. ```` ```rust ```` or ```` ```uikit ````) never downloads `rune-parts`.
+        if has_ui_fence(completed_lines(body, streaming)) { defer_load(); }
         None
     }
 
     pub(super) fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
         if let Some(h) = HOOKS.get() { return (h.find)(body, query); }
-        if may_have_ui(body, false) { defer_load(); }
+        if has_ui_fence(body) { DEFERRED_FIND.set(true); defer_load(); }
         markdown::find_with(body, query, folded(), crate::style::REPLY_DIALECT)
     }
 
@@ -702,13 +720,12 @@ mod split_bridge {
             let mut call_fade = || fade.take().map_or(0.0, |f| f());
             return (h.reply_in)(s, p, a, &mut call_fade);
         }
-        if !has_ui_fence(a.src) || !s.code_block_lang("ui") { return None; }
+        if !has_ui_fence(completed_lines(a.src, a.streaming)) || !s.code_block_lang("ui") { return None; }
         defer_load();
         let state = LOAD_STATE.get();
         let status = with_prefixed_key("genui-split-", a.scope, |key| status_region::<S>(p, key, state, false));
-        let width = width_for(s, Some(a.session));
         let md = markdown_styled::<S>(
-            p, a.src, fade(), a.streaming, markdown_style(p, p.text, width), &[],
+            p, a.src, fade(), a.streaming, markdown_style(p, p.text, width_for(s, Some(a.session))), &[],
             crate::copied::current(s), None, a.chips, None, a.links,
         );
         Some(col().w_full().child(md).child(status))
@@ -719,25 +736,19 @@ mod split_bridge {
         defer_load();
         let state = LOAD_STATE.get();
         let mut hasher = std::hash::DefaultHasher::new();
-        (source, width.to_bits(), streaming).hash(&mut hasher);
+        (source, width.to_bits(), streaming, standalone_slot()).hash(&mut hasher);
         let show_loading = source.trim().is_empty();
         let status = with_u64_key("genui-st-", hasher.finish(), |key| status_region::<S>(p, key, state, show_loading));
         if show_loading { return Some(col().w_full().child(status)); }
         let fenced = format!("```ui\n{source}\n```\n");
-        let md = markdown_styled::<S>(
-            p, &fenced, 0.0, false, markdown_style(p, p.text, width), &[],
-            Vec::new(), None, &[], None, None,
-        );
+        let md = markdown_styled::<S>(p, &fenced, 0.0, false, markdown_style(p, p.text, width), &[], Vec::new(), None, &[], None, None);
         Some(col().w_full().child(md).child(status))
     }
 
     /// Subscribes inside `rune::region_with` because enclosing row `rune::memo` scopes pause
     /// `Tracked` recording; the nested region propagates readiness outward so rows repaint on load.
     fn status_region<S: TimelineHost>(p: &Pal, key: &str, state: GenuiLoadState, show_loading: bool) -> El {
-        let inputs = (
-            p.theme, p.generation, p.dark, opencode_i18n::locale().id(),
-            opencode_i18n::direction() as u8, state, show_loading,
-        );
+        let inputs = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), opencode_i18n::direction() as u8, state, show_loading);
         rune::region_with(key, inputs, || {
             subscribe_ready();
             status_bar::<S>(p, state, show_loading)
