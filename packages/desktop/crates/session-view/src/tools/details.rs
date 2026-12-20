@@ -111,7 +111,6 @@ mod ops {
     pub(super) trait DetailsOps: 'static {
         fn active_session_id(&self) -> Option<&str>;
         fn expanded(&self) -> &Disclosures;
-        fn expanded_mut(&mut self) -> &mut Disclosures;
         fn transcript_source_id(&self) -> u64;
         fn transcript_version(&self, session: &str) -> Option<u64>;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
@@ -128,7 +127,6 @@ mod ops {
     impl<S: TimelineHost> DetailsOps for S {
         fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
-        fn expanded_mut(&mut self) -> &mut Disclosures { <S as TimelineHost>::expanded_mut(self) }
         fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
         fn transcript_version(&self, session: &str) -> Option<u64> {
             <S as TimelineHost>::transcript_version(self, session)
@@ -707,7 +705,7 @@ mod split_bridge {
     use std::any::Any;
     use std::cell::Cell;
     use rune::{Cx, El, Tx};
-    use super::{cache_bytes_impl, cached_has_call_impl, clear_on_rest_impl, close_overlay_inner, is_open_inner, ops, overlay_inner, strip_key};
+    use super::{cache_bytes_impl, cached_has_call_impl, clear_details_cache, clear_on_rest_impl, close_overlay_inner, is_open_inner, overlay_inner};
     use crate::TimelineHost;
     use crate::diagram::{DetailsSplitBridge, LightboxLoadState, lightbox_state, request_lightbox_load, subscribe_lightbox_ready, unloaded_lightbox_overlay};
     use crate::palette::Pal;
@@ -716,12 +714,16 @@ mod split_bridge {
     struct SplitHooks {
         #[allow(clippy::type_complexity)]
         overlay: fn(&dyn Any, &Pal, &dyn Fn() -> [f32; 2]) -> Vec<El>,
+        clear_cache: fn(),
         clear_on_rest: fn(),
         cache_bytes: fn() -> usize,
         cached_has_call: fn(u64, &str, u64, &str) -> Option<bool>,
     }
 
-    thread_local! { static HOOKS: Cell<Option<SplitHooks>> = const { Cell::new(None) }; }
+    thread_local! {
+        static HOOKS: Cell<Option<SplitHooks>> = const { Cell::new(None) };
+        static WAS_OPEN: Cell<bool> = const { Cell::new(false) };
+    }
 
     fn overlay_impl<S: TimelineHost>(h: &dyn Any, p: &Pal, ws: &dyn Fn() -> [f32; 2]) -> Vec<El> {
         h.downcast_ref::<S>().map_or_else(Vec::new, |s| overlay_inner(s, p, ws))
@@ -732,16 +734,12 @@ mod split_bridge {
         pub fn install_for<S: TimelineHost>() {
             HOOKS.set(Some(SplitHooks {
                 overlay: overlay_impl::<S>,
+                clear_cache: clear_details_cache,
                 clear_on_rest: clear_on_rest_impl,
                 cache_bytes: cache_bytes_impl,
                 cached_has_call: cached_has_call_impl,
             }));
         }
-    }
-
-    #[inline(never)]
-    fn has_open_key(s: &dyn ops::DetailsStateOps) -> bool {
-        s.active_session_id().is_some_and(|session| s.expanded().iter().any(|k| strip_key(k, session).is_some()))
     }
 
     fn close_overlay_tx<S: TimelineHost>(s: &mut S, tx: &mut Tx) { close_overlay_inner(s); tx.instant(); }
@@ -750,12 +748,15 @@ mod split_bridge {
     pub(super) fn cached_has_call(src: u64, sid: &str, ver: u64, id: &str) -> Option<bool> { HOOKS.get().and_then(|h| (h.cached_has_call)(src, sid, ver, id)) }
 
     pub(super) fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
-        if !has_open_key(s) { clear_on_rest_hook(); return Vec::new(); }
+        if !is_open_inner(s) {
+            if WAS_OPEN.replace(false) && let Some(h) = HOOKS.get() { (h.clear_cache)(); }
+            return Vec::new();
+        }
         subscribe_lightbox_ready();
         if let Some(h) = HOOKS.get() {
+            WAS_OPEN.set(true);
             return (h.overlay)(s, p, &|| cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]));
         }
-        if !is_open_inner(s) { return Vec::new(); }
         if lightbox_state() == LightboxLoadState::Idle { request_lightbox_load(); }
         unloaded_lightbox_overlay(p, "tool-details-split", "tool details", close_overlay_tx::<S>)
     }

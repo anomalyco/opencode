@@ -8,7 +8,9 @@ mod split;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod stories;
 
-pub use session_view::diagram::{Diagrams, close, frame, lightbox, open, open_source, shown_id};
+pub use session_view::diagram::Diagrams;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub use session_view::diagram::{lightbox, open_source};
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub use session_view::diagram::{key, open_file, poll, prepare, view};
 

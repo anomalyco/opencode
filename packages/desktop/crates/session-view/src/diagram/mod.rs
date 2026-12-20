@@ -424,6 +424,7 @@ pub use split_bridge::{
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod split_bridge {
+    use std::any::Any;
     use std::cell::Cell;
 
     use opencode_i18n::t;
@@ -449,7 +450,7 @@ mod split_bridge {
         static LIGHTBOX_GEN: Tracked<()> = Tracked::new(());
         static LIGHTBOX_STATE: Cell<LightboxLoadState> = const { Cell::new(LightboxLoadState::Idle) };
         static LIGHTBOX_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
-        static LIGHTBOX_RELOAD: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
+        static LIGHTBOX_RELOAD: Cell<Option<fn(&mut dyn Any, &str)>> = const { Cell::new(None) };
         static LIGHTBOX_LOAD_REQ: Cell<bool> = const { Cell::new(false) };
         static LIGHTBOX_RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     }
@@ -470,7 +471,7 @@ mod split_bridge {
         !matches!(key_inner(s, ev, tx), KeyAction::Ignored)
     }
 
-    pub fn register_lightbox_host(wake: fn(), reload: fn() -> bool) {
+    pub fn register_lightbox_host(wake: fn(), reload: fn(&mut dyn Any, &str)) {
         LIGHTBOX_WAKE.set(Some(wake));
         LIGHTBOX_RELOAD.set(Some(reload));
     }
@@ -498,7 +499,7 @@ mod split_bridge {
     }
 
     pub fn request_lightbox_retry() {
-        if LIGHTBOX_STATE.get() == LightboxLoadState::Ready {
+        if matches!(LIGHTBOX_STATE.get(), LightboxLoadState::Ready | LightboxLoadState::Failed { stale: true, .. }) {
             return;
         }
         LIGHTBOX_RETRY_REQ.set(true);
@@ -558,10 +559,10 @@ mod split_bridge {
         let k = &kit(p);
         let primary = if stale {
             button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
-                .on_press(|_: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
-                    if !LIGHTBOX_RELOAD.get().is_some_and(|reload| reload()) {
-                        request_lightbox_retry();
+                    if let Some(reload) = LIGHTBOX_RELOAD.get() {
+                        reload(s, surface);
                     }
                 })
                 .build(k)
