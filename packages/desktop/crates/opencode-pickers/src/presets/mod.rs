@@ -6,6 +6,7 @@ mod free;
 pub mod keys;
 pub mod list;
 mod reorder;
+mod slider;
 pub mod state;
 pub mod store;
 pub mod tune;

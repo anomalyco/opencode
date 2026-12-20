@@ -610,7 +610,20 @@ pub trait PickerHost: Sized + 'static {
         let used = keys::picker_keys(self, ev, tx);
         if used && self.pickers().open().is_some() {
             let open = self.pickers().open();
-            if open == was || open == Some(Kind::Model) { tx.instant(); } else { pop::motion::opening(self.knobs(), tx); }
+            let step_slider = open == Some(Kind::Model)
+                && was == Some(Kind::Model)
+                && self.picker_uses_presets()
+                && matches!(ev.key, rune::Key::Left | rune::Key::Right);
+            if open == Some(Kind::Model) && was != Some(Kind::Model) {
+                tx.color_motion(rune::Spring::NONE);
+            } else if step_slider {
+                tx.motion(rune::Spring::new(0.24, 0.0));
+                tx.color_motion(rune::Spring::NONE);
+            } else if open == was {
+                tx.instant();
+            } else {
+                pop::motion::opening(self.knobs(), tx);
+            }
         } else if used && was.is_some() {
             // The trigger lets go of its open look at once, as Desktop's button-v2 has no transition.
             tx.color_motion(rune::Spring::NONE);

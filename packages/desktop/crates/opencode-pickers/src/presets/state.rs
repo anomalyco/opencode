@@ -43,10 +43,22 @@ impl SpeedMenu {
     }
 }
 
+/// Explicit drag state for the effort slider: clicks (even with tiny pointer jitter) stay on
+/// `SLIDE_SPRING` until movement crosses the drag threshold, then track continuously and snap
+/// smoothly to the nearest discrete stop on release.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum SliderDrag {
+    #[default]
+    Idle,
+    Pressed { origin_x: f32 },
+    Dragging { frac: f32 },
+}
+
 /// Ephemeral UI state while the composer preset menu is open.
 #[derive(Clone, Debug, Default)]
 pub struct PresetMenuState {
     pub(super) drag: super::reorder::State,
+    pub(super) effort_drag: SliderDrag,
     pub active: String,
     pub tweak: FxHashMap<String, Preset>,
     pub(super) speed_menu: SpeedMenu,
@@ -58,6 +70,7 @@ pub struct PresetMenuState {
 impl PresetMenuState {
     pub fn reset(&mut self) {
         self.drag = Default::default();
+        self.effort_drag = SliderDrag::Idle;
         self.active.clear();
         self.tweak.clear();
         self.speed_menu.step(SpeedEvent::Close);

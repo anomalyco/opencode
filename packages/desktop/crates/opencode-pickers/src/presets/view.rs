@@ -8,7 +8,7 @@ use opencode_kit::model::{Model, effort_label};
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
 use opencode_ui::style::UI;
-use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, KeyPlatform, Side, Spring, SpringPair, TextStyle, Transition, Tx, Vec2, col, el, icon, row, text};
 
 use super::actions::ops as preset_ops;
 use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset};
@@ -21,7 +21,6 @@ const LIST_MAX_H: f32 = 358.0;
 const BUTTON: TextStyle = UI.lh(20.0);
 pub(super) const HEADING: TextStyle = TextStyle::new(11.5, 510.0).lh(14.0).tracking(0.01).features("\"tnum\"");
 pub(super) const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
-pub(super) const SMALL_MED: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 pub(super) const ROW_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 
 fn effort_ink(p: &Pal) -> Color {
@@ -167,7 +166,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
             menu::Gesture::Keyboard(menu::EntryFocus::First)
         };
         s.open_picker_with(Kind::Model, gesture, tx);
-        tx.instant();
+        tx.color_motion(Spring::NONE);
     })
 }
 
@@ -201,8 +200,7 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
 
 mod layer_ops {
     use opencode_ui::palette::Pal;
-    use opencode_ui::popover as pop;
-    use rune::{El, Side};
+    use rune::{El, Side, Spring, Tx, el};
     use rune_knobs::Knobs;
 
     use super::super::state::{Entry, Row};
@@ -245,11 +243,16 @@ mod layer_ops {
         fn number_hints(&self) -> bool { self.picker_number_hints() }
         fn presets_side(&self) -> Side { self.picker_presets_side() }
         fn scrim(&self) -> El {
-            pop::scrim_with::<S>(
-                "picker-presets-dismiss",
-                <S as PickerHost>::knobs,
-                |s: &mut S, tx| s.close_picker_with(menu::CloseReason::Outside, tx),
-            )
+            el().key("picker-presets-dismiss")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .focusable(false)
+                .a11y_hidden()
+                .on_press(|s: &mut S, tx: &mut Tx| {
+                    tx.color_motion(Spring::NONE);
+                    s.close_picker_with(menu::CloseReason::Outside, tx);
+                })
         }
         fn search_header(&self, p: &Pal, active_desc: String) -> El {
             super::search_header::<S>(self, p, active_desc)
@@ -386,7 +389,17 @@ fn layer_inner(
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    let anchored = pop::place_pinned(ops.knobs(), surface, Kind::Model.key(), ops.presets_side(), Align::Start, 6.0);
+    let preferred_side = ops.presets_side();
+    let pinned_side = rune::memo::layout_size("zoom")
+        .and_then(|window| {
+            rune::memo::window_layout_with(Kind::Model.key(), move |trigger| {
+                pop::pinned(preferred_side, trigger, window, 6.0).0
+            })
+        })
+        .unwrap_or(preferred_side);
+    let anchored = pop::place_pinned(ops.knobs(), surface, Kind::Model.key(), preferred_side, Align::Start, 6.0)
+        .transition(model_popover_transition(pinned_side, Align::Start))
+        .enter_in_instant();
     let mut out = vec![scrim, anchored];
 
     if let SpeedMenu::Open(sel_idx) = s.pickers().preset_menu.speed_menu {
@@ -413,6 +426,31 @@ fn layer_inner(
         }
     }
     out
+}
+
+/// Snappy open/close transition for the model preset popover: scales gently and lifts out from
+/// the trigger edge (`0.22 s` slight-bounce open, `0.14 s` crisp close). Rune reduces this to a
+/// short opacity fade when Reduce Motion is enabled.
+fn model_popover_transition(side: Side, align: Align) -> Transition {
+    if opencode_ui::style::settled_software() {
+        return Transition::none();
+    }
+    let cross = match align {
+        Align::Start => 0.0,
+        Align::Center => 0.5,
+        Align::End => 1.0,
+    };
+    let (way, anchor) = match side {
+        Side::Top => (Vec2::new(0.0, 1.0), Vec2::new(cross, 1.0)),
+        Side::Bottom => (Vec2::new(0.0, -1.0), Vec2::new(cross, 0.0)),
+        Side::Left => (Vec2::new(1.0, 0.0), Vec2::new(1.0, cross)),
+        Side::Right => (Vec2::new(-1.0, 0.0), Vec2::new(0.0, cross)),
+    };
+    let open = Transition::scale_anchor(0.91, anchor)
+        .combined(Transition::offset(way.x * 10.0, way.y * 10.0));
+    let close = Transition::scale_anchor(0.94, anchor)
+        .combined(Transition::offset(way.x * 6.0, way.y * 6.0));
+    Transition::asymmetric(open, close).springs(SpringPair::new(Spring::new(0.22, 0.14), Spring::new(0.14, 0.0)))
 }
 
 /// Full overlay layer: outside scrim, anchored preset popover, and optional speed submenu.
