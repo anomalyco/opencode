@@ -4,7 +4,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::{self, Message, Transcript};
+use opencode_kit::model::{self, Message, ProseText, Transcript};
 
 use super::super::group_hash::plan::Dependencies;
 use super::super::group_hash::{BaseStamp, LookStamp};
@@ -666,4 +666,127 @@ pub(super) fn hash_turn_tail_ver(t: &Transcript, inp: TurnTailHashInputs<'_>) ->
         (inp.hint, inp.footer_ver, footer_info, inp.turn_media_ver),
     );
     hash_content_ver(TAG_TURN_TAIL, ver)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TailHashCall<'a> {
+    pub(super) t: &'a Transcript,
+    pub(super) ctx: &'a TimelineRowCtx,
+    pub(super) base: BaseStamp<'a>,
+    pub(super) row_key: &'a str,
+    pub(super) reply: Option<usize>,
+    pub(super) anchor: usize,
+    pub(super) tail_detail: &'a super::super::TurnTailDetail,
+}
+
+pub(super) trait SigHashOps: 'static {
+    fn can_open_session(&self) -> bool;
+    fn session_ref(&self, id: &str) -> Option<crate::session_chips::SessionRef>;
+    fn session_title(&self, id: &str) -> Option<String>;
+    fn now_minute_ms(&self) -> i64;
+    fn active_session_id(&self) -> Option<&str>;
+    fn lane_state(&self, c: &TailHashCall<'_>, tk: &str) -> super::super::tail::Lane;
+    fn working_state(&self) -> &crate::working::Working;
+    fn live_tracks(&self, session: &str, f: &crate::working::Fades, on: bool, landing: bool) -> bool;
+    fn extra_stamp(&self, session: &str, row_key: &str) -> u64;
+    fn sources_of(&self, t: &Transcript, i: usize) -> Option<crate::sources_chip::Chip>;
+    fn markdown_media_version(&self) -> u64;
+    fn reply_meta_stamp(&self, t: &Transcript, i: usize) -> u64;
+    fn is_copied_prefixed(&self, prefix: &str, suffix: &str) -> bool;
+    fn message_footer_version(&self) -> u64;
+    fn transcript_media(&self) -> bool;
+    fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: crate::detail::Detail) -> u64;
+    fn knobs(&self) -> &rune_knobs::Knobs;
+}
+
+const _: Option<&dyn SigHashOps> = None;
+
+#[inline(never)]
+pub(super) fn user_mentions_hash(s: &dyn SigHashOps, id: &str, text: &ProseText) -> u64 {
+    let mentions = opencode_kit::mention::user_mentions(id);
+    let has_ses = text.may_have_session_id();
+    if mentions.is_empty() && !has_ses {
+        return 0;
+    }
+    let mut h = DefaultHasher::new();
+    mentions.len().hash(&mut h);
+    for m in mentions.iter() {
+        (m.range.start, m.range.end, m.kind).hash(&mut h);
+    }
+    if has_ses {
+        s.can_open_session().hash(&mut h);
+        text.with_str(|body| {
+            let resolve = |sid: &str| {
+                let info = s.session_ref(sid);
+                let title = info
+                    .as_ref()
+                    .map(|i| i.title.as_str())
+                    .filter(|t| !t.trim().is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| s.session_title(sid));
+                (info, title)
+            };
+            let mut has_md_ses = false;
+            for (r, sid) in opencode_kit::mention::session_tokens(body) {
+                let (_, title) = resolve(sid);
+                (0u8, r.start, r.end, sid, title).hash(&mut h);
+            }
+            for (r, sid) in opencode_kit::mention::find_session_ids(body) {
+                has_md_ses = true;
+                let (info, title) = resolve(sid);
+                (1u8, r.start, r.end, sid, title, info.as_ref().map(|i| (i.parent.as_deref(), i.busy, i.updated)))
+                    .hash(&mut h);
+            }
+            for (r, sid) in opencode_kit::mention::plain_session_ids(body) {
+                let (_, title) = resolve(sid);
+                (2u8, r.start, r.end, sid, title).hash(&mut h);
+            }
+            if has_md_ses && crate::user_markdown::active_on_prose(text) {
+                s.now_minute_ms().hash(&mut h);
+            }
+        });
+    }
+    h.finish().max(1)
+}
+
+#[inline(never)]
+pub(super) fn turn_tail_ver_hash(s: &dyn SigHashOps, c: &TailHashCall<'_>) -> u64 {
+    let TailHashCall { t, ctx, base, row_key, reply, anchor, tail_detail } = *c;
+    let run = &tail_detail.run;
+    let session = t.session.as_str();
+    let copy_id = t.messages[reply.unwrap_or(anchor)].id();
+    let is_active = s.active_session_id() == Some(session);
+    let (mut tk_buf, mut tk_owned) = ([0u8; 160], String::new());
+    let tk = super::super::row_build::stack_turn_key(&mut tk_buf, &mut tk_owned, session, run);
+    let lane = s.lane_state(c, tk);
+    let interrupted = lane.state == crate::run_state::TurnTailState::Interrupted;
+    let shown = lane.copy;
+    let footer_vis = lane.mask.is_some_and(|m| m[1] || m[2]);
+    let w = s.working_state();
+    let fade_ver = lane.mask.map(|[drawn, _, _]| {
+        let f = &w.fades;
+        let landing = row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn));
+        let status = s.live_tracks(session, f, lane.working || drawn, landing);
+        let footer = s.live_tracks(session, f, lane.state.status().is_some(), landing);
+        (landing, status, footer, f.working.id(), f.interrupted.id(), f.footer.id())
+    });
+    let hint = s.extra_stamp(session, row_key);
+    let sources = (ctx.sources_enabled && !interrupted)
+        .then(|| reply.and_then(|i| s.sources_of(t, i)))
+        .flatten();
+    let favicons = (sources.is_some() && ctx.sources_icons).then(|| s.markdown_media_version());
+    let meta = reply
+        .filter(|_| shown || interrupted || footer_vis)
+        .map(|i| s.reply_meta_stamp(t, i));
+    let copied = s.is_copied_prefixed("copy-", copy_id);
+    let footer_ver = s.message_footer_version();
+    let turn_media_ver = (shown && !interrupted && s.transcript_media())
+        .then(|| s.turn_media_stamp(t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
+    hash_turn_tail_ver(
+        t,
+        TurnTailHashInputs {
+            ctx, base, run, copy_id, tail_detail, reply, anchor, is_active, copied, lane, fade_ver,
+            sources, favicons, meta, hint, footer_ver, turn_media_ver, working: w, knobs: s.knobs(),
+        },
+    )
 }

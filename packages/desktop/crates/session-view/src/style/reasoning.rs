@@ -41,7 +41,7 @@ pub struct ThoughtPart<'a> {
     pub streaming: bool,
 }
 
-/// Per-part incremental Markdown streaming metadata for [`reasoning_body`] (`StreamSourceKey`
+/// Per-part incremental Markdown streaming metadata for `reasoning_body_inner` (`StreamSourceKey`
 /// from `Transcript::reasoning_append_proof` and `MarkdownHints` from `text_scan`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ThoughtStreamMeta {
@@ -90,7 +90,7 @@ pub fn reasoning<S: TimelineHost>(
 ///
 /// Streams at most 4 KiB per settled part (plus O(1) tail-byte accounting) because
 /// `FOLD_TRAVEL_CAP` maxes out at 2000 pt (default 1000 pt), avoiding a full redundant `ColdStr`
-/// decompression ahead of [`reasoning_body`].
+/// decompression ahead of `reasoning_body_inner`.
 pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
     const LINE_H: f32 = 20.0;
     const PARA_GAP: f32 = 12.0;
@@ -192,31 +192,28 @@ pub fn reasoning_at<S: TimelineHost>(
     )
 }
 
-/// Like [`reasoning_at`], naming the owning timeline row (`row_key`) when it is not the default
-/// standalone `th-{msg}-{index}` (for example a thought-only `c-*` group or a nested `r-*` step).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reasoning_in_row<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    key: &str,
-    row_key: Option<&str>,
-    parts: &[ThoughtPart],
-    stream_meta: &[ThoughtStreamMeta],
+struct ReasoningHeadArgs<'a> {
+    key: &'a str,
+    row_key: Option<&'a str>,
+    parts: &'a [ThoughtPart<'a>],
+    stream_meta: &'a [ThoughtStreamMeta],
     secs: Option<i64>,
     thinking: bool,
     open: bool,
     fade: f32,
     sticky: f32,
-) -> El {
+}
+
+#[inline(never)]
+fn reasoning_in_row_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningHeadArgs<'_>) -> El {
+    let ReasoningHeadArgs { key, row_key, parts, stream_meta, secs, thinking, open, fade, sticky } = a;
     let streaming = thinking;
-    let default_open = s
-        .timeline_detail()
-        .expanded(crate::detail::Category::Thinking);
-    let closing = crate::disclosure::is_shutting(s, key);
+    let default_open = s.thinking_default_open();
+    let closing = s.is_shutting(key);
     let meta = outline::reasoning_header_meta(parts, secs, streaming, open || closing);
     let open = open && meta.has_details;
     let closing = closing && meta.has_details;
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let quiet = s.quiet();
     // Roll only the status word. The neighboring heading retains its face and baseline.
     let title = opencode_ui::drum::Drum::new(format!("thought/{key}"), meta.word, UI, p.muted)
         .pad_y(TRIGGER_INSET)
@@ -224,7 +221,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
         .reduced(quiet)
         .face(&|words, active| {
             if streaming && active {
-                crate::working::shimmer(s, p, words, UI)
+                s.shimmer(p, words, UI)
             } else {
                 row().child(text(words.to_owned()).key("label").font(UI).color(p.muted))
             }
@@ -247,32 +244,35 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
         .or_else(|| crate::disclosure::row_key(key))
         .unwrap_or_else(|| hold.clone());
     let trigger = if meta.has_details {
-        outline::reasoning_trigger_details_chrome(p, trigger, open).on_press(
-            crate::disclosure::set_in_row::<S>(
-                key.to_owned(),
+        s.wire_trigger_press(
+            outline::reasoning_trigger_details_chrome(p, trigger, open),
+            CollapseArgs {
+                key: key.to_owned(),
                 default_open,
-                fold_row.clone(),
-                hold.clone(),
-                meta.hint,
-            ),
+                fold_row: fold_row.clone(),
+                hold: hold.clone(),
+                hint: meta.hint,
+            },
         )
     } else {
         trigger.role("group")
     };
     let body = (open || closing).then(|| {
-        reasoning_body(
+        reasoning_body_inner(
             s,
             p,
-            key,
-            default_open,
-            fold_row,
-            hold.clone(),
-            meta.hint,
-            parts,
-            stream_meta,
-            closing,
-            fade,
-            0.0,
+            ReasoningBodyArgs {
+                key,
+                default_open,
+                fold_row,
+                hold: hold.clone(),
+                hint: meta.hint,
+                parts,
+                stream_meta,
+                closing,
+                fade,
+                top_offset: 0.0,
+            },
         )
     });
     outline::wrap_reasoning_head(
@@ -283,6 +283,30 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
         sticky,
         &hold,
         body,
+    )
+}
+
+/// Like [`reasoning_at`], naming the owning timeline row (`row_key`) when it is not the default
+/// standalone `th-{msg}-{index}` (for example a thought-only `c-*` group or a nested `r-*` step).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reasoning_in_row<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    key: &str,
+    row_key: Option<&str>,
+    parts: &[ThoughtPart],
+    stream_meta: &[ThoughtStreamMeta],
+    secs: Option<i64>,
+    thinking: bool,
+    open: bool,
+    fade: f32,
+    sticky: f32,
+) -> El {
+    reasoning_in_row_inner(
+        s,
+        p,
+        ReasoningHeadArgs { key, row_key, parts, stream_meta, secs, thinking, open, fade, sticky },
     )
 }
 
@@ -335,7 +359,7 @@ struct CollapseArgs {
 }
 
 mod ops {
-    use rune::{Direction, El};
+    use rune::{Direction, El, TextStyle};
 
     use super::{
         CodeWrap, CollapseArgs, NESTED_GAP, SplitMarkdownOpts, ThoughtMdArgs,
@@ -348,6 +372,11 @@ mod ops {
     use crate::palette::Pal;
 
     pub(super) trait ReasoningOps: 'static {
+        fn thinking_default_open(&self) -> bool;
+        fn is_shutting(&self, key: &str) -> bool;
+        fn quiet(&self) -> bool;
+        fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
+        fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El;
         fn streaming_motion(&self) -> bool;
         fn reply_link_help_version(&self) -> Option<u64>;
         fn has_rewrite_markdown(&self, src: &str) -> bool;
@@ -364,6 +393,21 @@ mod ops {
     const _: Option<&dyn ReasoningOps> = None;
 
     impl<S: TimelineHost> ReasoningOps for S {
+        fn thinking_default_open(&self) -> bool {
+            <S as TimelineHost>::timeline_detail(self).expanded(crate::detail::Category::Thinking)
+        }
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn quiet(&self) -> bool {
+            <S as TimelineHost>::reduced_motion(self) || <S as TimelineHost>::software_decorative_reduced(self)
+        }
+        fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El {
+            crate::working::shimmer(self, p, words, font)
+        }
+        fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El {
+            trigger.on_press(crate::disclosure::set_in_row::<S>(
+                target.key, target.default_open, target.fold_row, target.hold, target.hint,
+            ))
+        }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
         fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
@@ -395,25 +439,6 @@ mod ops {
             )
         }
     }
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reasoning_body<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    key: &str,
-    default_open: bool,
-    fold_row: String,
-    hold: String,
-    hint: f32,
-    parts: &[ThoughtPart],
-    stream_meta: &[ThoughtStreamMeta],
-    closing: bool,
-    fade: f32,
-    top_offset: f32,
-) -> El {
-    reasoning_body_inner(s, p, ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset })
 }
 
 #[inline(never)]

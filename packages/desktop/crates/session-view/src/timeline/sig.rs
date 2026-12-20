@@ -63,65 +63,50 @@ pub(in super::super) fn is_subagent_running<S: TimelineHost>(
     false
 }
 
+mod ops {
+    use opencode_kit::model::Transcript;
+    use rune_knobs::Knobs;
+
+    use super::super::inner::{SigHashOps, TailHashCall};
+    use super::super::super::{parts, tail};
+    use crate::TimelineHost;
+    use crate::detail::Detail;
+    use crate::session_chips::SessionRef;
+    use crate::sources_chip::Chip;
+    use crate::working::{Fades, Working};
+
+    impl<S: TimelineHost> SigHashOps for S {
+        fn can_open_session(&self) -> bool { <S as TimelineHost>::can_open_session(self) }
+        fn session_ref(&self, id: &str) -> Option<SessionRef> { <S as TimelineHost>::session_ref(self, id) }
+        fn session_title(&self, id: &str) -> Option<String> { <S as TimelineHost>::session_title(self, id) }
+        fn now_minute_ms(&self) -> i64 { <S as TimelineHost>::now_minute_ms(self) }
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn lane_state(&self, c: &TailHashCall<'_>, tk: &str) -> tail::Lane {
+            tail::lane_state(self, c.t, tk, c.reply, c.anchor, c.tail_detail)
+        }
+        fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
+        fn live_tracks(&self, session: &str, f: &Fades, on: bool, landing: bool) -> bool {
+            tail::live_tracks(self, session, f, on, landing)
+        }
+        fn extra_stamp(&self, session: &str, row_key: &str) -> u64 { tail::extra_stamp(self, session, row_key) }
+        fn sources_of(&self, t: &Transcript, i: usize) -> Option<Chip> { parts::sources_of(self, t, i) }
+        fn markdown_media_version(&self) -> u64 { <S as TimelineHost>::media_store(self).markdown.version() }
+        fn reply_meta_stamp(&self, t: &Transcript, i: usize) -> u64 { parts::reply_meta_stamp(self, t, i) }
+        fn is_copied_prefixed(&self, prefix: &str, suffix: &str) -> bool { crate::copied::is_copied_prefixed(self, prefix, suffix) }
+        fn message_footer_version(&self) -> u64 { <S as TimelineHost>::message_footer_version(self) }
+        fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
+        fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64 {
+            crate::media::turn::turn_media_stamp(self, t, idx, media_cfg, detail)
+        }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+    }
+}
+
 /// Content fingerprint of recorded `@` mentions and resolved session references on user prompt
 /// `id` (`0` when the prompt has neither recorded mentions nor `"ses_"` tokens).
-pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
-    s: &S,
-    id: &str,
-    text: &ProseText,
-) -> u64 {
-    let mentions = opencode_kit::mention::user_mentions(id);
-    let has_ses = text.may_have_session_id();
-    if mentions.is_empty() && !has_ses {
-        return 0;
-    }
-    let mut h = DefaultHasher::new();
-    mentions.len().hash(&mut h);
-    for m in mentions.iter() {
-        (m.range.start, m.range.end, m.kind).hash(&mut h);
-    }
-    if has_ses {
-        s.can_open_session().hash(&mut h);
-        text.with_str(|body| {
-            let resolve = |sid: &str| {
-                let info = s.session_ref(sid);
-                let title = info
-                    .as_ref()
-                    .map(|i| i.title.as_str())
-                    .filter(|t| !t.trim().is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| s.session_title(sid));
-                (info, title)
-            };
-            let mut has_md_ses = false;
-            for (r, sid) in opencode_kit::mention::session_tokens(body) {
-                let (_, title) = resolve(sid);
-                (0u8, r.start, r.end, sid, title).hash(&mut h);
-            }
-            for (r, sid) in opencode_kit::mention::find_session_ids(body) {
-                has_md_ses = true;
-                let (info, title) = resolve(sid);
-                (
-                    1u8,
-                    r.start,
-                    r.end,
-                    sid,
-                    title,
-                    info.as_ref()
-                        .map(|i| (i.parent.as_deref(), i.busy, i.updated)),
-                )
-                    .hash(&mut h);
-            }
-            for (r, sid) in opencode_kit::mention::plain_session_ids(body) {
-                let (_, title) = resolve(sid);
-                (2u8, r.start, r.end, sid, title).hash(&mut h);
-            }
-            if has_md_ses && crate::user_markdown::active_on_prose(text) {
-                s.now_minute_ms().hash(&mut h);
-            }
-        });
-    }
-    h.finish().max(1)
+#[inline]
+pub(in super::super) fn user_mentions_hash<S: TimelineHost>(s: &S, id: &str, text: &ProseText) -> u64 {
+    inner::user_mentions_hash(s, id, text)
 }
 
 #[inline]
@@ -696,6 +681,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
     )
 }
 
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn turn_tail_ver_hash<S: TimelineHost>(
     s: &S,
@@ -707,76 +693,8 @@ pub(in super::super) fn turn_tail_ver_hash<S: TimelineHost>(
     anchor: usize,
     tail_detail: &super::super::TurnTailDetail,
 ) -> u64 {
-    let run = &tail_detail.run;
-    let session = t.session.as_str();
-    let copy_id = t.messages[reply.unwrap_or(anchor)].id();
-    let is_active = s.active_session_id() == Some(session);
-    let (mut tk_buf, mut tk_owned) = ([0u8; 160], String::new());
-    let tk = super::super::row_build::stack_turn_key(&mut tk_buf, &mut tk_owned, session, run);
-    let lane = super::super::tail::lane_state(s, t, tk, reply, anchor, tail_detail);
-    let interrupted = lane.state == crate::run_state::TurnTailState::Interrupted;
-    let shown = lane.copy;
-    let footer_vis = lane.mask.is_some_and(|m| m[1] || m[2]);
-    let w = s.working_state();
-    let fade_ver = lane.mask.map(|[drawn, _, _]| {
-        let f = &w.fades;
-        let landing = row_key
-            .strip_prefix("tail-")
-            .is_some_and(|turn| f.launched(turn));
-        let status = super::super::tail::live_tracks(s, session, f, lane.working || drawn, landing);
-        let footer =
-            super::super::tail::live_tracks(s, session, f, lane.state.status().is_some(), landing);
-        (
-            landing,
-            status,
-            footer,
-            f.working.id(),
-            f.interrupted.id(),
-            f.footer.id(),
-        )
-    });
-    let hint = super::super::tail::extra_stamp(s, session, row_key);
-    let sources = (ctx.sources_enabled && !interrupted)
-        .then(|| reply.and_then(|i| super::super::parts::sources_of(s, t, i)))
-        .flatten();
-    let favicons =
-        (sources.is_some() && ctx.sources_icons).then(|| s.media_store().markdown.version());
-    let meta = reply
-        .filter(|_| shown || interrupted || footer_vis)
-        .map(|i| super::super::parts::reply_meta_stamp(s, t, i));
-    let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
-    let footer_ver = s.message_footer_version();
-    let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| {
-        crate::media::turn::turn_media_stamp(
-            s,
-            t,
-            reply.unwrap_or(anchor),
-            ctx.media_cfg,
-            ctx.detail,
-        )
-    });
-    super::inner::hash_turn_tail_ver(
-        t,
-        super::inner::TurnTailHashInputs {
-            ctx,
-            base,
-            run,
-            copy_id,
-            tail_detail,
-            reply,
-            anchor,
-            is_active,
-            copied,
-            lane,
-            fade_ver,
-            sources,
-            favicons,
-            meta,
-            hint,
-            footer_ver,
-            turn_media_ver,
-            working: w,
-            knobs: s.knobs(),
-        },
+    inner::turn_tail_ver_hash(
+        s,
+        &inner::TailHashCall { t, ctx, base, row_key, reply, anchor, tail_detail },
     )
 }

@@ -25,7 +25,7 @@ use rune_parts::view::PartsTheme;
 
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{markdown_mark_in, markdown_style, markdown_styled};
+use crate::style::markdown_mark_in;
 
 /// A slice of a reply: Markdown as written, or an outline.
 #[derive(Debug, PartialEq)]
@@ -169,23 +169,109 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src:
     reply_in(s, p, session, row_key, row_key, None, src, fade, streaming, hits, chips, links)
 }
 
-/// Like [`reply`], separating `scope` (code-wrap scope) from `hit_row_key` and optional
-/// `hit_ordinals` so media/video-split GenUI segments keep row-scoped Find highlight keys.
-#[allow(clippy::too_many_arguments)]
-pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit_row_key: &str, hit_ordinals: Option<&[usize]>, src: &str, fade: impl FnOnce() -> f32, streaming: bool, hits: Hits<'_>, chips: &[(String, String)], links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>) -> Option<El> {
-    // Reject replies without a real `ui` outline before querying `code_block_lang("ui")`, which
-    // wakes dormant `rune-ui` via `want_now` on the host (matches `timeline/row_build.rs:107`).
-    if !may_have_ui(src, streaming) {
-        return None;
+type CodeLinks = std::rc::Rc<std::collections::HashMap<String, Option<String>>>;
+type MdHighlight<'a> = (&'a [Range<usize>], rune_kit::Highlight);
+
+struct ReplyInArgs<'a> {
+    session: &'a str,
+    scope: &'a str,
+    hit_row_key: &'a str,
+    hit_ordinals: Option<&'a [usize]>,
+    src: &'a str,
+    fade: f32,
+    streaming: bool,
+    hits: Hits<'a>,
+    chips: &'a [(String, String)],
+    links: Option<CodeLinks>,
+}
+
+struct MdSegArgs<'a> {
+    session: &'a str,
+    seg_scope: &'a str,
+    body: &'a str,
+    fade: f32,
+    live: bool,
+    animate: bool,
+    width: f32,
+    marks: &'a [MdHighlight<'a>],
+    chips: &'a [(String, String)],
+    heading_offset: u8,
+}
+
+struct OutlineArgs<'a> {
+    hit_row_key: &'a str,
+    src: &'a str,
+    src_at: usize,
+    nodes: &'a [Node],
+    width: f32,
+    fade: f32,
+}
+
+struct CodeBlockArgs<'a> {
+    key: &'a str,
+    code: &'a str,
+    streaming: bool,
+    version: u64,
+}
+
+struct UiFallbackArgs<'a> {
+    body: &'a str,
+    fade: f32,
+    width: f32,
+    chips: &'a [(String, String)],
+}
+
+mod reply_ops {
+    use rune::El;
+
+    use super::{
+        CodeBlockArgs, CodeLinks, MdSegArgs, OutlineArgs, UiFallbackArgs, inline, width_for,
+    };
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+    use crate::style::{CodeWrap, markdown_style, markdown_styled, markdown_styled_wrap_scanned};
+
+    pub(super) trait GenuiReplyOps: 'static {
+        fn width_for(&self, session: &str) -> f32;
+        fn streaming_motion(&self) -> bool;
+        fn md_segment(&self, p: &Pal, a: &MdSegArgs<'_>, links: Option<CodeLinks>) -> El;
+        fn outline(&self, p: &Pal, a: &OutlineArgs<'_>, marks: Vec<inline::Mark>) -> El;
+        fn code_block(&self, p: &Pal, a: &CodeBlockArgs<'_>, native: El) -> Option<El>;
+        fn ui_fallback(&self, p: &Pal, a: &UiFallbackArgs<'_>, links: Option<CodeLinks>) -> El;
     }
-    let segs = split(src, streaming)?;
-    // Outlines draw as parts only while a plugin renders `ui` blocks (Rune UI); else as code.
-    if !s.code_block_lang("ui") {
-        return None;
+
+    const _: Option<&dyn GenuiReplyOps> = None;
+
+    impl<S: TimelineHost> GenuiReplyOps for S {
+        fn width_for(&self, session: &str) -> f32 { width_for(self, Some(session)) }
+        fn streaming_motion(&self) -> bool { crate::style::streaming_motion(self) }
+        fn md_segment(&self, p: &Pal, a: &MdSegArgs<'_>, links: Option<CodeLinks>) -> El {
+            markdown_styled_wrap_scanned::<S>(
+                p, a.body, a.fade, a.live, a.animate, markdown_style(p, p.text, a.width), a.marks,
+                crate::copied::shared(self), || None, || Some(crate::images::md_media(self, a.session)),
+                a.chips, None, links, CodeWrap::of(self, a.seg_scope), None, None, a.heading_offset,
+            )
+        }
+        fn outline(&self, p: &Pal, a: &OutlineArgs<'_>, marks: Vec<inline::Mark>) -> El {
+            inline::outline::<S>(p, a.hit_row_key, a.src, a.src_at, a.nodes, a.width, a.fade, marks)
+        }
+        fn code_block(&self, p: &Pal, a: &CodeBlockArgs<'_>, native: El) -> Option<El> {
+            <S as TimelineHost>::code_block(self, p, "ui", a.key, a.code, a.streaming, a.version, native)
+        }
+        fn ui_fallback(&self, p: &Pal, a: &UiFallbackArgs<'_>, links: Option<CodeLinks>) -> El {
+            markdown_styled::<S>(
+                p, a.body, a.fade, false, markdown_style(p, p.text, a.width), &[],
+                crate::copied::current(self), None, a.chips, None, links,
+            )
+        }
     }
-    let fade = fade();
-    let width = width_for(s, Some(session));
-    let animate = crate::style::streaming_motion(s);
+}
+
+#[inline(never)]
+fn reply_in_inner(s: &dyn reply_ops::GenuiReplyOps, p: &Pal, a: ReplyInArgs<'_>, segs: Vec<Seg>) -> El {
+    let ReplyInArgs { session, scope, hit_row_key, hit_ordinals, src, fade, streaming, hits, chips, links } = a;
+    let width = s.width_for(session);
+    let animate = s.streaming_motion();
     let heading_offset = crate::style::reply_heading_offset(src, streaming);
     let ordinal = |i: usize| hit_ordinals.and_then(|o| o.get(i).copied()).unwrap_or(i);
     let mut root: Option<El> = None;
@@ -195,15 +281,28 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
         let (el, (top, bottom)) = match seg {
             Seg::Md(r) => {
                 let raw_marks = hits_in(hits, &r);
-                let marks: Vec<_> = raw_marks.iter().map(|(i, m, on)| (m.as_slice(), markdown_mark_in(p, hit_row_key, ordinal(*i), *on))).collect();
+                let marks: Vec<MdHighlight<'_>> = raw_marks
+                    .iter()
+                    .map(|(i, m, on)| (m.as_slice(), markdown_mark_in(p, hit_row_key, ordinal(*i), *on)))
+                    .collect();
                 let seg_scope = format!("{scope}-md-{}", r.start);
                 let seg_live = streaming && i + 1 == count;
                 let seg_fade = if animate && (!streaming || seg_live) { fade } else { 0.0 };
-                let el = crate::style::markdown_styled_wrap_scanned::<S>(
-                    p, &src[r.clone()], seg_fade, seg_live, animate, markdown_style(p, p.text, width), &marks,
-                    crate::copied::shared(s), || None, || Some(crate::images::md_media(s, session)), chips, None,
-                    links.clone(), crate::style::CodeWrap::of(s, &seg_scope), None, None,
-                    heading_offset,
+                let el = s.md_segment(
+                    p,
+                    &MdSegArgs {
+                        session,
+                        seg_scope: &seg_scope,
+                        body: &src[r.clone()],
+                        fade: seg_fade,
+                        live: seg_live,
+                        animate,
+                        width,
+                        marks: &marks,
+                        chips,
+                        heading_offset,
+                    },
+                    links.clone(),
                 );
                 // The first run is the root and keeps its blocks' keys from before any fence.
                 let el = if i == 0 { el } else { with_u64_key("md-", r.start as u64, |k| el.key(k)) };
@@ -223,9 +322,15 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
                 let mut outline_buf = [0u8; 32];
                 let outline_key = format_index_key(b"outline-", line, &mut outline_buf);
                 let outline_key: &str = &outline_key;
-                let outline = rune::memo(outline_key, ver, || inline::outline::<S>(p, hit_row_key, src, src_at, &nodes, width, ui_fade, marks.clone()));
+                let outline = rune::memo(outline_key, ver, || {
+                    s.outline(p, &OutlineArgs { hit_row_key, src, src_at, nodes: &nodes, width, fade: ui_fade }, marks.clone())
+                });
                 // The plugin that renders `ui` blocks places the outline (`ui.genUi`), or keeps the code.
-                let outline = s.code_block(p, "ui", outline_key, &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S>(p, &src[at.clone()], ui_fade, false, markdown_style(p, p.text, width), &[], crate::copied::current(s), None, chips, None, links.clone()));
+                let outline = s
+                    .code_block(p, &CodeBlockArgs { key: outline_key, code: &src[code], streaming: streaming && open, version }, outline)
+                    .unwrap_or_else(|| {
+                        s.ui_fallback(p, &UiFallbackArgs { body: &src[at.clone()], fade: ui_fade, width, chips }, links.clone())
+                    });
                 // A pane that gains a sibling while it streams springs to its new width.
                 let slot = with_u64_key("ui-", line as u64, |k| col().key(k)).w_full();
                 let slot = if animate && streaming && open { slot.animate_layout() } else { slot };
@@ -238,7 +343,31 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
         });
         below = bottom;
     }
-    Some(root.unwrap_or_else(|| col().w_full()))
+    root.unwrap_or_else(|| col().w_full())
+}
+
+/// Like [`reply`], separating `scope` (code-wrap scope) from `hit_row_key` and optional
+/// `hit_ordinals` so media/video-split GenUI segments keep row-scoped Find highlight keys.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit_row_key: &str, hit_ordinals: Option<&[usize]>, src: &str, fade: impl FnOnce() -> f32, streaming: bool, hits: Hits<'_>, chips: &[(String, String)], links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>) -> Option<El> {
+    // Reject replies without a real `ui` outline before querying `code_block_lang("ui")`, which
+    // wakes dormant `rune-ui` via `want_now` on the host (matches `timeline/row_build.rs:107`).
+    if !may_have_ui(src, streaming) {
+        return None;
+    }
+    let segs = split(src, streaming)?;
+    // Outlines draw as parts only while a plugin renders `ui` blocks (Rune UI); else as code.
+    if !s.code_block_lang("ui") {
+        return None;
+    }
+    let fade = fade();
+    Some(reply_in_inner(
+        s,
+        p,
+        ReplyInArgs { session, scope, hit_row_key, hit_ordinals, src, fade, streaming, hits, chips, links },
+        segs,
+    ))
 }
 
 /// One outline on its own, outside a reply (a plugin's `ui.genUi`): `source` is the outline,
