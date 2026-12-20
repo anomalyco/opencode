@@ -63,6 +63,7 @@ pub(super) fn server_env() -> ServerEnv {
         },
         server_sources_version: crate::plugin_host::server_sources::version,
         hidden_servers: crate::projects::home::hidden,
+        hidden_servers_version: crate::projects::home::store_version,
         sessions_structural: crate::session_cost::sessions_structural_version_cell,
         #[cfg(not(target_arch = "wasm32"))]
         probe_sidecar: sidecar::probe_native,
@@ -149,6 +150,10 @@ impl ServerRuntimeHost for App {
 
     fn source_version(&self) -> u64 {
         Tracked::version(&self.source)
+    }
+
+    fn registry_source_cell_untracked(&self) -> Option<CellVer> {
+        Some(snap::cell(&self.source))
     }
 
     fn active_source_summary_untracked(&self) -> SourceSummary<'_> {
