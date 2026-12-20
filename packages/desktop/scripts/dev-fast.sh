@@ -18,16 +18,6 @@ cd "$ROOT"
 # without enabling `apps/desktop`'s macOS font-bundle `cfg(bundle_assets)`.
 export OPENCODE_RUNE_BUNDLE_I18N="${OPENCODE_RUNE_BUNDLE_I18N:-1}"
 
-# Enable compact unwind tables and cross-crate generic sharing on Apple Silicon when no wrapper
-# (such as sccache) is configured via env or OPENCODE_DEV_SCCACHE=1.
-if [ "$(uname -sm)" = "Darwin arm64" ] \
-  && [ -z "${RUSTC_WRAPPER+x}" ] \
-  && [ -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ] \
-  && [ "${OPENCODE_DEV_SCCACHE:-0}" != "1" ] \
-  && { [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = "1" ] || [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = "1" ]; }; then
-  export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
-fi
-
 FEATURES="knobs"
 if [ "${OPENCODE_DEV_OFFICE:-0}" = "1" ]; then
   FEATURES="knobs,office"

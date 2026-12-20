@@ -56,6 +56,8 @@ done
 out=
 previous=
 has_explicit_ld=0
+ld_path=
+fuse_ld=
 lld=$zig_cc
 mold=0
 has_script=0
@@ -66,19 +68,13 @@ for arg in "${args[@]}"; do
   [ "$previous" = --icf ] && has_icf=1
   if [ "$previous" = --ld-path ]; then
     has_explicit_ld=1
-    case "$arg" in
-      lld | ld.lld | */lld | */ld.lld) lld=1; mold=0 ;;
-      mold | ld.mold | */mold | */ld.mold) lld=0; mold=1 ;;
-      *) lld=0; mold=0 ;;
-    esac
+    ld_path=$arg
+    previous=
+    continue
   fi
   case "$arg" in
-    -fuse-ld=lld | -fuse-ld=*lld*) has_explicit_ld=1; lld=1; mold=0 ;;
-    -fuse-ld=mold | -fuse-ld=*mold*) has_explicit_ld=1; lld=0; mold=1 ;;
-    -fuse-ld=*) has_explicit_ld=1; lld=0; mold=0 ;;
-    --ld-path=lld | --ld-path=ld.lld | --ld-path=*/lld | --ld-path=*/ld.lld) has_explicit_ld=1; lld=1; mold=0 ;;
-    --ld-path=mold | --ld-path=ld.mold | --ld-path=*/mold | --ld-path=*/ld.mold) has_explicit_ld=1; lld=0; mold=1 ;;
-    --ld-path=*) has_explicit_ld=1; lld=0; mold=0 ;;
+    -fuse-ld=*) has_explicit_ld=1; fuse_ld=${arg#-fuse-ld=} ;;
+    --ld-path=*) has_explicit_ld=1; ld_path=${arg#--ld-path=} ;;
     --ld-path) has_explicit_ld=1 ;;
     --icf=*) has_icf=1 ;;
     -T | -T* | --script | --script=*) has_script=1 ;;
@@ -94,6 +90,20 @@ for arg in "${args[@]}"; do
   esac
   previous=$arg
 done
+# Clang gives --ld-path precedence over -fuse-ld= regardless of argument order.
+if [ -n "$ld_path" ]; then
+  case "${ld_path##*/}" in
+    lld | ld.lld | ld.lld-* | ld64.lld | lld-link) lld=1; mold=0 ;;
+    mold | ld.mold) lld=0; mold=1 ;;
+    *) lld=0; mold=0 ;;
+  esac
+elif [ -n "$fuse_ld" ]; then
+  case "${fuse_ld##*/}" in
+    lld | lld-* | ld.lld | ld.lld-* | ld64.lld | lld-link) lld=1; mold=0 ;;
+    mold | mold-* | ld.mold) lld=0; mold=1 ;;
+    *) lld=0; mold=0 ;;
+  esac
+fi
 # zig-cc strips -fuse-ld=* and always links via Zig's bundled lld.
 if [ "$zig_cc" = 1 ]; then
   lld=1
