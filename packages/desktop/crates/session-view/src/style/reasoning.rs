@@ -41,7 +41,7 @@ pub struct ThoughtPart<'a> {
     pub streaming: bool,
 }
 
-/// Per-part incremental Markdown streaming metadata for [`reasoning_body`] (`StreamSourceKey`
+/// Per-part incremental Markdown streaming metadata for `reasoning_body_inner` (`StreamSourceKey`
 /// from `Transcript::reasoning_append_proof` and `MarkdownHints` from `text_scan`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ThoughtStreamMeta {
@@ -90,7 +90,7 @@ pub fn reasoning<S: TimelineHost>(
 ///
 /// Streams at most 4 KiB per settled part (plus O(1) tail-byte accounting) because
 /// `FOLD_TRAVEL_CAP` maxes out at 2000 pt (default 1000 pt), avoiding a full redundant `ColdStr`
-/// decompression ahead of [`reasoning_body`].
+/// decompression ahead of `reasoning_body_inner`.
 pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
     const LINE_H: f32 = 20.0;
     const PARA_GAP: f32 = 12.0;
@@ -439,25 +439,6 @@ mod ops {
             )
         }
     }
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reasoning_body<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    key: &str,
-    default_open: bool,
-    fold_row: String,
-    hold: String,
-    hint: f32,
-    parts: &[ThoughtPart],
-    stream_meta: &[ThoughtStreamMeta],
-    closing: bool,
-    fade: f32,
-    top_offset: f32,
-) -> El {
-    reasoning_body_inner(s, p, ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset })
 }
 
 #[inline(never)]

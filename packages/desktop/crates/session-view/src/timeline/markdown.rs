@@ -167,24 +167,24 @@ mod ops {
         fn code_wrap_of(&self, scope: &str) -> CodeWrap { CodeWrap::of(self, scope) }
         fn column_frame_key(&self, session: &str) -> Option<Rc<str>> { crate::genui::column_frame_key_for(self, Some(session)) }
         fn genui_reply(&self, p: &Pal, a: &GenuiCallArgs<'_>, fade: &dyn Fn() -> f32, links: Option<CodeLinks>) -> Option<El> {
-            crate::genui::reply_in(self, p, a.session, a.scope, a.row_key, a.ordinals, a.body, || fade(), a.streaming, a.hits, a.tips, links)
+            crate::genui::reply_in(self, p, a.session, a.scope, a.row_key, a.ordinals, a.body, fade, a.streaming, a.hits, a.tips, links)
         }
         fn try_split(&self, p: &Pal, a: &SplitCallArgs<'_>, get_msg: &MsgRcFn<'_>, make_media: &MediaFn<'_>) -> Option<El> {
             stream_prefix::try_render_split(
                 self, p, a.session, a.row_key, a.body, a.fade, a.animate, a.message, a.prompt,
                 a.scan, a.tips, a.stream_key, a.style, a.bool_code_ov, a.max_w, a.pl,
-                &|| get_msg(), &|| make_media(),
+                &get_msg, &make_media,
             )
         }
         fn styled_wrap(&self, p: &Pal, a: StyledWrapArgs<'_>, get_msg: &MsgRcFn<'_>, make_media: &MediaFn<'_>) -> El {
             crate::style::markdown_styled_wrap_split::<S>(
                 p, a.body, a.fade, a.streaming, a.animate, a.style, a.highlights,
-                crate::copied::shared(self), || get_msg(), || make_media(),
+                crate::copied::shared(self), get_msg, make_media,
                 a.tips, a.prompt, a.links, a.wrap, a.hints, a.stream_key, a.opts,
             )
         }
         fn video_reply(&self, p: &Pal, a: &SegReplyArgs<'_>, render: &SegRenderFn<'_>) -> Option<El> {
-            crate::video::reply(self, p, a.session, a.row_key, a.src, a.streaming, |range, suffix| render(range, suffix))
+            crate::video::reply(self, p, a.session, a.row_key, a.src, a.streaming, render)
         }
         fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
         fn reply_index_contains(&self, session: &str, id: &str) -> bool {
@@ -194,7 +194,7 @@ mod ops {
             let cfg = crate::media::Config::read(true, <S as TimelineHost>::knobs(self));
             crate::media::gallery::reply_markdown(
                 self, p, a.session, a.row_key, a.src, &cfg, a.media_skip, a.message, a.col_w,
-                |range, suffix| render(range, suffix),
+                render,
             )
         }
         fn find_markdown_highlights(&self, p: &Pal, row_key: &str) -> Vec<MdHighlight<'_>> {
