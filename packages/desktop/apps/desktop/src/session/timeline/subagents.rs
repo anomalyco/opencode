@@ -156,7 +156,7 @@ pub fn has_capsule(s: &App, id: &str) -> bool {
     { (split::eager_module().has_capsule)(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = split::ready_module(s) { (m.has_capsule)(s, id) }
-    else { let (a, b, c) = split::lazy::fallback_counts(s, id); a + b + c > 0 }
+    else { split::lazy::fallback_counts(s, id) != (0, 0, 0) }
 }
 
 pub fn capsule(s: &App, p: &Pal, id: &str) -> Option<El> {
@@ -294,14 +294,31 @@ pub mod marks {
     use crate::App;
 
     pub fn event(s: &mut App, ty: &str, data: &Value, sid: &str, deleted: &[String]) -> bool {
-        if let Some(m) = split::ready_module(s) { (m.marks_event)(s, ty, data, sid, deleted) } else { false }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().marks_event)(s, ty, data, sid, deleted) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(s) { (m.marks_event)(s, ty, data, sid, deleted) }
+        else { split::lazy::mark_event(s, ty, data, sid, deleted); false }
     }
-    pub fn reset(s: &mut App) { if let Some(m) = split::ready_module(s) { (m.marks_reset)(s); } }
+    pub fn reset(s: &mut App) {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().marks_reset)(s);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(s) { (m.marks_reset)(s); } else { split::lazy::reset_marks(s); }
+    }
     pub fn note_messages(s: &mut App, id: &str, messages: &[Message]) -> bool {
-        if let Some(m) = split::ready_module(s) { (m.marks_note_messages)(s, id, messages) } else { false }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().marks_note_messages)(s, id, messages) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(s) { (m.marks_note_messages)(s, id, messages) }
+        else { split::lazy::note_messages(s, id, messages); false }
     }
     pub fn note_transcript(s: &mut App, id: &str) -> bool {
-        if let Some(m) = split::ready_module(s) { (m.marks_note_transcript)(s, id) } else { false }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().marks_note_transcript)(s, id) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(s) { (m.marks_note_transcript)(s, id) }
+        else { split::lazy::note_transcript(s, id); false }
     }
 }
 
@@ -320,7 +337,7 @@ pub mod reply {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { (split::eager_module().reply_status_line)(s, p, id) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if let Some(m) = split::lazy::ready_tracked(s) { (m.reply_status_line)(s, p, id) } else { split::lazy::status_line_unloaded(s, id) }
+        if let Some(m) = split::lazy::ready_tracked(s) { (m.reply_status_line)(s, p, id) } else { split::lazy::status_line_unloaded(s, p, id) }
     }
 }
 
@@ -522,7 +539,7 @@ impl App {
         shells::set_open(self, false);
         open_subagent_session_impl(self, parent, child, title, agent, tx);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if split::ready_module(self).is_none() { split::lazy::request_load(self, false, false, Some(tx)); }
+        split::lazy::ensure_loaded_for_child(self, child, tx);
     }
 
     /// The open session is a subagent's, with the session that started it known.

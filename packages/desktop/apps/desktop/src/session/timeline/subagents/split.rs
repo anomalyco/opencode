@@ -11,6 +11,9 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod sync;
+
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
@@ -198,12 +201,11 @@ pub(super) fn dismiss(s: &mut App, restore_focus: bool, tx: &mut Tx) {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod lazy {
     use std::cell::Cell;
-    use std::collections::VecDeque;
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 
     use opencode_feature_subagents::activity::{self, MediaCount};
     use opencode_i18n::t;
-    use opencode_kit::model::is_job_event;
+    use opencode_kit::model::Message;
     use opencode_kit::servers::ServerKey;
     use opencode_ui::popover::{self, MENU};
     use rune::lazy::{LazyError, LazyView};
@@ -214,41 +216,48 @@ pub(super) mod lazy {
     use session_view::palette::Pal;
     use session_view::style::{UI, activity_ring_sized, activity_ring_static};
 
-    use super::{SUBAGENTS_SPLIT, SubagentsModule, dismiss, dismiss_scrim, ready_module};
+    use super::sync::{
+        self, PendingSync, ServerSync, apply_mark, apply_sync, prepare_mark_event,
+        prepare_note_messages, prepare_note_transcript, prepare_reset_marks, prepare_sync,
+    };
+    use super::{SUBAGENTS_SPLIT, SubagentsModule, SubagentsSplit, dismiss, dismiss_scrim, ready_module};
     use crate::jobs::Apply;
     use crate::palette::kit;
     use crate::pill_menu::PillMenu;
     use crate::surfaces::split::{
-        ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, push_bounded, reload_browser_page,
-        skeleton_bar, slot_failed_stale, toast_load_failure, wake_app,
+        ActionOrigin, LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale,
+        toast_load_failure, wake_app,
     };
     use crate::{App, Route, Source, widgets};
 
     const SURFACE_NAME: &str = "Activity";
+    const BG_RETRY_COOLDOWN_SECS: f64 = 15.0;
+    /// Sentinel returned by `fallback_counts` when an open `pending_open`/`stale_modal` targets a
+    /// session whose last live item just finished: distinct from `(0, 0, 0)` and any real count so
+    /// `capsule_pill_stamp` keeps `activity-chip-{id}` mounted without scanning `shells.jobs` (`counts.1 == 0`).
+    const ANCHOR_SENTINEL: (usize, usize, usize) = (usize::MAX, 0, 0);
 
     pub(in super::super) enum SyncOp<'a> {
-        ListAllJobs,
-        ListJob(&'a str),
-        ListShell(&'a str),
-        ShellEvent(&'a str, &'a Value),
-        JobEvent(&'a str, &'a Value),
-        ForgetShells,
-        ResetJobs,
+        ListAllJobs, ListJob(&'a str), ListShell(&'a str), ShellEvent(&'a str, &'a Value), JobEvent(&'a str, &'a Value), ForgetShells, ResetJobs,
     }
 
     #[derive(Default)]
-    struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64 }
+    struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64, failed: AtomicBool }
 
     impl WakeGate {
-        fn arm(&self, bits: u64) -> Option<u64> {
-            if self.armed_gen.load(Ordering::Acquire) != 0 && self.bits.load(Ordering::Acquire) == bits { return None; }
+        fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
+            let same = self.bits.load(Ordering::Acquire) == bits;
+            if self.armed_gen.load(Ordering::Acquire) != 0 && same { return None; }
+            if self.failed.load(Ordering::Acquire) && same && !now_past_due { return None; }
             let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
             if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
             self.bits.store(bits, Ordering::Release);
+            self.failed.store(false, Ordering::Release);
             self.armed_gen.store(id, Ordering::Release);
             Some(id)
         }
-        fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); }
+        fn mark_failed(&self, id: u64) { if self.take_fired(id) { self.failed.store(true, Ordering::Release); } }
+        fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); self.failed.store(false, Ordering::Release); }
         fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
     }
 
@@ -259,12 +268,18 @@ pub(super) mod lazy {
 
     impl ModalOrigin {
         fn origin_valid(&self, s: &App, tracked: bool) -> bool {
+            let bg_enabled = if tracked { s.settings.background_activity != crate::settings::BackgroundActivity::Off }
+                else { Tracked::untracked(&s.settings).background_activity != crate::settings::BackgroundActivity::Off };
             let same_route = if tracked { *s.route == self.route } else { *Tracked::untracked(&s.route) == self.route };
             let nav_index = if tracked { s.nav.index() } else { Tracked::untracked(&s.nav).index() };
             let settings_open = if tracked { s.settings_open() }
                 else { s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open()) };
-            if !self.origin.matches_server(s) || !same_route || nav_index != self.nav_index || settings_open != self.settings_open { return false; }
-            if let Some(sid) = self.origin.session.as_deref() && !self.origin.matches_target_session(s, sid) { return false; }
+            if !bg_enabled || !self.origin.matches_server(s) || !same_route || nav_index != self.nav_index || settings_open != self.settings_open { return false; }
+            if let Some(sid) = self.origin.session.as_deref()
+                && (!self.origin.matches_target_session(s, sid) || s.session_untracked(sid).is_some_and(|i| i.parent.is_some())) { return false; }
+            let location_ok = if tracked { !crate::location_missing::replaces_composer(s) }
+                else { let _paused = rune::tracked::Paused::new(); !crate::location_missing::replaces_composer(s) };
+            if !location_ok { return false; }
             if !tracked { return true; }
             matches!(&*s.source, Source::Live { .. }) == self.origin.server.is_some()
                 && self.origin.server.as_ref().is_none_or(|k| crate::servers::runtime::same_peer_key(k, crate::servers::runtime::active(s)))
@@ -273,29 +288,13 @@ pub(super) mod lazy {
 
     struct PendingOpen { ctx: Box<ModalOrigin> }
     struct StaleModal { ctx: Box<ModalOrigin> }
-    enum BufferedEvent { Shell { ty: String, data: Value }, Job { ty: String, data: Value } }
-
-    #[derive(Default)]
-    struct PendingSync {
-        origin: Option<ActionOrigin>, list_all_jobs: bool, list_job_sessions: Vec<String>,
-        list_shell_dirs: Vec<String>, events: VecDeque<BufferedEvent>,
-    }
-
-    impl PendingSync {
-        fn is_empty(&self) -> bool {
-            !self.list_all_jobs && self.list_job_sessions.is_empty() && self.list_shell_dirs.is_empty() && self.events.is_empty()
-        }
-        fn clear(&mut self) {
-            self.origin = None; self.list_all_jobs = false;
-            self.list_job_sessions.clear(); self.list_shell_dirs.clear(); self.events.clear();
-        }
-    }
 
     #[derive(Default)]
     pub(super) struct State {
         schedule_poll: Option<Waker>, wake_gate: Arc<WakeGate>, pending_open: Option<PendingOpen>,
         stale_modal: Option<StaleModal>, pending_sync: PendingSync, explicit_request: bool,
-        failure_toast_shown: bool, queued_bg_load: Cell<bool>,
+        failure_toast_shown: bool, queued_bg_load: Cell<bool>, activity_seq: u64,
+        last_retried_activity_seq: u64, last_failed_retry_clock: Option<f64>, last_child_retry_id: Option<String>,
     }
 
     impl State {
@@ -315,10 +314,28 @@ pub(super) mod lazy {
         Ready { became_ready: bool, dropped_stale: bool },
     }
 
-    // Keep `SubagentsModule` and `PendingSync` outside `Outcome` to avoid `large_enum_variant`.
+    // Keep `SubagentsModule` and `Vec<ServerSync>` outside `Outcome` to avoid `large_enum_variant`.
     struct PollStep {
-        changed: bool, outcome: Outcome, module: Option<SubagentsModule>,
-        pending_open: Option<PendingOpen>, pending_sync: Option<PendingSync>,
+        changed: bool, dropped_active: bool, outcome: Outcome, module: Option<SubagentsModule>,
+        pending_open: Option<PendingOpen>, pending_sync: Vec<ServerSync>,
+    }
+
+    fn touch_shells(s: &App) { if s.kernel.slots.contains(&super::super::SHELLS) { s.kernel.slots.touch(&super::super::SHELLS); } }
+    fn is_slot_stale(st: &SubagentsSplit) -> bool { matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true) }
+    fn cooldown_elapsed(prev: Option<f64>, now: f64) -> bool { prev.is_none_or(|t| !t.is_finite() || !now.is_finite() || now < t || now - t >= BG_RETRY_COOLDOWN_SECS) }
+
+    fn consume_background_retry(st: &mut SubagentsSplit, now: f64) -> bool {
+        if !matches!(st.phase, LoadPhase::Failed { stale: false }) || slot_failed_stale(&st.slot) != Some(false) { return false; }
+        if st.lazy.activity_seq == st.lazy.last_retried_activity_seq || !cooldown_elapsed(st.lazy.last_failed_retry_clock, now) { return false; }
+        st.lazy.last_retried_activity_seq = st.lazy.activity_seq;
+        st.lazy.last_failed_retry_clock = Some(now);
+        true
+    }
+
+    fn modal_for_session(s: &App, id: &str) -> bool {
+        s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT)
+            .and_then(|st| st.lazy.active_modal())
+            .is_some_and(|ctx| ctx.origin.session.as_deref() == Some(id) && ctx.origin_valid(s, false))
     }
 
     pub(in super::super) fn ready_tracked(s: &App) -> Option<SubagentsModule> {
@@ -347,39 +364,29 @@ pub(super) mod lazy {
     }
 
     fn schedule_poll_now(s: &App) {
-        if let Some(schedule) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) {
-            schedule();
-        } else {
-            s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll(app, tx); }));
-        }
+        if let Some(schedule) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) { schedule(); }
+        else { s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll(app, tx); })); }
     }
 
     fn sync_wake_timer(s: &App, now: f64) {
         let Some(st) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT) else { return };
         let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else { st.lazy.wake_gate.disarm(); return };
         let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-        let Some(id) = st.lazy.wake_gate.arm(due.to_bits()) else { return };
+        let Some(id) = st.lazy.wake_gate.arm(due.to_bits(), now >= due) else { return };
         let gate = Arc::clone(&st.lazy.wake_gate);
         let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
         let mut scheduled = false;
         let promise = js_sys::Promise::new(&mut |resolve, _| {
             if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
                 && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
-                && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-            {
-                scheduled = true;
-                return;
-            }
+                && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok() { scheduled = true; return; }
             drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
         });
-        if !scheduled { return; }
-        wasm_bindgen_futures::spawn_local(async move {
-            drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-            if gate.take_fired(id) { schedule(); }
-        });
+        if !scheduled { gate.mark_failed(id); return; }
+        wasm_bindgen_futures::spawn_local(async move { drop(wasm_bindgen_futures::JsFuture::from(promise).await); if gate.take_fired(id) { schedule(); } });
     }
 
-    pub(in super::super) fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
+    fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
         let (changed, settled, need_later) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
             let slot_stale = slot_failed_stale(&st.slot) == Some(true);
@@ -414,6 +421,25 @@ pub(super) mod lazy {
         }
     }
 
+    pub(in super::super) fn ensure_loaded_for_child(s: &mut App, child: &str, tx: &mut Tx) {
+        if ready_module(s).is_some() { return; }
+        let now = *s.clock;
+        let allow_retry = {
+            let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
+            let can = !child.is_empty() && st.lazy.last_child_retry_id.as_deref() != Some(child)
+                && matches!(st.phase, LoadPhase::Failed { stale: false }) && slot_failed_stale(&st.slot) == Some(false)
+                && cooldown_elapsed(st.lazy.last_failed_retry_clock, now);
+            if can {
+                st.lazy.last_child_retry_id = Some(child.to_owned());
+                st.lazy.activity_seq = st.lazy.activity_seq.wrapping_add(1);
+                st.lazy.last_retried_activity_seq = st.lazy.activity_seq;
+                st.lazy.last_failed_retry_clock = Some(now);
+            }
+            can
+        };
+        request_load(s, allow_retry, false, Some(tx));
+    }
+
     fn maybe_schedule_background_load(s: &App) {
         let Some(st) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT) else { return };
         if st.phase == LoadPhase::Idle && st.slot.is_idle() && !st.lazy.queued_bg_load.replace(true) {
@@ -424,110 +450,109 @@ pub(super) mod lazy {
         }
     }
 
-    fn push_unique_capped(list: &mut Vec<String>, item: &str) {
-        if list.iter().any(|x| x == item) { return; }
-        if list.len() >= MAX_PENDING_ACTIONS { list.remove(0); }
-        list.push(item.to_owned());
+    pub(in super::super) fn sync(s: &mut App, op: SyncOp<'_>) {
+        let Some(input) = prepare_sync(s, &op) else { return };
+        let now = *s.clock;
+        let (pill_changed, action) = {
+            let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
+            let stale = is_slot_stale(st);
+            let out = apply_sync(&mut st.lazy.pending_sync, stale, input, op);
+            if out.distinct_activity { st.lazy.activity_seq = st.lazy.activity_seq.wrapping_add(1); }
+            let action = if out.wants_load && st.phase == LoadPhase::Idle && st.slot.is_idle() { Some(false) }
+                else if out.distinct_activity && consume_background_retry(st, now) { Some(true) } else { None };
+            (out.pill_changed, action)
+        };
+        if pill_changed { touch_shells(s); }
+        if let Some(allow_retry) = action { request_load(s, allow_retry, false, None); }
     }
 
-    pub(in super::super) fn sync(s: &mut App, op: SyncOp<'_>) {
-        match op {
-            SyncOp::ForgetShells => {
-                if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) {
-                    st.lazy.pending_sync.list_shell_dirs.clear();
-                    st.lazy.pending_sync.events.retain(|e| !matches!(e, BufferedEvent::Shell { .. }));
-                }
-                return;
-            }
-            SyncOp::ResetJobs => {
-                if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) {
-                    st.lazy.pending_sync.list_all_jobs = false;
-                    st.lazy.pending_sync.list_job_sessions.clear();
-                    st.lazy.pending_sync.events.retain(|e| !matches!(e, BufferedEvent::Job { .. }));
-                }
-                return;
-            }
-            SyncOp::ListAllJobs if !s.live() => return,
-            SyncOp::ListJob(id) | SyncOp::ListShell(id) if id.is_empty() || !s.live() => return,
-            SyncOp::ShellEvent(ty, _) if !matches!(ty, "shell.created" | "shell.exited" | "shell.deleted") => return,
-            SyncOp::JobEvent(ty, _) if !is_job_event(ty) => return,
-            _ => {}
-        }
-        let state = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).map(|st| {
-            let stale = matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true);
-            (stale, !stale && st.lazy.pending_sync.origin.as_ref().is_some_and(|o| o.matches_server(s)))
-        });
-        if state.is_some_and(|(stale, _)| stale) { return; }
-        let fresh_origin = state.is_none_or(|(_, ok)| !ok).then(|| ActionOrigin::capture(s));
-        let fallback_dir = matches!(op, SyncOp::ShellEvent(..)).then(|| match Tracked::untracked(&s.route) {
-            Route::Session { id, .. } => s.session_untracked(id).map(|i| i.directory.as_str().to_owned()).filter(|d| !d.is_empty()),
-            _ => None,
-        }).flatten();
-        let should_load = {
-            let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
-            let ps = &mut st.lazy.pending_sync;
-            if let Some(origin) = fresh_origin { ps.clear(); ps.origin = Some(origin); }
-            let evicted = match op {
-                SyncOp::ListAllJobs => { ps.list_all_jobs = true; ps.list_job_sessions.clear(); None }
-                SyncOp::ListJob(id) if !ps.list_all_jobs && !ps.list_job_sessions.iter().any(|x| x == id) => {
-                    if ps.list_job_sessions.len() >= MAX_PENDING_ACTIONS { ps.list_job_sessions.clear(); ps.list_all_jobs = true; }
-                    else { ps.list_job_sessions.push(id.to_owned()); }
-                    None
-                }
-                SyncOp::ListShell(dir) => { push_unique_capped(&mut ps.list_shell_dirs, dir); None }
-                SyncOp::ShellEvent(ty, data) => push_bounded(&mut ps.events, BufferedEvent::Shell { ty: ty.to_owned(), data: data.clone() }),
-                SyncOp::JobEvent(ty, data) => push_bounded(&mut ps.events, BufferedEvent::Job { ty: ty.to_owned(), data: data.clone() }),
-                SyncOp::ListJob(_) | SyncOp::ForgetShells | SyncOp::ResetJobs => None,
-            };
-            match evicted {
-                Some(BufferedEvent::Job { .. }) => ps.list_all_jobs = true,
-                Some(BufferedEvent::Shell { .. }) => if let Some(dir) = fallback_dir { push_unique_capped(&mut ps.list_shell_dirs, &dir); },
-                None => {}
-            }
-            st.phase == LoadPhase::Idle && st.slot.is_idle()
-        };
-        if should_load { request_load(s, false, false, None); }
+    fn record_mark(s: &mut App, input: Option<sync::MarkInput>) {
+        let Some(input) = input else { return };
+        let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
+        let stale = is_slot_stale(st);
+        apply_mark(&mut st.lazy.pending_sync, stale, input);
     }
+
+    pub(in super::super) fn mark_event(s: &mut App, ty: &str, data: &Value, sid: &str, deleted: &[String]) { let i = prepare_mark_event(s, ty, data, sid, deleted); record_mark(s, i); }
+    pub(in super::super) fn reset_marks(s: &mut App) {
+        if s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).is_none_or(|st| st.lazy.pending_sync.servers.is_empty()) { return; }
+        let i = prepare_reset_marks(s); record_mark(s, i);
+    }
+    pub(in super::super) fn note_messages(s: &mut App, id: &str, messages: &[Message]) { let i = prepare_note_messages(s, id, messages); record_mark(s, i); }
+    pub(in super::super) fn note_transcript(s: &mut App, id: &str) { let i = prepare_note_transcript(s, id); record_mark(s, i); }
 
     pub(in super::super) fn forget_server(s: &mut App, key: &ServerKey) {
-        let closed_modal = {
+        let (closed_modal, dropped_active) = {
             let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) else { return };
-            if st.lazy.pending_sync.origin.as_ref().is_some_and(|o| o.belongs_to_server(key)) { st.lazy.pending_sync.clear(); }
-            if st.lazy.active_modal().is_some_and(|c| c.origin.belongs_to_server(key)) {
+            let dropped_active = st.lazy.pending_sync.forget_server(key);
+            let closed_modal = if st.lazy.active_modal().is_some_and(|c| c.origin.belongs_to_server(key)) {
                 st.lazy.explicit_request = false;
                 st.lazy.take_modal().is_some()
-            } else { false }
+            } else { false };
+            (closed_modal, dropped_active)
         };
         if closed_modal { s.kernel.slots.touch(&SUBAGENTS_SPLIT); crate::pill_menu::close(s, PillMenu::Activity); }
+        if closed_modal || dropped_active { touch_shells(s); }
+    }
+
+    fn live_fallback_counts(s: &App, id: &str) -> (usize, usize, usize) {
+        if Tracked::untracked(&s.settings).background_activity == crate::settings::BackgroundActivity::Off { return (0, 0, 0); }
+        let running = Tracked::untracked(&s.running);
+        let subs = if running.is_empty() { 0 } else {
+            Tracked::untracked(&s.sessions).iter()
+                .filter(|info| info.parent.as_deref() == Some(id) && running.iter().any(|r| s.descends(r, info.id.as_str())))
+                .count()
+        };
+        let (jobs, shells) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT)
+            .map_or((0, 0), |st| st.lazy.pending_sync.counts_for_session(s, id));
+        (subs, jobs, shells)
     }
 
     pub(in super::super) fn fallback_counts(s: &App, id: &str) -> (usize, usize, usize) {
-        if Tracked::untracked(&s.settings).background_activity == crate::settings::BackgroundActivity::Off { return (0, 0, 0); }
-        let running = Tracked::untracked(&s.running);
-        if running.is_empty() { return (0, 0, 0); }
-        let subs = Tracked::untracked(&s.sessions).iter()
-            .filter(|info| info.parent.as_deref() == Some(id) && running.iter().any(|r| s.descends(r, info.id.as_str())))
-            .count();
-        if subs > 0 { maybe_schedule_background_load(s); }
-        (subs, 0, 0)
+        let live = live_fallback_counts(s, id);
+        if live != (0, 0, 0) { maybe_schedule_background_load(s); return live; }
+        if modal_for_session(s, id) { return ANCHOR_SENTINEL; }
+        (0, 0, 0)
     }
 
     pub(in super::super) fn fallback_capsule(s: &App, p: &Pal, id: &str) -> Option<El> {
-        let (subs, scr, sh) = fallback_counts(s, id);
-        if subs + scr + sh == 0 { return None; }
-        let summary = activity::summary(subs, scr, MediaCount::default(), sh);
-        let glyph = if session_view::TimelineHost::software_decorative_reduced(s) { activity_ring_static(p, 16.0) } else { activity_ring_sized(p, 16.0) };
-        let open = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).is_some_and(|st| st.lazy.has_active_modal());
+        let (subs, jobs, shells) = live_fallback_counts(s, id);
+        let has_live = (subs, jobs, shells) != (0, 0, 0);
+        let anchored = modal_for_session(s, id);
+        if !has_live && !anchored { return None; }
+        if has_live { maybe_schedule_background_load(s); }
+        let label = if has_live { activity::summary(subs, jobs, MediaCount::default(), shells).label } else { "Background activity".to_owned() };
+        let failed = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).is_some_and(|st| st.phase.is_failed());
+        let glyph = if failed || session_view::TimelineHost::software_decorative_reduced(s) { activity_ring_static(p, 16.0) } else { activity_ring_sized(p, 16.0) };
         Some(
-            super::super::chip(s, p, &format!("activity-chip-{id}"), summary.label.clone(), open)
-                .pl(8.0).gap(6.0).child(glyph).child(text(summary.label).font(UI).color(p.text))
+            super::super::chip(s, p, &format!("activity-chip-{id}"), label.clone(), anchored)
+                .pl(8.0).gap(6.0).child(glyph).child(text(label).font(UI).color(p.text))
                 .on_press(|app: &mut App, tx: &mut Tx| toggle_activity(app, tx)),
         )
     }
 
-    pub(in super::super) fn status_line_unloaded(s: &App, id: &str) -> Option<El> {
-        if s.session_untracked(id).is_some_and(|i| i.parent.is_some()) { maybe_schedule_background_load(s); }
-        None
+    pub(in super::super) fn status_line_unloaded(s: &App, p: &Pal, id: &str) -> Option<El> {
+        if s.session_untracked(id).is_none_or(|i| i.parent.is_none()) { return None; }
+        let st = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT)?;
+        let LoadPhase::Failed { stale } = st.phase else { if st.phase == LoadPhase::Idle { maybe_schedule_background_load(s); } return None; };
+        if !stale && st.lazy.last_child_retry_id.as_deref() != Some(id) && cooldown_elapsed(st.lazy.last_failed_retry_clock, *s.clock) && !st.lazy.queued_bg_load.replace(true) {
+            let child = id.to_owned();
+            s.later(Box::new(move |app: &mut App, tx: &mut Tx| {
+                if let Some(slot) = app.kernel.slots.try_untracked(&SUBAGENTS_SPLIT) { slot.lazy.queued_bg_load.set(false); }
+                ensure_loaded_for_child(app, &child, tx);
+            }));
+        }
+        let k = &kit(p);
+        let (msg, btn) = if stale {
+            ("A new version is available", widgets::button(t!("rune.plugins.reload"), ButtonVariant::Neutral)
+                .on_press(|app: &mut App, tx: &mut Tx| { tx.instant(); if !reload_browser_page() { toast_load_failure(app, SURFACE_NAME, true); } })
+                .build(k).key("subagent-status-split-reload"))
+        } else {
+            ("Couldn't load subagent status", widgets::button(t!("common.retry"), ButtonVariant::Neutral)
+                .on_press(|app: &mut App, tx: &mut Tx| { tx.instant(); request_load(app, true, true, Some(tx)); })
+                .build(k).key("subagent-status-split-retry"))
+        };
+        Some(row().key("subagent-status-split-failed").center_y().gap(8.0).py(4.0).child(text(msg).font(UI).color(p.muted)).child(btn))
     }
 
     fn toggle_activity(s: &mut App, tx: &mut Tx) {
@@ -538,7 +563,9 @@ pub(super) mod lazy {
     }
 
     pub(in super::super) fn request_open(s: &mut App, tx: Option<&mut Tx>) {
-        if !matches!(Tracked::untracked(&s.route), Route::Session { .. }) { return; }
+        let Route::Session { id, .. } = Tracked::untracked(&s.route) else { return };
+        if Tracked::untracked(&s.settings).background_activity == crate::settings::BackgroundActivity::Off
+            || s.session_untracked(id).is_some_and(|i| i.parent.is_some()) || crate::location_missing::replaces_composer(s) { return; }
         let return_focus = tx.as_deref().and_then(|t| t.focused()).map(str::to_owned)
             .filter(|k| !matches!(k.as_str(), "subagents-split-retry" | "subagents-split-reload" | "subagents-split-close"));
         let composer_focused = Tracked::untracked(&s.composer).focused;
@@ -551,7 +578,7 @@ pub(super) mod lazy {
             .and_then(|st| st.lazy.active_modal()).is_some_and(|c| c.origin_valid(s, false));
         let (is_stale, was_open) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
-            let is_stale = matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true);
+            let is_stale = is_slot_stale(st);
             let prev = st.lazy.take_modal();
             let was_open = prev_valid && prev.is_some();
             let prev_ctx = prev.filter(|_| prev_valid).map(|c| *c);
@@ -567,11 +594,9 @@ pub(super) mod lazy {
             (is_stale, was_open)
         };
         s.kernel.slots.touch(&SUBAGENTS_SPLIT);
+        touch_shells(s);
         crate::pill_menu::set(s, PillMenu::Activity, true);
-        if is_stale {
-            if !was_open { toast_load_failure(s, SURFACE_NAME, true); }
-            return;
-        }
+        if is_stale { if !was_open { toast_load_failure(s, SURFACE_NAME, true); } return; }
         request_load(s, true, true, tx);
     }
 
@@ -586,53 +611,34 @@ pub(super) mod lazy {
             let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) else { return };
             let Some(ctx) = st.lazy.take_modal() else { return };
             st.lazy.explicit_request = false;
-            if st.phase.is_requested() && !st.slot.is_loading() && st.lazy.pending_sync.is_empty() {
+            if st.phase.is_requested() && !st.slot.is_loading() && !st.lazy.pending_sync.has_replayable() {
                 st.phase = slot_failed_stale(&st.slot).map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
             }
             ctx
         };
         s.kernel.slots.touch(&SUBAGENTS_SPLIT);
+        touch_shells(s);
         crate::pill_menu::close(s, PillMenu::Activity);
         let ctx = *removed;
         if !restore || !ctx.origin_valid(s, false) { return; }
-        if ctx.restore_composer && s.has_composer() && !crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none() {
-            s.composer.focused = true;
-        } else if let Some(key) = ctx.restore_focus && let Some(tx) = tx {
-            tx.return_focus(key, tx.focus_visible());
-        }
-    }
-
-    fn replay_sync(s: &mut App, m: SubagentsModule, sync: PendingSync) -> bool {
-        if sync.origin.as_ref().is_none_or(|o| !o.matches_server(s)) { return false; }
-        let mut replayed = false;
-        if sync.list_all_jobs { (m.jobs_list_all)(s); replayed = true; }
-        for sid in &sync.list_job_sessions { (m.jobs_list)(s, sid); replayed = true; }
-        for dir in &sync.list_shell_dirs { (m.shells_list)(s, dir); replayed = true; }
-        for ev in sync.events {
-            match ev {
-                BufferedEvent::Shell { ty, data } => replayed |= (m.shells_event)(s, &ty, &data),
-                BufferedEvent::Job { ty, data } => replayed |= (m.jobs_event)(s, &ty, &data),
-            }
-        }
-        replayed
+        if ctx.restore_composer && s.has_composer() && !crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none() { s.composer.focused = true; }
+        else if let Some(key) = ctx.restore_focus && let Some(tx) = tx { tx.return_focus(key, tx.focus_visible()); }
     }
 
     pub(in super::super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-        let (needs_step, drop_modal, drop_sync) = match s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT) {
-            Some(st) => (
-                st.slot.is_loading() || st.phase.is_requested(),
-                st.lazy.active_modal().is_some_and(|c| !c.origin_valid(s, false)),
-                st.lazy.pending_sync.origin.as_ref().is_some_and(|o| !o.matches_server(s)),
-            ),
-            None => (false, false, false),
-        };
+        let (needs_step, drop_modal, has_sync) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT).map_or((false, false, false), |st| (
+            st.slot.is_loading() || st.phase.is_requested(),
+            st.lazy.active_modal().is_some_and(|c| !c.origin_valid(s, false)),
+            !st.lazy.pending_sync.servers.is_empty(),
+        ));
         if !needs_step {
-            let mut closed_modal = false;
-            if (drop_modal || drop_sync) && let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) {
+            let (mut closed_modal, mut dropped_active) = (false, false);
+            if (drop_modal || has_sync) && let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) {
                 if drop_modal { st.lazy.explicit_request = false; closed_modal = st.lazy.take_modal().is_some(); }
-                if drop_sync { st.lazy.pending_sync.clear(); }
+                if has_sync { dropped_active = st.lazy.pending_sync.prune_dead(); }
             }
-            if closed_modal { s.kernel.slots.touch(&SUBAGENTS_SPLIT); crate::pill_menu::close(s, PillMenu::Activity); return true; }
+            if closed_modal { s.kernel.slots.touch(&SUBAGENTS_SPLIT); crate::pill_menu::close(s, PillMenu::Activity); }
+            if closed_modal || dropped_active { touch_shells(s); return true; }
             return false;
         }
         let step = {
@@ -649,74 +655,74 @@ pub(super) mod lazy {
                 let became_ready = st.phase != LoadPhase::Initialized;
                 if became_ready {
                     st.phase = LoadPhase::Initialized; st.lazy.explicit_request = false;
-                    st.lazy.failure_toast_shown = false; st.lazy.queued_bg_load.set(false); st.lazy.wake_gate.disarm();
+                    st.lazy.failure_toast_shown = false; st.lazy.queued_bg_load.set(false);
+                    st.lazy.last_failed_retry_clock = None; st.lazy.last_retried_activity_seq = 0;
+                    st.lazy.last_child_retry_id = None; st.lazy.wake_gate.disarm();
                 }
                 let pending_open = st.lazy.pending_open.take();
                 let dropped_stale = st.lazy.stale_modal.take().is_some();
-                let sync = std::mem::take(&mut st.lazy.pending_sync);
+                let pending_sync = std::mem::take(&mut st.lazy.pending_sync.servers);
                 PollStep {
                     changed: changed || became_ready || pending_open.is_some() || dropped_stale,
-                    outcome: Outcome::Ready { became_ready, dropped_stale }, module: Some(module),
-                    pending_open, pending_sync: (!sync.is_empty()).then_some(sync),
+                    dropped_active: false, outcome: Outcome::Ready { became_ready, dropped_stale },
+                    module: Some(module), pending_open, pending_sync,
                 }
             } else if let Some(stale) = slot_failed_stale(&st.slot) {
                 st.lazy.wake_gate.disarm(); st.lazy.queued_bg_load.set(false);
-                if stale || drop_sync { st.lazy.pending_sync.clear(); }
-                let (dropped, moved_stale) = if drop_modal {
-                    st.lazy.explicit_request = false; (st.lazy.take_modal().is_some(), false)
-                } else if stale && let Some(p) = st.lazy.pending_open.take() {
-                    st.lazy.stale_modal = Some(StaleModal { ctx: p.ctx }); (false, true)
-                } else { (false, false) };
-                let same_failure = st.phase == LoadPhase::Failed { stale };
-                let transitioned = !same_failure;
-                let show_toast = transitioned && st.lazy.has_active_modal() && !drop_modal
-                    && st.lazy.explicit_request && !st.lazy.failure_toast_shown;
+                if stale { st.lazy.pending_sync.clear_replayable(); }
+                let dropped_active = st.lazy.pending_sync.prune_dead();
+                let (dropped, moved_stale) = if drop_modal { st.lazy.explicit_request = false; (st.lazy.take_modal().is_some(), false) }
+                else if stale && let Some(p) = st.lazy.pending_open.take() { st.lazy.stale_modal = Some(StaleModal { ctx: p.ctx }); (false, true) }
+                else { (false, false) };
+                let transitioned = st.phase != LoadPhase::Failed { stale };
+                let show_toast = transitioned && !drop_modal && st.lazy.explicit_request && !st.lazy.failure_toast_shown;
                 if transitioned {
-                    st.phase = LoadPhase::Failed { stale }; st.lazy.failure_toast_shown |= show_toast; st.lazy.explicit_request = false;
+                    st.phase = LoadPhase::Failed { stale };
+                    if !stale { st.lazy.last_failed_retry_clock = Some(tx.clock()); }
+                    st.lazy.failure_toast_shown |= show_toast; st.lazy.explicit_request = false;
                 }
-                PollStep { changed: changed || dropped || moved_stale || transitioned, outcome: Outcome::Failed { stale, dropped, show_toast }, module: None, pending_open: None, pending_sync: None }
+                PollStep {
+                    changed: changed || dropped || moved_stale || transitioned, dropped_active,
+                    outcome: Outcome::Failed { stale, dropped, show_toast }, module: None,
+                    pending_open: None, pending_sync: Vec::new(),
+                }
             } else {
-                if drop_sync { st.lazy.pending_sync.clear(); }
+                let dropped_active = st.lazy.pending_sync.prune_dead();
                 let dropped = if drop_modal { st.lazy.explicit_request = false; st.lazy.take_modal().is_some() } else { false };
-                PollStep { changed: changed || dropped, outcome: Outcome::Pending { dropped, loading: st.slot.is_loading() }, module: None, pending_open: None, pending_sync: None }
+                PollStep {
+                    changed: changed || dropped, dropped_active,
+                    outcome: Outcome::Pending { dropped, loading: st.slot.is_loading() }, module: None,
+                    pending_open: None, pending_sync: Vec::new(),
+                }
             }
         };
         if step.changed { s.kernel.slots.touch(&SUBAGENTS_SPLIT); }
+        if step.dropped_active { touch_shells(s); }
         match step.outcome {
             Outcome::Pending { dropped, loading } => {
-                if dropped { crate::pill_menu::close(s, PillMenu::Activity); }
+                if dropped { crate::pill_menu::close(s, PillMenu::Activity); touch_shells(s); }
                 if loading { sync_wake_timer(s, tx.clock()); }
-                step.changed
+                step.changed || step.dropped_active
             }
             Outcome::Failed { stale, dropped, show_toast } => {
-                if dropped { crate::pill_menu::close(s, PillMenu::Activity); }
+                if dropped { crate::pill_menu::close(s, PillMenu::Activity); touch_shells(s); }
                 if show_toast { toast_load_failure(s, SURFACE_NAME, stale); }
-                step.changed
+                step.changed || step.dropped_active
             }
             Outcome::Ready { became_ready, dropped_stale } => {
                 let Some(module) = step.module else { return step.changed };
                 if became_ready {
                     if let Some(cell) = s.kernel.slots.try_untracked(&super::super::POLL_STAMP) { cell.0.set(None); }
-                    if s.kernel.slots.contains(&super::super::SHELLS) { s.kernel.slots.touch(&super::super::SHELLS); }
+                    touch_shells(s);
                 }
                 if dropped_stale { crate::pill_menu::close(s, PillMenu::Activity); }
-                let mut replayed = false;
-                if let Some(sync) = step.pending_sync { replayed |= replay_sync(s, module, sync); }
-                if became_ready {
-                    let child_ids: Vec<String> = Tracked::untracked(&s.transcripts).keys()
-                        .filter(|id| s.session_untracked(id.as_str()).is_some_and(|i| i.parent.is_some())).cloned().collect();
-                    for sid in &child_ids { replayed |= (module.marks_note_transcript)(s, sid); }
-                }
+                let mut replayed = sync::replay_all(s, module, became_ready, step.pending_sync);
                 if let Some(open) = step.pending_open {
                     if open.ctx.origin_valid(s, false) {
                         (module.shells_set_open)(s, true);
-                        if s.kernel.slots.try_untracked(&super::super::SHELLS).is_none_or(|sh| !sh.activity.is_open()) {
-                            crate::pill_menu::close(s, PillMenu::Activity);
-                        }
+                        if s.kernel.slots.try_untracked(&super::super::SHELLS).is_none_or(|sh| !sh.activity.is_open()) { crate::pill_menu::close(s, PillMenu::Activity); }
                         replayed = true;
-                    } else {
-                        crate::pill_menu::close(s, PillMenu::Activity);
-                    }
+                    } else { crate::pill_menu::close(s, PillMenu::Activity); }
                 }
                 step.changed || became_ready || replayed
             }
