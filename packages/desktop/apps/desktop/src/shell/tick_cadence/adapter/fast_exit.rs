@@ -86,7 +86,7 @@ fn fast_channels_clean(s: &App) -> bool {
             matches!(
                 side.pane_flight.get(),
                 crate::panels::state::flight::PaneFlight::Idle
-            )
+            ) && !side.any_slot_arming()
         });
     if !side_flight_idle
         || crate::view::sidebar::dock_arming(s)

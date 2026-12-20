@@ -22,7 +22,7 @@ pub use region::{header_slot_width, side_region, story_card};
 pub use strip::TAB_UI;
 
 pub(crate) use pane::{pane_box, pane_shows_new_tab_view};
-pub(crate) use region::{SLOT_EPS, apply_slot_height, side_needs_bucket_commits, visible_side_panes};
+pub(crate) use region::{SLOT_EPS, apply_slot_height, arm_pending_slots, side_needs_bucket_commits, visible_side_panes};
 pub(crate) use strip::safe_id;
 
 /// Shared panel spring matching `view/sidebar.rs::SIDEBAR_SPRING` and `panel-motion.ts`.
