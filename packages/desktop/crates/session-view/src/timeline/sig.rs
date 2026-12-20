@@ -433,7 +433,7 @@ fn spec_sig_inner(
                     ..
                 } if !group.is_empty() => {
                     let disc = r.disclosure();
-                    if ctx.tiles() && disc.contains(":events:") {
+                    if disc.contains(":events:") {
                         return None;
                     }
                     let expanded = (host.expanded)();
@@ -542,14 +542,19 @@ fn spec_sig_inner(
                     let expanded = (host.expanded)();
                     let open = expanded.contains(&r.key);
                     let shutting = !open && disc_shutting(expanded, &r.key);
-                    (
-                        TAG_EVENTS,
-                        start_key,
-                        pt.to_bits(),
-                        group.as_ref(),
-                        [open, shutting],
-                        (open || shutting).then_some(ctx.springing),
-                    )
+                    let sub_stamp = expanded.stamp_parts(&r.key, ":", "");
+                    if open
+                        || shutting
+                        || sub_stamp != 0
+                        || expanded.any_shutting_parts(&r.key, ":item-", "")
+                        || expanded.any_shutting_parts(&r.key, ":solo:", "")
+                        || t.messages.get(*start..).is_none_or(|m| {
+                            group_hash::has_started_shell(m, group.as_ref(), ctx.script_diffs)
+                        })
+                    {
+                        return None;
+                    }
+                    (TAG_EVENTS, start_key, pt.to_bits(), group.as_ref(), [open, shutting], sub_stamp)
                         .hash(&mut h);
                 }
                 TurnRowKind::Subagent { loc } if !turn_live => {

@@ -460,8 +460,16 @@ impl RowSpec {
         if is_shutting(self.get_disclosure(expanded)) {
             return true;
         }
+        let (prefix, rest) = self.disclosure_parts();
+        if expanded.any_shutting_parts(prefix, rest, ":item-")
+            || expanded.any_shutting_parts(prefix, rest, ":solo:")
+        {
+            return true;
+        }
         if let Some(id) = self.key.strip_prefix("c-ev-")
-            && is_shutting(expanded.get_prefixed("ev-", id))
+            && (is_shutting(expanded.get_prefixed("ev-", id))
+                || expanded.any_shutting_parts("ev-", id, ":item-")
+                || expanded.any_shutting_parts("ev-", id, ":solo:"))
         {
             return true;
         }
@@ -521,17 +529,22 @@ impl RowSpec {
         } else if self.key.starts_with("th-") {
             !self.get_disclosure(expanded).map_or(detail.expanded(Category::Thinking), Disclosure::is_open)
         } else if self.key.starts_with("c-") {
-            let ev_open = self
-                .key
-                .strip_prefix("c-ev-")
-                .is_some_and(|id| expanded.get_prefixed("ev-", id).is_some_and(Disclosure::is_open));
+            let solo_open = |p: &str, r: &str| {
+                expanded.iter().any(|k| k.strip_prefix(p).and_then(|s| s.strip_prefix(r)).is_some_and(|s| s.starts_with(":solo:")))
+            };
+            let ev_open = self.key.strip_prefix("c-ev-").is_some_and(|id| {
+                expanded.get_prefixed("ev-", id).is_some_and(Disclosure::is_open) || solo_open("ev-", id)
+            });
             !ev_open && {
                 let parts = self.disclosure_parts();
                 let default_open = detail.expanded(Category::Thinking) && parts_start_with(parts, "r-");
                 !get_disclosure_parts(expanded, parts.0, parts.1).map_or(default_open, Disclosure::is_open)
+                    && !solo_open(parts.0, parts.1)
             }
         } else if is_notice_or_quiet() {
+            let parts = self.disclosure_parts();
             !self.get_disclosure(expanded).is_some_and(Disclosure::is_open)
+                && !expanded.iter().any(|k| k.strip_prefix(parts.0).and_then(|s| s.strip_prefix(parts.1)).is_some_and(|s| s.starts_with(":solo:")))
         } else {
             // `e-` (`RowContent::Error`) and any unmatched disclosure stay at `0.0` feather (#1362).
             false
