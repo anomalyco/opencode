@@ -134,7 +134,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 let tab_hits: Option<HashSet<&str>> = (mark_missing && ids.len() > 2 && Tracked::untracked(&s.tabs).len() > 16).then(|| {
                     Tracked::untracked(&s.tabs).iter().filter(|t| !t.is_draft() && t.server == server).filter_map(|t| borrow_in(&ids, id_set.as_ref(), t.id.as_str())).collect()
                 });
-                let fork_sources: Option<HashSet<&str>> = (ids.len() > 2 && Tracked::untracked(&s.sessions).len() > 16).then(|| {
+                let mut fork_sources: Option<HashSet<&str>> = (ids.len() > 2 && Tracked::untracked(&s.sessions).len() > 16).then(|| {
                     Tracked::untracked(&s.sessions).iter().filter_map(SessionInfo::fork_source).filter_map(|src| borrow_in(&ids, id_set.as_ref(), src)).collect()
                 });
                 let chain_set: Option<HashSet<&str>> = (mark_missing && ids.len() > 2 && open_chain.len() > 16).then(|| open_chain.iter().copied().collect());
@@ -150,7 +150,9 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                         || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del)));
                     if should_mark {
                         let parent_hint = if del == id { surviving_parent.as_deref() } else { surviving_parent.as_deref().or(Some(id)) };
+                        let before = Tracked::untracked(&s.sessions).len();
                         marked_missing |= crate::session_state::missing_on_server(s, &server, del, parent_hint, gone.then_some(&mut *tx));
+                        if Tracked::untracked(&s.sessions).len() != before { fork_sources = None; }
                     }
                 }
             } else if e.ty == "session.archived" && let Some(id) = e.data["sessionID"].as_str() {
