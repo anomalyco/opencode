@@ -437,9 +437,20 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
 }
 
 /// Runs `f` after `ms` on the page's event loop. A stale timer is fenced by its machine's attempt.
+#[inline]
 pub(super) fn later(ms: u64, f: impl FnOnce() + 'static) {
+    let mut f = Some(f);
+    later_boxed(ms, Box::new(move || {
+        if let Some(run) = f.take() {
+            run();
+        }
+    }));
+}
+
+#[inline(never)]
+fn later_boxed(ms: u64, f: Box<dyn FnMut()>) {
     let Some(window) = web_sys::window() else { return };
-    let callback = Closure::once(f);
+    let callback = Closure::<dyn FnMut()>::wrap(f);
     if window
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             callback.as_ref().unchecked_ref(),
@@ -447,7 +458,7 @@ pub(super) fn later(ms: u64, f: impl FnOnce() + 'static) {
         )
         .is_ok()
     {
-        let _ = callback.into_js_value();
+        drop(callback.into_js_value());
     }
 }
 
