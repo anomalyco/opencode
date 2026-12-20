@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 70
+revision 71
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -26,7 +26,8 @@ d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
 9c3250e0a952cae2a91fd8f7ab3797b620439b86 apps/browser-engine/src/context/mod.rs
 0c32381a847623eee7d5e9f721ae4e7d7604a3fe apps/browser-engine/src/context/prefs.rs
 7c2055de15918e09b79a49f20041ff038acc11bc apps/browser-engine/src/cookie_batch.rs
-5d76bf2a881a8afbf31ff1b3e7ea24f6917d43b8 apps/browser-engine/src/cookies.rs
+5b24fcfbaba2482ae8016ae75e54ae65b688ff11 apps/browser-engine/src/cookies.rs
+4624d8507c86bebbab3e9f1c592037155086bf50 apps/browser-engine/src/cookies/digest.rs
 efc6cc28eb94da52274181fa3968d39bd02847b3 apps/browser-engine/src/cpu_transport/mod.rs
 4ae9bdd04bd779c9c56a9cc20947748ad01d67d7 apps/browser-engine/src/cpu_transport/slot.rs
 99c53dc12173f0163b5bb155f7e892b42d372965 apps/browser-engine/src/d3d_frames.rs
@@ -71,12 +72,12 @@ e57c7e2679fd7fc08082ed6a4e0204de7a7d6a9b apps/browser-engine/src/extensions/sw_w
 69f0ff0896829cf33b33044e4fdd19fb7d1e3697 apps/browser-engine/src/extensions/tab_lifecycle.rs
 657688c5eab4e3526b19fad64c981134a0fa9e55 apps/browser-engine/src/extensions/tabs.rs
 ff7bdb451b1f4b80b008e63996a008fcbf4e626f apps/browser-engine/src/extensions/web_nav.rs
-d43ab49400f86ef0ba36cf62f2a156c50b179a4a apps/browser-engine/src/favicon.rs
+9dd406331f58ab77b7659a29150ad38481b6be7a apps/browser-engine/src/favicon.rs
 d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
 3cb1eebcfd2db8f318aae629d63d2dbda915b211 apps/browser-engine/src/frame_authority.rs
 2e51f9f4b2dadfcb45f0ef60650e1d7f5f6097ec apps/browser-engine/src/frame_crop.rs
 7c46a8e0ab3b860a97c514020c42b6da0ad751be apps/browser-engine/src/glib_pump.rs
-8d61ff4ba86d933296770b757d9ccfb5ae91ab8a apps/browser-engine/src/handlers/display_load.rs
+47524c2adb3e5ce598f7bbca104d31b463817498 apps/browser-engine/src/handlers/display_load.rs
 717d448ace976f39c3473af9b45a2860c8abd93e apps/browser-engine/src/handlers/input.rs
 e16b039522f93f616310293d4854268c619fc81d apps/browser-engine/src/handlers/mod.rs
 fdfe3e453549dd4094000a1e174ac00f04e519f7 apps/browser-engine/src/handlers/render.rs
