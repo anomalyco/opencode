@@ -233,6 +233,7 @@ fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
         }
         SettingsInvalidation::ConfigUpdated(loc) => {
             pages::extensions::on_config_updated(s);
+            pages::orchestrator::on_config_updated(s);
             pages::project_extensions::on_updated(s, loc);
         }
         SettingsInvalidation::PluginUpdated(loc) => {

@@ -11,6 +11,7 @@ pub mod general;
 pub mod go_usage;
 pub mod models;
 pub mod notifications;
+pub mod orchestrator;
 pub mod plugin_update;
 pub mod project;
 pub mod project_extensions;
@@ -88,6 +89,8 @@ pub struct State {
     pub project: project::State,
     /// Explicit save state machine for the server-backed Settings › Experimental › MCP Apps toggle.
     pub mcp_apps: experimental::McpAppsState,
+    /// Per-server Orchestrator and its Experimental switch's save.
+    pub orchestrator: orchestrator::State,
 }
 
 impl State {
@@ -97,6 +100,7 @@ impl State {
         self.worktrees.has_pending_work()
             || matches!(self.server.wait, servers::unavailable::Wait::Armed { .. })
             || matches!(self.mcp_apps, experimental::McpAppsState::Saving { .. })
+            || matches!(self.orchestrator.save, orchestrator::Save::Saving { .. })
     }
 
     /// Takes focus out of every field on the pages.
@@ -131,6 +135,8 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     let server_key = host.settings_pages().server.key.clone();
     let page = if page == Page::Roles && !host.settings().model_roles() {
         Page::Models
+    } else if page == Page::Orchestrator && !orchestrator::enabled(host) {
+        Page::Experimental
     } else if page == Page::Secrets && host.env_secrets_flag(&server_key) == Some(false) {
         Page::General
     } else {
@@ -166,6 +172,8 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
             host.sync_catalogs(None);
             roles::load(host);
         }
+        Page::Orchestrator => orchestrator::show(host),
+        Page::Experimental => orchestrator::load_active(host),
         Page::Secrets => {
             secrets::load(host);
         }
@@ -698,6 +706,8 @@ pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
     let st = s.settings_pages();
     if st.page == Page::Roles && !s.settings().model_roles() {
         Page::Models
+    } else if st.page == Page::Orchestrator && !orchestrator::enabled(s) {
+        Page::Experimental
     } else if st.page == Page::Secrets && s.env_secrets_flag(&st.server.key) == Some(false) {
         Page::General
     } else {
@@ -720,6 +730,7 @@ fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static 
         Page::Providers => ("settings-providers-page", t!("settings.providers.title"), t!("settings.providers.description")),
         Page::Models => ("settings-models-page", t!("settings.models.title"), t!("settings.models.description")),
         Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
+        Page::Orchestrator => ("settings-orchestrator-page", t!("rune.settings.orchestrator.title"), t!("rune.settings.orchestrator.description")),
         Page::Secrets => ("settings-secrets-page", t!("settings.secrets.title"), t!("settings.secrets.description")),
         Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
         Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),
@@ -738,6 +749,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Providers => providers::view(s, p),
         Page::Models => models::view(s, p),
         Page::Roles => roles::view(s, p),
+        Page::Orchestrator => orchestrator::view(s, p),
         Page::Secrets => secrets::view(s, p),
         Page::Extensions => extensions::view(s, p),
         Page::Projects => projects::view(s, p),

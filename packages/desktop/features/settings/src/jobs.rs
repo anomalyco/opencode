@@ -115,6 +115,7 @@ pub enum SettingsRequest {
         generation: u64,
     },
     LoadAgentModels { key: ServerKey },
+    Orchestrator(crate::pages::orchestrator::Request),
     SetAgentModel {
         key: ServerKey,
         agent_id: String,
@@ -261,6 +262,7 @@ pub enum SettingsReply {
         generation: u64,
         go: Option<opencode_ui::go_meter::GoUsage>,
     },
+    Orchestrator(crate::pages::orchestrator::Reply),
     AgentModelsLoaded {
         key: ServerKey,
         snapshot: Option<AgentModelsSnapshot>,
@@ -508,6 +510,7 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
                 .flatten();
             SettingsReply::GoUsageLoaded { key, generation, go }
         }
+        SettingsRequest::Orchestrator(request) => SettingsReply::Orchestrator(crate::pages::orchestrator::execute(srv, request).await),
         SettingsRequest::LoadAgentModels { key } => {
             let snapshot = srv.get_json_with("/api/config", parse_global_agent_models_bytes).await.ok().flatten();
             SettingsReply::AgentModelsLoaded { key, snapshot }
@@ -739,6 +742,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             tx.instant();
             crate::pages::go_usage::apply_loaded(host, key, generation, go);
         }
+        SettingsReply::Orchestrator(reply) => crate::pages::orchestrator::apply(host, reply, tx),
         SettingsReply::AgentModelsLoaded { key, snapshot } => {
             if let Some(snapshot) = snapshot {
                 tx.instant();

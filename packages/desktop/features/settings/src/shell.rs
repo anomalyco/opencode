@@ -72,6 +72,9 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
     if is_builtin_page_visible(s, &Page::Roles) {
         server.push(Page::Roles);
     }
+    if is_builtin_page_visible(s, &Page::Orchestrator) {
+        server.push(Page::Orchestrator);
+    }
     if is_builtin_page_visible(s, &Page::Secrets) {
         server.push(Page::Secrets);
     }
@@ -107,6 +110,7 @@ fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
         | Page::Experimental
         | Page::About => true,
         Page::Roles => s.settings().model_roles(),
+        Page::Orchestrator => crate::pages::orchestrator::enabled(s),
         Page::Secrets => s.env_secrets_flag(&s.settings_pages().server.key) == Some(true),
         Page::Plugin(..) | Page::Project(..) => false,
     }
@@ -378,6 +382,7 @@ fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32, fra
         s.is_settings_window(),
         &pages.page,
         s.settings().model_roles(),
+        crate::pages::orchestrator::enabled(s),
         s.env_secrets_flag(&pages.server.key),
         frame.multiple_servers(s),
     )

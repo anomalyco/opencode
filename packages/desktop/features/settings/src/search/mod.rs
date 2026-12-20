@@ -310,6 +310,16 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             "mcp apps interactive views ui tools widgets",
         );
     }
+    if pages::orchestrator::row_visible(s) {
+        add(
+            Page::Experimental,
+            "settings-orchestrator",
+            key!("rune.settings.experimental.row.orchestrator.title"),
+            None,
+            Some(key!("rune.settings.experimental.row.orchestrator.description")),
+            "orchestrator subagents worker delegate coordinate review agent",
+        );
+    }
     add(Page::Experimental, "record-glitches", key!("rune.settings.developer.rewind.title"), Some(key!("rune.settings.developer.title")), None, "glitch record frames developer");
     for (tab, id, title, keywords) in [
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps"), "model context protocol tools"),

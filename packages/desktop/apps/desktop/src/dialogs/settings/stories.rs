@@ -68,6 +68,17 @@ fn providers_with_accounts(s: &mut App) {
 }
 
 /// The open session behind Settings, on `page`.
+/// The active server's Orchestrator: `explicit` as the config sets it, and the agent with OpenCode
+/// Go's models when `listed`.
+fn orchestrator(s: &mut App, explicit: Option<bool>, listed: bool) {
+    use super::pages::orchestrator::{Agent, Snapshot};
+    use super::SettingsHost as _;
+    let key = s.active_server_key();
+    let agent = listed.then(|| Agent { model: Some("opencode-go/kimi-k3.1-pro".into()), worker: Some("opencode-go/deepseek-v4.1-flash".into()) });
+    s.kernel.slots.get_mut(&super::SETTINGS_PAGES).orchestrator.by_server.insert(key, Snapshot { explicit, agent, ..Default::default() });
+    crate::session::meta::flags::set_fixture(s, None, "orchestrator", explicit != Some(false));
+}
+
 fn on(s: &mut App, page: Page) {
     crate::open_scene(s);
     s.finish_stream();
@@ -148,6 +159,51 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
     ("settings-server", |s| on(s, Page::Servers)),
     ("settings-experimental", |s| on(s, Page::Experimental)),
+    // Orchestrator as a Go user's server adds it by itself: Kimi K3.1 Pro with DeepSeek V4.1 Flash.
+    ("settings-orchestrator-experimental", |s| {
+        orchestrator(s, None, true);
+        on(s, Page::Experimental);
+    }),
+    ("settings-orchestrator", |s| {
+        orchestrator(s, None, true);
+        on(s, Page::Orchestrator);
+    }),
+    // Its worker menu, open.
+    ("settings-orchestrator-worker", |s| {
+        orchestrator(s, None, true);
+        on(s, Page::Orchestrator);
+        super::pages::orchestrator::open_menu(s, &mut Tx::default());
+    }),
+    // The toast a Go user sees once Orchestrator is there.
+    ("orchestrator-ready", |s| {
+        crate::open_scene(s);
+        s.finish_stream();
+        orchestrator(s, None, true);
+        super::orchestrator::ready_toast(s, "opencode-go/kimi-k3.1-pro", "opencode-go/deepseek-v4.1-flash");
+    }),
+    // Turned on without OpenCode Go: no worker to suggest, so the toast offers to choose one.
+    ("orchestrator-on", |s| {
+        orchestrator(s, Some(true), false);
+        let key = super::SettingsHost::active_server_key(s);
+        if let Some(snap) = s.kernel.slots.get_mut(&super::SETTINGS_PAGES).orchestrator.by_server.get_mut(&key) {
+            snap.agent = Some(Default::default());
+        }
+        on(s, Page::Experimental);
+        super::orchestrator::on_toast(s);
+    }),
+    // Turned off: the row stays so it can be turned back on, and the rail has no Orchestrator.
+    ("orchestrator-off", |s| {
+        orchestrator(s, Some(false), false);
+        on(s, Page::Experimental);
+    }),
+    // The composer's agent menu, as the server lists its agents.
+    ("orchestrator-agents", |s| {
+        use crate::pickers::PickerHost as _;
+        crate::open_scene(s);
+        s.finish_stream();
+        s.settings.show_agent = true;
+        s.open_picker(crate::pickers::Kind::Agent);
+    }),
     ("settings-about", |s| on(s, Page::About)),
     // Settings search for "notif": its results in the rail, Preferences beside them.
     ("settings-search", |s| {

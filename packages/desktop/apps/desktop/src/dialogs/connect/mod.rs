@@ -246,7 +246,10 @@ impl ConnectHost for App {
                 crate::plugin_host::services::app_meta::update_from_config_cached(content_id, value);
             }
             PickerList::Models => self.composer_ext.pickers.apply_cached_models(content_id, value),
-            PickerList::Agents => self.composer_ext.pickers.apply_cached_agents(content_id, value),
+            PickerList::Agents => {
+                self.composer_ext.pickers.apply_cached_agents(content_id, value);
+                crate::settings::orchestrator::agents_changed(self);
+            }
             PickerList::Integrations => {}
         }
     }
@@ -259,7 +262,10 @@ impl ConnectHost for App {
                 crate::plugin_host::services::app_meta::update_from_config_str(content_id, raw);
             }
             PickerList::Models => self.composer_ext.pickers.apply_cached_models_str(content_id, raw),
-            PickerList::Agents => self.composer_ext.pickers.apply_cached_agents_str(content_id, raw),
+            PickerList::Agents => {
+                self.composer_ext.pickers.apply_cached_agents_str(content_id, raw);
+                crate::settings::orchestrator::agents_changed(self);
+            }
             PickerList::Integrations => {}
         }
     }
