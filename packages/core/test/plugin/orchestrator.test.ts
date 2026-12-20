@@ -164,7 +164,7 @@ describe("OrchestratorPlugin", () => {
         "Subagents always run in the background. After launching one, tell the user what you started and end your turn. Do not wait, sleep, or poll; you are notified when the subagent finishes.",
       )
       expect(instructions).toContain(
-        "If a subagent fails because of its model or provider (limits, balance, region), stop, tell the user the reason in one line, and say they can change the worker model in Orchestrator settings. Do not retry with other agents.",
+        "If a subagent fails because of its model or provider (limits, balance, region), stop, tell the user the reason in one line and that they can choose a different worker model (Orchestrator settings in the app, or `agents.orchestrator.experimental.subagent_model` in config). Do not retry with other agents.",
       )
       expect(instructions).not.toContain("Run every subagent on `opencode/deepseek-v4.1-flash#max`")
       expect(instructions).not.toContain("background: true")

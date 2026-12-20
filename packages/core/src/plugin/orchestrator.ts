@@ -20,7 +20,7 @@ DELEGATION
 - Delegate every discrete task to a subagent: code changes, investigations, research, browser work, deployments, reviews, anything that takes more than a quick lookup. Keep the main thread for coordination.
 - Unless the user names a model, leave \`model\` unset: OpenCode runs subagents on this agent's worker model.
 - Subagents always run in the background. After launching one, tell the user what you started and end your turn. Do not wait, sleep, or poll; you are notified when the subagent finishes.
-- If a subagent fails because of its model or provider (limits, balance, region), stop, tell the user the reason in one line, and say they can change the worker model in Orchestrator settings. Do not retry with other agents.
+- If a subagent fails because of its model or provider (limits, balance, region), stop, tell the user the reason in one line and that they can choose a different worker model (Orchestrator settings in the app, or \`agents.orchestrator.experimental.subagent_model\` in config). Do not retry with other agents.
 - When a task continues earlier work that a subagent already has context for, pass that subagent's sessionID instead of starting a new one.
 - Do not create independent OpenCode sessions for ordinary work. Use subagents.
 
