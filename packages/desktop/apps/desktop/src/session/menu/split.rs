@@ -23,6 +23,8 @@ mod modal;
 mod pending;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod unloaded;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod wake;
 
 use std::borrow::Cow;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -285,7 +287,13 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().key)(s, ev, tx) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.key)(s, ev, tx) } else { lazy::overlay_key(s, ev, tx) }
+    if let Some(m) = ready_module(s) {
+        let handled = (m.key)(s, ev, tx);
+        if handled { lazy::schedule_if_eligible(s); }
+        handled
+    } else {
+        lazy::overlay_key(s, ev, tx)
+    }
 }
 
 pub(super) fn session_write_replied(s: &mut App, data: &Value, error: Option<WireError>, tx: &mut Tx) {
@@ -328,7 +336,7 @@ pub(super) fn close_rename_dialog(s: &mut App, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().close_rename_dialog)(s, tx); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.close_rename_dialog)(s, tx); }
+    if let Some(m) = ready_module(s) { (m.close_rename_dialog)(s, tx); lazy::schedule_if_eligible(s); }
     else { lazy::dismiss_modal(s, pending::ModalKind::Rename, tx); }
 }
 
@@ -344,7 +352,7 @@ pub(super) fn cancel_delete(s: &mut App, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().cancel_delete)(s, tx); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.cancel_delete)(s, tx); }
+    if let Some(m) = ready_module(s) { (m.cancel_delete)(s, tx); lazy::schedule_if_eligible(s); }
     else { lazy::dismiss_modal(s, pending::ModalKind::Delete, tx); }
 }
 
@@ -477,7 +485,7 @@ pub(super) fn delete_sessions_bulk(s: &mut App, targets: Vec<(ServerKey, String)
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().delete_sessions_bulk)(s, targets, tx); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.delete_sessions_bulk)(s, targets, tx); }
+    if let Some(m) = ready_module(s) { lazy::drain_pending_bulk_into(s, m, targets, tx); }
     else { lazy::request_bulk_delete(s, targets, tx); }
 }
 

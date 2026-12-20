@@ -275,6 +275,7 @@ pub(super) enum TargetOrigin {
         tab_directory: String,
     },
     DraftTab {
+        server: ServerKey,
         id: String,
         directory: String,
     },
@@ -346,10 +347,11 @@ fn session_tab_matches(s: &App, server: &ServerKey, id: &str, expected_dir: &str
         .any(|t| !t.is_draft() && t.server == *server && t.id == id && t.directory == expected_dir)
 }
 
-fn draft_tab_matches(s: &App, id: &str, expected_dir: &str) -> bool {
-    Tracked::untracked(&s.tabs)
-        .iter()
-        .any(|t| t.is_draft() && t.id == id && t.directory == expected_dir)
+fn draft_tab_matches(s: &App, server: &ServerKey, id: &str, expected_dir: &str) -> bool {
+    !signed_out(server)
+        && Tracked::untracked(&s.tabs)
+            .iter()
+            .any(|t| t.is_draft() && t.server == *server && t.id == id && t.directory == expected_dir)
 }
 
 impl TargetOrigin {
@@ -370,12 +372,12 @@ impl TargetOrigin {
         if target.spot != Spot::Tab {
             return Self::capture_session(s, &target.server, &target.id);
         }
-        let tab_info = Tracked::untracked(&s.tabs)
+        let (is_draft, tab_server, tab_directory) = Tracked::untracked(&s.tabs)
             .iter()
             .find(|t| t.id == target.id && (t.is_draft() || t.server == target.server))
-            .map(|t| (t.is_draft(), t.directory.clone()))?;
-        if tab_info.0 {
-            return Some(Self::DraftTab { id: target.id.clone(), directory: tab_info.1 });
+            .map(|t| (t.is_draft(), t.server.clone(), t.directory.clone()))?;
+        if is_draft {
+            return Some(Self::DraftTab { server: tab_server, id: target.id.clone(), directory: tab_directory });
         }
         if let Some((directory, from_session_record)) =
             (!target.id.is_empty()).then(|| lookup_session_on(s, &target.server, &target.id)).flatten()
@@ -385,13 +387,13 @@ impl TargetOrigin {
                 session: target.id.clone(),
                 directory,
                 from_session_record,
-                tab_directory: tab_info.1,
+                tab_directory,
             });
         }
         Some(Self::UnloadedSessionTab {
             server: target.server.clone(),
             id: target.id.clone(),
-            tab_directory: tab_info.1,
+            tab_directory,
         })
     }
 
@@ -405,7 +407,7 @@ impl TargetOrigin {
             Self::SessionTab { server, session, tab_directory, .. } => {
                 session_tab_matches(s, server, session, tab_directory)
             }
-            Self::DraftTab { id, directory } => draft_tab_matches(s, id, directory),
+            Self::DraftTab { server, id, directory } => draft_tab_matches(s, server, id, directory),
             Self::UnloadedSessionTab { server, id, tab_directory } => {
                 session_tab_matches(s, server, id, tab_directory)
             }
@@ -421,7 +423,7 @@ impl TargetOrigin {
                 session_tab_matches(s, server, session, tab_directory)
                     && session_record_matches(s, server, session, directory.as_deref(), *from_session_record)
             }
-            Self::DraftTab { id, directory } => draft_tab_matches(s, id, directory),
+            Self::DraftTab { server, id, directory } => draft_tab_matches(s, server, id, directory),
             Self::UnloadedSessionTab { server, id, tab_directory } => {
                 session_tab_matches(s, server, id, tab_directory)
             }
@@ -550,10 +552,14 @@ pub(super) fn interactive_valid_shallow(s: &App, item: &PendingInteractive) -> b
     }
 }
 
+pub(super) fn surface_is_clear(s: &App) -> bool {
+    !Tracked::untracked(&s.popup).is_open() && s.kernel.overlays.top().is_none()
+}
+
+/// True while a confirmed bulk-delete batch's originating UI/server context still holds.
+/// An open popup or second overlay defers replay instead of invalidating the batch.
 pub(super) fn bulk_delete_valid_shallow(s: &App, bulk: &PendingBulkDelete) -> bool {
     bulk.ui.matches(s, false)
-        && !Tracked::untracked(&s.popup).is_open()
-        && s.kernel.overlays.top().is_none()
         && bulk.targets.iter().any(|t| t.server_origin.is_live_and_signed_in())
 }
 
@@ -599,16 +605,9 @@ pub(super) fn replay_interactive(s: &mut App, m: SessionMenuModule, item: Pendin
     }
     let is_draft = item.target_origin.is_draft();
     let target_server_ok = |target: &Target| is_draft || target.server == item.server_origin.requested;
-    let server_ok = |app: &mut App| {
-        if is_draft {
-            item.server_origin.matches_active(app)
-        } else {
-            item.server_origin.matches_server(app)
-        }
-    };
     match item.kind {
         InteractiveKind::OpenMenu { target, anchor, mode } => {
-            if !target_server_ok(&target) || !server_ok(s) || !item.target_origin.matches_on(s) {
+            if !target_server_ok(&target) || !item.server_origin.matches_server(s) || !item.target_origin.matches_on(s) {
                 return false;
             }
             match mode {
@@ -630,7 +629,7 @@ pub(super) fn replay_interactive(s: &mut App, m: SessionMenuModule, item: Pendin
             true
         }
         InteractiveKind::Run { target, id } => {
-            if !target_server_ok(&target) || !server_ok(s) || !item.target_origin.matches_on(s) {
+            if !target_server_ok(&target) || !item.server_origin.matches_server(s) || !item.target_origin.matches_on(s) {
                 return false;
             }
             (m.run)(s, &target, &id, tx);
@@ -639,18 +638,12 @@ pub(super) fn replay_interactive(s: &mut App, m: SessionMenuModule, item: Pendin
     }
 }
 
-pub(super) fn replay_bulk_deletes(
+pub(super) fn collect_valid_bulk_targets(
     s: &mut App,
-    m: SessionMenuModule,
     batches: VecDeque<PendingBulkDelete>,
-    tx: &mut Tx,
-) -> bool {
-    if Tracked::untracked(&s.popup).is_open() || s.kernel.overlays.top().is_some() {
-        return false;
-    }
+) -> Vec<(ServerKey, String)> {
     // Validate every queued batch against pre-replay state before removing any tabs so an earlier
-    // batch's route move does not discard a concurrently confirmed batch, and merge into one undo
-    // offer so earlier batches keep their full undo window.
+    // batch's route move does not discard a concurrently confirmed batch, preserving FIFO order.
     let mut verified: Vec<(ServerKey, String)> = Vec::new();
     for bulk in batches {
         if !bulk_delete_valid_shallow(s, &bulk) {
@@ -666,6 +659,19 @@ pub(super) fn replay_bulk_deletes(
             }
         }
     }
+    verified
+}
+
+pub(super) fn replay_bulk_deletes(
+    s: &mut App,
+    m: SessionMenuModule,
+    batches: VecDeque<PendingBulkDelete>,
+    tx: &mut Tx,
+) -> bool {
+    if !surface_is_clear(s) {
+        return false;
+    }
+    let verified = collect_valid_bulk_targets(s, batches);
     if verified.is_empty() {
         return false;
     }

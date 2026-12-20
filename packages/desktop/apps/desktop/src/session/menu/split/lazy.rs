@@ -9,8 +9,7 @@
 #![deny(unsafe_code)]
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use opencode_feature_session_menu::{Spot, Target};
 use opencode_kernel::AppOverlays;
@@ -22,57 +21,18 @@ use super::pending::{
     CommandKind, DropFlags, InteractiveKind, MAX_PENDING_BULK_DELETES, MenuMode, ModalKind,
     ModalRequest, PendingBulkDelete, PendingCommand, PendingDeleteTarget, PendingInteractive,
     PendingModal, ServerOrigin, StaleModal, TargetOrigin, UiOrigin, bulk_delete_valid_shallow,
-    command_valid_shallow, interactive_valid_shallow, modal_valid_shallow, replay_bulk_deletes,
-    replay_commands, replay_interactive, replay_modal, stale_modal_valid,
+    collect_valid_bulk_targets, command_valid_shallow, interactive_valid_shallow,
+    modal_valid_shallow, replay_bulk_deletes, replay_commands, replay_interactive, replay_modal,
+    stale_modal_valid, surface_is_clear,
 };
+use super::wake::{WakeGate, arm_deadline, build_poll_waker};
 use super::{SESSION_MENU_SPLIT, SessionMenuModule, SessionMenuSplit, ready_module};
 use crate::App;
-use crate::jobs::Apply;
 use crate::surfaces::split::{
     LoadPhase, push_bounded, slot_failed_stale, toast_load_failure, wake_app,
 };
 
 const SURFACE_NAME: &str = "session menu";
-
-#[derive(Default)]
-struct WakeGate {
-    next_gen: AtomicU64,
-    armed_gen: AtomicU64,
-    bits: AtomicU64,
-    failed: AtomicBool,
-}
-
-impl WakeGate {
-    fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
-        let same = self.bits.load(Ordering::Acquire) == bits;
-        if same && (self.armed_gen.load(Ordering::Acquire) != 0 || (self.failed.load(Ordering::Acquire) && !now_past_due)) {
-            return None;
-        }
-        let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if id == 0 {
-            id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        }
-        self.bits.store(bits, Ordering::Release);
-        self.failed.store(false, Ordering::Release);
-        self.armed_gen.store(id, Ordering::Release);
-        Some(id)
-    }
-
-    fn mark_failed(&self, id: u64) {
-        if self.take_fired(id) {
-            self.failed.store(true, Ordering::Release);
-        }
-    }
-
-    fn disarm(&self) {
-        self.armed_gen.store(0, Ordering::Release);
-        self.failed.store(false, Ordering::Release);
-    }
-
-    fn take_fired(&self, id: u64) -> bool {
-        self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    }
-}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -93,6 +53,14 @@ impl State {
             || self.pending_interactive.is_some()
             || !self.pending_bulk_deletes.is_empty()
             || !self.pending_commands.is_empty()
+    }
+
+    fn has_eligible_pending(&self, surface_clear: bool) -> bool {
+        self.pending_modal.is_some()
+            || (surface_clear
+                && (!self.pending_bulk_deletes.is_empty()
+                    || self.pending_interactive.is_some()
+                    || !self.pending_commands.is_empty()))
     }
 
     fn active_modal_kind(&self) -> Option<ModalKind> {
@@ -116,6 +84,14 @@ enum Outcome {
     Ready { became_ready: bool },
 }
 
+enum ReplayBatch {
+    None,
+    Modal(Box<PendingModal>),
+    BulkDeletes(VecDeque<PendingBulkDelete>),
+    Interactive(Box<PendingInteractive>),
+    Commands(VecDeque<PendingCommand>),
+}
+
 // Keep `SessionMenuModule` and pending payloads outside `Outcome` to avoid `large_enum_variant`.
 struct PollStep {
     changed: bool,
@@ -123,24 +99,11 @@ struct PollStep {
     closed_b: Option<ModalKind>,
     outcome: Outcome,
     module: Option<SessionMenuModule>,
-    pending_modal: Option<PendingModal>,
-    pending_interactive: Option<PendingInteractive>,
-    pending_bulk_deletes: VecDeque<PendingBulkDelete>,
-    pending_commands: VecDeque<PendingCommand>,
+    replay: ReplayBatch,
 }
 
 fn empty_step(changed: bool, closed_a: Option<ModalKind>, closed_b: Option<ModalKind>, outcome: Outcome) -> PollStep {
-    PollStep {
-        changed,
-        closed_a,
-        closed_b,
-        outcome,
-        module: None,
-        pending_modal: None,
-        pending_interactive: None,
-        pending_bulk_deletes: VecDeque::new(),
-        pending_commands: VecDeque::new(),
-    }
+    PollStep { changed, closed_a, closed_b, outcome, module: None, replay: ReplayBatch::None }
 }
 
 fn close_modal_overlays(s: &mut App, a: Option<ModalKind>, b: Option<ModalKind>) {
@@ -225,13 +188,17 @@ fn drop_invalid(st: &mut SessionMenuSplit, flags: DropFlags) -> (bool, Option<Mo
     (changed, closed_a, closed_b)
 }
 
-fn clear_non_modal_pending(st: &mut SessionMenuSplit) -> bool {
+fn clear_transient_pending(st: &mut SessionMenuSplit) -> bool {
     let had_interactive = st.lazy.pending_interactive.take().is_some();
-    let had_bulk = !st.lazy.pending_bulk_deletes.is_empty();
     let had_cmds = !st.lazy.pending_commands.is_empty();
-    st.lazy.pending_bulk_deletes.clear();
     st.lazy.pending_commands.clear();
-    had_interactive || had_bulk || had_cmds
+    had_interactive || had_cmds
+}
+
+fn clear_all_non_modal_pending(st: &mut SessionMenuSplit) -> bool {
+    let had_bulk = !st.lazy.pending_bulk_deletes.is_empty();
+    st.lazy.pending_bulk_deletes.clear();
+    clear_transient_pending(st) || had_bulk
 }
 
 fn mark_stale(st: &mut SessionMenuSplit) -> (bool, Option<ModalKind>) {
@@ -239,7 +206,7 @@ fn mark_stale(st: &mut SessionMenuSplit) -> (bool, Option<ModalKind>) {
     st.phase = LoadPhase::Failed { stale: true };
     st.lazy.explicit_request = false;
     st.lazy.wake_gate.disarm();
-    let cleared = clear_non_modal_pending(st);
+    let cleared = clear_all_non_modal_pending(st);
     let (moved_modal, closed) = if let Some(pm) = st.lazy.pending_modal.take() {
         let kind = pm.request.kind();
         let prev = st.lazy.stale_modal.replace(StaleModal { ui: pm.ui, kind }).map(|m| m.kind).filter(|k| *k != kind);
@@ -269,23 +236,18 @@ pub(super) fn ready_tracked(s: &App) -> Option<SessionMenuModule> {
 }
 
 pub(super) fn setup_waker(s: &mut App) {
-    let queued = Arc::new(AtomicBool::new(false));
-    let deliver = Mutex::new(s.deliverer());
-    let schedule: Waker = Arc::new(move || {
-        if queued.swap(true, Ordering::AcqRel) { return; }
-        let clear = Arc::clone(&queued);
-        let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| {
-            clear.store(false, Ordering::Release);
-            let _polled = poll(app, tx);
-        });
-        match deliver.lock() {
-            Ok(send) => send(job),
-            Err(poisoned) => (poisoned.into_inner())(job),
-        }
-    });
+    let schedule = build_poll_waker(s, poll);
     let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_MENU_SPLIT);
     st.lazy.schedule_poll = Some(Arc::clone(&schedule));
     st.slot.set_waker(schedule);
+}
+
+pub(super) fn schedule_if_eligible(s: &App) {
+    let surface_clear = surface_is_clear(s);
+    let eligible = s.kernel.slots.try_untracked(&SESSION_MENU_SPLIT).is_some_and(|st| {
+        st.phase == LoadPhase::Initialized && st.lazy.has_eligible_pending(surface_clear)
+    });
+    if eligible { schedule_poll_now(s); }
 }
 
 pub(super) fn schedule_poll_now(s: &App) {
@@ -298,30 +260,11 @@ pub(super) fn schedule_poll_now(s: &App) {
 
 fn sync_wake_timer(s: &App, now: f64) {
     let Some(st) = s.kernel.slots.try_untracked(&SESSION_MENU_SPLIT) else { return };
-    let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else {
+    let Some(schedule) = st.lazy.schedule_poll.as_ref() else {
         st.lazy.wake_gate.disarm();
         return;
     };
-    let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-    let Some(id) = st.lazy.wake_gate.arm(due.to_bits(), now >= due) else { return };
-    let gate = Arc::clone(&st.lazy.wake_gate);
-    let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
-    let mut scheduled = false;
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-            && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
-            && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-        {
-            scheduled = true;
-            return;
-        }
-        drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
-    });
-    if !scheduled { gate.mark_failed(id); return; }
-    wasm_bindgen_futures::spawn_local(async move {
-        drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-        if gate.take_fired(id) { schedule(); }
-    });
+    arm_deadline(&st.lazy.wake_gate, schedule, st.slot.next_wake_at(), now);
 }
 
 fn request_load(s: &mut App, mut tx: Option<&mut Tx>) {
@@ -379,7 +322,7 @@ fn install_modal(s: &mut App, ui: Box<UiOrigin>, request: ModalRequest, tx: Opti
         let already = prev == Some(kind);
         st.lazy.pending_modal = None;
         st.lazy.stale_modal = None;
-        let _cleared = clear_non_modal_pending(st);
+        let _cleared = clear_transient_pending(st);
         if stale {
             st.lazy.stale_modal = Some(StaleModal { ui, kind });
             let (_, _) = mark_stale(st);
@@ -435,13 +378,23 @@ fn install_interactive(
 }
 
 fn capture_target_origin(s: &mut App, target: &Target, allow_draft_fallback: bool) -> Option<ServerOrigin> {
-    let is_draft = allow_draft_fallback
-        && target.spot == Spot::Tab
-        && Tracked::untracked(&s.tabs).iter().any(|t| t.id == target.id && t.is_draft());
-    if let Some(origin) = ServerOrigin::capture_for(s, &target.server) {
-        return origin.is_live_and_signed_in().then_some(origin);
+    if allow_draft_fallback && target.spot == Spot::Tab {
+        let draft_server = Tracked::untracked(&s.tabs)
+            .iter()
+            .find(|t| t.id == target.id && t.is_draft())
+            .map(|t| t.server.clone());
+        if let Some(draft_server) = draft_server {
+            if let Some(origin) = ServerOrigin::capture_for(s, &draft_server) {
+                return origin.is_live_and_signed_in().then_some(origin);
+            }
+            if crate::servers::runtime::signed_out(&draft_server) || s.checkout.resolve_server(&draft_server).is_some() {
+                return None;
+            }
+            let active = ServerOrigin::capture_active(s);
+            return active.is_live_and_signed_in().then_some(active);
+        }
     }
-    is_draft.then(|| ServerOrigin::capture_active(s)).filter(ServerOrigin::is_live_and_signed_in)
+    ServerOrigin::capture_for(s, &target.server).filter(ServerOrigin::is_live_and_signed_in)
 }
 
 pub(super) fn request_menu(s: &mut App, target: Target, anchor: PopupAnchor, mode: MenuMode, tx: &mut Tx) {
@@ -570,6 +523,34 @@ pub(super) fn request_bulk_delete(s: &mut App, targets: Vec<(ServerKey, String)>
     if is_stale { toast_load_failure(s, "session delete", true); } else { request_load(s, Some(tx)); }
 }
 
+pub(super) fn drain_pending_bulk_into(
+    s: &mut App,
+    m: SessionMenuModule,
+    targets: Vec<(ServerKey, String)>,
+    tx: &mut Tx,
+) {
+    let has_queued = s
+        .kernel
+        .slots
+        .try_untracked(&SESSION_MENU_SPLIT)
+        .is_some_and(|st| !st.lazy.pending_bulk_deletes.is_empty());
+    if !has_queued || !surface_is_clear(s) {
+        if !targets.is_empty() { (m.delete_sessions_bulk)(s, targets, tx); }
+        return;
+    }
+    let batches = s
+        .kernel
+        .slots
+        .try_get_mut_untracked(&SESSION_MENU_SPLIT)
+        .map_or_else(VecDeque::new, |st| std::mem::take(&mut st.lazy.pending_bulk_deletes));
+    if !batches.is_empty() { s.kernel.slots.touch(&SESSION_MENU_SPLIT); }
+    let mut merged = collect_valid_bulk_targets(s, batches);
+    for entry in targets {
+        if !merged.contains(&entry) { merged.push(entry); }
+    }
+    if !merged.is_empty() { (m.delete_sessions_bulk)(s, merged, tx); }
+}
+
 pub(super) fn dismiss_modal(s: &mut App, kind: ModalKind, tx: &mut Tx) {
     let cleared = s.kernel.slots.try_get_mut_untracked(&SESSION_MENU_SPLIT).is_some_and(|st| {
         let mut changed = false;
@@ -588,6 +569,7 @@ pub(super) fn dismiss_modal(s: &mut App, kind: ModalKind, tx: &mut Tx) {
         tx.instant();
         s.kernel.slots.touch(&SESSION_MENU_SPLIT);
         AppOverlays::on_overlay_closed(s, kind.meta().overlay_id);
+        schedule_if_eligible(s);
     }
 }
 
@@ -615,23 +597,20 @@ pub(super) fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if ev.key == Key::Escape {
-        let (any_pending, any_valid) = s.kernel.slots.try_untracked(&SESSION_MENU_SPLIT).map_or((false, false), |st| {
-            let pending = st.lazy.pending_interactive.is_some()
-                || !st.lazy.pending_bulk_deletes.is_empty()
-                || !st.lazy.pending_commands.is_empty();
-            let valid = st.lazy.pending_interactive.as_ref().is_some_and(|i| interactive_valid_shallow(s, i))
-                || st.lazy.pending_bulk_deletes.iter().any(|b| bulk_delete_valid_shallow(s, b));
-            (pending, valid)
+        if !surface_is_clear(s) { return false; }
+        let (any_transient, any_valid) = s.kernel.slots.try_untracked(&SESSION_MENU_SPLIT).map_or((false, false), |st| {
+            let transient = st.lazy.pending_interactive.is_some() || !st.lazy.pending_commands.is_empty();
+            let valid = st.lazy.pending_interactive.as_ref().is_some_and(|i| interactive_valid_shallow(s, i));
+            (transient, valid)
         });
-        if !any_pending { return false; }
-        let consume = any_valid && !Tracked::untracked(&s.popup).is_open() && s.kernel.overlays.top().is_none();
+        if !any_transient { return false; }
         if let Some(st) = s.kernel.slots.try_get_mut_untracked(&SESSION_MENU_SPLIT) {
-            let _cleared = clear_non_modal_pending(st);
+            let _cleared = clear_transient_pending(st);
             restore_phase_if_idle(st);
         }
         s.kernel.slots.touch(&SESSION_MENU_SPLIT);
-        if consume { tx.instant(); }
-        return consume;
+        if any_valid { tx.instant(); }
+        return any_valid;
     }
     let pane_owns = s.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
         && opencode_ui::keymap::BROWSER_RELOAD_PAGE.matches_tx(ev, tx);
@@ -647,11 +626,13 @@ pub(super) fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn step_slot(s: &mut App, drops: DropFlags, tx: &mut Tx) -> PollStep {
+fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) -> PollStep {
     let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_MENU_SPLIT);
     let (mut changed, closed_a, closed_b) = drop_invalid(st, drops);
-    changed |= drive_requested(st, tx);
-    changed |= st.slot.poll(tx);
+    if st.phase != LoadPhase::Initialized {
+        changed |= drive_requested(st, tx);
+        changed |= st.slot.poll(tx);
+    }
     if let Some(module) = st.slot.value().copied() {
         let became_ready = st.phase != LoadPhase::Initialized;
         if became_ready {
@@ -660,26 +641,28 @@ fn step_slot(s: &mut App, drops: DropFlags, tx: &mut Tx) -> PollStep {
             st.lazy.failure_toast_shown = false;
             st.lazy.wake_gate.disarm();
         }
-        let pending_modal = st.lazy.pending_modal.take();
         let stale_closed = st.lazy.stale_modal.take().map(|m| m.kind);
-        let pending_interactive = st.lazy.pending_interactive.take();
-        let pending_bulk_deletes = std::mem::take(&mut st.lazy.pending_bulk_deletes);
-        let pending_commands = std::mem::take(&mut st.lazy.pending_commands);
-        let had_any = pending_modal.is_some()
-            || stale_closed.is_some()
-            || pending_interactive.is_some()
-            || !pending_bulk_deletes.is_empty()
-            || !pending_commands.is_empty();
+        // Take only the single highest-priority eligible category; lower-priority queues remain in
+        // `st.lazy` and drain on a follow-up poll so valid actions are not silently dropped.
+        let replay = if let Some(pm) = st.lazy.pending_modal.take() {
+            ReplayBatch::Modal(Box::new(pm))
+        } else if surface_clear && !st.lazy.pending_bulk_deletes.is_empty() {
+            ReplayBatch::BulkDeletes(std::mem::take(&mut st.lazy.pending_bulk_deletes))
+        } else if surface_clear && let Some(item) = st.lazy.pending_interactive.take() {
+            ReplayBatch::Interactive(Box::new(item))
+        } else if surface_clear && !st.lazy.pending_commands.is_empty() {
+            ReplayBatch::Commands(std::mem::take(&mut st.lazy.pending_commands))
+        } else {
+            ReplayBatch::None
+        };
+        let had_any = !matches!(replay, ReplayBatch::None) || stale_closed.is_some();
         return PollStep {
             changed: changed || became_ready || had_any,
             closed_a: closed_a.or(stale_closed),
             closed_b: if closed_a.is_some() { closed_b.or(stale_closed) } else { closed_b },
             outcome: Outcome::Ready { became_ready },
             module: Some(module),
-            pending_modal,
-            pending_interactive,
-            pending_bulk_deletes,
-            pending_commands,
+            replay,
         };
     }
     if let Some(stale) = slot_failed_stale(&st.slot) {
@@ -687,7 +670,9 @@ fn step_slot(s: &mut App, drops: DropFlags, tx: &mut Tx) -> PollStep {
         let had_intent = st.lazy.has_replayable_pending();
         let transitioned = !matches!(st.phase, LoadPhase::Failed { stale: prev } if prev == stale);
         let show_toast = transitioned && had_intent && st.lazy.explicit_request && !st.lazy.failure_toast_shown;
-        let cleared = clear_non_modal_pending(st);
+        // Drop pending non-modal actions on load failure (including bulk deletes, which have no
+        // inline retry card and must not fire later on an unrelated action); user sees the toast.
+        let cleared = clear_all_non_modal_pending(st);
         let (moved_stale, extra_closed) = if stale {
             mark_stale(st)
         } else {
@@ -708,11 +693,14 @@ fn step_slot(s: &mut App, drops: DropFlags, tx: &mut Tx) -> PollStep {
 }
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let surface_clear = surface_is_clear(s);
     let Some((needs_step, drops)) = s.kernel.slots.try_untracked(&SESSION_MENU_SPLIT).map(|st| {
+        let has_eligible = st.phase == LoadPhase::Initialized && st.lazy.has_eligible_pending(surface_clear);
         let needs_step = st.phase.is_requested()
             || st.slot.is_loading()
             || st.slot.is_waiting_retry()
-            || (st.phase != LoadPhase::Initialized && st.slot.value().is_some());
+            || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
+            || has_eligible;
         (needs_step, compute_drops(s, st))
     }) else { return false };
     if !needs_step {
@@ -721,9 +709,10 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             .map_or((false, None, None), |st| drop_invalid(st, drops));
         close_modal_overlays(s, closed_a, closed_b);
         if changed { s.kernel.slots.touch(&SESSION_MENU_SPLIT); }
+        schedule_if_eligible(s);
         return changed;
     }
-    let step = step_slot(s, drops, tx);
+    let step = step_slot(s, drops, surface_clear, tx);
     close_modal_overlays(s, step.closed_a, step.closed_b);
     if step.changed { s.kernel.slots.touch(&SESSION_MENU_SPLIT); }
     match step.outcome {
@@ -737,21 +726,14 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         Outcome::Ready { became_ready } => {
             let Some(module) = step.module else { return step.changed };
-            let mut replayed = false;
-            // Modal, bulk-delete, interactive, and command replays are mutually exclusive on the
-            // same poll so a destructive batch or command cannot run underneath a newly opened modal.
-            if let Some(pm) = step.pending_modal {
-                replayed = replay_modal(s, module, pm);
-            }
-            if !replayed && !step.pending_bulk_deletes.is_empty() {
-                replayed = replay_bulk_deletes(s, module, step.pending_bulk_deletes, tx);
-            }
-            if !replayed && let Some(item) = step.pending_interactive {
-                replayed = replay_interactive(s, module, item, tx);
-            }
-            if !replayed && !step.pending_commands.is_empty() {
-                replayed = replay_commands(s, module, step.pending_commands);
-            }
+            let replayed = match step.replay {
+                ReplayBatch::None => false,
+                ReplayBatch::Modal(pm) => replay_modal(s, module, *pm),
+                ReplayBatch::BulkDeletes(batches) => replay_bulk_deletes(s, module, batches, tx),
+                ReplayBatch::Interactive(item) => replay_interactive(s, module, *item, tx),
+                ReplayBatch::Commands(commands) => replay_commands(s, module, commands),
+            };
+            schedule_if_eligible(s);
             step.changed || became_ready || replayed
         }
     }
