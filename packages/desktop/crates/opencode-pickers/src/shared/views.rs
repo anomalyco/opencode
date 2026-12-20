@@ -33,24 +33,80 @@ impl<'a> IntoIterator for &'a SharedModels {
 }
 
 impl SharedModels {
-    /// Looks up a model by `provider:id` key in O(log N) time.
+    /// Looks up a model by `provider:id` key in O(log N) time (lowest original index on duplicates).
     #[inline]
     pub fn find_key(&self, key: &str) -> Option<&Model> {
-        self.0
-            .by_key
-            .binary_search_by(|&idx| self.0.models[idx as usize].key.as_ref().cmp(key))
-            .ok()
-            .map(|pos| &self.0.models[self.0.by_key[pos] as usize])
+        self.find_first_key(key)
     }
 
-    /// Looks up a model by `(provider, id)` in O(log N) time without allocating.
+    /// Looks up the first model (lowest original index) matching `provider:id` `key` in O(log N)
+    /// time, preserving `models.iter().find(|m| m.key.as_ref() == key)` on duplicate keys.
     #[inline]
-    pub fn find_ref(&self, provider: &str, id: &str) -> Option<&Model> {
+    pub fn find_first_key(&self, key: &str) -> Option<&Model> {
+        let pos = self
+            .0
+            .by_key
+            .partition_point(|&idx| self.0.models[idx as usize].key.as_ref().cmp(key).is_lt());
         self.0
             .by_key
-            .binary_search_by(|&idx| cmp_key_parts(&self.0.models[idx as usize].key, provider, id))
-            .ok()
-            .map(|pos| &self.0.models[self.0.by_key[pos] as usize])
+            .get(pos)
+            .map(|&idx| &self.0.models[idx as usize])
+            .filter(|m| m.key.as_ref() == key)
+    }
+
+    /// Looks up a model by `(provider, id)` in O(log N) time without allocating (lowest original
+    /// index on duplicates and exact `(provider, id)` matching across colon collisions).
+    #[inline]
+    pub fn find_ref(&self, provider: &str, id: &str) -> Option<&Model> {
+        self.find_first_ref(provider, id)
+    }
+
+    /// Looks up the first model (lowest original index) matching `(provider, id)` in O(log N)
+    /// time without allocating, walking the equal-`key` run so colon-split collisions and
+    /// duplicate keys match `models.iter().find(|m| m.provider() == provider && m.id() == id)`.
+    #[inline]
+    pub fn find_first_ref(&self, provider: &str, id: &str) -> Option<&Model> {
+        let pos = self
+            .0
+            .by_key
+            .partition_point(|&idx| cmp_key_parts(&self.0.models[idx as usize].key, provider, id).is_lt());
+        for &idx in self.0.by_key.get(pos..)? {
+            let m = &self.0.models[idx as usize];
+            if cmp_key_parts(&m.key, provider, id).is_ne() {
+                break;
+            }
+            if m.provider() == provider && m.id() == id {
+                return Some(m);
+            }
+        }
+        None
+    }
+
+    /// Returns whether any model in the catalog has `m.provider() == provider` in O(log N) time.
+    #[inline]
+    pub fn has_provider(&self, provider: &str) -> bool {
+        if provider.is_empty() {
+            return self.0.models.iter().any(|m| m.provider().is_empty());
+        }
+        let pos = self
+            .0
+            .by_key
+            .partition_point(|&idx| cmp_key_parts(&self.0.models[idx as usize].key, provider, "").is_lt());
+        let Some(tail) = self.0.by_key.get(pos..) else {
+            return false;
+        };
+        let pb = provider.as_bytes();
+        for &idx in tail {
+            let m = &self.0.models[idx as usize];
+            let kb = m.key.as_bytes();
+            if !kb.starts_with(pb) || kb.get(pb.len()) != Some(&b':') {
+                return false;
+            }
+            if m.provider() == provider {
+                return true;
+            }
+        }
+        false
     }
 
     /// Speed metadata (`experimental.speed`) for `key`, if any.

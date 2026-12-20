@@ -57,7 +57,7 @@ pub fn anchor<S: PickerHost>(s: &S, key: &str) -> Option<El> {
 fn active_option_key_in(pk: &Pickers) -> Option<String> {
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
-    let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
+    let model = pk.catalog.models.find_first_key(flyout)?;
     Some(match i {
         0 => "effort-default".to_owned(),
         i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
@@ -147,7 +147,7 @@ fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
     if !s.picker_items().iter().any(|it| it.key == flyout) {
         return None;
     }
-    let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
+    let model = pk.catalog.models.find_first_key(flyout)?;
     let keyed = active_option_key_in(pk);
     let lit = keyed.as_deref().or_else(|| pk.hover.lit());
     let now = s.model_effort(flyout).unwrap_or_default();
