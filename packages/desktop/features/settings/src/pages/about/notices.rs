@@ -29,8 +29,11 @@ const PRE: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).mono();
 // Packaged macOS builds (`build-app.sh`, `OPENCODE_RUNE_BUNDLE_ASSETS=1`) already ship
 // `Contents/Resources/THIRD_PARTY_NOTICES.md`; read it on open instead of embedding ~81 KiB.
 #[cfg(not(target_arch = "wasm32"))]
-const BUNDLE_NOTICES: bool =
-    cfg!(target_os = "macos") && matches!(option_env!("OPENCODE_RUNE_BUNDLE_ASSETS"), Some("1"));
+const BUNDLE_NOTICES: bool = cfg!(target_os = "macos")
+    && matches!(
+        option_env!("OPENCODE_RUNE_BUNDLE_ASSETS"),
+        Some(v) if matches!(v.as_bytes(), b"1")
+    );
 
 #[cfg(not(target_arch = "wasm32"))]
 const RAW_NOTICES: &str = if BUNDLE_NOTICES { "" } else { include_str!("../../../../../THIRD_PARTY_NOTICES.md") };
