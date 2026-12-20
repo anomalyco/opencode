@@ -24,9 +24,7 @@ pub use super::adapter::{
     knobs_reseed_mirrors as reseed_mirrors, knobs_restore as restore, knobs_sync as sync,
     knobs_time_scale as time_scale, knobs_toggle as toggle,
 };
-#[cfg(feature = "knobs")]
-use super::host;
-use super::host::AppearanceHost;
+use super::host::{self, AppearanceHost};
 
 /// The panel's knobs as agents read and move them (`knobs_list`, `knobs_set`, `knobs_reset`).
 #[cfg(feature = "knobs")]
@@ -76,7 +74,6 @@ struct Mirror {
 
 #[cfg(feature = "knobs")]
 const fn bool_f32(on: bool) -> f32 { if on { 1.0 } else { 0.0 } }
-#[cfg(feature = "knobs")]
 fn is_on(v: f32) -> bool { v > 0.5 }
 
 #[cfg(feature = "knobs")]
@@ -201,7 +198,6 @@ pub(crate) struct SavedKnobs;
 
 pub(crate) static SAVED_KNOBS: opencode_kernel::Slot<SavedKnobs> = opencode_kernel::Slot::new();
 
-#[cfg(feature = "knobs")]
 const STORAGE_KEY: &str = "knobs";
 
 /// What the window's animation clock runs at, from Speed and Slow motion.
@@ -472,21 +468,42 @@ fn set_cli_knob(host: &mut dyn AppearanceHost, group: &Group, knob: &Knob, value
     note_cli_override(host, group, knob);
 }
 
+/// Removes any legacy `Sources` entry from `rune.dev` (`knobs`) and migrates valid values into
+/// `settings.sources` when unset, returning `true` if the key was present.
+fn migrate_legacy_sources(
+    host: &mut dyn AppearanceHost,
+    map: &mut serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let legacy_sources = map.remove(SOURCES_ENABLED.name);
+    if let Some(raw) = &legacy_sources
+        && host.settings().sources.is_none()
+        && let Some(v) = raw.as_f64().map(|v| v as f32)
+        && v.is_finite()
+        && (SOURCES_ENABLED.min..=SOURCES_ENABLED.max).contains(&v)
+    {
+        host::change_settings(host, |x| x.sources = Some(is_on(v)));
+    }
+    legacy_sources.is_some()
+}
+
+fn write_or_delete_knobs(
+    host: &dyn AppearanceHost,
+    map: serde_json::Map<String, serde_json::Value>,
+) {
+    if map.is_empty() {
+        host.dev_storage_delete(STORAGE_KEY);
+    } else {
+        host.dev_storage_set_json_owned(STORAGE_KEY, serde_json::Value::Object(map));
+    }
+}
+
 /// Restores saved non-default ⌥⇧⌘K knob overrides from `rune.dev` (`knobs`) on live launches.
 /// Out-of-range choice indices (such as options pruned after a bakeoff) stay at `knob.default`
 /// instead of clamping to the last surviving option.
 #[cfg(feature = "knobs")]
 pub(super) fn restore_host(host: &mut dyn AppearanceHost) {
     if let Some(serde_json::Value::Object(mut map)) = host.dev_storage_json(STORAGE_KEY) {
-        let legacy_sources = map.remove(SOURCES_ENABLED.name);
-        if let Some(raw) = &legacy_sources
-            && host.settings().sources.is_none()
-            && let Some(v) = raw.as_f64().map(|v| v as f32)
-            && v.is_finite()
-            && (SOURCES_ENABLED.min..=SOURCES_ENABLED.max).contains(&v)
-        {
-            host::change_settings(host, |x| x.sources = Some(is_on(v)));
-        }
+        let migrated = migrate_legacy_sources(host, &mut map);
         for g in groups() {
             for knob in g.knobs {
                 if persists_knob(g, knob)
@@ -502,15 +519,22 @@ pub(super) fn restore_host(host: &mut dyn AppearanceHost) {
                 }
             }
         }
-        if legacy_sources.is_some() {
-            if map.is_empty() {
-                host.dev_storage_delete(STORAGE_KEY);
-            } else {
-                host.dev_storage_set_json_owned(STORAGE_KEY, serde_json::Value::Object(map));
-            }
+        if migrated {
+            write_or_delete_knobs(host, map);
         }
     }
     mark_synced_host(host);
+}
+
+/// Migrates any legacy `Sources` entry from `rune.dev` (`knobs`) into `settings.sources` when the
+/// `knobs` feature is disabled, leaving all other stored knob entries untouched.
+#[cfg(not(feature = "knobs"))]
+pub(super) fn restore_host(host: &mut dyn AppearanceHost) {
+    if let Some(serde_json::Value::Object(mut map)) = host.dev_storage_json(STORAGE_KEY)
+        && migrate_legacy_sources(host, &mut map)
+    {
+        write_or_delete_knobs(host, map);
+    }
 }
 
 /// Marks the current `knobs` and `settings` versions as synced so startup CLI overrides

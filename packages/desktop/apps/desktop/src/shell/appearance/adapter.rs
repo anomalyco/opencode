@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_feature_settings::{ReduceMotion, Renderer, Settings, TextRenderer};
 use opencode_kit::client::Write;
@@ -12,7 +13,9 @@ use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Waker;
 use rune::{Direction, El, KeyEvent, Tracked, Tx};
-use rune_knobs::{Group, Knob, Knobs};
+#[cfg(feature = "knobs")]
+use rune_knobs::{Group, Knob};
+use rune_knobs::Knobs;
 use serde_json::Value;
 
 use super::Motion;
@@ -21,6 +24,7 @@ use super::background::Background;
 use super::custom_themes::{CUSTOM_THEMES, ObservedDir};
 use super::fonts::CommitMonoSource;
 use super::host::{AppearanceHost, LaunchEnv};
+#[cfg(feature = "knobs")]
 use super::knobs::{SAVED_KNOBS, SavedKnobs};
 use super::language::Applied;
 use super::text_rendering::Rendering;
@@ -106,11 +110,6 @@ impl AppearanceHost for App {
         )
     }
 
-    #[cfg(not(feature = "knobs"))]
-    fn settings_stamp(&self) -> (u64, u64) {
-        (0, 0)
-    }
-
     fn change_settings_dyn(&mut self, edit: &mut dyn FnMut(&mut Settings)) {
         App::change_settings(self, edit);
     }
@@ -120,6 +119,7 @@ impl AppearanceHost for App {
         App::persists(self)
     }
 
+    #[cfg(feature = "knobs")]
     fn knobs(&self) -> &Knobs {
         &self.diag.knobs
     }
@@ -128,6 +128,7 @@ impl AppearanceHost for App {
         Tracked::untracked(&self.diag.knobs).as_ref()
     }
 
+    #[cfg(feature = "knobs")]
     fn knobs_mut(&mut self) -> &mut Knobs {
         &mut self.diag.knobs
     }
@@ -140,22 +141,12 @@ impl AppearanceHost for App {
         )
     }
 
-    #[cfg(not(feature = "knobs"))]
-    fn knobs_stamp(&self) -> (u64, u64) {
-        (0, 0)
-    }
-
     #[cfg(feature = "knobs")]
     fn saved_knobs_untracked(&self) -> &SavedKnobs {
         self.kernel.slots.untracked(&SAVED_KNOBS)
     }
 
-    #[cfg(not(feature = "knobs"))]
-    fn saved_knobs_untracked(&self) -> &SavedKnobs {
-        const EMPTY: SavedKnobs = SavedKnobs;
-        &EMPTY
-    }
-
+    #[cfg(feature = "knobs")]
     fn saved_knobs_mut(&mut self) -> &mut SavedKnobs {
         self.kernel.slots.get_mut(&SAVED_KNOBS)
     }
@@ -163,11 +154,6 @@ impl AppearanceHost for App {
     #[cfg(feature = "knobs")]
     fn preference_visible(&self, row: &'static PreferenceRow) -> bool {
         row.is_visible(self)
-    }
-
-    #[cfg(not(feature = "knobs"))]
-    fn preference_visible(&self, _row: &'static PreferenceRow) -> bool {
-        false
     }
 
     #[cfg(feature = "knobs")]
@@ -179,23 +165,18 @@ impl AppearanceHost for App {
         }
     }
 
-    #[cfg(not(feature = "knobs"))]
-    fn write_preference_switch(&mut self, _write: SwitchWrite, _on: bool, _tx: &mut Tx) {}
-
     #[cfg(feature = "knobs")]
     fn ime_composing(&self) -> bool {
         (self.composer.focused && self.composer.is_composing())
             || (self.search.focused && self.search.is_composing())
     }
 
-    #[cfg(not(feature = "knobs"))]
-    fn ime_composing(&self) -> bool {
-        false
-    }
-
-    #[cfg(any(
-        all(not(target_arch = "wasm32"), feature = "stories"),
-        all(target_arch = "wasm32", feature = "web-preview"),
+    #[cfg(all(
+        feature = "knobs",
+        any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        )
     ))]
     fn story_knob(&self, name: &str) -> Option<(&'static Group, &'static Knob)> {
         let matches_name =
@@ -209,39 +190,28 @@ impl AppearanceHost for App {
         })?
     }
 
-    #[cfg(not(any(
-        all(not(target_arch = "wasm32"), feature = "stories"),
-        all(target_arch = "wasm32", feature = "web-preview"),
-    )))]
+    #[cfg(all(
+        feature = "knobs",
+        not(any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        ))
+    ))]
     fn story_knob(&self, _name: &str) -> Option<(&'static Group, &'static Knob)> {
         None
     }
 
-    #[cfg(feature = "knobs")]
     fn dev_storage_json(&self, key: &str) -> Option<Value> {
         crate::storage::json(crate::storage::DEV, key)
     }
 
-    #[cfg(not(feature = "knobs"))]
-    fn dev_storage_json(&self, _key: &str) -> Option<Value> {
-        None
-    }
-
-    #[cfg(feature = "knobs")]
     fn dev_storage_set_json_owned(&self, key: &str, value: Value) {
         crate::storage::set_json_owned(crate::storage::DEV, key, value);
     }
 
-    #[cfg(not(feature = "knobs"))]
-    fn dev_storage_set_json_owned(&self, _key: &str, _value: Value) {}
-
-    #[cfg(feature = "knobs")]
     fn dev_storage_delete(&self, key: &str) {
         crate::storage::delete(crate::storage::DEV, key);
     }
-
-    #[cfg(not(feature = "knobs"))]
-    fn dev_storage_delete(&self, _key: &str) {}
 
     fn motion(&self) -> &Motion {
         &self.appearance_state.motion
@@ -597,7 +567,6 @@ pub fn knobs_sync(s: &mut App, tx: &mut Tx) -> bool {
     super::knobs::sync_host(s, tx)
 }
 
-#[cfg(feature = "knobs")]
 pub fn knobs_restore(s: &mut App) {
     super::knobs::restore_host(s);
 }
@@ -668,10 +637,6 @@ pub fn knobs_reseed_mirrors(_s: &mut App) -> bool { false }
 #[cfg(not(feature = "knobs"))]
 #[inline]
 pub fn knobs_sync(_s: &mut App, _tx: &mut Tx) -> bool { false }
-
-#[cfg(not(feature = "knobs"))]
-#[inline]
-pub fn knobs_restore(_s: &mut App) {}
 
 #[cfg(not(feature = "knobs"))]
 #[inline]

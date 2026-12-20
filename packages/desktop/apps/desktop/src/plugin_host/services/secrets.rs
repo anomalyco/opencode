@@ -12,7 +12,8 @@ use std::rc::Rc;
 use opencode_plugin_runtime::bindings::EncodeData;
 use opencode_plugin_runtime::bindings::{TypedCompleter, services};
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_plugin_runtime::secrets::{self, SecretValue};
+use opencode_plugin_runtime::secrets;
+use opencode_plugin_runtime::secrets::SecretValue;
 
 use super::{HostCtx, JsResult, Val, spec_half};
 use crate::plugin_host::vm::Vmx;
@@ -171,9 +172,10 @@ impl services::secrets::Service for SecretsHost {
         &self,
         _ctx: &mut HostCtx<'_>,
         _key: String,
-        _value: String,
+        value: String,
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
+        drop(SecretValue::new(value));
         done.resolve(false);
         Ok(())
     }
