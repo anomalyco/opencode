@@ -332,6 +332,12 @@ try {
             'use' { "-Cprofile-use=$profdata"; '-Cllvm-args=-no-pgo-warn-mismatch' }
             'off' { }
         }
+        # Keep dead-COMDAT stripping and identical COMDAT folding enabled on Windows release links
+        # (even when -Cdebuginfo turns /DEBUG on, which defaults both off) without slowing down
+        # dev/dev-fast links or folding symbols during debugging or PGO instrumentation.
+        if ($triple -like '*-windows-msvc' -and $pgoMode -ne 'instrument' -and $env:OPENCODE_RUNE_ICF -ne '0' -and (-not $before -or $before -notmatch '(?i)/OPT:')) {
+            '-Clink-arg=/OPT:REF,ICF'
+        }
         # After cargo's own flags, so these win over the release profile's "no debug info".
         if ($symbols) { '-Cdebuginfo=line-tables-only'; '-Cstrip=none' }
     )

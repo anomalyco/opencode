@@ -33,13 +33,24 @@ done
 
 out=
 previous=
+apple_ld=1
 objects=()
 for arg in "${args[@]}"; do
   [ "$previous" = -o ] && out=$arg
-  previous=$arg
+  if [ "$previous" = --ld-path ]; then
+    case "$arg" in
+      ld | ld64 | ld_prime | */ld | */ld64 | */ld_prime) apple_ld=1 ;;
+      *) apple_ld=0 ;;
+    esac
+  fi
   case "$arg" in
+    -fuse-ld=ld | -fuse-ld=ld64 | -fuse-ld=ld_prime | -fuse-ld=classic) apple_ld=1 ;;
+    -fuse-ld=*) apple_ld=0 ;;
+    --ld-path=ld | --ld-path=ld64 | --ld-path=ld_prime | --ld-path=*/ld | --ld-path=*/ld64 | --ld-path=*/ld_prime) apple_ld=1 ;;
+    --ld-path=*) apple_ld=0 ;;
     *.o | *.rlib | *.a) [ -f "$arg" ] && objects+=("$arg") ;;
   esac
+  previous=$arg
 done
 link=("$@")
 keep=
@@ -92,7 +103,20 @@ case "$(basename "${out:-none}")" in
     ;;
   *) exec cc "$@" ;;
 esac
-[ -n "$list" ] && [ -s "$list" ] && [ "${#objects[@]}" -gt 0 ] || exec cc "${link[@]}"
+# Explicitly request Apple ld_prime's code deduplication pass (overriding any earlier
+# `-no_deduplicate`); set OPENCODE_RUNE_DEDUPLICATE=0 to opt out.
+dedup=()
+if [ "${OPENCODE_RUNE_DEDUPLICATE:-1}" = 1 ] && [ "$apple_ld" = 1 ]; then
+  dedup=(-Wl,-deduplicate)
+fi
+run_cc() {
+  if [ "${#dedup[@]}" -gt 0 ]; then
+    cc "$@" "${dedup[@]}" && exit 0
+    echo "link order: the link failed with -deduplicate; retrying without it" >&2
+  fi
+  exec cc "$@"
+}
+[ -n "$list" ] && [ -s "$list" ] && [ "${#objects[@]}" -gt 0 ] || run_cc "${link[@]}"
 
 order=$(mktemp -t opencode-order)
 trap 'rm -f "$order"' EXIT
@@ -116,12 +140,16 @@ found=$(cut -f1 "$order.ranked" | uniq | wc -l | tr -d ' ')
 listed=$(grep -c -v -e '^#' -e '^$' "$list")
 rm -f "$order.ranked"
 echo "link order: $found of $listed listed functions are in this build ($(wc -l < "$order" | tr -d ' ') symbols)" | tee "$out.link-order.txt" >&2
-[ -s "$order" ] || exec cc "${link[@]}"
+[ -s "$order" ] || run_cc "${link[@]}"
 if [ -n "$keep" ]; then
   cp "$order" "$keep/order"
   printf '%s\n' "-Wl,-order_file,$keep/order" >> "$keep/args"
 fi
 # The order is an optimisation: a link that fails with it is made again without it.
+if [ "${#dedup[@]}" -gt 0 ]; then
+  cc "${link[@]}" "${dedup[@]}" -Wl,-order_file,"$order" && exit 0
+  echo "link order: the link failed with -deduplicate and the order file; retrying order file without -deduplicate" | tee -a "$out.link-order.txt" >&2
+fi
 cc "${link[@]}" -Wl,-order_file,"$order" && exit 0
 echo "link order: the link failed with the order file; linking without it" | tee -a "$out.link-order.txt" >&2
-exec cc "${link[@]}"
+run_cc "${link[@]}"

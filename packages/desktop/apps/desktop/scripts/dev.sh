@@ -34,6 +34,15 @@ if [ "$PROFILE" = dev-fast ] \
   fi
 fi
 
+# Enable compact unwind tables and cross-crate generic sharing on Apple Silicon when no wrapper
+# (such as sccache) is configured via env.
+if [ "$(uname -sm)" = "Darwin arm64" ] \
+  && [ -z "${RUSTC_WRAPPER+x}" ] \
+  && [ -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ] \
+  && { [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = "1" ] || [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = "1" ]; }; then
+  export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
+fi
+
 say() { echo "$(date '+%F %T') $*"; }
 pids() { local p; for p in $(pgrep -x opencode-desktop); do ps -o command= -p "$p" | grep -qF "$INSTALLED" && echo "$p"; done | sort | tr '\n' ' '; }
 overlaps() { local p; for p in $1; do case " $2 " in *" $p "*) return 0;; esac; done; return 1; }
