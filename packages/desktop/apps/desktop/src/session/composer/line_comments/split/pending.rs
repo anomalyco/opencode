@@ -144,18 +144,16 @@ impl PendingLcOps {
         self.servers.iter_mut().find(|e| same(&e.server, server) && e.matches_identity(token, base))
     }
 
-    fn entry_mut(&mut self, server: ServerKey, token: Weak<()>, base: Option<String>) -> &mut ServerLcOps {
+    fn entry_mut(&mut self, server: ServerKey, token: Weak<()>, base: Option<String>) -> (&mut ServerLcOps, Option<ServerLcOps>) {
         let _dropped = self.prune_dead();
         let same = crate::servers::runtime::same_peer_key;
         if let Some(i) = self.servers.iter().position(|e| same(&e.server, &server) && e.matches_identity(&token, base.as_deref())) {
-            return &mut self.servers[i];
+            return (&mut self.servers[i], None);
         }
-        if self.servers.len() >= MAX_PENDING_SERVERS {
-            self.servers.remove(0);
-        }
+        let evicted = (self.servers.len() >= MAX_PENDING_SERVERS).then(|| self.servers.remove(0));
         self.servers.push(ServerLcOps { server, token, base, adds: Vec::new(), focused: Vec::new() });
         let last = self.servers.len() - 1;
-        &mut self.servers[last]
+        (&mut self.servers[last], evicted)
     }
 
     pub(super) fn forget_server(&mut self, key: &ServerKey) -> bool {
@@ -255,10 +253,18 @@ fn ordered_selection(selection: Range) -> ((u32, u32), Option<DiffSide>, Option<
     ((start, end), side, end_side.filter(|&s| Some(s) != side))
 }
 
+#[derive(Clone, Copy)]
 enum CardSync<'a> {
     Update { id: &'a str, comment: &'a str },
+    Upsert(&'a AddCommentArgs),
     Remove(&'a str),
     Clear,
+}
+
+fn apply_comment_args(f: &mut FileComment, args: &AddCommentArgs) {
+    let (lines, side, end_side) = ordered_selection(args.selection);
+    f.path.clone_from(&args.file); f.lines = Some(lines); f.side = side; f.end_side = end_side;
+    f.comment.clone_from(&args.comment); f.origin = args.origin.or(Some(CommentOrigin::File));
 }
 
 fn composer_holds_for_server(s: &App, server: &ServerKey, sid: &str) -> bool {
@@ -283,6 +289,9 @@ fn sync_parked_quote_cards(s: &mut App, server: &ServerKey, sid: &str, op: CardS
             CardSync::Update { id, .. } | CardSync::Remove(id) => {
                 parked.quotes.iter().any(|c| c.file().is_some_and(|f| f.id.as_deref() == Some(id)))
             }
+            CardSync::Upsert(a) => {
+                parked.quotes.iter().any(|c| c.file().is_some_and(|f| f.id.as_deref() == Some(a.id.as_str())))
+            }
             CardSync::Clear => parked.quotes.iter().any(|c| c.file().is_some_and(|f| f.id.is_some())),
         }
     });
@@ -300,6 +309,14 @@ fn sync_parked_quote_cards(s: &mut App, server: &ServerKey, sid: &str, op: CardS
                     }
                 }
             }
+            CardSync::Upsert(a) => {
+                for q in &mut parked.quotes {
+                    if let PromptComment::File(f) = q && f.id.as_deref() == Some(a.id.as_str()) {
+                        apply_comment_args(f, a);
+                        changed = true;
+                    }
+                }
+            }
             CardSync::Remove(id) => {
                 let before = parked.quotes.len();
                 parked.quotes.retain(|c| c.file().is_none_or(|f| f.id.as_deref() != Some(id)));
@@ -312,28 +329,32 @@ fn sync_parked_quote_cards(s: &mut App, server: &ServerKey, sid: &str, op: CardS
             }
         }
         if !changed { return; }
-        let is_empty = parked.is_empty();
-        if is_empty {
+        let drop_blank = if parked.is_empty() {
             let text = r.draft_text_owned(sid).unwrap_or_default();
             if r.parked.get(sid).is_some_and(|p| !p.worth_keeping(&text)) {
-                Some((text, r.parked.remove(sid).unwrap_or_default()))
-            } else { r.note_parked_drafts_changed(); None }
-        } else { r.note_parked_drafts_changed(); None }
+                let rem = r.parked.remove(sid).unwrap_or_default();
+                text.trim().is_empty().then_some((text, rem))
+            } else { None }
+        } else { None };
+        if drop_blank.is_none() { r.note_parked_drafts_changed(); }
+        drop_blank
     };
     if let Some((text, remaining)) = drop_parked { s.park_draft(sid.to_owned(), text, remaining); }
 }
 
 fn upsert_pending_quote_card(s: &mut App, args: &AddCommentArgs) {
-    if !composer_holds_for_server(s, &args.server, &args.sid) { return; }
-    let (lines, side, end_side) = ordered_selection(args.selection);
+    if !composer_holds_for_server(s, &args.server, &args.sid) {
+        sync_parked_quote_cards(s, &args.server, &args.sid, CardSync::Upsert(args));
+        return;
+    }
     let q = s.kernel.slots.get_mut(&crate::quote::QUOTE);
     for item in &mut q.items {
         if let PromptComment::File(f) = &mut item.comment && f.id.as_deref() == Some(args.id.as_str()) {
-            f.path.clone_from(&args.file); f.lines = Some(lines); f.side = side; f.end_side = end_side;
-            f.comment.clone_from(&args.comment); f.origin = args.origin.or(Some(CommentOrigin::File));
+            apply_comment_args(f, args);
             return;
         }
     }
+    let (lines, side, end_side) = ordered_selection(args.selection);
     q.push(FileComment {
         path: args.file.clone(), lines: Some(lines), side, end_side,
         comment: args.comment.clone(), preview: None, origin: args.origin.or(Some(CommentOrigin::File)),
@@ -367,9 +388,9 @@ pub(super) fn add_comment_unloaded(s: &mut App, args: AddCommentArgs, tx: &mut T
         );
     }
     upsert_pending_quote_card(s, &args);
-    let (evicted, should_load) = {
+    let (ev_srv, evicted, should_load) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
-        let entry = st.lazy.pending_lc_ops.entry_mut(resolved, token, base);
+        let (entry, ev_srv) = st.lazy.pending_lc_ops.entry_mut(resolved, token, base);
         let sid = args.sid.clone();
         let mut evicted_out = None;
         if let Some(pos) = entry.adds.iter().position(|a| a.sid == args.sid && a.id == args.id) {
@@ -386,8 +407,11 @@ pub(super) fn add_comment_unloaded(s: &mut App, args: AddCommentArgs, tx: &mut T
             entry.adds.push(args);
         }
         entry.focused.retain(|(esid, _)| *esid != sid);
-        (evicted_out, st.phase == LoadPhase::Idle && st.slot.is_idle())
+        (ev_srv, evicted_out, st.phase == LoadPhase::Idle && st.slot.is_idle())
     };
+    if let Some(srv) = ev_srv && srv.token.strong_count() > 0 {
+        for a in srv.adds { remove_quote_card(s, &a.server, &a.sid, &a.id); }
+    }
     if let Some((esrv, esid, eid)) = evicted { remove_quote_card(s, &esrv, &esid, &eid); }
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     if should_load { request_load(s, false, false, Some(tx)); }
