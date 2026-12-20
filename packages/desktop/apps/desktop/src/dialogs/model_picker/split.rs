@@ -335,7 +335,7 @@ mod lazy {
             menu::Effect::Focus { key, ring, scroll_option } => {
                 s.composer.focused = false;
                 if let Some(opt) = scroll_option {
-                    tx.scroll_into_view_in("picker-scroll", format!("option-{opt}"));
+                    tx.scroll_into_view_in(s.picker_menu_scroll_key(), format!("option-{opt}"));
                 }
                 tx.focus(key, ring);
             }
