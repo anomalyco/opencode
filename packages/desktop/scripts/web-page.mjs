@@ -39,6 +39,7 @@ const CTX = {
   BRACE_FN_EXPR: 7,
   TEMPLATE: 8,
 }
+const MOD = { NONE: 0, IMPORT: 1, EXPORT: 2, CLAUSE: 3, EXPECT_FROM: 4, FROM: 5 }
 const REGEX_KEYWORDS = new Set(
   "await case debugger default delete do else extends in instanceof new return throw typeof void yield".split(" "),
 )
@@ -157,9 +158,11 @@ function minifyJs(src) {
   let canStartRegex = true
   let braceIsObj = false
   let afterDot = false
+  let afterArrow = false
   let afterExportDefault = false
   let asyncExpr = false
   let asyncExportDefault = false
+  let modState = MOD.NONE
   let prevWord = ""
   let i = 0
 
@@ -176,9 +179,11 @@ function minifyJs(src) {
     canStartRegex = regex
     braceIsObj = obj
     afterDot = false
+    afterArrow = false
     afterExportDefault = false
     asyncExpr = false
     asyncExportDefault = false
+    if (stack.length === 0) modState = MOD.NONE
     prevWord = ""
   }
 
@@ -247,14 +252,17 @@ function minifyJs(src) {
           src.startsWith("/*# sourceURL=", i)
         let j = i + 2
         let hasNl = false
+        let closed = false
         while (j < len) {
           if (src.charCodeAt(j) === 42 && src.charCodeAt(j + 1) === 47) {
             j += 2
+            closed = true
             break
           }
           if (isLineTerm(src.charCodeAt(j))) hasNl = true
           j++
         }
+        if (!closed) throw new SyntaxError("unterminated block comment")
         if (keep) {
           emitRaw(src.slice(i, j))
           if (hasNl) hadNewline = true
@@ -281,7 +289,10 @@ function minifyJs(src) {
 
     if (c === 34 || c === 39) {
       const j = scanString(src, i, c)
-      emit(src.slice(i, j), false, false)
+      const isModuleSpec = stack.length === 0 && (modState === MOD.IMPORT || modState === MOD.FROM)
+      const keepClause = stack.length === 0 && modState === MOD.CLAUSE && prevWord === "as"
+      emit(src.slice(i, j), isModuleSpec, false)
+      if (keepClause) modState = MOD.CLAUSE
       i = j
       continue
     }
@@ -305,24 +316,32 @@ function minifyJs(src) {
     if (startsIdent(src, i)) {
       const j = scanIdent(src, i)
       const word = src.slice(i, j)
-      const asi = hadNewline && (prevWord === "return" || prevWord === "yield")
+      const wasHadNewline = hadNewline
+      const asi = wasHadNewline && (prevWord === "return" || prevWord === "yield")
       const wasAfterDot = afterDot
+      const wasAfterArrow = afterArrow
       const wasBraceIsObj = braceIsObj && !asi
       const wasAfterExportDefault = afterExportDefault
-      const wasAsyncExpr = asyncExpr && !hadNewline
-      const wasAsyncExportDefault = asyncExportDefault && !hadNewline
+      const wasAsyncExpr = asyncExpr && !wasHadNewline
+      const wasAsyncExportDefault = asyncExportDefault && !wasHadNewline
       const wasCanStartRegex = canStartRegex
       const wasPrevWord = prevWord
+      const wasMod = stack.length === 0 ? modState : MOD.NONE
       emit(word, false, false)
       if (!wasAfterDot) {
         const isFnExpr =
           (word === "function" || word === "class") &&
-          (wasBraceIsObj || (word === "function" && wasAsyncExpr)) &&
+          (wasBraceIsObj || wasAfterArrow || (word === "function" && wasAsyncExpr)) &&
           !(wasAfterExportDefault || (word === "function" && wasAsyncExportDefault))
-        if (isFnExpr) {
+        if (!wasHadNewline && (wasPrevWord === "break" || wasPrevWord === "continue")) {
+          canStartRegex = true
+        } else if (word === "break" || word === "continue") {
+          canStartRegex = true
+          prevWord = word
+        } else if (isFnExpr) {
           fnExprDepths.push(stack.length)
         } else if (word === "async") {
-          asyncExpr = wasBraceIsObj && !wasAfterExportDefault
+          asyncExpr = (wasBraceIsObj || wasAfterArrow) && !wasAfterExportDefault
           asyncExportDefault = wasAfterExportDefault
         } else if (word === "default") {
           afterExportDefault = wasPrevWord === "export"
@@ -348,6 +367,15 @@ function minifyJs(src) {
           braceIsObj = word === "const" || word === "let" || word === "var"
           if (word === "if" || word === "while" || word === "for" || word === "with") prevWord = word
         }
+        if (stack.length === 0) {
+          if (word === "import") modState = MOD.IMPORT
+          else if (word === "export") modState = MOD.EXPORT
+          else if (wasMod === MOD.IMPORT) modState = MOD.CLAUSE
+          else if (wasMod === MOD.CLAUSE) {
+            modState = word === "from" && wasPrevWord !== "as" ? MOD.FROM : MOD.CLAUSE
+            if (word === "as") prevWord = "as"
+          } else if (wasMod === MOD.EXPECT_FROM && word === "from") modState = MOD.FROM
+        }
       }
       i = j
       continue
@@ -357,6 +385,9 @@ function minifyJs(src) {
       const asiBlock = c === 123 && hadNewline && (prevWord === "return" || prevWord === "yield")
       const wasPrevWord = prevWord
       const wasBraceIsObj = braceIsObj
+      if (stack.length === 0) {
+        modState = c === 123 && (modState === MOD.IMPORT || modState === MOD.EXPORT || modState === MOD.CLAUSE) ? MOD.CLAUSE : MOD.NONE
+      }
       if (c === 40) {
         const parenCtx =
           wasPrevWord === "for"
@@ -389,11 +420,13 @@ function minifyJs(src) {
         i = scanTemplate(i + 1)
         continue
       }
+      const nextMod = c === 125 && stack.length === 0 && modState === MOD.CLAUSE ? MOD.EXPECT_FROM : MOD.NONE
       const nextRegex =
         c === 41
           ? ctx === CTX.PAREN_COND || ctx === CTX.PAREN_FOR || ctx === CTX.PAREN_FOR_SEMI
           : c === 125 && ctx !== CTX.BRACE_OBJ && ctx !== CTX.BRACE_FN_EXPR
       emit(src[i], nextRegex, false)
+      if (stack.length === 0) modState = nextMod
       i++
       continue
     }
@@ -410,6 +443,7 @@ function minifyJs(src) {
             ? s2
             : src[i]
 
+    const wasMod = stack.length === 0 ? modState : MOD.NONE
     if (tok === "," || tok === ";" || tok === ":") {
       while (fnExprDepths.length > 0 && fnExprDepths[fnExprDepths.length - 1] === stack.length) fnExprDepths.pop()
     }
@@ -423,6 +457,7 @@ function minifyJs(src) {
       emit(tok, true, false)
     } else if (tok === "=>") {
       emit(tok, true, false)
+      afterArrow = true
     } else if (tok === "?") {
       ternaries[ternaries.length - 1]++
       emit(tok, true, true)
@@ -432,6 +467,12 @@ function minifyJs(src) {
       emit(tok, true, isObj)
     } else {
       emit(tok, true, true)
+    }
+    if (
+      (tok === "*" && (wasMod === MOD.IMPORT || wasMod === MOD.EXPORT || wasMod === MOD.CLAUSE)) ||
+      (tok === "," && wasMod === MOD.CLAUSE)
+    ) {
+      modState = MOD.CLAUSE
     }
     i += tok.length
   }
