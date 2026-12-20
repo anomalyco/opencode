@@ -2,7 +2,15 @@ export * as AISDK from "./aisdk.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
-import { APICallError } from "@ai-sdk/provider"
+import {
+  APICallError,
+  InvalidArgumentError,
+  InvalidPromptError,
+  LoadAPIKeyError,
+  LoadSettingError,
+  NoSuchModelError,
+  UnsupportedFunctionalityError,
+} from "@ai-sdk/provider"
 import type {
   JSONSchema7,
   JSONValue,
@@ -25,6 +33,7 @@ import {
   type LanguageModel,
   Media,
   NativeMetadata,
+  ProviderID,
   ToolResultValue,
   type ContentPart,
   type LLMRequest,
@@ -289,9 +298,9 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     async *stream(request, context) {
       const options = await Promise.try(() => callOptions(request, packageName, modelID, optionKey)).catch(invalid)
       const result = await Promise.try(() => callFetch.run(context.fetch, () => language.doStream(options))).catch(
-        failure,
+        (error) => failure(error, providerID),
       )
-      const state: StreamState = { toolNames: {}, open: {}, optionKey }
+      const state: StreamState = { toolNames: {}, open: {}, optionKey, providerID }
       for await (const part of result.stream) yield* streamPartEvents(state, part)
     },
   }).with({
@@ -332,9 +341,50 @@ export function requestFetch(settings: Provider.Settings): typeof globalThis.fet
   )
 }
 
-// The AI SDK reports a failed response as an `APICallError`; the package classifies the response it describes. A
-// successful response the SDK couldn't process isn't a failed one, so it fails by the SDK's message.
-function failure(error: unknown): never {
+// The AI SDK reports local request/capability rejections as dedicated `AISDKError` subclasses and failed HTTP
+// responses as `APICallError`. Deterministic local errors become non-retryable `AIError`s instead of falling through
+// to `Api.make`'s unknown-provider path (which retries). A successful response the SDK couldn't process isn't a failed
+// HTTP status, so it fails by the SDK's message.
+function failure(error: unknown, providerID: Provider.ID): never {
+  if (UnsupportedFunctionalityError.isInstance(error))
+    throw new AIError({
+      reason: new AIError.Unsupported({
+        operation: error.functionality,
+        provider: ProviderID.make(providerID),
+        message: error.message,
+        cause: error,
+      }),
+    })
+  if (InvalidArgumentError.isInstance(error))
+    throw new AIError({
+      reason: new AIError.InvalidRequest({
+        message: error.message,
+        parameter: error.argument,
+        cause: error,
+      }),
+    })
+  if (InvalidPromptError.isInstance(error) || NoSuchModelError.isInstance(error))
+    throw new AIError({
+      reason: new AIError.InvalidRequest({
+        message: error.message,
+        cause: error,
+      }),
+    })
+  if (LoadAPIKeyError.isInstance(error))
+    throw new AIError({
+      reason: new AIError.Authentication({
+        message: error.message,
+        cause: error,
+      }),
+    })
+  if (LoadSettingError.isInstance(error))
+    throw new AIError({
+      reason: new AIError.ProviderConfiguration({
+        provider: ProviderID.make(providerID),
+        message: error.message,
+        cause: error,
+      }),
+    })
   if (!APICallError.isInstance(error) || error.statusCode === undefined) throw error
   if (error.statusCode < 400)
     throw new AIError({
@@ -641,6 +691,7 @@ type Fragment = "text" | "reasoning"
 
 type StreamState = {
   optionKey: string
+  providerID: Provider.ID
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
 }
@@ -741,7 +792,7 @@ function streamPartEvents(state: StreamState, event: LanguageModelV3StreamPart):
         }),
       ]
     case "error":
-      return failure(event.error)
+      return failure(event.error, state.providerID)
   }
 }
 
