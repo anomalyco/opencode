@@ -11,7 +11,6 @@ use rune::machine::Effects;
 use super::navigation::{sync, sync_stamp, topology_stamp, with_selection};
 use super::{Adding, Armed, Browser, server};
 use crate::host::ProjectsHost;
-use crate::remote_picker;
 
 /// Read-only check matching `home_load::retarget`: `true` when `ContextChanged(target)` would
 /// transition state or emit effects, so idle Home frames never take `home_state_mut()`.
@@ -78,8 +77,10 @@ fn snapshot_stamp(host: &dyn ProjectsHost) -> u64 {
 /// Each poll: syncs on initial hydration, topology/store changes, picker close, or landed [`super::add`]
 /// (and full input changes while Home or its browser modal shows); keeps `home_load` in step.
 pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
-    let import_settled = crate::import::poll(host, tx);
-    let closed = remote_picker::poll(host, tx);
+    let import_poll = host.project_state().state_untracked().import.poll_fn;
+    let import_settled = import_poll.is_some_and(|poll_fn| poll_fn(host, tx));
+    let picker_poll = host.remote_picker().open().map(|o| o.poll_fn);
+    let closed = picker_poll.is_some_and(|poll_fn| poll_fn(host, tx));
     let shown = host.is_home_route() && !host.settings_open();
     let st = host.home_state();
     let active = shown || !matches!(st.browser, Browser::Closed);

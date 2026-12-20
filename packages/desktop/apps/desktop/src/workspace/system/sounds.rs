@@ -7,6 +7,7 @@
 //! clips aren't in the module: the page plays them from `sounds/` beside it (`scripts/web.ps1`).
 //! A packaged macOS app plays them from its bundle (`bundle`).
 
+use std::collections::HashSet;
 
 use crate::App;
 
@@ -127,12 +128,42 @@ pub enum ResyncSoundKind<'a> {
     Pending(&'a opencode_kit::model::Pending),
 }
 
+fn is_pending<'a>(
+    app: &'a App,
+    req_id: &str,
+    slice: &mut Option<&'a [opencode_kit::model::Pending]>,
+    ids: &mut Option<HashSet<&'a str>>,
+    lookups: &mut usize,
+) -> bool {
+    let pending = *slice.get_or_insert_with(|| app.pending.as_slice());
+    *lookups += 1;
+    if *lookups == crate::session::meta::status::PENDING_INDEX_LOOKUP
+        && pending.len() > crate::session::meta::status::PENDING_INDEX_MIN
+    {
+        *ids = Some(pending.iter().map(opencode_kit::model::Pending::id).collect());
+    }
+    match ids.as_ref() {
+        Some(set) => set.contains(req_id),
+        None => pending.iter().any(|p| p.id() == req_id),
+    }
+}
+
 /// Decides whether `kind` should sound using the same rules as [`decide`] and claims its dedup
 /// key via [`claim_key`] (sharing the live completion turn key so the same finished turn never
 /// triggers both a live sound and a reconciled sound).
 pub fn claim_and_decide_resync<'a>(
     app: &'a App,
     kind: ResyncSoundKind<'_>,
+) -> Option<(ResyncSoundPriority, &'a str)> {
+    claim_and_decide_resync_with(app, kind, &mut None, &mut None, &mut 0)
+}
+
+fn claim_and_decide_resync_with<'a>(
+    app: &'a App,
+    kind: ResyncSoundKind<'_>,
+    pending_slice: &mut Option<&'a [opencode_kit::model::Pending]>,
+    pending_ids: &mut Option<HashSet<&'a str>>,
+    pending_lookups: &mut usize,
 ) -> Option<(ResyncSoundPriority, &'a str)> {
     if !app.persists() {
         return None;
@@ -170,7 +201,7 @@ pub fn claim_and_decide_resync<'a>(
                 || crate::session_menu::preferences::silenced(app, server, asker)
                 || !(app.session_alert_title(asker).is_some()
                     || app.session_alert_title(app.root_of(asker)).is_some())
-                || !app.pending.iter().any(|p| p.id() == req_id)
+                || !is_pending(app, req_id, pending_slice, pending_ids, pending_lookups)
             {
                 return None;
             }
@@ -189,10 +220,19 @@ pub fn pick_resync_alert<'a>(
     app: &'a App,
     candidates: &[ResyncSoundKind<'_>],
 ) -> Option<(ResyncSoundPriority, &'a str)> {
+    if let [cand] = candidates {
+        return claim_and_decide_resync(app, *cand);
+    }
     let mut best: Option<(ResyncSoundPriority, &str)> = None;
+    let (mut pending_slice, mut pending_ids, mut pending_lookups) = (None, None, 0);
     for &cand in candidates {
-        if let Some((prio, clip)) = claim_and_decide_resync(app, cand)
-            && best.is_none_or(|(cur, _)| prio > cur)
+        if let Some((prio, clip)) = claim_and_decide_resync_with(
+            app,
+            cand,
+            &mut pending_slice,
+            &mut pending_ids,
+            &mut pending_lookups,
+        ) && best.is_none_or(|(cur, _)| prio > cur)
         {
             best = Some((prio, clip));
         }

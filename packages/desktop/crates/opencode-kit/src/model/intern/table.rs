@@ -74,11 +74,22 @@ enum LookupSlot<'a, T> {
     Slow(bool),
 }
 
+enum InternStep<'a, T> {
+    Match(&'a T),
+    Make(&'a mut Option<T>),
+}
+
 #[derive(Clone, Copy)]
 enum MapResize {
     Keep,
     ShrinkTo(usize),
     Reserve(usize),
+}
+
+#[cold]
+#[inline(never)]
+fn missing_intern_value() -> ! {
+    unreachable!("WeakInterner::get_or_insert_dyn invokes make at most once")
 }
 
 /// Computes a shrunken bucket-table target when `cap` exceeds `2 * len + slack`.
@@ -179,12 +190,29 @@ impl<T> WeakInterner<T> {
         }
     }
 
+    #[inline]
     pub(super) fn get_or_insert<V>(
         &self,
         hash: u64,
         value: V,
         matches: impl Fn(&T, &V) -> bool,
         make: impl FnOnce(V) -> T,
+    ) -> Arc<T> {
+        let mut pending = Some((value, make));
+        self.get_or_insert_dyn(hash, &mut |step| match step {
+            InternStep::Match(existing) => pending.as_ref().is_some_and(|(v, _)| matches(existing, v)),
+            InternStep::Make(out) => {
+                *out = pending.take().map(|(v, f)| f(v));
+                false
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn get_or_insert_dyn(
+        &self,
+        hash: u64,
+        step: &mut dyn FnMut(InternStep<'_, T>) -> bool,
     ) -> Arc<T> {
         // Declared before the mutex guard so any non-matching upgraded `Arc<T>` drops strictly
         // after the lock is released (zero heap allocation unless a hash collision occurs).
@@ -198,13 +226,13 @@ impl<T> WeakInterner<T> {
                     map,
                     hash,
                     at_limit,
-                    &|existing| matches(existing, &value),
+                    &mut |existing| step(InternStep::Match(existing)),
                     &mut deferred,
                 );
                 match slot {
                     LookupSlot::Hit(arc) => break 'lookup arc,
                     LookupSlot::Fast(slot) => {
-                        let new_arc = Arc::new(make(value));
+                        let new_arc = Self::make_arc(step);
                         Self::commit_fast(slot, &mut table.entries, Arc::downgrade(&new_arc));
                         break 'lookup new_arc;
                     }
@@ -213,7 +241,7 @@ impl<T> WeakInterner<T> {
             } else {
                 true
             };
-            let new_arc = Arc::new(make(value));
+            let new_arc = Self::make_arc(step);
             Self::store_new_weak(table, hash, Arc::downgrade(&new_arc), needs_map_slot);
             new_arc
         };
@@ -222,11 +250,21 @@ impl<T> WeakInterner<T> {
     }
 
     #[inline(never)]
+    fn make_arc(step: &mut dyn FnMut(InternStep<'_, T>) -> bool) -> Arc<T> {
+        let mut built = None;
+        step(InternStep::Make(&mut built));
+        let Some(value) = built else {
+            missing_intern_value()
+        };
+        Arc::new(value)
+    }
+
+    #[inline(never)]
     fn probe_map<'a>(
         map: &'a mut BucketMap<T>,
         hash: u64,
         at_limit: bool,
-        matches: &dyn Fn(&T) -> bool,
+        matches: &mut dyn FnMut(&T) -> bool,
         deferred: &mut Vec<Arc<T>>,
     ) -> LookupSlot<'a, T> {
         if map.len() < map.capacity() {
@@ -252,7 +290,7 @@ impl<T> WeakInterner<T> {
     fn classify_occupied<'a>(
         bucket: &'a mut Bucket<T>,
         at_limit: bool,
-        matches: &dyn Fn(&T) -> bool,
+        matches: &mut dyn FnMut(&T) -> bool,
         deferred: &mut Vec<Arc<T>>,
     ) -> LookupSlot<'a, T> {
         match Self::probe_bucket(bucket, matches, deferred) {
@@ -265,7 +303,7 @@ impl<T> WeakInterner<T> {
 
     fn probe_bucket(
         bucket: &Bucket<T>,
-        matches: &dyn Fn(&T) -> bool,
+        matches: &mut dyn FnMut(&T) -> bool,
         deferred: &mut Vec<Arc<T>>,
     ) -> BucketHit<T> {
         match bucket {

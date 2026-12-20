@@ -1,25 +1,32 @@
 //! Parsing, validation, and indexed texture resolution helpers split from `services/shaders.rs`.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
 use opencode_plugin_spec as spec;
-use rune::{
-    ColorMatrix, MAX_SHADER_TEXTURES, MAX_SHADER_UNIFORM_FLOATS, Pixels, ShaderPending, SurfaceFit,
-};
+use rune::ColorMatrix;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::{MAX_SHADER_TEXTURES, MAX_SHADER_UNIFORM_FLOATS, Pixels, ShaderPending, SurfaceFit};
 use rune_psychoscript::Data;
 
 use super::super::{JsError, JsResult};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::cx::{self, Dep};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::images::load::Load;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub(crate) struct TextureSlotRef {
     pub image_id: u32,
     pub fit: Option<SurfaceFit>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(crate) struct ResolvedTexture {
     pub pixels: Pixels,
@@ -32,6 +39,7 @@ pub(crate) fn sanitize_f32(v: f64) -> f32 {
     if f.is_finite() { f } else { 0.0 }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn valid_entry_point(name: &str, max_len: usize) -> bool {
     !name.is_empty()
         && name.len() <= max_len
@@ -39,6 +47,7 @@ pub(crate) fn valid_entry_point(name: &str, max_len: usize) -> bool {
         && !name.as_bytes()[0].is_ascii_digit()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn normalize_rel_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim().replace('\\', "/");
     let stripped = trimmed.strip_prefix("./").unwrap_or(&trimmed);
@@ -123,6 +132,7 @@ pub(crate) fn parse_color_filter(d: &Data) -> Result<Option<ColorMatrix>, String
     Ok((!m.is_identity()).then_some(m.canonicalize()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse_pending(d: &Data) -> ShaderPending {
     if d.as_str() == Some("hidden") {
         ShaderPending::Hidden
@@ -131,6 +141,7 @@ pub(crate) fn parse_pending(d: &Data) -> ShaderPending {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse_uniform_vec(d: &Data) -> Option<Vec<f32>> {
     let Data::List(items) = d else { return None };
     let out: Vec<f32> = items
@@ -145,6 +156,7 @@ pub(crate) fn parse_uniform_vec(d: &Data) -> Option<Vec<f32>> {
     Some(out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_image_id(d: &Data) -> Option<u32> {
     d.as_i64()
         .and_then(|n| u32::try_from(n).ok())
@@ -158,6 +170,7 @@ fn parse_image_id(d: &Data) -> Option<u32> {
 
 /// Parses up to 4 indexed texture references without collapsing gaps so `t_tex0..t_tex3` indices
 /// remain stable even when an earlier slot is pending or omitted.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse_texture_refs(d: &Data) -> Vec<Option<TextureSlotRef>> {
     let Data::List(items) = d else { return Vec::new() };
     items
@@ -179,6 +192,7 @@ pub(crate) fn parse_texture_refs(d: &Data) -> Vec<Option<TextureSlotRef>> {
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn empty_tex_pixels() -> Pixels {
     static EMPTY: OnceLock<Pixels> = OnceLock::new();
     EMPTY.get_or_init(|| Pixels::from_rgba(1, 1, vec![0u8, 0, 0, 0])).clone()
@@ -186,6 +200,7 @@ fn empty_tex_pixels() -> Pixels {
 
 /// Resolves indexed texture references for `plugin`, preserving exact `t_tex0..t_tex3` slot
 /// positions by inserting a shared 1×1 transparent placeholder when an earlier slot is not yet ready.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn resolve_texture_refs(
     app: &App,
     plugin: &Rc<str>,

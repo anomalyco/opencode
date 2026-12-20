@@ -240,6 +240,16 @@ struct Registry {
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
     static VERSION: Cell<u64> = const { Cell::new(0) };
+    static LIST_VERSION: Cell<u64> = const { Cell::new(0) };
+}
+
+fn bump_list_version() {
+    LIST_VERSION.set(LIST_VERSION.get().wrapping_add(1));
+}
+
+/// Monotonic counter bumped when the saved `server.list` loads or changes.
+pub(super) fn list_version() -> u64 {
+    LIST_VERSION.get()
 }
 
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
@@ -247,6 +257,7 @@ fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
         if !r.loaded {
             r.loaded = true;
             r.list = load();
+            bump_list_version();
         }
         f(r)
     })
@@ -356,6 +367,7 @@ pub(super) fn add_saved(server: machine::Saved) {
             }
             None => r.list.push(entry),
         }
+        bump_list_version();
         save(&r.list);
     });
     changed();
@@ -366,6 +378,7 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
     let gone = with(|r| {
         let at = r.list.iter().position(|x| x.url == url)?;
         let server = r.list.remove(at);
+        bump_list_version();
         save(&r.list);
         Some((server, at))
     });
@@ -379,6 +392,7 @@ pub fn put_back(server: Server, index: usize) {
         r.list.retain(|x| x.url != server.url);
         let at = index.min(r.list.len());
         r.list.insert(at, server);
+        bump_list_version();
         save(&r.list);
     });
     changed();
