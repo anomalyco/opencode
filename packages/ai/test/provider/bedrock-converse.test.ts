@@ -14,6 +14,7 @@ import {
   tool,
   ToolCallPart,
   ToolDefinition,
+  ToolNamespace,
   ToolRuntime,
 } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -286,6 +287,54 @@ describe("Bedrock Converse route", () => {
       expect(prepared.body.messages).toEqual([
         { role: "user", content: [{ text: "Before." }, { text: "<system-update>\nUpdate.\n</system-update>" }] },
         { role: "assistant", content: [{ text: "After." }] },
+      ])
+    }),
+  )
+
+  it.effect("round-trips long declared tool names without colliding with other declarations", () =>
+    Effect.gen(function* () {
+      const prefix = "a".repeat(64)
+      const name = `${prefix}_lookup`
+      const definition = (name: string) =>
+        ToolDefinition.make({ name, description: "Lookup", inputSchema: { type: "object" } })
+      // An existing 64-character tool owns the first candidate for lookup.
+      const reserved = `${"a".repeat(54)}_cw1jwsx4e`
+      const request = ai.request({
+        model,
+        cache: "none",
+        tools: [
+          ToolNamespace.make({ name: prefix, description: "Fixture", tools: [definition("lookup")] }),
+          definition(`${prefix}_list`),
+          definition(reserved),
+        ],
+        toolChoice: { type: "tool", name: `${prefix}.lookup` },
+        messages: [
+          Message.user("Lookup"),
+          Message.assistant([ToolCallPart.make({ id: "previous", name, input: {} })]),
+          Message.tool({ id: "previous", name, result: "done" }),
+        ],
+      })
+      const prepared = yield* compileRequest(request)
+      const alias = `${"a".repeat(54)}_zh0ibtwhj`
+      expect(prepared.body.toolConfig.tools.map((tool) => tool.toolSpec.name)).toEqual([
+        alias,
+        `${"a".repeat(54)}_wa1hkgmbk`,
+        reserved,
+      ])
+      expect(prepared.body.toolConfig.toolChoice).toEqual({ tool: { name: alias } })
+      expect(prepared.body.messages[1].content[0].toolUse.name).toBe(alias)
+      const frames = eventStreamBody(
+        ["contentBlockStart", { contentBlockIndex: 0, start: { toolUse: { toolUseId: "next", name: alias } } }],
+        ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: "{}" } } }],
+        ["contentBlockStop", { contentBlockIndex: 0 }],
+        ["messageStop", { stopReason: "tool_use" }],
+      )
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedBytes(frames)))
+      expect(response.events.filter((event) => event.type.startsWith("tool-"))).toMatchObject([
+        { type: "tool-input-start", name },
+        { type: "tool-input-delta", name },
+        { type: "tool-input-end", name },
+        { type: "tool-call", name, id: "next", input: {} },
       ])
     }),
   )
