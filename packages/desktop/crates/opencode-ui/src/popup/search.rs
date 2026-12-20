@@ -18,12 +18,13 @@ pub(super) const SEARCH_H: f32 = 28.0 + 8.0;
 /// The search field's text: 13/440, the compact line height.
 const INPUT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 
-fn is_nav_key(ev: &KeyEvent) -> bool {
-    matches!(ev.key, Key::Up | Key::Down | Key::Escape | Key::Tab | Key::PageUp | Key::PageDown)
+fn is_nav_key(ev: &KeyEvent, tx: &Tx) -> bool {
+    crate::popover::nav_step_tx(ev, false, tx).is_some()
+        || matches!(ev.key, Key::Escape | Key::Tab | Key::PageUp | Key::PageDown)
 }
 
 fn on_nav_key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    is_nav_key(ev) && key(s, ev, tx)
+    !s.popup().query.is_composing() && is_nav_key(ev, tx) && key(s, ev, tx)
 }
 
 #[inline(never)]

@@ -155,14 +155,14 @@ fn install_open(host: &mut dyn ProjectsHost, open: Open, was_open: bool, return_
     if !was_open { host.on_overlay_opened(REMOTE_PICKER_OVERLAY_ID, return_focus); }
 }
 
-fn step_index(current: Option<usize>, len: usize, key: &Key, home_end: bool) -> Option<usize> {
+fn step_index(current: Option<usize>, len: usize, ev: &KeyEvent, home_end: bool, tx: &Tx) -> Option<usize> {
     if len == 0 { return None; }
-    Some(match key {
-        Key::Down => current.map_or(0, |i| (i + 1) % len),
-        Key::Up => current.map_or(len - 1, |i| (i + len - 1) % len),
-        Key::Home if home_end => 0,
-        Key::End if home_end => len - 1,
-        _ => return None,
+    Some(match opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        Some(step) if step > 0 => current.map_or(0, |i| (i + 1) % len),
+        Some(_) => current.map_or(len - 1, |i| (i + len - 1) % len),
+        None if home_end && ev.key == Key::Home => 0,
+        None if home_end && ev.key == Key::End => len - 1,
+        None => return None,
     })
 }
 
@@ -539,9 +539,10 @@ pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let action = {
         let Some(o) = host.remote_picker_mut().open_mut() else { return false };
         if o.input.is_composing() { return false; }
+        let is_nav = opencode_ui::popover::nav_step_tx(ev, false, tx).is_some();
         match (&mut o.suggest, &ev.key) {
-            (Suggest::Shown { items, active }, Key::Down | Key::Up) => {
-                if let Some(next) = step_index(*active, items.len(), &ev.key, false) {
+            (Suggest::Shown { items, active }, _) if is_nav => {
+                if let Some(next) = step_index(*active, items.len(), ev, false, tx) {
                     *active = Some(next);
                     tx.instant();
                 }
@@ -698,7 +699,7 @@ pub fn overlay_key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> b
                 o.suggest = Suggest::Closed;
                 return false;
             }
-            if let Some(next) = step_index(Some(*active), count, &ev.key, true) {
+            if let Some(next) = step_index(Some(*active), count, ev, true, tx) {
                 *active = next;
                 tx.instant();
                 tx.focus(format!("more-project-{next}"), true);

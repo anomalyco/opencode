@@ -87,6 +87,10 @@ impl<S: PopupHost + 'static> ops::PopupOps for S {
         PopupHost::popup(self).query.focused
     }
 
+    fn is_composing(&self) -> bool {
+        PopupHost::popup(self).query.is_composing()
+    }
+
     fn clear_query_focus(&mut self) {
         PopupHost::popup_mut(self).query.focused = false;
     }

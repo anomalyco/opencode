@@ -150,43 +150,43 @@ fn filtered_groups<'a>(host: &'a dyn ConnectHost, id: &str, query: &SearchQuery<
 
 /// Up / Down / Enter keyboard navigation in the connected models search list.
 pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !matches!(ev.key, Key::Down | Key::Up | Key::Enter) {
+    let nav_step = pop::nav_step_tx(ev, false, tx);
+    if nav_step.is_none() && ev.key != Key::Enter {
         return false;
     }
     let picked = {
         let Some(open) = host.connect().dialog() else { return false };
+        if open.search.is_composing() {
+            return false;
+        }
         let Some(provider) = open.dialog.provider.as_ref() else { return false };
         let query = SearchQuery::new(&open.search.text);
         let (_, groups) = filtered_groups(host, &provider.id, &query);
         let active = open.active.as_deref();
-        match ev.key {
-            Key::Down | Key::Up => {
-                let keys: Vec<&str> = groups.iter().flat_map(|(_, list)| list.iter().map(|m| m.key.as_ref())).collect();
-                if keys.is_empty() {
-                    return false;
-                }
-                let at = active.and_then(|a| keys.iter().position(|&k| k == a));
-                let n = keys.len();
-                let next = match (at, ev.key == Key::Down) {
-                    (None, true) => 0,
-                    (None, false) => n - 1,
-                    (Some(i), true) => (i + 1) % n,
-                    (Some(i), false) => (i + n - 1) % n,
-                };
-                keys[next].to_owned()
+        if let Some(step) = nav_step {
+            let keys: Vec<&str> = groups.iter().flat_map(|(_, list)| list.iter().map(|m| m.key.as_ref())).collect();
+            if keys.is_empty() {
+                return false;
             }
-            Key::Enter => {
-                let mut keys = groups.iter().flat_map(|(_, list)| list.iter().copied()).map(|m| &*m.key);
-                let first = keys.next();
-                let Some(key) = active.filter(|a| first == Some(*a) || keys.any(|k| k == *a)).or(first) else {
-                    return false;
-                };
-                key.to_owned()
-            }
-            _ => return false,
+            let at = active.and_then(|a| keys.iter().position(|&k| k == a));
+            let n = keys.len();
+            let next = match (at, step > 0) {
+                (None, true) => 0,
+                (None, false) => n - 1,
+                (Some(i), true) => (i + 1) % n,
+                (Some(i), false) => (i + n - 1) % n,
+            };
+            keys[next].to_owned()
+        } else {
+            let mut keys = groups.iter().flat_map(|(_, list)| list.iter().copied()).map(|m| &*m.key);
+            let first = keys.next();
+            let Some(key) = active.filter(|a| first == Some(*a) || keys.any(|k| k == *a)).or(first) else {
+                return false;
+            };
+            key.to_owned()
         }
     };
-    if ev.key == Key::Enter {
+    if nav_step.is_none() {
         confirm_model(host, &picked, tx);
         return true;
     }

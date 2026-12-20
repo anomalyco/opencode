@@ -128,13 +128,20 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     else {
         return false;
     };
+    if query.is_composing() {
+        return false;
+    }
     let no_mod = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
-    let nav = match &ev.key {
-        Key::Down if no_mod => Some(NavDir::Next),
-        Key::Up if no_mod => Some(NavDir::Prev),
-        Key::Home if no_mod && query.text.is_empty() => Some(NavDir::First),
-        Key::End if no_mod && query.text.is_empty() => Some(NavDir::Last),
-        _ => None,
+    let nav = if let Some(step) = popover::nav_step_tx(ev, false, tx) {
+        Some(if step > 0 { NavDir::Next } else { NavDir::Prev })
+    } else if no_mod && query.text.is_empty() {
+        match &ev.key {
+            Key::Home => Some(NavDir::First),
+            Key::End => Some(NavDir::Last),
+            _ => None,
+        }
+    } else {
+        None
     };
     if let Some(direction) = nav {
         let filtered_ids = filtered_theme_ids(&query.text);

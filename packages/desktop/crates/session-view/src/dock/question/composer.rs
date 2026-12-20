@@ -336,10 +336,11 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
     if ops::question_step_back_or_advance(s, &f, tab, ev, true, enter_answer_ops, tx) {
         return true;
     }
+    let nav_step = opencode_ui::popover::nav_step_tx(ev, false, tx);
     if s.dock().is_minimized(&f.id)
         || editing_here
         || ev.mods.alt
-        || ev.mods.ctrl
+        || (ev.mods.ctrl && nav_step.is_none())
         || ev.mods.cmd
         || matches!(ev.key, Key::Command(_))
     {
@@ -352,6 +353,7 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
         let ro: &dyn ops::DockOps = s;
         classify_option_key(
             ev,
+            nav_step,
             tx.focused(),
             tx.key_repeat(),
             n,
@@ -532,22 +534,22 @@ fn typed_key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut
     if ops::question_step_back_or_advance(s, &f, tab, ev, true, advance_next, tx) {
         return true;
     }
-    if ev.mods.cmd || ev.mods.ctrl {
-        return s.dock_shortcut(ev, tx);
-    }
-    let n = row_count(&f.fields[tab]);
-    if ev.key == Key::Up && !ev.mods.shift && !ev.mods.alt && n > 0 {
-        let collapsed = s
-            .dock()
-            .typed
-            .get(&f.key(tab))
-            .is_none_or(|t| !t.is_composing() && t.anchor == t.focus);
+    if opencode_ui::popover::nav_step_tx(ev, false, tx) == Some(-1) {
+        let n = row_count(&f.fields[tab]);
+        let collapsed = n > 0
+            && s.dock()
+                .typed
+                .get(&f.key(tab))
+                .is_none_or(|t| !t.is_composing() && t.anchor == t.focus);
         if collapsed && tx.input_at_visual_edge("q-input", true) == Some(true) {
             s.dock().note_interacted(&f.id);
             stop_typing_in(s.dock_mut(), &f, tab);
             highlight_option_ops(s, &f, tab, n - 1, false, tx);
             return true;
         }
+    }
+    if ev.mods.cmd || ev.mods.ctrl {
+        return s.dock_shortcut(ev, tx);
     }
     ops::question_handle_typed_enter(s, &f, tab, ev, tx)
 }
