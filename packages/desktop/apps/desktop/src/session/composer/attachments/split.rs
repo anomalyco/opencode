@@ -118,6 +118,7 @@ pub(super) fn render_history_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod lazy {
+    use std::cell::Cell;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -127,8 +128,8 @@ pub(crate) mod lazy {
 
     use super::pending::{
         ComposerOrigin, InputTrigger, PendingAttach, PendingSlash, PendingSuggest, PopoverSlot,
-        SURFACE_NAME, StalePopover, WakeGate, arm_wake_timer, composer_visible, render_popover,
-        replay_attach, replay_suggest, try_dispatch_slash,
+        SURFACE_NAME, StalePopover, WakeGate, arm_wake_timer, can_fetch_catalog, composer_visible,
+        render_popover, replay_attach, replay_suggest, try_dispatch_slash,
     };
     use super::{COMPOSER_INPUT_SPLIT, ComposerInputModule, ComposerInputSplit, ready_module};
     use crate::App;
@@ -431,6 +432,31 @@ pub(crate) mod lazy {
         if stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, true, Some(tx)); }
     }
 
+    thread_local! {
+        static FORCE_SLASH_FETCH: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn forcing_slash_fetch() -> bool {
+        FORCE_SLASH_FETCH.with(Cell::get)
+    }
+
+    /// Runs `poll_commands` while temporarily permitting `GET /api/command` on empty-directory
+    /// live drafts so explicit `/` submits and picks do not skip catalog validation.
+    pub(super) fn poll_commands_for_catalog(s: &mut App, m: ComposerInputModule, tx: &mut Tx) -> bool {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FORCE_SLASH_FETCH.with(|flag| flag.set(self.0));
+            }
+        }
+        let changed = {
+            let _reset = Reset(FORCE_SLASH_FETCH.with(|flag| flag.replace(true)));
+            (m.poll_commands)(s, tx)
+        };
+        crate::tick::record_slash_poll_stamp(s);
+        changed
+    }
+
     pub(crate) fn has_pending_attach(s: &App) -> bool {
         s.kernel
             .slots
@@ -670,8 +696,12 @@ pub(crate) mod lazy {
                     if let Some(waker) = step.slash_waker.or(step.app_waker).or_else(|| Tracked::untracked(&s.waker).clone()) {
                         (module.slash_set_waker)(s, waker);
                     }
-                    replayed |= (module.poll_commands)(s, tx);
-                    crate::tick::record_slash_poll_stamp(s);
+                    if step.pending_slash.is_some() && can_fetch_catalog(s) {
+                        replayed |= poll_commands_for_catalog(s, module, tx);
+                    } else {
+                        replayed |= (module.poll_commands)(s, tx);
+                        crate::tick::record_slash_poll_stamp(s);
+                    }
                     let drop_state = Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop;
                     if matches!(drop_state, crate::dropzone::Dropzone::Landed | crate::dropzone::Dropzone::Leaving { .. }) {
                         replayed |= (module.dropzone_poll)(s, tx);

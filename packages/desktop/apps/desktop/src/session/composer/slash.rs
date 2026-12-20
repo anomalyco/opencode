@@ -152,8 +152,14 @@ impl SlashHost for App {
 
     fn slash_prefetch_ready(&self) -> bool {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if crate::attachments::split::ready_module(self).is_none() {
-            return false;
+        {
+            if crate::attachments::split::ready_module(self).is_none() {
+                return false;
+            }
+            if crate::attachments::split::lazy::forcing_slash_fetch() {
+                return self.has_composer()
+                    && matches!(*self.source, Source::Live { requests: Some(_), .. });
+            }
         }
         self.has_composer()
             && matches!(*self.source, Source::Live { requests: Some(_), .. })
@@ -373,7 +379,7 @@ impl App {
         (crate::attachments::split::eager_module().pick_command)(self, id, menu, tx);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         if let Some(m) = crate::attachments::split::ready_module(self) {
-            (m.pick_command)(self, id, menu, tx);
+            crate::attachments::split::actions::pick_command_ready(self, m, id, menu, tx);
         }
     }
 

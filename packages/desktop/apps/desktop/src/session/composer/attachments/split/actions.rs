@@ -13,18 +13,19 @@ use rune::{FileDialogOptions, FileHandle, Key, KeyEvent, Tx};
 
 use super::lazy::{
     cancel_input_suggest, cancel_suggest, cancel_suggest_and_slash, enqueue_attach,
-    enqueue_slash, overlay_key, prune_slash_if_invalid, queue_suggest, request_load,
-    set_awaiting_slash, take_awaiting_slash,
+    enqueue_slash, overlay_key, poll_commands_for_catalog, prune_slash_if_invalid, queue_suggest,
+    request_load, set_awaiting_slash, take_awaiting_slash,
 };
 use super::pending::{
-    CatalogState, ComposerOrigin, PendingAttach, PendingSlash, PendingSuggest, catalog_state,
-    detect_input_trigger, has_incompatible_inline_audio, shell_mode, try_dispatch_slash,
+    CatalogState, ComposerOrigin, PendingAttach, PendingSlash, PendingSuggest, can_fetch_catalog,
+    catalog_state_for, detect_input_trigger, has_incompatible_inline_audio, shell_mode,
+    try_dispatch_slash,
 };
 use super::vtable::{ComposerInputModule, PickedHandlesResult};
 use super::ready_module;
 use crate::App;
 use crate::send::SubmitMode;
-use crate::slash::{CommandRead, SlashHost};
+use crate::slash::{CommandRead, SlashHost, parse_slash};
 use crate::suggestions::{SUGGEST, SuggestionsHost, machine};
 
 pub(crate) fn attach_path(s: &mut App, path: &Path) {
@@ -119,22 +120,12 @@ pub(crate) fn run_slash(s: &mut App, text: &str, mode: SubmitMode, tx: &mut Tx) 
         return false;
     }
     cancel_suggest(s);
-    let pending = PendingSlash::capture(s, trimmed.to_owned(), mode);
+    let pending = PendingSlash::capture_submit(s, trimmed.to_owned(), mode);
     enqueue_slash(s, pending, tx);
     true
 }
 
-pub(crate) fn run_slash_ready(
-    s: &mut App,
-    m: ComposerInputModule,
-    text: &str,
-    mode: SubmitMode,
-    tx: &mut Tx,
-) -> bool {
-    let trimmed = text.trim();
-    if !trimmed.starts_with('/') || !s.live() || !SlashHost::slash_prefetch_ready(s) {
-        return (m.run_slash)(s, text, tx);
-    }
+fn ensure_catalog_ready(s: &mut App, m: ComposerInputModule, tx: &mut Tx) {
     let srv = crate::servers::runtime::active(s).clone();
     let dir = s.composer_directory();
     let (needs_retry, needs_poll) = match SlashHost::slash(s).command_read(&srv, &dir) {
@@ -146,20 +137,76 @@ pub(crate) fn run_slash_ready(
         s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&srv, Some(dir.as_str()));
     }
     if needs_poll {
-        let _polled = (m.poll_commands)(s, tx);
-        crate::tick::record_slash_poll_stamp(s);
+        let _polled = poll_commands_for_catalog(s, m, tx);
     }
-    match catalog_state(s, trimmed) {
+}
+
+pub(crate) fn run_slash_ready(
+    s: &mut App,
+    m: ComposerInputModule,
+    text: &str,
+    mode: SubmitMode,
+    tx: &mut Tx,
+) -> bool {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('/') || !can_fetch_catalog(s) {
+        return (m.run_slash)(s, text, tx);
+    }
+    ensure_catalog_ready(s, m, tx);
+    let cmd_name = parse_slash(trimmed).map(|(name, _)| name);
+    match catalog_state_for(s, cmd_name) {
         CatalogState::Loaded { is_server: true } => false,
         CatalogState::Loaded { is_server: false } => (m.run_slash)(s, text, tx),
         CatalogState::Pending => {
-            let pending = PendingSlash::capture(s, trimmed.to_owned(), mode);
+            let pending = PendingSlash::capture_submit(s, trimmed.to_owned(), mode);
             set_awaiting_slash(s, pending);
             true
         }
         CatalogState::Failed => {
             crate::status_toast::fail(s, t!("rune.send.failed"), t!("common.requestFailed"));
             true
+        }
+    }
+}
+
+pub(crate) fn pick_command_ready(
+    s: &mut App,
+    m: ComposerInputModule,
+    id: &str,
+    menu: bool,
+    tx: &mut Tx,
+) {
+    if !id.starts_with("builtin.") || !can_fetch_catalog(s) {
+        (m.pick_command)(s, id, menu, tx);
+        return;
+    }
+    let loaded = {
+        let srv = crate::servers::runtime::active(s);
+        let dir = s.composer_directory();
+        matches!(SlashHost::slash(s).command_read(srv, &dir), CommandRead::Loaded(_))
+    };
+    if loaded {
+        (m.pick_command)(s, id, menu, tx);
+        return;
+    }
+    let no_arg_name = (m.slash_list)(s)
+        .into_iter()
+        .find(|item| item.id == id && item.builtin.is_some() && !item.args)
+        .map(|item| item.name);
+    let Some(name) = no_arg_name else {
+        (m.pick_command)(s, id, menu, tx);
+        return;
+    };
+    ensure_catalog_ready(s, m, tx);
+    match catalog_state_for(s, Some(name.as_str())) {
+        CatalogState::Loaded { is_server: false } => (m.pick_command)(s, id, menu, tx),
+        CatalogState::Loaded { is_server: true } => (m.pick_command)(s, &name, menu, tx),
+        CatalogState::Pending => {
+            let pending = PendingSlash::capture_pick(s, id.to_owned(), name, menu);
+            set_awaiting_slash(s, pending);
+        }
+        CatalogState::Failed => {
+            crate::status_toast::fail(s, t!("rune.send.failed"), t!("common.requestFailed"));
         }
     }
 }

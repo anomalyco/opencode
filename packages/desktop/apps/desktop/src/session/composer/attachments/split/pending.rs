@@ -25,6 +25,7 @@ use super::vtable::ComposerInputModule;
 use crate::palette::kit;
 use crate::send::{PromptOrigin, SubmitMode};
 use crate::slash::{CommandRead, SlashHost, parse_slash};
+use crate::submit::ComposerStamp;
 use crate::suggestions::{SUGGEST, mention_trigger};
 use crate::surfaces::split::{ActionOrigin, reload_browser_page, skeleton_bar, toast_load_failure};
 use crate::{App, Route, Source, widgets};
@@ -190,29 +191,60 @@ impl StalePopover {
     }
 }
 
+enum SlashKind {
+    Submit { wire_text: String, mode: SubmitMode },
+    Pick { id: String, name: String, menu: bool },
+}
+
 pub(super) struct PendingSlash {
     origin: Box<ComposerOrigin>,
-    mode: SubmitMode,
-    wire_text: String,
+    stamp: ComposerStamp,
     composer_text: String,
     marks: Vec<MarkRange>,
+    kind: SlashKind,
 }
 
 impl PendingSlash {
-    pub(super) fn capture(s: &mut App, wire_text: String, mode: SubmitMode) -> Self {
+    fn capture(s: &mut App, kind: SlashKind) -> Self {
         let origin = Box::new(ComposerOrigin::capture(s));
+        let stamp = {
+            let _paused = rune::tracked::Paused::new();
+            ComposerStamp::of(s)
+        };
         let composer = Tracked::untracked(&s.composer);
         Self {
             origin,
-            mode,
-            wire_text,
+            stamp,
             composer_text: composer.text.clone(),
             marks: composer.marks().to_vec(),
+            kind,
+        }
+    }
+
+    pub(super) fn capture_submit(s: &mut App, wire_text: String, mode: SubmitMode) -> Self {
+        Self::capture(s, SlashKind::Submit { wire_text, mode })
+    }
+
+    pub(super) fn capture_pick(s: &mut App, id: String, name: String, menu: bool) -> Self {
+        Self::capture(s, SlashKind::Pick { id, name, menu })
+    }
+
+    fn command_name(&self) -> Option<&str> {
+        match &self.kind {
+            SlashKind::Submit { wire_text, .. } => parse_slash(wire_text.trim()).map(|(name, _)| name),
+            SlashKind::Pick { name, .. } => Some(name.as_str()),
         }
     }
 
     pub(super) fn is_valid(&self, s: &App) -> bool {
         if !self.origin.is_valid(s, false) || shell_mode(s, false) {
+            return false;
+        }
+        let stamp_ok = {
+            let _paused = rune::tracked::Paused::new();
+            ComposerStamp::of(s) == self.stamp
+        };
+        if !stamp_ok {
             return false;
         }
         let composer = Tracked::untracked(&s.composer);
@@ -408,14 +440,21 @@ pub(super) enum CatalogState {
     Failed,
 }
 
-pub(super) fn catalog_state(s: &App, trimmed: &str) -> CatalogState {
+/// True when a connected live composer can fetch `GET /api/command` (including empty-directory
+/// drafts, where `location_query(None)` queries the server's default location). Returns `false`
+/// for fixtures and disconnected/unconfigured sessions (`requests: None`) so sends never deadlock.
+pub(super) fn can_fetch_catalog(s: &App) -> bool {
+    let _paused = rune::tracked::Paused::new();
+    s.has_composer() && matches!(&*s.source, Source::Live { requests: Some(_), .. })
+}
+
+pub(super) fn catalog_state_for(s: &App, name: Option<&str>) -> CatalogState {
     let srv = crate::servers::runtime::active(s);
     let dir = s.composer_directory();
     let slash = SlashHost::slash(s);
     match slash.command_read(srv, &dir) {
         CommandRead::Loaded(commands) => CatalogState::Loaded {
-            is_server: parse_slash(trimmed)
-                .is_some_and(|(name, _)| commands.iter().any(|c| c.name == name)),
+            is_server: name.is_some_and(|n| commands.iter().any(|c| c.name == n)),
         },
         CommandRead::Pending if slash.has_pending_fetch() => CatalogState::Pending,
         CommandRead::Pending | CommandRead::Failed => CatalogState::Failed,
@@ -450,30 +489,39 @@ pub(super) fn try_dispatch_slash(
     if !slash.is_valid(s) {
         return (false, None);
     }
-    let trimmed = slash.wire_text.trim();
-    if s.live() && SlashHost::slash_prefetch_ready(s) {
-        match catalog_state(s, trimmed) {
+    let is_server = if can_fetch_catalog(s) {
+        match catalog_state_for(s, slash.command_name()) {
             CatalogState::Pending => return (false, Some(slash)),
             CatalogState::Failed => {
                 crate::status_toast::fail(s, t!("rune.send.failed"), t!("common.requestFailed"));
                 return (true, None);
             }
-            CatalogState::Loaded { is_server: true } => {
-                s.submit_mode_from(slash.mode, PromptOrigin::Deferred, tx);
+            CatalogState::Loaded { is_server } => is_server,
+        }
+    } else {
+        false
+    };
+    match slash.kind {
+        SlashKind::Submit { wire_text, mode } => {
+            if is_server {
+                s.submit_mode_from(mode, PromptOrigin::Deferred, tx);
                 return (true, None);
             }
-            CatalogState::Loaded { is_server: false } => {}
+            let mut ran = false;
+            s.record_sent(|app| {
+                ran = (m.run_slash)(app, &wire_text, tx);
+            });
+            if ran {
+                finish_builtin_slash(s, wire_text.trim(), !slash.composer_text.is_empty(), tx);
+            } else {
+                s.submit_mode_from(mode, PromptOrigin::Deferred, tx);
+            }
+        }
+        SlashKind::Pick { id, name, menu } => {
+            let target = if is_server { name.as_str() } else { id.as_str() };
+            (m.pick_command)(s, target, menu, tx);
         }
     }
-    let mut ran = false;
-    s.record_sent(|app| {
-        ran = (m.run_slash)(app, &slash.wire_text, tx);
-    });
-    if ran {
-        finish_builtin_slash(s, trimmed, !slash.composer_text.is_empty(), tx);
-        return (true, None);
-    }
-    s.submit_mode_from(slash.mode, PromptOrigin::Deferred, tx);
     (true, None)
 }
 
