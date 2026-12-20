@@ -579,29 +579,46 @@ mod platform {
         }
     }
 
+    enum PollOutcome {
+        Status(ExitStatus),
+        Gone(io::Error),
+        KillAndWait(io::Error),
+    }
+
     /// Fallback when `waitid` fails with an unexpected error (for example `EPERM`, `EINVAL`, or
     /// `ENOSYS` in a restricted sandbox): keeps `Child` inside `STATE` so a superseding `play` can
     /// still signal it, sleeping outside the lock between `try_wait` polls until it exits or errors.
     fn poll_until_exited() -> Option<(io::Result<ExitStatus>, bool)> {
         loop {
-            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            let child = match &mut *state {
-                State::Playing(child) | State::Stopping { child, .. } => child,
-                State::Idle | State::Queued(_) | State::Preparing => return None,
+            let (outcome, exited) = {
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                let child = match &mut *state {
+                    State::Playing(child) | State::Stopping { child, .. } => child,
+                    State::Idle | State::Queued(_) | State::Preparing => return None,
+                };
+                let outcome = match child.try_wait() {
+                    Ok(Some(status)) => PollOutcome::Status(status),
+                    Ok(None) => {
+                        drop(state);
+                        std::thread::sleep(Duration::from_millis(25));
+                        continue;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) if err.raw_os_error() == Some(libc::ECHILD) => PollOutcome::Gone(err),
+                    Err(err) => PollOutcome::KillAndWait(err),
+                };
+                (outcome, step(&mut state, Event::Exited))
             };
-            let status = match child.try_wait() {
-                Ok(Some(status)) => Ok(status),
-                Ok(None) => {
-                    drop(state);
-                    std::thread::sleep(Duration::from_millis(25));
-                    continue;
+            let Effect::Reap { child, superseded } = exited else {
+                return None;
+            };
+            return match outcome {
+                PollOutcome::Status(status) => Some((Ok(status), superseded)),
+                PollOutcome::Gone(err) => Some((Err(err), superseded)),
+                PollOutcome::KillAndWait(err) => {
+                    reap(child);
+                    Some((Err(err), superseded))
                 }
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => Err(err),
-            };
-            return match step(&mut state, Event::Exited) {
-                Effect::Reap { superseded, .. } => Some((status, superseded)),
-                _ => None,
             };
         }
     }
