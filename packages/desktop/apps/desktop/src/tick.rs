@@ -291,6 +291,7 @@ fn finish_poll_cadence(
     let bseq = tf.host_inbox_mail_seq.load(Ordering::Acquire);
     let pseq = tf.parked_wake_seq.load(Ordering::Acquire);
     tf.cadence.finish(s, now, throttle, decision, pre, app_changed, bg, bseq, pseq, tx);
+    if crate::notifications::has_ready_wait(s) { tf.cadence.request_full_recheck(now, tx); }
 }
 
 fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan {
