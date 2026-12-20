@@ -20,9 +20,14 @@
   over the dimmed session, laid out as `Select` is, with the tabs `Subagents  Shell  Scripts  Terminals` (Scripts
   while the session runs one, Terminals while the server offers them) (`crates/tui/src/subagents/popup.rs`).
   `←`/`→` and `Tab`/`Shift+Tab` switch tabs on every tab, wrapping. Bare `↓` always opens Subagents; the pill and
-  `<leader>down` open their own tab. Subagents lists the whole family as one tree (`subagents/tree.rs`): what works or
-  asks first, `space` folds a branch, typing filters, `ctrl+f` lists the failed rows and `ctrl+a` every row (the same
-  key again goes back). Positive-cost session rows show `$X.XX · ` (muted, or the focused foreground) before the row's status or clock badge, omitted when zero or while armed. `ctrl+d` arms the selected row and says what else works below it; a second `ctrl+d` stops it
+  `<leader>down` open their own tab. The `Subagents` tab counts every agent working below the root (`Subagents 31`).
+  Subagents lists the whole family as one indented tree (`subagents/tree.rs`, no fold triangles or badge spinners; Code
+  Mode script children appear as plain rows under their parent rather than grouped under `</> Script`): what works or
+  asks first, each row keeps its own clock or state, `space` folds a branch (whose badge counts the agents it hides,
+  `N agents`, and the footer switches to `space expand`), the model and variant show whenever the title still keeps up
+  to 24 cells beside them, typing filters, `ctrl+f` lists the failed rows and `ctrl+a` every row (the same key again
+  goes back). Positive-cost session rows show `$X.XX · ` (muted, or the focused foreground) before the row's status or
+  clock badge, omitted when zero or while armed. `ctrl+d` arms the selected row and says what else works below it; a second `ctrl+d` stops it
   and everything below, deepest first. A shell is killed and a script cancelled on the first `ctrl+d`. `esc` clears a
   filter, then closes. The footer band reads `key label`: `ctrl+f failed  ctrl+a all` on the left, the selected row's
   `space fold  ctrl+d stop` on the right. A short list keeps room for six rows on a terminal of 20 rows or more. The
@@ -30,24 +35,33 @@
 - **A subagent's chrome.** A subagent's session has no prompt (`subagents/chrome.rs`). A one-row breadcrumb heads it
   (`Parent › Title` at depth 1, `… › Parent › Title` deeper; the parent clickable; `k/N` among its siblings), and a
   one-row strip stands in the prompt's place between the prompt box's half-cell caps, its bottom cap on the screen's
-  last row: the state (a scanner while it works, `✓ done 0:12`, `✕ failed`, `■ stopped`, `! needs permission`), the
+  last row: the state (a scanner while it works, omitted in Quiet per X06-quiet-transcript, `✓ done 0:12`, `✕ failed`, `■ stopped`, `! needs permission`), the
   model and provider, the root's own footer surface for this session, and `ctrl+d stop  esc back`. `esc` and `↑` go
   to the parent, `←` and `→` to its siblings, and `ctrl+d` twice stops it and what works below it. A dock that asks
   keeps `esc`, and the strip then says `esc reject`.
 - **Keys.** The popup and the child strip use fixed keys: `ctrl+d`, `space`, `←`/`→` and `Tab`/`Shift+Tab`. The native
   client no longer reads the shared keymap's `composer.subagent.*`, `composer.shell.*`, `composer.script.*` and
   `composer.terminal.*` keybind names, so rebinding them changes nothing.
-- **The footer.** One pill for the most pressing work and no key: `⠖ 3 working` while subagents work, else
-  `⠖ 2 scripts`, else `⠖ 1 shell` (`plugins/prompt_footer.rs`). A click opens the popup on its tab. Its spinner and
-  the popup's turn through `SPINNER_FRAMES_LOW`, the usual ten steps one dot row lower, so the glyph sits on the line
-  of the text beside it (`crates/ui/src/motion/spinner.rs`).
+- **The footer.** One pill for the most pressing work and no key, counting every agent working below the session at
+  any depth via `agents_below` / `working_below` (including unloaded subagents counted once through their jobs, while
+  the session route discovers each working direct child's children once): `⠖ 3 agents` while subagents work (in all
+  modes, matching Quiet's live line and the `Subagents` tab), else `⠖ 2 scripts`, else `⠖ 1 shell`
+  (`plugins/prompt_footer.rs`). Because `GET /api/session/active` returns only bare `SessionID`s without `parentID`
+  across all roots, `discover_working` intentionally avoids crawling settled historical children or unknown active
+  sessions on unrelated roots; on a cold attach with `subagent_join=false` and depth ≥ 3 where every intermediate
+  ancestor (`A`, `B`) already settled while a deeper descendant (`C`) still runs without a loaded job under the root,
+  `C` is not counted until an ancestor is synced (note `subagent_join=true` is now the default in local/dev per
+  `#71501`). A click opens the popup on its tab. Its spinner and
+  the popup's use `Living 3×3 + Quiet Ink` on terminals with Kitty placeholder support (X06-quiet-transcript) and fall
+  back to `SPINNER_FRAMES_LOW`, the usual ten steps one dot row lower, so the glyph sits on the line of the text
+  beside it (`crates/ui/src/motion/spinner.rs`).
 - **Asks.** The permission and form docks show the requests of the viewed session and of every session below it, at
   any depth, with `1 of N` and where a request came from (`Explore · Parent › Title`). A request from below adds a
   last choice, `View`, which opens the asker's session and leaves the request waiting (`routes/session/permission.rs`,
   `form.rs`).
 - **The transcript.** A finished subagent's notice reads `✓ Explore: title` (`✕` when it failed, `■` when it stopped)
   (`messages/skill.rs`). The last reply's footer (`Build · model · 1.0s`) waits while the session's subagents still
-  work and will report back (`messages/footer.rs`). At Low verbosity, consecutive delegations fold into one
+  work and will report back (`messages/footer.rs`). At Medium verbosity (classic Low, X06-quiet-transcript), consecutive delegations fold into one
   `→ Launched 3 agents` or `→ Script: 50 agents, 40 llm` line (`grouping.rs`).
 
 The P-APP recordings of the composer and a subagent allow this deviation's cells: `E.13b/*`, `P.1/composer-top` and
