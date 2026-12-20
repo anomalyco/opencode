@@ -75,7 +75,7 @@ fn resolve_server(key: &ServerKey) -> Option<ResolvedServer> {
         }
     }
     let listed = crate::servers::runtime::listed().into_iter().find(|l| !l.signed_out && crate::servers::runtime::same_peer_key(&l.key, key))?;
-    let stamp = endpoint_stamp(crate::servers::runtime::version(), &listed.server.base, listed.server.auth_header().is_some());
+    let stamp = endpoint_stamp(u64::from(listed.attempt.0), &listed.server.base, listed.server.auth_header().is_some());
     let label = if listed.name.is_empty() { crate::servers::runtime::label(key) } else { listed.name };
     Some(ResolvedServer { label, is_local_sidecar: is_local && listed.server.is_local() && !cfg!(target_arch = "wasm32"), server: listed.server, stamp })
 }
@@ -271,8 +271,7 @@ impl PluginSourcesHost for App {
         // server locations (and their configured stdio MCP servers).
         match Tracked::untracked(&self.route) {
             Route::Session { server, id } if same(server) => {
-                let dir = active
-                    .is_sidecar()
+                let dir = same(active)
                     .then(|| {
                         self.session_untracked(id)
                             .map(|s| s.directory.as_str())
