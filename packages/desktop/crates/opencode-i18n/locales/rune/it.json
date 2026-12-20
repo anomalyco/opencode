@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Troppo grande per la visualizzazione qui ({{size}})",
   "rune.search.draft": "Bozza",
   "rune.search.partial": "Risultati parziali durante l’indicizzazione della cronologia",
+  "rune.search.type": "Tipo",
   "rune.send.disconnected": "Non connesso a un server OpenCode",
   "rune.send.failed": "Invio non riuscito",
   "rune.send.nothingSent": "Non è stato inviato nulla",

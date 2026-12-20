@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "크기가 너무 커서 여기에 표시할 수 없습니다 ({{size}})",
   "rune.search.draft": "초안",
   "rune.search.partial": "기록을 색인하는 동안 일부 결과만 표시됩니다",
+  "rune.search.type": "유형",
   "rune.send.disconnected": "OpenCode 서버에 연결되어 있지 않습니다",
   "rune.send.failed": "보내지 못했습니다",
   "rune.send.nothingSent": "아무것도 보내지 않았습니다",

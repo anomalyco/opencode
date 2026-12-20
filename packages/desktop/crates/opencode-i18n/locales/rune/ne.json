@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "यहाँ देखाउन धेरै ठूलो छ ({{size}})",
   "rune.search.draft": "मस्यौदा",
   "rune.search.partial": "इतिहासको अनुक्रमणिका बनाउँदै गर्दा आंशिक नतिजाहरू",
+  "rune.search.type": "प्रकार",
   "rune.send.disconnected": "OpenCode सर्भरमा जडान छैन",
   "rune.send.failed": "पठाउन सकिएन",
   "rune.send.nothingSent": "केही पठाइएन",

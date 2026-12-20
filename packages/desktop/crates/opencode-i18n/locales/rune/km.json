@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "ធំពេកមិនអាចបង្ហាញនៅទីនេះបានទេ ({{size}})",
   "rune.search.draft": "សេចក្ដីព្រាង",
   "rune.search.partial": "លទ្ធផលមួយផ្នែក ខណៈពេលកំពុងបង្កើតលិបិក្រមប្រវត្តិ",
+  "rune.search.type": "ប្រភេទ",
   "rune.send.disconnected": "មិនបានតភ្ជាប់ទៅម៉ាស៊ីនមេ OpenCode ទេ",
   "rune.send.failed": "ការផ្ញើបរាជ័យ",
   "rune.send.nothingSent": "មិនបានផ្ញើអ្វីទេ",

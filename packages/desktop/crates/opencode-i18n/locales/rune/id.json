@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Terlalu besar untuk ditampilkan di sini ({{size}})",
   "rune.search.draft": "Draf",
   "rune.search.partial": "Hasil sementara selama riwayat diindeks",
+  "rune.search.type": "Jenis",
   "rune.send.disconnected": "Tidak terhubung ke server OpenCode",
   "rune.send.failed": "Gagal mengirim",
   "rune.send.nothingSent": "Tidak ada yang terkirim",

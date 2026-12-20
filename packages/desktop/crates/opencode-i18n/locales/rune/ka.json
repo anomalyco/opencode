@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "აქ საჩვენებლად ზედმეტად დიდია ({{size}})",
   "rune.search.draft": "მონახაზი",
   "rune.search.partial": "ისტორიის ინდექსირებისას ნაჩვენებია ნაწილობრივი შედეგები",
+  "rune.search.type": "ტიპი",
   "rune.send.disconnected": "OpenCode სერვერთან კავშირი არ არის",
   "rune.send.failed": "გაგზავნა ვერ მოხერხდა",
   "rune.send.nothingSent": "არაფერი გაიგზავნა",

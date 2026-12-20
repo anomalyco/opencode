@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "برای نمایش در اینجا بیش از حد بزرگ است ({{size}})",
   "rune.search.draft": "پیش‌نویس",
   "rune.search.partial": "تا پایان نمایه‌سازی سابقه، نتایج ناقص‌اند",
+  "rune.search.type": "نوع",
   "rune.send.disconnected": "به سرور OpenCode وصل نیست",
   "rune.send.failed": "ارسال ناموفق بود",
   "rune.send.nothingSent": "چیزی ارسال نشد",

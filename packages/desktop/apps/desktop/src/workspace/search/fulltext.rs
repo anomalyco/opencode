@@ -89,7 +89,10 @@ impl FulltextHost for App {
 
     fn surface_query(&self, which: Surface) -> &str {
         match which {
-            Surface::Palette if self.kernel.slots.get(&crate::switcher::SWITCHER).is_open() && self.kernel.slots.get(&crate::switcher::SWITCHER).mode != crate::switcher::SwitcherMode::Commands => {
+            Surface::Palette
+                if self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
+                    && !matches!(self.kernel.slots.get(&crate::switcher::SWITCHER).mode, crate::switcher::SwitcherMode::Commands | crate::switcher::SwitcherMode::QuickOpen) =>
+            {
                 self.kernel.slots.get(&crate::switcher::SWITCHER).query()
             }
             Surface::Home if self.home_search_open() => self.search.text.as_str(),

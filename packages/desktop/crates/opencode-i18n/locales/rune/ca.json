@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Massa gran per mostrar-ho aquí ({{size}})",
   "rune.search.draft": "Esborrany",
   "rune.search.partial": "Resultats parcials mentre s’indexa l’historial",
+  "rune.search.type": "Tipus",
   "rune.send.disconnected": "No hi ha connexió amb cap servidor d'OpenCode",
   "rune.send.failed": "No s'ha pogut enviar",
   "rune.send.nothingSent": "No s'ha enviat res",

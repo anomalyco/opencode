@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Quá lớn để hiển thị ở đây ({{size}})",
   "rune.search.draft": "Bản nháp",
   "rune.search.partial": "Kết quả chưa đầy đủ trong khi lập chỉ mục lịch sử",
+  "rune.search.type": "Loại",
   "rune.send.disconnected": "Chưa kết nối với máy chủ OpenCode",
   "rune.send.failed": "Gửi thất bại",
   "rune.send.nothingSent": "Chưa gửi gì",

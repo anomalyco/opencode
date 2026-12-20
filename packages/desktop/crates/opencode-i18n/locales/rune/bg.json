@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Твърде голямо за показване тук ({{size}})",
   "rune.search.draft": "Чернова",
   "rune.search.partial": "Частични резултати, докато историята се индексира",
+  "rune.search.type": "Тип",
   "rune.send.disconnected": "Няма връзка със сървър на OpenCode",
   "rune.send.failed": "Изпращането не успя",
   "rune.send.nothingSent": "Нищо не е изпратено",

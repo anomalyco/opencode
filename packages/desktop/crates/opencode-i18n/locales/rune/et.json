@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Siin kuvamiseks liiga suur ({{size}})",
   "rune.search.draft": "Mustand",
   "rune.search.partial": "Ajaloo indekseerimise ajal kuvatakse osalised tulemused",
+  "rune.search.type": "Tüüp",
   "rune.send.disconnected": "Puudub ühendus OpenCode’i serveriga",
   "rune.send.failed": "Saatmine nurjus",
   "rune.send.nothingSent": "Midagi ei saadetud",

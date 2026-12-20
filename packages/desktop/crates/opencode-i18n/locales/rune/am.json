@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "እዚህ ለማሳየት በጣም ትልቅ ነው ({{size}})",
   "rune.search.draft": "ረቂቅ",
   "rune.search.partial": "ታሪኩ በመጠቆም ላይ እያለ ከፊል ውጤቶች",
+  "rune.search.type": "ዓይነት",
   "rune.send.disconnected": "ከOpenCode አገልጋይ ጋር አልተገናኘም",
   "rune.send.failed": "መላክ አልተሳካም",
   "rune.send.nothingSent": "ምንም አልተላከም",

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "الحجم أكبر من أن يُعرض هنا ({{size}})",
   "rune.search.draft": "مسودة",
   "rune.search.partial": "نتائج جزئية أثناء فهرسة السجل",
+  "rune.search.type": "النوع",
   "rune.send.disconnected": "غير متصل بخادم OpenCode",
   "rune.send.failed": "فشل الإرسال",
   "rune.send.nothingSent": "لم يُرسل شيء",

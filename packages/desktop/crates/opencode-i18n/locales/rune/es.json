@@ -300,6 +300,7 @@
   "rune.scale.tooLarge": "Demasiado grande para mostrarlo aquí ({{size}})",
   "rune.search.draft": "Borrador",
   "rune.search.partial": "Resultados parciales mientras se indexa el historial",
+  "rune.search.type": "Tipo",
   "rune.sections.clearSelection": "Limpiar selección",
   "rune.sections.close": "Cerrar {{count}} pestañas",
   "rune.sections.closeAll.many": "Cerrar las {{count}} pestañas",

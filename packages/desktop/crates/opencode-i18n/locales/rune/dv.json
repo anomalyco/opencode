@@ -73,6 +73,7 @@
   "rune.scale.tooLarge": "މިތަނުގައި ދައްކާލަން ވަރަށް ބޮޑު ({{size}})",
   "rune.search.draft": "ޑްރާފްޓް",
   "rune.search.partial": "ހިސްޓްރީ އިންޑެކްސް ކުރަނީ؛ މިއީ ބައެއް ނަތީޖާތައް",
+  "rune.search.type": "ބާވަތް",
   "rune.send.disconnected": "OpenCode ސަރވަރަކާ ގުޅިފައެއް ނުވޭ",
   "rune.send.failed": "ފޮނުވުން ނާކާމިޔާބުވެއްޖެ",
   "rune.send.nothingSent": "އެއްވެސް އެއްޗެއް ނުފޮނުވޭ",

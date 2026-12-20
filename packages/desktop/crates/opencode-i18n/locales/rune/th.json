@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "ใหญ่เกินกว่าจะแสดงที่นี่ ({{size}})",
   "rune.search.draft": "แบบร่าง",
   "rune.search.partial": "แสดงผลลัพธ์บางส่วนขณะจัดทำดัชนีประวัติ",
+  "rune.search.type": "ประเภท",
   "rune.send.disconnected": "ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ OpenCode",
   "rune.send.failed": "ส่งไม่สำเร็จ",
   "rune.send.nothingSent": "ไม่ได้ส่งอะไรเลย",

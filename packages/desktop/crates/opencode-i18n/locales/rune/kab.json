@@ -437,6 +437,7 @@
   "rune.scale.tooLarge": "Meqqer aṭas, ur nezmir ara ad t-id-nesken dagi ({{size}})",
   "rune.search.draft": "Arewway",
   "rune.search.partial": "Igmaḍ ur mmiden ara imi asmiter n umazray mazal ur ifukk ara",
+  "rune.search.type": "Anaw",
   "rune.sections.addTo": "Rnu ɣer tgezmi",
   "rune.sections.clearSelection": "Sfeḍ tafrayt",
   "rune.sections.close": "Mdel {{count}} n yiccaren",

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Завеликий обсяг для показу тут ({{size}})",
   "rune.search.draft": "Чернетка",
   "rune.search.partial": "Поки історія індексується, показано частину результатів",
+  "rune.search.type": "Тип",
   "rune.send.disconnected": "Немає підключення до сервера OpenCode",
   "rune.send.failed": "Не вдалося надіслати",
   "rune.send.nothingSent": "Нічого не надіслано",

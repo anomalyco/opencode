@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Te groot om hier weer te geven ({{size}})",
   "rune.search.draft": "Concept",
   "rune.search.partial": "Gedeeltelijke resultaten tijdens het indexeren van de geschiedenis",
+  "rune.search.type": "Type",
   "rune.send.disconnected": "Niet verbonden met een OpenCode-server",
   "rune.send.failed": "Versturen mislukt",
   "rune.send.nothingSent": "Er is niets verstuurd",

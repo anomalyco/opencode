@@ -444,6 +444,7 @@
   "rune.scale.tooLarge": "Too large to display here ({{size}})",
   "rune.search.draft": "Draft",
   "rune.search.partial": "Partial results while history is being indexed",
+  "rune.search.type": "Type",
   "rune.sections.addTo": "Add to section",
   "rune.sections.clearSelection": "Clear selection",
   "rune.sections.close": "Close {{count}} tabs",

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Túl nagy az itteni megjelenítéshez ({{size}})",
   "rune.search.draft": "Piszkozat",
   "rune.search.partial": "Részleges találatok az előzmények indexelése közben",
+  "rune.search.type": "Típus",
   "rune.send.disconnected": "Nincs kapcsolat OpenCode-kiszolgálóval",
   "rune.send.failed": "A küldés nem sikerült",
   "rune.send.nothingSent": "Semmi sem lett elküldve",

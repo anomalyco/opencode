@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "یہاں دکھانے کے لیے بہت بڑا ہے ({{size}})",
   "rune.search.draft": "مسودہ",
   "rune.search.partial": "تاریخ کا اشاریہ بن رہا ہے؛ نتائج ابھی نامکمل ہیں",
+  "rune.search.type": "قسم",
   "rune.send.disconnected": "OpenCode سرور سے منسلک نہیں",
   "rune.send.failed": "بھیجنا ناکام رہا",
   "rune.send.nothingSent": "کچھ نہیں بھیجا گیا",

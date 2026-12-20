@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "ໃຫຍ່ເກີນໄປທີ່ຈະສະແດງຢູ່ນີ້ ({{size}})",
   "rune.search.draft": "ສະບັບຮ່າງ",
   "rune.search.partial": "ຜົນບາງສ່ວນໃນຂະນະທີ່ສ້າງດັດຊະນີປະຫວັດ",
+  "rune.search.type": "ປະເພດ",
   "rune.send.disconnected": "ບໍ່ໄດ້ເຊື່ອມຕໍ່ກັບເຊີບເວີ OpenCode",
   "rune.send.failed": "ສົ່ງບໍ່ສຳເລັດ",
   "rune.send.nothingSent": "ບໍ່ໄດ້ສົ່ງຫຍັງເລີຍ",

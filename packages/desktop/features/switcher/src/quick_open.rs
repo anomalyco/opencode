@@ -1,7 +1,7 @@
 //! ⌘O, Quick Open (`DialogSessionSearch projects`, `shell/commands/session-search.tsx`): the
-//! session search with projects ahead of its sessions. Without a query it lists the projects
-//! this client used last; with one, every project the servers know whose name or folder holds
-//! it. Choosing a project starts a new session there.
+//! search dialog's Projects tab. It lists every project the servers know, the ones this client
+//! used first, most recent first; with a query, each one whose name or folder holds it. Choosing
+//! a project starts a new session there.
 
 use opencode_i18n::t;
 use opencode_kit::model::Project;
@@ -13,8 +13,6 @@ use rune::{KeyEvent, Tx};
 use crate::entries::{Action, Entry};
 use crate::{SwitcherHost, SwitcherMode, close_with_tx, open_with_tx, servers};
 
-/// `RECENT_PROJECT_LIMIT`: the projects an empty query lists.
-pub const RECENT_PROJECTS: usize = 5;
 
 /// Opens the palette as Quick Open.
 pub fn open_quick_open(host: &mut dyn SwitcherHost, tx: &mut Tx) {
@@ -39,18 +37,15 @@ pub(crate) fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
 }
 
 enum Filter<'a> {
-    Recent,
     All,
     Query { query: LowerQuery<'a>, crosses_sep: bool },
 }
 
-/// The project rows for `q`, every server's: the first few used ones, or each one that matches.
+/// The project rows for `q`, every server's: this client's used ones first, most recent first,
+/// then the others; each one that matches once something is typed.
 pub(crate) fn projects(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
-    let typed = !q.is_empty();
     let trimmed = q.trim();
-    let filter = if !typed {
-        Filter::Recent
-    } else if trimmed.is_empty() {
+    let filter = if trimmed.is_empty() {
         Filter::All
     } else {
         // `palette.session.location` joins `<directory>` and `<server>` with `" · "` (plus bidi
@@ -65,14 +60,9 @@ pub(crate) fn projects(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let own_tag = servers::own_tag(host);
     let (used, other) = host.listed_projects();
     let mut out = Vec::new();
-    let own_iter = used.into_iter().chain(other.into_iter().filter(|_| typed));
-    push_projects(&mut out, &own, own_tag.as_deref(), own_iter, &filter);
+    push_projects(&mut out, &own, own_tag.as_deref(), used.into_iter().chain(other), &filter);
     for r in &host.switcher().remotes {
-        if !typed && out.len() >= RECENT_PROJECTS {
-            break;
-        }
-        let listed = r.used.iter().chain(r.other.iter().filter(|_| typed));
-        push_projects(&mut out, &r.server, r.tag.as_deref(), listed, &filter);
+        push_projects(&mut out, &r.server, r.tag.as_deref(), r.used.iter().chain(r.other.iter()), &filter);
     }
     out
 }
@@ -85,10 +75,6 @@ fn push_projects<'a>(
     filter: &Filter<'_>,
 ) {
     match filter {
-        Filter::Recent => {
-            let remain = RECENT_PROJECTS.saturating_sub(out.len());
-            out.extend(projects.take(remain).map(|p| entry(server, tag, p, None)));
-        }
         Filter::All => out.extend(projects.map(|p| entry(server, tag, p, None))),
         Filter::Query { query, crosses_sep } => {
             let tag_matches = tag.is_some_and(|t| query.matches(t));
@@ -110,7 +96,7 @@ fn push_projects<'a>(
     }
 }
 
-fn title_str(p: &Project) -> &str {
+pub(crate) fn title_str(p: &Project) -> &str {
     if !p.name.is_empty() {
         return &p.name;
     }

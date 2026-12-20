@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Liian suuri näytettäväksi tässä ({{size}})",
   "rune.search.draft": "Luonnos",
   "rune.search.partial": "Tulokset ovat osittaisia, kunnes historia on indeksoitu",
+  "rune.search.type": "Tyyppi",
   "rune.send.disconnected": "Ei yhteyttä OpenCode-palvelimeen",
   "rune.send.failed": "Lähetys epäonnistui",
   "rune.send.nothingSent": "Mitään ei lähetetty",

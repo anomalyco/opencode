@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Per didelis rodyti čia ({{size}})",
   "rune.search.draft": "Juodraštis",
   "rune.search.partial": "Kol indeksuojama istorija, rodomi daliniai rezultatai",
+  "rune.search.type": "Tipas",
   "rune.send.disconnected": "Neprisijungta prie OpenCode serverio",
   "rune.send.failed": "Nepavyko išsiųsti",
   "rune.send.nothingSent": "Nieko neišsiųsta",

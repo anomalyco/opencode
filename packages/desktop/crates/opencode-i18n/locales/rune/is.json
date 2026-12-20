@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Of stórt til að birta hér ({{size}})",
   "rune.search.draft": "Drög",
   "rune.search.partial": "Niðurstöður eru ófullkomnar meðan saga er skráð í atriðaskrá",
+  "rune.search.type": "Tegund",
   "rune.send.disconnected": "Ekki tengt við OpenCode-netþjón",
   "rune.send.failed": "Ekki tókst að senda",
   "rune.send.nothingSent": "Ekkert var sent",

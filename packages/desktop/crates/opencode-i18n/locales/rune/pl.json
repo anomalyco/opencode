@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Za duże, by wyświetlić tutaj ({{size}})",
   "rune.search.draft": "Wersja robocza",
   "rune.search.partial": "Wyniki częściowe podczas indeksowania historii",
+  "rune.search.type": "Typ",
   "rune.send.disconnected": "Brak połączenia z serwerem OpenCode",
   "rune.send.failed": "Nie udało się wysłać",
   "rune.send.nothingSent": "Nic nie zostało wysłane",

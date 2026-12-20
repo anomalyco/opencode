@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Preveliko za prikaz ovdje ({{size}})",
   "rune.search.draft": "Nacrt",
   "rune.search.partial": "Djelimični rezultati dok se historija indeksira",
+  "rune.search.type": "Vrsta",
   "rune.send.disconnected": "Nema veze s OpenCode serverem",
   "rune.send.failed": "Slanje nije uspjelo",
   "rune.send.nothingSent": "Ništa nije poslano",

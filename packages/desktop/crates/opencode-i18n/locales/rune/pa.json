@@ -185,6 +185,7 @@
   "rune.scale.tooLarge": "ایتھے وکھان لئی بہت وڈا اے ({{size}})",
   "rune.search.draft": "ڈرافٹ",
   "rune.search.partial": "ہسٹری انڈیکس ہون دوران جزوی نتیجے",
+  "rune.search.type": "قسم",
   "rune.send.disconnected": "OpenCode سرور نال جڑیا نئیں",
   "rune.send.failed": "بھیجنا ناکام ہویا",
   "rune.send.nothingSent": "کجھ نئیں بھیجیا گیا",

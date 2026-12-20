@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Příliš velké pro zobrazení zde ({{size}})",
   "rune.search.draft": "Koncept",
   "rune.search.partial": "Dílčí výsledky během indexování historie",
+  "rune.search.type": "Typ",
   "rune.send.disconnected": "Bez připojení k serveru OpenCode",
   "rune.send.failed": "Odeslání selhalo",
   "rune.send.nothingSent": "Nic nebylo odesláno",

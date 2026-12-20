@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Bu yerda koʻrsatish uchun juda katta ({{size}})",
   "rune.search.draft": "Qoralama",
   "rune.search.partial": "Tarix indekslanmoqda; natijalar hozircha to‘liq emas",
+  "rune.search.type": "Turi",
   "rune.send.disconnected": "OpenCode serveriga ulanmagan",
   "rune.send.failed": "Yuborib bo‘lmadi",
   "rune.send.nothingSent": "Hech narsa yuborilmadi",

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "גדול מדי להצגה כאן ({{size}})",
   "rune.search.draft": "טיוטה",
   "rune.search.partial": "תוצאות חלקיות בזמן יצירת האינדקס של ההיסטוריה",
+  "rune.search.type": "סוג",
   "rune.send.disconnected": "אין חיבור לשרת OpenCode",
   "rune.send.failed": "השליחה נכשלה",
   "rune.send.nothingSent": "שום דבר לא נשלח",

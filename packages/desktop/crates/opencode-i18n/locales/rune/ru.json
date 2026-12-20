@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Слишком большой объём для показа здесь ({{size}})",
   "rune.search.draft": "Черновик",
   "rune.search.partial": "Пока история индексируется, показана часть результатов",
+  "rune.search.type": "Тип",
   "rune.send.disconnected": "Нет подключения к серверу OpenCode",
   "rune.send.failed": "Не удалось отправить",
   "rune.send.nothingSent": "Ничего не отправлено",

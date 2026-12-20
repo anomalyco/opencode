@@ -52,6 +52,7 @@
   "rune.scale.tooLarge": "ནཱ་ལུ་སྟོན་ནི་ལུ་སྦོམ་དྲགས་པས། ({{size}})",
   "rune.search.draft": "ཟིན་བྲིས།",
   "rune.search.partial": "ལོ་རྒྱུས་ཀྱི་དཀར་ཆག་བཟོ་བའི་སྐབས་ཀྱི་གྲུབ་འབྲས་ཆ་ཤས།",
+  "rune.search.type": "དབྱེ་བ",
   "rune.send.retry": "བསྐྱར་དུ་ཚོད་ལྟ་",
   "rune.session.chip.copyId": "ལཱ་ཡུན་གྱི་ཨའི་ཌི་འདྲ་བཤུས་འབད།",
   "rune.session.header.openParent": "{{title}} ཁ་ཕྱེ།",
