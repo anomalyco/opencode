@@ -359,6 +359,25 @@ describe("AutomationTools", () => {
     }),
   )
 
+  it.effect("rejects an update with no recognized field instead of reporting success", () =>
+    Effect.gen(function* () {
+      const { registry, rows, service } = yield* setup()
+      yield* run(registry, "automation_create", {
+        name: "x",
+        trigger: { type: "every", every: "1 hour" },
+        action: { type: "prompt", prompt: "ping" },
+      })
+      const update = spyOn(service, "update")
+      // `prompt` is not an update field: it belongs under action, and dropping it must not look like a successful edit.
+      expect(yield* call(registry, "automation_update", { id: "aut_1", prompt: "new text" })).toMatchObject({
+        content: [{ type: "text", text: expect.stringContaining("No update fields") }],
+        metadata: { error: true },
+      })
+      expect(update).not.toHaveBeenCalled()
+      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ name: "x" })
+    }),
+  )
+
   it.effect("puts each automation's id, trigger, status, next run, action and creator in text", () =>
     Effect.gen(function* () {
       const { registry } = yield* setup()

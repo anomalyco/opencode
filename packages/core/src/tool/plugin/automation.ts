@@ -112,11 +112,18 @@ export const Plugin = {
           output: View,
           options: { namespace: "automation", codemode: true },
           execute: ({ id, ...changes }, context) =>
-            owned(id, context.sessionID).pipe(
-              Effect.andThen(automations.update({ id, ...changes }, Permission.invocation(context))),
-              Effect.map(changed("Updated")),
-              Effect.mapError(failure),
-            ),
+            Effect.gen(function* () {
+              yield* owned(id, context.sessionID)
+              // Unknown keys are stripped by the input schema, so an empty remainder must fail instead of
+              // writing the automation unchanged and reporting success. Ownership resolves first so a
+              // foreign or missing ID still reports NotFound.
+              if (Object.values(changes).every((value) => value === undefined))
+                return yield* new ToolFailure({
+                  message:
+                    "No update fields provided. Pass at least one of: name, trigger, action, expires, timeout, state.",
+                })
+              return yield* automations.update({ id, ...changes }, Permission.invocation(context))
+            }).pipe(Effect.map(changed("Updated")), Effect.mapError(failure)),
         })
         editor.add({
           name: "list",
