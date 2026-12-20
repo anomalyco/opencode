@@ -727,7 +727,12 @@ where
                 BackendOutcome::Unavailable { .. } => Vec::new(),
             }
         } else if !primary_bus {
-            secret_tool_fallback().into_iter().collect()
+            let mut out = Vec::new();
+            if let Some(mut fallback) = secret_tool_fallback() {
+                out.push(fallback);
+                zeroize_bytes(&mut fallback);
+            }
+            out
         } else {
             Vec::new()
         };
