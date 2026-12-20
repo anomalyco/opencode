@@ -13,6 +13,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::net::Shutdown;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -109,6 +111,12 @@ const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(5);
 /// Minimum delay before retrying a deferred wake connect after a failure (e.g. FD exhaustion or a
 /// saturated listen backlog).
 const WAKE_RETRY_BACKOFF: Duration = Duration::from_millis(250);
+
+/// Maximum time to wait for a user answer to a single askpass prompt.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Fallback `peer_disconnected` poll interval when an event-driven EOF watcher is unavailable.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 struct PendingWake {
     shared: Arc<Shared>,
@@ -292,7 +300,7 @@ fn stop(shared: Arc<Shared>, listener: Arc<TcpListener>, addr: SocketAddr) -> Op
     if shared.closed.swap(true, Ordering::AcqRel) {
         return None;
     }
-    shared.answered.notify_all();
+    notify_waiters(&shared);
     let pending = try_wake(shared, listener, addr)?;
     let next_retry = pending.next_retry;
     enqueue_pending_wake(pending);
@@ -312,7 +320,7 @@ fn defer_stop(
     if shared.closed.swap(true, Ordering::AcqRel) {
         return;
     }
-    shared.answered.notify_all();
+    notify_waiters(&shared);
     if !addr.ip().is_loopback() || shared.exited.load(Ordering::Acquire) {
         drop(listener);
         return;
@@ -489,6 +497,13 @@ fn push_locked<T>(list: &Mutex<Vec<T>>, item: T) {
     items.push(item);
 }
 
+/// Synchronizes an atomic wake flag (`closed` or `peer_gone`) with `wait`'s `Condvar` check by
+/// taking and releasing `shared.answers` before notifying `shared.answered`.
+fn notify_waiters(shared: &Shared) {
+    drop(shared.answers.lock());
+    shared.answered.notify_all();
+}
+
 /// Marks `serve` as exited on both normal return and unwind.
 struct ExitGuard<'a>(&'a AtomicBool);
 
@@ -549,10 +564,7 @@ fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune
             text: v["text"].as_str().unwrap_or_default().to_owned(),
             confirm: v["confirm"].as_bool().unwrap_or(false),
         });
-        let nonblocking = stream.set_nonblocking(true).is_ok();
-        let answer = wait(shared, &id, nonblocking.then_some(&stream));
-        let blocking_ok = !nonblocking || stream.set_nonblocking(false).is_ok();
-        if blocking_ok && let Some(value) = answer {
+        if let Some(value) = wait(shared, &id, &stream) {
             let mut stream = stream;
             stream
                 .write_all(format!("{}\n", serde_json::json!({ "value": value })).as_bytes())
@@ -582,19 +594,140 @@ fn peer_disconnected(stream: &TcpStream) -> bool {
     }
 }
 
-fn wait(shared: &Shared, id: &str, stream: Option<&TcpStream>) -> Option<String> {
+/// Marks the wait finished and shuts down the read half on normal return or unwind so the scoped
+/// EOF watcher unblocks before `std::thread::scope` joins it.
+#[cfg(unix)]
+struct WatcherGuard<'a> {
+    done: &'a AtomicBool,
+    stream: &'a TcpStream,
+}
+
+#[cfg(unix)]
+impl Drop for WatcherGuard<'_> {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        self.stream.shutdown(Shutdown::Read).ok();
+    }
+}
+
+#[cfg(unix)]
+fn clone_blocking_reader(stream: &TcpStream) -> Option<TcpStream> {
+    let eof = stream.try_clone().ok()?;
+    eof.set_nonblocking(false).ok()?;
+    eof.set_read_timeout(None).ok()?;
+    Some(eof)
+}
+
+/// Blocks on `stream` until the askpass helper closes or resets its connection, then wakes `wait`.
+#[cfg(unix)]
+fn watch_peer_eof(
+    mut stream: TcpStream,
+    shared: &Shared,
+    done: &AtomicBool,
+    peer_gone: &AtomicBool,
+) {
+    let mut buf = [0u8; 64];
+    while !done.load(Ordering::Acquire) {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    if !done.load(Ordering::Acquire) {
+        peer_gone.store(true, Ordering::Release);
+        notify_waiters(shared);
+    }
+}
+
+#[cfg(unix)]
+fn wait(shared: &Shared, id: &str, stream: &TcpStream) -> Option<String> {
     let started = Instant::now();
+    let Some(eof) = clone_blocking_reader(stream) else {
+        return wait_polling(shared, id, stream, started);
+    };
+    let done = AtomicBool::new(false);
+    let peer_gone = AtomicBool::new(false);
+    let done_ref = &done;
+    let peer_gone_ref = &peer_gone;
+    std::thread::scope(|scope| {
+        if std::thread::Builder::new()
+            .name("askpass-eof".into())
+            .spawn_scoped(scope, move || {
+                watch_peer_eof(eof, shared, done_ref, peer_gone_ref);
+            })
+            .is_err()
+        {
+            return wait_polling(shared, id, stream, started);
+        }
+        let _guard = WatcherGuard { done: done_ref, stream };
+        wait_until_answered(shared, id, started, peer_gone_ref)
+    })
+}
+
+#[cfg(not(unix))]
+fn wait(shared: &Shared, id: &str, stream: &TcpStream) -> Option<String> {
+    // Winsock2 `shutdown(SD_RECEIVE | SD_BOTH)` and closing a duplicated handle do not unblock a
+    // pending synchronous `recv` while the peer holds the socket open, so under
+    // `#![forbid(unsafe_code)]` a scoped blocking reader could stall `serve` (and a detached
+    // reader could linger until `PROMPT_TIMEOUT`). Keep the bounded poll on non-Unix targets.
+    wait_polling(shared, id, stream, Instant::now())
+}
+
+#[cfg(unix)]
+fn wait_until_answered(
+    shared: &Shared,
+    id: &str,
+    started: Instant,
+    peer_gone: &AtomicBool,
+) -> Option<String> {
     let mut answers = shared.answers.lock().ok()?;
-    while !shared.closed.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(300) {
+    while !shared.closed.load(Ordering::Acquire) {
+        if let Some(at) = answers.iter().position(|(p, _)| p == id) {
+            return answers.remove(at).1;
+        }
+        if peer_gone.load(Ordering::Acquire) {
+            return None;
+        }
+        let remaining = PROMPT_TIMEOUT.checked_sub(started.elapsed()).filter(|d| !d.is_zero())?;
+        answers = shared.answered.wait_timeout(answers, remaining).ok()?.0;
+    }
+    None
+}
+
+fn wait_polling(
+    shared: &Shared,
+    id: &str,
+    stream: &TcpStream,
+    started: Instant,
+) -> Option<String> {
+    let nonblocking = stream.set_nonblocking(true).is_ok();
+    let answer = wait_polling_loop(shared, id, started, nonblocking.then_some(stream));
+    if nonblocking && stream.set_nonblocking(false).is_err() {
+        return None;
+    }
+    answer
+}
+
+fn wait_polling_loop(
+    shared: &Shared,
+    id: &str,
+    started: Instant,
+    stream: Option<&TcpStream>,
+) -> Option<String> {
+    let mut answers = shared.answers.lock().ok()?;
+    while !shared.closed.load(Ordering::Acquire) {
         if let Some(at) = answers.iter().position(|(p, _)| p == id) {
             return answers.remove(at).1;
         }
         if stream.is_some_and(peer_disconnected) {
             return None;
         }
+        let remaining = PROMPT_TIMEOUT.checked_sub(started.elapsed()).filter(|d| !d.is_zero())?;
         answers = shared
             .answered
-            .wait_timeout(answers, Duration::from_millis(100))
+            .wait_timeout(answers, remaining.min(POLL_INTERVAL))
             .ok()?
             .0;
     }
