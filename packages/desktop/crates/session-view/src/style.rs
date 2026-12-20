@@ -144,6 +144,7 @@ pub(crate) struct MarkdownExtras<'a> {
     pub code_wrap: CodeWrap,
     pub link_opts: MarkdownLinkOpts,
     pub selectable: bool,
+    pub streaming: bool,
 }
 
 fn clear_code_links_cache_on_rest() {
@@ -246,6 +247,8 @@ struct MarkdownCoreSpec<'a> {
     code_index_offset: usize,
     source_key: Option<u64>,
     selectable: bool,
+    streaming: bool,
+    code_blocks_ver: u64,
 }
 
 #[inline(never)]
@@ -269,6 +272,7 @@ fn apply_markdown_core(pal: &Pal, md: Markdown, style: MarkdownStyle, spec: Mark
             crate::scroller::device_scale().to_bits(),
             spec.code_index_offset,
             spec.source_key,
+            (spec.code_blocks_ver, spec.code_blocks_ver != 0 && spec.streaming),
         ))
 }
 
@@ -347,7 +351,7 @@ fn on_md_link_secondary(
 
 struct CodeFrameSpec {
     pal: Pal, copied: Rc<[String]>, wrap_default: bool, wrap_scope: Rc<str>,
-    overflow_frame: Option<Rc<str>>, code_index_offset: usize, code_source: Option<wrap::CodeSourceRef>,
+    overflow_frame: Option<Rc<str>>, code_index_offset: usize, code_source: Option<wrap::CodeSourceRef>, streaming: bool,
 }
 
 struct LinkWireSpec {
@@ -361,7 +365,9 @@ struct SecondaryLinkSpec {
 struct MarkdownWireHooks<'a> {
     code_frame: &'a dyn Fn(Markdown, CodeFrameSpec) -> Markdown,
     on_link: &'a dyn Fn(Markdown, LinkWireSpec) -> Markdown,
-    diagram_frame: &'a dyn Fn(Markdown, Pal, Rc<MarkdownStyle>) -> Markdown,
+    diagram_frame: &'a dyn Fn(Markdown, Pal, Rc<MarkdownStyle>, Rc<str>, usize, bool) -> Markdown,
+    diff_frame: Option<&'a dyn Fn(Markdown, Pal, Rc<str>, bool) -> Markdown>,
+    code_blocks_ver: u64,
     link_help: outline::LinkHelpFns,
     on_link_secondary: &'a dyn Fn(Markdown, SecondaryLinkSpec) -> Markdown,
     on_link_hover: &'a dyn Fn(Markdown) -> Markdown,
@@ -373,7 +379,7 @@ fn configure_markdown_inner(
 ) -> Markdown {
     let MarkdownExtras {
         style, highlights, copied, tips, has_session_refs, may_have_links, has_fence,
-        code_links, code_wrap, link_opts, selectable,
+        code_links, code_wrap, link_opts, selectable, streaming,
     } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
@@ -382,22 +388,27 @@ fn configure_markdown_inner(
     let CodeWrap { default: wrap_default, scope: wrap_scope, overrides: wrap_overrides, overflow_frame, source: code_source } = code_wrap;
     let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
     let source_key = code_source.as_ref().map(wrap::CodeSourceRef::frame_key);
-    let mut md = apply_markdown_core(&pal, md, style, MarkdownCoreSpec { copied: &copied, wrap_scope: &wrap_scope, overflow_frame: overflow_frame.as_deref(), wrap_default, code_index_offset, source_key, selectable });
+    let cbv = hooks.code_blocks_ver;
+    let mut md = apply_markdown_core(&pal, md, style, MarkdownCoreSpec { copied: &copied, wrap_scope: &wrap_scope, overflow_frame: overflow_frame.as_deref(), wrap_default, code_index_offset, source_key, selectable, streaming, code_blocks_ver: cbv });
     if !highlights.is_empty() {
         md = md.highlights(highlights.iter().cloned());
     }
     md = (hooks.code_frame)(md, CodeFrameSpec {
-        pal, copied, wrap_default, wrap_scope: Rc::clone(&wrap_scope), overflow_frame, code_index_offset, code_source,
+        pal, copied, wrap_default, wrap_scope: Rc::clone(&wrap_scope), overflow_frame, code_index_offset, code_source, streaming,
     })
     .on_link_key((check_can_open_session, instant_external, code_key));
     md = (hooks.on_link)(md, LinkWireSpec {
         check_can_open_session, instant_external, code_links: code_links.as_ref().map(Rc::clone),
     });
     if let Some(full) = full {
-        md = (hooks.diagram_frame)(md, pal, full).diagram_frame_key((
+        md = (hooks.diagram_frame)(md, pal, full, Rc::clone(&wrap_scope), code_index_offset, streaming).diagram_frame_key((
             pal.theme, pal.generation, pal.dark, pal.forced, pal.readable,
             opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::diagram::shown_id(),
+            cbv, (cbv != 0).then_some((&wrap_scope, code_index_offset, streaming)),
         ));
+    }
+    if let Some(diff_frame) = hooks.diff_frame {
+        md = diff_frame(md, pal, Rc::clone(&wrap_scope), streaming);
     }
     if may_have_links || code_links.is_some() || !tips.is_empty() {
         md = outline::apply_markdown_link_help(md, code_links.as_ref(), code_key, tips, hooks.link_help);
@@ -417,9 +428,12 @@ fn configure_markdown_inner(
 fn configure_markdown_offset<S: TimelineHost>(
     p: &Pal, md: Markdown, extras: MarkdownExtras<'_>, code_index_offset: usize,
 ) -> Markdown {
+    let diff_hook = |md: Markdown, pal: Pal, scope: Rc<str>, streaming: bool| {
+        md.diff_frame(move |card, d| wrap::diff_card::<S>(&pal, card, d, &scope, streaming))
+    };
     configure_markdown_inner(p, md, extras, code_index_offset, &MarkdownWireHooks {
         code_frame: &|md, c| md.code_frame(move |card, block| {
-            wrap::code_card::<S>(&c.pal, card, block, &c.copied, c.wrap_default, &c.wrap_scope, c.overflow_frame.as_deref(), c.code_index_offset, c.code_source.as_ref())
+            wrap::code_card::<S>(&c.pal, card, block, &c.copied, c.wrap_default, &c.wrap_scope, c.overflow_frame.as_deref(), c.code_index_offset, c.code_source.as_ref(), c.streaming)
         }),
         on_link: &|md, l| if l.code_links.is_none() && !l.check_can_open_session && !l.instant_external {
             md.on_link_tx(|s: &mut S, url: &str, tx: &mut Tx| on_md_link(s, url, false, false, None, tx))
@@ -428,7 +442,9 @@ fn configure_markdown_offset<S: TimelineHost>(
                 on_md_link(s, url, l.check_can_open_session, l.instant_external, l.code_links.as_deref(), tx);
             })
         },
-        diagram_frame: &|md, pal, full| md.diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full)),
+        diagram_frame: &|md, pal, full, scope, off, streaming| md.diagram_frame(move |card, d| crate::diagram::frame_scoped::<S>(&pal, card, d, &full, &scope, off, streaming)),
+        diff_frame: if S::has_diff_code_blocks() { Some(&diff_hook as &dyn Fn(Markdown, Pal, Rc<str>, bool) -> Markdown) } else { None },
+        code_blocks_ver: S::active_code_blocks_version(),
         link_help: outline::LinkHelpFns { has_chip_preview: S::HAS_CHIP_PREVIEW, version: S::reply_link_help_version, lookup: S::reply_link_help },
         on_link_secondary: &|md, l| if l.code_links.is_none() && l.message.is_none() {
             md.on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| on_md_link_secondary(s, url, press, None, (None, None), tx))
@@ -665,7 +681,7 @@ fn markdown_plugin_inner(
                 session: None,
                 message: None,
             },
-            selectable: a.selectable,
+            selectable: a.selectable, streaming: a.streaming,
         },
         0,
     );

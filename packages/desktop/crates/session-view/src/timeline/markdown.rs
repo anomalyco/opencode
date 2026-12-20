@@ -126,6 +126,7 @@ mod ops {
         fn md_media(&self, session: &str) -> MdMedia;
         fn streaming_motion(&self) -> bool;
         fn assistive(&self) -> bool;
+        fn has_markdown_code_blocks(&self) -> bool;
         fn line_hold(&self) -> &Hold;
         fn pane_width(&self, session: &str) -> f32;
         fn genui_width(&self, session: &str) -> f32;
@@ -159,6 +160,7 @@ mod ops {
         fn md_media(&self, session: &str) -> MdMedia { crate::images::md_media(self, session) }
         fn streaming_motion(&self) -> bool { crate::style::streaming_motion(self) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn has_markdown_code_blocks(&self) -> bool { S::has_markdown_code_blocks() }
         fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
         fn pane_width(&self, session: &str) -> f32 { crate::genui::pane_width_for(self, Some(session)) }
         fn genui_width(&self, session: &str) -> f32 { crate::genui::width_for(self, Some(session)) }
@@ -553,6 +555,7 @@ fn markdown_view_outlined(
     // eager mode.
     let allow_windowed = text_part.is_some()
         && hits.is_none()
+        && !s.has_markdown_code_blocks()
         && crate::style::allow_windowed_markdown(s.assistive());
     let heading_offset = Cell::new(None);
     let media = OnceCell::new();

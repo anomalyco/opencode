@@ -44,6 +44,7 @@ mod host {
         fn knobs(&self) -> &Knobs;
         fn reply_media_version(&self, session: &str) -> u64;
         fn code_block_lang(&self, language: &str) -> bool;
+        fn code_blocks_version(&self) -> u64;
         fn width_for(&self, session: Option<&str>) -> f32;
         fn block_width_for(&self, session: Option<&str>) -> f32;
         fn diagram_width_for(&self, session: Option<&str>) -> f32;
@@ -112,6 +113,9 @@ mod host {
         }
         fn code_block_lang(&self, language: &str) -> bool {
             <S as TimelineHost>::code_block_lang(self, language)
+        }
+        fn code_blocks_version(&self) -> u64 {
+            <S as TimelineHost>::code_blocks_version(self)
         }
         fn width_for(&self, session: Option<&str>) -> f32 {
             crate::genui::width_for(self, session)
@@ -412,7 +416,7 @@ impl Dependencies {
             session.hash(&mut h);
         }
         if self.fence {
-            (s.copied_stamp(), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session)).hash(&mut h);
+            (s.copied_stamp(), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session), s.code_blocks_version()).hash(&mut h);
         }
         if !self.sessions.is_empty() {
             let mut any = false;

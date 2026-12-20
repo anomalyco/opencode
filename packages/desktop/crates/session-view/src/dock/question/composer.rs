@@ -163,12 +163,14 @@ mod face_ops {
         }
         fn header_tint(&self, form_id: &str, live: bool) -> bool { composer_fold::header_tint(self, form_id, live) }
         fn markdown_view(&self, p: &Pal, scope: &str, width: f32, text: &str) -> El {
-            crate::style::markdown_styled_wrap_scanned::<S>(
-                p, text, 1.0, false, true, crate::style::markdown_style(p, p.text, width), &[],
-                crate::copied::shared(self), || None, || None, &[], None, None,
-                crate::style::CodeWrap::of(self, scope).with_overflow_frame(Some(Rc::from("q-details-wrap"))),
-                None, None, 0,
-            )
+            <S as crate::TimelineHost>::enter_code_blocks(self, <S as crate::TimelineHost>::active_session_id(self), || {
+                crate::style::markdown_styled_wrap_scanned::<S>(
+                    p, text, 1.0, false, true, crate::style::markdown_style(p, p.text, width), &[],
+                    crate::copied::shared(self), || None, || None, &[], None, None,
+                    crate::style::CodeWrap::of(self, scope).with_overflow_frame(Some(Rc::from("q-details-wrap"))),
+                    None, None, 0,
+                )
+            })
         }
         fn problem(&self, f: &Form, tab: usize) -> Option<Problem> { problem(self, f, tab) }
         fn header(&self, p: &Pal, a: HeaderArgs<'_>) -> El {

@@ -183,6 +183,7 @@ pub(super) struct DynamicHashInputs<'a> {
     pub(super) code_links_ver: u64,
     pub(super) reply_media_ver: u64,
     pub(super) message_footer_ver: u64,
+    pub(super) code_blocks_ver: u64,
 }
 
 #[inline(never)]
@@ -212,6 +213,7 @@ pub(super) fn hash_dynamic(inp: DynamicHashInputs<'_>) -> u64 {
         inp.code_links_ver,
         inp.reply_media_ver,
         inp.message_footer_ver,
+        inp.code_blocks_ver,
         model::prompt_extras_generation(),
     )
         .hash(&mut h);

@@ -647,6 +647,7 @@ mod ops {
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool;
         fn copied_shared(&self) -> Rc<[String]>;
         fn copied_stamp(&self) -> u64;
+        fn code_blocks_version(&self) -> u64;
         fn column_frame_key(&self, session: &str) -> Option<Rc<str>>;
         fn media_store(&self) -> &MediaStore;
         fn reply_link_help_version(&self) -> Option<u64>;
@@ -664,6 +665,7 @@ mod ops {
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool { !S::code_block_actions(p, lang, "").is_empty() }
         fn copied_shared(&self) -> Rc<[String]> { crate::copied::shared(self) }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn column_frame_key(&self, session: &str) -> Option<Rc<str>> { crate::genui::column_frame_key_for(self, Some(session)) }
         fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
@@ -743,7 +745,7 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
         }
         if info.settled_fences > 0 {
             (s.copied_stamp(), s.wrap_code_blocks(), s.code_wrap_row_stamp(row_key),
-                rune_kit::syntax::web_ready_generation(), (!bool_code_ov).then_some(style)).hash(&mut h);
+                rune_kit::syntax::web_ready_generation(), s.code_blocks_version(), (!bool_code_ov).then_some(style)).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();

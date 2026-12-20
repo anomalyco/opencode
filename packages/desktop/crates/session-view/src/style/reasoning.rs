@@ -378,6 +378,8 @@ mod ops {
         fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El;
         fn streaming_motion(&self) -> bool;
         fn assistive(&self) -> bool;
+        fn has_markdown_code_blocks(&self) -> bool;
+        fn code_blocks_version(&self) -> u64;
         fn reply_link_help_version(&self) -> Option<u64>;
         fn has_rewrite_markdown(&self, src: &str) -> bool;
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool;
@@ -410,6 +412,8 @@ mod ops {
         }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn has_markdown_code_blocks(&self) -> bool { S::has_markdown_code_blocks() }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
         fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool { !S::code_block_actions(p, lang, "").is_empty() }
@@ -455,7 +459,7 @@ mod ops {
 fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs<'_>) -> El {
     let ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset } = a;
     let animate = s.streaming_motion();
-    let windowed = allow_windowed_markdown(s.assistive());
+    let windowed = allow_windowed_markdown(s.assistive()) && !s.has_markdown_code_blocks();
     let last_idx = match parts {
         [_] => Some(0),
         _ => parts
@@ -615,6 +619,7 @@ fn try_render_reasoning_split(
                 (
                     rune_kit::syntax::web_ready_generation(),
                     rune_kit::mermaid::web_ready_generation(),
+                    s.code_blocks_version(),
                 ),
             )
                 .hash(&mut h);

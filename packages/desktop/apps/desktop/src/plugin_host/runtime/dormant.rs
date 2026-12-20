@@ -31,7 +31,7 @@ use opencode_runtime::machines::plugin_warmth;
 use rune::Tx;
 use serde_json::Value;
 
-pub(super) use opencode_feature_plugin_dormancy::dormant::core::code_block_languages;
+pub(in crate::plugin_host) use opencode_feature_plugin_dormancy::dormant::core::code_block_languages;
 pub(in crate::plugin_host) use opencode_feature_plugin_dormancy::dormant::core::launcher_needs_with;
 
 use super::dormant_sweep;

@@ -109,6 +109,7 @@ pub(super) trait TurnRowOps: 'static {
     fn tool_row_action_version(&self, id: &str) -> u64;
     fn session_directory(&self, session: &str) -> Option<&str>;
     fn copied_stamp(&self) -> u64;
+    fn code_blocks_version(&self) -> u64;
     fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>);
     fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
     fn build_secret(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
@@ -595,6 +596,7 @@ fn memo_thought_row(
         pt,
         fade: c.ctx.fade,
         copied,
+        code_blocks_ver: (open || shutting).then(|| s.code_blocks_version()),
         math_ver: has_math.then(|| row_height::math_row_version_tracked(&c.spec.key)),
         mermaid_ver: has_mermaid.then(|| {
             (

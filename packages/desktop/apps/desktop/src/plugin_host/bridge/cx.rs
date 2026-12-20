@@ -16,6 +16,7 @@ pub use opencode_plugin_runtime::ui_nodes::{rendering, rendering_surface};
 
 thread_local! {
     static APP: Cell<*const App> = const { Cell::new(std::ptr::null()) };
+    static VIEW_APP: Cell<(*const App, Option<*const str>)> = const { Cell::new((std::ptr::null(), None)) };
     static READS: RefCell<Option<Vec<Dep>>> = const { RefCell::new(None) };
 }
 
@@ -50,6 +51,36 @@ pub fn with_app<R>(f: impl FnOnce(&App) -> R) -> Option<R> {
     // -> R`), the reference cannot escape `with_app` and ends before `enter` returns.
     let app = unsafe { &*p };
     Some(f(app))
+}
+
+/// Runs `f` with `app` and optional displayed `session` ID reachable via [`with_view_app`].
+/// Nests cleanly and restores the prior entry on return or unwind without counting a VM entry.
+pub(crate) fn enter_view<R>(app: &App, session: Option<&str>, f: impl FnOnce() -> R) -> R {
+    struct Restore((*const App, Option<*const str>));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            VIEW_APP.set(self.0);
+        }
+    }
+    let next = (std::ptr::from_ref(app), session.map(std::ptr::from_ref::<str>));
+    let _restore = Restore(VIEW_APP.replace(next));
+    f()
+}
+
+/// Runs `f` with the active [`enter_view`] `&App` and displayed session ID, falling back to
+/// [`with_app`] (with `None` session) when called inside a plugin VM callback such as `ui.markdown`.
+pub(crate) fn with_view_app<R>(f: impl FnOnce(&App, Option<&str>) -> R) -> Option<R> {
+    let (p, sid) = VIEW_APP.get();
+    if p.is_null() {
+        return with_app(|app| f(app, None));
+    }
+    // SAFETY: `p` (and `sid`, when `Some`) are only ever written by `enter_view` from live shared
+    // `&App` and `&str` borrows on this single UI thread and restored by a stack-local `Drop` guard
+    // before `enter_view` returns (including on unwind). While `enter_view` is active those shared
+    // borrows remain live, so no `&mut App` can coexist in safe code; and the higher-ranked bound
+    // `for<'a, 'b> FnOnce(&'a App, Option<&'b str>) -> R` prevents either reference from escaping.
+    let (app, session) = unsafe { (&*p, sid.map(|sp| &*sp)) };
+    Some(f(app, session))
 }
 
 /// Something a plugin asked the app to do, carried out after the entry returns.
