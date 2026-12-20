@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-zstd = { version = "0.13", default-features = false }
+rune-update = { workspace = true, features = ["tar-zst"] }
 
 [lints]
 workspace = true

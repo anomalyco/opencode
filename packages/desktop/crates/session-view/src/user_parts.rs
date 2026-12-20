@@ -8,6 +8,7 @@ pub use opencode_kit::mention::{
     session_of_link, session_of_raw_link, session_raw_link, short_session_id,
 };
 use opencode_kit::model::{FileComment, PromptComment, Quote};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{Color, El, Icon, LinkPaint, PillStyle, Span, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
@@ -151,12 +152,55 @@ fn scan_body_triggers(body: &str) -> (bool, bool, bool) {
     (has_at, has_ses, has_url)
 }
 
+mod ops {
+    use crate::TimelineHost;
+    use crate::session_chips::SessionRef;
+
+    pub(super) trait BubbleBadgeOps: 'static {
+        fn session_ref(&self, id: &str) -> Option<SessionRef>;
+        fn session_title(&self, id: &str) -> Option<String>;
+        fn can_open_session(&self) -> bool;
+        fn has_chip_preview(&self) -> bool;
+        fn reply_link_help(&self, url: &str) -> Option<String>;
+    }
+
+    const _: Option<&dyn BubbleBadgeOps> = None;
+
+    impl<S: TimelineHost> BubbleBadgeOps for S {
+        fn session_ref(&self, id: &str) -> Option<SessionRef> {
+            <S as TimelineHost>::session_ref(self, id)
+        }
+
+        fn session_title(&self, id: &str) -> Option<String> {
+            <S as TimelineHost>::session_title(self, id)
+        }
+
+        fn can_open_session(&self) -> bool {
+            <S as TimelineHost>::can_open_session(self)
+        }
+
+        fn has_chip_preview(&self) -> bool {
+            <S as TimelineHost>::HAS_CHIP_PREVIEW
+        }
+
+        fn reply_link_help(&self, url: &str) -> Option<String> {
+            <S as TimelineHost>::reply_link_help(url)
+        }
+    }
+}
+
 /// Message `id`'s bubble text, mention badges, and linkified plain URLs: pills styled by kind (a
 /// session's with its icon), 40%-opacity underline spans for plain http(s) URLs outside mention
 /// badges, pressable links in text order (session badges when the host can open them, plus plain
 /// URLs matching `packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`
 /// and `packages/session-ui/src/components/message-part.css:195-213`), and LTR path ranges.
+#[inline]
 pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges {
+    bubble_badges_inner(s, p, id, body, ink)
+}
+
+#[inline(never)]
+fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges {
     let (has_at, has_ses, has_url) = scan_body_triggers(body);
     if !has_at && !has_ses && !has_url {
         return (body.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -177,7 +221,10 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink:
         .filter(|_| s.can_open_session())
         .filter_map(|m| {
             let sid = m.session.as_deref()?;
-            let link = rune::Link::new(m.range.clone(), session_link(sid)).role("button").help(session_tip(sid, m.title.as_deref()));
+            let mut link = rune::Link::new(m.range.clone(), session_link(sid)).role("button");
+            if !s.has_chip_preview() {
+                link = link.help(session_tip(sid, m.title.as_deref()));
+            }
             Some((m.range.start, link))
         })
         .collect();
@@ -188,7 +235,7 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink:
                 continue;
             }
             let url = &text[r.clone()];
-            let tip = S::reply_link_help(url).unwrap_or_else(|| url.to_owned());
+            let tip = s.reply_link_help(url).unwrap_or_else(|| url.to_owned());
             spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
             links.push((
                 r.start,
@@ -319,16 +366,17 @@ fn file_card(p: &Pal, f: &FileComment, active: bool, wide: bool) -> El {
         .center_y()
         .min_w(0.0)
         .child(icon(rune_theme_opencode::file_icons::file(&f.path), 12.0))
-        .child(text(format!("{}{}", filename_truncated(&f.path, 14), f.lines_label())).font(CARD_SUBTITLE).color(p.muted).truncate());
+        .child(rune::el::text_fmt(format_args!("{}{}", filename_truncated(&f.path, 14), f.lines_label())).font(CARD_SUBTITLE).color(p.muted).truncate());
     comment_card_frame(p, active, wide, title, subtitle).help(f.comment.clone()).help_above()
 }
 
 /// The icon of the source a quote came from (`source.icon`, an icon name of Desktop's). Ours
-/// knows the terminal's by name; a quote from the conversation, or from a source whose icon
-/// ours doesn't have, has none.
+/// knows the terminal's and file's by name; a quote from the conversation, or from a source whose
+/// icon ours doesn't have, has none.
 pub fn source_glyph(q: &Quote) -> Option<&'static Icon> {
     match q.source_icon() {
         Some("terminal") => Some(&rune_theme_opencode::icons::TERMINAL),
+        Some("file") => Some(&rune_theme_opencode::icons::FILE_DOCUMENT),
         _ => None,
     }
 }
@@ -388,7 +436,7 @@ pub fn quotes_on_message<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     let mut c = col().key("quotes").w_full().gap(8.0);
     c = if bounded { c.max_w(318.0).mt(8.0) } else { c.max_w(320.0) };
     for (i, q) in shown.iter().enumerate() {
-        c = c.child(comment_card(p, q, false, false, true).key(format!("quote-{i}")));
+        c = c.child(with_u64_key("quote-", i as u64, |k| comment_card(p, q, false, false, true).key(k)));
     }
     if !open {
         let id = id.to_owned();

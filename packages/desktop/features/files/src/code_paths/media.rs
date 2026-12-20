@@ -9,8 +9,11 @@
 
 use opencode_kit::client::Server;
 
-use super::{ReplyMatch, execute_check_code_path};
+use super::ReplyMatch;
+use super::replies::Resolver;
+use super::resolve::{MissingParents, ResolveOutcome, check_code_file_status};
 use crate::FilesHost;
+use crate::data::FsFetch;
 use crate::links::link_directory;
 
 /// How one candidate path is checked: as its load would read it.
@@ -28,18 +31,50 @@ pub enum MediaProbe {
 }
 
 impl MediaProbe {
-    fn exists(&self, server: Option<&Server>) -> bool {
+    pub(super) async fn resolve(
+        &self,
+        server: Option<&Server>,
+        session_dir: &str,
+        missing: &mut MissingParents,
+    ) -> ResolveOutcome {
+        let found = || ResolveOutcome::Found(ReplyMatch::Exact { outside: false });
         match self {
-            Self::Listed { directory, path } => server.is_some_and(|srv| execute_check_code_path(srv, directory, path)),
+            Self::Listed { directory, path } => match server {
+                Some(srv) => {
+                    let same_loc = !session_dir.is_empty()
+                        && opencode_kit::path::contains(session_dir, directory)
+                        && opencode_kit::path::contains(directory, session_dir);
+                    let res = if same_loc {
+                        check_code_file_status(srv, directory, path, missing).await
+                    } else {
+                        check_code_file_status(srv, directory, path, &mut MissingParents::default()).await
+                    };
+                    match res {
+                        FsFetch::Ok(true) => found(),
+                        FsFetch::Ok(false) | FsFetch::MissingPath => ResolveOutcome::Missing,
+                        FsFetch::MissingLocation if same_loc => ResolveOutcome::MissingLocation,
+                        FsFetch::MissingLocation => ResolveOutcome::Missing,
+                        FsFetch::Failed => ResolveOutcome::Failed,
+                    }
+                }
+                None => ResolveOutcome::Missing,
+            },
             Self::Within { root, path } => {
                 let within = |root: &str| {
                     browser_policy::verify_within_root(&opencode_kit::path::absolute(root, path), root, true).is_some()
                 };
                 // A root nothing has pinned yet may be an alias (a workspace under macOS's `/tmp`):
                 // the file is then looked for in the folder the alias names.
-                within(root) || browser_policy::resolve_local_root(root).is_ok_and(|phys| phys.path != *root && within(&phys.path))
+                let ok = within(root) || browser_policy::resolve_local_root(root).is_ok_and(|phys| phys.path != *root && within(&phys.path));
+                if ok { found() } else { ResolveOutcome::Missing }
             }
-            Self::Outside { path } => browser_policy::verify_local_path(&unaliased(path)).is_ok_and(|v| v.is_file),
+            Self::Outside { path } => {
+                if browser_policy::verify_local_path(&unaliased(path)).is_ok_and(|v| v.is_file) {
+                    found()
+                } else {
+                    ResolveOutcome::Missing
+                }
+            }
         }
     }
 }
@@ -58,7 +93,7 @@ fn unaliased(path: &str) -> std::borrow::Cow<'_, str> {
 
 /// The candidates of `probes` (each with its path as the key) known to have a file. Asking
 /// starts the checks of the others on a worker; `FilesPane::reply_media_version` moves when an
-/// answer changes, and a no is asked again once it is 5 s old, as a reply's links are.
+/// answer changes, sharing [`super::replies::Replies`]'s TTLs and negative-cache invalidation.
 pub fn reply_media_found(host: &dyn FilesHost, session: &str, probes: Vec<(String, MediaProbe)>) -> Vec<String> {
     let Some(sid) = (!session.is_empty()).then_some(session).or_else(|| host.active_session_id()) else {
         return Vec::new();
@@ -71,13 +106,8 @@ pub fn reply_media_found(host: &dyn FilesHost, session: &str, probes: Vec<(Strin
     let keys = probes.iter().map(|(key, _)| key.clone()).collect();
     let home = host.home_directory();
     let waker = host.waker();
-    let found = host.files_untracked().media.read(sid, keys, base, || link_directory(host, sid), &home, waker.as_ref(), || {
-        let server = server.cloned();
-        move |key: &str| {
-            let (_, probe) = probes.iter().find(|(k, _)| k == key)?;
-            // Where the file lies is the probe's own; a reply's links alone tell inside from out.
-            probe.exists(server.as_ref()).then_some(ReplyMatch::Exact { outside: false })
-        }
+    let found = host.files_untracked().media.read(sid, keys, base, || link_directory(host, sid), &home, waker.as_ref(), |dir| {
+        Resolver::Media { server: server.cloned(), dir: dir.to_owned(), probes }
     });
     found.map_or_else(Vec::new, |hits| hits.into_iter().map(|(key, _)| key).collect())
 }

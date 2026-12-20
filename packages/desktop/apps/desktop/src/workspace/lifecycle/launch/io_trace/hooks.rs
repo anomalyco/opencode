@@ -183,7 +183,7 @@ pub(super) unsafe fn hook_imports() {
     // (PE32+): e_lfanew at 0x3C, the import directory at optional header + 120 (NT + 24 + 120),
     // descriptors of 20 bytes, preserving pointer provenance across IAT reads and writes.
     unsafe {
-        let base = super::super::image_pages::base();
+        let base = super::super::pe_module_base();
         let nt = base.add(base.add(0x3c).cast::<u32>().read_unaligned() as usize);
         let import_rva = nt.add(24 + 120).cast::<u32>().read_unaligned() as usize;
         if import_rva == 0 {

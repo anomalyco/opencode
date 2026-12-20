@@ -408,7 +408,7 @@ fn open(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
     play(s, &id, at, build(tok_s, batch_ms));
     // Same stream and clock for each combination of disclosure and shell changes.
     if matches!(v, 5 | 9..=11) {
-        s.settings.tab_layout = crate::settings::TabLayout::Vertical;
+        crate::scenes::side_tabs(s);
         *s.sidebar_open = true;
     }
     if matches!(v, 5 | 10) {

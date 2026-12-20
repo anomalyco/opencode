@@ -54,7 +54,7 @@ const CODE_REPLY: &str = concat!(
     "### Style matrix\n\n",
     "| Choice | Surface | Placement |\n",
     "| --- | --- | --- |\n",
-    "| `Today` | `32×28 pt` `p.frost` squircle | Floating `32 pt` |\n",
+    "| `Today` | `32×32 pt` composer-matched square | Aligned with the activity capsule |\n",
     "| `Subagents pill` | `28 pt` composer-matched `↓ Latest` pill | Shared `26 pt` capsule spine |\n",
     "| `Opaque circle` | `32×32 pt` solid floating disc | Floating `32 pt` |\n",
     "| `Soft dome` | `30×30 pt` top-lit monochrome dome | Floating `32 pt` |\n",

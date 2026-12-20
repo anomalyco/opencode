@@ -15,8 +15,8 @@ use crate::turns;
 
 /// Approximate UI-thread owned heap bytes retained across timeline TLS caches
 /// (`projection::SESSIONS`, `turn_cache::TURNS`, `group_hash::CACHE`, `stamp_cache::CACHE`,
-/// `row_height::TEXT_SCANS` + `EST_CACHE`, `turn_of::TURN_OF`, `parts::ABS_CACHE`, and
-/// `table_fmt::STREAM_CACHE`).
+/// `row_height::TEXT_SCANS` + `EST_CACHE`, `turn_of::TURN_OF`,
+/// `parts::ABS_CACHE`, and `table_fmt::STREAM_CACHE`).
 pub fn tls_cache_bytes() -> usize {
     let mut seen_rc = HashSet::new();
     super::projection::cache_bytes(&mut seen_rc)
@@ -188,6 +188,7 @@ fn row_spec_heap_bytes(r: &RowSpec, seen_rc: &mut HashSet<usize>) -> usize {
         | RowContent::Compaction { .. }
         | RowContent::CompactionQueued(_)
         | RowContent::TurnDivider(_)
+        | RowContent::ForkOrigin(_)
         | RowContent::TurnText { .. }
         | RowContent::TurnFooter { .. } => 0,
     };

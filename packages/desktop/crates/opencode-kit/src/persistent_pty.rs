@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::client::{Server, encode_component};
+use crate::client::{Server, encode_component, ws_base_and_query};
 use crate::wire_error::{WireError, WireKind};
 use crate::pty::PtyStatus;
 
@@ -126,14 +126,14 @@ fn missing(method: &'static str, path: &str, what: &str) -> WireError {
 
 impl Server {
     /// A session's terminals (`GET /api/experimental/session/:id/terminal`).
-    pub fn terminal_list(&self, session_id: &str) -> Result<Vec<PersistentPtyInfo>, WireError> {
-        let v = self.get(&format!("/api/experimental/session/{}/terminal", encode_component(session_id)))?;
+    pub async fn terminal_list(&self, session_id: &str) -> Result<Vec<PersistentPtyInfo>, WireError> {
+        let v = self.get(&format!("/api/experimental/session/{}/terminal", encode_component(session_id))).await?;
         let items = v["data"].as_array().or_else(|| v.as_array());
         Ok(items.into_iter().flatten().filter_map(parse_persistent_pty_info).collect())
     }
 
     /// Starts the server's shell for a session (`POST /api/experimental/session/:id/terminal`).
-    pub fn terminal_create(&self, session_id: &str, input: &TerminalCreate) -> Result<PersistentPtyInfo, WireError> {
+    pub async fn terminal_create(&self, session_id: &str, input: &TerminalCreate) -> Result<PersistentPtyInfo, WireError> {
         let path = format!("/api/experimental/session/{}/terminal", encode_component(session_id));
         let env: serde_json::Map<String, Value> = input.env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
         let mut body = json!({ "args": input.args, "title": input.title, "env": env });
@@ -146,26 +146,26 @@ impl Server {
         if let Some((cols, rows)) = input.size {
             body["size"] = json!({ "cols": cols.max(1), "rows": rows.max(1) });
         }
-        let v = self.write("POST", &path, Some(body))?;
+        let v = self.write("POST", &path, Some(body)).await?;
         parse_persistent_pty_info(&v).ok_or_else(|| missing("POST", &path, "missing terminal in reply"))
     }
 
     /// Renames a terminal; `None` gives it back the shell's title (`PUT /api/experimental/persistent-pty/:id`).
-    pub fn terminal_rename(&self, pty_id: &str, title: Option<&str>) -> Result<PersistentPtyInfo, WireError> {
+    pub async fn terminal_rename(&self, pty_id: &str, title: Option<&str>) -> Result<PersistentPtyInfo, WireError> {
         let path = format!("/api/experimental/persistent-pty/{}", encode_component(pty_id));
-        let v = self.write("PUT", &path, Some(json!({ "title": title })))?;
+        let v = self.write("PUT", &path, Some(json!({ "title": title }))).await?;
         parse_persistent_pty_info(&v).ok_or_else(|| missing("PUT", &path, "missing terminal in reply"))
     }
 
     /// Ends the shell and forgets the terminal (`DELETE /api/experimental/persistent-pty/:id`).
-    pub fn terminal_remove(&self, pty_id: &str) -> Result<(), WireError> {
-        self.write("DELETE", &format!("/api/experimental/persistent-pty/{}", encode_component(pty_id)), None).map(|_| ())
+    pub async fn terminal_remove(&self, pty_id: &str) -> Result<(), WireError> {
+        self.write("DELETE", &format!("/api/experimental/persistent-pty/{}", encode_component(pty_id)), None).await.map(|_| ())
     }
 
     /// The screen to restore before attaching (`GET /api/experimental/persistent-pty/:id/snapshot`).
-    pub fn terminal_snapshot(&self, pty_id: &str) -> Result<PersistentPtySnapshot, WireError> {
+    pub async fn terminal_snapshot(&self, pty_id: &str) -> Result<PersistentPtySnapshot, WireError> {
         let path = format!("/api/experimental/persistent-pty/{}/snapshot", encode_component(pty_id));
-        let v = self.get(&path)?;
+        let v = self.get(&path).await?;
         let d = &v["data"];
         let info = parse_persistent_pty_info(&d["info"]).ok_or_else(|| missing("GET", &path, "missing terminal in reply"))?;
         let checkpoint = d["checkpoint"].as_str().and_then(crate::model::base64_decode).unwrap_or_default();
@@ -175,23 +175,24 @@ impl Server {
     /// Mints a single-use ticket and returns the `ws://` URL that attaches to a terminal from
     /// `cursor`, with framed input (`input_protocol=1`). An observer only watches; a controller
     /// takes over the size and the keyboard.
-    pub fn terminal_connect_url(&self, pty_id: &str, cursor: i64, attachment_id: &str, observer: bool) -> Result<String, WireError> {
+    pub async fn terminal_connect_url(&self, pty_id: &str, cursor: i64, attachment_id: &str, observer: bool) -> Result<String, WireError> {
         let id = encode_component(pty_id);
         let path = format!("/api/experimental/persistent-pty/{id}/connect-token");
-        let (v, ..) = self.exchange("POST", &path, Some(&b"{}"[..]), Some(Duration::from_secs(15)), &[("x-opencode-ticket", "1")])?.json("POST", &path)?;
+        let (ws, existing_query) = ws_base_and_query(&self.base)
+            .map_err(|scheme| WireError::new("POST", &path, WireKind::Other(format!("unsupported URL scheme: {scheme}"))))?;
+        let (v, ..) = self
+            .exchange("POST", &path, Some(&b"{}"[..]), Some(Duration::from_secs(15)), &[("x-opencode-ticket", "1")])
+            .await?
+            .json("POST", &path)?;
         let ticket = v["data"]["ticket"]
             .as_str()
             .or_else(|| v["ticket"].as_str())
             .filter(|t| !t.is_empty())
             .ok_or_else(|| missing("POST", &path, "missing ticket in reply"))?;
-        let ws = match self.base.split_once("://") {
-            Some(("https", rest)) => format!("wss://{rest}"),
-            Some((_, rest)) => format!("ws://{rest}"),
-            None => format!("ws://{}", self.base),
-        };
+        let sep = if existing_query.is_empty() { "" } else { "&" };
         let role = if observer { "&role=observer" } else { "&takeover=true" };
         Ok(format!(
-            "{ws}/api/experimental/persistent-pty/{id}/connect?ticket={}&cursor={}&attachment_id={}{role}&input_protocol=1",
+            "{ws}/api/experimental/persistent-pty/{id}/connect?{existing_query}{sep}ticket={}&cursor={}&attachment_id={}{role}&input_protocol=1",
             encode_component(ticket),
             cursor.max(0),
             encode_component(attachment_id),

@@ -37,10 +37,14 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
+    /// Project ID of session `sid`, if known and non-global (borrowed, zero-alloc).
+    fn session_project_id_str(&self, sid: &str) -> Option<&str> {
+        let _ = sid;
+        None
+    }
     /// Project ID of session `sid` (empty if global or unknown).
     fn session_project_id(&self, sid: &str) -> String {
-        let _ = sid;
-        String::new()
+        self.session_project_id_str(sid).unwrap_or_default().to_owned()
     }
     /// Whether session `sid` currently shows its session header (and thus the top-right
     /// side-region toggle button). False while a missing/error state panel replaces the session.
@@ -69,8 +73,8 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn sidebar_resizing(&self) -> bool {
         false
     }
-    /// Clears any active docked-sidebar transcript width hold; returns `true` if a hold was active.
-    fn clear_sidebar_width_hold(&mut self) -> bool {
+    /// The docked sidebar is moving the split through live layout.
+    fn sidebar_flying(&self) -> bool {
         false
     }
     /// Whether an active drag affecting `pane` should commit on 32 pt bucket boundaries (either a
@@ -92,6 +96,11 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     /// Window chrome metrics for positioning and caching the side region.
     fn panel_chrome(&self) -> PanelChrome {
         PanelChrome { top: 8.0, foot: 0.0, stamp: 0 }
+    }
+    /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the
+    /// host renders no main top titlebar row, such as macOS/Linux vertical tabs).
+    fn panel_header_window_drag(&self) -> bool {
+        false
     }
     /// Live look-and-feel knobs (used for popover placement and motion).
     fn knobs(&self) -> &Knobs;
@@ -305,4 +314,18 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx) {
         let _ = (id, tx);
     }
+    /// Whether stored strip key `key` belongs to the currently active server (returns `false` for
+    /// browser tabs owned by another server while `SideState` remains keyed by bare session ID).
+    fn side_tab_on_active_server(&self, key: &str) -> bool {
+        let _ = key;
+        true
+    }
+    /// Version stamp for `session.panel.end` slots (`0` when no plugin contributes).
+    fn panel_end_slots_version(&self) -> u64 { 0 }
+    /// Plugin `session.panel.end` slot elements rendered before the pane's trailing control.
+    fn panel_end_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new` slot elements rendered above launcher cards.
+    fn panel_new_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new.list` slot elements rendered below launcher cards.
+    fn panel_new_list_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
 }

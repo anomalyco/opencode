@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::wire::{extract_list, resolve_reply};
 use super::{
-    CatalogEffect, CatalogEvent, CatalogSlot, PickerList, PickerRead, PickerReadReply,
+    CatalogEffect, CatalogEvent, CatalogSlot, PickerList, PickerRead, PickerReadReply, PickerReads,
     PreparsedCatalog, SyncActiveStamp, canonical_dir, step_catalog,
 };
 use crate::list_intern::StoredList;
@@ -43,24 +43,41 @@ fn project_list(host: &mut dyn ConnectHost, list: PickerList, fresh: Option<(u64
     if list == PickerList::Integrations {
         return false;
     }
-    let stored = {
+    let (stored, already_projected) = {
         let dir = projection_dir(host);
         let cat = host.picker_reads().catalog(list);
         let Some(stored) = cat.effective_list(&dir) else {
             return false;
         };
-        if cat.projected_cid == stored.content_id {
+        let already_projected = cat.projected_cid == stored.content_id;
+        if already_projected
+            && (list != PickerList::Config || host.has_config_content_id(stored.content_id))
+        {
             return false;
         }
-        stored.clone()
+        (stored.clone(), already_projected)
     };
+    if already_projected {
+        // Per-server picker state already matches `stored.content_id`, but process-global config
+        // options still belong to another server; resync them without re-projecting pickers.
+        if stored
+            .with_str(|raw| host.sync_config_options_str(stored.content_id, raw))
+            .is_none()
+        {
+            host.sync_config_options_str(stored.content_id, "[]");
+        }
+        return false;
+    }
     if let Some((fresh_cid, fresh_val)) = fresh
         && fresh_cid == stored.content_id
     {
         host.apply_picker_list(list, stored.content_id, fresh_val);
-    } else if !host.try_apply_cached_picker_list(list, stored.content_id) {
-        let materialized = stored.materialize();
-        host.apply_picker_list(list, stored.content_id, &materialized);
+    } else if !host.try_apply_cached_picker_list(list, stored.content_id)
+        && stored
+            .with_str(|raw| host.apply_picker_list_str(list, stored.content_id, raw))
+            .is_none()
+    {
+        host.apply_picker_list_str(list, stored.content_id, "[]");
     }
     host.picker_reads_mut().catalog_mut(list).projected_cid = stored.content_id;
     true
@@ -138,10 +155,41 @@ pub fn refresh_lists(host: &mut dyn ConnectHost, lists: &[PickerList]) {
     }
 }
 
-/// Refreshes all catalogs against the active server immediately (reconnect / one-shot empty-model
-/// boot), including the active directory's location-scoped reads.
+/// Refreshes all catalogs against the active server immediately (reconnect / location recovery),
+/// superseding any in-flight reads for the active directory.
 pub fn refresh(host: &mut dyn ConnectHost) {
     refresh_lists(host, &PickerList::POLL_ALL);
+}
+
+/// Records the active server's default directory (`GET /api/location`) so reads against that
+/// directory share the server-default (`""`) slot instead of firing duplicate GETs.
+pub fn set_server_directory(host: &mut dyn ConnectHost, dir: &str) {
+    if host.picker_reads_mut().set_server_dir(dir) {
+        let server = host.server_key();
+        host.catalogs_mut().invalidate_default(&server);
+    }
+}
+
+/// One-shot empty-model recovery when initial `DefaultDirectory` arrives: skips while `Models`
+/// is already in flight for the active target (or `""` when the target aliases the recorded server
+/// default directory) so deferred Tier-1 boot reads are not duplicated or joined by a premature
+/// `/api/integration` fetch. When `Models` is idle, refreshes any non-in-flight list in
+/// `PickerList::POLL_ALL`.
+pub fn refresh_if_models_idle(host: &mut dyn ConnectHost) {
+    let active_dir = host.agent_directory_ref().map(Cow::into_owned);
+    let target = active_dir.as_deref().filter(|d| !d.is_empty()).unwrap_or("");
+    let covered = |reads: &PickerReads, list: PickerList| {
+        reads.catalog(list).is_in_flight(target)
+            || (reads.is_default_dir(target) && reads.catalog(list).is_in_flight(""))
+    };
+    if covered(host.picker_reads(), PickerList::Models) {
+        return;
+    }
+    for list in PickerList::POLL_ALL {
+        if !covered(host.picker_reads(), list) {
+            step_and_run(host, list, CatalogEvent::Refresh { active_dir: active_dir.as_deref() }, None, None);
+        }
+    }
 }
 
 /// Refreshes the active directory's catalog slots in `lists` when they are missing, or when
@@ -155,7 +203,7 @@ pub fn refresh_if_stale(host: &mut dyn ConnectHost, lists: &[PickerList], max_ag
     let now = Instant::now();
     let mut started = false;
     for &list in lists {
-        if !host.picker_reads().catalog(list).needs_stale_refresh(&dir, max_age, now) {
+        if !host.picker_reads().effective_needs_stale_refresh(list, &dir, max_age, now) {
             continue;
         }
         started = true;
@@ -236,7 +284,10 @@ pub fn sync_active(host: &mut dyn ConnectHost, tx: &mut Tx) -> bool {
 /// Stamp-gated fast path for [`sync_active`]: returns `false` in O(1) with zero allocations
 /// whenever `stamp` matches the last verified sync state on `host.picker_reads()`.
 pub fn sync_active_stamped(host: &mut dyn ConnectHost, mut stamp: SyncActiveStamp, tx: &mut Tx) -> bool {
-    if host.picker_reads().last_sync.get() == Some(stamp) {
+    let config_cid = host.picker_reads().catalog(PickerList::Config).projected_cid;
+    if host.picker_reads().last_sync.get() == Some(stamp)
+        && (config_cid == 0 || host.has_config_content_id(config_cid))
+    {
         return false;
     }
     let changed = sync_active(host, tx);
@@ -263,13 +314,18 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
         let reads = host.picker_reads();
         let any_list = lists.iter().any(|&list| {
             let cat = reads.catalog(list);
-            cat.needs_ensure(dir_ref, force_retry) || cat.needs_project(dir_ref)
+            reads.effective_needs_ensure(list, dir_ref, force_retry)
+                || cat.needs_project(dir_ref)
+                || (list == PickerList::Config
+                    && cat
+                        .effective_list(dir_ref)
+                        .is_some_and(|s| !host.has_config_content_id(s.content_id)))
         });
         let need_integrations = force_retry
             && !dir_ref.is_empty()
             && lists.contains(&PickerList::Providers)
             && !host.catalogs().has_exact_integrations(&host.server_key(), Some(dir_ref))
-            && reads.catalog(PickerList::Integrations).needs_ensure(dir_ref, false);
+            && reads.effective_needs_ensure(PickerList::Integrations, dir_ref, false);
         if !any_list && !need_integrations {
             return false;
         }
@@ -278,8 +334,13 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
     let mut changed = false;
     for &list in lists {
         let (need_ensure, need_project) = {
-            let cat = host.picker_reads().catalog(list);
-            (cat.needs_ensure(&dir, force_retry), cat.needs_project(&dir))
+            let reads = host.picker_reads();
+            let cat = reads.catalog(list);
+            let need_config_sync = list == PickerList::Config
+                && cat
+                    .effective_list(&dir)
+                    .is_some_and(|s| !host.has_config_content_id(s.content_id));
+            (reads.effective_needs_ensure(list, &dir, force_retry), cat.needs_project(&dir) || need_config_sync)
         };
         if !need_ensure && !need_project {
             continue;
@@ -297,7 +358,7 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
     if force_retry && !dir.is_empty() && lists.contains(&PickerList::Providers) {
         let server = host.server_key();
         if !host.catalogs().has_exact_integrations(&server, Some(&dir))
-            && host.picker_reads().catalog(PickerList::Integrations).needs_ensure(&dir, false)
+            && host.picker_reads().effective_needs_ensure(PickerList::Integrations, &dir, false)
         {
             step_and_run(host, PickerList::Integrations, CatalogEvent::Ensure { dir: &dir, force_retry: false }, None, Some(tx));
         }
@@ -363,10 +424,11 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     };
     let payload = stored_opt.map(|s| (s, canon.as_deref()));
     let connected = host.server_connected();
+    let clock = host.clock();
     let now = Instant::now();
     let effects = step_catalog(
         host.picker_reads_mut().catalog_mut(list),
-        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected, now },
+        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected, now, clock },
     );
     let landed = match &effects {
         Effects::None => false,
@@ -381,7 +443,8 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     let projected = run_effects(host, list, effects, fresh.as_ref(), Some(tx));
     if catalog_updated {
         if !projected { tx.instant(); }
-        crate::catalogs_changed(host, tx);
+        let server = host.server_key();
+        host.on_catalogs_changed(&server, tx);
     }
     // Home's provider tip (`home::tip`) waits on default-location integrations when only free
     // OpenCode models are present; deferred launches skip boot-time `sync_catalogs`, so fetch
@@ -392,11 +455,20 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
         && !host.models().iter().any(|m| m.provider() != "opencode" || !m.free())
     {
         let server = host.server_key();
-        let targets: &[&str] = if slot.is_empty() { &[""] } else { &[slot, ""] };
+        let targets: &[&str] = if slot.is_empty() || host.picker_reads().is_default_dir(slot) { &[""] } else { &[slot, ""] };
         for &target in targets {
             let loc = (!target.is_empty()).then_some(target);
-            if !host.catalogs().has_exact_integrations(&server, loc)
-                && host.picker_reads().catalog(PickerList::Integrations).needs_ensure(target, false)
+            let reads = host.picker_reads();
+            let slot_is_default = reads.is_default_dir(slot);
+            let has_exact = host.catalogs().has_exact_integrations(&server, loc)
+                || (target.is_empty()
+                    && ((slot_is_default && host.catalogs().has_exact_integrations(&server, Some(slot)))
+                        || reads.default_dir().is_some_and(|d| host.catalogs().has_exact_integrations(&server, Some(d)))));
+            let covered_by_explicit = target.is_empty()
+                && reads.is_default_alias_covered(PickerList::Integrations, false);
+            if !has_exact
+                && !covered_by_explicit
+                && reads.effective_needs_ensure(PickerList::Integrations, target, false)
             {
                 step_and_run(host, PickerList::Integrations, CatalogEvent::Ensure { dir: target, force_retry: false }, None, Some(tx));
             }

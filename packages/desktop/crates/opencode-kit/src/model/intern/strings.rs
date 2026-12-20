@@ -1,6 +1,6 @@
 //! Compact string wrappers for hot model structs (`SessionInfo`, `ProjectIcon`, `ToolPart`):
-//! - [`SharedStr`] (`16 B`): `Arc<str>` with ergonomic `&str`/`String` equality so session IDs are
-//!   shared zero-copy across `SessionInfo`, `Catalog`, `recent_page::Page`, and `CachedSessionSweep`.
+//! - [`SharedStr`] (`32 B`): inline SSO for `<= 30 B` (zero heap allocation, zero atomic refcount
+//!   traffic on `Clone`) with `Arc<str>` spill above `30 B` and ergonomic `&str`/`String` equality.
 //! - [`OptSharedStr`] (`16 B`): `Option<Arc<str>>` storing `""` as `None` (zero heap) so
 //!   `ProjectIcon` data URLs share in O(1) on clone and compare via `Arc::ptr_eq`.
 //! - [`OptInternedStr`] (`8 B`): `Option<InternedStr>` storing `""` as `None` (zero heap).
@@ -90,45 +90,224 @@ macro_rules! impl_str_ord_hash {
     };
 }
 
-/// Shared immutable UTF-8 string (`16 B` `Arc<str>`) with full `&str`/`String` comparison impls.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Maximum UTF-8 byte length stored inline in [`SharedStr`] (`ses_<26>` and `msg_<26>` are 30 B).
+const SHARED_INLINE_CAP: usize = 30;
+
+/// Heap allocation header size (`strong: AtomicUsize` + `weak: AtomicUsize`) of `Arc<str>` /
+/// `Arc<Box<str>>`.
+pub(super) const ARC_INNER_HEADER_BYTES: usize = 2 * size_of::<usize>();
+
+#[derive(Clone)]
+enum SharedStrInner {
+    Inline { len: u8, buf: [u8; SHARED_INLINE_CAP] },
+    Heap(Arc<str>),
+}
+
+/// Shared immutable UTF-8 string (`32 B` inline SSO for `<= 30 B`, `Arc<str>` spill above `30 B`)
+/// with full `&str`/`String` comparison impls.
+///
+/// Every 30-byte `ses_<26>` session ID and `msg_<26>` message ID fits inline with zero heap
+/// allocations and zero atomic refcount traffic on `Clone`.
+#[derive(Clone)]
 #[repr(transparent)]
-pub struct SharedStr(Arc<str>);
+pub struct SharedStr(SharedStrInner);
 
 impl SharedStr {
-    #[inline] pub fn new(s: &str) -> Self { Self(Arc::from(s)) }
-    #[inline] pub fn as_str(&self) -> &str { &self.0 }
-    #[inline] pub fn as_arc(&self) -> &Arc<str> { &self.0 }
-    #[inline] pub fn clone_arc(&self) -> Arc<str> { Arc::clone(&self.0) }
+    pub const EMPTY: Self = Self(SharedStrInner::Inline {
+        len: 0,
+        buf: [0; SHARED_INLINE_CAP],
+    });
+
+    #[inline]
+    pub fn new(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= SHARED_INLINE_CAP {
+            let mut buf = [0u8; SHARED_INLINE_CAP];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self(SharedStrInner::Inline {
+                len: bytes.len() as u8,
+                buf,
+            })
+        } else {
+            Self(SharedStrInner::Heap(Arc::from(s)))
+        }
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            SharedStrInner::Inline { len, buf } => {
+                let n = usize::from(*len).min(SHARED_INLINE_CAP);
+                std::str::from_utf8(&buf[..n]).unwrap_or("")
+            }
+            SharedStrInner::Heap(arc) => arc,
+        }
+    }
+
+    #[inline]
+    pub fn clone_arc(&self) -> Arc<str> {
+        match &self.0 {
+            SharedStrInner::Heap(arc) => Arc::clone(arc),
+            SharedStrInner::Inline { .. } => Arc::from(self.as_str()),
+        }
+    }
 
     /// Heap bytes owned by this shared string, counted once per unique `Arc` address in `seen`.
+    /// Inline strings (`<= 30 B`) occupy zero heap bytes.
     pub fn heap_bytes(&self, seen: &mut HashSet<usize>) -> usize {
-        if !self.0.is_empty() && seen.insert(Arc::as_ptr(&self.0).cast::<()>().addr()) {
-            self.0.len()
-        } else {
-            0
+        match &self.0 {
+            SharedStrInner::Inline { .. } => 0,
+            SharedStrInner::Heap(arc) => {
+                if seen.insert(Arc::as_ptr(arc).cast::<()>().addr()) {
+                    ARC_INNER_HEADER_BYTES.saturating_add(arc.len())
+                } else {
+                    0
+                }
+            }
         }
     }
 }
 
+impl Default for SharedStr {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl fmt::Debug for SharedStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SharedStr").field(&self.as_str()).finish()
+    }
+}
+
+impl PartialEq for SharedStr {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (
+                SharedStrInner::Inline { len: a_len, buf: a_buf },
+                SharedStrInner::Inline { len: b_len, buf: b_buf },
+            ) => {
+                let a = usize::from(*a_len).min(SHARED_INLINE_CAP);
+                let b = usize::from(*b_len).min(SHARED_INLINE_CAP);
+                a_buf[..a] == b_buf[..b]
+            }
+            (SharedStrInner::Heap(a), SharedStrInner::Heap(b)) => Arc::ptr_eq(a, b) || *a == *b,
+            _ => self.as_str() == other.as_str(),
+        }
+    }
+}
+impl Eq for SharedStr {}
+
 impl_str_traits!(SharedStr);
 impl_str_deref!(SharedStr);
+impl_str_ord_hash!(SharedStr);
+
+impl<'de> serde::Deserialize<'de> for SharedStr {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SharedStrVisitor;
+        impl serde::de::Visitor<'_> for SharedStrVisitor {
+            type Value = SharedStr;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(SharedStr::new(v))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(SharedStr::from(v))
+            }
+        }
+        deserializer.deserialize_str(SharedStrVisitor)
+    }
+}
 
 impl PartialEq<Arc<str>> for SharedStr {
-    #[inline] fn eq(&self, other: &Arc<str>) -> bool { Arc::ptr_eq(&self.0, other) || *self.0 == **other }
+    #[inline]
+    fn eq(&self, other: &Arc<str>) -> bool {
+        match &self.0 {
+            SharedStrInner::Heap(arc) => Arc::ptr_eq(arc, other) || *arc == *other,
+            SharedStrInner::Inline { .. } => self.as_str() == other.deref(),
+        }
+    }
 }
 impl PartialEq<SharedStr> for Arc<str> {
-    #[inline] fn eq(&self, other: &SharedStr) -> bool { Arc::ptr_eq(self, &other.0) || **self == *other.0 }
+    #[inline]
+    fn eq(&self, other: &SharedStr) -> bool {
+        other == self
+    }
 }
 
-impl From<&str> for SharedStr { #[inline] fn from(s: &str) -> Self { Self(Arc::from(s)) } }
-impl From<String> for SharedStr { #[inline] fn from(s: String) -> Self { Self(Arc::from(s)) } }
-impl From<&String> for SharedStr { #[inline] fn from(s: &String) -> Self { Self(Arc::from(s.as_str())) } }
-impl From<Box<str>> for SharedStr { #[inline] fn from(s: Box<str>) -> Self { Self(Arc::from(s)) } }
-impl From<Arc<str>> for SharedStr { #[inline] fn from(s: Arc<str>) -> Self { Self(s) } }
-impl From<SharedStr> for Arc<str> { #[inline] fn from(s: SharedStr) -> Self { s.0 } }
-impl From<&SharedStr> for Arc<str> { #[inline] fn from(s: &SharedStr) -> Self { Arc::clone(&s.0) } }
-impl From<SharedStr> for String { #[inline] fn from(s: SharedStr) -> Self { s.0.as_ref().to_owned() } }
+impl From<&str> for SharedStr {
+    #[inline]
+    fn from(s: &str) -> Self {
+        Self::new(s)
+    }
+}
+impl From<String> for SharedStr {
+    #[inline]
+    fn from(s: String) -> Self {
+        if s.len() <= SHARED_INLINE_CAP {
+            Self::new(&s)
+        } else {
+            Self(SharedStrInner::Heap(Arc::from(s)))
+        }
+    }
+}
+impl From<&String> for SharedStr {
+    #[inline]
+    fn from(s: &String) -> Self {
+        Self::new(s.as_str())
+    }
+}
+impl From<Box<str>> for SharedStr {
+    #[inline]
+    fn from(s: Box<str>) -> Self {
+        if s.len() <= SHARED_INLINE_CAP {
+            Self::new(&s)
+        } else {
+            Self(SharedStrInner::Heap(Arc::from(s)))
+        }
+    }
+}
+impl From<Arc<str>> for SharedStr {
+    #[inline]
+    fn from(s: Arc<str>) -> Self {
+        if s.len() <= SHARED_INLINE_CAP {
+            Self::new(&s)
+        } else {
+            Self(SharedStrInner::Heap(s))
+        }
+    }
+}
+impl From<SharedStr> for Arc<str> {
+    #[inline]
+    fn from(s: SharedStr) -> Self {
+        match s.0 {
+            SharedStrInner::Heap(arc) => arc,
+            SharedStrInner::Inline { len, buf } => {
+                let n = usize::from(len).min(SHARED_INLINE_CAP);
+                Arc::from(std::str::from_utf8(&buf[..n]).unwrap_or(""))
+            }
+        }
+    }
+}
+impl From<&SharedStr> for Arc<str> {
+    #[inline]
+    fn from(s: &SharedStr) -> Self {
+        s.clone_arc()
+    }
+}
+impl From<SharedStr> for String {
+    #[inline]
+    fn from(s: SharedStr) -> Self {
+        s.as_str().to_owned()
+    }
+}
 
 /// Optional shared immutable UTF-8 string (`16 B` `Option<Arc<str>>`, zero heap allocation when empty).
 ///
@@ -153,7 +332,7 @@ impl OptSharedStr {
     pub fn heap_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         let Some(arc) = &self.0 else { return 0 };
         if seen.insert(Arc::as_ptr(arc).cast::<()>().addr()) {
-            arc.len()
+            ARC_INNER_HEADER_BYTES.saturating_add(arc.len())
         } else {
             0
         }
@@ -355,9 +534,13 @@ impl From<Option<&str>> for OptParentId { #[inline] fn from(s: Option<&str>) -> 
 impl From<Option<Box<str>>> for OptParentId { #[inline] fn from(s: Option<Box<str>>) -> Self { intern_parent_opt(s.as_deref()) } }
 impl From<Option<String>> for OptParentId { #[inline] fn from(s: Option<String>) -> Self { intern_parent_opt(s.as_deref()) } }
 
+const _: () = {
+    assert!(size_of::<SharedStr>() == 32);
+    assert!(size_of::<Option<SharedStr>>() == 32);
+};
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<SharedStr>() == 16);
     assert!(size_of::<OptSharedStr>() == 16);
     assert!(size_of::<OptInternedStr>() == 8);
     assert!(size_of::<OptParentId>() == 8);

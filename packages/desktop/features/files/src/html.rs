@@ -3,18 +3,18 @@
 //! CSS cascade or app bridge: stylesheets, scripts, embedded media and form controls are
 //! skipped so agent-generated HTML reports remain readable inline even when the browser pane
 //! is unavailable. Find consumes the exact painted runs in reading order (including table
-//! cells). Native builds parse via `scraper`; `wasm32` builds use `dom_lite` so the browser
-//! bundle omits `html5ever`, `selectors`, `cssparser`, and `phf`.
+//! cells). All targets parse via `dom_lite` so builds omit `scraper`, `html5ever`,
+//! `selectors`, `cssparser`, and `phf`.
 
-#[cfg(target_arch = "wasm32")]
 mod dom_lite;
+mod entities;
 mod parse;
 mod style;
 
-use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_search::{SlabFind, SlabMatch};
 use opencode_ui::palette::Pal;
@@ -23,15 +23,20 @@ use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextHighlight, TextStyle, Tx
 use rune_kit::ScrollBar;
 
 use super::label_find::LabelDoc;
+use crate::markdown::ReadWidth;
 
-const READ_MAX_W: f32 = 820.0;
 const MIN_VIRTUAL_ITEMS: usize = 24;
 const ITEM_EST_H: f32 = 36.0;
 
+static NEXT_PAGE_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Page {
-    runs: Vec<Run>,
-    items: Vec<Item>,
-    run_item: Vec<usize>,
+    /// Monotonic document id avoiding allocator-address ABA across reparsed previews.
+    id: u64,
+    runs: Box<[Run]>,
+    marks: Box<[SpanMark]>,
+    items: Box<[Item]>,
+    run_item: Box<[u32]>,
     slab: SlabFind,
 }
 
@@ -53,21 +58,56 @@ enum RunKind {
     TableCell,
 }
 
+const MARK_BOLD: u8 = 1 << 0;
+const MARK_ITALIC: u8 = 1 << 1;
+const MARK_MONO: u8 = 1 << 2;
+const MARK_LINK: u8 = 1 << 3;
+const MARK_UNDERLINE: u8 = 1 << 4;
+const MARK_HIGHLIGHT: u8 = 1 << 5;
+
+/// Compact `12 B` inline formatting span (`start..end` byte offsets in a [`Run`]'s `words`,
+/// with all six visual style flags packed into one `u8`).
 #[derive(Clone, Copy, Debug)]
 struct SpanMark {
-    start: usize,
-    end: usize,
-    bold: bool,
-    italic: bool,
-    mono: bool,
-    link: bool,
-    underline: bool,
-    mark: bool,
+    start: u32,
+    end: u32,
+    flags: u8,
+}
+
+impl SpanMark {
+    pub(super) fn from_inline(start: u32, end: u32, i: style::Inline) -> Self {
+        let mut flags = 0u8;
+        if i.bold() {
+            flags |= MARK_BOLD;
+        }
+        if i.italic() {
+            flags |= MARK_ITALIC;
+        }
+        if i.mono() {
+            flags |= MARK_MONO;
+        }
+        if i.is_link() {
+            flags |= MARK_LINK;
+        }
+        if i.underline() {
+            flags |= MARK_UNDERLINE;
+        }
+        if i.mark() {
+            flags |= MARK_HIGHLIGHT;
+        }
+        Self { start, end, flags }
+    }
+
+    #[inline]
+    const fn has(self, bit: u8) -> bool {
+        (self.flags & bit) != 0
+    }
 }
 
 struct Run {
-    words: String,
-    marks: Vec<SpanMark>,
+    words: Box<str>,
+    mark_start: u32,
+    mark_len: u32,
     top: f32,
     font: TextStyle,
     indent: f32,
@@ -82,7 +122,7 @@ struct TableCell {
 
 struct TableRow {
     header: bool,
-    cells: Vec<TableCell>,
+    cells: Box<[TableCell]>,
 }
 
 enum Item {
@@ -95,8 +135,8 @@ enum Item {
         id: usize,
         top: f32,
         indent: f32,
-        col_weights: Vec<f32>,
-        rows: Vec<TableRow>,
+        col_weights: Box<[f32]>,
+        rows: Box<[TableRow]>,
     },
 }
 
@@ -108,25 +148,26 @@ impl Page {
         {
             return None;
         }
-        let (runs, items) = parse::parse_document(source)?;
+        let (runs, marks, items) = parse::parse_document(source)?;
         if runs.is_empty() {
             return None;
         }
-        let mut run_item = vec![0usize; runs.len()];
+        let mut run_item = vec![0u32; runs.len()];
         for (item_idx, item) in items.iter().enumerate() {
+            let item_idx_u32 = u32::try_from(item_idx).ok()?;
             match item {
                 Item::Run(n) => {
                     if let Some(slot) = run_item.get_mut(*n) {
-                        *slot = item_idx;
+                        *slot = item_idx_u32;
                     }
                 }
                 Item::Table { rows, .. } => {
-                    for r in rows {
-                        for cell in &r.cells {
+                    for r in rows.iter() {
+                        for cell in r.cells.iter() {
                             if let Some(n) = cell.run
                                 && let Some(slot) = run_item.get_mut(n)
                             {
-                                *slot = item_idx;
+                                *slot = item_idx_u32;
                             }
                         }
                     }
@@ -135,10 +176,24 @@ impl Page {
             }
         }
         let mut slab = SlabFind::default();
-        for run in &runs {
+        for run in runs.iter() {
             slab.push(&run.words);
         }
-        Some(Arc::new(Page { runs, items, run_item, slab }))
+        Some(Arc::new(Page {
+            id: NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed),
+            runs,
+            marks,
+            items,
+            run_item: run_item.into_boxed_slice(),
+            slab,
+        }))
+    }
+
+    #[inline]
+    fn run_marks(&self, run: &Run) -> &[SpanMark] {
+        let start = run.mark_start as usize;
+        let end = start.saturating_add(run.mark_len as usize);
+        self.marks.get(start..end).unwrap_or(&[])
     }
 
     /// Returns `true` when this parsed static HTML preview belongs to the certified Phase 1
@@ -154,24 +209,24 @@ impl Page {
 
     /// Approximate heap bytes owned by this parsed HTML preview and its Find slab.
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let runs_bytes = self.runs.iter().fold(0usize, |acc, r| {
-            acc.saturating_add(r.words.capacity())
-                .saturating_add(r.marks.capacity().saturating_mul(std::mem::size_of::<SpanMark>()))
-                .saturating_add(r.words.len())
-                .saturating_add(std::mem::size_of::<u32>())
-        });
+        let runs_bytes = self
+            .runs
+            .iter()
+            .fold(0usize, |acc, r| acc.saturating_add(r.words.len()));
         let items_bytes = self.items.iter().fold(0usize, |acc, it| {
             let entry = match it {
                 Item::Table { col_weights, rows, .. } => {
                     let cell_bytes = rows.iter().fold(0usize, |c_acc, r| {
                         c_acc.saturating_add(
-                            r.cells.capacity().saturating_mul(std::mem::size_of::<TableCell>()),
+                            r.cells
+                                .len()
+                                .saturating_mul(std::mem::size_of::<TableCell>()),
                         )
                     });
                     col_weights
-                        .capacity()
+                        .len()
                         .saturating_mul(std::mem::size_of::<f32>())
-                        .saturating_add(rows.capacity().saturating_mul(std::mem::size_of::<TableRow>()))
+                        .saturating_add(rows.len().saturating_mul(std::mem::size_of::<TableRow>()))
                         .saturating_add(cell_bytes)
                 }
                 Item::Run(_) | Item::Rule { .. } => 0,
@@ -179,12 +234,22 @@ impl Page {
             acc.saturating_add(entry)
         });
         self.runs
-            .capacity()
+            .len()
             .saturating_mul(std::mem::size_of::<Run>())
-            .saturating_add(self.items.capacity().saturating_mul(std::mem::size_of::<Item>()))
-            .saturating_add(self.run_item.capacity().saturating_mul(std::mem::size_of::<usize>()))
+            .saturating_add(
+                self.marks
+                    .len()
+                    .saturating_mul(std::mem::size_of::<SpanMark>()),
+            )
+            .saturating_add(self.items.len().saturating_mul(std::mem::size_of::<Item>()))
+            .saturating_add(
+                self.run_item
+                    .len()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
             .saturating_add(runs_bytes)
             .saturating_add(items_bytes)
+            .saturating_add(self.slab.estimated_bytes())
     }
 }
 
@@ -215,7 +280,12 @@ impl LabelDoc for Page {
         if self.items.len() >= MIN_VIRTUAL_ITEMS
             && let Some(&item_idx) = self.run_item.get(hit.row)
         {
-            let target = [item_key(item_idx).as_str(), "/", key(hit.row).as_str()].concat();
+            let target = [
+                item_key(item_idx as usize).as_str(),
+                "/",
+                key(hit.row).as_str(),
+            ]
+            .concat();
             tx.scroll_center_in_instant(sc, target);
             return;
         }
@@ -227,22 +297,22 @@ fn resolve_spans(marks: &[SpanMark], p: &Pal, code_block: bool) -> Vec<Span> {
     marks
         .iter()
         .map(|m| {
-            let mut span = Span::new(m.start, m.end);
-            if m.bold {
+            let mut span = Span::new(m.start as usize, m.end as usize);
+            if m.has(MARK_BOLD) {
                 span = span.bold();
             }
-            if m.italic {
+            if m.has(MARK_ITALIC) {
                 span = span.italic();
             }
-            if m.mono && !code_block {
+            if m.has(MARK_MONO) && !code_block {
                 span = span.mono().bg(p.inline_code_bg, 3.0);
             }
-            if m.link {
+            if m.has(MARK_LINK) {
                 span = span.color(p.accent).underline(p.accent);
-            } else if m.underline {
+            } else if m.has(MARK_UNDERLINE) {
                 span = span.underline(p.text);
             }
-            if m.mark {
+            if m.has(MARK_HIGHLIGHT) {
                 span = span.bg(p.search_bg, 2.0);
             }
             span
@@ -250,11 +320,13 @@ fn resolve_spans(marks: &[SpanMark], p: &Pal, code_block: bool) -> Vec<Span> {
         .collect()
 }
 
+type HtmlMarks<'a> = &'a dyn Fn(&Arc<Page>, usize) -> Vec<TextHighlight>;
+
 fn paint_run(
     p: &Pal,
     doc: &Arc<Page>,
     n: usize,
-    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+    marks: HtmlMarks<'_>,
 ) -> El {
     let run = &doc.runs[n];
     let code_block = run.kind == RunKind::CodeBlock;
@@ -262,12 +334,15 @@ fn paint_run(
         RunKind::Muted | RunKind::Quote { .. } => p.muted,
         RunKind::Normal | RunKind::CodeBlock | RunKind::TableCell => p.text,
     };
-    text(run.words.clone())
-        .key(key(n))
+    let words: &str = &run.words;
+    let mut key_buf = [0u8; 32];
+    let run_key = opencode_ui::virtual_key::format_index_key(b"html-run-", n, &mut key_buf);
+    text(words)
+        .key(run_key)
         .w_full()
         .font(run.font)
         .color(ink)
-        .spans(resolve_spans(&run.marks, p, code_block))
+        .spans(resolve_spans(doc.run_marks(run), p, code_block))
         .wrap()
         .wrap_anywhere()
         .selectable(true)
@@ -278,7 +353,7 @@ fn paint_item(
     p: &Pal,
     doc: &Arc<Page>,
     item: &Item,
-    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+    marks: HtmlMarks<'_>,
 ) -> El {
     match item {
         Item::Run(n) => {
@@ -339,7 +414,7 @@ fn paint_item(
                     .w_full()
                     .fill(if r.header { p.layer1 } else { Color::TRANSPARENT });
                 let mut c_idx = 0usize;
-                for cell in &r.cells {
+                for cell in r.cells.iter() {
                     let end = (c_idx + cell.span).min(col_count);
                     let weight: f32 = col_weights[c_idx..end].iter().sum::<f32>().max(1.0);
                     let mut box_el = col()
@@ -362,7 +437,13 @@ fn paint_item(
                 grid = grid.child(line);
             }
             let wrapped = if col_count > 4 {
-                el().key(format!("html-table-{id}")).w_full().scroll_x().child(grid)
+                let mut key_buf = [0u8; 32];
+                let table_key = opencode_ui::virtual_key::format_index_key(
+                    b"html-table-",
+                    *id,
+                    &mut key_buf,
+                );
+                el().key(table_key).w_full().scroll_x().child(grid)
             } else {
                 grid
             };
@@ -390,7 +471,7 @@ pub fn pose_layer_id(
         sid,
         path,
         doc_rev,
-        Arc::as_ptr(page).addr(),
+        page.id,
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
         opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
@@ -404,49 +485,161 @@ pub fn pose_layer_id(
     RetainedLayerId((u64::from(owner32) << 32) | u64::from(gen32))
 }
 
-pub(crate) fn view<H: 'static>(
-    sid: &str,
-    path: &str,
-    p: &Pal,
+#[inline]
+fn color_bits(c: Color) -> [u32; 4] {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
+}
+
+fn hash_highlights(highlights: &[TextHighlight], h: &mut impl Hasher) {
+    highlights.len().hash(h);
+    for hl in highlights {
+        (
+            hl.start,
+            hl.end,
+            hl.key.as_deref(),
+            color_bits(hl.bg),
+            hl.fg.map(color_bits),
+            hl.ring.map(|(c, w)| (color_bits(c), w.to_bits())),
+            hl.pad.to_bits(),
+        )
+            .hash(h);
+    }
+}
+
+fn item_find_hash(
     doc: &Arc<Page>,
-    pose_layer: Option<RetainedLayerId>,
-    marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
-) -> El {
-    let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
-    let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
-        let doc_v = Arc::clone(doc);
-        let pal = *p;
+    item: &Item,
+    marks: HtmlMarks<'_>,
+) -> u64 {
+    match item {
+        Item::Rule { .. } => 0,
+        Item::Run(run_idx) => {
+            let highlights = marks(doc, *run_idx);
+            if highlights.is_empty() {
+                return 0;
+            }
+            let mut h = DefaultHasher::new();
+            hash_highlights(&highlights, &mut h);
+            h.finish()
+        }
+        Item::Table { rows, .. } => {
+            let mut h: Option<DefaultHasher> = None;
+            for r in rows.iter() {
+                for cell in r.cells.iter() {
+                    let Some(run_idx) = cell.run else { continue };
+                    let highlights = marks(doc, run_idx);
+                    if !highlights.is_empty() {
+                        let hasher = h.get_or_insert_with(DefaultHasher::new);
+                        run_idx.hash(hasher);
+                        hash_highlights(&highlights, hasher);
+                    }
+                }
+            }
+            h.map_or(0, |hasher| hasher.finish())
+        }
+    }
+}
+
+fn format_item_memo_key(scope: u64, n: usize, buf: &mut [u8; 64]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut pos = buf.len();
+    let mut row = n;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (row % 10) as u8;
+        row /= 10;
+        if row == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = b'-';
+    let mut s = scope;
+    loop {
+        pos -= 1;
+        buf[pos] = HEX[(s & 0xf) as usize];
+        s >>= 4;
+        if s == 0 {
+            break;
+        }
+    }
+    pos -= 7;
+    buf[pos..pos + 7].copy_from_slice(b"html-v-");
+    std::str::from_utf8(&buf[pos..]).unwrap_or("html-v-0-0")
+}
+
+#[inline(never)]
+fn prepare_html_doc(path: &str, width: ReadWidth) -> El {
+    let mut doc_el = width.cap(
         col()
             .key("html-document")
             .role("document")
             .label(path.to_owned())
-            .w_full()
-            .max_w(READ_MAX_W)
-            .selection_group(true)
-            .growth(GrowthSpec::default())
-            .virtual_rows(
-                doc.items.len(),
-                ITEM_EST_H,
-                |_: &H, n| Cow::Owned(item_key(n)),
-                move |_: &H, n| {
-                    doc_v.items.get(n).map_or_else(el, |item| {
-                        col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
-                    })
-                },
-            )
-            .virtual_overscan(0.5, 0.25)
-            .virtual_rows_version(Arc::as_ptr(doc).addr())
-    } else {
-        doc.items.iter().fold(
-            col()
-                .key("html-document")
-                .role("document")
-                .label(path.to_owned())
-                .w_full()
-                .max_w(READ_MAX_W),
-            |body, item| body.child(paint_item(p, doc, item, &marks)),
-        )
+            .w_full(),
+    );
+    if opencode_ui::style::a11y_active() {
+        doc_el = doc_el.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring();
+    }
+    doc_el
+}
+
+#[inline(never)]
+fn html_virtual_stamps(sid: &str, path: &str, p: &Pal) -> (u64, u64) {
+    let memo_scope = {
+        let mut h = DefaultHasher::new();
+        (sid, path).hash(&mut h);
+        h.finish()
     };
+    let pal_stamp = {
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable),
+            opencode_ui::readability::stamp(),
+            rune::text::font_epoch(),
+            opencode_i18n::locale().id(),
+            opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    (memo_scope, pal_stamp)
+}
+
+#[inline(never)]
+fn render_virtual_html_item(
+    doc_v: &Arc<Page>,
+    doc_id: u64,
+    pal: &Pal,
+    memo_scope: u64,
+    pal_stamp: u64,
+    n: usize,
+    marks: HtmlMarks<'_>,
+) -> El {
+    let Some(item) = doc_v.items.get(n) else {
+        return el();
+    };
+    let item_find = item_find_hash(doc_v, item, marks);
+    let mut key_buf = [0u8; 64];
+    let memo_key = format_item_memo_key(memo_scope, n, &mut key_buf);
+    rune::memo(memo_key, (doc_id, pal_stamp, item_find, n), || {
+        col().w_full().child(paint_item(pal, doc_v, item, marks))
+    })
+}
+
+#[inline(never)]
+fn render_eager_html_body(doc_el: El, p: &Pal, doc: &Arc<Page>, marks: HtmlMarks<'_>) -> El {
+    doc.items.iter().fold(doc_el, |body, item| body.child(paint_item(p, doc, item, marks)))
+}
+
+#[inline(never)]
+fn wrap_html_view(
+    sid: &str,
+    path: &str,
+    p: &Pal,
+    body: El,
+    certified: bool,
+    pose_layer: Option<RetainedLayerId>,
+) -> El {
     let content = col()
         .w_full()
         .items_center()
@@ -455,7 +648,7 @@ pub(crate) fn view<H: 'static>(
         .pb(40.0)
         .child(body);
     let scroll_key = scope(sid, path);
-    let Some(layer_id) = pose_layer else {
+    if !certified {
         return col()
             .key(scroll_key)
             .w_full()
@@ -465,41 +658,85 @@ pub(crate) fn view<H: 'static>(
             .scroll(ScrollSpec { stick_bottom: false })
             .child(content)
             .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
-    };
+    }
 
     // Certified `PoseOnly` vertical scroll (`R1-W2a` / `C7-3` Phase 1):
-    // - Keep the stationary `bg_base` background (with 10 pt bottom paint corners matching
-    //   `side-panel` / `bottom-panel`) and hard rectangular clip on the fixed outer container so
-    //   scrolling never translates the viewport background and `trim_round_mask` clears inherited
-    //   top rounded clipping on `{scroll_key}-stage` ahead of `El::retained_layer`.
+    // - Always keep `{scroll_key}-view` and `{scroll_key}-stage` mounted so veto flips (such as
+    //   opening or closing Find) never change `{scroll_key}`'s ancestor path or reset its
+    //   `ScrollState`, matching `CodeViewer`'s `PoseRoute::Pilot`.
+    // - Keep the stationary `bg_base` background on the fixed outer container so scrolling never
+    //   translates the viewport background; apply the 10 pt bottom paint corners (matching
+    //   `side-panel` / `bottom-panel`) and hard rectangular clip while `pose_layer` is active so
+    //   `trim_round_mask` clears inherited top rounded clipping on `{scroll_key}-stage` ahead of
+    //   `El::retained_layer`.
     // - Attach `El::retained_layer` with `PopulatedRange::default()` (resolved by Rune's
     //   `effective_retained_scroll_spec` from live `ScrollState`) strictly before
     //   `scroll_bar_styled(native_bar(p))` registers declarative `PathBind::native_scroll_chrome`.
-    let spec =
-        RetainedLayerSpec::new(layer_id).with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0));
+    let has_pose = pose_layer.is_some();
     let scroller = col()
         .key(scroll_key.clone())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(content)
-        .retained_layer(spec)
-        .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
-    col()
+        .child(content);
+    let scroller = match pose_layer.filter(|_| opencode_ui::scroller::use_legacy_retained_layer()) {
+        Some(layer_id) => scroller.retained_layer(
+            RetainedLayerSpec::new(layer_id)
+                .with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0)),
+        ),
+        None => scroller,
+    }
+    .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
+    let view = col()
         .key(format!("{scroll_key}-view"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .corners([0.0, 0.0, 10.0, 10.0])
-        .fill(p.bg_base)
-        .clip_soft(0.0)
-        .child(
-            col()
-                .key(format!("{scroll_key}-stage"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(scroller),
-        )
+        .fill(p.bg_base);
+    let view = if has_pose {
+        view.corners([0.0, 0.0, 10.0, 10.0]).clip_soft(0.0)
+    } else {
+        view
+    };
+    view.child(
+        col()
+            .key(format!("{scroll_key}-stage"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(scroller),
+    )
+}
+
+pub(crate) fn view<H: 'static>(
+    sid: &str,
+    path: &str,
+    p: &Pal,
+    doc: &Arc<Page>,
+    width: ReadWidth,
+    pose_layer: Option<RetainedLayerId>,
+    marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
+) -> El {
+    let certified = doc.is_pose_scroll_certified();
+    let pose_layer = pose_layer.filter(|_| certified);
+    let doc_el = prepare_html_doc(path, width);
+    let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
+        let (doc_v, doc_id, pal) = (Arc::clone(doc), doc.id, *p);
+        let (memo_scope, pal_stamp) = html_virtual_stamps(sid, path, p);
+        doc_el
+            .selection_group(true)
+            .growth(GrowthSpec::default())
+            .virtual_rows_key_with(
+                doc.items.len(),
+                ITEM_EST_H,
+                |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("html-item-", n, emit),
+                move |_: &H, n| render_virtual_html_item(&doc_v, doc_id, &pal, memo_scope, pal_stamp, n, &marks),
+            )
+            .virtual_overscan(0.5, 0.25)
+            .virtual_rows_version(doc_id)
+    } else {
+        render_eager_html_body(doc_el, p, doc, &marks)
+    };
+    wrap_html_view(sid, path, p, body, certified, pose_layer)
 }

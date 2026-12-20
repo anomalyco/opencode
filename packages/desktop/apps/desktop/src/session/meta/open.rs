@@ -136,16 +136,6 @@ impl PendingRouteSideEffects {
 pub(crate) static PENDING_SIDE_EFFECTS: opencode_kernel::Slot<PendingRouteSideEffects> =
     opencode_kernel::Slot::new();
 
-fn sync_files_route_defer(s: &App) {
-    let Some(pane) = s.kernel.slots.try_untracked(&crate::files::FILES) else { return };
-    let state = match s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS) {
-        PendingRouteSideEffects::Idle => None,
-        PendingRouteSideEffects::ArmedImmediate { .. } => Some(crate::files::poll::RouteSettleDefer::Immediate),
-        PendingRouteSideEffects::Armed { settle_at, .. } => Some(crate::files::poll::RouteSettleDefer::Until { settle_at: *settle_at }),
-    };
-    crate::files::poll::set_route_settle_defer(pane, state);
-}
-
 fn route_matches_target(s: &App, target: &SideEffectsTarget) -> bool {
     let active = crate::servers::runtime::active(s);
     match (target, rune::Tracked::untracked(&s.route)) {
@@ -161,7 +151,6 @@ fn route_matches_target(s: &App, target: &SideEffectsTarget) -> bool {
 }
 
 fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx) -> bool {
-    sync_files_route_defer(s);
     match effect {
         SideEffectsEffect::None => false,
         SideEffectsEffect::WakeAt(due) => {
@@ -197,6 +186,12 @@ fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx
             true
         }
     }
+}
+
+/// Whether the open page came from a held key's repeats (`OpenMode::RapidRepeat`) that haven't
+/// settled yet.
+pub(crate) fn repeating(s: &App) -> bool {
+    matches!(s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS), PendingRouteSideEffects::Armed { .. })
 }
 
 /// Whether background route side effects are currently deferred for `(server, session)`.
@@ -268,7 +263,6 @@ pub(crate) fn arm_draft_side_effects(s: &mut App, draft_id: &str, mode: OpenMode
 /// immediately opening a fresh target).
 pub(crate) fn cancel_pending_side_effects(s: &mut App, tx: &mut Tx) {
     if matches!(s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS), PendingRouteSideEffects::Idle) {
-        sync_files_route_defer(s);
         return;
     }
     let effect = s.kernel.slots.get_mut(&PENDING_SIDE_EFFECTS).step(SideEffectsEvent::Cancel);
@@ -336,6 +330,7 @@ impl App {
     /// Opens a session with explicit [`OpenMode`]: held-key repeats switch the visible route and
     /// timeline immediately while coalescing invisible background HTTP/RPC side effects.
     pub(crate) fn open_mode(&mut self, id: &str, mode: OpenMode, tx: &mut Tx) {
+        crate::start_location::cancel_pending_new_session(self);
         crate::tabs::strip_motion::cancel_user_close(
             self,
             &crate::tabs::session_uid(crate::servers::runtime::active(self), self.root_of(id)),
@@ -391,33 +386,53 @@ impl App {
                 *self.opening = Some(crate::session_pages::Opening::new(id, from, false, *self.clock));
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
             } else if has_ready_page {
-                *self.opening = None;
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, left_settings, tx);
                 self.open_page(id, tx);
-                self.land_place(id, tx);
+                if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
+                    self.land_place(id, tx);
+                }
             } else {
-                *self.opening = None;
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
             }
         } else {
-            *self.opening = None;
+            if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
             let page = if defer_page { PageLoad::Deferred } else { PageLoad::Done };
             self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
             if !defer_page {
                 self.open_page(id, tx);
             }
             // Its place comes back now if its row is here, else when a page brings it.
-            self.land_place(id, tx);
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
+                self.land_place(id, tx);
+            }
         }
     }
 
     /// Opens a session as a tab behind the page that shows (Desktop's `open` with `background`,
     /// `home/sessions/controller.tsx:567-586`): the page stays, its messages aren't read yet and
     /// its project isn't touched.
-    pub fn open_in_background(&mut self, id: &str) {
-        if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
+    /// Requests missing session metadata (`Request::Lookup` for `id` itself so a 404 yields
+    /// `Incoming::LookupMissing` without an error toast, or `Request::Info` for an unloaded
+    /// ancestor) so newly opened nested sessions resolve their title and root tab.
+    fn fetch_missing_lineage(&self, id: &str) {
+        if id.is_empty() || self.queue.starts.has(id) {
             return;
         }
+        let Source::Live { requests: Some(r), .. } = &*self.source else {
+            return;
+        };
+        if self.session_untracked(id).is_none() {
+            if !crate::session_state::is_missing(self, id) {
+                r.send(Request::Lookup(id.to_owned())).ok();
+            }
+        } else if let Some(missing) = self.missing_ancestor(id) {
+            r.send(Request::Info(missing)).ok();
+        }
+    }
+
+    pub fn open_in_background(&mut self, id: &str) {
         let root = self.root_of(id).to_owned();
         let here = crate::servers::runtime::active(self);
         if self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
@@ -426,26 +441,7 @@ impl App {
         let (title, directory) = self.session(&root).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
         self.tabs.push(Tab::session(root, title, directory));
         self.save_tabs();
-    }
-
-    /// Leaving the Inbox layout opens a tab for the currently routed session's root
-    /// (`packages/app/src/shell/titlebar/route-machine.ts:136`, `opencode#66496`).
-    pub(crate) fn ensure_routed_session_tab(&mut self) {
-        let Route::Session { id, server } = (*self.route).clone() else { return };
-        let root = crate::servers::runtime::with_server_no_snap(self, &server, |s| s.root_of(&id).to_owned())
-            .unwrap_or_else(|| id.clone());
-        if self.tabs.iter().any(|t| t.is(&server, &root) && !t.is_draft()) {
-            return;
-        }
-        let (title, directory) = crate::servers::runtime::with_server_no_snap(self, &server, |s| {
-            s.session(&root)
-                .or_else(|| s.inbox_archived().iter().find(|a| a.id == root))
-                .map(|i| (i.title.clone(), i.directory.clone()))
-        })
-        .flatten()
-        .unwrap_or_default();
-        self.tabs.push(Tab::session(root, title, directory).on(server));
-        self.save_tabs();
+        self.fetch_missing_lineage(id);
     }
 
     /// Commits the input destination immediately, settling incoming layout and flights.
@@ -483,14 +479,14 @@ impl App {
         self.close_picker(false);
         self.close_message_menu();
         self.close_fork_dialog(false);
-        crate::subagents::shells::set_open(self, false);
-        if *self.kernel.slots.untracked(&crate::todos::TODO_OPEN) {
-            *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
-        }
+        crate::pill_menu::dismiss(self);
         if route_changed {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
-            self.timeline_fx.ends.reopen(id);
+            if !rune::Tracked::untracked(&self.timeline_fx.ends).try_reopen_at_end(id) {
+                self.timeline_fx.ends.reopen(id);
+            }
             *self.route = target_route;
+            crate::surfaces::split::on_navigation(self);
             let side = self.kernel.slots.untracked(&crate::panels::SIDE);
             if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
                 let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
@@ -541,15 +537,12 @@ impl App {
             crate::notifications::seen_if_shown(self, &root);
         }
         crate::windows::peer::touch(self);
-        // The Inbox layout lists sessions in place of tabs, so routing to a session opens no tab
-        // (`packages/app/src/shell/titlebar/route-sync.ts:186`, `opencode#66496`).
         let here = crate::servers::runtime::active(self);
-        if self.tab_layout() != crate::layout_state::TabLayout::Inbox && !self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
+        if !self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
             let (title, directory) = self.session(&root).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
             self.tabs.push(Tab::session(root.clone(), title, directory));
             self.save_tabs();
         }
-        self.record_inbox_shown();
         if let Some(pid) = self.session(&root).and_then(|s| self.project_for_session(s)).map(|p| p.id.clone()) {
             self.touch_project(&pid);
         }
@@ -569,7 +562,15 @@ impl App {
             if rune::Tracked::untracked(&self.queue.starts).has_launches() {
                 self.queue.starts.clear_launches();
             }
-            session_view::jump::settle(self, tx);
+            // When the displayed session's saved place is due, `land_place` / `poll_places` emits
+            // the single authoritative `tx.scroll_key_to`; keep `tx.instant()` so it isn't pinned.
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id)
+                && session_view::TimelineHost::displayed_session_id(self) == Some(id)
+            {
+                tx.instant();
+            } else {
+                session_view::jump::settle(self, tx);
+            }
         }
         let diff = if prepare_diff_now { DiffPrefetch::AlreadyPrepared } else { DiffPrefetch::Deferred };
         if self.live() {
@@ -578,8 +579,10 @@ impl App {
                 if !self.pages.has_pool()
                     && let Source::Live { requests: Some(r), .. } = &*self.source
                 {
+                    crate::windows::peer::watch_session(self, id);
                     r.send(Request::Session(id.to_owned())).ok();
                 }
+                self.fetch_missing_lineage(id);
                 // Keep context-window registration synchronous (pure in-memory map insert,
                 // zero HTTP/RPC) so `open_page` and history-expansion `window_read`s are
                 // never dropped.
@@ -642,7 +645,7 @@ impl App {
                 if self.opening.is_some() {
                     tx.wake_after(std::time::Duration::from_millis(150));
                 }
-            } else {
+            } else if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
                 self.land_place(id, tx);
             }
         }
@@ -685,10 +688,12 @@ impl App {
         crate::inbox_model::reset_archived(self);
         crate::reconnect::request_active(self, true);
         crate::reconnect::request_shared(self);
-        let need_default_dir = crate::start_location::server_directory(self).is_none()
-            || !matches!(*self.route, Route::Session { .. });
-        if need_default_dir && let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::DefaultDirectory).ok();
+        crate::start_location::cancel_pending_new_session_for_current(self);
+        let need_default_dir = (crate::start_location::server_directory(self).is_none()
+            || !matches!(*self.route, Route::Session { .. }))
+            && crate::start_location::should_ask_on_connect(self);
+        if need_default_dir {
+            crate::start_location::ask(self);
         }
     }
 
@@ -700,6 +705,7 @@ impl App {
         self.forget_refreshed_worktrees();
         crate::subagents::shells::forget_lists(self);
         crate::subagents::jobs::reset(self);
+        crate::subagents::jobs::list_all(self);
         crate::subagents::marks::reset(self);
         let active_srv = crate::servers::runtime::active(self).clone();
         let open_id = match &*self.route {
@@ -710,7 +716,6 @@ impl App {
             crate::subagents::shells::list(self, &dir);
         }
         if let Some(id) = &open_id {
-            crate::subagents::jobs::list(self, id);
             self.send_inbox_request(id);
             self.list_children(id);
             self.read_open_requests(id);

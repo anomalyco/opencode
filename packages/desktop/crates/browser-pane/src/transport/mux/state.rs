@@ -33,6 +33,7 @@ pub(in crate::transport) enum AttachOutcome {
 pub(super) struct LostClient {
     pub(super) generation: u64,
     pub(super) shared: Arc<Mutex<SharedEngine>>,
+    pub(super) preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
     pub(super) waker: Option<Waker>,
     pub(super) profile: Option<PathBuf>,
 }
@@ -101,6 +102,7 @@ impl ClientEntry {
         LostClient {
             generation: self.generation,
             shared: self.shared.clone(),
+            preview_chunk_budget: self.preview_chunk_budget.clone(),
             waker: self.waker.clone(),
             profile: self.profile.clone(),
         }
@@ -283,9 +285,9 @@ impl MuxState {
     }
 }
 
-pub(super) enum MuxEvent {
+pub(super) enum MuxEvent<'a> {
     AttachClient { entry: Box<ClientEntry>, opens: Vec<(u64, HostMsg)> },
-    ClientMsg { client_id: u64, msg: Box<HostMsg>, now: Instant },
+    ClientBatch { client_id: u64, msgs: &'a mut Vec<HostMsg>, now: Instant },
     MarkPreserved,
     DetachClient { client_id: u64, mode: DetachMode },
     EngineMsg { msg: Box<EngineMsg>, now: Instant },
@@ -312,6 +314,7 @@ pub(super) struct MuxEffects {
     pub(super) mirror_tabs: Option<(Surfaces, Vec<u64>)>,
     pub(super) remove_shared_surfaces: Vec<u64>,
     pub(super) clear_all_shared_surfaces: bool,
+    pub(super) sync_tab_surfaces: bool,
     pub(super) ensure_tab_list_surfaces: Vec<(Surfaces, Arc<AtomicBool>, Vec<u64>)>,
     pub(super) release_tabs: Vec<u64>,
     pub(super) detached_clients: Vec<DetachedClientCleanup>,
@@ -324,11 +327,11 @@ pub(super) struct MuxEffects {
     pub(super) bump_tab_id: Option<u64>,
 }
 
-pub(super) fn step(st: &mut MuxState, event: MuxEvent) -> MuxEffects {
+pub(super) fn step(st: &mut MuxState, event: MuxEvent<'_>) -> MuxEffects {
     let mut fx = MuxEffects::default();
     match event {
         MuxEvent::AttachClient { entry, opens } => step_attach(st, *entry, opens, &mut fx),
-        MuxEvent::ClientMsg { client_id, msg, now } => step_client_msg(st, client_id, *msg, now, &mut fx),
+        MuxEvent::ClientBatch { client_id, msgs, now } => step_client_batch(st, client_id, msgs, now, &mut fx),
         MuxEvent::MarkPreserved => {
             st.preserved = true;
         }
@@ -376,6 +379,7 @@ fn step_attach(st: &mut MuxState, mut entry: ClientEntry, opens: Vec<(u64, HostM
     for (id, open) in opens {
         entry.owned_tabs.insert(id);
         st.routes.record_open(id, client_id);
+        fx.sync_tab_surfaces = true;
         let is_agent = matches!(open, HostMsg::OpenTab { agent_driven: true, .. });
         fx.wire_out.push(open);
         if is_agent {
@@ -392,50 +396,59 @@ fn step_attach(st: &mut MuxState, mut entry: ClientEntry, opens: Vec<(u64, HostM
     st.clients.push(entry);
 }
 
-fn step_client_msg(st: &mut MuxState, client_id: u64, msg: HostMsg, now: Instant, fx: &mut MuxEffects) {
-    if matches!(msg, HostMsg::Hello { .. }) || !matches!(st.phase, MuxPhase::Live { .. }) {
+fn step_client_batch(st: &mut MuxState, client_id: u64, msgs: &mut Vec<HostMsg>, now: Instant, fx: &mut MuxEffects) {
+    if !matches!(st.phase, MuxPhase::Live { .. }) {
+        msgs.clear();
         return;
     }
     let Some(pos) = st.clients.iter().position(|c| c.id == client_id) else {
+        msgs.clear();
         return;
     };
-    if let Some(req_id) = host_request_id(&msg) {
+    let mut out = std::mem::take(msgs);
+    out.retain_mut(|msg| transform_client_msg(st, pos, client_id, msg, now, fx));
+    fx.wire_out = out;
+}
+
+fn transform_client_msg(st: &mut MuxState, pos: usize, client_id: u64, msg: &mut HostMsg, now: Instant, fx: &mut MuxEffects) -> bool {
+    if matches!(msg, HostMsg::Hello { .. }) {
+        return false;
+    }
+    if let Some(req_id) = host_request_id(msg) {
         st.routes.req_owners.insert(req_id, client_id);
     }
-    let forwarded = match msg {
+    match msg {
         HostMsg::SetVisibleTabs { tab_ids } => {
-            st.clients[pos].visible_tabs = tab_ids;
-            HostMsg::SetVisibleTabs { tab_ids: st.visible_union() }
+            st.clients[pos].visible_tabs = std::mem::take(tab_ids);
+            *tab_ids = st.visible_union();
         }
-        other => {
-            match &other {
-                HostMsg::OpenTab { tab_id, .. } => {
-                    st.active_client = Some(client_id);
-                    st.clients[pos].owned_tabs.insert(*tab_id);
-                    fx.mirror_tabs = Some((st.clients[pos].surfaces.clone(), vec![*tab_id]));
-                    st.routes.record_open(*tab_id, client_id);
-                }
-                HostMsg::CloseTab { tab_id } => {
-                    st.clients[pos].visible_tabs.retain(|&id| id != *tab_id);
-                    st.routes.record_close(*tab_id, client_id);
-                }
-                HostMsg::HibernateTab { tab_id } => {
-                    st.clients[pos].visible_tabs.retain(|&id| id != *tab_id);
-                }
-                HostMsg::FocusTab { .. } => st.active_client = Some(client_id),
-                HostMsg::ClickExtension { ext_id } => {
-                    st.active_client = Some(client_id);
-                    st.routes.last_ext_click.insert(ext_id.clone(), (client_id, now));
-                }
-                HostMsg::PreviewResponseEnd { req_id, .. } => {
-                    st.routes.preview_req_owners.remove(req_id);
-                }
-                _ => {}
+        HostMsg::OpenTab { tab_id, .. } => {
+            st.active_client = Some(client_id);
+            st.clients[pos].owned_tabs.insert(*tab_id);
+            match &mut fx.mirror_tabs {
+                Some((_, ids)) => ids.push(*tab_id),
+                None => fx.mirror_tabs = Some((st.clients[pos].surfaces.clone(), vec![*tab_id])),
             }
-            other
+            st.routes.record_open(*tab_id, client_id);
+            fx.sync_tab_surfaces = true;
         }
-    };
-    fx.wire_out.push(forwarded);
+        HostMsg::CloseTab { tab_id } => {
+            st.clients[pos].visible_tabs.retain(|&id| id != *tab_id);
+            st.routes.record_close(*tab_id, client_id);
+        }
+        HostMsg::HibernateTab { tab_id } => st.clients[pos].visible_tabs.retain(|&id| id != *tab_id),
+        HostMsg::FocusTab { .. } => st.active_client = Some(client_id),
+        HostMsg::ClickExtension { ext_id } => {
+            st.active_client = Some(client_id);
+            st.routes.last_ext_click.insert(ext_id.clone(), (client_id, now));
+        }
+        HostMsg::PreviewResponseEnd { req_id, .. } => {
+            let req_id = *req_id;
+            st.routes.preview_req_owners.remove(&req_id);
+        }
+        _ => {}
+    }
+    true
 }
 
 fn step_detach(st: &mut MuxState, client_id: u64, mode: DetachMode, fx: &mut MuxEffects) {
@@ -450,6 +463,7 @@ fn step_detach(st: &mut MuxState, client_id: u64, mode: DetachMode, fx: &mut Mux
     }
     let preserve = st.preserved;
     st.routes.remove_client(client_id, &owned_tabs, siblings_remain);
+    fx.sync_tab_surfaces = true;
     if st.active_client == Some(client_id) {
         st.active_client = st.clients.last().map(|c| c.id);
     }
@@ -693,6 +707,7 @@ fn step_tab_closed(st: &mut MuxState, tab_id: u64, fx: &mut MuxEffects) {
     });
     if remove_owner {
         st.routes.tab_owners.remove(&tab_id);
+        fx.sync_tab_surfaces = true;
         fx.remove_shared_surfaces.push(tab_id);
         if let Some(cid) = owner_id
             && let Some(c) = st.clients.iter_mut().find(|c| c.id == cid)
@@ -712,6 +727,7 @@ fn step_rx_exit(st: &mut MuxState, fx: &mut MuxEffects) {
     fx.clear_all_shared_surfaces = true;
     let taken = std::mem::take(&mut st.clients);
     st.routes = RoutingTables::default();
+    fx.sync_tab_surfaces = true;
     st.active_client = None;
     let lost: Vec<LostClient> = if matches!(st.phase, MuxPhase::Live { .. }) {
         let lost: Vec<_> = taken.iter().map(ClientEntry::to_lost).collect();
@@ -752,6 +768,7 @@ fn step_terminate_all(st: &mut MuxState, caller_client_id: Option<u64>, graceful
     let prev = std::mem::replace(&mut st.phase, MuxPhase::Closed);
     let taken = std::mem::take(&mut st.clients);
     st.routes = RoutingTables::default();
+    fx.sync_tab_surfaces = true;
     st.active_client = None;
     if let MuxPhase::Live { raw_tx, sidecar, .. } = prev {
         fx.kill_sidecar = Some(KillSidecarEffect { raw_tx, sidecar, graceful });

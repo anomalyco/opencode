@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use cef::rc::Rc as _;
 use cef::{
-    AcceleratedPaintInfo, Browser, ImplRenderHandler, PaintElementType, Range, Rect, RenderHandler,
-    ScreenInfo, WrapRenderHandler, wrap_render_handler,
+    AcceleratedPaintInfo, Browser, CefString, ImplRenderHandler, PaintElementType, Range, Rect,
+    RenderHandler, ScreenInfo, WrapRenderHandler, wrap_render_handler,
 };
 
 use crate::output::Output;
@@ -22,8 +22,34 @@ static MAC_ACCEPTED_TABS: std::sync::OnceLock<Mutex<std::collections::HashSet<u6
     std::sync::OnceLock::new();
 
 #[cfg(target_os = "macos")]
+static MAC_PAINTED_TABS: std::sync::OnceLock<Mutex<std::collections::HashSet<u64>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
 fn mac_accepted_tabs() -> &'static Mutex<std::collections::HashSet<u64>> {
     MAC_ACCEPTED_TABS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_painted_tabs() -> &'static Mutex<std::collections::HashSet<u64>> {
+    MAC_PAINTED_TABS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// macOS: records that `TabRenderHandler::on_accelerated_paint` attempted to present a non-empty
+/// `IOSurface` frame for `tab_id` (whether or not Mach delivery succeeded), after transient
+/// frame skips so genuine transport failures arm the watchdog without premature trips.
+#[cfg(target_os = "macos")]
+fn note_macos_tab_attempted_accel_frame(tab_id: u64) {
+    if let Ok(mut set) = mac_painted_tabs().lock() {
+        set.insert(tab_id);
+    }
+}
+
+/// macOS: true once CEF has attempted an accelerated `IOSurface` paint for `tab_id` since its
+/// creation or the most recent host reconnect.
+#[cfg(target_os = "macos")]
+pub(crate) fn seen_macos_tab_attempted_accel_frame(tab_id: u64) -> bool {
+    mac_painted_tabs().lock().is_ok_and(|set| set.contains(&tab_id))
 }
 
 /// macOS: records host-confirmed receipt/import (`HostMsg::FrameRead`) of an accelerated
@@ -42,18 +68,24 @@ pub(crate) fn seen_macos_tab_accepted_frame(tab_id: u64) -> bool {
     mac_accepted_tabs().lock().is_ok_and(|set| set.contains(&tab_id))
 }
 
-/// macOS: clears accepted-frame state for one closed or reopened tab.
+/// macOS: clears attempted- and accepted-frame state for one closed or reopened tab.
 #[cfg(target_os = "macos")]
 pub(crate) fn clear_macos_tab_accepted_frame(tab_id: u64) {
     if let Ok(mut set) = mac_accepted_tabs().lock() {
         set.remove(&tab_id);
     }
+    if let Ok(mut set) = mac_painted_tabs().lock() {
+        set.remove(&tab_id);
+    }
 }
 
-/// macOS: clears all per-tab accepted-frame state on host reconnect (`Hello`).
+/// macOS: clears all per-tab attempted- and accepted-frame state on host reconnect (`Hello`).
 #[cfg(target_os = "macos")]
 pub(crate) fn reset_macos_accepted_frames() {
     if let Ok(mut set) = mac_accepted_tabs().lock() {
+        set.clear();
+    }
+    if let Ok(mut set) = mac_painted_tabs().lock() {
         set.clear();
     }
 }
@@ -64,9 +96,9 @@ pub type FrameRing = Option<Arc<Mutex<crate::d3d_frames::TabFrames>>>;
 /// Linux: the tab's dmabufs; None when frames come as BGRA paints.
 #[cfg(target_os = "linux")]
 pub type FrameRing = Option<Arc<Mutex<crate::dmabuf_frames::TabFrames>>>;
-/// macOS: fallback repaint tracker for skipped transient resize `IOSurface`s.
+/// macOS: transient-resize repaint tracker and `IOSurface` popup compositor.
 #[cfg(target_os = "macos")]
-pub type FrameRing = Arc<Mutex<crate::frame_crop::RepaintNeed>>;
+pub type FrameRing = Arc<Mutex<crate::mac_popup::TabFrames>>;
 
 /// Linux: where a tab reports frames that can't come the way they do.
 #[cfg(target_os = "linux")]
@@ -311,6 +343,7 @@ wrap_render_handler! {
         frames: FrameRing,
         cpu_popup: Arc<Mutex<crate::popup_paint::CpuPopupState>>,
         failures: Failures,
+        selection: Option<Arc<Mutex<crate::selection::TabSelectionState>>>,
     }
 
     impl RenderHandler {
@@ -353,6 +386,18 @@ wrap_render_handler! {
 
         fn on_popup_show(&self, browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
             let awake = self.awake.load(Ordering::Acquire);
+            #[cfg(target_os = "macos")]
+            if crate::mac_popup::on_show(
+                self.tab_id,
+                browser.as_deref(),
+                show != 0,
+                awake,
+                &self.frames,
+                &self.mach_port,
+                &self.frame_seq,
+            ) {
+                return;
+            }
             crate::popup_paint::on_popup_show(
                 self.tab_id, browser, show != 0, awake, &self.frames, &self.cpu_popup, &self.frame_seq, &self.out_tx,
             );
@@ -361,6 +406,19 @@ wrap_render_handler! {
         fn on_popup_size(&self, browser: Option<&mut Browser>, rect: Option<&Rect>) {
             let scale = self.view_state.lock().unwrap().scale;
             let awake = self.awake.load(Ordering::Acquire);
+            #[cfg(target_os = "macos")]
+            if crate::mac_popup::on_size(
+                self.tab_id,
+                browser.as_deref(),
+                rect,
+                scale,
+                awake,
+                &self.frames,
+                &self.mach_port,
+                &self.frame_seq,
+            ) {
+                return;
+            }
             crate::popup_paint::on_popup_size(
                 self.tab_id, browser, rect, scale, awake, &self.frames, &self.cpu_popup, &self.frame_seq, &self.out_tx,
             );
@@ -385,6 +443,19 @@ wrap_render_handler! {
                         self.tab_id, _browser, ring, info, scale, &self.frame_seq, &self.out_tx,
                     );
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    let scale = self.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale;
+                    crate::mac_popup::on_popup_paint(
+                        self.tab_id,
+                        _browser.as_deref(),
+                        info,
+                        scale,
+                        &self.frames,
+                        &self.mach_port,
+                        &self.frame_seq,
+                    );
+                }
                 return;
             }
             if type_ != PaintElementType::VIEW {
@@ -393,35 +464,35 @@ wrap_render_handler! {
             let id = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
             #[cfg(target_os = "macos")]
             {
-                let tex_w = info.extra.coded_size.width.max(0) as u32;
-                let tex_h = info.extra.coded_size.height.max(0) as u32;
-                let kind = crate::frame_crop::classify(info, tex_w, tex_h);
-                if crate::frame_crop::trace_enabled() && kind != crate::frame_crop::PaintFrame::Full {
-                    eprintln!(
-                        "browser-frame tab={} id={} kind={kind:?} coded={}x{} content=({},{},{}x{})",
-                        self.tab_id, id, tex_w, tex_h,
-                        info.extra.content_rect.x, info.extra.content_rect.y,
-                        info.extra.content_rect.width, info.extra.content_rect.height,
-                    );
-                }
-                let present = if kind == crate::frame_crop::PaintFrame::Full {
-                    crate::frame_crop::step_repaint(&mut self.frames.lock().unwrap(), crate::frame_crop::RepaintEvent::Delivered);
-                    true
-                } else {
-                    // macOS forwards IOSurfaces zero-copy without a crop pass: skip transient
-                    // padded/scaled frames until Chromium reallocates, failing open after retries.
-                    crate::frame_crop::step_repaint(
-                        &mut self.frames.lock().unwrap(),
-                        crate::frame_crop::RepaintEvent::SkippedTransient { now: std::time::Instant::now() },
-                    ) == crate::frame_crop::RepaintEffect::PresentFallback
-                };
-                if present {
-                    let port = self.mach_port.load(Ordering::Relaxed);
-                    let _ = unsafe {
-                        mach_tx::send_surface(
-                            port, self.tab_id, id, tex_w, tex_h, info.shared_texture_io_surface,
-                        )
-                    };
+                let scale = self.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale;
+                let outcome = self.frames.lock().unwrap_or_else(|e| e.into_inner()).paint_view(self.tab_id, info, scale);
+                match outcome {
+                    crate::mac_popup::ViewPaintOutcome::Skip => {}
+                    crate::mac_popup::ViewPaintOutcome::ForwardRaw { width, height, invalidate_popup } => {
+                        if self.tab_id != 0 && width > 0 && height > 0 {
+                            note_macos_tab_attempted_accel_frame(self.tab_id);
+                        }
+                        let port = self.mach_port.load(Ordering::Relaxed);
+                        let _ = unsafe {
+                            mach_tx::send_surface(
+                                port, self.tab_id, id, width, height, info.shared_texture_io_surface,
+                            )
+                        };
+                        if invalidate_popup {
+                            crate::mac_popup::invalidate(_browser.as_deref(), false, true);
+                        }
+                    }
+                    crate::mac_popup::ViewPaintOutcome::PresentOwned(surface) => {
+                        if self.tab_id != 0 && surface.width() > 0 && surface.height() > 0 {
+                            note_macos_tab_attempted_accel_frame(self.tab_id);
+                        }
+                        let port = self.mach_port.load(Ordering::Relaxed);
+                        let _ = unsafe {
+                            mach_tx::send_surface(
+                                port, self.tab_id, id, surface.width(), surface.height(), surface.as_ptr(),
+                            )
+                        };
+                    }
                 }
             }
             #[cfg(windows)]
@@ -461,6 +532,29 @@ wrap_render_handler! {
             if self.awake.load(Ordering::Acquire) {
                 crate::ime_bounds::emit(self.tab_id, &self.view_state, &self.out_tx, character_bounds);
             }
+        }
+
+        fn on_text_selection_changed(
+            &self,
+            _browser: Option<&mut Browser>,
+            selected_text: Option<&CefString>,
+            selected_range: Option<&Range>,
+        ) {
+            let Some(selection) = &self.selection else { return };
+            let raw = selected_text.map(ToString::to_string).unwrap_or_default();
+            let range_non_empty = selected_range
+                .is_some_and(|r| r.from != r.to && r.from != u32::MAX && r.to != u32::MAX);
+            let redacted = raw.is_empty() && range_non_empty;
+            let text = if redacted {
+                String::new()
+            } else {
+                crate::selection::truncate_utf8_prefix(&raw, crate::selection::MAX_COPIED_TEXT_BYTES)
+                    .to_owned()
+            };
+            let mut state = selection.lock().unwrap();
+            state.text = text;
+            state.redacted = redacted;
+            state.seq = state.seq.wrapping_add(1);
         }
     }
 }

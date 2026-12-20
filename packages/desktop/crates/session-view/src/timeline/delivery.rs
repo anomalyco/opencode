@@ -1,7 +1,10 @@
 //! Between assistant steps the server promotes steers and background job reports together.
 //! A prompt does not own a report just because it was admitted one slot earlier.
 
+use opencode_kit::model::InboxItem;
+
 use super::*;
+use crate::compaction::Run;
 use crate::detail::{Detail, Placement, notice_placement};
 
 fn step_has_job(a: &model::Assistant, id: &str) -> bool {
@@ -27,7 +30,7 @@ fn turn_owns_job(
             Message::Assistant(a) if step_has_job(a, id) => return true,
             Message::Note { step, .. } if step_has_job(step, id) => return true,
             Message::Assistant(_) | Message::Note { .. } => {}
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => return false,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => return false,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => {}
             _ => return false,
         }

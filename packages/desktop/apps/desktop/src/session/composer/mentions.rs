@@ -3,6 +3,7 @@
 pub use opencode_feature_mentions::*;
 
 use std::borrow::Cow;
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
@@ -15,10 +16,11 @@ use session_view::session_chips::SessionRef;
 use crate::{App, Route, Source};
 
 pub(crate) static MENTIONS: Slot<Mentions> = Slot::new();
-static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
+pub(crate) static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
 
 /// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
 /// session interner handles via `seen_bytes`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes(
     app: &App,
     seen_bytes: &mut HashSet<usize>,
@@ -33,8 +35,54 @@ pub(crate) fn estimated_bytes(
         .kernel
         .slots
         .try_untracked(&SESSION_REFS)
-        .map_or(0, refs::Lookups::estimated_bytes);
+        .map_or(0, |r| r.estimated_bytes(seen_bytes));
     mentions.saturating_add(refs)
+}
+
+/// Drops cached mentions and session-ref lookups belonging to `key` (or an equivalent peer)
+/// without bumping `Tracked` slots when nothing for `key` is stored.
+pub(crate) fn forget_server(app: &mut App, key: &opencode_kit::servers::ServerKey) {
+    let same = crate::servers::runtime::same_peer_key;
+    if app.kernel.slots.try_untracked(&MENTIONS).is_some_and(|m| m.has_server(key, same)) {
+        app.kernel.slots.get_mut(&MENTIONS).forget_server(key, same);
+    }
+    if app.kernel.slots.try_untracked(&SESSION_REFS).is_some_and(|r| r.has_server(key, same)) {
+        app.kernel.slots.get_mut(&SESSION_REFS).forget_server(key, same);
+    }
+}
+
+/// Resolves the active composer directory for the current route and active server peer.
+pub(crate) fn composer_dir(app: &App) -> Option<&str> {
+    let live = app.live();
+    let server = crate::servers::runtime::active(app);
+    match &*app.route {
+        Route::Session { server: route_server, id } => {
+            (!live || crate::servers::runtime::same_peer_key(route_server, server))
+                .then(|| app.route_session_dir(route_server, id))
+                .flatten()
+        }
+        Route::Draft(id) => match app.tabs.iter().find(|t| t.is_draft() && t.id == *id) {
+            Some(t) if !live || crate::servers::runtime::same_peer_key(&t.server, server) => {
+                Some(t.directory.as_str())
+            }
+            Some(_) => None,
+            None => Some(app.draft_dir()),
+        },
+        Route::Home | Route::Automations => {
+            (!live || crate::servers::runtime::is_local_sidecar(server)).then(|| app.draft_dir())
+        }
+    }
+}
+
+/// Resolves a skill `name_or_id` to its canonical id for the active server peer and routed
+/// session/composer directory (or fixture skills when not connected to a live server).
+pub(crate) fn resolve_skill_id<'a>(app: &'a App, name_or_id: &str) -> Option<&'a str> {
+    let server = crate::servers::runtime::active(app);
+    if !matches!(*app.source, Source::Live { .. }) {
+        return resolve_skill_id_for(app, server, "", name_or_id);
+    }
+    let dir = composer_dir(app)?;
+    resolve_skill_id_for(app, server, dir, name_or_id)
 }
 
 impl MentionsHost for App {
@@ -64,6 +112,10 @@ impl MentionsHost for App {
 
     fn server_key(&self) -> opencode_kit::servers::ServerKey {
         crate::servers::runtime::active(self).clone()
+    }
+
+    fn same_peer_key(&self, a: &opencode_kit::servers::ServerKey, b: &opencode_kit::servers::ServerKey) -> bool {
+        crate::servers::runtime::same_peer_key(a, b)
     }
 
     fn active_directory(&self) -> String {
@@ -101,7 +153,10 @@ impl MentionsHost for App {
     }
 
     fn is_session_tab_open(&self, id: &str) -> bool {
-        self.tabs.iter().any(|t| t.id == id)
+        let active = crate::servers::runtime::active(self);
+        self.tabs
+            .iter()
+            .any(|t| !t.is_draft() && t.id == id && crate::servers::runtime::same_peer_key(&t.server, active))
     }
 
     fn sessions_stamp(&self) -> SessionsStamp {
@@ -115,6 +170,34 @@ impl MentionsHost for App {
             tabs_version: rune::Tracked::version(&self.tabs),
             tabs_len: self.tabs.len(),
         }
+    }
+
+    fn context_stamp(&self) -> (u64, u64, u64) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (side_id, side_ver) = crate::panels::structural_version(self);
+        let mut h = DefaultHasher::new();
+        (side_id, side_ver, self.kernel.slots.untracked(&crate::panels::SIDE).resolved_gen()).hash(&mut h);
+        if let Some(region) = self.resolve_side_region() {
+            (1u8, region.session_id.as_str(), region.active.as_deref(), region.strip.len()).hash(&mut h);
+            for entry in &region.strip {
+                entry.key.as_str().hash(&mut h);
+            }
+        } else {
+            0u8.hash(&mut h);
+        }
+        let attach = self.composer_ext.attach.queue_tracked();
+        // `Tracked::version` does not record a reactive read; dereference `attach` so adding the
+        // first attachment wakes cache-hit views, and `self.composer` only while attachments exist
+        // (when `attachment_mention_labels` depends on composer pills).
+        let has_attachments = !attach.files.is_empty() || !attach.paths.is_empty();
+        if has_attachments {
+            let _ = &*self.composer;
+        }
+        (
+            h.finish().max(1),
+            rune::Tracked::id(attach) ^ rune::Tracked::version(attach).rotate_left(17),
+            rune::Tracked::id(&self.composer) ^ rune::Tracked::version(&self.composer).rotate_left(17),
+        )
     }
 
     fn side_tab_keys(&self) -> Option<(Vec<String>, Option<String>)> {
@@ -243,15 +326,51 @@ impl MentionsHost for App {
     fn dismiss_suggestions(&mut self, tx: &mut Tx) {
         self.suggest(crate::suggestions::machine::Event::Close, tx);
     }
+
+    fn plugin_mention_items(&self, query: &str) -> Vec<Item> {
+        crate::plugin_host::services::mentions::query_items(self, query)
+    }
+
+    fn on_mention_inserted(&mut self, item: &Item) {
+        if item.key.starts_with("plugin:")
+            && let Some(note) = crate::plugin_host::services::mentions::take_note(self, &item.key)
+        {
+            self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                crate::plugin_host::services::mentions::attach_note(s, note, tx);
+            }));
+        }
+    }
 }
 
 impl App {
+    /// Non-empty directory for session `(server, id)`: reads `session_untracked(id)` only when
+    /// `!self.live()` or `same_peer_key(server, active(self))`, falling back to the matching
+    /// non-draft `(server, id)` tab's non-empty directory.
+    pub(crate) fn route_session_dir(
+        &self,
+        server: &opencode_kit::servers::ServerKey,
+        id: &str,
+    ) -> Option<&str> {
+        (!self.live()
+            || crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self)))
+            .then(|| self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()))
+            .flatten()
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .find(|t| {
+                        !t.is_draft()
+                            && crate::servers::runtime::same_peer_key(&t.server, server)
+                            && t.id == id
+                    })
+                    .map(|t| t.directory.as_str())
+                    .filter(|d| !d.is_empty())
+            })
+    }
+
     /// The composer's directory: the open session's, or where a new one starts.
     pub fn composer_directory(&self) -> String {
-        match &*self.route {
-            Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.clone()).unwrap_or_default(),
-            _ => self.draft_dir().to_owned(),
-        }
+        composer_dir(self).unwrap_or_default().to_owned()
     }
 
     /// There's a server to search; the fixture's files and sessions are searched here.
@@ -267,6 +386,11 @@ impl App {
     /// The highlighted row.
     pub fn mention_active(&self) -> Option<String> {
         active(self)
+    }
+
+    /// The popover's rows (`contextList`), shared without deep-cloning cached items.
+    pub fn mention_items_shared(&self) -> std::rc::Rc<[Item]> {
+        mention_items_shared(self)
     }
 
     /// The popover's rows (`contextList`).
@@ -359,7 +483,7 @@ impl Feature<App> for MentionsFeature {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod chip_stories {
     //! Timeline › Session chips (scene `session-chips`): a reply naming its subagent's session id
     //! as plain text and in inline code, one the server doesn't have, and the same id in a code

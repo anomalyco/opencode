@@ -83,9 +83,9 @@ impl binding::Service for AudioHost {
     }
 
     fn play_file_async(&self, _ctx: &mut HostCtx<'_>, src: String, opts: Option<spec::AudioPlayOptions>, done: TypedCompleter<bool>) -> JsResult<()> {
-        let (volume, plugin, vm) = (volume_from_opts(opts), &self.vmx.half.id, current_vm(&self.vmx));
+        let (volume, plugin, origin, vm) = (volume_from_opts(opts), &self.vmx.half.id, self.vmx.half.server.as_deref(), current_vm(&self.vmx));
         on_window("Audio.PlayFileAsync needs a window", |app| {
-            let source = match resolve_media(app, plugin, &src) {
+            let source = match resolve_media(app, plugin, origin, &src) {
                 ResolvedMedia::Url(u) => AudioSource::Url(u),
                 #[cfg(not(target_arch = "wasm32"))]
                 ResolvedMedia::File(p) => AudioSource::File(p),
@@ -121,6 +121,11 @@ impl binding::Service for AudioHost {
 
     fn stop(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         self.player("Audio.Stop", Audio::stop)
+    }
+
+    fn set_volume(&self, _ctx: &mut HostCtx<'_>, volume: f64) -> JsResult<()> {
+        let vol = if volume.is_finite() { (volume as f32).clamp(0.0, 1.0) } else { 1.0 };
+        self.player("Audio.SetVolume", |audio, plugin| audio.set_volume(plugin, vol))
     }
 
     fn list_input_devices_async(&self, _ctx: &mut HostCtx<'_>, done: TypedCompleter<Vec<spec::AudioInputDevice>>) -> JsResult<()> {
@@ -188,19 +193,20 @@ fn current_vm(vmx: &Vmx) -> Option<u64> {
 }
 
 fn remove_capture_level_signal(vmx: &Vmx, capture_id: u64) {
-    let key = (vmx.vm.get(), format!("Audio.Capture.{capture_id}.Level"));
-    if vmx.half.signals.borrow_mut().remove(&key).is_some() {
+    let name = format!("Audio.Capture.{capture_id}.Level");
+    if vmx.half.remove_signal(vmx.vm.get(), &name) {
         crate::plugin_host::bump_signal_epoch();
     }
 }
 
 fn start_capture(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
+    vmx.half.require(spec::Capability::Microphone, "Audio.StartCaptureAsync")?;
     let raw_opts = arg_val(args, 0);
     let opts = if raw_opts.is_nullish() {
         CaptureConfig::default()
     } else {
         let spec: opencode_plugin_spec::AudioCaptureOptions =
-            Data::from_val(ctx, raw_opts).decode().map_err(|e| JsError::runtime(format!("AudioCaptureOptions: {e}")))?;
+            js::decode_data(&Data::from_val(ctx, raw_opts)).map_err(|e| JsError::runtime(format!("AudioCaptureOptions: {e}")))?;
         CaptureConfig::from_spec(spec)
     };
     let vm = current_vm(vmx);

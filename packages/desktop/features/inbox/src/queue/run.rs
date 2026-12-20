@@ -98,9 +98,9 @@ pub struct Listing {
 }
 
 impl Listing {
-    pub(super) fn fetch(srv: &Server, session: &str, read: InboxRead) -> Self {
+    pub(super) async fn fetch(srv: &Server, session: &str, read: InboxRead) -> Self {
         let since = read.stamp();
-        let items = srv.inbox_items(session).ok();
+        let items = srv.inbox_items(session).await.ok();
         Self { read, since, items }
     }
 
@@ -148,11 +148,13 @@ pub enum QueueReply {
 }
 
 /// Executes a [`RewriteTask`] off the UI thread against `srv`.
-pub fn execute_rewrite(srv: &Server, task: RewriteTask, on_progress: impl Fn(QueueReply)) -> QueueReply {
+pub async fn execute_rewrite(srv: &Server, task: RewriteTask, on_progress: impl Fn(QueueReply) + Send) -> QueueReply {
     let RewriteTask { session, attempt, operation, run, abort, read } = task;
-    let mut progress = |p: Progress| {
+    let run_progress = Arc::clone(&run);
+    let session_progress = session.clone();
+    let mut progress = move |p: Progress| {
         {
-            let mut r = run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut r = run_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match &p {
                 Progress::Committed => r.stage = Stage::Committed,
                 Progress::Hidden(id) => r.hidden.push(id.clone()),
@@ -160,28 +162,29 @@ pub fn execute_rewrite(srv: &Server, task: RewriteTask, on_progress: impl Fn(Que
             }
         }
         if matches!(p, Progress::Moved(_) | Progress::Admitted) {
-            on_progress(QueueReply::Progress { session: session.clone(), attempt, progress: p });
+            on_progress(QueueReply::Progress { session: session_progress.clone(), attempt, progress: p });
         }
     };
     let result = match &operation {
-        Operation::Reorder { kind: ReorderKind::Exact(ids), .. } => srv.rewrite_queue(&session, Some(ids), None, &abort, &mut progress),
-        Operation::Reorder { kind: ReorderKind::First { id, after }, .. } => srv.rewrite_queue_first(&session, id, after, &abort, &mut progress),
+        Operation::Reorder { kind: ReorderKind::Exact(ids), .. } => srv.rewrite_queue(&session, Some(ids), None, &abort, &mut progress).await,
+        Operation::Reorder { kind: ReorderKind::First { id, after }, .. } => srv.rewrite_queue_first(&session, id, after, &abort, &mut progress).await,
         Operation::Edit(e) if e.delivery == Delivery::Queue => {
             let replace = Replace { original: e.original.clone(), admission: e.admission.clone(), moved: e.moved.iter().cloned().collect() };
-            srv.rewrite_queue(&session, None, Some(&replace), &abort, &mut progress)
+            srv.rewrite_queue(&session, None, Some(&replace), &abort, &mut progress).await
         }
         Operation::Edit(e) => {
-            srv.steer_edit(&session, &e.original, &e.moved_id, &e.admission, &abort, &mut progress)
+            srv.steer_edit(&session, &e.original, &e.moved_id, &e.admission, &abort, &mut progress).await
         }
         _ => Ok(()),
     };
+    drop(progress);
     let why = result.err();
     let ok = why.is_none();
     if ok {
         run.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stage = Stage::Settled;
     }
     let hidden = run.lock().unwrap_or_else(std::sync::PoisonError::into_inner).hidden.clone();
-    let listed = Listing::fetch(srv, &session, read);
+    let listed = Listing::fetch(srv, &session, read).await;
     QueueReply::Finished { session, attempt, ok, hidden, why, listed }
 }
 

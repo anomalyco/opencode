@@ -7,8 +7,9 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_updater::{
-    BuildInfo, Polled, StateView, Updater, UpdaterConfig, UpdaterHost, finish_quit, handoff_quit,
-    installs_on_quit, poll, poll_owed, shared_enabled, supports_install_on_quit,
+    BuildInfo, DiagnosticSnapshot, Polled, StateView, Updater, UpdaterConfig, UpdaterHost,
+    arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, handoff_quit, installs_on_quit, poll,
+    poll_owed, read_store_diagnostic_with, shared_enabled, supports_install_on_quit,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -37,7 +38,24 @@ use crate::App;
 #[path = "updater_progress.rs"]
 mod progress;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "web_updater.rs"]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use self::web::UpdaterFeature;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use self::web::is_idle as web_updater_is_idle;
+
+/// Titlebar / sidebar pill payload for a waiting browser / PWA service-worker update.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub(crate) struct WebUpdatePill {
+    pub label: String,
+    pub title: String,
+    pub busy: bool,
+}
+
 /// A button of the toast a check someone asked for ends in (`updater_progress.rs`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateButton {
     /// Update Ready's Restart Now.
@@ -50,6 +68,7 @@ pub enum UpdateButton {
 }
 
 /// What the app menu's Check for Updates… item says and does, by the updater's discrete phase.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub enum MenuItem {
     /// Check for Updates…
@@ -240,23 +259,14 @@ thread_local! {
     static INSTALL_ON_QUIT_STORE_VER: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(serde::Deserialize)]
-struct EnabledPref {
-    enabled: Option<bool>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_enabled_obj(raw: &str) -> Option<bool> {
-    serde_json::from_str::<EnabledPref>(raw).ok()?.enabled
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn parse_bool_pref(raw: &str) -> Option<bool> {
     match raw.trim_matches([' ', '\t', '\n', '\r']) {
         "true" => Some(true),
         "false" => Some(false),
-        trimmed => parse_enabled_obj(trimmed),
+        trimmed if trimmed.starts_with('{') => {
+            serde_json::from_str::<serde_json::Value>(trimmed).ok()?.as_object()?.get("enabled")?.as_bool()
+        }
+        _ => None,
     }
 }
 
@@ -307,14 +317,11 @@ pub(crate) fn sync_install_on_quit_pref() {
 }
 
 /// Starts the update service after the first frame when this build updates itself.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start_if_packaged(s: &mut App) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        sync_auto_check_pref();
-        opencode_feature_updater::start_if_packaged(s);
-    }
-    #[cfg(target_arch = "wasm32")]
-    let _ = s;
+    sync_auto_check_pref();
+    sync_install_on_quit_pref();
+    opencode_feature_updater::start_if_packaged(s);
 }
 
 /// Reactive revision of the updater's view and answers (`0` on `wasm32`, where no updater
@@ -372,6 +379,27 @@ pub(crate) fn progress_pill(app: &App) -> Option<String> {
     }
 }
 
+/// The browser / PWA titlebar pill while a newer service-worker build is ready or reloading.
+pub(crate) fn web_update_pill(app: &App) -> Option<WebUpdatePill> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::pill(app)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+/// The browser / PWA update titlebar pill was pressed: apply the waiting service worker.
+pub(crate) fn web_update_pill_pressed(s: &mut App, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    web::pill_pressed(s, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (s, tx);
+}
+
 /// Settings › Updates' description line while a download or staging step runs.
 pub(crate) fn progress_summary(app: &App) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -398,7 +426,7 @@ pub(crate) fn toast_closed(s: &mut App, id: u64) {
     #[cfg(not(target_arch = "wasm32"))]
     progress::toast_closed(s, id);
     #[cfg(target_arch = "wasm32")]
-    let _ = (s, id);
+    web::toast_closed(s, id);
 }
 
 /// A button of a check's result toast was pressed.
@@ -406,7 +434,7 @@ pub(crate) fn toast_pressed(s: &mut App, id: u64, button: UpdateButton, tx: &mut
     #[cfg(not(target_arch = "wasm32"))]
     progress::pressed(s, id, button, tx);
     #[cfg(target_arch = "wasm32")]
-    let _ = (s, id, button, tx);
+    web::toast_pressed(s, id, button, tx);
 }
 
 /// The app menu's Check for Updates… item now.
@@ -465,23 +493,67 @@ pub(crate) fn pending_version_untracked(s: &App) -> Option<String> {
     }
 }
 
-/// Whether the updater's window half still needs to run its startup What's New check for this
-/// build version (`plugins/updater/init.js` `seen` vs `App.Version`). Once `seen.version`
-/// matches `build_version()`, the window half has zero launch work and stays dormant until an
-/// update becomes pill-visible/installed, Settings opens, or a manual check runs.
-pub(crate) fn needs_whats_new() -> bool {
-    #[derive(serde::Deserialize)]
-    struct SeenPref {
-        version: Option<String>,
+/// Mirrors `whatsnew.isDevVersion` in `plugins/updater/whatsnew.js`.
+fn is_dev_version(version: &str) -> bool {
+    let trimmed = version.trim();
+    let stripped = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
+    if stripped.is_empty() { return false; }
+    let lower = stripped.to_ascii_lowercase();
+    if lower.strip_prefix("0.0.0").is_some_and(|r| r.is_empty() || r.starts_with(['-', '~'])) {
+        return true;
     }
-    let version = build_version().trim();
-    if version.is_empty() {
-        return false;
-    }
-    let seen = crate::plugin_host::stores::text("updater", "plugin.updater", "seen")
-        .and_then(|raw| serde_json::from_str::<SeenPref>(&raw).ok()?.version);
-    seen.as_deref().map(str::trim) != Some(version)
+    let bytes = lower.as_bytes();
+    let sep = |b: u8| matches!(b, b'-' | b'.' | b'~' | b'+');
+    ["dev", "alpha", "canary", "nightly"].into_iter().any(|tag| {
+        let mut start = 0;
+        while let Some(rel) = lower[start..].find(tag) {
+            let i = start + rel;
+            if (i == 0 || sep(bytes[i - 1]))
+                && bytes.get(i + tag.len()).is_none_or(|&b| sep(b) || b.is_ascii_digit())
+            {
+                return true;
+            }
+            start = i + 1;
+        }
+        false
+    })
 }
+
+fn whats_new_needed(settle: bool) -> bool {
+    let version = build_version().trim();
+    if version.is_empty() { return false; }
+    if !crate::plugin_host::stores::answers_for("updater") { return true; }
+    let raw = crate::plugin_host::stores::text("updater", "plugin.updater", "seen");
+    let parsed = raw.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let obj = parsed.as_ref().and_then(serde_json::Value::as_object);
+    let prev_ver = obj.and_then(|o| o.get("version")).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    if prev_ver == Some(version) { return false; }
+    let notes_on = crate::plugin_host::stores::text("updater", "plugin.updater", "releaseNotes")
+        .and_then(|s| parse_bool_pref(&s))
+        .unwrap_or(true);
+    if prev_ver.is_some() && notes_on && build_channel() != "dev" && !is_dev_version(version) {
+        return true;
+    }
+    if settle {
+        let json = match obj.and_then(|o| o.get("tag")).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tag) => serde_json::json!({ "version": version, "tag": tag }).to_string(),
+            None => serde_json::json!({ "version": version }).to_string(),
+        };
+        if crate::plugin_host::stores::set("plugin.updater", "seen", json) {
+            crate::plugin_host::services::store::store_changed("updater", "seen");
+        }
+    }
+    false
+}
+
+/// Read-only check for whether the updater's window half still needs to fetch What's New
+/// (`seen` vs `App.Version`), mirroring `plugins/updater/init.js`.
+pub(crate) fn needs_whats_new() -> bool { whats_new_needed(false) }
+
+/// Like [`needs_whats_new`], and when `plugin.updater` is hydrated on a no-fetch path (first run,
+/// release notes off, `dev` channel, or dev/prerelease version), writes `seen` natively
+/// (preserving any non-empty `tag`) so an enabled dormant `updater` stays at `Wait::FirstUse`.
+pub(crate) fn settle_whats_new() -> bool { whats_new_needed(true) }
 
 /// Running version shown in Settings › About (bundle version once reported, else build version).
 pub(crate) fn display_version(s: &App) -> String {
@@ -504,18 +576,21 @@ pub(crate) fn display_version(s: &App) -> String {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod apply {
     pub fn run_if_asked() {
+        // Populate build provenance and updates_dir before early `--apply-update` / Linux CLI
+        // handlers build host `LinuxUpdateConfig` or `SupervisorOptions`.
+        super::init();
         #[cfg(windows)]
         {
             // The helper is the new version's own executable (a hard link to it): what it reads of
             // itself while it waits for the old version to exit is in memory when it starts the new one.
             if std::env::args().nth(1).as_deref() == Some("--apply-update") {
-                crate::launch::image_pages::warm();
+                rune::handoff::warm_image_pages();
             }
-            opencode_feature_updater::apply::run_if_asked(crate::launch::product);
+            opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data, crate::launch::product);
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            opencode_feature_updater::apply::run_if_asked(crate::dirs::data);
+            opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data);
         }
     }
 }
@@ -542,6 +617,15 @@ pub fn build_commit() -> Option<&'static str> {
     option_env!("OPENCODE_RUNE_COMMIT").filter(|c| !c.is_empty())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn request_update_quit(on_decision: Box<dyn FnOnce(bool) + Send>) -> bool {
+    let Some(handle) = crate::windows::any_app_handle() else {
+        return false;
+    };
+    handle.request_quit_then(rune::QuitReason::Update, on_decision);
+    true
+}
+
 /// Configures the extracted updater crate with desktop's provenance and updates path.
 pub fn init() {
     #[cfg(not(target_arch = "wasm32"))]
@@ -556,6 +640,9 @@ pub fn init() {
         plain_error: crate::status_toast::plain,
         rooted: crate::dirs::rooted,
         harness_writes: crate::harness_writes,
+        request_quit: request_update_quit,
+        #[cfg(windows)]
+        product: crate::launch::product,
     });
 }
 

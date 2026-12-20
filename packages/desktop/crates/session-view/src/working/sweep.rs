@@ -61,16 +61,24 @@ pub struct Band {
 
 /// The sweep over a label `w` wide. The band leaves the label entirely before it comes round;
 /// a pause is more travel past the end, out of sight.
+#[inline]
 pub fn band<S: TimelineHost>(s: &S, w: f32) -> Band {
-    band_for(s, w, s.knobs().get(&WORKING_SPEED))
+    let k = s.knobs();
+    band_for(k, w, k.get(&WORKING_SPEED))
+}
+
+#[inline(never)]
+fn band_of_in(k: &rune_knobs::Knobs, words: &str) -> Band {
+    let waiting = words == opencode_i18n::t!("session.timeline.status.waitingShell");
+    band_for(k, width(words), if waiting { WAITING_SPEED } else { k.get(&WORKING_SPEED) })
 }
 
 /// The status line's sweep over `words`: "Waiting for shell" runs faster than the knob's speed.
 /// Every reading of a label's rhythm (the sweep drawn, the pass a new label finishes, when that
 /// pass ends) goes through here, so they agree.
+#[inline]
 pub(super) fn band_of<S: TimelineHost>(s: &S, words: &str) -> Band {
-    let waiting = words == opencode_i18n::t!("session.timeline.status.waitingShell");
-    band_for(s, width(words), if waiting { WAITING_SPEED } else { s.knobs().get(&WORKING_SPEED) })
+    band_of_in(s.knobs(), words)
 }
 
 /// "Waiting for shell"'s sweep speed, in points a second.
@@ -78,8 +86,8 @@ const WAITING_SPEED: f32 = 190.0;
 /// Nominal sample rate for the text shimmer sweep (matches Soft Radar and `AnimRate::DEFAULT_ICON_FPS`).
 const SHEEN_FPS: f32 = rune::AnimRate::DEFAULT_ICON_FPS;
 
-fn band_for<S: TimelineHost>(s: &S, w: f32, speed: f32) -> Band {
-    let k = s.knobs();
+#[inline(never)]
+fn band_for(k: &rune_knobs::Knobs, w: f32, speed: f32) -> Band {
     let width = (if k.get(&WORKING_UNIT) > 0.5 { w * k.get(&WORKING_BAND) / 100.0 } else { k.get(&WORKING_BAND) }).max(4.0);
     let span = w + width;
     let pass = if k.get(&WORKING_PACE) > 0.5 { f64::from(span / speed.max(20.0)) } else { secs(k, &WORKING_PERIOD) };
@@ -100,6 +108,31 @@ pub(super) fn finishing(was: Band, band: Option<Band>, w: f32, since: f64, at: f
 /// How far through its pass a sweep counted from `since` is at `t`, from 0 to 1.
 pub(super) fn pass_phase(t: f64, since: f64, period: f64) -> f32 {
     ((t - since) / period).rem_euclid(1.0) as f32
+}
+
+/// First pass of `StatusLane` (packages/session-ui/src/timeline-next/status-line.tsx).
+/// Uncover the letters at the speed of the highlight. The soft edge runs off the last
+/// glyph without consuming any of the space reserved for the heading or hint.
+pub(crate) fn reveal<S: TimelineHost>(s: &S, fades: Option<&super::Fades>, words: &str, word: El) -> El {
+    let edge = opencode_ui::roll::EDGE_X;
+    let reverse = s.knobs().get(&WORKING_DIRECTION) > 0.5;
+    // Keep the same padded slot through handoff. Its edge has to follow
+    // the drum's width spring when a shorter label rolls in.
+    let mut slot = rune::row().key("word-reveal").h(super::H).center_y().child(word);
+    if s.smooth_timeline() && !s.reduced_motion() && !s.software_decorative_reduced() {
+        slot = slot.motion(opencode_ui::roll::SLIDE).width_leads().animated_changes();
+    }
+    let slot = if reverse { slot.pl(edge).ml(-edge) } else { slot.pr(edge).mr(-edge) };
+    let Some(fades) = fades else { return slot };
+    let band = band_of(s, words);
+    let velocity = (band.x1 - band.x0) / band.period as f32;
+    let secs = ((width(words) + edge) / velocity.abs()).min(0.48);
+    let mask = if reverse {
+        slot.origin(1.0, 0.5).clip_fade_x_edges(edge, 0.0)
+    } else {
+        slot.origin(0.0, 0.5).clip_fade_x_edges(0.0, edge)
+    };
+    mask.live_w_frac(fades.pending_gate.smooth_with(rune::Curve::tween(secs, Easing::LINEAR)).rest_with(rune::Anim::INSTANT))
 }
 
 /// The rest of a pass a new label `w` wide interrupted `at` of the way through: the band

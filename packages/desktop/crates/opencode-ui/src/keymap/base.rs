@@ -5,9 +5,34 @@
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use rune::{Chord, ChordKey, KeyEvent, KeyPlatform, Keybind, Tx};
+use rune::{Chord, ChordKey, Key, KeyEvent, KeyPlatform, Keybind, Tx};
 
 use KeyPlatform::{Linux, Mac, Windows};
+
+/// Whether `ev` is a plain or Shift-only printable text key while a text field holds focus.
+///
+/// Named keys (`Escape`, `Tab`, `Enter`, `F1`–`F24`, arrows) and modified chords (including
+/// `Hyper` and XKB `Meta`) return `false` so typing never fires a bare custom shortcut such as
+/// `Space` or `a` while a field is focused.
+pub fn types_plain_text_in_field(ev: &KeyEvent, tx: &Tx) -> bool {
+    if !tx.text_focused() {
+        return false;
+    }
+    let ext = tx.key_modifier_state();
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    matches!(&ev.key, Key::Text(text) if !text.is_empty() && !text.chars().any(char::is_control))
+}
+
+/// Whether `ev` is an unmodified `Escape` press (no standard, Hyper, or XKB Meta modifiers).
+pub fn is_bare_escape(ev: &KeyEvent, tx: &Tx) -> bool {
+    if ev.key != Key::Escape || ev.mods != rune::Mods::default() {
+        return false;
+    }
+    let ext = tx.key_modifier_state();
+    !ext.hyper() && !ext.xkb_meta()
+}
 
 /// Borrowed default or shared override [`Keybind`].
 ///
@@ -109,7 +134,8 @@ impl Bind {
     }
 
     pub fn matches_tx(self, ev: &KeyEvent, tx: &Tx) -> bool {
-        self.fired().unwrap_or_else(|| self.keybind().matches_tx(ev, tx))
+        self.fired()
+            .unwrap_or_else(|| !types_plain_text_in_field(ev, tx) && self.keybind().matches_tx(ev, tx))
     }
 
     /// While a key chord's command is fired (`sequence::with_fired`): whether it is the table
@@ -152,7 +178,8 @@ static TABLE: LazyLock<[Keybind; 17]> = LazyLock::new(|| {
         Keybind::new("mod+[").on(Windows, "alt+left").on(Linux, "alt+left"),
         // ⌃↩ also moves on, on macOS.
         Keybind::new("mod+enter, ctrl+enter, mod+shift+enter, ctrl+shift+enter"),
-        Keybind::new("escape, ctrl+g"),
+        // Emacs-style ⌃G on macOS only: off macOS Ctrl+G is Find next (`mod+g`).
+        Keybind::new("escape, ctrl+g").on(Windows, "escape").on(Linux, "escape"),
         // Emacs-style rows on macOS only: off macOS Ctrl+N and Ctrl+P are the app's New session
         // and Open file, which Desktop's window-wide keymap takes before a popover sees them.
         Keybind::new("ctrl+n, ctrl+shift+n").on(Windows, "none").on(Linux, "none"),

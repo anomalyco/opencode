@@ -30,7 +30,7 @@ mod view;
 pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
-pub use state::{dismiss, open, open_drawn, open_searchable, open_with_field, poll, set_highlight};
+pub use state::{dismiss, open, open_drawn, open_drawn_live, open_searchable, open_with_field, poll, set_highlight};
 pub use trigger::{MenuButton, menu_button};
 pub use view::{surface, view};
 
@@ -194,7 +194,20 @@ pub(super) struct Shown<S> {
     pub(super) search: Option<Search<S>>,
     /// Optional callback run when a root-level item becomes highlighted by pointer or keys.
     pub(super) highlight: Option<Rc<dyn Fn(&mut S, &str)>>,
+    /// Rebuilds the rows and flips a `Item::keep_open` toggle, when opened with [`open_drawn_live`].
+    pub(super) live: Option<Live<S>>,
     pub(super) pick: Pick<S>,
+}
+
+pub(super) struct Live<S> {
+    pub(super) rows: Rc<dyn Fn(&S) -> Menu>,
+    pub(super) toggle: Rc<dyn Fn(&mut S, &str, &mut Tx)>,
+}
+
+impl<S> Clone for Live<S> {
+    fn clone(&self) -> Self {
+        Self { rows: Rc::clone(&self.rows), toggle: Rc::clone(&self.toggle) }
+    }
 }
 
 impl<S> Shown<S> {
@@ -314,4 +327,71 @@ impl<S> Popup<S> {
     pub fn open_at(&self, key: &str) -> bool {
         self.shown.as_ref().is_some_and(|m| matches!(&m.anchor, PopupAnchor::Key(k) if k == key))
     }
+
+    /// Approximate heap bytes owned by the open menu tree, search input, and retained row/submenu
+    /// layout scratch buffers.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .query
+            .text
+            .capacity()
+            .saturating_add(self.remembered.as_ref().map_or(0, String::capacity));
+        if let Some(shown) = &self.shown {
+            total = total
+                .saturating_add(menu_bytes(&shown.menu))
+                .saturating_add(shown.subs.capacity().saturating_mul(size_of::<SubOpen>()));
+            if let PopupAnchor::Key(k) = &shown.anchor {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(rows) = self.rows.try_borrow() {
+            total = total.saturating_add(rows.capacity().saturating_mul(size_of::<(String, [f32; 4])>()));
+            for (k, _) in rows.iter() {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(targets) = self.targets.try_borrow() {
+            total = total.saturating_add(targets.capacity().saturating_mul(size_of::<submenu::Target>()));
+        }
+        total
+    }
+}
+
+fn menu_bytes(menu: &Menu) -> usize {
+    let mut total = menu
+        .label
+        .capacity()
+        .saturating_add(menu.selected.as_ref().map_or(0, String::capacity))
+        .saturating_add(menu.tag.as_ref().map_or(0, String::capacity))
+        .saturating_add(menu.entries.capacity().saturating_mul(size_of::<menu::Entry>()));
+    for entry in &menu.entries {
+        match entry {
+            menu::Entry::Item(it) => {
+                total = total
+                    .saturating_add(it.id.capacity())
+                    .saturating_add(it.title.capacity())
+                    .saturating_add(it.project.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.shortcut.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.hint.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.note.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.keycaps.capacity().saturating_mul(size_of::<String>()));
+                for k in &it.keycaps {
+                    total = total.saturating_add(k.capacity());
+                }
+            }
+            menu::Entry::Group(g) => {
+                total = total.saturating_add(g.capacity());
+            }
+            menu::Entry::Sub(sub) => {
+                total = total
+                    .saturating_add(size_of::<menu::Sub>())
+                    .saturating_add(sub.id.capacity())
+                    .saturating_add(sub.title.capacity())
+                    .saturating_add(sub.note.as_ref().map_or(0, String::capacity))
+                    .saturating_add(menu_bytes(&sub.menu));
+            }
+            menu::Entry::Separator => {}
+        }
+    }
+    total
 }

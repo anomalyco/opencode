@@ -361,6 +361,11 @@ impl PollContext {
         })
     }
 
+    /// The absolute URL of `path` on the route's base URL, for results a provider serves at a path it doesn't return.
+    pub fn url(&self, path: &str) -> Result<String> {
+        build_media_url(&self.base_url, path, &BTreeMap::new())
+    }
+
     /// Build a URL asset with expiry derived from `clock.now_ms() + retention`.
     pub fn expiring_url(
         &self,

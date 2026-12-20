@@ -51,6 +51,9 @@ pub(super) fn prune_maintenance(d: &mut Disclosures, keep: &dyn Fn(&str) -> bool
             && d.2.owner_of(k).is_some_and(|o| o.is_prunable(keep)))
     });
     let removed_map = d.0.len() != before_map;
+    if removed_map {
+        d.2.note_mutation();
+    }
     shrink_map_slack(&mut d.0);
 
     let removed_masks = d
@@ -71,7 +74,7 @@ pub(super) fn estimated_bytes(d: &Disclosures) -> usize {
     let map_entries = d.0.iter().fold(map_table, |acc, (k, state)| {
         let extra = match state {
             Disclosure::OpeningTail { session, .. } | Disclosure::SettlingTail { session, .. } => session.len(),
-            Disclosure::Open | Disclosure::Shut | Disclosure::Shutting { .. } => 0,
+            Disclosure::Open | Disclosure::Opening { .. } | Disclosure::Shut | Disclosure::Shutting { .. } => 0,
         };
         acc.saturating_add(k.capacity()).saturating_add(extra)
     });

@@ -65,7 +65,7 @@ function serveUI(
   const etag = etagFor(etags, name, file, encoded !== undefined)
   const headers = {
     "content-type": contentType(name),
-    // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot*.js), so every response revalidates via ETag.
+    // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot.js), so every response revalidates via ETag.
     "cache-control": "no-cache",
     etag,
     "content-security-policy": html
@@ -91,6 +91,7 @@ const STATIC_ASSET_PREFIXES = [
   "i18n/",
   "icons/",
   "math/",
+  "plugins/",
   "snippets/",
   "sounds/",
   "spell/",
@@ -101,20 +102,25 @@ const STATIC_ASSET_FILES = new Set([
   "THIRD_PARTY_NOTICES.md",
   "app.js",
   "app_bg.wasm",
-  "check.js",
+  "boot.js",
+  "chunk-loader.js",
   "highlights.wasm",
   "manifest.webmanifest",
   "mermaid.wasm",
   "spell.wasm",
+  "split-manifest.json",
   "sw.js",
+  "terminal.wasm",
   "themes.json",
   "warm.js",
 ])
 
+const SPLIT_CHUNK_WASM = /^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$/
+
 function isStaticAssetPath(key: string) {
   return (
     STATIC_ASSET_FILES.has(key) ||
-    /^boot[^/]*\.js$/.test(key) ||
+    SPLIT_CHUNK_WASM.test(key) ||
     STATIC_ASSET_PREFIXES.some((prefix) => key.startsWith(prefix))
   )
 }
@@ -122,6 +128,7 @@ function isStaticAssetPath(key: string) {
 function contentType(name: string) {
   if (name.endsWith(".svg.body")) return "image/svg+xml; charset=utf-8"
   if (name.endsWith(".dic") || name.endsWith(".aff")) return "text/plain; charset=utf-8"
+  if (name.endsWith(".psbcpack")) return "application/octet-stream"
   return FSUtil.mimeType(name)
 }
 

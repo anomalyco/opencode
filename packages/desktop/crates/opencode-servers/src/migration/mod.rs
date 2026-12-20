@@ -20,7 +20,8 @@ pub mod global;
 pub mod window;
 
 use opencode_kit::servers::key::{ServerKey, normalize_server_url};
-use opencode_kit::servers::loopback_origin;
+
+use crate::registry::same_loopback_endpoint;
 
 /// What maps an old file's server addresses to keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl Context {
         let norm = normalize_server_url(url).unwrap_or_else(|| url.to_owned());
         let same = |other: &str| {
             let other = normalize_server_url(other).unwrap_or_else(|| other.to_owned());
-            other == norm || loopback_origin(&other).is_some_and(|o| Some(o) == loopback_origin(&norm))
+            other == norm || same_loopback_endpoint(&other, &norm)
         };
         if self.sidecar.iter().any(|s| same(s)) {
             return ServerKey::sidecar();
@@ -85,5 +86,9 @@ impl Context {
 
 /// An old file's top-level key that names a server.
 pub fn is_server_url(key: &str) -> bool {
-    key.starts_with("http://") || key.starts_with("https://")
+    let Some((scheme, rest)) = key.trim_start().split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) && !authority.trim().is_empty()
 }

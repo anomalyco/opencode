@@ -11,8 +11,38 @@ use std::collections::{HashMap, HashSet};
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_i18n::t;
 use rune::Tx;
+use rustc_hash::FxHashSet;
 
 use crate::App;
+
+/// Precomputed per-build snapshot of open tabs and `MarksSnapshot` for Home rows and search
+/// results, sharing `session/meta/status.rs` as the single source of truth without rescanning
+/// `tabs`, `requests`, `pending`, `running`, and `inboxes` per row.
+pub(super) struct HomeStatusSnap<'a> {
+    open_tabs: FxHashSet<&'a str>,
+    marks: crate::session::meta::status::MarksSnapshot<'a>,
+}
+
+impl<'a> HomeStatusSnap<'a> {
+    pub(super) fn of(s: &'a App) -> Self {
+        let active_server = crate::servers::runtime::active(s);
+        let open_tabs = s
+            .tabs
+            .iter()
+            .filter(|t| !t.is_draft() && t.server == *active_server && !crate::tabs::strip_motion::closing(s, t))
+            .map(|t| t.id.as_str())
+            .collect();
+        Self { open_tabs, marks: s.marks_snapshot() }
+    }
+
+    pub(super) fn is_open(&self, id: &str) -> bool {
+        self.open_tabs.contains(id)
+    }
+
+    pub(super) fn marks(&self, id: &str) -> crate::session::meta::status::Marks {
+        self.marks.marks_for_root(id)
+    }
+}
 
 /// Title prefixes of sessions an automation creates, with the name its fold shows.
 const AUTOMATIONS: &[(&str, &str)] = &[("flow:", "Flow")];
@@ -70,7 +100,7 @@ impl App {
 
     fn home_groups_in<'a>(&'a self, roots: Vec<&'a SessionInfo>) -> Vec<Group<'a>> {
         let now_ms = self.now_minute_ms();
-        let day = |ms: i64| crate::view::sidebar::recent_view::local_day_cached(ms, now_ms);
+        let day = |ms: i64| crate::shell::navigation::view_model::dates::local_day_cached(ms, now_ms);
         let (today, yesterday) = (day(now_ms), day(now_ms.saturating_sub(86_400_000)));
         let hold = self.kernel.slots.get(&crate::home_search::HOME_SEARCH).hold.at();
         let bucket = |ses: &SessionInfo| {
@@ -144,16 +174,35 @@ impl App {
     /// The rows glide to their places in the next frame's own commit, as the row the pointer left
     /// commits its hover at once in this one.
     pub(crate) fn hold_home_order(&mut self, inside: bool, tx: &mut Tx) {
-        let cur = std::mem::take(&mut self.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hold);
-        let next = match cur {
-            Hold::Holding { at } | Hold::Leaving { at } if inside => Hold::Holding { at },
-            Hold::Holding { at } | Hold::Leaving { at } => Hold::Leaving { at },
-            Hold::Free if inside => Hold::Holding { at: self.home_order() },
-            Hold::Free => Hold::Free,
+        let enter_from_free = match (
+            &self.kernel.slots.untracked(&crate::home_search::HOME_SEARCH).hold,
+            inside,
+        ) {
+            (Hold::Free, false) | (Hold::Holding { .. }, true) => {
+                tx.live_only();
+                return;
+            }
+            (Hold::Leaving { .. }, false) => {
+                tx.wake_after(std::time::Duration::ZERO);
+                tx.live_only();
+                return;
+            }
+            (Hold::Free, true) => true,
+            (Hold::Leaving { .. }, true) | (Hold::Holding { .. }, false) => false,
         };
-        self.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hold = next;
-        if !inside {
-            tx.wake_after(std::time::Duration::ZERO);
+        if enter_from_free {
+            let at = self.home_order();
+            self.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hold = Hold::Holding { at };
+        } else {
+            let hold = &mut self.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).hold;
+            *hold = match std::mem::take(hold) {
+                Hold::Leaving { at } if inside => Hold::Holding { at },
+                Hold::Holding { at } if !inside => Hold::Leaving { at },
+                other => other,
+            };
+            if !inside {
+                tx.wake_after(std::time::Duration::ZERO);
+            }
         }
         tx.live_only();
     }

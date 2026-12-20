@@ -1,12 +1,13 @@
 //! Save-to-reload: a watcher over every PsychoScript plugin folder (`.js`, `.jsx`, `.ts`, `.tsx`, `.toml`,
-//! `.json`, `.svg`). Its thread rereads the files a save changed and validates/compiles the modules among
-//! them off the UI thread; meanwhile the UI thread builds the next VM's base (`Script::prewarm`),
-//! and the poll after the compile only swaps the VM.
+//! `.json`, `.svg`). Its thread rereads the folder through the same checked snapshot reader used at
+//! cold start (`sources::read_files_checked`), validates `plugin.toml`, and compiles the modules off
+//! the UI thread; meanwhile the UI thread builds the next VM's base (`Script::prewarm`), and the
+//! poll after the compile only swaps the VM.
 
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, channel};
@@ -18,6 +19,7 @@ use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 use notify::{RecursiveMode, Watcher as _};
+use opencode_plugin_spec::Manifest;
 use rune::time::Instant;
 use rune_psychoscript::{Compiled, Sources};
 
@@ -30,6 +32,8 @@ pub struct Prepared {
     pub sources: Sources,
     pub compiled: Compiled,
     pub compile: Duration,
+    /// Validated candidate manifest parsed from `files`'s `plugin.toml` (when read from disk).
+    pub manifest: Option<Manifest>,
     /// Its message catalogs, read off the UI thread too.
     pub catalogs: Catalogs,
     /// The files it was compiled from, and their SHA-256 (what a trust OK is for).
@@ -37,9 +41,11 @@ pub struct Prepared {
     pub hash: String,
 }
 
-/// What the watcher's thread saw, in order: a save, then what compiling it gave.
+/// What the watcher's thread saw, in order: a save, then what compiling it gave, keyed by
+/// `(plugin_id, watched_dir)` so dynamic removal or tier replacement never routes events to a
+/// different plugin sharing the same ID.
 #[cfg(not(target_arch = "wasm32"))]
-type Ready = Arc<Mutex<Vec<(usize, HotEvent)>>>;
+type Ready = Arc<Mutex<Vec<(String, PathBuf, HotEvent)>>>;
 
 pub struct Watcher {
     #[cfg(not(target_arch = "wasm32"))]
@@ -54,8 +60,8 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// Watches `dirs` (plugin index, folder) for `.js`, `.jsx`, `.ts`, `.tsx`, `.toml`, `.json`, and `.svg` saves.
-    pub fn spawn(dirs: Vec<(usize, PathBuf)>, waker: Option<rune::Waker>) -> Option<Watcher> {
+    /// Watches `dirs` (`(plugin_id, folder)`) for `.js`, `.jsx`, `.ts`, `.tsx`, `.toml`, `.json`, and `.svg` saves.
+    pub fn spawn(dirs: Vec<(String, PathBuf)>, waker: Option<rune::Waker>) -> Option<Watcher> {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (dirs, waker);
@@ -68,7 +74,7 @@ impl Watcher {
             }
             let ready: Ready = Arc::default();
             let has_ready = Arc::new(AtomicBool::new(false));
-            let (saves, saved) = channel::<(usize, PathBuf)>();
+            let (saves, saved) = channel::<(String, PathBuf)>();
             let watched = dirs.clone();
             let mut watcher =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -80,8 +86,8 @@ impl Watcher {
                         return;
                     }
                     for path in event.paths {
-                        if let Some((i, _)) = watched.iter().find(|(_, dir)| path.starts_with(dir)) {
-                            saves.send((*i, path)).ok();
+                        if let Some((id, _)) = watched.iter().find(|(_, dir)| path.starts_with(dir)) {
+                            saves.send((id.clone(), path)).ok();
                         }
                     }
                 })
@@ -116,8 +122,8 @@ impl Watcher {
         }
     }
 
-    /// What the watcher's thread saw since the last call.
-    pub fn take(&self) -> Vec<(usize, HotEvent)> {
+    /// What the watcher's thread saw since the last call, keyed by `(plugin_id, watched_dir)`.
+    pub fn take(&self) -> Vec<(String, PathBuf, HotEvent)> {
         #[cfg(target_arch = "wasm32")]
         {
             Vec::new()
@@ -135,36 +141,76 @@ impl Watcher {
     }
 }
 
+/// Parses and validates `plugin.toml` inside `files`, optionally asserting it matches `expected_id`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_manifest_from_files(
+    files: &[(String, String)],
+    expected_id: Option<&str>,
+) -> Result<Manifest, String> {
+    let (_, src) = files
+        .iter()
+        .find(|(p, _)| p == "plugin.toml")
+        .ok_or_else(|| "plugin.toml is missing".to_owned())?;
+    let manifest = sources::parse(src).map_err(|e| format!("plugin.toml: {e}"))?;
+    if let Some(want) = expected_id
+        && manifest.id != want
+    {
+        return Err(format!(
+            "plugin.toml: id changed from {want:?} to {:?} (restart to load under a new id)",
+            manifest.id
+        ));
+    }
+    Ok(manifest)
+}
+
+/// Returns `false` for events inside ignored directories (`node_modules`, `target`, or dot-directories
+/// in ancestor components) while still letting kept dotfiles such as `.config.json` trigger reloads.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn path_may_affect_snapshot(dir: &std::path::Path, path: &std::path::Path) -> bool {
+    if path == dir {
+        return true;
+    }
+    let Some(rel) = sources::relative(dir, path) else {
+        return false;
+    };
+    let mut parts = rel.split('/');
+    let Some(leaf) = parts.next_back() else {
+        return false;
+    };
+    if parts.any(|seg| seg.starts_with('.') || matches!(seg, "node_modules" | "target")) {
+        return false;
+    }
+    if matches!(leaf, "node_modules" | "target") {
+        return false;
+    }
+    !leaf.starts_with('.') || sources::kept(&rel)
+}
+
 /// The watcher's thread: one save is several file events (an editor truncates, writes,
-/// renames), so it waits until the folder is quiet for a moment, rereads the files those events
-/// named, and compiles once, unless the files read as they did at the last compile.
+/// renames), so it waits until the folder is quiet for a moment, rereads the folder via the same
+/// checked snapshot reader (`sources::read_files_checked`) used on cold start, and compiles once,
+/// unless the files read as they did at the last accepted compile.
 #[cfg(not(target_arch = "wasm32"))]
 fn compile_saves(
-    folders: &[(usize, PathBuf)],
-    saved: &Receiver<(usize, PathBuf)>,
+    folders: &[(String, PathBuf)],
+    saved: &Receiver<(String, PathBuf)>,
     slot: &Ready,
     has_ready: &AtomicBool,
     waker: Option<&rune::Waker>,
 ) {
-    let mut files: HashMap<usize, BTreeMap<String, String>> = folders
+    // What each folder compiled to last (`(hash, expected_id, compiled)`), so a save recompiles
+    // only the modules it changed and rejects manifest ID drift or cap violations while keeping
+    // the previous accepted snapshot intact.
+    let mut last: HashMap<String, (String, String, Compiled)> = folders
         .iter()
-        .map(|(i, dir)| (*i, sources::read_files(dir).into_iter().collect()))
-        .collect();
-    // What each folder compiled to last, so a save recompiles only the modules it changed. The
-    // first compile happens here, before any save.
-    let mut last: HashMap<usize, (String, Compiled)> = folders
-        .iter()
-        .filter_map(|(i, dir)| {
-            let list: Vec<(String, String)> = files
-                .get(i)?
-                .iter()
-                .map(|(p, t)| (p.clone(), t.clone()))
-                .collect();
-            let prepared = compile_folder(dir, &list, None).ok()?;
-            Some((*i, (sources::content_hash(&list), prepared.compiled)))
+        .filter_map(|(plugin_id, dir)| {
+            let list = sources::read_files_checked(dir).ok()?;
+            let prepared = compile_folder(dir, &list, Some(plugin_id.as_str()), None).ok()?;
+            let id = prepared.manifest.as_ref()?.id.clone();
+            Some((plugin_id.clone(), (prepared.hash, id, prepared.compiled)))
         })
         .collect();
-    let push = |events: Vec<(usize, HotEvent)>| {
+    let push = |events: Vec<(String, PathBuf, HotEvent)>| {
         {
             let mut r = slot.lock().unwrap_or_else(|e| e.into_inner());
             r.extend(events);
@@ -181,51 +227,60 @@ fn compile_saves(
         while let Ok(more) = saved.recv_timeout(Duration::from_millis(40)) {
             changed.push(more);
         }
-        for (i, dir) in folders {
-            let paths: Vec<&PathBuf> = changed
+        for (plugin_id, dir) in folders {
+            let relevant = changed
                 .iter()
-                .filter(|(j, _)| j == i)
-                .map(|(_, p)| p)
-                .collect();
-            if paths.is_empty() {
+                .filter(|(id, _)| id == plugin_id)
+                .any(|(_, p)| path_may_affect_snapshot(dir, p));
+            if !relevant {
                 continue;
             }
-            let Some(current) = files.get_mut(i) else {
-                continue;
+            let list = match sources::read_files_checked(dir) {
+                Ok(list) => list,
+                Err(e) => {
+                    push(vec![
+                        (plugin_id.clone(), dir.clone(), HotEvent::Changed),
+                        (plugin_id.clone(), dir.clone(), HotEvent::Compiled(Err(e))),
+                    ]);
+                    continue;
+                }
             };
-            reread(dir, current, &paths);
-            let list: Vec<(String, String)> = current
-                .iter()
-                .map(|(p, t)| (p.clone(), t.clone()))
-                .collect();
             let hash = sources::content_hash(&list);
-            if last.get(i).is_some_and(|(h, _)| *h == hash) {
+            if last.get(plugin_id).is_some_and(|(h, _, _)| *h == hash) {
                 continue;
             }
-            push(vec![(*i, HotEvent::Changed)]);
-            let prepared = compile_folder(dir, &list, last.get(i).map(|(_, c)| c));
-            if let Ok(p) = &prepared {
-                last.insert(*i, (hash, p.compiled.clone()));
+            push(vec![(plugin_id.clone(), dir.clone(), HotEvent::Changed)]);
+            let expected_id = last
+                .get(plugin_id)
+                .map(|(_, id, _)| id.as_str())
+                .or(Some(plugin_id.as_str()));
+            let prev = last.get(plugin_id).map(|(_, _, c)| c);
+            let prepared = compile_folder(dir, &list, expected_id, prev);
+            if let Ok(p) = &prepared
+                && let Some(m) = &p.manifest
+            {
+                last.insert(plugin_id.clone(), (hash, m.id.clone(), p.compiled.clone()));
             }
-            push(vec![(*i, HotEvent::Compiled(prepared.map(Box::new)))]);
+            push(vec![(
+                plugin_id.clone(),
+                dir.clone(),
+                HotEvent::Compiled(prepared.map(Box::new)),
+            )]);
         }
     }
 }
 
-/// Compiles plugin folder `dir`'s window half from its `files`, reusing `previous`'s compiled
-/// modules for the files that didn't change.
+/// Compiles plugin folder `dir`'s window half from its `files`, validating `plugin.toml` (and
+/// `expected_id` when known) and reusing `previous`'s compiled modules for unchanged files.
 #[cfg(not(target_arch = "wasm32"))]
 fn compile_folder(
     dir: &std::path::Path,
     files: &[(String, String)],
+    expected_id: Option<&str>,
     previous: Option<&Compiled>,
 ) -> Result<Prepared, String> {
     let start = Instant::now();
-    let m = files
-        .iter()
-        .find(|(p, _)| p == "plugin.toml")
-        .and_then(|(_, t)| sources::parse(t).ok())
-        .ok_or("plugin.toml doesn't read")?;
+    let m = parse_manifest_from_files(files, expected_id)?;
     let folder = dir
         .file_name()
         .map_or_else(|| m.id.clone(), |n| n.to_string_lossy().into_owned());
@@ -239,34 +294,17 @@ fn compile_folder(
         sources: script,
         compiled,
         compile: start.elapsed(),
+        manifest: Some(m),
         catalogs: Catalogs::folder(files),
         files: files.to_vec(),
         hash: sources::content_hash(files),
     })
 }
 
-/// Brings plugin folder `dir`'s `files` up to date with what happened to `paths`: a file read
-/// again or gone, or, for a folder, the whole plugin read again.
-#[cfg(not(target_arch = "wasm32"))]
-fn reread(dir: &std::path::Path, files: &mut BTreeMap<String, String>, paths: &[&PathBuf]) {
-    for path in paths {
-        if path.is_dir() || *path == dir {
-            *files = sources::read_files(dir).into_iter().collect();
-            return;
-        }
-        let Some(rel) = sources::relative(dir, path).filter(|r| sources::kept(r)) else {
-            continue;
-        };
-        match std::fs::read_to_string(path) {
-            Ok(text) => files.insert(rel, text),
-            Err(_) => files.remove(&rel),
-        };
-    }
-}
-
 /// Compiles `files` into a [`Prepared`] plugin half using `build_sources` and `catalogs`.
 pub fn prepare_files(
     files: Vec<(String, String)>,
+    manifest: Option<Manifest>,
     catalogs: Catalogs,
     build_sources: impl FnOnce(&[(String, String)]) -> Sources,
 ) -> Result<Prepared, String> {
@@ -277,22 +315,38 @@ pub fn prepare_files(
         sources,
         compiled,
         compile: start.elapsed(),
+        manifest,
         catalogs,
         hash: sources::content_hash(&files),
         files,
     })
 }
 
-/// Reads plugin `m`'s files again (a folder's from the disk: call it off the app's thread) and
-/// compiles its window half.
-pub fn prepare(origin: &Origin, m: &opencode_plugin_spec::Manifest) -> Result<Prepared, String> {
-    let files = origin
-        .dir()
-        .map_or_else(|| origin.files(), sources::read_files);
+/// Reads plugin `m`'s files again (a folder's via `sources::read_files_checked`, off the app's
+/// thread), validates the candidate `plugin.toml` and ID, and compiles its candidate `entry`.
+pub fn prepare(origin: &Origin, m: &Manifest) -> Result<Prepared, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (files, next_manifest) = match origin.dir() {
+        Some(dir) => {
+            let files = sources::read_files_checked(dir)?;
+            let parsed = parse_manifest_from_files(&files, Some(&m.id))?;
+            (files, parsed)
+        }
+        None => (origin.files(), m.clone()),
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (files, next_manifest) = (origin.files(), m.clone());
     let folder = origin
         .dir()
         .and_then(|d| d.file_name())
-        .map_or_else(|| m.id.clone(), |n| n.to_string_lossy().into_owned());
+        .map_or_else(|| next_manifest.id.clone(), |n| n.to_string_lossy().into_owned());
     let catalogs = origin.catalogs(&files);
-    prepare_files(files, catalogs, |f| origin.scripts(f, &folder, &m.entry))
+    let entry = next_manifest.entry.clone();
+    prepare_files(files, Some(next_manifest), catalogs, |f| {
+        origin.scripts(f, &folder, &entry)
+    })
 }
+
+mod dir_resync;
+
+pub use self::dir_resync::DirResyncWatcher;

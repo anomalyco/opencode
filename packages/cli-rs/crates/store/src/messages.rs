@@ -54,6 +54,10 @@ fn unsettled(message: &SessionMessageInfo) -> bool {
     }
 }
 
+fn is_idle(message: &SessionMessageInfo) -> bool {
+    matches!(message, SessionMessageInfo::Idle(_))
+}
+
 /// A message's key in its transcript, never given to another message of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MessageKey(pub u32);
@@ -75,11 +79,36 @@ pub struct Transcript {
     index: HashMap<String, usize>,
     /// Parts whose start we saw while their assistant was loaded.
     streaming: HashSet<(MessageKey, StreamPart)>,
+    /// An idle marker was among the items since they were read.
+    seen_idle: bool,
+    /// The item a trim cut at, whose turn started among the items the trim dropped, and when that turn's prompt was
+    /// created if it was among them too.
+    front: Option<(MessageKey, Option<f64>)>,
 }
 
 impl Transcript {
     pub fn items(&self) -> &[SessionMessageInfo] {
         &self.items
+    }
+
+    /// Whether the session's turns end at idle markers: one was loaded since the items were read, even if a trim
+    /// dropped it since.
+    pub fn seen_idle(&self) -> bool {
+        self.seen_idle
+    }
+
+    /// When the prompt of the turn the oldest items belong to was created, after a trim dropped it: until an older page
+    /// brings the idle marker before them, that turn starts before the items.
+    pub fn front_start(&self) -> Option<f64> {
+        self.front_turn().flatten()
+    }
+
+    /// The oldest items' turn started before them, where a trim cut: `Some`, with when its prompt was created if the
+    /// trim dropped it, until an older page brings an idle marker before them.
+    fn front_turn(&self) -> Option<Option<f64>> {
+        let (key, start) = self.front?;
+        let position = self.position(key)?;
+        (!self.items[..position].iter().any(is_idle)).then_some(start)
     }
 
     /// The key of each item.
@@ -126,6 +155,7 @@ impl Transcript {
 
     /// Replaces every item. One that was here by ID keeps its key, so its rows stay.
     pub(crate) fn replace(&mut self, items: Vec<SessionMessageInfo>) {
+        self.seen_idle |= items.iter().any(is_idle);
         for key in &self.keys {
             self.positions[key.0 as usize] = u32::MAX;
         }
@@ -146,6 +176,7 @@ impl Transcript {
 
     /// Puts `older` before the items, each under a new key.
     pub(crate) fn prepend(&mut self, mut older: Vec<SessionMessageInfo>) {
+        self.seen_idle |= older.iter().any(is_idle);
         let mut keys: Vec<MessageKey> = (0..older.len()).map(|_| self.mint()).collect();
         keys.append(&mut self.keys);
         older.append(&mut self.items);
@@ -167,6 +198,13 @@ impl Transcript {
         self.reindex(0);
         self.items.shrink_to_fit();
         self.keys.shrink_to_fit();
+        self.forget_turns();
+    }
+
+    /// Forgets what the items that left said of the session's turns, after a revert or an eviction.
+    fn forget_turns(&mut self) {
+        self.seen_idle = self.items.iter().any(is_idle);
+        self.front = None;
     }
 
     /// Appends unless the ID is present; reports whether it did.
@@ -174,6 +212,7 @@ impl Transcript {
         if self.index.contains_key(item.id()) {
             return false;
         }
+        self.seen_idle |= is_idle(&item);
         let key = self.mint();
         self.positions[key.0 as usize] = self.items.len() as u32;
         self.index.insert(item.id().to_owned(), self.items.len());
@@ -217,14 +256,34 @@ impl Transcript {
         Some(position)
     }
 
-    /// Drops the first `count` items.
-    fn drain_front(&mut self, count: usize) {
+    /// Drops the first `count` items. When they show where the first kept item's turn started (after an idle marker, or
+    /// at the session's first message, `first`), it remembers that, and when the turn's prompt was created if it goes
+    /// with them.
+    fn drain_front(&mut self, count: usize, first: bool) {
+        self.front = self.keys.get(count).copied().zip(self.turn_start(count, first));
         for (item, key) in self.items.drain(..count).zip(self.keys.drain(..count)) {
             self.positions[key.0 as usize] = u32::MAX;
             self.index.remove(item.id());
         }
         self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
         self.reindex(0);
+    }
+
+    /// Whether the turn of item `at` started before it, as the items before it or an earlier trim show, with when its
+    /// prompt was created if it is before it too. A session without idle markers (legacy) starts a turn at each prompt,
+    /// and none is remembered.
+    fn turn_start(&self, at: usize, first: bool) -> Option<Option<f64>> {
+        let before = &self.items[..at];
+        // Past an earlier trim's cut, every item before `at` is of the turn it cut: no idle marker is among them.
+        let (from, start) = match before.iter().rposition(is_idle) {
+            Some(idle) => (idle + 1, None),
+            None if first && self.seen_idle => (0, None),
+            None => (0, self.front_turn()?),
+        };
+        let prompt = before[from..]
+            .iter()
+            .find(|item| matches!(item, SessionMessageInfo::User(_) | SessionMessageInfo::Synthetic(_)));
+        Some(start.or(prompt.map(MessageExt::created)))
     }
 
     /// Drops every item from `position` on.
@@ -1151,6 +1210,7 @@ impl State {
             return;
         };
         transcript.truncate(position);
+        transcript.forget_turns();
         if let Anchor::Prefix(n) = &mut record.anchored {
             *n = (*n).min(position);
         }
@@ -1614,7 +1674,8 @@ impl State {
 
     /// Drops whole pages from one end of the loaded messages while they hold more than [`MAX_MESSAGES`], keeping a
     /// page past what the reader shows (`keep`) so a move back does not read it again: the oldest pages (`older`), or
-    /// the newest, which stops the window short of the tail.
+    /// the newest, which stops the window short of the tail. It drops the fewest pages that bring the messages back to
+    /// [`MAX_MESSAGES`], or else as many as `keep` allows.
     fn trim(&mut self, key: SessionKey, keep: &Keep, older: bool) {
         let record = &mut self.sessions[key];
         let Some(transcript) = &mut record.transcript else { return };
@@ -1626,19 +1687,22 @@ impl State {
         if len <= MAX_MESSAGES {
             return;
         }
+        let kept = |at: usize| if older { len - at } else { at + 1 };
+        // The latest cut at a message wins a tie.
         let cut = record
             .cuts
             .iter()
+            .rev()
             .filter(|cut| cut.older == older)
             .filter_map(|cut| Some((*transcript.index.get(&cut.id)?, cut)))
             .filter(
                 |(at, _)| if older { *at > 0 && at + margin <= first } else { *at >= last + margin && at + 1 < len },
             )
-            .max_by_key(|(at, _)| if older { *at } else { len - at });
+            .min_by_key(|(at, _)| (kept(*at) > MAX_MESSAGES, kept(*at).abs_diff(MAX_MESSAGES)));
         let Some((at, cut)) = cut else { return };
         let cursor = Some(cut.cursor.clone());
         if older {
-            transcript.drain_front(at);
+            transcript.drain_front(at, record.cursor.is_none());
             (record.cursor, record.cursor_asc) = (cursor, cut.asc);
             if let Anchor::Prefix(n) = &mut record.anchored {
                 *n = n.saturating_sub(at);
@@ -1823,8 +1887,86 @@ mod tests {
     }
 
     fn message(id: &str) -> SessionMessageInfo {
-        serde_json::from_value(serde_json::json!({ "id": id, "type": "user", "text": "", "time": { "created": 1 } }))
-            .unwrap()
+        item(id, "user", 1)
+    }
+
+    fn item(id: &str, kind: &str, created: u64) -> SessionMessageInfo {
+        let item = serde_json::json!({
+            "id": id, "type": kind, "text": "", "outcome": "succeeded", "time": { "created": created },
+        });
+        serde_json::from_value(item).unwrap()
+    }
+
+    /// A page past [`MAX_MESSAGES`] drops the fewest pages at the other end that bring the window back to it, else as
+    /// many as the reader's rows allow, and keeps the cursor of the cut.
+    #[test]
+    fn a_trim_drops_the_fewest_pages() {
+        let ids: Vec<String> = (0..460).map(|n| format!("m{n:03}")).collect();
+        // Whether the oldest pages drop, the reader's oldest and newest rows, and the messages kept.
+        for (older, (oldest, newest), kept) in
+            [(true, (300, 320), 400), (true, (100, 120), 420), (false, (100, 140), 400), (false, (300, 350), 420)]
+        {
+            let (mut state, session) = (State::default(), SessionID::from("ses_a"));
+            state.transcript_mut(&session).replace(ids.iter().map(|id| message(id)).collect());
+            let key = state.sessions.key(&session).unwrap();
+            // Pages of 20, cut at their oldest message toward the older pages, or at their newest toward the newer.
+            let edge = |page: usize| if older { page * 20 } else { page * 20 + 19 };
+            let cut = |page| Cut { id: ids[edge(page)].clone(), cursor: format!("c{page}"), asc: false, older };
+            state.sessions[key].cuts = (0..23).map(cut).collect();
+            state.trim(key, &Keep { oldest: ids[oldest].clone(), newest: ids[newest].clone() }, older);
+            let (record, messages) = (&state.sessions[key], state.messages(&session));
+            let (at, end, cursor) = match older {
+                true => (460 - kept, messages.first(), record.cursor.clone()),
+                false => (kept - 1, messages.last(), record.newer.clone().map(|(cursor, _)| cursor)),
+            };
+            let cut = (messages.len(), end.map(SessionMessageInfo::id), cursor);
+            assert_eq!(cut, (kept, Some(ids[at].as_str()), Some(format!("c{}", at / 20))), "{older} {oldest}");
+        }
+    }
+
+    /// A trim that drops a turn's idle marker and prompt remembers when the turn started and that the session marks
+    /// turns with idle markers, until an older page brings the marker back or a revert rewrites the turn. A legacy
+    /// session's turns start at each prompt, and a window that may start mid-turn says nothing.
+    #[test]
+    fn a_trim_remembers_the_turn_it_cuts() {
+        let turn = [
+            item("i0", "idle", 1),
+            item("p", "user", 1000),
+            item("s", "user", 5000),
+            item("a1", "system", 6000),
+            item("a2", "system", 7000),
+            item("i1", "idle", 8000),
+        ];
+        let trimmed = |items: &[SessionMessageInfo], count, first| {
+            let mut transcript = Transcript::default();
+            transcript.replace(items.to_vec());
+            transcript.drain_front(count, first);
+            transcript
+        };
+        let seen = |transcript: &Transcript| (transcript.seen_idle(), transcript.front_start());
+        assert_eq!(seen(&trimmed(&turn, 3, false)), (true, Some(1000.0)));
+        assert_eq!(seen(&trimmed(&turn[1..], 2, true)), (true, Some(1000.0)));
+        assert_eq!(seen(&trimmed(&turn[1..], 2, false)), (true, None));
+        assert_eq!(seen(&trimmed(&turn[1..5], 2, true)), (false, None));
+        let mut transcript = trimmed(&turn, 3, false);
+        transcript.drain_front(1, false);
+        assert_eq!(seen(&transcript), (true, Some(1000.0)));
+        transcript.prepend(vec![item("i2", "idle", 1)]);
+        assert_eq!(seen(&transcript), (true, None));
+        // A trim that ends at the idle marker leaves the prompt to the next one, which still knows the turn started.
+        let mut transcript = trimmed(&turn, 1, false);
+        transcript.drain_front(2, false);
+        assert_eq!(seen(&transcript), (true, Some(1000.0)));
+        // An older page with an idle marker after a prompt shows that prompt is of an earlier turn.
+        let mut transcript = trimmed(&turn, 1, false);
+        transcript.prepend(vec![item("z", "user", 50), item("i2", "idle", 60)]);
+        transcript.drain_front(1, false);
+        assert_eq!(seen(&transcript), (true, None));
+
+        let (mut state, session) = (State::default(), SessionID::from("ses_a"));
+        *state.transcript_mut(&session) = trimmed(&turn, 3, false);
+        state.revert_messages(&session, &SessionMessageID("i1".into()), &mut Vec::new());
+        assert_eq!(state.transcript(&session).map(seen), Some((false, None)));
     }
 
     /// A message keeps its key while it stays, also through a reload of its page, so its rows stay; a key that left

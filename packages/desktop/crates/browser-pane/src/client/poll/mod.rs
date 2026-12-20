@@ -191,6 +191,18 @@ impl BrowserHost {
         self.shared_probe.status_seq()
     }
 
+    /// Monotonic counter bumped on `client`-module tab list and non-cursor tab metadata mutations
+    /// (excludes cursor-only snapshots, wheel-scroll deferral, and `preview`/`find` helpers).
+    #[inline]
+    pub fn tabs_seq(&self) -> u64 {
+        self.tabs_seq
+    }
+
+    #[inline]
+    pub(crate) fn bump_tabs_seq(&mut self) {
+        self.tabs_seq = self.tabs_seq.wrapping_add(1);
+    }
+
     /// Lock-free monotonic epoch bumped whenever a connected or ready engine disconnects.
     #[inline]
     pub fn renderer_epoch(&self) -> u64 {
@@ -349,6 +361,8 @@ impl BrowserHost {
             } else {
                 let mut s = self.lock_shared();
                 s.step(EngineEvent::Shutdown);
+                drop(s);
+                self.preview_chunk_budget.reset_all();
             }
             (seq, still_needs_fresh, connected, status) = {
                 let s = self.lock_shared();
@@ -442,22 +456,31 @@ impl BrowserHost {
     /// failed so tabs never stay stuck in `loading = true` and `quiet()` settles cleanly.
     fn clear_pending_on_engine_failure(&mut self) {
         let now = rune::time::Instant::now();
+        let mut changed = false;
         for (tab_id, url) in std::mem::take(&mut self.pending_opens) {
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id)
                 && !url.is_empty()
                 && (t.url.is_empty() || t.url == "about:blank")
             {
                 t.url = url;
+                changed = true;
             }
         }
         for t in &mut self.tabs {
-            t.loading = false;
+            if t.loading {
+                t.loading = false;
+                changed = true;
+            }
             if t.residency.is_waking() {
                 crate::residency::step(
                     &mut t.residency,
                     crate::residency::ResidencyEvent::WakeFailed { now },
                 );
+                changed = true;
             }
+        }
+        if changed {
+            self.bump_tabs_seq();
         }
     }
 }

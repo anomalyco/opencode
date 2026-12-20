@@ -232,7 +232,7 @@ pub(super) enum Forward {
     Gate { gate: std::sync::mpsc::SyncSender<bool>, handoff: u32 },
     /// It goes to `writer` once the row is durable (a page has one thread: the lane can't wait).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    After { writer: rune::task::Queue<Write>, write: Box<Write>, handoff: u32 },
+    After { writer: opencode_kit::async_task::AsyncQueue<Write>, write: Box<Write>, handoff: u32 },
 }
 
 impl Forward {
@@ -440,7 +440,7 @@ impl Log {
             }
             (Ok(()), None) => {}
             (Err(e), forward) => {
-                eprintln!("opencode-rune: outbox row {row_id} not saved: {e}");
+                opencode_kernel::diag_eprintln!("opencode-rune: outbox row {row_id} not saved: {e}");
                 if let Some(f) = forward {
                     f.settle(false, &to, row_id.clone());
                 }

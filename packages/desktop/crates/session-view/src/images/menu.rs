@@ -71,20 +71,62 @@ pub fn open_default<S: TimelineHost>(_s: &mut S, at: MenuAt, press: PointerPress
     });
 }
 
-/// Runs image item `id` on `d`. False when `id` isn't an image item.
-pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
-    match id {
-        COPY => copy_image(s, d, tx),
-        SAVE => {
-            let Some((bytes, hint)) = s.media_store().image_bytes(d) else { return true };
-            let options = FileDialogOptions { title: opencode_i18n::t!("rune.image.save").trim_end_matches('\u{2026}').to_owned(), file_name: Some(save_file_name(&hint, &bytes)), ..Default::default() };
+mod ops {
+    use rune::{FileDialogOptions, Tx};
+
+    use super::super::MediaStore;
+    use crate::TimelineHost;
+
+    pub(super) trait MenuOps: 'static {
+        fn media_store(&self) -> &MediaStore;
+        fn save_file(&self, options: FileDialogOptions, bytes: std::sync::Arc<[u8]>, tx: &mut Tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        fn open_file(&mut self, path: std::path::PathBuf);
+    }
+
+    const _: Option<&dyn MenuOps> = None;
+
+    impl<S: TimelineHost> MenuOps for S {
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn save_file(&self, options: FileDialogOptions, bytes: std::sync::Arc<[u8]>, tx: &mut Tx) {
             tx.save_file(options, move |_: &mut S, answer, _| {
-                if let Ok(Some(path)) = answer
-                    && let Err(e) = std::fs::write(&path, &bytes)
-                {
-                    eprintln!("save image: {e}");
+                if let Ok(Some(path)) = answer {
+                    super::write_saved_image(&path, &bytes);
                 }
             });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn open_file(&mut self, path: std::path::PathBuf) {
+            <S as TimelineHost>::open_file(self, path);
+        }
+    }
+}
+
+#[inline(never)]
+fn write_saved_image(path: &Path, bytes: &[u8]) {
+    if let Err(e) = std::fs::write(path, bytes) {
+        std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save image: {e}\n")).ok();
+    }
+}
+
+/// Runs image item `id` on `d`. False when `id` isn't an image item.
+#[inline]
+pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
+    run_inner(s, d, id, tx)
+}
+
+#[inline(never)]
+fn run_inner(s: &mut dyn ops::MenuOps, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
+    match id {
+        COPY => copy_image(s.media_store(), d, tx),
+        SAVE => {
+            let Some((bytes, hint)) = s.media_store().image_bytes(d) else { return true };
+            let options = FileDialogOptions {
+                title: opencode_i18n::t!("rune.image.save").trim_end_matches('\u{2026}').to_owned(),
+                file_name: Some(save_file_name(&hint, &bytes)),
+                ..Default::default()
+            };
+            s.save_file(options, bytes, tx);
         }
         OPEN => {
             #[cfg(target_arch = "wasm32")]
@@ -103,8 +145,9 @@ pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bo
     true
 }
 
-fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
-    if let Some(content) = clipboard(s, d) {
+#[inline(never)]
+fn copy_image(store: &super::MediaStore, d: &Dragged, tx: &mut Tx) {
+    if let Some(content) = clipboard_in(store, d) {
         tx.copy_rich(content);
         return;
     }
@@ -115,13 +158,13 @@ fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
         // Clipboard API with a synchronous `ClipboardItem({ 'image/png': promise })` call that
         // preserves browser user activation. SVGs keep `Retention::Fixed` CPU pixels and fall
         // through to `Tx::copy_image`.
-        if let Some((bytes, _)) = s.media_store().image_bytes(d)
+        if let Some((bytes, _)) = store.image_bytes(d)
             && let Some(mime) = safe_raster_mime(&bytes)
             && web::copy_image_bytes_as_png(&bytes, mime)
         {
             return;
         }
-        if let Some(image) = copyable_image(s.media_store(), d) {
+        if let Some(image) = copyable_image(store, d) {
             tx.copy_image(&image);
         }
     }
@@ -129,36 +172,51 @@ fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
 
 /// What Copy Image puts on the clipboard: the picture as PNG (macOS adds TIFF), and its file,
 /// so Messages, Slack and Preview paste the image and Finder pastes the file.
+#[inline]
 pub fn clipboard<S: TimelineHost>(s: &S, d: &Dragged) -> Option<ClipboardContent> {
-    let store = s.media_store();
+    clipboard_in(s.media_store(), d)
+}
+
+#[inline(never)]
+fn clipboard_in(store: &super::MediaStore, d: &Dragged) -> Option<ClipboardContent> {
     let (bytes, _) = store.image_bytes(d)?;
-    let png = if bytes.starts_with(b"\x89PNG") { bytes.to_vec() } else { to_png(&bytes)? };
-    let content = ClipboardContent::new("").with_image(ClipboardImage::from_png(png)?);
+    let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ClipboardImage::from_png(bytes.to_vec())?
+    } else {
+        to_clipboard_image(&bytes)?
+    };
+    let content = ClipboardContent::new("").with_image(image);
     Some(match store.image_file(d) {
         Some(path) => content.with_files([path]),
         None => content,
     })
 }
 
+/// Transcodes non-PNG images to clipboard PNG through Rune's `ImageCache` (PNG inputs bypass this
+/// path directly in `clipboard`). Opaque and fully transparent pixels round-trip bit-exactly;
+/// semi-transparent non-PNG pixels (`alpha` in `1..=254`, e.g. translucent WebP/AVIF/ICO/SVG)
+/// round-trip through `Image::to_rgba()`'s linear-premultiplied mip 0 (`±1` for `alpha >= 128`)
+/// until Rune exposes a general full-aspect straight-alpha raster decoder.
 #[cfg(not(target_arch = "wasm32"))]
-fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
-    let mut out = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut out, image::ImageFormat::Png).ok()?;
-    Some(out.into_inner())
+fn to_clipboard_image(bytes: &[u8]) -> Option<ClipboardImage> {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let limits = rune::ImageLimits::new()
+        .with_max_side(8192)
+        .with_max_alloc(256 * 1024 * 1024)
+        .with_first_frame_only(true)
+        .with_mips(false);
+    let decoded = cache.load_with_limits(bytes, limits);
+    decoded.wait().ok()?;
+    let (w, h, rgba) = decoded.to_rgba()?;
+    ClipboardImage::from_rgba(w, h, &rgba)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+fn to_clipboard_image(_bytes: &[u8]) -> Option<ClipboardImage> {
     // Non-PNG raster transcode relies on CPU image codecs omitted from wasm32; PNG inputs pass
-    // through directly here, and `run` falls back to `Tx::copy_image` on the decoded `rune::Image`.
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n").then(|| bytes.to_vec())
+    // through directly in `clipboard`, and `copy_image` handles non-PNG rasters via the browser
+    // Clipboard API or `Tx::copy_image` on the decoded `rune::Image`.
+    None
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -213,7 +271,7 @@ pub fn reveal_with_system(path: &Path) -> bool {
     match harness_log::reveal(&path.to_string_lossy()) {
         Ok(_) => true,
         Err(e) => {
-            eprintln!("reveal {}: {e}", path.display());
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("reveal {}: {e}\n", path.display())).ok();
             false
         }
     }

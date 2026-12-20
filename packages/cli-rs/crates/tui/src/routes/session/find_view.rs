@@ -88,6 +88,11 @@ impl FindSnapshot {
         }
     }
 
+    /// How many matches `key`'s part has, for a row that folds them away.
+    pub fn matches(&self, key: &FindPartKey) -> usize {
+        self.handle.upgrade().map_or(0, |inner| inner.list.borrow().count(key))
+    }
+
     /// Reports how many matches a rendered part shows for the current pattern.
     pub fn counted(&self, key: FindPartKey, text: &str, conceal: bool, links: bool, has_claimed: bool, count: usize) {
         if let Some(inner) = self.handle.upgrade() {
@@ -473,6 +478,7 @@ impl FindInner {
         }
         self.root.visible(false);
         self.transcript.clear_find_pinned(tui);
+        self.transcript.keep_found(tui);
         self.transcript.refresh_find(tui);
         crate::features::release::freed(&tui.app);
         if restore_prompt {
@@ -802,6 +808,7 @@ impl FindInner {
                 self.reveal(tui, next);
             }
         }
+        self.transcript.recount_compactions(tui);
     }
 
     fn located(&self, matched: FindMatch, pattern_key: &str, row: RowLocator) {

@@ -5,14 +5,13 @@
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 
-use super::{Listed, Listing, Meta, listed, new_half, own_server, set_sidecar, with_server};
-use crate::App;
-use crate::windows::peer;
+use super::super::host::ServerRuntimeHost;
+use super::{Listed, Listing, Meta, listed, new_half, own_server, set_sidecar};
 
 /// The listing changed: halves of servers no longer listed, or listed anew, go (their tabs stay,
 /// as Desktop keeps a tab while its server is away); listed servers the window has no half of
 /// get one.
-pub(super) fn refit(s: &mut App) -> bool {
+pub(super) fn refit(host: &mut dyn ServerRuntimeHost) -> bool {
     // A server signed out has no connection: windows hold an offline half of it.
     let listed: Vec<Listed> = listed().into_iter().filter(|l| !l.signed_out).collect();
     let stale = |key: &ServerKey, meta: &Meta| match listed.iter().find(|l| l.key == *key) {
@@ -23,8 +22,8 @@ pub(super) fn refit(s: &mut App) -> bool {
         }
         None => meta.listing != Listing::Unlisted,
     };
-    let gone: Vec<(ServerKey, String)> = s
-        .checkout
+    let gone: Vec<(ServerKey, String)> = host
+        .checkout()
         .slot
         .parked
         .iter()
@@ -33,43 +32,45 @@ pub(super) fn refit(s: &mut App) -> bool {
         .collect();
     let mut changed = !gone.is_empty();
     for (key, old_base) in gone {
-        with_server(s, &key, peer::leave_server);
-        s.checkout.slot.parked.retain(|(k, ..)| *k != key);
-        s.checkout.state_untracked().snap_stamps.forget(&key);
-        s.launch.forget(key.as_str());
-        s.services.server_links.forget(key.as_str());
-        s.forget_server_caches(&key, &old_base);
+        host.leave_server_peer(&key);
+        {
+            let checkout = host.checkout_mut();
+            checkout.slot.parked.retain(|(k, ..)| *k != key);
+            checkout.state_untracked().snap_stamps.forget(&key);
+        }
+        let _ = super::snap::prune_closed_for_server(host, &key);
+        host.forget_parked_server(&key, &old_base);
     }
-    let key = s.checkout.slot.active.clone();
+    let key = host.checkout().slot.active.clone();
     let probing_own = key.is_sidecar()
         && !super::super::local_server_disabled()
-        && matches!(
-            s.launch.phase(key.as_str()),
-            Some(crate::launch::Phase::Probing { .. })
-        );
-    let active_stale = stale(&key, &s.checkout.slot.meta);
+        && host.launch_is_probing(key.as_str());
+    let active_stale = stale(&key, &host.checkout().slot.meta);
     let deferred = probing_own && active_stale;
     if !probing_own && active_stale {
-        let old_base = s.checkout.slot.meta.base.clone();
+        let old_base = host.checkout().slot.meta.base.clone();
         // The same server under a new listing (it signed us out, moved, or took us back): what the
         // window read of it stays on screen in the new half, rather than blanking until it reloads.
-        let kept = peer::reading(s);
-        peer::leave_and_touch_server(s);
-        let (meta, mut half) = new_half(s, &key, false);
-        half.swap(s);
-        peer::keep_reading(s, kept);
-        s.launch.shown_read = None;
-        s.checkout.slot.meta = meta;
-        s.checkout.state_untracked().snap_stamps.forget(&key);
-        peer::enter(s);
-        s.forget_server_caches(&key, &old_base);
+        let kept = host.peer_reading();
+        host.peer_leave_and_touch_server();
+        let (meta, mut half) = new_half(host, &key, false);
+        half.swap(host);
+        host.peer_keep_reading(kept);
+        host.clear_launch_shown_read();
+        {
+            let checkout = host.checkout_mut();
+            checkout.slot.meta = meta;
+            checkout.state_untracked().snap_stamps.forget(&key);
+        }
+        host.peer_enter();
+        host.forget_server_caches(&key, &old_base);
         changed = true;
     }
     if !deferred
         && let Some(l) = listed.iter().find(|l| l.key == key)
-        && s.checkout.slot.meta.listing != Listing::Listed(l.attempt)
+        && host.checkout().slot.meta.listing != Listing::Listed(l.attempt)
     {
-        s.checkout.slot.meta.listing = Listing::Listed(l.attempt);
+        host.checkout_mut().slot.meta.listing = Listing::Listed(l.attempt);
         changed = true;
     }
     for l in &listed {
@@ -81,52 +82,58 @@ pub(super) fn refit(s: &mut App) -> bool {
         {
             continue;
         }
-        if l.key != s.checkout.slot.active && !s.checkout.slot.parked.iter().any(|(k, ..)| *k == l.key) {
-            let (meta, mut half) = new_half(s, &l.key, true);
-            half.media.park();
-            s.checkout.slot.parked.push((l.key.clone(), meta, half));
+        let missing = {
+            let slot = &host.checkout().slot;
+            l.key != slot.active && !slot.parked.iter().any(|(k, ..)| *k == l.key)
+        };
+        if missing {
+            let (meta, mut half) = new_half(host, &l.key, true);
+            half.park_media();
+            host.checkout_mut().slot.parked.push((l.key.clone(), meta, half));
             changed = true;
         }
     }
-    for (k, meta, _) in &mut s.checkout.slot.parked {
+    for (k, meta, _) in &mut host.checkout_mut().slot.parked {
         if let Some(l) = listed.iter().find(|l| l.key == *k) && meta.listing != Listing::Listed(l.attempt) {
             meta.listing = Listing::Listed(l.attempt);
             changed = true;
         }
     }
     if !deferred || changed {
-        s.checkout.touch();
+        host.checkout().touch();
     }
     !deferred
 }
 
-fn apply_server_meta(s: &mut App, server: &Server) {
-    s.checkout.slot.meta.base = server.base.clone();
-    s.checkout.slot.meta.auth = server.auth_header().map(str::to_owned);
-    s.checkout.touch();
+fn apply_server_meta(host: &mut dyn ServerRuntimeHost, server: &Server) {
+    let checkout = host.checkout_mut();
+    checkout.slot.meta.base = server.base.clone();
+    checkout.slot.meta.auth = server.auth_header().map(str::to_owned);
+    checkout.touch();
 }
 
 /// The window starts on the app's own server (`App::load_live`): `server`, or where an earlier
 /// window's launch found it.
-pub fn bind(s: &mut App, server: Server) -> Server {
+pub(in super::super) fn bind_host(host: &mut dyn ServerRuntimeHost, server: Server) -> Server {
     let server = own_server().unwrap_or(server);
-    apply_server_meta(s, &server);
+    apply_server_meta(host, &server);
     set_sidecar(&server);
     server
 }
 
 /// The app's own server moved (`service.json` named another port): the checked-out half follows
 /// it without starting again.
-pub fn moved(s: &mut App, server: &Server) {
-    if s.checkout.slot.active.is_sidecar() {
-        apply_server_meta(s, server);
+pub(in super::super) fn moved_host(host: &mut dyn ServerRuntimeHost, server: &Server) {
+    if host.checkout().slot.active.is_sidecar() {
+        apply_server_meta(host, server);
     }
     set_sidecar(server);
 }
 
 /// The window closes: it leaves every server's copy, which the other windows and the runtime keep.
-pub fn leave_all(s: &mut App) {
-    for key in s.checkout.keys() {
-        with_server(s, &key, peer::leave_server);
+pub(in super::super) fn leave_all_host(host: &mut dyn ServerRuntimeHost) {
+    let keys = host.checkout().keys();
+    for key in keys {
+        host.leave_server_peer(&key);
     }
 }

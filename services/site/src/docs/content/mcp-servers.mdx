@@ -333,6 +333,10 @@ Timeouts are positive integer milliseconds. Set defaults under `mcp.timeout`; a 
 | `catalog` | 30 seconds | Listing tools, prompts, resources, and resource templates. |
 | `execution` | 12 hours | Tool calls, prompt retrieval, and resource reads. |
 
+Increasing `startup` does not make a model request wait longer for tools. OpenCode waits at most 2 seconds from the start of each server's setup. It skips this wait for background retries and servers with cached tools.
+
+If a waiting server takes longer, the request proceeds without its tools. Later requests can use them once they're ready.
+
 ## Protocol version
 
 OpenCode probes every server for the 2026-07-28 revision by default and falls back to the classic MCP `initialize` handshake when the server does not support it. Set a server's `protocol` to `legacy` to skip the probe:

@@ -5,14 +5,16 @@ import { Host } from "@opencode/plugin/host"
 import { GuiBundle, type Source } from "@opencode/schema/plugin"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { createPluginSources } from "@opencode/plugin/source"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Hash } from "@opencode/util/hash"
 import { Npm } from "@opencode/util/npm"
 import { Deferred, Effect, FiberSet, PubSub, Schema, Stream } from "effect"
 import path from "path"
-import { readFile, stat } from "node:fs/promises"
+import { readFile, realpath, stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "url"
 import type { ConfigPluginSource } from "../config/plugin/source.js"
 import type { Generation } from "../plugin.js"
+import { readGuiFiles } from "./gui.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
@@ -26,11 +28,12 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
   const watched = new Set<string>()
-  const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
-    if (watched.has(file)) return
-    watched.add(file)
+  const watch = Effect.fn("PluginModule.watch")(function* (file: string, ignore?: readonly string[]) {
+    const key = ignore?.length ? `${file}\0${ignore.join(",")}` : file
+    if (watched.has(key)) return
+    watched.add(key)
     const ready = yield* Deferred.make<void>()
-    const target = yield* Effect.promise(() => watchTarget(file))
+    const target = yield* Effect.promise(() => watchTarget(file, ignore))
     const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
     yield* updates.pipe(
       Stream.runForEach(() => PubSub.publish(changes, undefined)),
@@ -82,9 +85,11 @@ export function source(target: string, version?: string): Source {
 
 // A missing dependency may have missing parents too. Watch the nearest existing
 // ancestor recursively so creating the rest of the path can trigger recovery.
-function watchTarget(file: string): Promise<Watcher.WatchInput> {
+const IGNORED_GUI_DIRS = [".git", "node_modules", "target"]
+
+function watchTarget(file: string, ignore?: readonly string[]): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => ({ path: file, type: info.isDirectory() ? "directory" : "file" }),
+    (info) => (info.isDirectory() ? { path: file, type: "directory", ...(ignore?.length ? { ignore } : {}) } : { path: file, type: "file" }),
     (cause) => {
       if (path.dirname(file) === file) throw cause
       return watchTarget(path.dirname(file))
@@ -117,7 +122,7 @@ export class LoadError extends Schema.TaggedError<LoadError>()("PluginModule.Loa
 const load = Effect.fn("PluginModule.load")(function* (
   operation: Extract<ConfigPluginSource.Operation, { type: "add" }>,
   sources: ReturnType<typeof createPluginSources>,
-  watch: (file: string) => Effect.Effect<void>,
+  watch: (file: string, ignore?: readonly string[]) => Effect.Effect<void>,
   options?: { readonly install?: boolean },
 ) {
   const local = path.isAbsolute(operation.target)
@@ -135,7 +140,12 @@ const load = Effect.fn("PluginModule.load")(function* (
       : yield* Effect.sync(() => Host.resolve(installed ?? { directory: operation.target }))
   const entrypoint = entrypoints.server
   // A TUI-only package is not the server's to list; the TUI loads it from its own config.
-  const found = entrypoint || entrypoints.gui
+  const guiUrl = entrypoints.gui
+    ? entrypoints.gui.format === "psychoscript"
+      ? entrypoints.gui.manifest
+      : entrypoints.gui.file
+    : undefined
+  const found = entrypoint || guiUrl || entrypoints.guiError
   if (!local && options?.install === false && !found) return { pending: true as const }
   if (!found) return yield* new LoadError({ message: `Plugin entrypoint not found: ${operation.target}` })
   yield* Effect.log({ msg: "loading plugin", id: operation.target, entrypoint: found })
@@ -149,36 +159,101 @@ const load = Effect.fn("PluginModule.load")(function* (
     effect: () => Effect.void,
   }
   const revision = JSON.stringify([operation, server ? server.version : installed?.revision])
-  // A local plugin's `./gui-experimental` bundle is outside the server entry's import graph: watch it, and let its
-  // content change the GUI's revision, so an edit reloads the GUI like a server or TUI edit reloads theirs. A package's
-  // bundle changes only with its installed version. The GUI's revision is a hash: windows receive it, and the operation
-  // holds the options.
-  const gui = local && entrypoints.gui ? fileURLToPath(entrypoints.gui) : undefined
-  if (gui) yield* watch(gui)
-  const bundle = gui ? Hash.sha256(yield* Effect.promise(() => readFile(gui))) : undefined
-  // The GUI receives the same options as the server entry; they cross to the app, so they must be JSON.
-  const guiOptions = entrypoints.gui
-    ? yield* Schema.decodeUnknownEffect(GuiOptions)(operation.options).pipe(
-        Effect.mapError(
-          (cause) => new LoadError({ message: "Plugin options must be JSON to reach its ./gui-experimental", cause }),
-        ),
+  if (entrypoints.guiError) {
+    yield* Effect.logWarning("ignoring invalid ./gui-experimental export", {
+      pluginID: plugin.id,
+      reason: entrypoints.guiError,
+    })
+  }
+  const gui = entrypoints.gui
+    ? yield* loadGui(
+        entrypoints.gui,
+        installed?.directory ?? operation.target,
+        plugin.id,
+        operation.options,
+        revision,
+        local,
+        watch,
       )
-    : {}
+    : undefined
   return {
     id: plugin.id,
     features: {
       ...(entrypoint ? { server: true as const } : {}),
       ...(entrypoints.tui ? { tui: true as const } : {}),
       ...(entrypoint && entrypoints.rpc ? { rpc: true as const } : {}),
-      ...(entrypoints.gui ? { gui: true as const } : {}),
+      ...(gui ? { gui: true as const } : {}),
     },
-    gui: entrypoints.gui
-      ? { file: entrypoints.gui, revision: Hash.sha256(JSON.stringify([revision, bundle])), options: guiOptions }
-      : undefined,
+    gui,
     revision,
     source: source(operation.target, installed?.version),
     effect: (host) => plugin.effect({ ...host, options: operation.options }),
   } satisfies Generation
+})
+
+const loadGui = Effect.fn("PluginModule.loadGui")(function* (
+  entry: Host.GuiEntrypoint,
+  packageRoot: string,
+  pluginID: string,
+  options: Record<string, unknown>,
+  revision: string,
+  local: boolean,
+  watch: (file: string, ignore?: readonly string[]) => Effect.Effect<void>,
+) {
+  if (entry.format === "legacy-cjs") {
+    yield* Effect.logWarning(
+      "legacy Electron .cjs GUI bundle is no longer supported; migrate to Psychoscript plugin.toml",
+      { pluginID, file: entry.file },
+    )
+    return undefined
+  }
+  const resolved = yield* Effect.promise(async () => {
+    try {
+      const [realRoot, realManifest] = await Promise.all([
+        realpath(packageRoot),
+        realpath(fileURLToPath(entry.manifest)),
+      ])
+      const info = await stat(realManifest)
+      if (!info.isFile() || !FSUtil.contains(realRoot, realManifest)) return undefined
+      return { directory: path.dirname(realManifest), manifest: realManifest }
+    } catch {
+      return undefined
+    }
+  })
+  if (!resolved) {
+    yield* Effect.logWarning("ignoring invalid or escaped ./gui-experimental plugin.toml manifest", {
+      pluginID,
+      manifest: entry.manifest,
+    })
+    return undefined
+  }
+  // A local plugin's `./gui-experimental` folder is outside the server entry's import graph: watch its directory and
+  // hash kept files so web and remote clients receive `plugin.updated` on any GUI file edit without restarting the
+  // server entry.
+  if (local) yield* watch(resolved.directory, IGNORED_GUI_DIRS)
+  const manifestHash = local
+    ? yield* Effect.promise(() => readFile(resolved.manifest).then(Hash.sha256, () => undefined))
+    : undefined
+  if (local && !manifestHash) {
+    yield* Effect.logWarning("ignoring unreadable ./gui-experimental plugin.toml manifest", {
+      pluginID,
+      manifest: resolved.manifest,
+    })
+    return undefined
+  }
+  const guiFiles = local ? yield* Effect.promise(() => readGuiFiles(resolved.directory)) : undefined
+  // The GUI receives the same options as the server entry; they cross to the app, so they must be JSON.
+  const guiOptions = yield* Schema.decodeUnknownEffect(GuiOptions)(options).pipe(
+    Effect.mapError(
+      (cause) => new LoadError({ message: "Plugin options must be JSON to reach its ./gui-experimental", cause }),
+    ),
+  )
+  return {
+    directory: resolved.directory,
+    manifest: resolved.manifest,
+    revision: Hash.sha256(JSON.stringify([revision, manifestHash, guiFiles])),
+    options: guiOptions,
+  } satisfies GuiBundle
 })
 
 const loadServer = Effect.fn("PluginModule.loadServer")(function* (

@@ -12,14 +12,16 @@ mod sniff;
 pub mod viewer;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, row, text};
+use rustc_hash::FxHashMap;
 
 use opencode_kit::model::{Attachment, Transcript};
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -57,6 +59,7 @@ pub struct MediaStore {
     pub(crate) media_ui: crate::media::UiState,
     /// The image open in the viewer (decoded at full resolution on demand).
     pub viewing: Option<Viewing>,
+    pub(crate) header_fade: rune::Tracked<viewer::HeaderFade>,
     /// The open image's zoom and pan.
     pub zoom: rune_kit::ImageZoom,
     pub waker: Option<Waker>,
@@ -74,8 +77,8 @@ impl Default for MediaStore {
     fn default() -> Self {
         let media = Media::default();
         let markdown = Rc::new(markdown::MdStore::default());
-        let slot = StoreSlot::new(media.state.clone(), markdown.clone());
-        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
+        let slot = StoreSlot::new(media.state.clone(), media.version.clone(), markdown.clone());
+        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
     }
 }
 
@@ -83,6 +86,7 @@ pub(super) struct InlineEntry {
     pub(super) prepared: PreparedImage,
     pub(super) last_used: u64,
     pub(super) last_frame: u64,
+    pub(super) live: Arc<()>,
 }
 
 impl InlineEntry {
@@ -133,7 +137,7 @@ impl PreparedImage {
 }
 
 /// Reads a `media:` ref's bytes (`Server::media` live; a stub in tests).
-pub type Fetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type Fetch = Arc<dyn Fn(&str) -> opencode_kit::async_task::BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 
 /// Result of querying or starting an on-demand full-resolution lightbox load.
 pub(crate) enum FullLoad {
@@ -159,6 +163,12 @@ pub fn decodable(mime: &str) -> bool {
 }
 
 impl MediaStore {
+    /// Monotonic UI-thread identifier unique to this `(window, server)` store instance.
+    #[inline]
+    pub(crate) fn id(&self) -> u64 {
+        self.slot.id
+    }
+
     /// Shared `rune::ImageCache` for this store and the server's page workers so identical
     /// attachment bytes decode once across prefetch and timeline (`MdStore` keeps its own cache
     /// with a version-bumping waker for markdown rows).
@@ -248,11 +258,11 @@ impl MediaStore {
                     } else {
                         self.upgrades.request(|| TileKey::Inline(key), &mut p.image, &mut p.thumb, &old.image, &old.thumb);
                     }
-                    let last_frame = e.get().last_frame;
-                    e.insert(InlineEntry { prepared: p, last_used: now, last_frame });
+                    let (last_frame, live) = (e.get().last_frame, e.get().live.clone());
+                    e.insert(InlineEntry { prepared: p, last_used: now, last_frame, live });
                 }
                 Entry::Vacant(v) => {
-                    v.insert(InlineEntry { prepared: p, last_used: now, last_frame: 0 });
+                    v.insert(InlineEntry { prepared: p, last_used: now, last_frame: 0, live: Arc::new(()) });
                 }
             }
         }
@@ -296,7 +306,7 @@ impl MediaStore {
         let wanted_px = target_px(max_pt, scale);
         let display = self.display_retention();
         let now = self.slot.clock.next_tick();
-        let cur_frame = self.slot.clock.protect_frame().unwrap_or(0);
+        let cur_frame = self.slot.clock.touch_frame();
 
         if let Some(hash) = &a.media {
             let hit = {
@@ -307,26 +317,28 @@ impl MediaStore {
                         *last_frame = cur_frame;
                         (thumb.shown(image), false)
                     }
-                    RefSlot::Decoded { bytes, size, .. } | RefSlot::Held { bytes, size, .. } => {
-                        let (bytes, size) = (bytes.clone(), *size);
+                    RefSlot::Decoded { bytes, size, live, .. } | RefSlot::Held { bytes, size, live, .. } => {
+                        let (bytes, size, live) = (bytes.clone(), *size, live.clone());
                         let (mut img, mut thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display);
                         if let RefSlot::Decoded { image, thumb: old, .. } = slot {
                             self.upgrades.request(|| TileKey::Ref(hash.clone()), &mut img, &mut thumb, image, old);
                         }
                         let shown = thumb.shown(&img);
-                        *slot = RefSlot::Decoded { image: img, bytes, size, thumb, last_used: now, last_frame: cur_frame };
+                        *slot = RefSlot::Decoded { image: img, bytes, size, thumb, last_used: now, last_frame: cur_frame, live };
                         self.media.state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.clone(), Fetched::Decoded);
                         (shown, true)
                     }
                 })
             };
             if let Some((img, decoded)) = hit {
+                self.upgrades.watch(|| TileKey::Ref(hash.clone()), &img);
                 if decoded { self.evict_pixels(PIXEL_BUDGET, Pin::Ref(hash)); }
                 return Some(img);
             }
             let finish_ref = |img: Image, size: Option<[u32; 2]>, bytes: Arc<[u8]>, thumb: Thumb| {
                 let shown = thumb.shown(&img);
-                self.slot.refs.borrow_mut().insert(hash.to_owned(), RefSlot::Decoded { image: img, bytes, size, thumb, last_used: now, last_frame: cur_frame });
+                self.upgrades.watch(|| TileKey::Ref(hash.clone()), &img);
+                self.slot.refs.borrow_mut().insert(hash.to_owned(), RefSlot::Decoded { image: img, bytes, size, thumb, last_used: now, last_frame: cur_frame, live: Arc::new(()) });
                 if let Some(size) = size {
                     let mut sizes = self.slot.ref_sizes.borrow_mut();
                     cap_map(&mut sizes);
@@ -367,19 +379,25 @@ impl MediaStore {
         {
             entry.last_used = now;
             entry.last_frame = cur_frame;
-            return Some(entry.prepared.thumb.shown(&entry.prepared.image));
+            let shown = entry.prepared.thumb.shown(&entry.prepared.image);
+            self.upgrades.watch(|| TileKey::Inline(key), &entry.prepared.image);
+            return Some(shown);
         }
         let cache = self.image_cache();
         let mut p = PreparedImage::with_size(&cache, a.bytes.clone(), &a.mime, dimensions(&a.bytes), max_pt, scale, display);
         let mut images = self.slot.images.borrow_mut();
-        if let Some(old) = images.get(&key).map(|e| &e.prepared) {
-            self.upgrades.request(|| TileKey::Inline(key), &mut p.image, &mut p.thumb, &old.image, &old.thumb);
-        }
+        let live = if let Some(entry) = images.get(&key) {
+            self.upgrades.request(|| TileKey::Inline(key), &mut p.image, &mut p.thumb, &entry.prepared.image, &entry.prepared.thumb);
+            entry.live.clone()
+        } else {
+            Arc::new(())
+        };
+        self.upgrades.watch(|| TileKey::Inline(key), &p.image);
         if images.len() >= 4 {
             images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > e.prepared.self_byte_refs());
         }
         let img = p.thumb.shown(&p.image);
-        images.insert(key, InlineEntry { prepared: p, last_used: now, last_frame: cur_frame });
+        images.insert(key, InlineEntry { prepared: p, last_used: now, last_frame: cur_frame, live });
         drop(images);
         self.evict_pixels(PIXEL_BUDGET, Pin::Inline(key));
         Some(img)
@@ -404,7 +422,18 @@ impl MediaStore {
     }
 
     fn inline_copy(&self, hash: &str) -> Option<PreparedImage> {
-        cache::take_inline_copy(&mut self.slot.images.borrow_mut(), &mut self.slot.shas.borrow_mut(), hash)
+        budgets::take_inline_copy(&mut self.slot.images.borrow_mut(), &mut self.slot.shas.borrow_mut(), hash)
+    }
+
+    /// Returns a retention token cloned into a mounted tile so active evictions keep its pixels
+    /// and Copy/Save/drag bytes alive until the tile unmounts.
+    pub(crate) fn retain_pin(&self, a: &Attachment) -> Option<Arc<()>> {
+        match &a.media {
+            Some(hash) => self.slot.refs.borrow().get(hash).map(|s| s.live().clone()),
+            None => (!a.bytes.is_empty())
+                .then(|| self.slot.images.borrow().get(&(a.bytes.as_ptr() as usize, a.bytes.len())).map(|e| e.live.clone()))
+                .flatten(),
+        }
     }
 
     /// An attachment's encoded bytes: inline ones as they are, a ref's once they've landed.
@@ -464,8 +493,9 @@ pub fn md_media<S: TimelineHost>(s: &S, session: &str) -> markdown::MdMedia {
 pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: markdown::MdMedia) -> rune_kit::Markdown {
     let pal = *p;
     let (images, favicons) = (m.clone(), m.store.clone());
-    let seen = RefCell::new(HashMap::<String, usize>::new());
+    let seen = RefCell::new(FxHashMap::<String, usize>::default());
     md.images(move |src| images.store.read_image(images.directory.as_deref(), src).ok().flatten())
+        .missing_image(rune_kit::markdown::MissingImage::AltText)
         .link_favicon_key(favicons.favicon_key())
         .link_favicon(move |url| favicons.favicon(url))
         .image_frame(move |img, f| {
@@ -477,17 +507,17 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
                 *n - 1
             };
             let id = format!("md-image:{place}:{nth}");
-            let dir = m.directory.as_deref().map(str::to_owned);
-            let src = f.src.to_owned();
-            let img = match m.store.natural_size(dir.as_deref(), &src) {
+            let img = match m.store.natural_size(m.directory.as_deref(), f.src) {
                 Some([natural_w, _]) if natural_w > 0 => img.max_w(natural_w as f32),
                 _ => img,
             };
             if m.viewing.as_deref() == Some(id.as_str()) {
                 return el().w_full().child(img.key(viewer::HELD).opacity(0.0));
             }
+            let dir = m.directory.as_deref().map(str::to_owned);
+            let src = f.src.to_owned();
             let name = if f.alt.is_empty() { opencode_i18n::t!("ui.imagePreview.alt").to_owned() } else { f.alt.to_owned() };
-            let (fallback, retain) = (f.image.clone(), m.store.retain_pin(dir.as_deref(), &src));
+            let (fallback, retain) = (f.image.clone(), m.store.retain_pin(m.directory.as_deref(), f.src));
             let dragged = Dragged::Markdown { directory: dir.clone(), src: src.clone() };
             let img = menu::on_image::<S>(draggable::<S>(img, dragged.clone()), dragged, m.message.as_deref());
             el().w_full().child(
@@ -525,6 +555,7 @@ pub(crate) enum TileState {
 
 pub(crate) fn classify_tile(store: &MediaStore, f: &Attachment, max_pt: f32) -> TileState {
     match store.image_sized(f, max_pt) {
+        Some(img) if !img.is_ready() => TileState::Loading,
         Some(img) if img.error().is_none() => TileState::Ready(img),
         None if store.fetched(f) == Some(Fetched::Loading) => TileState::Loading,
         _ if f.is_image() && f.unavailable().is_none() => TileState::Failed,
@@ -554,7 +585,44 @@ pub(crate) fn unavailable_chip(p: &Pal, key: String, f: &Attachment) -> El {
 /// is its place in it ([`gallery_id`]), which a refreshed page keeps.
 ///
 /// `message`: the message the images belong to, whose items follow theirs in a right-click menu.
+#[inline]
 pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment], end: bool, inset: f32, message: Option<&str>) -> Option<El> {
+    gallery_inner(s, p, key, files, end, inset, message)
+}
+
+mod gallery_ops {
+    use opencode_kit::model::Attachment;
+    use rune::{El, Image};
+
+    use super::{MediaStore, Strip, opens};
+    use crate::TimelineHost;
+
+    pub(super) trait GalleryOps: 'static {
+        fn media_store(&self) -> &MediaStore;
+        fn width(&self) -> f32;
+        fn open(&self, thumb: El, held: El, strip: Strip, img: Image, message: Option<&str>) -> El;
+        fn retry(&self, tile: El, retry: Attachment) -> El;
+    }
+
+    const _: Option<&dyn GalleryOps> = None;
+
+    impl<S: TimelineHost> GalleryOps for S {
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn width(&self) -> f32 { crate::genui::width(self) }
+        fn open(&self, thumb: El, held: El, strip: Strip, img: Image, message: Option<&str>) -> El {
+            opens(self, thumb, held, strip, img, message)
+        }
+        fn retry(&self, tile: El, retry: Attachment) -> El {
+            tile.on_press(move |s: &mut S, tx: &mut rune::Tx| {
+                tx.instant();
+                s.media_store().retry(&retry);
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn gallery_inner(s: &dyn gallery_ops::GalleryOps, p: &Pal, key: &str, files: &[Attachment], end: bool, inset: f32, message: Option<&str>) -> Option<El> {
     let images: Vec<&Attachment> = files.iter().filter(|f| shows(std::slice::from_ref(f))).collect();
     if images.is_empty() {
         return None;
@@ -583,7 +651,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
         .collect();
     #[cfg(not(target_arch = "wasm32"))]
     let sizes: Vec<_> = shown.iter().map(|(_, f)| store.gallery_size(f)).collect();
-    let bento_w = if sizes.len() > 1 { crate::genui::width(s) - inset } else { 0.0 };
+    let bento_w = if sizes.len() > 1 { s.width() - inset } else { 0.0 };
     let ((bw, bh), tiles) = bento::tiles(&sizes, bento_w);
     #[cfg(not(target_arch = "wasm32"))]
     let states = tiles.iter().zip(&sizes).zip(&shown).map(|((tile, size), (_, f))| {
@@ -609,27 +677,19 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
         let tile = el().key(k.clone()).label(f.name.clone()).size(w, h).radius(bento::RADIUS).fill(p.layer2);
         block = block.child(match st {
             TileState::Ready(img) => {
-                let held = el().key(format!("{k}-held")).size(w, h).absolute(x, y);
+                let held = with_prefixed_key(&k, "-held", |hk| el().key(hk)).size(w, h).absolute(x, y);
                 // The tile crops to its slot rather than letterboxing inside it.
                 let thumb = bordered(tile.pixels_fit(img.pixels(), SurfaceFit::Fill).absolute(x, y), true);
-                // `[data-slot="tool-result-image"] { cursor: zoom-in }` (`message-part.css:772,799`).
-                opens(s, thumb, held, Strip::new(key, strip.clone(), i), img, message).cursor(rune::Cursor::ZoomIn)
+                // `opens` sets `Cursor::ZoomIn` (`message-part.css:772,799`).
+                s.open(thumb, held, Strip::new(key, strip.clone(), i), img, message)
             }
             TileState::Loading => bordered(tile.absolute(x, y), false),
             TileState::Failed | TileState::Unavailable => {
                 let err_label = failed_tile_label();
                 let failed = tile.center().absolute(x, y).child(failed_tile_icon(p));
                 if f.media.is_some() {
-                    let retry = f.clone();
                     // `[data-slot="tool-result-image"][data-retry] { cursor: pointer }` (`message-part.css:821`).
-                    bordered(failed, true)
-                        .role("button")
-                        .label(err_label)
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                            tx.instant();
-                            s.media_store().retry(&retry);
-                        })
+                    s.retry(bordered(failed, true).role("button").label(err_label).cursor(rune::Cursor::Pointer), f.clone())
                 } else {
                     bordered(failed, false).role("img").label(err_label)
                 }
@@ -639,7 +699,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
     let mut out = col().w_full().pb(8.0).gap(8.0);
     if bh > 0.0 { out = out.child(if end { row().w_full().justify_end().child(block) } else { block }); }
     if !chips.is_empty() {
-        let r = row().key(format!("{key}-chips")).w_full().gap(8.0).flex_wrap().children(chips);
+        let r = with_prefixed_key(key, "-chips", |k| row().key(k)).w_full().gap(8.0).flex_wrap().children(chips);
         out = out.child(if end { r.justify_end() } else { r });
     }
     Some(out)

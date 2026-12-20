@@ -24,7 +24,7 @@ const TAR_EXTRACT_TIMEOUT: Duration = Duration::from_secs(120);
 const ZIG_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How often `zig build` runs when its package downloads fail (10, 20 and 30 s apart).
 const ZIG_BUILD_ATTEMPTS: u64 = 4;
-/// Maximum size for a single Zig package archive downloaded via the rustls HTTPS fallback.
+/// Maximum size for a single Zig package archive downloaded via the HTTPS fallback.
 const ZIG_PKG_FALLBACK_MAX_BYTES: u64 = 64 << 20;
 /// Cap on distinct URLs seeded via the HTTPS fallback in one `zig build` invocation.
 const ZIG_FALLBACK_MAX_URLS: usize = 16;
@@ -55,8 +55,15 @@ fn cargo_out_dir() -> PathBuf {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=build_support.rs");
+    println!("cargo:rustc-check-cfg=cfg(terminal_wasm_guest)");
+    run(false, "");
+}
+
+pub(crate) fn run(is_guest: bool, src_prefix: &str) {
+    println!("cargo:rerun-if-changed={src_prefix}build.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support/cache.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support/command.rs");
     for var in [
         "GHOSTTY_VT_LIB",
         "GHOSTTY_VT_CACHE_DIR",
@@ -68,6 +75,9 @@ fn main() {
     }
 
     let target = cargo_env("TARGET");
+    if !is_guest && target.starts_with("wasm32") {
+        return;
+    }
     let host = cargo_env("HOST");
 
     if let Some(raw) = std::env::var_os("GHOSTTY_VT_LIB").filter(|s| !s.is_empty()) {
@@ -367,7 +377,7 @@ fn extract_failed_zig_urls(stderr: &str) -> Vec<String> {
 }
 
 /// When Zig's built-in TLS client fails to fetch a build.zig.zon tarball (e.g. TlsInitializationFailed
-/// on macOS runners), downloads the archive via rustls/ureq and imports it offline with `zig fetch`.
+/// on macOS runners), downloads the archive via `curl` and imports it offline with `zig fetch`.
 /// Zig still verifies its own pinned build.zig.zon multihash before using the cached package.
 fn seed_failed_zig_packages(
     zig: &Path,

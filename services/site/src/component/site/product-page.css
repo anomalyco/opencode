@@ -7,58 +7,87 @@
      targets, less the 0.75rem pulled into the page edge, and a 0.5rem gap before them. */
   --cycle-room: calc(2 * 2.75rem - 0.75rem + 0.5rem);
 
-  /* Sits in the logo row so the hero video starts at the top of the content column. */
+  /* On desktop, the sticky header bar occupies the content top inset so scrolled content passes
+     under an opaque bar instead of colliding with floating top-right controls. */
+  @media (min-width: 60.0625rem) {
+    [data-component="content"] {
+      padding-top: 0;
+    }
+  }
+
+  [data-component="product-header"] {
+    position: sticky;
+    top: var(--banner-offset, 0px);
+    z-index: 8;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    height: calc(var(--top) + var(--logo-height) + var(--top));
+    margin-bottom: calc(var(--logo-gap) - var(--top));
+    margin-inline: calc(-1 * var(--gutter)) calc(-1 * var(--edge));
+    padding-inline: var(--gutter) var(--edge);
+    background: var(--bg);
+
+    [data-slot="controls"] {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+      margin-inline-end: calc(var(--github-right) - var(--edge));
+    }
+
+    @media (max-width: 60rem) {
+      position: static;
+      height: 2.75rem;
+      margin: calc(var(--topbar-height) + 0.5rem - var(--content-top)) 0 0.5rem;
+      padding-inline: 0;
+      background: none;
+
+      [data-slot="controls"] {
+        margin-inline-end: -0.75rem;
+      }
+
+      [data-component="github-link"] {
+        display: none;
+      }
+    }
+  }
+
   [data-component="breadcrumb"] {
-    position: absolute;
-    top: var(--top);
-    inset-inline-start: calc(var(--page-offset) + var(--sidebar-width) + var(--gutter));
-    inset-inline-end: calc(var(--page-offset-end) + var(--edge));
     display: flex;
     align-items: center;
     gap: 0.625rem;
+    min-width: 0;
     height: var(--logo-height);
     font-family: var(--font-mono);
     font-size: var(--mono-size);
     line-height: 1.2;
 
-    /* Small screens: the header holds the logo and menu, so the breadcrumb is the first row of
-       the page. Its end leaves room for the previous and next chevrons (below), and a long name
-       shortens with an ellipsis rather than run under them. */
+    > * {
+      flex-shrink: 0;
+    }
+
+    [aria-current="page"] {
+      flex-shrink: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     @media (max-width: 60rem) {
-      position: static;
       height: 2.75rem;
-      /* 0.5rem under the top bar, wherever the content line sits. */
-      margin: calc(var(--topbar-height) + 0.5rem - var(--content-top)) 0 0.5rem;
-      padding-inline-end: var(--cycle-room);
 
       > a {
         display: flex;
         align-items: center;
         height: 100%;
       }
-
-      > * {
-        flex-shrink: 0;
-      }
-
-      [aria-current="page"] {
-        flex-shrink: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
     }
   }
 
-  /* Previous and next product: fixed immediately left of the fixed GitHub mark (github-link.css),
-     centred on it, so the two stay together while the page scrolls. Muted like the breadcrumb, with
-     a grey hover tint; each chevron is a 24px target. */
   [data-component="product-cycle"] {
-    position: fixed;
-    top: calc(var(--banner-offset, 0px) + var(--top) + var(--logo-height) / 2 - 0.75rem);
-    inset-inline-end: calc(var(--page-offset) + var(--github-right) + var(--github-size) + 0.5rem);
-    z-index: 8;
     display: flex;
 
     a {
@@ -89,17 +118,7 @@
       }
     }
 
-    /* Small screens: at the end of the breadcrumb row, not in the top bar, which holds just the
-       logo, the GitHub mark and the menu as on other pages. In the flow right after the breadcrumb,
-       pulled up over its row (its 2.75rem and 0.5rem gap) and taking the gap back below, so the page
-       below doesn't move. Two 44px targets; the next chevron is pulled 0.75rem into the page edge,
-       like the menu button, so its centre is on the menu button's centre. They scroll with the row. */
     @media (max-width: 60rem) {
-      position: static;
-      width: fit-content;
-      margin-block: calc(-2.75rem - 0.5rem) 0.5rem;
-      margin-inline: auto -0.75rem;
-
       a {
         width: 2.75rem;
         height: 2.75rem;

@@ -6,6 +6,8 @@ const model = { providerID: "provider", id: "model" }
 export default defineApp({
   height: 40,
   args: { sessionID: "ses_b" },
+  // Rust always folds compactions (X05-compaction-fold-graduated).
+  config: { experimental: { compaction_fold: true } },
   routes: [
     {
       path: "/api/session/ses_b",
@@ -64,5 +66,8 @@ export default defineApp({
       checkpoint: "open",
       until: "message reverted",
     },
+    // A click on the folded compaction opens its summary.
+    { click: [36, 6] },
+    { checkpoint: "summary", until: "fixing the parser" },
   ],
 })

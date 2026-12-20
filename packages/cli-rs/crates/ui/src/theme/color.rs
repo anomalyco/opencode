@@ -95,11 +95,11 @@ pub(crate) fn to_oklch(color: Color) -> Oklch {
     rgb_to_oklch(unit(color.r), unit(color.g), unit(color.b))
 }
 
-fn srgb_to_linear(value: f64) -> f64 {
+pub(crate) fn srgb_to_linear(value: f64) -> f64 {
     if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
 }
 
-fn linear_to_srgb(value: f64) -> f64 {
+pub(crate) fn linear_to_srgb(value: f64) -> f64 {
     if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 }
 }
 
@@ -118,15 +118,20 @@ pub(crate) fn rgb_to_oklch(red: f64, green: f64, blue: f64) -> Oklch {
 fn oklch_to_rgb(color: Oklch) -> (f64, f64, f64) {
     let a = color.c * (color.h * std::f64::consts::PI / 180.0).cos();
     let b = color.c * (color.h * std::f64::consts::PI / 180.0).sin();
-    let l_root = color.l + 0.3963377774 * a + 0.2158037573 * b;
-    let m_root = color.l - 0.1055613458 * a - 0.0638541728 * b;
-    let s_root = color.l - 0.0894841775 * a - 1.291485548 * b;
+    let [red, green, blue] = oklab_to_linear(color.l, a, b);
+    (linear_to_srgb(red), linear_to_srgb(green), linear_to_srgb(blue))
+}
+
+pub(crate) fn oklab_to_linear(lightness: f64, a: f64, b: f64) -> [f64; 3] {
+    let l_root = lightness + 0.3963377774 * a + 0.2158037573 * b;
+    let m_root = lightness - 0.1055613458 * a - 0.0638541728 * b;
+    let s_root = lightness - 0.0894841775 * a - 1.291485548 * b;
     let (l, m, s) = (l_root * l_root * l_root, m_root * m_root * m_root, s_root * s_root * s_root);
-    (
-        linear_to_srgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
-        linear_to_srgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-        linear_to_srgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
-    )
+    [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+    ]
 }
 
 fn in_gamut((r, g, b): (f64, f64, f64)) -> bool {

@@ -16,6 +16,7 @@
 //! immediately; already-mounted views holding a cloned `OwnedIcon` (`Arc`) keep rendering safely
 //! until frame teardown and free deterministically on drop.
 
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -25,6 +26,13 @@ use std::sync::{Mutex, MutexGuard};
 use rune::{
     DynamicIconCache, DynamicIconError, DynamicIconId, DynamicIconLimits, Icon, IconSource,
     OwnedIcon,
+};
+
+/// Desktop's `clock` icon (`packages/ui/src/icons/catalog.ts`), as the Automations page draws it.
+pub static CLOCK_ICON: Icon = Icon {
+    name: "clock",
+    view: 16.0,
+    body: r#"<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 /// Desktop's `terminal` icon (`additional-icons.ts`): a prompt in a box.
@@ -60,7 +68,48 @@ const EPHEMERAL_ICON_LIMITS: DynamicIconLimits = DynamicIconLimits {
 /// Per-thread `resolve` lookup cache capacity.
 const MAX_TLS_RESOLVED: usize = 128;
 
-type ResolvedCache = (u64, Vec<(Box<str>, Box<str>, IconSource)>);
+#[derive(Eq, PartialEq, Hash)]
+struct ResolvedKey(Box<str>, Box<str>);
+
+trait ResolvedKeyRef {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl PartialEq for dyn ResolvedKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn ResolvedKeyRef + '_ {}
+
+impl Hash for dyn ResolvedKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (plugin, name) = self.parts();
+        plugin.hash(state);
+        name.hash(state);
+    }
+}
+
+impl ResolvedKeyRef for ResolvedKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl ResolvedKeyRef for (&str, &str) {
+    fn parts(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn ResolvedKeyRef + 'a> for ResolvedKey {
+    fn borrow(&self) -> &(dyn ResolvedKeyRef + 'a) {
+        self
+    }
+}
+
+type ResolvedCache = (u64, HashMap<ResolvedKey, IconSource>);
 
 thread_local! {
     static RESOLVED: RefCell<ResolvedCache> = RefCell::default();
@@ -284,6 +333,66 @@ fn pool() -> MutexGuard<'static, Option<Pool>> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Approximate heap bytes retained by the host icon pool's interned strings, lookup maps, and
+/// thread-local `RESOLVED` cache. Excludes the three `DynamicIconCache` pools (which report
+/// their own `OwnedIcon` and slot-table bytes to Rune's `rune.text.dynamic_icons` gauge).
+pub fn estimated_bytes() -> usize {
+    let mut total = 0usize;
+    if let Ok(guard) = POOL.try_lock()
+        && let Some(p) = guard.as_ref()
+    {
+        total = total.saturating_add(
+            p.strings
+                .len()
+                .saturating_mul(std::mem::size_of::<&'static str>().saturating_mul(2)),
+        );
+        for s in &p.strings {
+            total = total.saturating_add(s.len());
+        }
+        total = total.saturating_add(
+            p.named
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, HashMap<String, DynamicIconId>)>() + 1),
+        );
+        for (plugin, inner) in &p.named {
+            total = total
+                .saturating_add(plugin.capacity())
+                .saturating_add(
+                    inner
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(String, DynamicIconId)>() + 1),
+                );
+            for name in inner.keys() {
+                total = total.saturating_add(name.capacity());
+            }
+        }
+        total = total.saturating_add(
+            p.host_named
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, DynamicIconId)>() + 1),
+        );
+        for name in p.host_named.keys() {
+            total = total.saturating_add(name.capacity());
+        }
+    }
+    RESOLVED.with(|cell| {
+        if let Ok(resolved) = cell.try_borrow() {
+            total = total.saturating_add(
+                resolved
+                    .1
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(ResolvedKey, IconSource)>() + 1),
+            );
+            for key in resolved.1.keys() {
+                total = total
+                    .saturating_add(key.0.len())
+                    .saturating_add(key.1.len());
+            }
+        }
+    });
+    total
+}
+
 fn clear_tls_resolved() {
     let named = NAMED.load(Ordering::Relaxed);
     RESOLVED.with_borrow_mut(|(at, seen)| {
@@ -322,7 +431,10 @@ fn make_plugin_icon(plugin: &str, name: &str, view: f32, body: &str) -> OwnedIco
 fn log_rejected(plugin: &str, name: &str, why: &str) {
     let _ = (plugin, name, why);
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-    eprintln!("plugin {plugin}: icons/{name}.svg rejected: {why}");
+    {
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugin {plugin}: icons/{name}.svg rejected: {why}").ok();
+    }
 }
 
 fn lookup_id(plugin: &str, name: &str) -> Option<DynamicIconId> {
@@ -401,9 +513,11 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
             Ok(clean) => {
                 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
                 if clean.animated && clean.is_color {
-                    eprintln!(
+                    use std::io::Write as _;
+                    writeln!(
+                        std::io::stderr(),
                         "plugin {plugin}: icons/{name}.svg is multi-colour; SVG animation elements are ignored and the icon renders static"
-                    );
+                    ).ok();
                 }
                 if !clean.body.is_empty() {
                     if let Some(idx) = existing {
@@ -581,9 +695,7 @@ pub fn resolve(plugin: &str, name: &str) -> IconSource {
             *at = named;
             seen.clear();
         }
-        seen.iter()
-            .find(|(p, n, _)| **n == *name && **p == *plugin)
-            .map(|(_, _, icon)| icon.clone())
+        seen.get(&(plugin, name) as &dyn ResolvedKeyRef).cloned()
     });
     if let Some(icon) = hit {
         return icon;
@@ -592,7 +704,7 @@ pub fn resolve(plugin: &str, name: &str) -> IconSource {
     if NAMED.load(Ordering::Relaxed) == named {
         RESOLVED.with_borrow_mut(|(_, seen)| {
             if seen.len() < MAX_TLS_RESOLVED {
-                seen.push((plugin.into(), name.into(), found.clone()));
+                seen.insert(ResolvedKey(plugin.into(), name.into()), found.clone());
             }
         });
     }
@@ -611,6 +723,7 @@ pub fn panel_icon(name: &str) -> &'static Icon {
         "review" => &ic::REVIEW,
         "code" => &ic::CODE_LINES,
         "file-tree" => &ic::FILE_TREE,
+        "clock" => &CLOCK_ICON,
         _ => &ic::FOLDER,
     }
 }

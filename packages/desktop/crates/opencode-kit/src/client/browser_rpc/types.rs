@@ -286,14 +286,14 @@ impl Command {
 }
 
 /// Success payload sent inside `Outcome::Success` (`Browser.Result`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResultPayload {
     pub value: Value,
     pub files: Vec<WireFile>,
 }
 
 /// Result reported via `experimental.browser/result` (`Browser.Outcome`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Outcome {
     Success { result: ResultPayload },

@@ -14,7 +14,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [build-dependencies]
 # The setup's icon, version and manifest resources.
-win-install = { path = "../../crates/win-install", features = ["resources"] }
+win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
 
 [lints]
 workspace = true

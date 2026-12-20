@@ -30,7 +30,7 @@ pub const JUMP_STYLE: Knob = Knob::choice(
 .label("Style")
 .about("Surface and shape of Jump to latest")
 .hints(&[
-    "Semi-transparent 32×28 squircle, matching today's default",
+    "Square arrow aligned with the activity capsule",
     "28 pt composer-matched pill with muted arrow and Latest",
     "32×32 solid floating disc with crisp down arrow",
     "30×30 top-lit monochrome dome with subtle glaze",
@@ -48,9 +48,8 @@ pub const JUMP_PLACE: Knob = Knob::choice("Jump to latest", &["Right", "Centre"]
     .label("Position")
     .about("Where Jump to latest sits over composer")
     .hints(&["At the composer's trailing end", "Centred above the composer"]);
-/// How far above the composer, and above the pills over it, the timeline fades out into the
-/// composer's top edge (p248).
-pub const COMPOSER_FADE: Knob = Knob::new("Composer fade", 0.0, 48.0, 20.0).step(1.0).about("Timeline fade reach above composer and pills");
+/// Distance the timeline fades over the composer's top edge.
+pub const COMPOSER_FADE: Knob = Knob::new("Composer fade", 0.0, 48.0, 20.0).step(1.0).about("Timeline fade above the composer");
 
 /// A message from another client glows as it lands: a quick rise, then a fast decay with a
 /// slower tail (half-lives in seconds), faded to nothing between "Glow fades at" and its length.
@@ -256,25 +255,6 @@ pub fn sync_tables(k: &Knobs) {
     sync_table_knobs(look, width, hug, fade, columns);
     opencode_ui::readability::set_user_markdown(k.get(&USER_MARKDOWN) > 0.5);
 }
-
-/// Composer chrome (`rune-chrome-live`): the model button's provider glyph and how it names the
-/// model. Both defaults are `dev`'s look.
-/// The provider's glyph before the model's name: none, bare, or in a 20 pt whisper box.
-pub const PROVIDER_ICON: Knob = Knob::choice("Provider icon", &["None", "Bare", "Whisper"], 0)
-    .about("Provider glyph before the model name")
-    .hints(&[
-        "No glyph, as today",
-        "The glyph alone, muted",
-        "Quiet squircle box",
-    ]);
-/// How the model button names the model.
-pub const MODEL_PATH: Knob = Knob::choice("Model path", &["Provider / model", "Model only"], 0)
-    .about("How the model button names it")
-    .hints(&[
-        "Provider, slash, model, as today",
-        "The model's name alone",
-    ]);
-pub const CHROME: Group = Group::new("Composer chrome", "composer-dock", &[PROVIDER_ICON, MODEL_PATH]).under("Experimental");
 
 /// The Working row's sweep (`working.rs`): a wide soft band at a steady speed.
 /// Seconds per pass in "Fixed period".

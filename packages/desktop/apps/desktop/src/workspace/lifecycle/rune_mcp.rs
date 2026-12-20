@@ -7,10 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{McpCall, McpTool};
-use opencode_kit::model::{Pending, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
-use rustc_hash::FxHashSet;
 
 use crate::{App, Route, Source};
 
@@ -85,30 +84,69 @@ enum McpWake {
     Armed(rune::time::Instant),
 }
 
+impl SyncInputs {
+    #[inline]
+    fn sessions_only_diff(self, other: Self) -> bool {
+        self.sessions != other.sessions && Self { sessions: other.sessions, ..self } == other
+    }
+}
+
 const SYNC_DEFER_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7031);
 const SYNC_DEFER_DELAY_SECS: f64 = 0.016;
+const SYNC_DEFER_MAX_WAIT_SECS: f64 = 0.064;
+const SYNC_SESSIONS_DELAY_SECS: f64 = 0.500;
+const SYNC_SESSIONS_MAX_WAIT_SECS: f64 = 2.0;
+const SYNC_DEFER_EPS_SECS: f64 = 1e-4;
 
-/// Explicit state machine deferring non-call `run_sync_window` off `pollCount == 2` tab-switch
-/// input frames by `16 ms` while flushing immediately on MCP call arrival or once due.
+#[derive(Clone, Copy)]
+enum SyncUrgency {
+    Routing,
+    SessionsOnly,
+}
+
+impl SyncUrgency {
+    #[inline]
+    const fn bounds(self) -> (f64, f64) {
+        match self {
+            Self::Routing => (SYNC_DEFER_DELAY_SECS, SYNC_DEFER_MAX_WAIT_SECS),
+            Self::SessionsOnly => (SYNC_SESSIONS_DELAY_SECS, SYNC_SESSIONS_MAX_WAIT_SECS),
+        }
+    }
+}
+
+/// Explicit state machine deferring non-call, post-initial `run_sync_window` off active input,
+/// drag, and busy frames (`16 ms` step / `64 ms` cap for routing changes; `500 ms` throttle /
+/// `2 s` cap when only `sessions` lineage changed), flushing immediately on MCP call arrival, on
+/// a quiet frame once due, or once the hard cap expires.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum SyncDefer {
     #[default]
     Idle,
-    Deferred {
-        due: f64,
-    },
+    Deferred { first: f64, due: f64 },
+}
+
+impl SyncDefer {
+    #[inline]
+    fn is_due(self, now: f64) -> bool {
+        matches!(self, Self::Deferred { due, .. } if !now.is_finite() || now + SYNC_DEFER_EPS_SECS >= due)
+    }
+
+    #[inline]
+    fn is_capped(self, now: f64, max_wait: f64) -> bool {
+        matches!(
+            self,
+            Self::Deferred { first, .. }
+                if !now.is_finite() || now + SYNC_DEFER_EPS_SECS >= first.min(now) + max_wait
+        )
+    }
 }
 
 enum SyncDeferEvent {
-    Defer { now: f64 },
+    Defer { now: f64, urgency: SyncUrgency },
     Synced,
 }
 
-enum SyncDeferEffect {
-    None,
-    Arm(f64),
-    Cancel,
-}
+enum SyncDeferEffect { None, Arm(f64), Cancel }
 
 fn step_sync_defer(state: &mut SyncDefer, event: SyncDeferEvent) -> SyncDeferEffect {
     match (*state, event) {
@@ -117,13 +155,38 @@ fn step_sync_defer(state: &mut SyncDefer, event: SyncDeferEvent) -> SyncDeferEff
             *state = SyncDefer::Idle;
             SyncDeferEffect::Cancel
         }
-        (SyncDefer::Deferred { due }, SyncDeferEvent::Defer { now }) if due > now + 1e-4 => {
-            SyncDeferEffect::None
+        (cur, SyncDeferEvent::Defer { now, .. }) if !now.is_finite() => {
+            *state = SyncDefer::Idle;
+            if matches!(cur, SyncDefer::Deferred { .. }) {
+                SyncDeferEffect::Cancel
+            } else {
+                SyncDeferEffect::None
+            }
         }
-        (_, SyncDeferEvent::Defer { now }) => {
-            let due = now + SYNC_DEFER_DELAY_SECS;
-            *state = SyncDefer::Deferred { due };
+        (SyncDefer::Idle, SyncDeferEvent::Defer { now, urgency }) => {
+            let due = now + urgency.bounds().0;
+            *state = SyncDefer::Deferred { first: now, due };
             SyncDeferEffect::Arm(due)
+        }
+        (SyncDefer::Deferred { first, due }, SyncDeferEvent::Defer { now, urgency }) => {
+            let (delay, max_wait) = urgency.bounds();
+            let origin = first.min(now);
+            let hard_cap = origin + max_wait;
+            if now + SYNC_DEFER_EPS_SECS >= hard_cap {
+                *state = SyncDefer::Idle;
+                return SyncDeferEffect::Cancel;
+            }
+            let next_due = (now + delay).min(hard_cap);
+            if due > now + SYNC_DEFER_EPS_SECS && due <= next_due + SYNC_DEFER_EPS_SECS {
+                *state = SyncDefer::Deferred { first: origin, due };
+                SyncDeferEffect::None
+            } else {
+                *state = SyncDefer::Deferred {
+                    first: origin,
+                    due: next_due,
+                };
+                SyncDeferEffect::Arm(next_due)
+            }
         }
     }
 }
@@ -139,12 +202,137 @@ fn apply_sync_defer(slot: &PollStamp, event: SyncDeferEvent, tx: &mut Tx) {
     }
 }
 
+
+const GRACE_SWEEP_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7032);
+const GRACE_WAKE_EPS_SECS: f64 = 1e-3;
+
+/// Explicit state machine arming a keyed wake at the earliest `rune_mcp` leave-grace expiry so
+/// departed folder WebSockets are swept after 10 s even when no further tab switch occurs.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum GraceWake {
+    #[default]
+    Idle,
+    Armed {
+        due_clock: f64,
+    },
+}
+
+enum GraceWakeEvent {
+    Sync {
+        now: f64,
+        now_inst: rune::time::Instant,
+        next_due: Option<rune::time::Instant>,
+    },
+    Clear,
+}
+
+enum GraceWakeEffect {
+    None,
+    Arm(f64),
+    Cancel,
+}
+
+fn step_grace_wake(state: &mut GraceWake, event: GraceWakeEvent) -> GraceWakeEffect {
+    match (*state, event) {
+        (GraceWake::Idle, GraceWakeEvent::Clear | GraceWakeEvent::Sync { next_due: None, .. }) => {
+            GraceWakeEffect::None
+        }
+        (GraceWake::Armed { .. }, GraceWakeEvent::Clear | GraceWakeEvent::Sync { next_due: None, .. }) => {
+            *state = GraceWake::Idle;
+            GraceWakeEffect::Cancel
+        }
+        (GraceWake::Armed { due_clock: prev }, GraceWakeEvent::Sync { now, now_inst, next_due: Some(at) }) => {
+            let rem = at.saturating_duration_since(now_inst).as_secs_f64().max(GRACE_WAKE_EPS_SECS);
+            let due_clock = now + rem;
+            if prev > now + 1e-4 && (prev - due_clock).abs() <= GRACE_WAKE_EPS_SECS {
+                return GraceWakeEffect::None;
+            }
+            *state = GraceWake::Armed { due_clock };
+            GraceWakeEffect::Arm(due_clock)
+        }
+        (GraceWake::Idle, GraceWakeEvent::Sync { now, now_inst, next_due: Some(at) }) => {
+            let rem = at.saturating_duration_since(now_inst).as_secs_f64().max(GRACE_WAKE_EPS_SECS);
+            let due_clock = now + rem;
+            *state = GraceWake::Armed { due_clock };
+            GraceWakeEffect::Arm(due_clock)
+        }
+    }
+}
+
+fn apply_grace_wake(slot: &PollStamp, event: GraceWakeEvent, tx: &mut Tx) {
+    let mut state = slot.grace_wake.get();
+    let effect = step_grace_wake(&mut state, event);
+    slot.grace_wake.set(state);
+    match effect {
+        GraceWakeEffect::None => {}
+        GraceWakeEffect::Arm(due) => tx.wake_at_key(GRACE_SWEEP_WAKE_KEY, due),
+        GraceWakeEffect::Cancel => tx.cancel_wake(GRACE_SWEEP_WAKE_KEY),
+    }
+}
+
+fn sync_grace_wake(s: &App, now: f64, tx: &mut Tx) {
+    let has_grace = opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s);
+    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+        if has_grace {
+            let now_inst = rune::time::Instant::now();
+            if let Some(due) = opencode_feature_workspace_tools::rune_mcp::sweep_expired_grace(s, now_inst) {
+                let rem = due.saturating_duration_since(now_inst).as_secs_f64().max(GRACE_WAKE_EPS_SECS);
+                tx.wake_at_key(GRACE_SWEEP_WAKE_KEY, now + rem);
+            }
+        }
+        return;
+    };
+    if !has_grace && matches!(slot.grace_wake.get(), GraceWake::Idle) {
+        return;
+    }
+    let now_inst = rune::time::Instant::now();
+    let next_due = has_grace
+        .then(|| opencode_feature_workspace_tools::rune_mcp::sweep_expired_grace(s, now_inst))
+        .flatten();
+    apply_grace_wake(slot, GraceWakeEvent::Sync { now, now_inst, next_due }, tx);
+}
+
+/// Marks this window as resting, drops idle leave-grace `client-mcp` connections once all
+/// registered windows are resting, and cancels the armed grace-sweep wake if none remain.
+pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
+    let (rested, still_has_grace) = if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+        let rested = opencode_feature_workspace_tools::rune_mcp::drop_idle_grace(s);
+        (rested, opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s))
+    } else {
+        (false, false)
+    };
+    if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        if rested {
+            slot.is_rested.set(true);
+        }
+        if !still_has_grace {
+            apply_grace_wake(slot, GraceWakeEvent::Clear, tx);
+        }
+    }
+}
+
+/// Clears this window's resting state on real resume/activity (single `Cell<bool>` check when
+/// already active; not called on pure timer wakes such as a 10 s `GraceWake` sweep).
+pub(crate) fn on_active(s: &App) {
+    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+        return;
+    };
+    if !slot.is_rested.replace(false) {
+        return;
+    }
+    if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+        opencode_feature_workspace_tools::rune_mcp::mark_window_active(s);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PollStamp {
     sync: std::cell::Cell<Option<SyncInputs>>,
     held_call: std::cell::RefCell<Option<RoutedCall>>,
     mcp_wake: std::cell::Cell<McpWake>,
     sync_defer: std::cell::Cell<SyncDefer>,
+    grace_wake: std::cell::Cell<GraceWake>,
+    is_rested: std::cell::Cell<bool>,
 }
 
 pub(crate) static RUNE_MCP_STAMP: opencode_kernel::Slot<PollStamp> = opencode_kernel::Slot::new();
@@ -254,38 +442,15 @@ impl RuneMcpHost for App {
         }
         let active = crate::servers::runtime::active(self);
         let busy_live = background_busy_ready(self);
-        let busy_roots: FxHashSet<&str> = if busy_live {
-            let running = rune::Tracked::untracked(&self.running);
-            let inboxes = rune::Tracked::untracked(&self.inboxes);
-            let pending = rune::Tracked::untracked(&self.pending);
-            if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
-                FxHashSet::default()
-            } else {
-                let mut roots = FxHashSet::default();
-                for id in running {
-                    roots.insert(App::root_of(self, id));
-                }
-                for (id, inbox) in inboxes {
-                    if !inbox.items.is_empty() || inbox.compaction.is_some() {
-                        roots.insert(App::root_of(self, id));
-                    }
-                }
-                for p in pending {
-                    if matches!(p, Pending::Permission { .. }) {
-                        roots.insert(App::root_of(self, p.session()));
-                    }
-                }
-                roots
-            }
-        } else {
-            FxHashSet::default()
-        };
+        let busy_roots = busy_live.then(|| self.busy_roots_untracked());
         let mut out = Vec::with_capacity(tabs.len());
         for t in tabs {
             let busy = if t.is_draft() {
                 false
             } else if t.server == *active {
-                busy_live && busy_roots.contains(t.id.as_str())
+                busy_roots
+                    .as_ref()
+                    .is_some_and(|roots| roots.contains(t.id.as_str()))
             } else {
                 self.checkout.snap_busy(&t.server, &t.id)
             };
@@ -414,27 +579,43 @@ pub(crate) fn has_pending_mail(s: &App) -> bool {
             .is_some_and(|c| c.held_call.borrow().is_some())
 }
 
-/// Earliest armed `SyncDefer` deadline (`f64` window clock), if any.
+/// Earliest armed `SyncDefer` or `GraceWake` deadline (`f64` window clock), if any.
 #[inline]
 pub(crate) fn next_defer_due(s: &App) -> Option<f64> {
-    match s.kernel.slots.try_untracked(&RUNE_MCP_STAMP)?.sync_defer.get() {
+    let slot = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP)?;
+    let defer = match slot.sync_defer.get() {
         SyncDefer::Idle => None,
-        SyncDefer::Deferred { due } => Some(due),
+        SyncDefer::Deferred { due, .. } => Some(due),
+    };
+    let grace = match slot.grace_wake.get() {
+        GraceWake::Idle => None,
+        GraceWake::Armed { due_clock } => Some(due_clock),
+    };
+    match (defer, grace) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
     }
 }
 
 /// O(1) quiet-settled predicate for `workspace_tools.rune_mcp` (`SKIP_RUNE_MCP_QUIET`): returns
 /// `true` when zero routed MCP calls are buffered or queued on `WindowMcp::rx` (gated by its
 /// lock-free `AtomicBool` mail flag), zero in-flight plugin MCP calls need timeout expiration
-/// (resetting this window's `McpWake` on empty), no 16 ms tab-switch sync defer has come due, and
-/// either route sync is deferred or `sync_inputs` needs no immediate `sync_window` pass for this
-/// tick mode.
+/// (resetting this window's `McpWake` on empty), no bounded sync defer has come due, and either
+/// route sync is deferred or `sync_inputs` needs no immediate `sync_window` pass for this tick
+/// mode.
 pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting: bool) -> bool {
     let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
         return false;
     };
     if slot.held_call.borrow().is_some() {
         return false;
+    }
+    let has_grace = opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s);
+    match slot.grace_wake.get() {
+        GraceWake::Idle if has_grace => return false,
+        GraceWake::Armed { due_clock } if !has_grace || now + 1e-4 >= due_clock => return false,
+        _ => {}
     }
     if rune::Tracked::untracked(&s.plugins).mcp_calls.borrow().is_empty() {
         if !matches!(slot.mcp_wake.get(), McpWake::Idle) {
@@ -451,7 +632,7 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
     }
     if !is_deferring_route_sync(s) {
         let defer_state = slot.sync_defer.get();
-        if matches!(defer_state, SyncDefer::Deferred { due } if now + 1e-4 >= due) {
+        if defer_state.is_due(now) {
             return false;
         }
         let inputs = sync_inputs(s);
@@ -459,8 +640,19 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
         if prev != Some(inputs) {
             let routing_changed =
                 prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
-            let still_deferred = input_waiting
-                && matches!(defer_state, SyncDefer::Deferred { due } if now + 1e-4 < due);
+            let sessions_only = prev.is_some_and(|p| p.sessions_only_diff(inputs));
+            let routing_window = matches!(
+                defer_state,
+                SyncDefer::Deferred { due, .. }
+                    if !defer_state.is_capped(now, SYNC_DEFER_MAX_WAIT_SECS)
+                        && due <= now + SYNC_DEFER_DELAY_SECS + SYNC_DEFER_EPS_SECS
+            );
+            // Runs outside `PollModeGuard`, so busy-frame (`CURRENT_FRAME_CHANGED` /
+            // `PollMode::{Drag, SameFrame}`) deferral is evaluated inside `poll`.
+            let still_deferred = prev.is_some()
+                && crate::tick::can_throttle(s)
+                && ((sessions_only && matches!(defer_state, SyncDefer::Deferred { .. }))
+                    || (input_waiting && routing_window));
             if !still_deferred && (full_mode || routing_changed) {
                 return false;
             }
@@ -473,11 +665,13 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
 /// switching, `sync_window` defers while `PENDING_SIDE_EFFECTS` is armed; recovery relies on
 /// `tabs.navigation` (`INGEST_HYDRATE`) disarming `PENDING_SIDE_EFFECTS` on settle/cancel and the
 /// still-stale `RUNE_MCP_STAMP` route version re-triggering `sync_window` in `REACT_PANELS`.
-/// On `pollCount == 2` tab-switch input frames (`tx.input_waiting()`), non-call `run_sync_window`
-/// defers by `16 ms` (`SyncDefer`) off the interactive switch frame, and during
-/// `PollMode::{Quiet, Drag, SameFrame}` without a route or tab-strip change, `sync_window` defers
-/// to the next `PollMode::Full` tick, while routed MCP calls always execute immediately (`0 ms`
-/// latency) and flush any deferred window sync before execution.
+/// On active input/drag or busy (`is_current_frame_actively_busy()`) frames when throttling is
+/// enabled, post-initial non-call `run_sync_window` defers in `16 ms` steps up to a `64 ms` hard
+/// cap (`SyncDefer`) and flushes on the first quiet due wake (including `PollMode::Quiet` wakes
+/// with zero state changes); during `PollMode::{Quiet, Drag, SameFrame}` without a route or
+/// tab-strip change or due defer, `sync_window` waits for the next `PollMode::Full` tick. Initial
+/// syncs (`prev.is_none()`), unthrottled/headless ticks, and routed MCP calls (`0 ms` latency)
+/// always run immediately, flushing any deferred window sync before executing a call.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = *s.clock;
     let held = s
@@ -486,26 +680,49 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .try_untracked(&RUNE_MCP_STAMP)
         .and_then(|c| c.held_call.borrow_mut().take());
     let first = held.or_else(|| opencode_feature_workspace_tools::rune_mcp::try_recv_call(s));
+    if first.is_some() {
+        on_active(s);
+    }
     if !is_deferring_route_sync(s) || first.is_some() {
         let inputs = sync_inputs(s);
-        let prev = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).and_then(|c| c.sync.get());
+        let (prev, defer_state) = s
+            .kernel
+            .slots
+            .try_untracked(&RUNE_MCP_STAMP)
+            .map_or((None, SyncDefer::Idle), |c| {
+                (c.sync.get(), c.sync_defer.get())
+            });
         if prev != Some(inputs) {
             let routing_changed =
                 prev.is_none_or(|p| p.route != inputs.route || p.tabs != inputs.tabs);
-            let defer_expired = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).is_some_and(|c| {
-                matches!(c.sync_defer.get(), SyncDefer::Deferred { due } if now + 1e-4 >= due)
-            });
-            let defer_tab_switch = first.is_none()
-                && routing_changed
+            let sessions_only = prev.is_some_and(|p| p.sessions_only_diff(inputs));
+            let urgency = if sessions_only {
+                SyncUrgency::SessionsOnly
+            } else {
+                SyncUrgency::Routing
+            };
+            let defer_due = defer_state.is_due(now);
+            let defer_capped =
+                !now.is_finite() || defer_state.is_capped(now, urgency.bounds().1);
+            let wants_sync =
+                first.is_some() || routing_changed || defer_due || crate::tick::is_full_poll_mode();
+            let busy_frame = tx.input_waiting()
+                || tx.is_app_dragging()
+                || tx.pressing()
+                || crate::tick::is_resize_dragging(s)
+                || crate::tick::is_current_frame_actively_busy()
+                || (sessions_only && crate::tick::is_persist_frame_busy());
+            let defer_sync = wants_sync
+                && first.is_none()
                 && prev.is_some()
-                && tx.input_waiting()
                 && crate::tick::can_throttle(s)
-                && !defer_expired;
-            if defer_tab_switch {
+                && !defer_capped
+                && (busy_frame || (sessions_only && !defer_due));
+            if defer_sync {
                 if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
-                    apply_sync_defer(slot, SyncDeferEvent::Defer { now }, tx);
+                    apply_sync_defer(slot, SyncDeferEvent::Defer { now, urgency }, tx);
                 }
-            } else if first.is_some() || routing_changed || crate::tick::is_full_poll_mode() {
+            } else if wants_sync {
                 run_sync_window(s);
                 if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
                     apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
@@ -517,6 +734,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     } else if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
         apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
     }
+    sync_grace_wake(s, now, tx);
     opencode_feature_workspace_tools::rune_mcp::finish_poll_calls(s, first, tx)
 }
 
@@ -527,6 +745,8 @@ impl App {
         if let Some(cell) = self.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
             cell.sync.set(None);
             cell.sync_defer.set(SyncDefer::Idle);
+            cell.grace_wake.set(GraceWake::Idle);
+            cell.is_rested.set(false);
         }
     }
 
@@ -536,6 +756,8 @@ impl App {
             cell.sync.set(None);
             cell.mcp_wake.set(McpWake::Idle);
             cell.sync_defer.set(SyncDefer::Idle);
+            cell.grace_wake.set(GraceWake::Idle);
+            cell.is_rested.set(false);
             drop(cell.held_call.borrow_mut().take());
         }
     }

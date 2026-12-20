@@ -89,16 +89,16 @@ impl Args {
 }
 
 fn uninstall(a: &Args) -> i32 {
-    let p = crate::launch::product();
+    let built = crate::launch::product();
     let Some(root) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) else { return 1 };
-    let registered = win_install::installed_root(&p);
-    if !registered.as_deref().is_some_and(|r| same(r, &root)) {
-        a.log(&format!("{} isn't where {} is installed ({registered:?}); nothing removed", root.display(), p.name()));
+    let Some(p) = win_install::registered_product_for_root(&built, &root) else {
+        let registered = win_install::installed_root(&built);
+        a.log(&format!("{} isn't where {} is installed ({registered:?}); nothing removed", root.display(), built.name()));
         if !a.quiet {
-            dialog::error(&p, &format!("This copy of {} wasn't installed by its setup, so there's nothing to uninstall here.", p.name()));
+            dialog::error(&built, &format!("This copy of {} wasn't installed by its setup, so there's nothing to uninstall here.", built.name()));
         }
         return 1;
-    }
+    };
     // The uninstall entry is the user's to write: what it names must still be an install folder.
     if let Err(why) = check_root(&root) {
         a.log(&format!("{} can't be uninstalled from ({why}); nothing removed", root.display()));
@@ -338,14 +338,19 @@ fn folder_of(id: &str) -> String {
     if crate::dirs::rooted() {
         return "rune-opencode".to_owned();
     }
-    if id == win_install::STABLE_ID {
+    if id == win_install::STABLE_ID || id == "anomaly.opencode-rune.stable" {
         return "rune-opencode.stable".to_owned();
     }
-    match id.strip_prefix("anomaly.opencode-rune.") {
-        Some(own @ ("stable" | "beta")) => format!("rune-opencode.{own}"),
-        Some(own) => own.strip_prefix("pr.").map_or_else(|| "rune-opencode".to_owned(), |n| format!("rune-opencode.pr-{n}")),
-        None => "rune-opencode".to_owned(),
+    if id == "anomaly.opencode-rune.beta" {
+        return "rune-opencode.beta".to_owned();
     }
+    if let Some(n) = id
+        .strip_prefix("ai.opencode.desktop.pr.")
+        .or_else(|| id.strip_prefix("anomaly.opencode-rune.pr."))
+    {
+        return format!("rune-opencode.pr-{n}");
+    }
+    "rune-opencode".to_owned()
 }
 
 /// Refuses `root` unless it can be an install folder: absolute and below a drive's top, not one
@@ -414,7 +419,7 @@ pub fn library() -> Option<PathBuf> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
     let mut name = [0u16; 1024];
     // SAFETY: the image's base is its module handle; the buffer is `name` with its length.
-    let len = unsafe { GetModuleFileNameW(crate::launch::image_pages::base() as _, name.as_mut_ptr(), name.len() as u32) } as usize;
+    let len = unsafe { GetModuleFileNameW(crate::launch::pe_module_base() as _, name.as_mut_ptr(), name.len() as u32) } as usize;
     if len == 0 || len >= name.len() {
         return None;
     }

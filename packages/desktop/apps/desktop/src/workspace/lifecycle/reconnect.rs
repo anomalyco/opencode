@@ -24,7 +24,7 @@ use rune::time::Instant;
 use crate::{App, Route, Source};
 
 /// A short drop says nothing; the stream thread retries after 1 s (official `reconnectDelay`).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub const QUIET: f64 = opencode_kit::servers::link::QUIET;
 /// The event stream is reopened after this long with nothing on it, matching official
 /// `defaultIdleTimeout = 45_000` (`packages/client/src/solid/connection.ts:35`). The server
@@ -108,6 +108,10 @@ impl<P: Default> FetchSync<P> {
         }
     }
 
+    fn is_armed(&self) -> bool {
+        !matches!(self, Self::Idle { .. })
+    }
+
     fn is_due(&self, now: Instant) -> bool {
         match *self {
             Self::Retry { due, .. } => now >= due,
@@ -124,11 +128,23 @@ pub struct ActiveSync {
     active: FetchSync<HashMap<String, bool>>,
     sessions: FetchSync,
     projects: FetchSync,
+    /// Monotonic dispatch generation stamped onto `Request::Sessions` and `Request::Active`
+    /// so post-gap resyncs ignore pre-gap in-flight replies even when a pre-gap read fails.
+    epoch: u64,
 }
 
 impl ActiveSync {
     pub fn synced(&self) -> bool {
         self.active.synced()
+    }
+
+    pub(crate) fn current_epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(crate) fn next_epoch(&mut self) -> u64 {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.epoch
     }
 
     pub fn mark_boot_synced(&mut self) {
@@ -166,6 +182,10 @@ impl ActiveSync {
             | self.projects.release_owner(token, now)
     }
 
+    fn any_armed(&self) -> bool {
+        self.active.is_armed() || self.sessions.is_armed() || self.projects.is_armed()
+    }
+
     fn any_due(&self, now: Instant) -> bool {
         self.active.is_due(now) || self.sessions.is_due(now) || self.projects.is_due(now)
     }
@@ -176,10 +196,11 @@ impl ActiveSync {
 pub fn request_active(s: &mut App, reset_synced: bool) {
     let live = matches!(&*s.source, Source::Live { requests: Some(_), .. });
     let owner = crate::windows::peer::token(s);
-    if s.stops.active_sync.active.start(reset_synced, live, owner, Instant::now())
-        && let Source::Live { requests: Some(r), .. } = &*s.source
-    {
-        r.send(Request::Active).ok();
+    if s.stops.active_sync.active.start(reset_synced, live, owner, Instant::now()) {
+        let epoch = s.stops.active_sync.next_epoch();
+        if let Source::Live { requests: Some(r), .. } = &*s.source {
+            r.send(Request::Active { epoch }).ok();
+        }
     }
 }
 
@@ -191,9 +212,10 @@ pub fn request_shared(s: &mut App) {
     let (owner, now) = (crate::windows::peer::token(s), Instant::now());
     let ask_sessions = s.stops.active_sync.sessions.start(true, true, owner, now);
     let ask_projects = s.stops.active_sync.projects.start(true, true, owner, now);
+    let sessions_epoch = ask_sessions.then(|| s.stops.active_sync.next_epoch());
     if let Source::Live { requests: Some(r), .. } = &*s.source {
-        if ask_sessions {
-            r.send(Request::Sessions).ok();
+        if let Some(epoch) = sessions_epoch {
+            r.send(Request::Sessions { epoch }).ok();
         }
         if ask_projects {
             r.send(Request::Projects).ok();
@@ -398,6 +420,7 @@ pub fn should_refresh_catalogs(s: &mut App, server: &opencode_kit::servers::Serv
 
 /// The event stream dropped or failed to open (`Incoming::StreamDown`), with its typed error.
 pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    crate::start_location::cancel_pending_new_session_for_current(s);
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
@@ -410,6 +433,7 @@ pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut
 /// After a network change or a wake, the server didn't answer a check (`client::streams`):
 /// offline now, said at once.
 pub fn unanswered(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    crate::start_location::cancel_pending_new_session_for_current(s);
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
@@ -524,24 +548,43 @@ pub fn down(s: &App) -> bool {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = *s.clock;
     let mut changed = probed(s, tx);
-    let ticking: Vec<ServerId> = s.services.server_links.states.iter().filter(|(_, l)| l.ticks()).map(|(k, _)| k.clone()).collect();
-    for server in ticking {
-        changed |= step_link(s, &server, Event::Tick { now }, tx);
+    if rune::Tracked::untracked(&s.services.server_links)
+        .states
+        .values()
+        .any(Link::ticks)
+    {
+        let ticking: Vec<ServerId> = rune::Tracked::untracked(&s.services.server_links)
+            .states
+            .iter()
+            .filter(|(_, l)| l.ticks())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for server in ticking {
+            changed |= step_link(s, &server, Event::Tick { now }, tx);
+        }
     }
     // A `&mut` borrow of `stops` is a write that rebuilds every region reading it (the composer
-    // dock): borrow it only when a retry armed by `active_failed` or `shared_failed` is due.
-    let now_inst = Instant::now();
-    if matches!(&*s.source, Source::Live { requests: Some(_), .. })
-        && rune::Tracked::untracked(&s.stops).active_sync.any_due(now_inst)
+    // dock): skip `Instant::now()` unless a live sync slot is armed, and borrow mutably only when
+    // a retry or in-flight lease is due.
+    let armed = matches!(
+        rune::Tracked::untracked(&s.source),
+        Source::Live { requests: Some(_), .. }
+    ) && rune::Tracked::untracked(&s.stops).active_sync.any_armed();
+    if let Some(now_inst) = armed.then(Instant::now)
+        && rune::Tracked::untracked(&s.stops)
+            .active_sync
+            .any_due(now_inst)
     {
         let owner = crate::windows::peer::token(s);
         let sync = &mut s.stops.active_sync;
         let ask_active = sync.active.is_due(now_inst) && sync.active.start(false, true, owner, now_inst);
         let ask_sessions = sync.sessions.is_due(now_inst) && sync.sessions.start(false, true, owner, now_inst);
         let ask_projects = sync.projects.is_due(now_inst) && sync.projects.start(false, true, owner, now_inst);
+        let active_epoch = ask_active.then(|| sync.next_epoch());
+        let sessions_epoch = ask_sessions.then(|| sync.next_epoch());
         if let Source::Live { requests: Some(r), .. } = &*s.source {
-            if ask_active { r.send(Request::Active).ok(); }
-            if ask_sessions { r.send(Request::Sessions).ok(); }
+            if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
+            if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
             if ask_projects { r.send(Request::Projects).ok(); }
         }
         if ask_active || ask_sessions || ask_projects {
@@ -679,6 +722,7 @@ fn refresh(s: &mut App, server: &str, id: String) {
     if s.pages.has_pool() {
         s.reload_session(&id);
     } else if let Source::Live { requests: Some(r), .. } = &*s.source {
+        crate::windows::peer::watch_session(s, &id);
         r.send(Request::Session(id)).ok();
     }
 }
@@ -719,7 +763,7 @@ pub fn page_in(s: &mut App, id: &str) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use crate::App;
     use crate::stories::{Story, Trigger, replay};

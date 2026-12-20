@@ -1,6 +1,20 @@
 //! What a session waits on a person for: permission requests and forms.
 
+mod wire;
+
 use super::*;
+pub use wire::parse_permission;
+
+/// Shell command, script, or prompt authorized up front to run unattended
+/// (`packages/core/src/automation/{shell,code}.ts`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionAutomation {
+    pub name: String,
+    pub trigger: Option<AutomationTrigger>,
+    pub code: String,
+    pub command: String,
+    pub prompt: String,
+}
 
 /// Something a session is waiting on a person for.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +31,7 @@ pub enum Pending {
         message: String,
         input: Vec<String>,
         can_save: bool,
+        automation: Option<Arc<PermissionAutomation>>,
         required: bool,
     },
     /// A form, such as the question tool's or a global MCP elicitation (`session == "global"`).
@@ -29,6 +44,8 @@ pub enum Pending {
         title: String,
         fields: Vec<Field>,
         secret: Option<SecretRequestMeta>,
+        /// `metadata.kind` (`"question"`, `"mcp-elicitation"`, `"websearch.provider"`, `"env-secret"`, ...).
+        kind: Option<String>,
     },
 }
 
@@ -48,6 +65,18 @@ impl Pending {
             Pending::Permission { .. } => None,
             Pending::Form { directory, .. } => directory.as_deref(),
         }
+    }
+
+    /// Streams `GET /api/session/:id/permission` JSON bytes directly into `Vec<Pending>` without
+    /// building an intermediate `serde_json::Value` DOM.
+    pub fn parse_permissions_bytes(bytes: &[u8]) -> Result<Vec<Pending>, String> {
+        wire::parse_permissions_bytes(bytes)
+    }
+
+    /// Streams `GET /api/session/:id/form` JSON bytes directly into `Vec<Pending>` without
+    /// building an intermediate `serde_json::Value` DOM.
+    pub fn parse_forms_bytes(bytes: &[u8]) -> Result<Vec<Pending>, String> {
+        wire::parse_forms_bytes(bytes)
     }
 }
 
@@ -81,29 +110,6 @@ pub struct Field {
     pub required: bool,
     pub min_items: Option<usize>,
     pub max_items: Option<usize>,
-}
-
-/// `permission.asked`'s payload or one entry of `GET /session/:id/permission`.
-pub fn parse_permission(v: &Value) -> Option<Pending> {
-    let id = s(&v["id"]);
-    if id.is_empty() {
-        return None;
-    }
-    Some(Pending::Permission {
-        id,
-        session: s(&v["sessionID"]),
-        action: s(&v["action"]),
-        resources: v["resources"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_owned)).collect(),
-        message: s(&v["message"]),
-        input: v["metadata"]["input"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, item)| format!("{k}: {}", item.as_str().map_or_else(|| item.to_string(), str::to_owned)))
-            .collect(),
-        can_save: v["save"].as_array().is_some_and(|a| !a.is_empty()),
-        required: v["metadata"]["required"].as_bool() == Some(true),
-    })
 }
 
 /// `form.created`'s `form` or one entry of `GET /session/:id/form` / `GET /api/form`.
@@ -161,7 +167,8 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
         [field] if field.key == "value" && field.kind == FieldKind::Sensitive => parse_secret_request_meta(&v["metadata"]),
         _ => None,
     };
-    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret })
+    let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
+    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret, kind })
 }
 
 /// Display metadata only. The value belongs to the pending form, never the transcript.

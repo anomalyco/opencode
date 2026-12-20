@@ -28,8 +28,14 @@ module.exports = plugin.defineApp((ctx) => {
     let provided = null;
 
     function publish() {
+        const active = state.active;
+        const restarting = active != null && (active.step === "setting" || active.step === "starting");
         provided = Contracts.Provide("pairing", {
             screenActive: lock != null,
+            remote: typeof state.remote === "boolean" ? state.remote : null,
+            restarting,
+            enabling: restarting && active.request.enabled === true,
+            restartEpoch: state.restartEpoch ?? 0,
             results,
             request: (kind, payload) => request(kind, payload),
         });
@@ -102,12 +108,15 @@ module.exports = plugin.defineApp((ctx) => {
             return;
         }
         draining = true;
-        while (queue.length > 0) {
-            for (const effect of service.step(state, queue.shift())) {
-                run(effect);
+        try {
+            while (queue.length > 0) {
+                for (const effect of service.step(state, queue.shift())) {
+                    run(effect);
+                }
             }
+        } finally {
+            draining = false;
         }
-        draining = false;
         publish();
     }
 

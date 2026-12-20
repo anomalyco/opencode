@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// Composites a high-contrast PR badge (e.g. "#317") onto apps/desktop/assets/icon/icon-1024.png
+// Composites a high-contrast PR badge (e.g. "#317") onto apps/desktop/assets/icon-dev/icon-1024.png
 // and writes a complete multi-resolution macOS .icns bundle via /usr/bin/iconutil.
 //
 //   swift apps/desktop/scripts/badge-icon.swift "#317" /path/to/out.icns [/path/to/preview-1024.png]
@@ -20,7 +20,7 @@ let previewOut = CommandLine.arguments.count >= 4 ? URL(fileURLWithPath: Command
 let scriptDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let baseIconURL = scriptDir
     .deletingLastPathComponent()
-    .appendingPathComponent("assets/icon/icon-1024.png")
+    .appendingPathComponent("assets/icon-dev/icon-1024.png")
 
 guard let dataProvider = CGDataProvider(url: baseIconURL as CFURL),
       let baseImage = CGImage(

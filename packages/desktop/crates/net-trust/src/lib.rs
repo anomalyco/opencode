@@ -1,5 +1,5 @@
 //! The certificate check of every HTTPS request and `wss://` socket the app makes: webpki
-//! against the union of the roots compiled into the app (Mozilla's, `webpki-root-certs`) and the
+//! against the union of the roots compiled into the app (Mozilla's, `webpki-roots`) and the
 //! roots in the operating system's store (`rustls-native-certs`: Windows' ROOT store, macOS'
 //! keychain trust settings, the distribution's bundle on Linux).
 //!
@@ -20,6 +20,16 @@
 
 #![forbid(unsafe_code)]
 
+mod body;
+pub use body::{
+    BodyReadError, DEFAULT_BODY_LIMIT, read_body_bytes_limited, read_body_string_limited,
+    read_body_string_lossy_limited,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod resolver;
+#[cfg(not(target_arch = "wasm32"))]
+pub use resolver::order_socket_addrs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;
 
@@ -62,6 +72,11 @@ mod native {
     const DEFAULT_INPUT_BUFFER_SIZE: usize = 16 * 1024;
     /// Default per-transport output buffer size (`8 KiB`, vs `ureq 3.5.0`'s `128 KiB` default).
     const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 8 * 1024;
+    /// Default idle connection pool caps (vs `ureq`'s `10` total / `3` per host), bounding
+    /// pooled `~60 KiB` rustls transports across multi-server and external agents without hurting
+    /// active request throughput.
+    const DEFAULT_MAX_IDLE_CONNECTIONS: usize = 4;
+    const DEFAULT_MAX_IDLE_CONNECTIONS_PER_HOST: usize = 2;
     /// Response-header cap (`64 KiB`) and single-header output buffer (`32 KiB`) for external URLs.
     const EXTERNAL_MAX_RESPONSE_HEADER_SIZE: usize = 64 * 1024;
     const EXTERNAL_OUTPUT_BUFFER_SIZE: usize = 32 * 1024;
@@ -75,6 +90,9 @@ mod native {
             .input_buffer_size(DEFAULT_INPUT_BUFFER_SIZE)
             .output_buffer_size(DEFAULT_OUTPUT_BUFFER_SIZE)
             .max_response_header_size(DEFAULT_INPUT_BUFFER_SIZE - 1)
+            .max_idle_connections(DEFAULT_MAX_IDLE_CONNECTIONS)
+            .max_idle_connections_per_host(DEFAULT_MAX_IDLE_CONNECTIONS_PER_HOST)
+            .middleware(crate::body::GzipMiddleware)
     }
 
     /// Widens a config builder's buffers to `64 KiB + 1` input (`64 KiB` max response headers,
@@ -137,20 +155,25 @@ mod native {
     /// configs from [`agent_config_for`] never touch the OS certificate store.
     pub fn build_agent(config: ureq::config::Config) -> ureq::Agent {
         let tls = config.tls_config();
+        let resolver = crate::resolver::DualStackResolver::default();
         if matches_shared_tls(tls) {
             ureq::Agent::with_parts(
                 config,
                 AgentConnector(AgentConnectorInner::Shared(shared_connector())),
-                ureq::unversioned::resolver::DefaultResolver::default(),
+                resolver,
             )
         } else if matches_builtin_tls(tls) {
             ureq::Agent::with_parts(
                 config,
                 AgentConnector(AgentConnectorInner::Shared(shared_builtin_connector())),
-                ureq::unversioned::resolver::DefaultResolver::default(),
+                resolver,
             )
         } else {
-            config.into()
+            ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::default(),
+                resolver,
+            )
         }
     }
 
@@ -265,7 +288,7 @@ mod native {
                     roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
                 };
                 store.roots.shrink_to_fit();
-                let store_bytes = root_store_bytes(&store);
+                let store_bytes = root_store_bytes(&store, store.roots.len());
                 let config = finish_client_config(store);
                 BUILTIN_RUSTLS_BYTES.store(store_bytes, Ordering::Release);
                 config
@@ -288,50 +311,109 @@ mod native {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn build_rustls_client_config() -> Arc<rustls::ClientConfig> {
-        let mut store = rustls::RootCertStore::empty();
         let started = std::time::Instant::now();
         let system = rustls_native_certs::load_native_certs().certs;
         let count = system.len();
-        let cap = webpki_root_certs::TLS_SERVER_ROOT_CERTS.len() + count;
-        let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::with_capacity(cap);
-        let mut unique: Vec<rustls::pki_types::CertificateDer<'_>> = Vec::with_capacity(cap);
-        for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-            let der: &[u8] = cert.as_ref();
-            if seen.insert(der) {
-                unique.push(rustls::pki_types::CertificateDer::from(der));
-            }
-        }
+
+        // Deduplicate raw OS DER bytes before X.509 parsing so duplicate system entries are only
+        // parsed once, then drop the raw OS DER buffers immediately.
+        let mut seen_der: std::collections::HashSet<&[u8]> =
+            std::collections::HashSet::with_capacity(count);
+        let mut unique_der: Vec<rustls::pki_types::CertificateDer<'_>> = Vec::with_capacity(count);
         for cert in &system {
             let der: &[u8] = cert.as_ref();
-            if seen.insert(der) {
-                unique.push(rustls::pki_types::CertificateDer::from(der));
+            if seen_der.insert(der) {
+                unique_der.push(rustls::pki_types::CertificateDer::from(der));
             }
         }
-        store.add_parsable_certificates(unique);
-        drop(seen);
+        let mut os_store = rustls::RootCertStore::empty();
+        os_store.add_parsable_certificates(unique_der);
+        drop(seen_der);
         drop(system);
+
+        // Seed directly from `webpki_roots::TLS_SERVER_ROOTS` ('static pre-parsed anchors — zero
+        // heap allocation for Mozilla's roots, keeping externally supplied name constraints).
+        // Deduplicate OS anchors by `(subject, subject_public_key_info, name_constraints)` so
+        // corporate anchors sharing `(subject, spki)` with distinct constraints are never dropped
+        // order-dependently, while skipping unconstrained OS copies of Mozilla-constrained roots
+        // so Mozilla's explicit restrictions stay intact.
+        let mut seen_anchors: std::collections::HashSet<(&[u8], &[u8], Option<&[u8]>)> =
+            std::collections::HashSet::with_capacity(
+                webpki_roots::TLS_SERVER_ROOTS.len() + os_store.roots.len(),
+            );
+        let mut mozilla_constrained: std::collections::HashSet<(&[u8], &[u8])> =
+            std::collections::HashSet::new();
+        for anchor in webpki_roots::TLS_SERVER_ROOTS {
+            let subject = anchor.subject.as_ref();
+            let spki = anchor.subject_public_key_info.as_ref();
+            let constraints = anchor.name_constraints.as_deref();
+            if constraints.is_some() {
+                mozilla_constrained.insert((subject, spki));
+            }
+            seen_anchors.insert((subject, spki, constraints));
+        }
+        let mut extra = 0usize;
+        let mut keep = Vec::with_capacity(os_store.roots.len());
+        for anchor in &os_store.roots {
+            let subject = anchor.subject.as_ref();
+            let spki = anchor.subject_public_key_info.as_ref();
+            let constraints = anchor.name_constraints.as_deref();
+            let shadowed_by_mozilla_constraint =
+                constraints.is_none() && mozilla_constrained.contains(&(subject, spki));
+            let is_new = !shadowed_by_mozilla_constraint
+                && seen_anchors.insert((subject, spki, constraints));
+            if is_new {
+                extra += 1;
+            }
+            keep.push(is_new);
+        }
+        drop(seen_anchors);
+        drop(mozilla_constrained);
+
+        let borrowed_prefix = webpki_roots::TLS_SERVER_ROOTS.len();
+        let mut store = rustls::RootCertStore {
+            roots: Vec::with_capacity(borrowed_prefix + extra),
+        };
+        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        for (anchor, keep_anchor) in os_store.roots.into_iter().zip(keep) {
+            if keep_anchor {
+                store.roots.push(anchor);
+            }
+        }
         store.roots.shrink_to_fit();
-        let store_bytes = root_store_bytes(&store);
-        eprintln!(
-            "net-trust: read {count} roots from the system store in {} us ({} total unique roots)",
-            started.elapsed().as_micros(),
-            store.roots.len(),
-        );
+        let store_bytes = root_store_bytes(&store, borrowed_prefix);
+        std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!(
+                "net-trust: read {count} roots from the system store in {} us ({} total unique roots)\n",
+                started.elapsed().as_micros(),
+                store.roots.len(),
+            ),
+        )
+        .ok();
         let config = finish_client_config(store);
         SHARED_RUSTLS_BYTES.store(store_bytes, Ordering::Release);
         config
     }
 
-    fn root_store_bytes(store: &rustls::RootCertStore) -> usize {
+    /// Approximate Rust-heap bytes retained by `store` and its `ClientConfig`: skips the
+    /// `borrowed_prefix` of `'static` `webpki_roots::TLS_SERVER_ROOTS` anchors whose DER bytes
+    /// live in `.rodata`, counting only the `Vec` backing and owned OS anchor DER allocations.
+    fn root_store_bytes(store: &rustls::RootCertStore, borrowed_prefix: usize) -> usize {
         let anchors = store
             .roots
             .capacity()
             .saturating_mul(std::mem::size_of::<rustls::pki_types::TrustAnchor<'static>>());
-        let der_bytes = store.roots.iter().fold(0usize, |acc, anchor| {
-            acc.saturating_add(anchor.subject.len())
-                .saturating_add(anchor.subject_public_key_info.len())
-                .saturating_add(anchor.name_constraints.as_deref().map_or(0, <[u8]>::len))
-        });
+        let der_bytes = store
+            .roots
+            .get(borrowed_prefix..)
+            .unwrap_or(&[])
+            .iter()
+            .fold(0usize, |acc, anchor| {
+                acc.saturating_add(anchor.subject.len())
+                    .saturating_add(anchor.subject_public_key_info.len())
+                    .saturating_add(anchor.name_constraints.as_deref().map_or(0, <[u8]>::len))
+            });
         std::mem::size_of::<rustls::ClientConfig>()
             .saturating_add(std::mem::size_of::<rustls::RootCertStore>())
             .saturating_add(anchors)

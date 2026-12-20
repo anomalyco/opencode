@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Ingen fastholdelsesdata",
   "home.noRetentionDescription": "Fastholdelse vises, når der foreligger en fuld uge med tilbagevendende brug.",
   "home.comparisonsTitle": "Modelsammenligninger",
-  "home.comparisonsDescription": "Populære modelpar fra ranglisten.",
+  "home.comparisonsDescription": "Baseret på brug på tværs af alle OpenCode-produkter.",
   "table.rank": "Rang",
   "newModels.releasedBy": "{{author}}, udgivet {{date}}",
   "newModels.released": "Udgivet {{date}}",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}, ugentlig fastholdelse på {{rate}}, {{users}} kvalificerede brugeruger",
   "compare.detail.topTwo": "De to øverste efter seneste brug",
   "compare.detail.leaderChallenger": "Fører mod udfordrer",
-  "compare.detail.adjacent": "Nabopar på ranglisten",
+  "compare.detail.adjacent": "Nummer to mod nummer tre",
   "compare.detail.topAlternative": "Alternativ til topmodellen",
   "lab.title": "{{lab}} AI-modelbrug og ranglister | OpenCode Data",
   "lab.description":

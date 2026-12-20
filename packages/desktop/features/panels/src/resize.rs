@@ -118,6 +118,24 @@ impl SideState {
         self.chat_resize.dragging() || self.split_resize.dragging() || self.bottom_resize.dragging()
     }
 
+    /// Whether the side-region width slot is arming or flying on `SIDE_SPRING`.
+    #[inline]
+    pub fn is_side_flying(&self) -> bool {
+        matches!(
+            self.live_size.side_motion.phase.get(),
+            SlotPhase::Arming(_) | SlotPhase::Flying(_)
+        )
+    }
+
+    /// Whether any width or height slot is waiting for its seeding frame to latch.
+    #[inline]
+    pub fn any_slot_arming(&self) -> bool {
+        let live = &self.live_size;
+        matches!(live.side_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.header_motion.phase.get(), SlotPhase::Arming(_))
+            || matches!(live.bottom_motion.phase.get(), SlotPhase::Arming(_))
+    }
+
     /// Total single-borrow resize-only mutations recorded on this `SideState`.
     /// Subtracting from `slots.version(&SIDE)` yields a structural version unchanged across pure resize drags.
     #[inline]
@@ -132,44 +150,65 @@ impl SideState {
     }
 }
 
-/// Explicit flight state for a width slot (`side-region` / `header-side-slot`) that detaches
-/// `El::live_width` at rest so settled exterior shell nodes never trip Rune's
-/// `node_has_boundary_hazard` or block `ParkedSubtrees`.
+/// Width slots attach at the laid-out source, then publish their destination after
+/// layout. Only the live property knows when it has actually arrived: an intervening
+/// layout pass may already report the destination while the spring is still moving.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SlotPhase {
-    /// Settled at `width` with static `El::w(width)` and no `live_width` binding.
     Resting(f32),
-    /// First commit entering a `SIDE_SPRING` flight from rest: `live_width` attaches at `from` so
-    /// Rune's initial `LatchOp::Snap` seeds `P_LIVE_W` at `from`, and an `on_layout_any` arming
-    /// handler publishes `slot.set(target)` on the next frame to launch the spring smoothly.
-    Arming { from: f32, target: f32 },
-    /// Actively animating on `SIDE_SPRING` toward `target` with `live_width` already latched.
-    Flying { target: f32 },
-    /// Actively tracking a resize drag with unsmoothed `El::live_width`.
+    Arming(SlotFlight),
+    Flying(SlotFlight),
     Dragging,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SlotFlight {
+    pub from: f32,
+    pub target: f32,
+    pub token: u64,
+    pub session: u64,
+    pub seeded: bool,
+}
+
+pub(crate) struct SlotMotion {
+    pub phase: Cell<SlotPhase>,
+    pub seeded_frame: Cell<u64>,
+    pub settled: rune::Tracked<()>,
+}
+
+impl SlotMotion {
+    fn new(width: f32) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self {
+            phase: Cell::new(SlotPhase::Resting(width)),
+            seeded_frame: Cell::new(0),
+            settled: rune::Tracked::new(()),
+        })
+    }
+}
+
 /// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
-/// during resize drags. The side slot and header spacer also move on `SIDE_SPRING`.
+/// during resize drags. The side slot, header spacer, and bottom dock also move on `SIDE_SPRING`.
 #[derive(Clone)]
 pub struct PanelLiveSizes {
     /// Outer `side-region` slot width (`w + 8.0` while open).
     pub side_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `side_slot_w`.
-    pub(crate) side_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
+    pub(crate) side_motion: std::rc::Rc<SlotMotion>,
     /// Last `laid_w` observed by `side_region` so mid-flight width changes retarget even after
     /// `shell()` refreshes `SideState::laid_w` earlier in the same view build.
     pub(crate) side_slot_laid_w: Cell<f32>,
     /// Space in the chat header for the review toggle and its gap.
     pub header_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `header_slot_w`.
-    pub(crate) header_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
+    pub(crate) header_motion: std::rc::Rc<SlotMotion>,
     /// Inner `side-column` width (`w`).
     pub side_w: rune::Live<f32>,
     /// Lower split pane height (`split_h.round()`).
     pub split_h: rune::Live<f32>,
     /// Outer `bottom-dock` height (`h + 16.0` while open).
     pub bottom_dock_h: rune::Live<f32>,
+    /// Per-window flight state machine for `bottom_dock_h`.
+    pub(crate) bottom_motion: std::rc::Rc<SlotMotion>,
     /// Inner `bottom-panel` card height (`h`).
     pub bottom_h: rune::Live<f32>,
     /// Reserved bottom spacer height above the bottom dock (`h + 8.0` while open).
@@ -180,13 +219,14 @@ impl Default for PanelLiveSizes {
     fn default() -> Self {
         Self {
             side_slot_w: rune::Live::new(0.0),
-            side_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(0.0))),
+            side_motion: SlotMotion::new(0.0),
             side_slot_laid_w: Cell::new(0.0),
             header_slot_w: rune::Live::new(36.0),
-            header_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(36.0))),
+            header_motion: SlotMotion::new(36.0),
             side_w: rune::Live::new(0.0),
             split_h: rune::Live::new(0.0),
             bottom_dock_h: rune::Live::new(0.0),
+            bottom_motion: SlotMotion::new(0.0),
             bottom_h: rune::Live::new(0.0),
             bottom_reserve_h: rune::Live::new(0.0),
         }
@@ -356,6 +396,13 @@ pub(crate) fn step_resize_drag(
             let ev = if cancelled { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
             let effect = resize.step_inner(ev, &Resize::config(DragDirection::Forward)).effect;
             let pending = host.side().live_drag.take(axis);
+            // Only a released chat divider with a live value changes the window default.
+            // A click, cancelled drag or programmatic resize leaves it alone.
+            if matches!(axis, DragAxis::Chat) && !cancelled
+                && let Some((_, Some(width))) = &pending
+            {
+                host.side_mut().default_session_width = Some(*width);
+            }
             let commit = match effect {
                 Some(SplitDragEffect::Cancel { .. }) => (stored.map(f32::to_bits) != was.map(f32::to_bits))
                     .then(|| {

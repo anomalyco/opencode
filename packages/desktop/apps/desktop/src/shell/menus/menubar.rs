@@ -66,6 +66,14 @@ struct RegisteredHandle {
 
 static HANDLES: Mutex<Vec<RegisteredHandle>> = Mutex::new(Vec::new());
 
+/// Approximate heap bytes retained by registered native menubar window handles (non-blocking).
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes() -> usize {
+    HANDLES
+        .try_lock()
+        .map_or(0, |h| h.capacity().saturating_mul(size_of::<RegisteredHandle>()))
+}
+
 /// Whether periodic `app_half` menubar polling is active (macOS AppKit menu bar, or headless
 /// runs where scripts can dispatch menu items on any OS). On live Windows (custom titlebar,
 /// Win32 menu bar unattached), Linux, and web, `app_menu` builds on open instead.
@@ -80,6 +88,15 @@ pub(crate) fn is_active() -> bool {
 #[inline]
 fn can_refresh() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows")) || crate::headless()
+}
+
+/// Whether this launch needs the native `MenuItem` tree installed before window creation.
+/// Live web (`wasm32`) discards native menus (the menu is built on open in `app_menu`); native
+/// targets keep them installed for macOS AppKit, Windows, Linux (`com.canonical.dbusmenu` global
+/// menu export via Rune's `dbus` feature), and `--inspect-socket` / `--native --script` dispatch.
+#[inline]
+fn needs_native_menu() -> bool {
+    !cfg!(target_arch = "wasm32") || crate::headless()
 }
 
 /// `item` with `bind`'s first chord as its key equivalent, none while the command is unbound.
@@ -160,8 +177,7 @@ fn app(
             keyed(act_item(None, "App/Settings", t!("desktop.menu.settings"), Act::Settings), Bind::Settings).keys_first(),
             act_item(None, "App/ReloadWebview", t!("desktop.menu.reloadWebview"), Act::Reload),
             MenuItem::new(t!("desktop.menu.restart"), |_: &mut App, tx: &mut Tx| {
-                crate::background_notice::mark_relaunch();
-                tx.relaunch();
+                crate::background_notice::relaunch(tx);
             })
             .id("App/Restart"),
             act_item(None, "App/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
@@ -188,9 +204,16 @@ fn build_plugin_native_item(
     {
         item = item.after(native_target);
     }
-    if let Some(bind) = entry.bind.as_deref()
-        && let Ok(keys) = bind.parse()
-    {
+    let shortcut = match crate::keymap::overrides::bindings(key) {
+        Some(kb) => kb
+            .sequences()
+            .iter()
+            .find(|seq| seq.len() == 1)
+            .and_then(|seq| seq.chords().first())
+            .and_then(|c| c.to_string().parse::<rune::Shortcut>().ok()),
+        None => entry.bind.as_deref().and_then(|bind| bind.parse::<rune::Shortcut>().ok()),
+    };
+    if let Some(keys) = shortcut {
         item = item.key_equivalent(keys).keys_first();
     }
     item
@@ -295,9 +318,9 @@ fn view() -> Vec<MenuItem<App>> {
         fixed(act_item(m, "View/Reload", t!("desktop.menu.reload"), Act::Reload), "mod+r").keys_first(),
         keyed(act_item(m, "View/ToggleDeveloperTools", t!("desktop.menu.toggleDeveloperTools"), Act::DevTools), Bind::Knobs).keys_first(),
         MenuItem::separator().menu("View"),
-        fixed(act_item(m, "View/ActualSize", t!("desktop.menu.actualSize"), Act::ActualSize), "mod+0").keys_first(),
-        fixed(act_item(m, "View/ZoomIn", t!("desktop.menu.zoomIn"), Act::ZoomIn), "mod+=").keys_first(),
-        fixed(act_item(m, "View/ZoomOut", t!("desktop.menu.zoomOut"), Act::ZoomOut), "mod+-").keys_first(),
+        keyed(act_item(m, "View/ActualSize", t!("desktop.menu.actualSize"), Act::ActualSize), Bind::ZoomReset).keys_first(),
+        keyed(act_item(m, "View/ZoomIn", t!("desktop.menu.zoomIn"), Act::ZoomIn), Bind::ZoomIn).keys_first(),
+        keyed(act_item(m, "View/ZoomOut", t!("desktop.menu.zoomOut"), Act::ZoomOut), Bind::ZoomOut).keys_first(),
         MenuItem::separator().menu("View"),
         fixed(act_item(m, "View/ToggleFullScreen", t!("desktop.menu.toggleFullScreen"), Act::FullScreen), "ctrl+mod+f").keys_first(),
     ]
@@ -326,9 +349,13 @@ fn help() -> Vec<MenuItem<App>> {
 }
 
 /// Every window is an App with these items; the key window's are on the menu bar (Rune), and
-/// they act in that window. Runs on all platforms so `--inspect-socket` and `--native --script`
-/// can dispatch menu items by ID everywhere.
+/// they act in that window. Skips allocating the native `MenuItem` tree on live web (`wasm32`)
+/// where the platform discards it while preserving macOS, Windows, Linux `dbus` global menus, and
+/// `--inspect-socket` / `--native --script` dispatch by ID.
 pub fn install(app: rune::App<App>) -> rune::App<App> {
+    if !needs_native_menu() {
+        return app;
+    }
     let app = items_in(None).into_iter().fold(app, |a, i| a.menu_item(i));
     if can_refresh() {
         let handle = app.handle();

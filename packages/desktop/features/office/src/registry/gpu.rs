@@ -174,7 +174,7 @@ fn clamped_sheet_dims(open: &Open, viewport: [f64; 4]) -> (u32, u32) {
 
 fn resend_sheet(doc_id: u64, open: &mut Open, viewport: [f64; 4], pixel_width: u32, pixel_height: u32) {
     let max = office_protocol::gpu::MAX_GPU_FRAME_DIM;
-    let ratio = if open.sheet.ratio > 0.0 { open.sheet.ratio } else { 1.0 };
+    let ratio = if open.sheet.ratio.is_finite() && open.sheet.ratio > 0.0 { open.sheet.ratio.clamp(0.5, 4.0) } else { 1.0 };
     open.sheet.ticket += 1;
     open.sheet.asked = Some(viewport);
     engine::send(

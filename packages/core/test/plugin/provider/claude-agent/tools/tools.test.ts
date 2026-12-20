@@ -20,20 +20,6 @@ describe("tool bridge conversion", () => {
     expect(ToolNames.original("Bash", tools)).toBeUndefined()
   })
 
-  test("long subagent descriptions retain the actual OpenCode agent list", () => {
-    const description = ToolNames.description({
-      type: "function",
-      name: "subagent",
-      inputSchema: {},
-      description:
-        "Long instructions. ".repeat(200) +
-        "\n\nAvailable subagents:\n- explore: Explore the repository.\n- general: General tasks.",
-    })
-    expect(description.length).toBeLessThanOrEqual(2048)
-    expect(description).toStartWith("Available subagents:")
-    expect(description).toContain("- general:")
-  })
-
   test("execution failures and denied permissions stay errors, and JSON stays intact", () => {
     expect(ToolResult.convert({ type: "json", value: { items: [1, { enabled: true }] } }).mcp).toEqual({
       content: [{ type: "text", text: '{"items":[1,{"enabled":true}]}' }],

@@ -2,20 +2,16 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_kit::servers::ServerKey;
 use opencode_servers::health::{Health, ProbeResult};
 use opencode_servers::home_load::{self, Connection, Target, Timer, Unavailable};
 use rune::Tx;
 use rune::machine::Effects;
 
-use super::navigation::{sync, sync_stamp, topology_stamp};
-use super::{Adding, Armed, Browser, Landing, selection, server};
+use super::navigation::{sync, sync_stamp, topology_stamp, with_selection};
+use super::{Adding, Armed, Browser, server};
 use crate::host::ProjectsHost;
-use crate::{project_for_session, remote_picker};
-
-enum Visit {
-    Left,
-    Arrived(Option<String>),
-}
+use crate::remote_picker;
 
 /// Read-only check matching `home_load::retarget`: `true` when `ContextChanged(target)` would
 /// transition state or emit effects, so idle Home frames never take `home_state_mut()`.
@@ -41,10 +37,48 @@ fn needs_retarget(state: &home_load::State, target: Option<&Target>) -> bool {
     }
 }
 
+/// What [`poll`] records before stepping state so it skips server-list hashing unless a sync runs,
+/// and skips snapshotting completely when `closed || import_settled` already guarantees `true`.
+enum BeforeSnapshot {
+    Ignored,
+    List(home_load::ListView),
+    Full(u64),
+}
+
+/// Hashes Home's visible state from borrowed fields so active polls detect changes without
+/// allocating a snapshot `Vec` or cloning `ServerKey`, `Health`, or steady-state selection.
+fn snapshot_stamp(host: &dyn ProjectsHost) -> u64 {
+    let mut h = DefaultHasher::new();
+    let st = host.home_state();
+    with_selection(&st.machine, |sel_server, sel_dir| {
+        (sel_server.map(ServerKey::as_str), sel_dir).hash(&mut h);
+    });
+    st.machine.is_pending_verification().hash(&mut h);
+    st.servers.len().hash(&mut h);
+    for v in &st.servers {
+        (
+            v.key.as_str(),
+            &v.health,
+            v.projects.len(),
+            v.loaded,
+            v.label.as_str(),
+            v.conn.label(),
+            v.sign_in_required(),
+            v.connecting(),
+        )
+            .hash(&mut h);
+        for p in &v.projects {
+            (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut h);
+        }
+    }
+    list_view(host).hash(&mut h);
+    h.finish()
+}
+
 /// Each poll: syncs on initial hydration, topology/store changes, picker close, or landed [`super::add`]
 /// (and full input changes while Home or its browser modal shows); keeps `home_load` in step.
 pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
-    let landed = landing(host, tx);
+    let import_settled = crate::import::poll(host, tx);
     let closed = remote_picker::poll(host, tx);
     let shown = host.is_home_route() && !host.settings_open();
     let st = host.home_state();
@@ -63,18 +97,15 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
     if !needs_sync && !retarget && !any_due {
         wake_timers(&host.home_state().timers, tx);
-        return landed;
+        return import_settled;
     }
-    let snapshot = |h: &dyn ProjectsHost| {
-        let servers = h.home_state().servers.iter().map(|v| {
-            let mut ph = DefaultHasher::new();
-            (v.label.as_str(), v.conn.label(), v.sign_in_required(), v.connecting()).hash(&mut ph);
-            for p in &v.projects { (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut ph); }
-            (v.key.clone(), v.health.clone(), v.projects.len(), v.loaded, ph.finish())
-        }).collect::<Vec<_>>();
-        (selection(h), servers, list_view(h))
+    let before = if closed || import_settled {
+        BeforeSnapshot::Ignored
+    } else if needs_sync {
+        BeforeSnapshot::Full(snapshot_stamp(host))
+    } else {
+        BeforeSnapshot::List(list_view(host))
     };
-    let before = snapshot(host);
     if needs_sync { sync(host); }
     let next_target = if needs_sync { shown.then(|| target(host)) } else { next_target };
     if needs_retarget(&host.home_state().load, next_target.as_ref()) {
@@ -102,7 +133,11 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         run_load(host, fx, tx);
     }
     wake_timers(&host.home_state().timers, tx);
-    landed || closed || before != snapshot(host)
+    match before {
+        BeforeSnapshot::Ignored => true,
+        BeforeSnapshot::List(prev) => prev != list_view(host),
+        BeforeSnapshot::Full(prev) => prev != snapshot_stamp(host),
+    }
 }
 
 fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {
@@ -111,70 +146,6 @@ fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {
             tx.wake_at(*due);
         }
     }
-}
-
-fn landing_step(state: &mut Landing, event: Visit) -> Option<String> {
-    match event {
-        Visit::Left => *state = Landing::Away,
-        Visit::Arrived(tab) if *state == Landing::Away => {
-            *state = Landing::Visited;
-            return tab;
-        }
-        Visit::Arrived(_) => {}
-    }
-    None
-}
-
-fn landing(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
-    let project_nav = host.project_navigation();
-    if project_nav && !host.settings_open() && !host.is_home_route() {
-        let already_synced = {
-            let h: &dyn ProjectsHost = host;
-            h.active_session_id().is_some_and(|sid| {
-                let Some((last_srv, last_dir)) = h.home_state().last_project.as_ref() else {
-                    return false;
-                };
-                let root = h.panel_root(sid);
-                h.session(root)
-                    .and_then(|ses| project_for_session(h, ses))
-                    .is_some_and(|p| p.directory == *last_dir && *last_srv == h.active_server())
-            })
-        };
-        if !already_synced
-            && let Some(tab) = host.current_tab()
-        {
-            let next_opt = {
-                let h: &dyn ProjectsHost = host;
-                let directory = h
-                    .session(&tab.id)
-                    .and_then(|ses| project_for_session(h, ses))
-                    .map_or(tab.directory.as_str(), |p| p.directory.as_str());
-                let unchanged = h
-                    .home_state()
-                    .last_project
-                    .as_ref()
-                    .is_some_and(|(s, d)| *s == tab.server && d == directory);
-                (!unchanged).then(|| (tab.server, directory.to_owned()))
-            };
-            if let Some(next) = next_opt {
-                host.home_state_mut().last_project = Some(next);
-            }
-        }
-    }
-    let visit = if project_nav && host.is_home_route() && !host.settings_open() {
-        if host.home_state().landing == Landing::Visited {
-            return false;
-        }
-        Visit::Arrived(host.restore_project_tab_uid())
-    } else {
-        if host.home_state().landing == Landing::Away {
-            return false;
-        }
-        Visit::Left
-    };
-    let Some(uid) = landing_step(&mut host.home_state_mut().landing, visit) else { return false };
-    host.select_tab(&uid, tx);
-    true
 }
 
 /// The focused server as the list sees it (`HomeSessionsTarget`).

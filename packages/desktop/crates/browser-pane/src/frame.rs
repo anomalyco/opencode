@@ -14,6 +14,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rune::native_surface::PlaneRecycler;
 use rune::{El, NativeSurface, Pixels, SurfaceFit, Waker};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,6 +152,43 @@ impl TabSurface {
         }
     }
 
+    /// Releases retained CPU frame storage (`ByteFrame` on `NativeSurface` or `Pixels` RGBA)
+    /// without disturbing GPU-backed shared textures (`SharedTexture`, `IOSurface`, `dmabuf`).
+    /// Returns `true` when a retained CPU frame buffer was cleared.
+    pub fn release_cpu_frame(&self) -> bool {
+        let (released, wake_needed) = {
+            let mut state = self.backing.lock().unwrap_or_else(PoisonError::into_inner);
+            let had_cpu = match state.backing {
+                CpuBacking::Native => {
+                    let matches = state.frame_id != 0
+                        && self
+                            .surface
+                            .latest()
+                            .is_some_and(|latest| latest.id == state.frame_id);
+                    if matches {
+                        self.surface.clear();
+                    }
+                    matches
+                }
+                CpuBacking::Pixels => {
+                    let had = self.cpu_pixels.size() != (0, 0);
+                    if had {
+                        self.cpu_pixels.set(0, 0, Vec::new());
+                    }
+                    had
+                }
+                CpuBacking::None => return false,
+            };
+            state.clear_active();
+            let wake = self.downscaled.swap(false, Ordering::AcqRel);
+            (had_cpu, wake)
+        };
+        if wake_needed {
+            self.wake_if_set();
+        }
+        released
+    }
+
     /// Releases whichever frame backing became inactive when the window's settled `RenderTier`
     /// switched between pure CPU (`Pixels`) and GPU (`NativeSurface`) presentation, updating
     /// backing storage and `cpu_frame_bytes` atomically under the same lock.
@@ -285,6 +323,19 @@ impl fmt::Debug for TabSurface {
 /// (Rune `Pixels::set`) in place in one pass.
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
 pub(crate) fn bgra_premul_to_straight_rgba_in_place(buf: &mut [u8]) {
+    // Q16 reciprocal table: `((c * RECIP[a] + (1 << 15)) >> 16).min(255)` is bit-exact with
+    // `((c * 255 + (a >> 1)) / a).min(255)` for all `c` in `0..=255`, `a` in `1..=255`.
+    // Peak intermediate is `255 * (255 << 16) + (1 << 15) = 4_261_511_168 <= u32::MAX`.
+    const RECIP: [u32; 256] = {
+        let mut table = [0u32; 256];
+        let mut a = 1u32;
+        while a < 256 {
+            table[a as usize] = (255u32 << 16).div_ceil(a);
+            a += 1;
+        }
+        table
+    };
+
     for px in buf.chunks_exact_mut(4) {
         let a = px[3];
         if a == 255 {
@@ -297,11 +348,10 @@ pub(crate) fn bgra_premul_to_straight_rgba_in_place(buf: &mut [u8]) {
             let b = px[0];
             let g = px[1];
             let r = px[2];
-            let alpha = u32::from(a);
-            let half = alpha >> 1;
-            px[0] = ((u32::from(r) * 255 + half) / alpha).min(255) as u8;
-            px[1] = ((u32::from(g) * 255 + half) / alpha).min(255) as u8;
-            px[2] = ((u32::from(b) * 255 + half) / alpha).min(255) as u8;
+            let recip = RECIP[usize::from(a)];
+            px[0] = ((u32::from(r) * recip + (1 << 15)) >> 16).min(255) as u8;
+            px[1] = ((u32::from(g) * recip + (1 << 15)) >> 16).min(255) as u8;
+            px[2] = ((u32::from(b) * recip + (1 << 15)) >> 16).min(255) as u8;
         }
     }
 }
@@ -381,6 +431,7 @@ fn prepare_pixels_rgba(width: u32, height: u32, bgra: Vec<u8>) -> (u32, u32, Vec
     (out_w, out_h, rgba, downscaled)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish_cpu_frame(
     surface: &TabSurface,
     width: u32,
@@ -389,6 +440,7 @@ fn publish_cpu_frame(
     frame_id: u64,
     wire_downscaled: bool,
     shm_delta: Option<ShmDelta<'_>>,
+    recycler: Option<Arc<dyn PlaneRecycler>>,
 ) -> bool {
     let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
     if width == 0 || height == 0 || bgra.len() != expected {
@@ -415,7 +467,7 @@ fn publish_cpu_frame(
         }
         return true;
     }
-    use rune::native_surface::{ByteFrame, ByteFrameDelta, ColorInfo, Format};
+    use rune::native_surface::{ByteFrame, ByteFrameDelta, ColorInfo, Format, StridedByteFrame};
     let cap = bgra.capacity();
     let frame = ByteFrame { width, height, format: Format::Bgra, color: ColorInfo::default(), planes: [bgra, Vec::new()] };
     let (wake_needed, accepted) = {
@@ -433,7 +485,7 @@ fn publish_cpu_frame(
             (surface.downscaled.swap(next_downscaled, Ordering::AcqRel) != next_downscaled, true)
         } else {
             let native_id = state.alloc_native_id();
-            let push_res = if let Some(ref d) = shm_delta
+            let delta = if let Some(ref d) = shm_delta
                 && !d.full
                 && !wire_downscaled
                 && !d.rects.is_empty()
@@ -444,10 +496,19 @@ fn publish_cpu_frame(
                 && state.width == width
                 && state.height == height
             {
-                let delta = ByteFrameDelta::new(state.frame_id, d.rects);
-                surface.surface.push_bytes_with_delta(frame, delta, native_id)
+                Some(ByteFrameDelta::new(state.frame_id, d.rects))
             } else {
-                surface.surface.push_bytes(frame, native_id)
+                None
+            };
+            let push_res = match (delta, recycler) {
+                (Some(delta), Some(recycler)) => {
+                    let stride = (width as usize).saturating_mul(4);
+                    let strided = StridedByteFrame::new(frame, stride).with_delta(delta);
+                    surface.surface.push_strided_bytes_with_recycler(strided, native_id, recycler)
+                }
+                (Some(delta), None) => surface.surface.push_bytes_with_delta(frame, delta, native_id),
+                (None, Some(recycler)) => surface.surface.push_bytes_with_recycler(frame, native_id, recycler),
+                (None, None) => surface.surface.push_bytes(frame, native_id),
             };
             if push_res.is_ok() {
                 if surface.cpu_pixels.size() != (0, 0) {
@@ -492,7 +553,7 @@ pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicBool>) -> TabSurface 
                 px[3] = 255;
             }
         }
-        publish_cpu_frame(&surface, W, H, bgra, 1, false, None);
+        publish_cpu_frame(&surface, W, H, bgra, 1, false, None, None);
     } else {
         let frame = rune::native_surface::synthetic(640, 360, 0);
         let cap = frame.planes[0].capacity().saturating_add(frame.planes[1].capacity());
@@ -530,21 +591,23 @@ pub(crate) fn push_bgra(
     bgra: Vec<u8>,
     frame_id: u64,
     downscaled: bool,
+    recycler: Option<Arc<dyn PlaneRecycler>>,
 ) -> bool {
-    publish_cpu_frame(surface, width, height, bgra, frame_id, downscaled, None)
+    publish_cpu_frame(surface, width, height, bgra, frame_id, downscaled, None, recycler)
 }
 
-/// Publishes a software-fallback BGRA8 SHM frame (`Arc<Vec<u8>>`) without cloning when uniquely
-/// owned (`Arc::unwrap_or_clone`), attaching [`rune::native_surface::ByteFrameDelta`] sub-rectangle
-/// upload metadata (`rune#6533`) whenever the frame continues the active SHM generation and
-/// `prev_applied_seq` at matching dimensions.
+/// Publishes an owned software-fallback BGRA8 SHM frame by move without cloning, returning its
+/// plane buffer to `recycler` once Rune finishes with the frame, and attaching
+/// [`rune::native_surface::ByteFrameDelta`] sub-rectangle upload metadata (`rune#6533`) whenever
+/// the frame continues the active SHM generation and `prev_applied_seq` at matching dimensions.
 #[cfg(feature = "engine")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_shm_bgra(
     surface: &TabSurface,
     width: u32,
     height: u32,
-    bgra: Arc<Vec<u8>>,
+    bgra: Vec<u8>,
+    recycler: Arc<dyn PlaneRecycler>,
     rects: &[[u32; 4]],
     generation: u64,
     seq: u64,
@@ -555,10 +618,11 @@ pub(crate) fn push_shm_bgra(
         surface,
         width,
         height,
-        Arc::unwrap_or_clone(bgra),
+        bgra,
         seq,
         false,
         Some(ShmDelta { generation, seq, prev_applied_seq, full, rects }),
+        Some(recycler),
     )
 }
 

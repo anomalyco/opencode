@@ -100,6 +100,11 @@ impl App {
     /// face's request ID borrowed from `self.pending`, preserving `question > secret > permission`
     /// precedence and FIFO / pinned-permission ordering.
     pub fn dock_face_str(&self) -> Option<&str> {
+        self.dock_request().map(Pending::id)
+    }
+
+    /// Borrow the winning request without cloning the form or its fields.
+    pub(crate) fn dock_request(&self) -> Option<&Pending> {
         if self.pending.is_empty() {
             return None;
         }
@@ -119,7 +124,7 @@ impl App {
             Tracked::token(self.checkout.tracked()).record();
             let _ = self.kernel.slots.get(&crate::question::QUESTION);
             let _ = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
-            return idx.and_then(|i| self.pending.get(i)).map(Pending::id);
+            return idx.and_then(|i| self.pending.get(i));
         }
         let active = active.as_str();
         let is_child = self.session(active).and_then(|i| i.parent.as_deref()).is_some();
@@ -192,12 +197,18 @@ impl App {
         if let Some(cache) = cache {
             cache.0.set(Some((stamp, chosen)));
         }
-        chosen.and_then(|i| self.pending.get(i)).map(Pending::id)
+        chosen.and_then(|i| self.pending.get(i))
     }
 
     pub(crate) fn add_pending(&mut self, p: Pending) -> bool {
         // An answered permission: a re-read before the server drops it doesn't bring it back.
-        if self.kernel.slots.get(&crate::permission::PERMISSION_SENT).replied(p.id()) {
+        if self
+            .kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked())
+            .replied(p.id())
+        {
             return false;
         }
         let mut changed = self.requests.insert((p.session().to_owned(), p.id().to_owned()));
@@ -214,8 +225,10 @@ impl App {
         self.pending.retain(|p| p.id() != id);
         self.requests.retain(|(_, r)| r != id);
         self.request_reads.forget_sse(id);
-        self.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
-        self.kernel.slots.get_mut(&crate::permission::PERMISSION_SENT).0.remove(id);
+        if self.kernel.slots.try_untracked(&crate::question::QUESTION).is_some_and(|d| d.has_request(id)) {
+            self.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
+        }
+        self.remove_permission_sent(id);
         crate::notifications::answered(self, id);
     }
 

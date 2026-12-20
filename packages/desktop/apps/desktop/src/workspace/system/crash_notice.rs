@@ -94,6 +94,9 @@ pub fn note_skipped(state: &mut State, server: ServerKey, id: String, title: Str
 }
 
 pub fn toast_closed(s: &mut App, id: u64) {
+    if !matches!(s.kernel.slots.untracked(&CRASH_NOTICE), State::Shown { toast_id, .. } if *toast_id == id) {
+        return;
+    }
     let _ = step(s.kernel.slots.get_mut(&CRASH_NOTICE), Event::ToastClosed { id });
 }
 
@@ -148,8 +151,30 @@ pub fn poll(s: &mut App) -> bool {
 }
 
 fn lookup_session_title(s: &App, server: &ServerKey, id: &str) -> Option<String> {
-    s.tabs.iter().find(|t| t.is(server, id) && !t.title.trim().is_empty()).map(|t| t.title.trim().to_owned())
-        .or_else(|| s.sessions.iter().find(|x| x.id == id && !x.title.trim().is_empty()).map(|x| x.title.trim().to_owned()))
+    let find_title = |sessions: &[opencode_kit::model::SessionInfo]| {
+        sessions
+            .iter()
+            .find(|x| x.id == id && !x.title.trim().is_empty())
+            .map(|x| x.title.trim().to_owned())
+    };
+    s.tabs
+        .iter()
+        .find(|t| t.is(server, id) && !t.title.trim().is_empty())
+        .map(|t| t.title.trim().to_owned())
+        .or_else(|| {
+            if crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) {
+                find_title(s.sessions.as_slice())
+            } else {
+                let resolved = s.checkout.resolve_server(server);
+                let target = resolved.as_ref().unwrap_or(server);
+                s.checkout
+                    .with_parked_nav(target, |link, _, _, _, _| {
+                        link.with_home_data(|_, sessions, _, _, _| find_title(sessions))
+                    })
+                    .flatten()
+                    .flatten()
+            }
+        })
 }
 
 fn display_session_name(s: &App, sk: &SkippedSession) -> String {

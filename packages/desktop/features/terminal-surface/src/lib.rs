@@ -262,12 +262,22 @@ impl TerminalTab {
     /// Asks the session for the pane's grid when it changed (the worker debounces it).
     pub fn ensure_fit(&self, cols: u16, rows: u16, cw_px: u32, ch_px: u32) {
         if !self.session.is_attached() {
+            self.fit.set(mount::Fit::Unmeasured);
             return;
         }
+        let prev = self.fit.get();
         let next = mount::Fit::Fitted { cols, rows, cell_px: (cw_px, ch_px) };
-        if self.fit.get() != next {
+        if prev != next {
             self.fit.set(next);
             self.session.resize(cols, rows, cw_px, ch_px);
+            if let mount::Fit::Fitted { rows: prev_rows, .. } = prev
+                && rows < prev_rows
+            {
+                let snap = self.session.peek();
+                if snap.cursor.in_viewport && !snap.scrollbar.at_bottom {
+                    self.session.scroll(terminal::ScrollOp::Bottom);
+                }
+            }
         }
     }
 }
@@ -373,6 +383,26 @@ impl TerminalPane {
         let mut st = self.screen_focus.get();
         let changed = st.step(ScreenFocusEvent::Changed { focused });
         self.screen_focus.set(st);
+        if changed && !focused {
+            for ws in self.workspaces.values() {
+                for tab in &ws.tabs {
+                    if let mount::TextDrag::Reporting { button, x_bits, y_bits } = tab.drag.get() {
+                        tab.drag.set(mount::TextDrag::Idle);
+                        tab.retained.last_mouse_cell.set(None);
+                        tab.session.send_mouse(terminal::MouseInput {
+                            kind: terminal::MouseKind::Release,
+                            button,
+                            x_px: f32::from_bits(x_bits),
+                            y_px: f32::from_bits(y_bits),
+                            shift: false,
+                            ctrl: false,
+                            alt: false,
+                            cmd: false,
+                        });
+                    }
+                }
+            }
+        }
         changed
     }
 

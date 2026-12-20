@@ -2,7 +2,7 @@
 //! `opencode-office-engine` downloads, verifies, starts, or reports a retryable fault.
 
 use opencode_ui::palette::Pal;
-use rune::{El, TextStyle, Tx, col, el, row, text};
+use rune::{El, TextStyle, col, el, row, text};
 
 use super::engine::{EngineStatus, Fault};
 
@@ -10,8 +10,45 @@ const TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(20.0);
 const SUBTITLE: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0);
 const BUTTON: TextStyle = TextStyle::new(12.0, 500.0).lh(18.0);
 
-/// Renders the lazy office engine status (download progress bar, verifying, starting, or fault + actions).
-pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, status: &EngineStatus, can_update: bool) -> El {
+mod status_ops {
+    use std::marker::PhantomData;
+
+    use rune::{El, Tx};
+
+    use crate::OfficeHost;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: OfficeHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait StatusOps: 'static {
+        fn wire_update(&self, el: El) -> El;
+        fn wire_retry(&self, el: El) -> El;
+    }
+
+    const _: Option<&dyn StatusOps> = None;
+
+    impl<H: OfficeHost + 'static> StatusOps for Wire<H> {
+        fn wire_update(&self, el: El) -> El {
+            el.on_press(|app: &mut H, tx: &mut Tx| {
+                tx.instant();
+                app.check_for_updates();
+            })
+        }
+
+        fn wire_retry(&self, el: El) -> El {
+            el.on_press(|_: &mut H, tx: &mut Tx| {
+                tx.instant();
+                crate::registry::retry_engine();
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn view_inner(p: &Pal, status: &EngineStatus, can_update: bool, ops: &dyn status_ops::StatusOps) -> El {
     let mut body = col().key("office-engine-status").role("status").w_full().grow(1.0).min_h(0.0).padding(24.0).gap(12.0).center().fill(p.layer1);
 
     match status {
@@ -61,41 +98,37 @@ pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, status: &EngineStatus, can_
                 .child(text(detail).font(SUBTITLE).color(p.muted).wrap().wrap_anywhere().max_w(460.0));
             let update_btn = (can_update && matches!(fault, Fault::Incompatible { .. })).then(|| {
                 let label = opencode_i18n::t!("error.page.action.checkUpdates").to_owned();
-                row()
-                    .key("office-engine-update")
-                    .role("button")
-                    .label(label.clone())
-                    .px(12.0)
-                    .py(6.0)
-                    .radius(6.0)
-                    .fill(p.bg_base)
-                    .border(1.0, p.border)
-                    .hover(p.hover)
-                    .press(p.pressed)
-                    .on_press(|app: &mut H, tx: &mut Tx| {
-                        tx.instant();
-                        app.check_for_updates();
-                    })
-                    .child(text(label).font(BUTTON).color(p.text))
+                ops.wire_update(
+                    row()
+                        .key("office-engine-update")
+                        .role("button")
+                        .label(label.clone())
+                        .px(12.0)
+                        .py(6.0)
+                        .radius(6.0)
+                        .fill(p.bg_base)
+                        .border(1.0, p.border)
+                        .hover(p.hover)
+                        .press(p.pressed),
+                )
+                .child(text(label).font(BUTTON).color(p.text))
             });
             let retry_btn = fault.retryable().then(|| {
                 let retry_label = opencode_i18n::t!("rune.office.engine.retry").to_owned();
-                row()
-                    .key("office-engine-retry")
-                    .role("button")
-                    .label(retry_label.clone())
-                    .px(12.0)
-                    .py(6.0)
-                    .radius(6.0)
-                    .fill(p.bg_base)
-                    .border(1.0, p.border)
-                    .hover(p.hover)
-                    .press(p.pressed)
-                    .on_press(|_: &mut H, tx: &mut Tx| {
-                        tx.instant();
-                        super::registry::retry_engine();
-                    })
-                    .child(text(retry_label).font(BUTTON).color(p.text))
+                ops.wire_retry(
+                    row()
+                        .key("office-engine-retry")
+                        .role("button")
+                        .label(retry_label.clone())
+                        .px(12.0)
+                        .py(6.0)
+                        .radius(6.0)
+                        .fill(p.bg_base)
+                        .border(1.0, p.border)
+                        .hover(p.hover)
+                        .press(p.pressed),
+                )
+                .child(text(retry_label).font(BUTTON).color(p.text))
             });
             if update_btn.is_some() || retry_btn.is_some() {
                 body = body.child(row().key("office-engine-actions").gap(8.0).center_y().children(update_btn).children(retry_btn));
@@ -107,4 +140,10 @@ pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, status: &EngineStatus, can_
     }
 
     body
+}
+
+/// Renders the lazy office engine status (download progress bar, verifying, starting, or fault + actions).
+#[inline]
+pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, status: &EngineStatus, can_update: bool) -> El {
+    view_inner(p, status, can_update, &status_ops::wire::<H>())
 }

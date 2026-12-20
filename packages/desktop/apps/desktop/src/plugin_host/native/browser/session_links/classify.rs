@@ -269,7 +269,7 @@ fn github_title(repo: &str, segments: &[&str]) -> String {
         (Some("discussions"), Some(n)) if all_digits(n) => format!("Discussion #{n} \u{00b7} {repo}"),
         (Some("actions"), Some("runs")) => format!("Actions run \u{00b7} {repo}"),
         (Some("actions"), _) => format!("Actions \u{00b7} {repo}"),
-        (Some("commit"), Some(sha)) if !sha.is_empty() => format!("Commit {} \u{00b7} {repo}", &sha[..sha.len().min(7)]),
+        (Some("commit"), Some(sha)) if !sha.is_empty() => format!("Commit {} \u{00b7} {repo}", &sha[..sha.floor_char_boundary(7)]),
         (Some("releases"), Some("tag")) if segments.get(4).is_some_and(|t| !t.is_empty()) => {
             format!("Release {} \u{00b7} {repo}", decode_uri_safe(segments[4]))
         }

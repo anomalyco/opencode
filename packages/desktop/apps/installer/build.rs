@@ -37,12 +37,12 @@ fn main() {
     let (icon, file_name) = if channel.as_deref() == Some("stable") {
         ("../desktop/assets/icon-prod/icon.ico", "opencode-setup.exe")
     } else {
-        ("../desktop/assets/icon.ico", "opencode-rune-setup.exe")
+        ("../desktop/assets/icon-dev/icon.ico", "opencode-dev-setup.exe")
     };
     let icon = dir.join(icon);
     let manifest = dir.join("setup.manifest");
     let description = format!("{title} Setup");
-    let resources = win_install::resources::Resources::new(&icon, &manifest, file_name, &version).names(&description, &title);
+    let resources = win_install::resources::Resources::new(&icon, &manifest, file_name, &version).names(&description, &title, win_install::PUBLISHER);
     if let Err(e) = win_install::resources::embed(&resources) {
         panic!("{e}");
     }

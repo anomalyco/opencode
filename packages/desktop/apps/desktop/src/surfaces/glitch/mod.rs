@@ -1,28 +1,29 @@
-//! Rewind (Settings › Developer, on by default): anything that just moved wrong. While it's on, Rune
+//! Rewind (Settings › Developer, off by default): anything that just moved wrong. While it's on, Rune
 //! records the last minute of the window's frames (`rune::rewind`): each keyed element's rect and
-//! opacity, never pixels. ⌘⇧⌥R freezes the window and lays the scrubber over it, with what moved
-//! in each frame outlined and the jumps marked on its track. Send writes the selected stretch as
-//! a folder (summary, motion trace, contact sheet) in the app's data folder and sends it to the
-//! open session as a message.
+//! opacity, never pixels. ⌘⇧⌥R enables recording if it is off, or freezes the window and lays the
+//! scrubber over it, with what moved in each frame outlined and the jumps marked on its track. Send
+//! writes the selected stretch as a folder (summary, motion trace, contact sheet) in the app's data
+//! folder and sends it to the open session as a message.
 
+mod split;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+mod story;
+
+use std::any::Any;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use opencode_kit::model::Message;
+use opencode_kernel::KernelBuilder;
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_kit::prompt::PathAttachment;
-use opencode_kit::prompt::Prompt;
-use rune::KeyEvent;
-use rune::rewind::{Keyed, Rewind, Scrub, Sent};
-use rune::{El, Tx};
+use opencode_kit::prompt::{PathAttachment, Prompt};
+use rune::rewind::{Clip, Rewind};
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+use rune::rewind::Scrub;
+use rune::{El, Key, KeyEvent, Tx};
 
 use crate::palette::Pal;
-use opencode_kit::model::Transcript;
-
-use crate::{App, Route, Source};
-
-#[cfg(not(target_arch = "wasm32"))]
-mod story;
+use crate::{App, Route};
 
 #[derive(Default)]
 enum State {
@@ -30,8 +31,12 @@ enum State {
     Detached,
     /// Attached to the window (`tx.record_rewind(Some(&rewind))`): recording frames.
     Recording { rewind: Rewind },
+    /// Attached and frozen while the `devtools` Wasm chunk loads (`clip` captured immediately so
+    /// zero glitch frames are lost while the chunk downloads).
+    Freezing { rewind: Rewind, clip: Arc<Clip> },
     /// Attached and frozen: scrubber overlays the window over the captured clip.
-    Scrubbing { rewind: Rewind, scrub: Box<Scrub> },
+    /// Type-erased `Box<Scrub>` so `Scrub` and its drop glue stay out of `main.wasm`.
+    Scrubbing { rewind: Rewind, scrub: Box<dyn Any> },
 }
 
 enum Event {
@@ -42,9 +47,11 @@ enum Event {
 
 enum Effect {
     Record(Option<Rewind>),
-    /// Only closing an open scrubber on detach needs a frame.
+    /// Only closing an open or loading scrubber on detach needs a frame.
     Redraw,
     BlurInputs,
+    EnsureLoaded,
+    CancelLoad,
 }
 
 impl State {
@@ -52,8 +59,12 @@ impl State {
         !matches!(self, Self::Detached)
     }
 
-    fn is_scrubbing(&self) -> bool {
-        matches!(self, Self::Scrubbing { .. })
+    fn is_frozen(&self) -> bool {
+        matches!(self, Self::Freezing { .. } | Self::Scrubbing { .. })
+    }
+
+    fn is_freezing(&self) -> bool {
+        matches!(self, Self::Freezing { .. })
     }
 
     fn step(&mut self, event: Event) -> Vec<Effect> {
@@ -68,25 +79,37 @@ impl State {
                 *self = Self::Detached;
                 vec![Effect::Record(None)]
             }
-            (Self::Scrubbing { mut scrub, .. }, Event::Setting(false)) => {
-                scrub.close();
+            (Self::Freezing { .. }, Event::Setting(false)) => {
+                *self = Self::Detached;
+                vec![Effect::Record(None), Effect::Redraw, Effect::CancelLoad]
+            }
+            (Self::Scrubbing { .. }, Event::Setting(false)) => {
                 *self = Self::Detached;
                 // Attaching shows nothing new; only closing an open scrubber needs a frame.
                 vec![Effect::Record(None), Effect::Redraw]
             }
             (Self::Recording { rewind }, Event::Freeze) => {
-                let mut scrub = Box::new(Scrub::default());
-                scrub.open(&rewind);
-                *self = Self::Scrubbing { rewind, scrub };
-                vec![Effect::BlurInputs]
+                let clip = rewind.freeze();
+                *self = Self::Freezing { rewind, clip };
+                vec![Effect::BlurInputs, Effect::EnsureLoaded]
             }
-            (Self::Scrubbing { rewind, mut scrub }, Event::Freeze) => {
-                scrub.open(&rewind);
-                *self = Self::Scrubbing { rewind, scrub };
-                vec![Effect::BlurInputs]
+            (Self::Freezing { rewind, clip }, Event::Freeze) => {
+                *self = Self::Freezing { rewind, clip };
+                vec![Effect::BlurInputs, Effect::EnsureLoaded]
             }
-            (Self::Scrubbing { rewind, mut scrub }, Event::Close) => {
-                scrub.close();
+            (Self::Scrubbing { rewind, .. }, Event::Freeze) => {
+                rewind.resume();
+                let clip = rewind.freeze();
+                *self = Self::Freezing { rewind, clip };
+                vec![Effect::BlurInputs, Effect::EnsureLoaded]
+            }
+            (Self::Freezing { rewind, .. }, Event::Close) => {
+                rewind.resume();
+                *self = Self::Recording { rewind };
+                vec![Effect::CancelLoad]
+            }
+            (Self::Scrubbing { rewind, .. }, Event::Close) => {
+                rewind.resume();
                 *self = Self::Recording { rewind };
                 Vec::new()
             }
@@ -101,9 +124,11 @@ impl State {
 #[derive(Default)]
 pub struct Glitch {
     state: State,
-    /// Closed fallback handed to `Scrub::view`'s lens only if a stale UI callback fires after close.
-    closed_scrub: Scrub,
+    /// Lazily allocated closed fallback (`Box<Scrub>`) handed to `Scrub::view`'s lens only if a
+    /// stale UI callback fires after close; stays `None` until the `devtools` chunk loads.
+    closed_scrub: Option<Box<dyn Any>>,
     /// Where the Dev › Rewind story's card sits (`story.rs`).
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub demo_y: f32,
 }
 
@@ -112,29 +137,77 @@ impl Glitch {
         self.state.is_attached()
     }
 
-    pub(super) fn is_scrubbing(&self) -> bool {
-        self.state.is_scrubbing()
+    pub(super) fn is_frozen(&self) -> bool {
+        self.state.is_frozen()
+    }
+
+    pub(super) fn is_freezing(&self) -> bool {
+        self.state.is_freezing()
     }
 
     pub(super) fn close_scrubber(&mut self) {
         self.state.step(Event::Close);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn scrub_mut(&mut self) -> Option<&mut Scrub> {
+    pub(super) fn attach_scrub(&mut self, open: fn(Arc<Clip>) -> Box<dyn Any>) -> bool {
+        let State::Freezing { rewind, clip } = std::mem::take(&mut self.state) else {
+            return false;
+        };
+        self.state = State::Scrubbing { rewind, scrub: open(clip) };
+        true
+    }
+
+    pub(super) fn active_scrub_any_mut(&mut self) -> Option<&mut dyn Any> {
         match &mut self.state {
-            State::Scrubbing { scrub, .. } => Some(scrub),
-            State::Detached | State::Recording { .. } => None,
+            State::Scrubbing { scrub, .. } => Some(scrub.as_mut()),
+            State::Detached | State::Recording { .. } | State::Freezing { .. } => None,
         }
     }
 
+    pub(super) fn scrub_parts_mut(&mut self) -> (Option<&mut dyn Any>, &mut Option<Box<dyn Any>>) {
+        let active = match &mut self.state {
+            State::Scrubbing { scrub, .. } => Some(scrub.as_mut()),
+            State::Detached | State::Recording { .. } | State::Freezing { .. } => None,
+        };
+        (active, &mut self.closed_scrub)
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+    pub(super) fn scrub_mut(&mut self) -> Option<&mut Scrub> {
+        self.active_scrub_any_mut()?.downcast_mut::<Scrub>()
+    }
+
     /// Approximate heap bytes retained by the attached [`Rewind`] tape (`0` when detached).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         match &self.state {
             State::Detached => 0,
-            State::Recording { rewind } | State::Scrubbing { rewind, .. } => rewind.bytes(),
+            State::Recording { rewind }
+            | State::Freezing { rewind, .. }
+            | State::Scrubbing { rewind, .. } => rewind.bytes(),
         }
     }
+}
+
+/// True when `glitch.split` has neither a freeze request nor a pending devtools split load.
+#[inline]
+pub(crate) fn split_is_idle(s: &App) -> bool {
+    !rune::Tracked::untracked(&s.diag.glitch).is_freezing() && !split::split_needs_poll(s)
+}
+
+/// Registers the live Rewind recorder poll and lazy `devtools` scrubber split loader.
+pub(crate) fn register(b: &mut KernelBuilder<App>) {
+    b.register_slot(&split::DEVTOOLS_SPLIT);
+    b.add_setup("glitch.split_waker", |s, w| {
+        s.kernel.slots.get_or_default_mut_untracked(&split::DEVTOOLS_SPLIT).set_waker(w);
+    });
+    b.schedule(crate::tick::stage::INGEST_LOCAL, "glitch.poll", |s, _, tx| poll(s, tx)).after("knobs.sync");
+    b.schedule(crate::tick::stage::INGEST_LOCAL, "glitch.split", |s, _, tx| split::poll(s, tx)).after("glitch.poll");
+}
+
+pub(super) fn close_scrubber_app(s: &mut App) {
+    s.diag.glitch.close_scrubber();
+    split::on_cancelled(s);
 }
 
 /// Attaches the recorder while the setting is on, and lets it go when it's turned off.
@@ -144,12 +217,17 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let mut redraw = false;
+    let mut cancel = false;
     for effect in s.diag.glitch.state.step(Event::Setting(want)) {
         match effect {
             Effect::Record(rewind) => tx.record_rewind(rewind.as_ref()),
             Effect::Redraw => redraw = true,
-            Effect::BlurInputs => {}
+            Effect::CancelLoad => cancel = true,
+            Effect::BlurInputs | Effect::EnsureLoaded => {}
         }
+    }
+    if cancel {
+        split::on_cancelled(s);
     }
     redraw
 }
@@ -158,53 +236,71 @@ fn is_chord(ev: &KeyEvent, tx: &Tx) -> bool {
     crate::keymap::Bind::Rewind.matches_tx(ev, tx)
 }
 
-/// ⌘⇧⌥R freezes the window (and closes the scrubber again); while it's open, it takes every key.
+/// ⌘⇧⌥R enables recording if it is off, or freezes the window (and closes the scrubber again); while it's open, it takes every key.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.diag.glitch.is_scrubbing() {
+    if s.diag.glitch.is_frozen() {
         if is_chord(ev, tx) {
-            s.diag.glitch.close_scrubber();
+            close_scrubber_app(s);
             return true;
         }
-        let outcome = match &mut s.diag.glitch.state {
-            State::Scrubbing { scrub, .. } => scrub.key(ev),
-            State::Detached | State::Recording { .. } => return false,
-        };
-        match outcome {
-            Keyed::Closed => s.diag.glitch.close_scrubber(),
-            Keyed::Send(sent) => send(s, sent, tx),
-            _ => {}
+        if s.diag.glitch.is_freezing() {
+            if ev.key == Key::Escape {
+                close_scrubber_app(s);
+                return true;
+            }
+            if split::is_failed(s) {
+                split::handle_failed_key(s, ev, tx);
+            }
+            return true;
         }
+        split::key_scrub(s, ev, tx);
         return true;
     }
-    if !is_chord(ev, tx) {
+    if crate::keys::is_bare_escape(ev, tx) || !is_chord(ev, tx) {
         return false;
     }
     if !s.diag.glitch.is_attached() {
-        crate::status_toast::say(s, "Rewind is off", "Turn on Rewind in Settings › Developer.");
+        if !s.settings.record_glitches {
+            s.change_settings(|st| st.record_glitches = true);
+        }
+        let _ = poll(s, tx);
+        crate::status_toast::say(
+            s,
+            "Rewind enabled",
+            format!(
+                "Recording the last minute of frames. Press {} again to freeze.",
+                crate::keymap::Bind::Rewind.label()
+            ),
+        );
         return true;
     }
-    freeze(s);
+    freeze_with_tx(s, Some(tx));
     true
 }
 
 /// Stops recording and opens the scrubber on the last frame.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn freeze(s: &mut App) {
+    freeze_with_tx(s, None);
+}
+
+fn freeze_with_tx(s: &mut App, tx: Option<&mut Tx>) {
     if !s.diag.glitch.is_attached() {
         return;
     }
+    let mut ensure = false;
     for effect in s.diag.glitch.state.step(Event::Freeze) {
-        if let Effect::BlurInputs = effect {
-            s.composer.focused = false;
-            s.search.focused = false;
+        match effect {
+            Effect::BlurInputs => {
+                s.composer.focused = false;
+                s.search.focused = false;
+            }
+            Effect::EnsureLoaded => ensure = true,
+            Effect::Record(_) | Effect::Redraw | Effect::CancelLoad => {}
         }
     }
-}
-
-fn scrub_lens(s: &mut App) -> &mut Scrub {
-    let g = &mut *s.diag.glitch;
-    match &mut g.state {
-        State::Scrubbing { scrub, .. } => scrub,
-        State::Detached | State::Recording { .. } => &mut g.closed_scrub,
+    if ensure {
+        split::ensure_loaded(s, tx);
     }
 }
 
@@ -212,7 +308,8 @@ fn scrub_lens(s: &mut App) -> &mut Scrub {
 /// the same way either way, so nothing in it changes path when the scrubber opens.
 pub fn wrap(s: &App, app: El) -> El {
     let (scale, overlay) = match &s.diag.glitch.state {
-        State::Scrubbing { scrub, .. } => (0.0, scrub.view(scrub_lens, send)),
+        State::Scrubbing { scrub, .. } => (0.0, split::view_scrub(s, scrub.as_ref())),
+        State::Freezing { .. } => (0.0, split::render_loading_overlay(s)),
         State::Detached | State::Recording { .. } => (1.0, rune::el()),
     };
     rune::el()
@@ -223,16 +320,8 @@ pub fn wrap(s: &App, app: El) -> El {
         .child(overlay)
 }
 
-/// Where a bundle goes: `<data dir>/rune-opencode/glitches/<ms>`, or the temp folder in tests
-/// and headless runs.
-#[cfg(not(target_arch = "wasm32"))]
-fn bundle_dir(s: &App) -> PathBuf {
-    let base = if s.persists() { crate::dirs::data() } else { None };
-    base.unwrap_or_else(|| std::env::temp_dir().join("rune-opencode")).join("glitches").join(crate::wall_ms().to_string())
-}
-
 /// The session the bundle goes to: the open one, or the last tab from Home.
-fn target(s: &App) -> Option<String> {
+pub(super) fn target(s: &App) -> Option<String> {
     match &*s.route {
         Route::Session { id, .. } => Some(id.clone()),
         _ => s.tabs.iter().rev().find(|t| !t.is_draft()).map(|t| t.id.clone()),
@@ -259,78 +348,8 @@ pub fn prompt(bundle: &rune::rewind::Bundle) -> Prompt {
     }
 }
 
-/// On the web there is no local filesystem for path attachments: build the rewind summary in
-/// memory from the clip's recorded stretch, jumps and moved elements and send it as the prompt.
-#[cfg(target_arch = "wasm32")]
-fn web_prompt(sent: &Sent) -> Prompt {
-    use std::fmt::Write as _;
-    let clip = sent.clip();
-    let end = sent.frames().end.min(clip.len());
-    let range = sent.frames().start.min(end.saturating_sub(1))..end.max(1).min(clip.len());
-    let (vw, vh) = clip.viewport();
-    let dt = if range.end > range.start { (clip.time(range.end - 1) - clip.time(range.start)).max(0.0) } else { 0.0 };
-    let mut out = String::new();
-    let note = sent.note().trim();
-    if !note.is_empty() {
-        let _ = writeln!(out, "{note}\n");
-    }
-    let _ = writeln!(out, "## Rewind ({:.0}×{:.0} pt, frames {}..{}, {:.2}s)", vw, vh, range.start, range.end, dt);
-    let jumps: Vec<usize> = range.clone().filter(|&k| clip.has_jump(k)).collect();
-    if !jumps.is_empty() {
-        let list: Vec<String> = jumps.iter().take(12).map(usize::to_string).collect();
-        let _ = writeln!(out, "- Jumps at frames: {}", list.join(", "));
-    }
-    let mut moved: Vec<(f32, usize, String)> = range
-        .flat_map(|k| clip.changes(k).into_iter().map(move |c| (c.distance(), k, c.label())))
-        .collect();
-    moved.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, k, label) in moved.into_iter().take(12) {
-        let _ = writeln!(out, "- frame {k}: {label}");
-    }
-    let summary = out.trim_end().to_owned();
-    Prompt {
-        id: Some(opencode_kit::client::message_id()),
-        text: summary.clone(),
-        display_text: Some(summary),
-        ..Default::default()
-    }
-}
-
-fn send(s: &mut App, sent: Sent, _: &mut Tx) {
-    let Some(session) = target(s) else {
-        crate::status_toast::say(s, "Open a session to send to", "The rewind stays open until you send it.");
-        return;
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let prompt = {
-        let bundle = match sent.write(&bundle_dir(s)) {
-            Ok(b) => b,
-            Err(e) => return crate::status_toast::fail(s, "Couldn't save the rewind", e.to_string()),
-        };
-        prompt(&bundle)
-    };
-    #[cfg(target_arch = "wasm32")]
-    let prompt = web_prompt(&sent);
-    let local = prompt.id.clone().unwrap_or_default();
-    let display = prompt.display_text.clone().unwrap_or_default();
-    if matches!(*s.source, Source::Live { .. }) {
-        let busy = s.busy(&session);
-        let w = s.send_write(&session, prompt);
-        if !s.write(w) {
-            return;
-        }
-        if busy {
-            // The server's inbox echo shows it where it waits.
-            return close(s, &session);
-        }
-    }
-    let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript::new(session.clone(), vec![]));
-    t.messages.push(Message::User { id: local, text: display.into() });
-    close(s, &session);
-}
-
-fn close(s: &mut App, session: &str) {
-    s.diag.glitch.close_scrubber();
+pub(super) fn close(s: &mut App, session: &str) {
+    close_scrubber_app(s);
     let title = s.sessions.iter().find(|i| i.id == session).map(|i| i.title.clone()).filter(|t| !t.is_empty());
     *s.diag.status = format!("Sent to {}", title.as_deref().unwrap_or("the session"));
 }

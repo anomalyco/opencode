@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::{AssetJson, DEFAULT, GENERATION, Head, Info, LIST, Tokens};
+use super::{AssetJson, DEFAULT, GENERATION, Head, Info, LIST, ThemeSource, Tokens};
 
 const THEMES_URL: &str = "themes.json";
 /// Upper bound on fetched `themes.json` bytes (~332 KiB in practice).
@@ -164,14 +164,14 @@ pub(super) fn initial_desktop() -> Vec<Arc<Info>> {
     std::iter::once(Arc::new(Info {
         id: DEFAULT.into(),
         name: "OpenCode".into(),
-        plugin_owned: false,
+        source: ThemeSource::Bundled,
         tokens: default_oc2_tokens(),
     }))
     .chain(BUNDLED_HEADERS.iter().map(|&(id, name)| {
         Arc::new(Info {
             id: id.into(),
             name: name.into(),
-            plugin_owned: false,
+            source: ThemeSource::Bundled,
             tokens: Tokens::Pending,
         })
     }))
@@ -226,9 +226,10 @@ pub(super) fn retry_load() {
 }
 
 fn spawn_fetch() {
-    let started = rune::task::spawn_background("web-themes", || {
+    let started = opencode_kit::async_task::spawn_async_background("web-themes", async move {
         let fetched = opencode_kit::client::Server::anonymous("")
             .get_bytes_with_limit(THEMES_URL, MAX_THEMES_JSON_BYTES)
+            .await
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| {
@@ -315,7 +316,7 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
         std::iter::once(Arc::new(Info {
             id: DEFAULT.into(),
             name: "OpenCode".into(),
-            plugin_owned: false,
+            source: ThemeSource::Bundled,
             tokens: default,
         }))
         .chain(
@@ -325,7 +326,7 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
                     Arc::new(Info {
                         id: h.id,
                         name: h.name,
-                        plugin_owned: false,
+                        source: ThemeSource::Bundled,
                         tokens: asset(range),
                     })
                 }),

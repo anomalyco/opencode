@@ -97,6 +97,16 @@ impl Boot {
         matches!(self, Self::Started { .. })
     }
 
+    /// True once higher-priority plugin folders (`--plugin-dir`, overrides, installed) finished scanning.
+    pub fn folders_read(&self) -> bool {
+        matches!(self, Self::Started { folders: Folders::Read, .. })
+    }
+
+    /// True while any higher-priority (non-`Tier::Package`) plugin still awaits deferred adoption.
+    pub fn has_higher_priority_later(&self) -> bool {
+        self.later().iter().any(|f| f.tier != crate::sources::Tier::Package)
+    }
+
     pub fn later(&self) -> LaterRef<'_> {
         match self {
             Self::Unstarted => LaterRef(None),

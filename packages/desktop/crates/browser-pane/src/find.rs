@@ -115,20 +115,8 @@ impl crate::BrowserHost {
 
     /// Plain-language reason why no live engine can serve requests right now, if any.
     pub fn engine_unavailable_error(&self) -> Option<String> {
-        const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-            Some(channel) => matches!(channel.as_bytes(), b"stable"),
-            None => false,
-        };
-        const UNSUPPORTED_MSG: &str = if STABLE {
-            "The browser isn't available on this platform yet in OpenCode"
-        } else {
-            "The browser isn't available on this platform yet in OpenCode (Rune)"
-        };
-        const NOT_INSTALLED_MSG: &str = if STABLE {
-            "Browser engine isn't installed yet in OpenCode"
-        } else {
-            "Browser engine isn't installed yet in OpenCode (Rune)"
-        };
+        const UNSUPPORTED_MSG: &str = "The browser isn't available on this platform yet in OpenCode";
+        const NOT_INSTALLED_MSG: &str = "Browser engine isn't installed yet in OpenCode";
         match self.status() {
             EngineStatus::Ready => None,
             EngineStatus::Unsupported => Some(UNSUPPORTED_MSG.to_owned()),

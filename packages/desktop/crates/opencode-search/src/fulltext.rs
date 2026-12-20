@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::SearchFold;
 
 /// What a row matched in: weighs it (`better-search.md` 4.4, tier 2).
@@ -17,6 +18,7 @@ pub enum Kind {
     Tool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Kind {
     fn weight(self) -> i32 {
         match self {
@@ -30,6 +32,7 @@ impl Kind {
 }
 
 /// One row the storage lane returned, with its text as stored.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub session: String,
@@ -44,12 +47,14 @@ pub struct Hit {
 }
 
 /// A ranked row: its index in the hits, and how many more of its session's rows it stands for.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ranked {
     pub hit: usize,
     pub more: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn recency(now_ms: i64, updated_ms: i64) -> i32 {
     const HOUR: i64 = 3_600_000;
     match now_ms.saturating_sub(updated_ms) {
@@ -61,20 +66,80 @@ fn recency(now_ms: i64, updated_ms: i64) -> i32 {
     }
 }
 
-/// The query, folded as each surface folds it, in one phrase.
-fn phrase(query: &str) -> (SearchFold, String) {
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let mode = SearchFold::for_query(query.trim());
-    (mode, mode.fold(&words.join(" ")))
+/// The query, folded once as each surface folds it, in one phrase.
+#[cfg(not(target_arch = "wasm32"))]
+struct PreparedQuery {
+    mode: SearchFold,
+    needle: String,
 }
 
-pub fn score(hit: &Hit, query: &str, now_ms: i64) -> i32 {
-    let (mode, needle) = phrase(query);
+#[cfg(not(target_arch = "wasm32"))]
+impl PreparedQuery {
+    fn new(query: &str) -> Self {
+        let trimmed = query.trim();
+        let mode = SearchFold::for_query(trimmed);
+        if trimmed.is_empty() {
+            return Self {
+                mode,
+                needle: String::new(),
+            };
+        }
+        let mut joined = String::with_capacity(trimmed.len());
+        for (i, word) in trimmed.split_whitespace().enumerate() {
+            if i > 0 {
+                joined.push(' ');
+            }
+            joined.push_str(word);
+        }
+        let needle = if joined.is_ascii() {
+            joined.make_ascii_lowercase();
+            joined
+        } else {
+            mode.fold(&joined)
+        };
+        Self { mode, needle }
+    }
+}
+
+/// First byte offset `at` in `from..max_start_excl` where `hay[at..]` starts with `pat`,
+/// ignoring ASCII case. Caller ensures `hay` is ASCII and `pat` was produced by `SearchFold::fold`
+/// (so it contains no uppercase ASCII bytes).
+#[cfg(not(target_arch = "wasm32"))]
+fn find_ascii_ci(hay: &[u8], pat: &[u8], mut from: usize, max_start_excl: usize) -> Option<usize> {
+    if !pat.is_ascii() || pat.len() > hay.len() {
+        return None;
+    }
+    let (&first, tail) = pat.split_first()?;
+    let upper = first.to_ascii_uppercase();
+    let end = max_start_excl.min(hay.len() - tail.len());
+    while from < end {
+        let rel = memchr::memchr2(first, upper, &hay[from..end])?;
+        let at = from + rel;
+        if hay[at + 1..at + pat.len()].eq_ignore_ascii_case(tail) {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn contains_folded(mode: SearchFold, text: &str, needle: &str) -> bool {
+    if text.is_ascii() {
+        needle.is_empty()
+            || find_ascii_ci(text.as_bytes(), needle.as_bytes(), 0, text.len()).is_some()
+    } else {
+        mode.fold(text).contains(needle)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn score_prepared(hit: &Hit, query: &PreparedQuery, now_ms: i64) -> i32 {
     let mut score = hit.kind.weight() + recency(now_ms, hit.updated_ms);
-    if !needle.is_empty() {
-        if mode.fold(&hit.title).contains(&needle) {
+    if !query.needle.is_empty() {
+        if contains_folded(query.mode, &hit.title, &query.needle) {
             score += 6_000;
-        } else if mode.fold(&hit.body).contains(&needle) {
+        } else if contains_folded(query.mode, &hit.body, &query.needle) {
             score += 3_000;
         }
     }
@@ -84,10 +149,24 @@ pub fn score(hit: &Hit, query: &str, now_ms: i64) -> i32 {
     score
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn score(hit: &Hit, query: &str, now_ms: i64) -> i32 {
+    score_prepared(hit, &PreparedQuery::new(query), now_ms)
+}
+
 /// Best first, at most `per_session` rows a session (its best ones); the last row kept for a
 /// session counts the ones left out. Ties go to the newer row, then the session id, then the entity.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn rank(hits: &[Hit], query: &str, now_ms: i64, per_session: usize) -> Vec<Ranked> {
-    let mut order: Vec<(i32, usize)> = hits.iter().enumerate().map(|(i, h)| (score(h, query, now_ms), i)).collect();
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let prepared = PreparedQuery::new(query);
+    let mut order: Vec<(i32, usize)> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (score_prepared(h, &prepared, now_ms), i))
+        .collect();
     order.sort_unstable_by(|(sa, a), (sb, b)| {
         let (ha, hb) = (&hits[*a], &hits[*b]);
         sb.cmp(sa).then(hb.updated_ms.cmp(&ha.updated_ms)).then_with(|| ha.session.cmp(&hb.session)).then_with(|| ha.entity.cmp(&hb.entity))
@@ -119,22 +198,118 @@ pub struct Snippet {
 
 /// About `width` characters of `body` around the query's first match: a third before it, the
 /// rest after. `None` when no word of the query is in it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn snippet(body: &str, query: &str, width: usize) -> Option<Snippet> {
-    let mode = SearchFold::for_query(query.trim());
+    let trimmed = query.trim();
+    if body.is_empty() || trimmed.is_empty() {
+        return None;
+    }
+    let mode = SearchFold::for_query(trimmed);
+    let (start, end, marks) = if body.is_ascii() {
+        snippet_ascii(body.as_bytes(), trimmed, mode, width)?
+    } else {
+        snippet_unicode(body, trimmed, mode, width)?
+    };
+    Some(finish_snippet(body, start, end, marks))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn snippet_ascii(
+    bytes: &[u8],
+    query: &str,
+    mode: SearchFold,
+    width: usize,
+) -> Option<(usize, usize, Vec<Range<usize>>)> {
+    let mut first_start: Option<usize> = None;
+    let mut needles: Vec<(String, usize)> = Vec::new();
+    for word in query.split_whitespace() {
+        let needle = mode.fold(word);
+        if needle.is_empty() || !needle.is_ascii() {
+            continue;
+        }
+        let limit = first_start.map_or(bytes.len(), |fs| fs.saturating_add(width));
+        let Some(at) = find_ascii_ci(bytes, needle.as_bytes(), 0, limit) else {
+            continue;
+        };
+        first_start = Some(first_start.map_or(at, |fs| fs.min(at)));
+        needles.push((needle, at));
+    }
+    let first_start = first_start?;
+    let start = first_start.saturating_sub(width / 3);
+    let end = start.saturating_add(width).min(bytes.len());
+    let mut marks = Vec::new();
+    for (needle, mut at) in needles {
+        while at < end {
+            let match_end = at + needle.len();
+            marks.push(at - start..match_end.min(end) - start);
+            let Some(next) = find_ascii_ci(bytes, needle.as_bytes(), match_end, end) else {
+                break;
+            };
+            at = next;
+        }
+    }
+    Some((start, end, marks))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn snippet_unicode(
+    body: &str,
+    query: &str,
+    mode: SearchFold,
+    width: usize,
+) -> Option<(usize, usize, Vec<Range<usize>>)> {
     let hay = mode.fold_with_map(body);
-    let mut marks: Vec<Range<usize>> = Vec::new();
+    let hay_text = hay.text();
+    let mut first_start: Option<usize> = None;
+    let mut needles: Vec<(String, usize, Range<usize>)> = Vec::new();
     for word in query.split_whitespace() {
         let needle = mode.fold(word);
         if needle.is_empty() {
             continue;
         }
-        let mut from = 0;
-        while let Some(at) = hay.text()[from..].find(&needle) {
-            let at = from + at;
-            marks.extend(hay.source_range(at..at + needle.len()));
-            from = at + needle.len();
+        let Some(at) = hay_text.find(&needle) else {
+            continue;
+        };
+        let Some(range) = hay.source_range(at..at + needle.len()) else {
+            continue;
+        };
+        first_start = Some(first_start.map_or(range.start, |fs| fs.min(range.start)));
+        needles.push((needle, at, range));
+    }
+    let first_start = first_start?;
+    // Step at most `width / 3` chars backward and `width` chars forward instead of indexing `body`.
+    let start = match (width / 3).checked_sub(1) {
+        Some(skip) => body[..first_start]
+            .char_indices()
+            .rev()
+            .nth(skip)
+            .map_or(0, |(i, _)| i),
+        None => first_start,
+    };
+    let end = body[start..]
+        .char_indices()
+        .nth(width)
+        .map_or(body.len(), |(i, _)| start + i);
+    let mut marks = Vec::new();
+    for (needle, mut at, mut range) in needles {
+        while range.start < end {
+            marks.push(range.start - start..range.end.min(end) - start);
+            let from = at + needle.len();
+            let Some(rel) = hay_text[from..].find(&needle) else {
+                break;
+            };
+            at = from + rel;
+            let Some(next_range) = hay.source_range(at..at + needle.len()) else {
+                break;
+            };
+            range = next_range;
         }
     }
+    Some((start, end, marks))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_snippet(body: &str, start: usize, end: usize, mut marks: Vec<Range<usize>>) -> Snippet {
     // Equal `(start, end)` keys are identical ranges, so the unstable sort is exact.
     marks.sort_unstable_by_key(|r| (r.start, r.end));
     marks.dedup_by(|b, a| {
@@ -145,18 +320,17 @@ pub fn snippet(body: &str, query: &str, width: usize) -> Option<Snippet> {
             false
         }
     });
-    let first = marks.first()?.clone();
-    let chars: Vec<usize> = body.char_indices().map(|(i, _)| i).chain(std::iter::once(body.len())).collect();
-    let at = chars.partition_point(|&i| i < first.start);
-    let lead = width / 3;
-    let start_char = at.saturating_sub(lead);
-    let end_char = (start_char + width).min(chars.len() - 1);
-    let (start, end) = (chars[start_char], chars[end_char]);
-    let text: String = body[start..end].chars().map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }).collect();
-    let marks = marks
-        .into_iter()
-        .filter(|r| r.start < end && r.end > start)
-        .map(|r| r.start.max(start) - start..r.end.min(end) - start)
-        .collect();
-    Some(Snippet { text, marks, cut_before: start > 0, cut_after: end < body.len() })
+    let mut text = String::with_capacity(end - start);
+    for c in body[start..end].chars() {
+        text.push(match c {
+            '\n' | '\r' | '\t' => ' ',
+            _ => c,
+        });
+    }
+    Snippet {
+        text,
+        marks,
+        cut_before: start > 0,
+        cut_after: end < body.len(),
+    }
 }

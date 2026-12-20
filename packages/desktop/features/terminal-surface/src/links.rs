@@ -7,7 +7,7 @@
 //! | `https://…`, `http://…`, `file://…` (balanced brackets kept, trailing punctuation dropped) | The address |
 //! | `src/a.rs:12:5`, `src/a.rs:12`, `src\a.ts(12,5)`, `File "a.py", line 9`, a bare `src/a.rs` | The file in the side viewer at that line, resolved against the shell's folder |
 
-use rune::Tx;
+use rune::{KeyPlatform, Mods, Tx};
 use terminal::{CellFlags, TerminalSnapshot};
 
 use crate::TerminalSurfaceHost;
@@ -38,7 +38,11 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
     while rows[last].wrapped && last + 1 < rows.len() {
         last += 1;
     }
-    let cap: usize = rows[first..=last].iter().map(|row_data| row_data.cells.len()).sum();
+    let cols = usize::from(snap.cols);
+    let cap: usize = rows[first..=last]
+        .iter()
+        .map(|row_data| if row_data.wrapped { row_data.cells.len().max(cols) } else { row_data.cells.len() })
+        .sum();
     let (mut text, mut cells, mut at, mut last_char_byte) = (String::with_capacity(cap), Vec::with_capacity(cap), None, 0usize);
     for (ri, row_data) in rows.iter().enumerate().take(last + 1).skip(first) {
         for (ci, cell) in row_data.cells.iter().enumerate() {
@@ -76,6 +80,17 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
                 }
             }
         }
+        if row_data.wrapped && row_data.cells.len() < cols {
+            for ci in row_data.cells.len()..cols {
+                let here = (ci as u16, ri as u16);
+                if here == (col, row) {
+                    at = Some(text.len());
+                }
+                last_char_byte = text.len();
+                text.push(' ');
+                cells.push(here);
+            }
+        }
     }
     Some(Line { text, cells, at: at? })
 }
@@ -105,28 +120,20 @@ fn cell_is_plain_stop(snap: &TerminalSnapshot, col: u16, row: u16) -> bool {
     }
 }
 
-/// Returns `row_data.text` directly when `row` is a single non-wrapped row whose cells map 1:1
-/// (1 ASCII byte == 1 display column, width 1) with zero wide/spacer/multi-codepoint clusters.
+/// Returns `row_data.text` directly in O(1) when `row` is a single non-wrapped row whose cells
+/// map 1:1 (1 ASCII byte == 1 display column, width 1) with zero wide/spacer/multi-codepoint clusters.
+#[inline]
 fn single_row_ascii_text(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<&str> {
     let rows = &snap.screen_rows;
     let r = usize::from(row);
     let row_data = rows.get(r)?;
-    if usize::from(col) >= row_data.cells.len() {
+    if !row_data.ascii_1to1 || usize::from(col) >= row_data.cells.len() {
         return None;
     }
     if (r > 0 && rows[r - 1].wrapped) || (row_data.wrapped && r + 1 < rows.len()) {
         return None;
     }
-    if row_data.text.len() != row_data.cells.len() || !row_data.text.is_ascii() {
-        return None;
-    }
-    let simple = row_data.cells.iter().all(|cell| {
-        !cell.flags.contains(CellFlags::WIDE_SPACER_TAIL)
-            && !cell.flags.contains(CellFlags::WIDE)
-            && cell.width <= 1
-            && cell.grapheme.slice_range().is_none()
-    });
-    simple.then_some(row_data.text.as_str())
+    Some(&*row_data.text)
 }
 
 /// The byte range inside `text` covered by a URL or file reference within `text[start..end]`.
@@ -491,6 +498,12 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether `mods` holds the primary link-follow modifier for `platform`: `⌘` on macOS
+/// (excluding `Ctrl`, since `Mods::cmd` is `logo || ctrl` on `wasm32`), else `Ctrl`.
+pub(crate) fn primary_link_mod(mods: Mods, platform: KeyPlatform) -> bool {
+    if platform == KeyPlatform::Mac { mods.cmd && !mods.ctrl } else { mods.ctrl }
+}
+
 /// Ctrl+click (⌘-click) or Shift+click at (`col`, `row`) of terminal `tid`: opens the cell's OSC 8
 /// link (with confirmation when the target differs from the visible text or uses a non-web scheme),
 /// else what [`at`] finds (plain URLs for Shift+click; URLs and file references for Ctrl/⌘-click).
@@ -505,12 +518,22 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
             .get(usize::from(row))
             .and_then(|r| r.cells.get(usize::from(col)))
             .is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK));
-        let osc8 = linked.then(|| t.session.hyperlink_at(col, row)).flatten();
+        let osc8 = linked
+            .then(|| {
+                snap.hyperlink_at(col, row).map(str::to_owned).or_else(|| {
+                    snap.hyperlinks
+                        .as_ref()
+                        .is_some_and(|h| h.truncated)
+                        .then(|| t.session.hyperlink_at(col, row))
+                        .flatten()
+                })
+            })
+            .flatten();
         let osc8_visible = osc8.as_ref().map(|_| {
             let Some(row_data) = snap.screen_rows.get(usize::from(row)) else {
                 return String::new();
             };
-            let cells = row_data.cells.as_slice();
+            let cells = &*row_data.cells;
             let mut a = usize::from(col);
             while a > 0 && cells.get(a - 1).is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK)) {
                 a -= 1;
@@ -535,7 +558,7 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
     };
     let sid = wk.split_once('\0').map_or("", |(_, s)| s).to_owned();
     let mods = tx.mods();
-    let primary = if cfg!(target_os = "macos") { mods.cmd } else { mods.ctrl };
+    let primary = primary_link_mod(mods, tx.key_platform());
     let shift = mods.shift;
     let shift_only = shift && !primary;
     if let Some(url) = osc8 {
@@ -551,14 +574,14 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
         let is_file = url.trim().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
         if is_file {
             if browser_policy::osc8_needs_confirm(&visible, &url) {
-                crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+                crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             } else {
                 host.open_link(&sid, &url, tx);
             }
             return;
         }
         if browser_policy::osc8_needs_confirm(&visible, &url) {
-            crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+            crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             return;
         }
         host.open_web_link(&sid, &url, shift, tx);

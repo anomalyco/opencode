@@ -7,7 +7,7 @@ use rune::{Tx, WakeKey};
 /// Tolerance (seconds) within which an armed wake is treated as due in `watch::poll_watched`,
 /// shared with `drip::WAKE_MARGIN` so boundary, hold, and drain wakes land on or after their
 /// target threshold on the first poll.
-pub(crate) const EARLY_WAKE_GUARD: f64 = 1e-4;
+pub const EARLY_WAKE_GUARD: f64 = 1e-4;
 
 /// Domain-prefixed even `WakeKey` allocator (LSB `0`, disjoint from `cold_pack`'s odd keys and
 /// static ASCII keys) so multiple `Hold` instances in one runtime never collide.

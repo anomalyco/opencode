@@ -30,7 +30,9 @@ mod store;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::Attachment;
@@ -255,6 +257,7 @@ pub(super) struct ResidencyClock {
     residency: Cell<Residency>,
     last_active: Cell<u64>,
     frame: Cell<u64>,
+    frame_armed: Cell<bool>,
 }
 
 impl ResidencyClock {
@@ -274,14 +277,27 @@ impl ResidencyClock {
         let mut r = self.residency.get();
         let _ = step_residency(&mut r, ResidencyEvent::BeginFrame);
         self.residency.set(r);
-        self.frame.set(self.frame.get().wrapping_add(1).max(1));
+        self.frame_armed.set(true);
         self.last_active.set(next_tick());
+    }
+
+    /// Advances the render-frame epoch once per armed active frame on first media touch so
+    /// non-timeline view passes do not age out in-flight decodes. Returns `0` while `Parked`.
+    pub(super) fn touch_frame(&self) -> u64 {
+        if self.is_parked() { return 0; }
+        if self.frame_armed.replace(false) {
+            self.frame.set(self.frame.get().wrapping_add(1).max(1));
+        }
+        self.frame.get()
     }
 
     pub(super) fn park(&self) -> bool {
         let mut r = self.residency.get();
         let trim = step_residency(&mut r, ResidencyEvent::Park) == ResidencyEffect::ParkTrim;
-        if trim { self.residency.set(r); }
+        if trim {
+            self.residency.set(r);
+            self.frame_armed.set(false);
+        }
         trim
     }
 }
@@ -315,22 +331,57 @@ impl<'a> ViewingPin<'a> {
     pub(in crate::images) fn md(self) -> Option<(Option<&'a str>, &'a str)> { match self { Self::Markdown { directory, src } => Some((directory, src)), _ => None } }
 
     fn with_attachments(self, attachments: &'a [Attachment]) -> Pin<'a> {
-        self.set(attachments, None, None)
+        self.set(attachments, None::<&FxHashSet<String>>, None::<&FxHashSet<(usize, usize)>>)
     }
 
-    fn with_attachments_and_refs(self, attachments: &'a [Attachment], ref_hashes: &'a HashSet<String>) -> Pin<'a> {
-        self.set(attachments, (!ref_hashes.is_empty()).then_some(ref_hashes), None)
+    fn with_attachments_and_refs<S: BuildHasher>(
+        self,
+        attachments: &'a [Attachment],
+        ref_hashes: &'a HashSet<String, S>,
+    ) -> Pin<'a> {
+        self.set(
+            attachments,
+            (!ref_hashes.is_empty()).then_some(ref_hashes),
+            None::<&FxHashSet<(usize, usize)>>,
+        )
     }
 
-    pub(super) fn set(self, attachments: &'a [Attachment], ref_hashes: Option<&'a HashSet<String>>, inline_keys: Option<&'a HashSet<(usize, usize)>>) -> Pin<'a> {
+    pub(super) fn set<S1: BuildHasher, S2: BuildHasher>(
+        self,
+        attachments: &'a [Attachment],
+        ref_hashes: Option<&'a HashSet<String, S1>>,
+        inline_keys: Option<&'a HashSet<(usize, usize), S2>>,
+    ) -> Pin<'a> {
         if attachments.is_empty() && ref_hashes.is_none() && inline_keys.is_none() { return self.pin(); }
         let (inline, ref_hash) = match self {
             Self::Inline(k) => (Some(k), None),
             Self::Ref(r) => (None, Some(r)),
             Self::None | Self::Markdown { .. } => (None, None),
         };
-        Pin::Set { inline, ref_hash, attachments, ref_hashes, inline_keys }
+        Pin::Set {
+            inline,
+            ref_hash,
+            attachments,
+            ref_hashes: ref_hashes.map(|s| s as &'a dyn RefHashSet),
+            inline_keys: inline_keys.map(|s| s as &'a dyn InlineKeySet),
+        }
     }
+}
+
+pub(crate) trait RefHashSet {
+    fn contains_ref(&self, hash: &str) -> bool;
+}
+
+impl<S: BuildHasher> RefHashSet for HashSet<String, S> {
+    fn contains_ref(&self, hash: &str) -> bool { self.contains(hash) }
+}
+
+pub(crate) trait InlineKeySet {
+    fn contains_inline(&self, key: (usize, usize)) -> bool;
+}
+
+impl<S: BuildHasher> InlineKeySet for HashSet<(usize, usize), S> {
+    fn contains_inline(&self, key: (usize, usize)) -> bool { self.contains(&key) }
 }
 
 /// Entries protected from pixel or encoded-byte eviction (insert, lightbox, composer, active tab).
@@ -343,8 +394,8 @@ pub(crate) enum Pin<'a> {
         inline: Option<(usize, usize)>,
         ref_hash: Option<&'a str>,
         attachments: &'a [Attachment],
-        ref_hashes: Option<&'a HashSet<String>>,
-        inline_keys: Option<&'a HashSet<(usize, usize)>>,
+        ref_hashes: Option<&'a dyn RefHashSet>,
+        inline_keys: Option<&'a dyn InlineKeySet>,
     },
 }
 
@@ -354,7 +405,7 @@ impl Pin<'_> {
             Self::Inline(pk) => pk == key,
             Self::Set { inline, attachments, inline_keys, .. } => {
                 inline == Some(key)
-                    || inline_keys.is_some_and(|keys| keys.contains(&key))
+                    || inline_keys.is_some_and(|keys| keys.contains_inline(key))
                     || attachments.iter().any(|f| f.media.is_none() && (f.bytes.as_ptr().addr(), f.bytes.len()) == key)
             }
             Self::None | Self::Ref(_) => false,
@@ -366,7 +417,7 @@ impl Pin<'_> {
             Self::Ref(pr) => pr == hash,
             Self::Set { ref_hash, attachments, ref_hashes, .. } => {
                 ref_hash == Some(hash)
-                    || ref_hashes.is_some_and(|hashes| hashes.contains(hash))
+                    || ref_hashes.is_some_and(|hashes| hashes.contains_ref(hash))
                     || attachments.iter().any(|f| f.media.as_deref() == Some(hash))
             }
             Self::None | Self::Inline(_) => false,
@@ -398,6 +449,7 @@ pub(super) struct StoreSlot {
     pub(super) ref_sizes: RefCell<FxHashMap<String, [u32; 2]>>,
     pub(super) shas: RefCell<FxHashMap<rune::ImageId, String>>,
     pub(super) media_state: Arc<Mutex<FxHashMap<String, Fetched>>>,
+    pub(super) media_version: Arc<AtomicU64>,
     pub(super) markdown: Rc<MdStore>,
 }
 

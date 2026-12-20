@@ -88,7 +88,7 @@ pub(crate) fn clip_popup_blit(
 ///
 /// Prefers `content_rect` (which strips GPU alignment/capture padding), falling back to
 /// `visible_rect`, and finally the full texture dimensions.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn popup_source_rect(
     info: &cef::AcceleratedPaintInfo,
     tex_w: u32,
@@ -456,6 +456,21 @@ enum CpuPopupPaint {
     Frame(BgraFrame, DirtySet),
 }
 
+/// Blends one premultiplied BGRA pixel row over `dst` (fast-pathing opaque and transparent pixels).
+pub(crate) fn blend_bgra_premul_row(dst: &mut [u8], src: &[u8]) {
+    for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let sa = sp[3];
+        if sa == 255 {
+            dp.copy_from_slice(sp);
+        } else if sa != 0 {
+            let inv = u16::from(255 - sa);
+            for i in 0..4 {
+                dp[i] = sp[i].saturating_add(((u16::from(dp[i]) * inv + 127) / 255) as u8);
+            }
+        }
+    }
+}
+
 /// Premultiplied BGRA src-over composite over `blit` (fast-pathing opaque and transparent pixels).
 fn blend_bgra_premul(
     dst: &mut [u8],
@@ -484,19 +499,7 @@ fn blend_bgra_premul(
     for row in 0..(blit.height as usize) {
         let s_off = (blit.src_y as usize + row) * src_stride + (blit.src_x as usize) * 4;
         let d_off = (blit.dst_y as usize + row) * dst_stride + (blit.dst_x as usize) * 4;
-        let s_row = &src[s_off..s_off + row_bytes];
-        let d_row = &mut dst[d_off..d_off + row_bytes];
-        for (sp, dp) in s_row.chunks_exact(4).zip(d_row.chunks_exact_mut(4)) {
-            let sa = sp[3];
-            if sa == 255 {
-                dp.copy_from_slice(sp);
-            } else if sa != 0 {
-                let inv = u16::from(255 - sa);
-                for i in 0..4 {
-                    dp[i] = sp[i].saturating_add(((u16::from(dp[i]) * inv + 127) / 255) as u8);
-                }
-            }
-        }
+        blend_bgra_premul_row(&mut dst[d_off..d_off + row_bytes], &src[s_off..s_off + row_bytes]);
     }
 }
 

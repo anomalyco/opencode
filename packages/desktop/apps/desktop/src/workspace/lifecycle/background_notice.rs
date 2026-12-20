@@ -40,6 +40,7 @@ pub enum Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A quit the user started; keep_running is the setting as it stands.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     QuitRequested { keep_running: bool },
     /// The notice closed with the user choice.
     DialogClosed { choice: Choice },
@@ -47,6 +48,7 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Show,
     PersistShown,
     Quit,
@@ -109,6 +111,22 @@ pub fn mark_relaunch() {
     EXIT_KIND.store(ExitKind::Relaunch as u8, Ordering::Release);
 }
 
+/// Marks the upcoming exit as a relaunch and restarts the app.
+///
+/// When a verified update is staged to install passively on quit, quits cleanly so the updater
+/// installs and relaunches (or falls back to `rune::spawn_relaunch` in `finish_quit`).
+pub fn relaunch(tx: &mut Tx) {
+    mark_relaunch();
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::updater::arm_relaunch_on_quit() {
+        #[cfg(target_os = "macos")]
+        rune::fast_exit_hide_after_last(true);
+        tx.quit();
+        return;
+    }
+    tx.relaunch();
+}
+
 /// Records the latest persisted value of "Keep running in the background" for quit_last.
 pub fn sync_keep_running(enabled: bool) {
     KEEP_SERVICE_RUNNING.store(enabled, Ordering::Release);
@@ -121,7 +139,10 @@ pub fn ends_app() -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
+    if matches!(rune::quit_reason(), Some(rune::QuitReason::Update | rune::QuitReason::SessionEnd))
+        || crate::updater::installs_on_quit()
+        || crate::updater::handoff_quit()
+    {
         return false;
     }
     true
@@ -166,7 +187,7 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) -> bool {
             .into_iter()
             .find(|e| e.target.as_deref() == Some("settings-keep-service-running"));
         match entry {
-            Some(e) => crate::settings::search::reveal(s, &e, tx),
+            Some(e) => crate::settings::reveal_setting(s, e, tx),
             None => s.open_settings_page(crate::settings::pages::Page::General, tx),
         }
     } else if should_quit {
@@ -273,6 +294,7 @@ impl Feature<App> for BackgroundNoticeFeature {
         builder.register_slot(&NOTICE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
+                .with_is_open(is_open)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view(s, p, cx)

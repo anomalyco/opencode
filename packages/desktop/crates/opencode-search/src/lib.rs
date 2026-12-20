@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod arena;
+pub mod case_fold;
 pub mod file_rank;
 mod fold;
 pub mod fulltext;
@@ -13,6 +14,7 @@ mod packed_paths;
 pub mod path_index;
 pub mod query;
 mod slab;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tokenizer;
 
 /// Upper bound on packed `data`/`text` byte length across `PackedPaths`, `PathIndex`,

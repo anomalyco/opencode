@@ -14,9 +14,10 @@ use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use opencode_kit::servers::ServerKey;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::drafts::official_checksum;
+use super::json;
 use super::legacy::OfficialState;
 use super::server::{bounded_str, copy_enum_str, nonempty_str, obj_entries};
 
@@ -159,18 +160,17 @@ pub(super) fn session_state_key(server: &ServerKey, dir: &str, session_id: &str)
 }
 
 /// Validates and collects open-session inline code/diff line comments into Rune's lazy
-/// `opencode.comments` namespace (`comments:<session_id>`, `features/annotations/src/line_comments/saved.rs`).
+/// `opencode.comments` namespace (`comments:<server>\0<session_id>`, `features/annotations/src/line_comments/saved.rs`).
 pub(super) fn collect_open_comments(
     state: &OfficialState<'_>,
     open: &[OpenSessionRef],
     budget: &mut usize,
     notes: &mut Vec<String>,
 ) -> Result<Vec<(String, String, String)>, String> {
-    let ambiguous = ambiguous_session_ids(open);
-    let mut seen_sid = HashSet::new();
+    let mut seen = HashSet::new();
     let mut rows = Vec::new();
     for s in open {
-        if ambiguous.contains(&s.session_id) || !seen_sid.insert(s.session_id.clone()) {
+        if !seen.insert((s.server.clone(), s.session_id.clone())) {
             continue;
         }
         let Some(dir) = s.directory.as_deref().filter(|d| !d.is_empty()) else { continue };
@@ -192,7 +192,7 @@ pub(super) fn collect_open_comments(
         if let Some(clean) = hits.pop() {
             if clean.len() <= *budget {
                 *budget -= clean.len();
-                rows.push(("opencode.comments".to_owned(), format!("comments:{}", s.session_id), clean));
+                rows.push(("opencode.comments".to_owned(), format!("comments:{}\0{}", s.server, s.session_id), clean));
             } else {
                 notes.push("omitted remaining comments (comments byte budget reached)".into());
                 break;
@@ -223,24 +223,24 @@ fn sanitize_comments(raw: &str) -> Option<String> {
                     let sel = obj.get("selection")?.as_object()?;
                     let u32_at = |k: &str| sel.get(k)?.as_u64().and_then(|n| u32::try_from(n).ok());
                     let mut clean_sel = Map::new();
-                    clean_sel.insert("start".into(), json!(u32_at("start")?));
-                    clean_sel.insert("end".into(), json!(u32_at("end")?));
+                    clean_sel.insert("start".into(), Value::from(u32_at("start")?));
+                    clean_sel.insert("end".into(), Value::from(u32_at("end")?));
                     for side_key in ["side", "endSide"] {
                         copy_enum_str(sel, &mut clean_sel, side_key, &["additions", "deletions"]);
                     }
-                    Some(json!({
-                        "id": id,
-                        "file": file,
-                        "selection": Value::Object(clean_sel),
-                        "comment": comment,
-                        "time": time,
-                    }))
+                    Some(json::obj(&mut [
+                        ("id", Value::from(id)),
+                        ("file", Value::from(file)),
+                        ("selection", Value::Object(clean_sel)),
+                        ("comment", Value::from(comment)),
+                        ("time", Value::from(time)),
+                    ]))
                 })
                 .collect();
             (!clean_items.is_empty()).then(|| (file_path.clone(), Value::Array(clean_items)))
         })
         .collect();
-    (!out_files.is_empty()).then(|| json!({ "comments": out_files }).to_string())
+    (!out_files.is_empty()).then(|| json::pair("comments", Value::Object(out_files)).to_string())
 }
 
 /// Converts Official `workspace:model-selection` (raw `dir` hash!) for open sessions into
@@ -301,16 +301,16 @@ fn convert_model_choice(v: &Value) -> Option<Value> {
     let provider_id = nonempty_str(src.get("providerID")?)?;
     let model_id = nonempty_str(src.get("modelID")?)?;
     let variant = match obj.get("variant").or_else(|| src.get("variant")) {
-        Some(Value::Null) => json!({ "type": "default" }),
-        Some(Value::String(s)) if !s.is_empty() => json!({ "type": "named", "value": s }),
+        Some(Value::Null) => json::str_obj(&[("type", "default")]),
+        Some(Value::String(s)) if !s.is_empty() => json::str_obj(&[("type", "named"), ("value", s.as_str())]),
         Some(Value::Object(vo)) => match vo.get("type").and_then(Value::as_str) {
-            Some("default") => json!({ "type": "default" }),
-            Some("named") => json!({ "type": "named", "value": nonempty_str(vo.get("value")?)? }),
-            _ => json!({ "type": "inherit" }),
+            Some("default") => json::str_obj(&[("type", "default")]),
+            Some("named") => json::str_obj(&[("type", "named"), ("value", nonempty_str(vo.get("value")?)?)]),
+            _ => json::str_obj(&[("type", "inherit")]),
         },
-        _ => json!({ "type": "inherit" }),
+        _ => json::str_obj(&[("type", "inherit")]),
     };
-    Some(json!({ "providerID": provider_id, "modelID": model_id, "variant": variant }))
+    Some(json::obj(&mut [("providerID", Value::from(provider_id)), ("modelID", Value::from(model_id)), ("variant", variant)]))
 }
 
 fn convert_model_selection_entry(entry: &Value, stamp: i64) -> Option<Value> {
@@ -330,7 +330,7 @@ fn convert_model_selection_entry(entry: &Value, stamp: i64) -> Option<Value> {
     }
     let mut out = Map::new();
     if let Some(a) = agent {
-        out.insert("agent".into(), json!(a));
+        out.insert("agent".into(), Value::from(a));
     }
     if let Some(c) = choice {
         out.insert("choice".into(), c);
@@ -399,10 +399,10 @@ pub(super) fn collect_open_review_sessions(
         let mut out = Map::new();
         if let Some(src) = src {
             if let Some(m) = src.get(mk).and_then(Value::as_str).filter(|m| matches!(*m, "git" | "branch" | "turn")) {
-                out.insert("mode".into(), json!(m));
+                out.insert("mode".into(), Value::from(m));
             }
             if let Some(f) = src.get(fk).and_then(|v| bounded_str(v, 2048)) {
-                out.insert("file".into(), json!(f));
+                out.insert("file".into(), Value::from(f));
             }
         }
         if out.is_empty() {
@@ -417,7 +417,7 @@ pub(super) fn collect_open_review_sessions(
         recent.push(sk);
     }
     if !recent.is_empty() {
-        let encoded = json!(recent).to_string();
+        let encoded = json::str_array(&recent).to_string();
         if encoded.len() <= *budget {
             *budget -= encoded.len();
             rows.push(("plugin.review".to_owned(), "rune.recent:session".to_owned(), encoded));

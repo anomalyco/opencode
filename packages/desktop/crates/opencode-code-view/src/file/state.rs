@@ -1,6 +1,5 @@
 //! State, line selection, and in-file search (`⌘F`) for [`CodeViewer`](super::CodeViewer).
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -15,16 +14,20 @@ mod content;
 mod find;
 
 pub use crate::prepared::Prepared;
-use crate::prepared::{BAND_LINES, Prior, band_keys, fresh_line_ids};
-use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, RowHeights, SourceLines, lang_for_path};
+use crate::prepared::{BAND_LINES, LineIds, Prior, fresh_line_ids};
+use crate::{
+    CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, LineHeights, SourceLines,
+    lang_for_path,
+};
 
 pub use content::{Content, ContentEffect, ContentEvent, FileLineSelection};
 pub use find::{DocFind, DocFindEvent};
-pub(crate) use find::Slab;
+pub(crate) use find::{FileMatch, Slab, collect_file_matches};
 
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
     pub(super) path: String,
+    pub(super) lang: Option<&'static str>,
     pub(super) source: SourceLines,
     pub(super) content: Content,
     wrap: bool,
@@ -32,10 +35,15 @@ pub struct CodeDocState {
     trailing: bool,
     digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
-    pub(super) line_ids: Arc<[u32]>,
-    pub(super) row_keys: Arc<[Box<str>]>,
+    pub(super) line_ids: LineIds,
+    /// Band index range whose lines were 100% replaced on reload, formatted as `"cbn{lid}"`.
+    pub(super) replaced_bands: Range<u32>,
     mounted_cur: Cell<(u32, u32)>,
     mounted_prev: Cell<(u32, u32)>,
+    /// Band range last reported overlapping the viewport by `El::on_visible_rows`.
+    visible_bands: Cell<Option<(usize, usize)>>,
+    /// Whether the clamped cursor's band is inside `visible_bands` (starts `true` until first report).
+    cursor_in_view: Cell<bool>,
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
     lines: LineSelection<u32>,
     pub(super) syntax_doc: crate::highlight::FileDocGuard,
@@ -46,17 +54,17 @@ pub struct CodeDocState {
     #[cfg(target_arch = "wasm32")]
     pub(super) fallback_count: Cell<usize>,
     pub(super) chunks: RefCell<ChunkMap<u32>>,
+    pub(super) recent: RefCell<Option<(u32, Arc<HighlightChunk>)>>,
     pub find_input: TextEdit,
     find: DocFind,
     /// The text's folded lines for Find, folded on a worker when Find opens and dropped when
     /// Find closes or the text changes: a keystroke scans it, never folds the file.
     pub(super) slab: Slab,
-    /// `(1-based line, byte_range_in_line)`
-    pub(super) matches: Vec<(u32, Range<usize>)>,
-    pub(super) by_line_matches: HashMap<u32, Vec<(Range<usize>, bool)>>,
+    /// Compact `12 B` hits sorted by `(line, start)` for `O(log M)` per-line `partition_point`.
+    pub(super) matches: Vec<FileMatch>,
     pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights, for a drag down the numbers.
-    pub(crate) heights: RowHeights,
+    pub(crate) heights: LineHeights,
     pub rev: u64,
     pub keys_rev: u64,
     /// The line (1-based) the keyboard's line cursor is on: the view's one Tab stop, which Up
@@ -90,17 +98,21 @@ impl CodeDocState {
     }
 
     fn from_path(path: String, content: &str) -> Self {
+        let lang = lang_for_path(&path);
         let mut s = Self {
             path,
+            lang,
             source: SourceLines::default(),
             content: Content::Loading,
             wrap: false,
             trailing: false,
             digits: 3,
-            line_ids: Arc::from([]),
-            row_keys: Arc::from([]),
+            line_ids: LineIds::Empty,
+            replaced_bands: 0..0,
             mounted_cur: Cell::new((u32::MAX, 0)),
             mounted_prev: Cell::new((0, 0)),
+            visible_bands: Cell::new(None),
+            cursor_in_view: Cell::new(true),
             lines: LineSelection::default(),
             syntax_doc: crate::highlight::FileDocGuard::new(),
             content_id: crate::highlight::next_content_id(),
@@ -110,13 +122,13 @@ impl CodeDocState {
             #[cfg(target_arch = "wasm32")]
             fallback_count: Cell::new(0),
             chunks: RefCell::new(HashMap::new()),
+            recent: RefCell::new(None),
             find_input: TextEdit::new(""),
             find: DocFind::Closed,
             slab: Slab::Absent,
             matches: Vec::new(),
-            by_line_matches: HashMap::new(),
             scroll: Default::default(),
-            heights: RowHeights::default(),
+            heights: LineHeights::default(),
             rev: 1,
             keys_rev: 1,
             cursor: 1,
@@ -146,8 +158,7 @@ impl CodeDocState {
         self.trailing = content.ends_with('\n');
         let count = self.line_count();
         self.line_ids = fresh_line_ids(count);
-        self.row_keys = band_keys(count);
-        crate::prepared::register_band_keys_rest(self.row_keys.len());
+        self.replaced_bands = 0..0;
         self.digits = digits_for(count);
         self.hovered_line = None;
         self.reset_syntax_state(16);
@@ -165,7 +176,7 @@ impl CodeDocState {
             source: self.source.clone(),
             trailing: self.trailing,
             line_ids: self.line_ids.clone(),
-            lang: lang_for_path(&self.path),
+            lang: self.lang,
             mounted: self.mounted_range(),
             doc_id: Some(self.syntax_doc.id()),
             content_id: self.content_id,
@@ -181,6 +192,7 @@ impl CodeDocState {
         let _ = self.content.step(ContentEvent::LoadedText { size: prepared.source.text().len() });
         self.trailing = prepared.trailing;
         self.adopt_prepared_session(&mut prepared);
+        *self.recent.get_mut() = None;
         let mut stale_chunks = Vec::new();
         let max_pending_c = {
             let mut cache = self.chunks.borrow_mut();
@@ -200,10 +212,9 @@ impl CodeDocState {
         let old_source = std::mem::replace(&mut self.source, prepared.source);
         self.sync_pending_after_refresh(max_pending_c);
         let old_ids = std::mem::replace(&mut self.line_ids, prepared.line_ids);
-        crate::prepared::register_band_keys_rest(prepared.row_keys.len());
-        self.row_keys = prepared.row_keys;
+        self.replaced_bands = prepared.replaced_bands;
         let old_slab = std::mem::replace(&mut self.slab, Slab::Absent);
-        let old_matches = (std::mem::take(&mut self.matches), std::mem::take(&mut self.by_line_matches));
+        let old_matches = std::mem::take(&mut self.matches);
         if large {
             crate::prepared::drop_off_ui((old_source, old_ids, old_slab, old_matches, stale_chunks));
         }
@@ -219,7 +230,6 @@ impl CodeDocState {
                 self.slab = Slab::Ready(find.slab);
                 if same {
                     self.matches = find.matches;
-                    self.by_line_matches = find.by_line;
                 } else {
                     // The query changed during the read: found again as a keystroke finds.
                     self.recompute_matches();
@@ -253,10 +263,20 @@ impl CodeDocState {
         true
     }
 
-    pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).copied().unwrap_or(0) }
+    pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).unwrap_or(0) }
 
-    pub(crate) fn band_key(&self, b: usize) -> Cow<'_, str> {
-        self.row_keys.get(b).map_or_else(|| Cow::Owned(format!("cb{b}")), |k| Cow::Borrowed(&**k))
+    /// Formats band `b`'s virtual-row key onto a stack buffer (`"cbn{lid}"` for replaced bands,
+    /// `"cb{b}"` otherwise) and passes it to `emit` with zero heap allocation.
+    #[inline]
+    pub(crate) fn emit_band_key(&self, b: usize, emit: &mut dyn FnMut(&str)) {
+        let (prefix, n) =
+            if u32::try_from(b).is_ok_and(|bu| self.replaced_bands.contains(&bu)) {
+                let lid = self.line_ids.get(b.saturating_mul(BAND_LINES as usize)).unwrap_or(0);
+                ("cbn", lid as usize)
+            } else {
+                ("cb", b)
+            };
+        opencode_ui::virtual_key::emit_index_key(prefix, n, emit);
     }
 
     pub(crate) fn begin_build(&self) {
@@ -279,17 +299,59 @@ impl CodeDocState {
             .unwrap_or((1, CHUNK_LINES * 2))
     }
 
+    #[inline]
+    pub(super) fn clamped_cursor(&self) -> u32 {
+        self.cursor.clamp(1, u32::try_from(self.line_count()).unwrap_or(u32::MAX).max(1))
+    }
+
+    #[inline]
+    fn cursor_band_in(&self, start: usize, end: usize) -> bool {
+        (start..end).contains(&(((self.clamped_cursor() - 1) / BAND_LINES) as usize))
+    }
+
+    /// Recomputes and caches whether the cursor's band overlaps the last reported visible bands.
+    #[inline]
+    pub(super) fn sync_cursor_in_view(&self) -> bool {
+        let in_view = match self.visible_bands.get() {
+            Some((start, end)) if self.line_count() > 0 => self.cursor_band_in(start, end),
+            _ => true,
+        };
+        self.cursor_in_view.set(in_view);
+        in_view
+    }
+
+    /// Updates `visible_bands` from `El::on_visible_rows`; returns `true` only when cursor
+    /// visibility flips so scrolling does not trigger a rebuild on every band crossing.
+    pub(super) fn on_visible_bands(&self, range: Range<usize>) -> bool {
+        self.visible_bands.set(Some((range.start, range.end)));
+        let in_view = self.line_count() == 0 || self.cursor_band_in(range.start, range.end);
+        self.cursor_in_view.replace(in_view) != in_view
+    }
+
+    /// First 1-based line of the reported visible viewport (or clamped cursor before first report).
+    pub(super) fn first_visible_line(&self) -> Option<u32> {
+        let count = self.line_count();
+        if count == 0 { return None; }
+        let max = u32::try_from(count).unwrap_or(u32::MAX);
+        let from_vis = self.visible_bands.get().filter(|(s, e)| s < e).map(|(s, _)| {
+            u32::try_from(s.saturating_mul(BAND_LINES as usize)).unwrap_or(u32::MAX).saturating_add(1)
+        });
+        Some(from_vis.map_or_else(|| self.cursor.clamp(1, max), |n| n.clamp(1, max)))
+    }
+
     /// What `refresh` needs for Find: the query its matches are for, when Find is open.
     pub fn find_query(&self) -> Option<String> { self.find_open().then(|| self.find.query().to_owned()) }
 
     fn step_content(&mut self, event: ContentEvent) {
         if self.content.step(event) == ContentEffect::ClearText {
             (self.slab, self.source, self.trailing) = (Slab::Absent, SourceLines::default(), false);
-            (self.line_ids, self.row_keys) = (Arc::from([]), Arc::from([]));
+            (self.line_ids, self.replaced_bands) = (LineIds::Empty, 0..0);
             self.reset_syntax_state(0);
             self.heights.clear();
+            self.visible_bands.set(None);
+            self.cursor_in_view.set(true);
             self.hovered_line = None;
-            (self.matches, self.by_line_matches) = (Vec::new(), HashMap::new());
+            self.matches = Vec::new();
             self.bump_keys();
         }
     }
@@ -331,7 +393,9 @@ impl CodeDocState {
         };
         tx.instant();
         self.cursor = to;
-        tx.scroll_into_view(self.band_key(((to - 1) / BAND_LINES) as usize).into_owned());
+        let mut band = String::new();
+        self.emit_band_key(((to - 1) / BAND_LINES) as usize, &mut |k| band.push_str(k));
+        tx.scroll_into_view(band);
         tx.scroll_into_view(format!("cl{to}"));
         tx.focus(format!("cl{to}"), true);
         true
@@ -342,6 +406,7 @@ impl CodeDocState {
     pub fn line(&self, n: u32) -> Option<&str> { self.source.line(n).or((self.trailing && n == self.lines()).then_some("")) }
     pub fn digits(&self) -> u32 { self.digits }
     pub fn columns(&self) -> u32 { self.source.columns() }
+    pub fn wide_columns(&self) -> u32 { self.source.wide_columns() }
     pub fn wrap(&self) -> bool { self.wrap }
 
     pub fn set_wrap(&mut self, wrap: bool) {
@@ -396,13 +461,7 @@ impl CodeDocState {
         }
         let last = self.lines();
         let mut at = start_line.clamp(1, last);
-        use std::fmt::Write as _;
-        let mut key = String::with_capacity("cl".len() + u32::MAX.ilog10() as usize + 1);
-        let mut height = |n: u32| {
-            key.clear();
-            write!(key, "cl{n}").ok();
-            self.heights.get(&key).unwrap_or(LINE_H)
-        };
+        let height = |n: u32| self.heights.get(n).unwrap_or(LINE_H);
         while dy < 0.0 && at > 1 {
             at -= 1;
             dy += height(at);

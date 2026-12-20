@@ -6,6 +6,8 @@
 //! The letters of the query appearing in order count too, scored below every match Desktop
 //! would make, so a typo reaches the model it meant without reordering the rest.
 
+use std::borrow::Cow;
+
 /// A field that starts with the query: Desktop's own best match.
 const PREFIX: i64 = 20_000;
 /// The query inside a field: any other match Desktop makes.
@@ -61,17 +63,19 @@ pub fn score(query: &str, fields: &[&str]) -> Option<i64> {
         return Some(0);
     }
     // `compactModelSearch`: "gpt5" still finds "GPT-5.5".
-    let tight: String = needle.replace(' ', "");
+    let tight = strip_spaces(&needle);
+    let tight: &str = &tight;
     let mut best: Option<i64> = None;
     for (n, field) in fields.iter().enumerate() {
         let near = -(n as i64) * FIELD;
         let text = normalize(field);
-        let packed: String = text.replace(' ', "");
+        let packed = strip_spaces(&text);
+        let packed: &str = &packed;
         let hit = if text == needle || packed == tight {
             Some(PREFIX + EXACT + near)
-        } else if text.starts_with(&needle) || packed.starts_with(&tight) {
+        } else if text.starts_with(&needle) || packed.starts_with(tight) {
             Some(PREFIX + near)
-        } else if text.contains(&needle) || packed.contains(&tight) {
+        } else if text.contains(&needle) || packed.contains(tight) {
             Some(CONTAINS + near)
         } else {
             scattered(&needle, &text).map(|s| (s + near).clamp(1, SCATTERED - 1))
@@ -81,27 +85,37 @@ pub fn score(query: &str, fields: &[&str]) -> Option<i64> {
     best
 }
 
+#[inline]
+fn strip_spaces(value: &str) -> Cow<'_, str> {
+    if value.contains(' ') {
+        Cow::Owned(value.replace(' ', ""))
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
 /// Letters of `query` anywhere in `value`, in order: a run of them, and one at the start of a
 /// word, count for more, as Rune's combobox scores them. The query's spaces are skipped, so
 /// "gpt 5" still reaches "gpt55".
 fn scattered(query: &str, value: &str) -> Option<i64> {
-    let needle: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
-    let (mut at, mut score, mut run, mut word) = (0, 0, false, true);
+    let mut needle = query.chars().filter(|c| !c.is_whitespace());
+    let mut want = needle.next();
+    let (mut score, mut run, mut word) = (0, false, true);
     for c in value.chars() {
         if c == ' ' {
             run = false;
             word = true;
             continue;
         }
-        if at < needle.len() && c == needle[at] {
+        if want == Some(c) {
             score += 10 + if run { 12 } else { 0 } + if word { 8 } else { 0 };
             run = true;
-            at += 1;
+            want = needle.next();
         } else {
             run = false;
             score -= 1;
         }
         word = false;
     }
-    (at == needle.len()).then_some(score)
+    want.is_none().then_some(score)
 }

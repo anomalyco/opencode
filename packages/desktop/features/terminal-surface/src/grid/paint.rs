@@ -3,11 +3,13 @@
 
 use rune::{El, LineCap, Shape, Span, TextStyle, canvas, el, rich};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 use terminal::{CursorShape, TerminalSnapshot};
 
 use super::PAD_X;
+use super::hover_cache::{self, HoverSpans};
 use super::rows::cell_fg_color;
-use crate::{HoverLink, input, links};
+use crate::{HoverLink, input};
 
 /// Finished commands (the shell's OSC 133 marks): a dot in the margin beside each one's prompt,
 /// the success colour for exit 0 and the danger colour for any other, saying how it ended.
@@ -17,23 +19,27 @@ pub(super) fn render_marks<'a>(
     p: &'a Pal,
     snap: &'a TerminalSnapshot,
     cell_h: f32,
+    row_offset: u16,
 ) -> impl Iterator<Item = El> + 'a {
     let dot = 6.0;
-    snap.marks.iter().map(move |&(row, mark)| {
+    snap.marks.iter().filter_map(move |&(row, mark)| {
+        let vis_row = row.checked_sub(row_offset)?;
         let took = took(mark.ms);
         let (color, said) = match mark.exit {
             Some(0) => (p.success, opencode_i18n::t!("rune.terminal.mark.ok", duration = took)),
             Some(code) => (p.danger, opencode_i18n::t!("rune.terminal.mark.failed", code = code.to_string(), duration = took)),
             None => (p.muted, opencode_i18n::t!("rune.terminal.mark.finished", duration = took)),
         };
-        el().key(format!("terminal-mark-{row}"))
-            .absolute((PAD_X - dot) / 2.0, f32::from(row) * cell_h + (cell_h - dot) / 2.0)
-            .size(dot, dot)
-            .radius(dot / 2.0)
-            .fill(color)
-            .role("image")
-            .label(said.clone())
-            .help(said)
+        Some(
+            with_u64_key("terminal-mark-", u64::from(row), |k| el().key(k))
+                .absolute((PAD_X - dot) / 2.0, f32::from(vis_row) * cell_h + (cell_h - dot) / 2.0)
+                .size(dot, dot)
+                .radius(dot / 2.0)
+                .fill(color)
+                .role("image")
+                .label(said.clone())
+                .help(said),
+        )
     })
 }
 
@@ -51,11 +57,12 @@ pub(super) fn render_cursor(
     snap: &TerminalSnapshot,
     cell_w: f32,
     cell_h: f32,
+    row_offset: u16,
     focused: bool,
     lit: bool,
 ) -> El {
     let x = f32::from(snap.cursor.col) * cell_w;
-    let y = f32::from(snap.cursor.row) * cell_h;
+    let y = f32::from(snap.cursor.row.saturating_sub(row_offset)) * cell_h;
     let cur_w = if snap.cursor.wide_tail { cell_w * 2.0 } else { cell_w };
     let color = snap.cursor_color.to_rune();
 
@@ -117,17 +124,36 @@ pub(super) fn render_cursor(
 pub(super) fn render_preedit(
     pre: &input::Preedit,
     snap: &TerminalSnapshot,
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     cell_h: f32,
+    clip_w: f32,
+    cell_w: f32,
     style: TextStyle,
 ) -> El {
+    let finite_nonneg = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
     let fg = snap.fg.to_rune();
-    let caret = pre.cursor.map(|(start, _)| rune::text::advance(pre.text.get(..start).unwrap_or(&pre.text), style));
+    let caret = pre.cursor.map(|(start, _)| {
+        finite_nonneg(rune::text::advance(pre.text.get(..start).unwrap_or(&pre.text), style))
+    });
+    let pre_w = finite_nonneg(rune::text::advance(&pre.text, style))
+        .max(caret.unwrap_or(0.0))
+        .max(finite_nonneg(cell_w));
+    let clip_w = finite_nonneg(clip_w);
+    let need_w = if caret.is_some() { pre_w + 1.0 } else { pre_w };
+    let x = if x.is_finite() { x } else { 0.0 };
+    let pre_x = if clip_w <= 0.0 {
+        0.0
+    } else if need_w <= clip_w {
+        x.clamp(0.0, clip_w - need_w)
+    } else {
+        let max_caret = (clip_w - 2.0).max(0.0);
+        let min_x = (max_caret - pre_w).min(0.0);
+        (max_caret - caret.unwrap_or(pre_w)).clamp(min_x, 0.0)
+    };
     let mut span = Span::new(0, pre.text.len()).color(fg);
     span.underline = Some(fg);
     el().key("terminal-preedit")
-        .absolute(x, y)
+        .absolute(pre_x, y)
         .h(cell_h)
         .fill(snap.bg.to_rune())
         .inert()
@@ -135,20 +161,23 @@ pub(super) fn render_preedit(
         .children(caret.map(|cx| el().key("terminal-preedit-caret").absolute(cx, 0.0).size(1.0, cell_h).fill(snap.cursor_color.to_rune())))
 }
 
-/// Resolves the hovered link spans and whether the viewport should show `Cursor::Pointer`,
-/// keeping both link underline painting and follow-cursor updates inside the retained screen island.
+/// Resolves the hovered link spans (via the row-identity `HoverSpanCache`) and whether the
+/// viewport should show `Cursor::Pointer`, keeping both link underline painting and follow-cursor
+/// updates inside the retained screen island with zero link scans or heap allocations on hits.
 pub(super) fn hovered_link_state(
+    ws_key: &str,
+    tab_id: &str,
     snap: &TerminalSnapshot,
     hover: HoverLink,
-) -> (Vec<(u16, u16, u16)>, bool) {
+) -> (HoverSpans, bool) {
     if snap.mouse_tracking {
-        return (Vec::new(), false);
+        return (HoverSpans::Empty, false);
     }
     match hover {
-        HoverLink::None => (Vec::new(), false),
-        HoverLink::Plain { col, row } => (links::span(snap, col, row), false),
+        HoverLink::None => (HoverSpans::Empty, false),
+        HoverLink::Plain { col, row } => (hover_cache::span(ws_key, tab_id, snap, col, row), false),
         HoverLink::Followable { col, row } => {
-            let spans = links::span(snap, col, row);
+            let spans = hover_cache::span(ws_key, tab_id, snap, col, row);
             let follows = !spans.is_empty();
             (spans, follows)
         }
@@ -162,18 +191,22 @@ pub(super) fn render_hovered_links<'a>(
     hovered: &'a [(u16, u16, u16)],
     cell_w: f32,
     cell_h: f32,
+    row_offset: u16,
 ) -> impl Iterator<Item = El> + 'a {
-    hovered.iter().map(move |&(r, a, b)| {
+    hovered.iter().filter_map(move |&(r, a, b)| {
+        let vis_row = r.checked_sub(row_offset)?;
         let color = snap
             .screen_rows
             .get(usize::from(r))
             .and_then(|row| row.cells.get(usize::from(a)))
             .map_or(p.text, cell_fg_color);
-        let y = f32::from(r + 1) * cell_h - 2.0;
-        el().key(format!("terminal-link-{r}"))
-            .absolute(f32::from(a) * cell_w, y)
-            .size(f32::from(b - a) * cell_w, 1.0)
-            .fill(color)
-            .inert()
+        let y = f32::from(vis_row.saturating_add(1)) * cell_h - 2.0;
+        Some(
+            with_u64_key("terminal-link-", u64::from(r), |k| el().key(k))
+                .absolute(f32::from(a) * cell_w, y)
+                .size(f32::from(b - a) * cell_w, 1.0)
+                .fill(color)
+                .inert(),
+        )
     })
 }

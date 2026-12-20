@@ -210,8 +210,8 @@ fn promotion_from_value(v: &Value) -> Option<RawPromotion<'_>> {
     Some(RawPromotion { factor, until: Cow::Borrowed(until) })
 }
 
-/// Keeps only the fields read by `parse_model_list`, `accumulate_limits`, `accumulate_extras`,
-/// `shown_models`, `is_free`, and `inputs` in `crates/session-view/src/pickers/` (fixed key
+/// Keeps only the fields read by `ModelsVisitor` (`WireModel`, `compute_hidden`, `WireCost`,
+/// and `WireModelInputs`) in `crates/opencode-pickers/src/parse_stream.rs` (fixed key
 /// order). Only audio inputs need the package to identify the route. Drops per-variant option
 /// blobs, headers, other API metadata, descriptions, and unused limits.
 pub(super) fn write_slim_models(raw: &Value, out: &mut Vec<u8>) -> JsonResult {

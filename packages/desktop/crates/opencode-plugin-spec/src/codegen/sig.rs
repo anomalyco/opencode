@@ -1,7 +1,7 @@
 //! Reads the canonical contract type strings contract.json uses: signatures, optionals,
 //! function types, named type references, and TypeScript declaration mapping.
 
-pub const BUILTINS: [&str; 12] = ["string", "number", "boolean", "any", "nil", "buffer", "integer", "unknown", "never", "Promise", "false", "true"];
+pub const BUILTINS: [&str; 13] = ["string", "number", "boolean", "any", "nil", "buffer", "integer", "unknown", "never", "Promise", "Readonly", "false", "true"];
 
 pub struct Param {
     /// None for a bare type or a pack (`T...`, `...any`).

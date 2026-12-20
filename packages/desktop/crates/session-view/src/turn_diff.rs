@@ -4,8 +4,12 @@
 //! loads the run's diff (`TimelineHost::turn_diff`); until then the header shows alone, and a
 //! failure says Diff unavailable beside Retry. Past five files, Show all and Show less.
 
-use rune::{El, TextStyle, Tx, col, row, text};
-use serde_json::Value;
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientStr, StrictLenientString, lenient_arms, strict_drain_map,
+    strict_drain_seq,
+};
+use rune::{El, TextStyle, col, row, text};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -44,54 +48,35 @@ pub struct TurnDiffFile {
 const _: () = assert!(size_of::<TurnDiffFile>() <= 56);
 
 impl TurnDiffFile {
-    /// Parses a single `FileDiff.Info` JSON object, taking ownership of `file` and `patch`
-    /// strings without extra clones.
-    pub fn from_value(mut value: Value) -> Self {
-        let Some(map) = value.as_object_mut() else {
-            return Self { file: None, patch: None, additions: 0, deletions: 0, patch_hash: 0, status: None, flags: 0 };
-        };
-        let take_str = |m: &mut serde_json::Map<String, Value>, k: &str| match m.shift_remove(k) {
-            Some(Value::String(s)) => Some(s.into_boxed_str()),
-            _ => None,
-        };
-        let status = match map.get("status").and_then(Value::as_str) {
-            Some("added") => Some(TurnDiffStatus::Added),
-            Some("deleted") => Some(TurnDiffStatus::Deleted),
-            Some("modified") => Some(TurnDiffStatus::Modified),
-            Some(_) => Some(TurnDiffStatus::Other),
-            None => None,
-        };
-        let mut flags = 0u8;
-        let additions = match map.get("additions") {
-            Some(v) if v.is_number() => {
-                flags |= FLAG_ADD_NUM;
-                if v.as_u64().is_some() {
-                    flags |= FLAG_ADD_U64;
-                }
-                crate::activity::rules::count(v)
-            }
-            _ => 0,
-        };
-        let deletions = match map.get("deletions") {
-            Some(v) if v.is_number() => {
-                flags |= FLAG_DEL_NUM;
-                if v.as_u64().is_some() {
-                    flags |= FLAG_DEL_U64;
-                }
-                crate::activity::rules::count(v)
-            }
-            _ => 0,
-        };
-        let file = take_str(map, "file");
-        let patch = take_str(map, "patch");
-        let patch_hash = patch.as_deref().map_or(0, |p| {
+    const fn empty() -> Self {
+        Self { file: None, patch: None, additions: 0, deletions: 0, patch_hash: 0, status: None, flags: 0 }
+    }
+
+    fn parse_status(s: &str) -> TurnDiffStatus {
+        match s {
+            "added" => TurnDiffStatus::Added,
+            "deleted" => TurnDiffStatus::Deleted,
+            "modified" => TurnDiffStatus::Modified,
+            _ => TurnDiffStatus::Other,
+        }
+    }
+
+    fn hash_patch(patch: Option<&str>) -> u32 {
+        patch.map_or(0, |p| {
             use std::hash::{Hash, Hasher};
             let mut h = rustc_hash::FxHasher::default();
             p.hash(&mut h);
             let v = h.finish();
             (v ^ (v >> 32)) as u32
-        });
-        Self { file, patch, additions, deletions, patch_hash, status, flags }
+        })
+    }
+
+    /// Streams `GET /api/session/:id/diff` JSON bytes (`[...]` or `{"data":[...]}`) directly into
+    /// compact typed [`TurnDiffFile`] entries without building a `serde_json::Value` DOM or
+    /// allocating unused `before`/`after` bodies.
+    pub fn parse_json_bytes(bytes: &[u8]) -> Result<Box<[Self]>, String> {
+        let WireTurnDiffList(list) = opencode_kit::json::from_slice(bytes).map_err(|e| e.to_string())?;
+        list.ok_or_else(|| "missing turn diff array".to_owned())
     }
 
     /// Borrowed unified diff patch text, kept read-only so `patch_hash` stays sound by construction.
@@ -129,6 +114,180 @@ impl TurnDiffFile {
     pub fn header_deletions(&self) -> u64 {
         if self.flags & FLAG_DEL_U64 != 0 { self.deletions } else { 0 }
     }
+
+    /// Whether this entry qualifies as a changed-file row (`tools::files::changed`).
+    #[inline]
+    pub(crate) fn is_changed(&self) -> bool {
+        let Some((additions, deletions)) = self.additions_count().zip(self.deletions_count()) else {
+            return false;
+        };
+        self.file.as_deref().is_some_and(|p| !p.is_empty())
+            && self.patch().is_some()
+            && matches!(
+                self.status,
+                Some(TurnDiffStatus::Added | TurnDiffStatus::Deleted | TurnDiffStatus::Modified)
+            )
+            && (additions > 0 || deletions > 0)
+    }
+}
+
+/// Strictly validating numeric diff-line counter: records `(rules::count, is_u64)` for JSON
+/// numbers and drains non-numbers into `None`.
+struct WireDiffCount(Option<(u64, bool)>);
+
+impl<'de> Deserialize<'de> for WireDiffCount {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = WireDiffCount;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<WireDiffCount, E> {
+                Ok(WireDiffCount(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<WireDiffCount, E> {
+                Ok(WireDiffCount(None))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<WireDiffCount, E> {
+                Ok(WireDiffCount(None))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<WireDiffCount, E> {
+                Ok(WireDiffCount(None))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<WireDiffCount, E> {
+                Ok(WireDiffCount(Some((v, true))))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<WireDiffCount, E> {
+                let count = u64::try_from(v).unwrap_or(0);
+                Ok(WireDiffCount(Some((count, v >= 0))))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<WireDiffCount, E> {
+                let count = if v.is_finite() && v >= 0.0 { v as u64 } else { 0 };
+                Ok(WireDiffCount(Some((count, false))))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<WireDiffCount, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireDiffCount(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireDiffCount, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireDiffCount(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireTurnDiffFile(TurnDiffFile);
+
+impl<'de> Deserialize<'de> for WireTurnDiffFile {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireTurnDiffFile, WireTurnDiffFile(TurnDiffFile::empty()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<WireTurnDiffFile, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireTurnDiffFile(TurnDiffFile::empty()))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireTurnDiffFile, A::Error> {
+                let mut file: Option<Box<str>> = None;
+                let mut patch: Option<Box<str>> = None;
+                let mut status: Option<TurnDiffStatus> = None;
+                let mut additions: Option<(u64, bool)> = None;
+                let mut deletions: Option<(u64, bool)> = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "file" => file = map.next_value::<StrictLenientString>()?.0.map(String::into_boxed_str),
+                        "patch" => patch = map.next_value::<StrictLenientString>()?.0.map(String::into_boxed_str),
+                        "status" => status = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref().map(TurnDiffFile::parse_status),
+                        "additions" => additions = map.next_value::<WireDiffCount>()?.0,
+                        "deletions" => deletions = map.next_value::<WireDiffCount>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                let mut flags = 0u8;
+                let additions = match additions {
+                    Some((n, is_u64)) => {
+                        flags |= FLAG_ADD_NUM;
+                        if is_u64 {
+                            flags |= FLAG_ADD_U64;
+                        }
+                        n
+                    }
+                    None => 0,
+                };
+                let deletions = match deletions {
+                    Some((n, is_u64)) => {
+                        flags |= FLAG_DEL_NUM;
+                        if is_u64 {
+                            flags |= FLAG_DEL_U64;
+                        }
+                        n
+                    }
+                    None => 0,
+                };
+                let patch_hash = TurnDiffFile::hash_patch(patch.as_deref());
+                Ok(WireTurnDiffFile(TurnDiffFile { file, patch, additions, deletions, patch_hash, status, flags }))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireTurnDiffSeq(Option<Box<[TurnDiffFile]>>);
+
+impl<'de> Deserialize<'de> for WireTurnDiffSeq {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireTurnDiffSeq, WireTurnDiffSeq(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireTurnDiffSeq, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireTurnDiffSeq(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireTurnDiffSeq, A::Error> {
+                let mut out = Vec::new();
+                while let Some(WireTurnDiffFile(entry)) = seq.next_element()? {
+                    out.push(entry);
+                }
+                Ok(WireTurnDiffSeq(Some(out.into_boxed_slice())))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireTurnDiffList(Option<Box<[TurnDiffFile]>>);
+
+impl<'de> Deserialize<'de> for WireTurnDiffList {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireTurnDiffList, WireTurnDiffList(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireTurnDiffList, A::Error> {
+                let mut out = Vec::new();
+                while let Some(WireTurnDiffFile(entry)) = seq.next_element()? {
+                    out.push(entry);
+                }
+                Ok(WireTurnDiffList(Some(out.into_boxed_slice())))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireTurnDiffList, A::Error> {
+                let mut data = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "data" {
+                        data = map.next_value::<WireTurnDiffSeq>()?.0;
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(WireTurnDiffList(data))
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// What the host has of a run's diff.
@@ -141,6 +300,8 @@ pub enum State<'a> {
 
 /// How many files show until Show all (`turnDiffFileLimit`).
 const LIMIT: usize = 5;
+/// Inline capacity for counting distinct changed paths without heap allocation.
+const INLINE_SEEN: usize = 32;
 /// "N Changed files": 14 at 530, tabular (`text-14-medium`).
 const TITLE: TextStyle = TextStyle::new(14.0, 530.0).lh(21.0);
 /// Retry and Show all: 14 at 440 in the accent.
@@ -161,7 +322,84 @@ pub(crate) fn gap_stamp(expanded: &crate::disclosure::Disclosures, session: &str
     })
 }
 
-/// Allocation-free content stamp of a [`State`] for `RowContent::TurnDiff` memoization.
+struct ChangedSummary<'a> {
+    unique: usize,
+    adds: u64,
+    dels: u64,
+    first: [&'a str; LIMIT],
+    first_len: usize,
+    /// Index just past the last changed entry whose path belongs to `first_paths()`.
+    first_end: usize,
+    /// Whether a changed entry outside `first_paths()` appeared before `first_end`.
+    first_split: bool,
+}
+
+impl<'a> ChangedSummary<'a> {
+    fn first_paths(&self) -> &[&'a str] {
+        &self.first[..self.first_len]
+    }
+
+    fn includes_first(&self, f: &TurnDiffFile) -> bool {
+        f.is_changed() && f.file.as_deref().is_some_and(|p| self.first_paths().contains(&p))
+    }
+}
+
+fn summarize_changed(files: &[TurnDiffFile]) -> ChangedSummary<'_> {
+    let mut seen = [""; INLINE_SEEN];
+    let mut seen_len = 0usize;
+    let mut extra: Option<rustc_hash::FxHashSet<&str>> = None;
+    let mut first = [""; LIMIT];
+    let mut first_len = 0usize;
+    let mut first_end = 0usize;
+    let mut first_split = false;
+    let mut saw_other = false;
+    let mut adds = 0u64;
+    let mut dels = 0u64;
+
+    for (idx, f) in files.iter().enumerate() {
+        if !f.is_changed() {
+            continue;
+        }
+        let Some(path) = f.file.as_deref() else {
+            continue;
+        };
+        adds = adds.saturating_add(f.header_additions());
+        dels = dels.saturating_add(f.header_deletions());
+        if first[..first_len].contains(&path) {
+            first_end = idx + 1;
+            if saw_other {
+                first_split = true;
+            }
+            continue;
+        }
+        if first_len < LIMIT {
+            first[first_len] = path;
+            first_len += 1;
+            first_end = idx + 1;
+            if seen_len < INLINE_SEEN {
+                seen[seen_len] = path;
+                seen_len += 1;
+            }
+            continue;
+        }
+        saw_other = true;
+        if seen[..seen_len].contains(&path) {
+            continue;
+        }
+        if seen_len < INLINE_SEEN {
+            seen[seen_len] = path;
+            seen_len += 1;
+        } else {
+            extra.get_or_insert_with(rustc_hash::FxHashSet::default).insert(path);
+        }
+    }
+
+    let unique = seen_len + extra.as_ref().map_or(0, rustc_hash::FxHashSet::len);
+    ChangedSummary { unique, adds, dels, first, first_len, first_end, first_split }
+}
+
+/// Content stamp of a [`State`] for `RowContent::TurnDiff` memoization (allocation-free up to
+/// `INLINE_SEEN` unique changed paths).
 pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
@@ -169,15 +407,18 @@ pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
         State::Loading => 0u8.hash(&mut h),
         State::Failed => 1u8.hash(&mut h),
         State::Ready(d) => {
-            (2u8, d.len()).hash(&mut h);
-            // The header totals additions and deletions across all files even when collapsed.
-            let (adds, dels) = d.iter().fold((0u64, 0u64), |(a, r), f| {
-                (a.saturating_add(f.header_additions()), r.saturating_add(f.header_deletions()))
-            });
-            (adds, dels).hash(&mut h);
-            let shown = if all_or_shutting { *d } else { &d[..d.len().min(LIMIT)] };
-            shown.len().hash(&mut h);
-            for f in shown {
+            let summary = summarize_changed(d);
+            // The header totals additions and deletions across all changed files even when collapsed.
+            (2u8, summary.unique, summary.adds, summary.dels).hash(&mut h);
+            let include_all = all_or_shutting || summary.unique <= LIMIT;
+            let scan = if include_all { *d } else { &d[..summary.first_end] };
+            let mut shown_len = 0usize;
+            for f in scan {
+                let keep = if include_all { f.is_changed() } else { summary.includes_first(f) };
+                if !keep {
+                    continue;
+                }
+                shown_len += 1;
                 (
                     f.file.as_deref(),
                     f.status,
@@ -188,6 +429,7 @@ pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
                 )
                     .hash(&mut h);
             }
+            shown_len.hash(&mut h);
         }
     }
     h.finish()
@@ -200,14 +442,68 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
     view_state(s, p, session, id, from, files, pt, state)
 }
 
-/// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
-    let diffs = match state {
-        State::Ready(d) => Some(d),
-        _ => None,
+struct ViewStateArgs<'a> {
+    session: &'a str,
+    id: &'a str,
+    from: &'a str,
+    files: &'a [String],
+    pt: f32,
+    state: State<'a>,
+}
+
+struct ShutFilesArgs<'a> {
+    session: &'a str,
+    call_id: &'a str,
+    sticky: f32,
+    shutting_closed: bool,
+}
+
+mod ops {
+    use rune::{El, Tx};
+
+    use super::{LIMIT, ShutFilesArgs, TurnDiffFile};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+
+    pub(super) trait TurnDiffOps: 'static {
+        fn is_shutting(&self, key: &str) -> bool;
+        fn expanded_contains(&self, key: &str) -> bool;
+        fn wire_retry(&self, el: El, session: String, from: String) -> El;
+        fn wire_toggle(&self, el: El, show_all: String, fold_key: String) -> El;
+        fn shut_files(&self, p: &Pal, a: ShutFilesArgs<'_>, slice: &[TurnDiffFile]) -> El;
+    }
+
+    const _: Option<&dyn TurnDiffOps> = None;
+
+    impl<S: TimelineHost> TurnDiffOps for S {
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn expanded_contains(&self, key: &str) -> bool { <S as TimelineHost>::expanded(self).contains(key) }
+        fn wire_retry(&self, el: El, session: String, from: String) -> El {
+            el.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                s.retry_turn_diff(&session, &from);
+            })
+        }
+        fn wire_toggle(&self, el: El, show_all: String, fold_key: String) -> El {
+            el.on_press(move |s: &mut S, tx: &mut Tx| {
+                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
+            })
+        }
+        fn shut_files(&self, p: &Pal, a: ShutFilesArgs<'_>, slice: &[TurnDiffFile]) -> El {
+            let cx = crate::tools::Ctx { session: a.session, live: false, sticky: a.sticky };
+            crate::tools::shut_files(self, p, cx, a.call_id, slice, LIMIT, a.shutting_closed)
+        }
+    }
+}
+
+#[inline(never)]
+fn view_state_inner(s: &dyn ops::TurnDiffOps, p: &Pal, a: ViewStateArgs<'_>) -> El {
+    let ViewStateArgs { session, id, from, files, pt, state } = a;
+    let ready = match state {
+        State::Ready(d) => Some((d, summarize_changed(d))),
+        State::Loading | State::Failed => None,
     };
-    let count = diffs.map_or(files.len(), <[TurnDiffFile]>::len);
+    let count = ready.as_ref().map_or(files.len(), |(_, summary)| summary.unique);
     if count == 0 {
         return col();
     }
@@ -216,45 +512,60 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     let fold_key = format!("td-{id}");
     // Shutting, the button says "Show all" at once while the files past the first five stay
     // listed under the row's clip, their height dropped so the row springs to five from the press.
-    let shutting = crate::disclosure::is_shutting(s, &show_all);
-    let all = s.expanded().contains(&show_all);
+    let shutting = s.is_shutting(&show_all);
+    let all = s.expanded_contains(&show_all);
     let failed = matches!(state, State::Failed);
-    let (adds, dels) = diffs.into_iter().flatten().fold((0u64, 0u64), |(a, d), f| {
-        (a.saturating_add(f.header_additions()), d.saturating_add(f.header_deletions()))
-    });
+    let (adds, dels) = ready.as_ref().map_or((0, 0), |(_, summary)| (summary.adds, summary.dels));
     let mut head = row().key("turn-diff-head").w_full().h(24.0).gap(8.0).center_y()
         .child(text(opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).font(TITLE.features("'tnum' 1")).color(p.text));
     if adds > 0 || dels > 0 {
         head = head.child(row().key("changes").gap(8.0).center_y()
-            .child(text(format!("+{adds}")).dir(rune::Direction::Ltr).font(COUNT).color(p.success))
-            .child(text(format!("-{dels}")).dir(rune::Direction::Ltr).font(COUNT).color(p.danger)));
+            .child(rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).font(COUNT).color(p.success))
+            .child(rune::el::text_fmt(format_args!("-{dels}")).dir(rune::Direction::Ltr).font(COUNT).color(p.danger)));
     }
     if failed {
         head = head.child(text(opencode_i18n::t!("ui.sessionTurn.diffs.failed")).key("turn-diff-error").font(NOTE).color(p.faint).truncate().shrink().min_w(0.0));
     }
-    let overflow = count > LIMIT;
+    let overflow = ready.as_ref().is_some_and(|(_, summary)| summary.unique > LIMIT);
     if failed || overflow {
-        let (session, from) = (session.to_owned(), from.to_owned());
-        let retry = failed.then(|| text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                s.retry_turn_diff(&session, &from);
-            }));
-        let more = overflow.then(|| text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
-            }));
+        let retry = failed.then(|| {
+            let b = text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p);
+            s.wire_retry(b, session.to_owned(), from.to_owned())
+        });
+        let more = overflow.then(|| {
+            let b = text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p);
+            s.wire_toggle(b, show_all, fold_key)
+        });
         head = head.child(rune::spacer()).child(row().gap(12.0).center_y().children(retry).children(more));
     }
     let mut c = col().key("session-turn-diffs").w_full().gap(8.0).pt(pt).child(head);
-    if let Some(d) = diffs {
-        // The first five files always stand. Shutting, only the ones past them fold away, in a
+    if let Some((d, summary)) = ready {
+        // The first five unique changed files always stand (keeping any later duplicate-path
+        // entries for those five merged). Shutting, only the ones past them fold away, in a
         // wrapper of no height under the row's clip: the row springs from N files to five rather
         // than collapsing to none and springing back.
-        let slice = if all || shutting { d } else { &d[..d.len().min(LIMIT)] };
+        let filtered: Vec<TurnDiffFile>;
+        let slice = if all || shutting || !overflow {
+            d
+        } else if !summary.first_split {
+            &d[..summary.first_end]
+        } else {
+            filtered = d[..summary.first_end].iter().filter(|f| summary.includes_first(f)).cloned().collect();
+            &filtered
+        };
         let call_id = format!("turn-diff-{id}");
-        let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
-        c = c.child(crate::tools::shut_files(s, p, cx, &call_id, slice, LIMIT, shutting && !all));
+        c = c.child(s.shut_files(
+            p,
+            ShutFilesArgs { session, call_id: &call_id, sticky: crate::style::sticky_top(), shutting_closed: shutting && !all },
+            slice,
+        ));
     }
     c
+}
+
+/// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
+    view_state_inner(s, p, ViewStateArgs { session, id, from, files, pt, state })
 }

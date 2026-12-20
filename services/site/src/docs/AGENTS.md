@@ -53,4 +53,5 @@
 ## Validation
 
 - Run `bun typecheck` and `bun run build` from `services/site` after changes. The build fails on invalid frontmatter, MDX errors and broken links.
+- The `content/build/ai` pages sync their TypeScript and Rust code blocks from exact `#region` slices in `packages/ai/examples` and `packages/ai-rs/crates/opencode-ai/examples`. Run `bun run sync:ai-examples` from `services/site` after updating an example.
 - Check desktop and mobile layouts, light and dark, when changing navigation or shared styles.

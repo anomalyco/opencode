@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path};
@@ -67,54 +69,64 @@ pub fn step(phase: &mut WatchPhase, event: WatchEvent) -> Option<WatchEffect> {
     }
 }
 
-/// Rejects UNC/device prefixes, drive-relative or root-relative escapes, NTFS ADS (`:`),
-/// Windows reserved device names, and trailing separators on write BEFORE any OS syscall.
+/// Rejects UNC/device prefixes, `file:` URIs, control characters, trailing separators on write,
+/// and (on Windows) drive-relative/root-relative paths, NTFS ADS (`:`), and reserved device names
+/// BEFORE any OS syscall.
 #[cfg(not(target_arch = "wasm32"))]
-fn validate_raw_path(raw: &str, for_write: bool) -> Result<(), String> {
+pub fn validate_raw_path(raw: &str, for_write: bool) -> Result<(), String> {
     if raw.chars().any(|c| c == '\0' || c.is_control()) {
         return Err("path contains control characters".into());
     }
-    let norm = raw.replace('\\', "/");
+    if raw.trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        return Err("file: URIs are not permitted".into());
+    }
+    let norm = if !raw.contains('\\') {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(raw.replace('\\', "/"))
+    };
+    let norm: &str = norm.as_ref();
     if norm.starts_with("//") || norm.starts_with("/??/") {
         return Err("UNC and device paths are not permitted".into());
     }
     if for_write && (norm.ends_with('/') || norm.is_empty() || norm == ".") {
         return Err("write target must be a file path".into());
     }
-    let bytes = norm.as_bytes();
-    // Reject Windows drive-relative (`C:foo`) paths on every platform.
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes.get(2) != Some(&b'/') {
-        return Err("drive-relative paths are not permitted".into());
-    }
-    // On Windows, reject root-relative paths like `\Windows` or `/Windows` without a drive prefix.
     #[cfg(windows)]
-    if norm.starts_with('/') {
-        return Err("root-relative paths are not permitted".into());
-    }
-    let body = if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
-        &norm[3..]
-    } else {
-        norm.as_str()
-    };
-    for seg in body.split('/') {
-        if seg.is_empty() {
-            continue;
+    {
+        let bytes = norm.as_bytes();
+        // Reject Windows drive-relative (`C:foo`) paths.
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes.get(2) != Some(&b'/') {
+            return Err("drive-relative paths are not permitted".into());
         }
-        if seg.contains(':') {
-            return Err("alternate data streams and colon characters are not permitted".into());
+        // Reject root-relative paths like `\Windows` or `/Windows` without a drive prefix.
+        if norm.starts_with('/') {
+            return Err("root-relative paths are not permitted".into());
         }
-        #[cfg(windows)]
-        if for_write && (seg.ends_with(' ') || seg.ends_with('.')) && seg != "." && seg != ".." {
-            return Err("trailing spaces or dots are not permitted on Windows".into());
-        }
-        if is_windows_reserved_name(seg) {
-            return Err(format!("reserved device name {seg:?} is not permitted"));
+        let body = if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+            &norm[3..]
+        } else {
+            norm
+        };
+        for seg in body.split('/') {
+            if seg.is_empty() {
+                continue;
+            }
+            if seg.contains(':') {
+                return Err("alternate data streams and colon characters are not permitted".into());
+            }
+            if for_write && (seg.ends_with(' ') || seg.ends_with('.')) && seg != "." && seg != ".." {
+                return Err("trailing spaces or dots are not permitted on Windows".into());
+            }
+            if is_windows_reserved_name(seg) {
+                return Err(format!("reserved device name {seg:?} is not permitted"));
+            }
         }
     }
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(windows)]
 fn is_windows_reserved_name(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
     matches!(
@@ -137,6 +149,14 @@ fn strip_verbatim(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+#[cfg(windows)]
+fn os_str_eq_ci(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn path_starts_with_ci(path: &Path, root: &Path) -> bool {
     #[cfg(windows)]
@@ -144,7 +164,7 @@ fn path_starts_with_ci(path: &Path, root: &Path) -> bool {
         let mut pc = path.components();
         for rc in root.components() {
             let Some(p) = pc.next() else { return false };
-            if !p.as_os_str().to_string_lossy().eq_ignore_ascii_case(&rc.as_os_str().to_string_lossy()) {
+            if !os_str_eq_ci(p.as_os_str(), rc.as_os_str()) {
                 return false;
             }
         }
@@ -160,7 +180,7 @@ fn path_starts_with_ci(path: &Path, root: &Path) -> bool {
 fn path_eq_ci(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
-        a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+        os_str_eq_ci(a.as_os_str(), b.as_os_str())
     }
     #[cfg(not(windows))]
     {
@@ -287,18 +307,20 @@ pub fn confine_path(root: &str, raw: &str, for_write: bool) -> Result<(PathBuf, 
 /// Converts a canonical path inside `canon_root` to a workspace-relative `/`-separated string.
 pub fn relative_slash(canon_root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(canon_root).ok()?;
-    let parts: Vec<String> = rel
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect();
-    Some(parts.join("/"))
+    let mut out = String::with_capacity(rel.as_os_str().len());
+    for comp in rel.components() {
+        if let Component::Normal(s) = comp {
+            if !out.is_empty() {
+                out.push('/');
+            }
+            out.push_str(&s.to_string_lossy());
+        }
+    }
+    Some(out)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn normalize_lexical(path: &Path) -> Result<PathBuf, String> {
+pub fn normalize_lexical(path: &Path) -> Result<PathBuf, String> {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -686,14 +708,15 @@ fn install_watcher(
     if !is_dir {
         #[cfg(target_os = "linux")]
         {
+            use std::io::Write as _;
             let budget = linux_inotify_budget();
             if !try_reserve_linux_slot(budget) {
-                eprintln!("WatchPath: inotify budget {budget} exhausted at {}", watch_dir.display());
+                writeln!(std::io::stderr(), "WatchPath: inotify budget {budget} exhausted at {}", watch_dir.display()).ok();
                 return;
             }
             if let Err(err) = rec.watch(&watch_dir, notify::RecursiveMode::NonRecursive) {
                 release_linux_slots(1);
-                eprintln!("WatchPath: cannot watch {}: {err}", watch_dir.display());
+                writeln!(std::io::stderr(), "WatchPath: cannot watch {}: {err}", watch_dir.display()).ok();
                 return;
             }
             slots.mark_watched();
@@ -705,6 +728,7 @@ fn install_watcher(
     } else {
         #[cfg(target_os = "linux")]
         {
+            use std::io::Write as _;
             // Walk non-ignored dirs so inotify does not burn handles on `.git`/`node_modules`.
             const MAX_LINUX_DIRS: usize = 4096;
             let budget = linux_inotify_budget();
@@ -716,11 +740,11 @@ fn install_watcher(
                     break;
                 }
                 if count >= MAX_LINUX_DIRS {
-                    eprintln!("WatchPath: inotify dir cap {MAX_LINUX_DIRS} at {}", dir.display());
+                    writeln!(std::io::stderr(), "WatchPath: inotify dir cap {MAX_LINUX_DIRS} at {}", dir.display()).ok();
                     break;
                 }
                 if !try_reserve_linux_slot(budget) {
-                    eprintln!("WatchPath: inotify budget {budget} exhausted at {}", dir.display());
+                    writeln!(std::io::stderr(), "WatchPath: inotify budget {budget} exhausted at {}", dir.display()).ok();
                     break;
                 }
                 match rec.watch(&dir, notify::RecursiveMode::NonRecursive) {
@@ -733,11 +757,11 @@ fn install_watcher(
                         let limit = matches!(&err.kind, notify::ErrorKind::MaxFilesWatch)
                             || matches!(&err.kind, notify::ErrorKind::Io(io) if io.raw_os_error() == Some(28));
                         if limit {
-                            eprintln!("WatchPath: inotify watch limit reached at {}", dir.display());
+                            writeln!(std::io::stderr(), "WatchPath: inotify watch limit reached at {}", dir.display()).ok();
                             break;
                         }
                         if !reported_error {
-                            eprintln!("WatchPath: cannot watch {}: {err}", dir.display());
+                            writeln!(std::io::stderr(), "WatchPath: cannot watch {}: {err}", dir.display()).ok();
                             reported_error = true;
                         }
                     }

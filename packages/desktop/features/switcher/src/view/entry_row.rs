@@ -72,6 +72,7 @@ fn entry_row_shell(
         }
         // A project's avatar, as its sessions show it (`SessionTabAvatarView`).
         Action::Project { server, .. } => (Some(s.session_avatar(p, project_of(s, server, &e.project), &e.title, false, false)), None),
+        Action::NewSession { server, .. } => (Some(s.session_avatar(p, project_of(s, server, &e.project), &e.description, false, false)), None),
         Action::Command(_) => (None, command_keys(p, e, active)),
         Action::File(_) | Action::Setting(_) => (None, None),
     };
@@ -115,7 +116,6 @@ fn entry_row_shell(
 /// while highlighted.
 fn option_shell(p: &Pal, e: &Entry, active: bool, shell: El) -> El {
     shell
-        .key(format!("sw-{}", e.key))
         .role("option")
         .label(e.title.clone())
         // Selected while highlighted, as official's `aria-selected` option is.
