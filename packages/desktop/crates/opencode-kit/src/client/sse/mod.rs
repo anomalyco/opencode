@@ -49,14 +49,14 @@ pub(super) const LINE_SHRINK_FLOOR: usize = 8 * 1024;
 const MAX_TOOL_NAME_CACHE: usize = 512;
 
 #[derive(Default)]
-struct ToolNameCache {
+pub(super) struct ToolNameCache {
     entries: VecDeque<(String, String, String, String)>,
 }
 
 impl ToolNameCache {
-    fn insert(&mut self, sid: &str, mid: &str, id: &str, name: &str) {
+    pub(super) fn insert(&mut self, sid: &str, mid: &str, id: &str, name: &str) -> bool {
         if sid.is_empty() || mid.is_empty() || id.is_empty() || name.is_empty() {
-            return;
+            return false;
         }
         if let Some((_, _, _, existing)) = self
             .entries
@@ -66,17 +66,19 @@ impl ToolNameCache {
             if existing != name {
                 existing.clear();
                 existing.push_str(name);
+                return true;
             }
-            return;
+            return false;
         }
         if self.entries.len() >= MAX_TOOL_NAME_CACHE {
             self.entries.pop_front();
         }
         self.entries
             .push_back((sid.to_owned(), mid.to_owned(), id.to_owned(), name.to_owned()));
+        true
     }
 
-    fn get(&self, sid: &str, mid: &str, id: &str) -> Option<&str> {
+    pub(super) fn get(&self, sid: &str, mid: &str, id: &str) -> Option<&str> {
         self.entries
             .iter()
             .rev()
@@ -91,14 +93,54 @@ impl ToolNameCache {
         self.entries.remove(pos).map(|(_, _, _, v)| v)
     }
 
-    fn remove(&mut self, sid: &str, mid: &str, id: &str) {
-        if let Some(pos) = self
+    pub(super) fn remove(&mut self, sid: &str, mid: &str, id: &str) -> bool {
+        let Some(pos) = self
             .entries
             .iter()
             .rposition(|(s, m, k, _)| s == sid && m == mid && k == id)
-        {
-            self.entries.remove(pos);
+        else {
+            return false;
+        };
+        self.entries.remove(pos);
+        if self.entries.is_empty() && self.entries.capacity() > 64 {
+            self.entries.shrink_to(0);
         }
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn remove_session(&mut self, sid: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|(s, _, _, _)| s != sid);
+        if self.entries.is_empty() && self.entries.capacity() > 64 {
+            self.entries.shrink_to(0);
+        }
+        self.entries.len() != before
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn clear(&mut self) -> bool {
+        let had = !self.entries.is_empty() || self.entries.capacity() > 64;
+        self.entries.clear();
+        if self.entries.capacity() > 64 {
+            self.entries.shrink_to(0);
+        }
+        had
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.entries.iter().fold(
+            self.entries
+                .capacity()
+                .saturating_mul(size_of::<(String, String, String, String)>()),
+            |acc, (s, m, k, v)| {
+                acc.saturating_add(s.capacity())
+                    .saturating_add(m.capacity())
+                    .saturating_add(k.capacity())
+                    .saturating_add(v.capacity())
+            },
+        )
     }
 }
 
@@ -226,19 +268,7 @@ impl FrameAccumulator {
             AccumulatorState::Idle { buf } => buf.capacity(),
             AccumulatorState::Collecting { data } => data.capacity(),
         };
-        let tool_bytes = self.tool_names.entries.iter().fold(
-            self.tool_names
-                .entries
-                .capacity()
-                .saturating_mul(size_of::<(String, String, String, String)>()),
-            |acc, (s, m, k, v)| {
-                acc.saturating_add(s.capacity())
-                    .saturating_add(m.capacity())
-                    .saturating_add(k.capacity())
-                    .saturating_add(v.capacity())
-            },
-        );
-        buf_cap.saturating_add(tool_bytes)
+        buf_cap.saturating_add(self.tool_names.estimated_bytes())
     }
 
     /// Steps the accumulator with one complete SSE line. When a blank line terminates a buffered
@@ -330,14 +360,21 @@ fn prepare_tool_progress(
     }
     let clean = crate::json::sanitize_str(tp.raw_metadata);
     let is_obj = clean.trim_start().starts_with('{');
-    let known = watched
-        .then(|| tool_names.get(&tp.session_id, &tp.assistant_message_id, &tp.id))
-        .flatten();
-    let keep_raw = wants_meta || !watched || !is_obj || known.is_none();
-    let raw_metadata: Option<Arc<str>> = keep_raw.then(|| Arc::from(clean.as_ref()));
-    let prepared = (watched && is_obj).then(|| {
-        Arc::new(PreparedToolProgress::build_shared(known, &clean, raw_metadata.as_ref()))
-    });
+    let (raw_metadata, prepared) =
+        if watched && is_obj && filter.is_some_and(SseStreamFilter::defers_tool_progress_prep) {
+            // `EventHub` scans only the surviving frame after coalescing the entire read turn.
+            (Some(Arc::from(clean.as_ref())), None)
+        } else {
+            let known = watched
+                .then(|| tool_names.get(&tp.session_id, &tp.assistant_message_id, &tp.id))
+                .flatten();
+            let keep_raw = wants_meta || !watched || !is_obj || known.is_none();
+            let raw_metadata: Option<Arc<str>> = keep_raw.then(|| Arc::from(clean.as_ref()));
+            let prepared = (watched && is_obj).then(|| {
+                Arc::new(PreparedToolProgress::build_shared(known, &clean, raw_metadata.as_ref()))
+            });
+            (raw_metadata, prepared)
+        };
     Some(Incoming::ToolProgress {
         session_id: tp.session_id.into_owned(),
         assistant_message_id: tp.assistant_message_id.into_owned(),
@@ -664,6 +701,15 @@ fn parse_payload_borrowed<'a>(
                 ) && filter.is_none_or(|f| f.is_watched(sid))
                 {
                     tool_names.insert(sid, mid, id, name);
+                }
+            }
+            "session.tool.progress" => {
+                if let Some(f) = filter
+                    && !f.wants_tool_progress_meta()
+                    && let Some(sid) = data["sessionID"].as_str()
+                    && !f.is_watched(sid)
+                {
+                    return Ok(None);
                 }
             }
             "session.tool.success" | "session.tool.failed" => {

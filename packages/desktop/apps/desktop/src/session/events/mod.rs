@@ -275,16 +275,19 @@ impl App {
 
     fn apply_transcript_event(&mut self, ty: &str, data: &Value, sid: &str, now: i64) -> (bool, bool) {
         let is_running = rune::Tracked::untracked(&self.running).contains(sid);
-        let Some(((applied, reread), child_summary)) = self.transcript_edits.edit_event_with_gap(&mut self.transcripts, sid, ty, data, is_running, |t, gapped| {
+        let Some(((applied, reread, structural), child_summary)) = self.transcript_edits.edit_event_with_gap(&mut self.transcripts, sid, ty, data, is_running, |t, gapped| {
+            let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
             let (dirty, reread) = match gapped {
                 Some(gapped) => t.apply_caught_from(ty, data, now, gapped),
                 None => (t.apply_from(ty, data, now), false),
             };
-            (dirty, (dirty.is_some(), reread))
+            let structural = t.messages.len() != len_before || t.cold_chunks().len() != cold_before;
+            (dirty, (dirty.is_some(), reread, structural))
         }) else {
             return (false, false);
         };
         if reread { self.reload_session(sid); }
+        let child_summary = child_summary && (ty != "session.tool.progress" || structural);
         (applied, child_summary)
     }
 
