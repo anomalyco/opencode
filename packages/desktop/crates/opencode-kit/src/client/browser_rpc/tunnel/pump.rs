@@ -160,25 +160,29 @@ struct PollerExitGuard {
     failed: bool,
 }
 
-impl Drop for PollerExitGuard {
-    fn drop(&mut self) {
-        if !self.failed {
+fn fail_generation(generation: u64) {
+    let (poller, stranded) = {
+        let mut reactor = lock(&REACTOR);
+        if reactor.generation != generation {
             return;
         }
-        let stranded = {
-            let mut reactor = lock(&REACTOR);
-            if reactor.generation != self.generation {
-                return;
-            }
-            match std::mem::replace(&mut reactor.state, ReactorState::Stopped) {
-                ReactorState::Running { slots, .. } => slots,
-                ReactorState::Stopped => return,
-            }
-        };
-        for weak in stranded.into_values() {
-            if let Some(slot) = weak.upgrade() {
-                slot.mark_failed();
-            }
+        match std::mem::replace(&mut reactor.state, ReactorState::Stopped) {
+            ReactorState::Running { poller, slots } => (poller, slots),
+            ReactorState::Stopped => return,
+        }
+    };
+    poller.notify().ok();
+    for weak in stranded.into_values() {
+        if let Some(slot) = weak.upgrade() {
+            slot.mark_failed();
+        }
+    }
+}
+
+impl Drop for PollerExitGuard {
+    fn drop(&mut self) {
+        if self.failed {
+            fail_generation(self.generation);
         }
     }
 }
@@ -258,6 +262,19 @@ impl SlotState {
         self.polled.modify(polling::Event::new(key, self.want_read, self.want_write))
     }
 
+    // `polling 3.11.0` IOCP `update_packet` can read `polling == false`, pause, and enqueue after
+    // `run_poller` drains `pending_updates` and parks in `wait(..., None)`; wake it on Windows.
+    #[cfg(windows)]
+    fn rearm_cross_thread(&self, key: usize) -> std::io::Result<()> {
+        self.rearm(key)?;
+        self.polled.notify_poller()
+    }
+
+    #[cfg(not(windows))]
+    fn rearm_cross_thread(&self, key: usize) -> std::io::Result<()> {
+        self.rearm(key)
+    }
+
     fn set_want(&mut self, dir: WaitDir, want: bool) {
         match dir {
             WaitDir::Read => self.want_read = want,
@@ -301,9 +318,23 @@ impl TunnelSlot {
         let (poller, mut reservation) = acquire_poller_key()?;
         let key = reservation.key?;
         let generation = reservation.generation;
-        let Ok(polled) = PolledSocket::add(poller, stream, polling::Event::none(key)) else {
-            return None;
+        let polled = match PolledSocket::add(Arc::clone(&poller), stream, polling::Event::none(key)) {
+            Ok(polled) => polled,
+            Err((stream, err)) => {
+                // If rollback `delete` also fails (e.g. `kqueue` leaving a stale entry in its
+                // source set when `modify` fails), retire this reactor before `stream` drops.
+                if err.kind() != ErrorKind::AlreadyExists
+                    && matches!(poller.delete(stream.as_ref()), Err(del) if del.kind() != ErrorKind::NotFound)
+                {
+                    fail_generation(generation);
+                }
+                return None;
+            }
         };
+        #[cfg(windows)]
+        if poller.notify().is_err() {
+            return None;
+        }
         let slot = Arc::new(Self {
             generation,
             key,
@@ -325,7 +356,7 @@ impl TunnelSlot {
 
     fn disarm_and_abort(&self, mut state: MutexGuard<'_, SlotState>, dir: WaitDir) -> WaitOutcome {
         state.set_want(dir, false);
-        if state.rearm(self.key).is_err() && (state.want_read || state.want_write) {
+        if state.rearm_cross_thread(self.key).is_err() && (state.want_read || state.want_write) {
             state.fail_all();
             drop(state);
             self.cv.notify_all();
@@ -348,7 +379,7 @@ impl TunnelSlot {
         }
         state.clear_ready(dir);
         state.set_want(dir, true);
-        if state.rearm(self.key).is_err() {
+        if state.rearm_cross_thread(self.key).is_err() {
             state.fail_all();
             drop(state);
             self.cv.notify_all();
