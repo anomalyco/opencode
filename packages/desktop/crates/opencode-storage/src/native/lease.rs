@@ -62,7 +62,8 @@ pub(super) enum Outcome {
 }
 
 /// Fallback retry interval when the OS cannot supply a lockable handle (Windows
-/// `ERROR_SHARING_VIOLATION` on open) or spawning the blocking waiter thread fails.
+/// `ERROR_SHARING_VIOLATION` on open), spawning the blocking waiter thread fails, or blocking
+/// [`File::lock`] errors after contention is already confirmed.
 const FALLBACK_POLL: Duration = Duration::from_millis(2);
 
 enum Probe {
@@ -126,21 +127,29 @@ struct WaitState {
 ///
 /// Spawns at most one helper thread blocked in [`File::lock`] and reuses it across consecutive
 /// [`Self::wait_until`] calls (the first-frame `show` deadline followed by the final `WAIT`
-/// deadline). Dropping the waiter marks it abandoned under the mutex so a helper thread that later
-/// acquires the lock immediately unlocks and drops the handle without installing it into `HELD`.
+/// deadline). If opening returns a sharing violation, thread creation fails, or blocking
+/// [`File::lock`] returns any error after contention was confirmed, `fallback_poll` latches `true`
+/// for the rest of the waiter's lifetime so it stays in bounded nonblocking [`try_take`] polling
+/// without spawning another helper thread or failing open as [`Outcome::Unsupported`]. Dropping
+/// the waiter marks it abandoned under the mutex so a helper thread that later acquires the lock
+/// immediately unlocks and drops the handle without installing it into `HELD`.
 pub(super) struct Waiter<'a> {
     db: &'a Path,
     pending: Option<Arc<WaitState>>,
+    fallback_poll: bool,
 }
 
 impl<'a> Waiter<'a> {
     pub(super) fn new(db: &'a Path) -> Self {
-        Self { db, pending: None }
+        Self { db, pending: None, fallback_poll: false }
     }
 
     /// Waits until the lease is acquired, fails permanently, or `deadline` elapses.
     pub(super) fn wait_until(&mut self, deadline: Instant) -> Outcome {
         loop {
+            if self.fallback_poll {
+                return poll_until(self.db, deadline);
+            }
             let state = if let Some(pending) = &self.pending {
                 Arc::clone(pending)
             } else {
@@ -152,6 +161,7 @@ impl<'a> Waiter<'a> {
                             return Outcome::Busy;
                         }
                         let Some(pending) = file.and_then(spawn_waiter) else {
+                            self.fallback_poll = true;
                             std::thread::sleep(remaining.min(FALLBACK_POLL));
                             continue;
                         };
@@ -170,15 +180,14 @@ impl<'a> Waiter<'a> {
                             install(file);
                             return Outcome::Held;
                         }
-                        Err(e) if is_busy(&e) => {
-                            let remaining = deadline.saturating_duration_since(rune_core::time::now());
-                            if remaining.is_zero() {
-                                return Outcome::Busy;
-                            }
-                            std::thread::sleep(remaining.min(FALLBACK_POLL));
+                        Err(_) => {
+                            // Never convert a blocking-lock error after confirmed contention into
+                            // `Outcome::Unsupported` (which would fail open without the lease):
+                            // latch into bounded nonblocking `try_take` polling so only `try_take`
+                            // itself can classify the volume as unsupported.
+                            self.fallback_poll = true;
                             break;
                         }
-                        Err(e) => return Outcome::Unsupported(e),
                     }
                 }
                 let remaining = deadline.saturating_duration_since(rune_core::time::now());
@@ -187,6 +196,21 @@ impl<'a> Waiter<'a> {
                 }
                 guard = state.ready.wait_timeout(guard, remaining).unwrap_or_else(PoisonError::into_inner).0;
             }
+        }
+    }
+}
+
+fn poll_until(db: &Path, deadline: Instant) -> Outcome {
+    loop {
+        match try_take(db) {
+            Outcome::Busy => {
+                let remaining = deadline.saturating_duration_since(rune_core::time::now());
+                if remaining.is_zero() {
+                    return Outcome::Busy;
+                }
+                std::thread::sleep(remaining.min(FALLBACK_POLL));
+            }
+            outcome => return outcome,
         }
     }
 }
