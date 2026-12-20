@@ -75,6 +75,7 @@ impl BrowserHost {
         // One that stopped answering is ended: its pages open again in a new one.
         let end_hung = self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::EndHung);
         if let EngineEffect::EndHung { kill_sidecar, sock, outbox } = end_hung {
+            self.preview_chunk_budget.reset_all();
             let binding = self.mux_binding.lock().unwrap_or_else(PoisonError::into_inner).take_bound();
             if let Some(binding) = binding {
                 binding.end_hung();
@@ -118,11 +119,12 @@ impl BrowserHost {
         if self.keep_engine {
             return;
         }
-        let (opened, prepared, shared, mux_binding) = (
+        let (opened, prepared, shared, mux_binding, preview_chunk_budget) = (
             self.opened.clone(),
             self.prepared.clone(),
             self.shared.clone(),
             self.mux_binding.clone(),
+            self.preview_chunk_budget.clone(),
         );
         let sock = self.engine_socket().ok();
         let profile = profile::for_spawn(self.profile_dir.as_deref());
@@ -132,20 +134,32 @@ impl BrowserHost {
             .spawn(move || {
                 std::thread::sleep(hold);
                 if prepared.load(Ordering::Relaxed) == call && opened.load(Ordering::Relaxed) == tabs {
-                    if mux_binding.lock().unwrap_or_else(PoisonError::into_inner).is_preserved() {
-                        return;
-                    }
-                    let effect = shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::Unprepare);
-                    if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = effect {
-                        let (binding, preserved) = {
-                            let mut slot = mux_binding.lock().unwrap_or_else(PoisonError::into_inner);
-                            let preserved = slot.is_preserved();
-                            (slot.take_bound(), preserved)
-                        };
-                        if preserved {
-                            drop(tx);
+                    // Hold `mux_binding -> shared` (matching `MuxSession::attach_client`) so a
+                    // concurrent reconnect or relaunch preserve cannot swap the binding between
+                    // `Unprepare` and `take_bound`.
+                    let (old_gen, effect, binding) = {
+                        let mut slot = mux_binding.lock().unwrap_or_else(PoisonError::into_inner);
+                        if slot.is_preserved() {
                             return;
                         }
+                        let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        let old_gen = s.generation;
+                        let effect = s.step(EngineEvent::Unprepare);
+                        let binding = if matches!(effect, EngineEffect::Shutdown { outbox: Some(_), .. }) {
+                            slot.take_bound()
+                        } else {
+                            None
+                        };
+                        drop(s);
+                        drop(slot);
+                        (old_gen, effect, binding)
+                    };
+                    // Scope to `old_gen`: this hold thread lacks `&mut BrowserHost`, so a
+                    // reconnect can establish a newer generation after both locks are released.
+                    if matches!(effect, EngineEffect::Shutdown { .. }) {
+                        preview_chunk_budget.reset_generation(old_gen);
+                    }
+                    if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = effect {
                         rune::marks::mark("browser.engine.unprepared");
                         if let Some(binding) = binding {
                             binding.detach_unprepare();
@@ -217,6 +231,7 @@ impl BrowserHost {
         let EngineEffect::Generation(generation) = effect else {
             return;
         };
+        self.preview_chunk_budget.reset_all();
         self.cdp_responses.clear();
         self.cdp_response_order.clear();
         self.cancelled_cdp.clear();
