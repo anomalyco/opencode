@@ -434,23 +434,18 @@ describe("acp prompt turns over the wire", () => {
           type: "provider.quota",
           message: "Weekly limit reached",
           status: 429,
-          response: { body: '{"error":{"type":"usage_limit_reached","resets_at":1797890560}}' },
         }),
-      {
-        code: -32003,
-        message: "Weekly limit reached",
-        data: { resetsAt: "2026-12-21T22:02:40.000Z" },
-      },
+      { code: -32003, message: "Weekly limit reached" },
     ],
     [
-      "a step quota failure without a reset time",
+      "a step quota failure without a message",
       (sessionID) =>
         durableEvent("session.step.failed", {
           sessionID,
           assistantMessageID: "msg_quota",
-          error: { type: "provider.quota", message: "Quota exceeded", status: 429 },
+          error: { type: "provider.quota", message: "", status: 429 },
         }),
-      { code: -32003, message: "Quota exceeded", data: {} },
+      { code: -32003, message: "Quota exceeded" },
     ],
     [
       "an execution auth failure",

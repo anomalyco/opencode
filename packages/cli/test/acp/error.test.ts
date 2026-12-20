@@ -1,35 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { ACPError } from "../../src/acp/error"
-import { ACPTranslate } from "../../src/acp/translate"
 import { delivered, rpcError, startSession, textDelta, type Wire } from "./wire-fixture"
 
 describe("acp errors", () => {
-  test.each([
-    [undefined, undefined],
-    ['{"error":{"resets_at":1797890560}}', "2026-12-21T22:02:40.000Z"],
-    ["not JSON", undefined],
-    ['{"error":{"resets_at":null}}', undefined],
-    ['{"error":{"resets_at":"tomorrow"}}', undefined],
-    ['{"error":{"resets_at":1e30}}', undefined],
-  ])("reports quota exhaustion with only the available reset time (%s)", (body, resetsAt) => {
-    const failure = ACPTranslate.failure({
-      ...ACPTranslate.initial,
-      executionError: {
-        type: "provider.quota",
-        message: "The usage limit has been reached",
-        status: 429,
-        ...(body !== undefined ? { response: { body } } : {}),
-      },
-    })
-    if (!failure) throw new Error("expected a quota failure")
-
-    expect(ACPError.toRequestError(failure).toErrorResponse()).toEqual({
-      code: -32003,
-      message: "The usage limit has been reached",
-      data: resetsAt ? { resetsAt } : {},
-    })
-  })
-
   test("wraps unknown defects without leaking raw details", () => {
     const requestError = ACPError.toRequestError(
       ACPError.fromUnknown(new Error("stack has sk-ant-secret and oauth refresh token")),
