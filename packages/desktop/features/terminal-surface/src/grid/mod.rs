@@ -170,7 +170,13 @@ fn populate_screen_layer(
     cfg: &ScreenIslandCfg,
     wrap_grid: impl FnOnce(El) -> El,
 ) -> El {
-    let slot_rows = (((cfg.avail_h / cfg.cell_h).ceil() as usize) + 1).max(snap.screen_rows.len());
+    let vis_rows = cfg.vis_rows.max(1);
+    let row_offset = crate::retained::visible_row_offset(snap, vis_rows);
+    let row_offset_usize = usize::from(row_offset);
+    tab.retained.vis_rows.set(vis_rows);
+    tab.retained.row_offset.set(row_offset);
+    let remaining_rows = snap.screen_rows.len().saturating_sub(row_offset_usize);
+    let slot_rows = (((cfg.avail_h / cfg.cell_h).ceil() as usize) + 1).max(remaining_rows);
     let grid_h = (slot_rows as f32) * cfg.cell_h;
     let cols = if snap.screen_rows.is_empty() {
         cfg.fit_cols
@@ -188,6 +194,7 @@ fn populate_screen_layer(
         cfg.cell_h,
         cfg.scale,
         slot_rows,
+        row_offset_usize,
         cfg.shown,
         cfg.narrow,
     );
@@ -195,8 +202,11 @@ fn populate_screen_layer(
     let grid_el = rune::grid(cols, cfg.cell_w, cfg.cell_h, rows)
         .w(cfg.clip_w)
         .h(grid_h);
-    let grid_el = if snap.cursor.visible && snap.cursor.in_viewport {
-        grid_el.grid_caret(snap.cursor.col, snap.cursor.row)
+    let cursor_vis_row = (snap.cursor.visible && snap.cursor.in_viewport)
+        .then(|| snap.cursor.row.checked_sub(row_offset))
+        .flatten();
+    let grid_el = if let Some(vis_row) = cursor_vis_row {
+        grid_el.grid_caret(snap.cursor.col, vis_row)
     } else {
         grid_el
     };
@@ -217,10 +227,11 @@ fn populate_screen_layer(
                 .iter()
                 .flat_map(|f| f.hits.iter())
                 .enumerate()
-                .map(|(i, hit)| {
+                .filter_map(|(i, hit)| {
+                    let vis_row = hit.row.checked_sub(row_offset)?;
                     let (x, y) = (
                         f32::from(hit.start) * cfg.cell_w,
-                        f32::from(hit.row) * cfg.cell_h,
+                        f32::from(vis_row) * cfg.cell_h,
                     );
                     let w = f32::from(hit.end.saturating_sub(hit.start) + 1) * cfg.cell_w;
                     let fill = if hit.selected {
@@ -228,17 +239,19 @@ fn populate_screen_layer(
                     } else {
                         p.accent.alpha(0.28)
                     };
-                    with_u64_key("terminal-find-hit-", i as u64, |k| el().key(k))
-                        .absolute(x, y)
-                        .size(w, cfg.cell_h)
-                        .fill(fill)
-                        .inert()
+                    Some(
+                        with_u64_key("terminal-find-hit-", i as u64, |k| el().key(k))
+                            .absolute(x, y)
+                            .size(w, cfg.cell_h)
+                            .fill(fill)
+                            .inert(),
+                    )
                 }),
         )
         .child(grid_el);
 
     // Phase-locked cursor overlay (kept mounted with transparent fill during off-half).
-    if snap.cursor.visible && snap.cursor.in_viewport {
+    if cursor_vis_row.is_some() {
         let lit = if cfg.focused && !host.is_window_blurred() && snap.cursor.blinking {
             host.terminal_untracked().cursor_lit(host.clock())
         } else {
@@ -249,13 +262,14 @@ fn populate_screen_layer(
             snap,
             cfg.cell_w,
             cfg.cell_h,
+            row_offset,
             cfg.focused,
             lit,
         ));
     }
 
     container = container.children(render_hovered_links(
-        p, snap, hovered.as_slice(), cfg.cell_w, cfg.cell_h,
+        p, snap, hovered.as_slice(), cfg.cell_w, cfg.cell_h, row_offset,
     ));
 
     // The quote last taken: where its comment editor measures from, while its rows still hold;
@@ -263,7 +277,7 @@ fn populate_screen_layer(
     let mark = tab
         .quote_source
         .get()
-        .and_then(|source| quote::origin(snap, source, cfg.cell_h));
+        .and_then(|source| quote::origin(snap, source, cfg.cell_h, row_offset));
     if mark.is_none() {
         tab.quote_source.set(None);
     }
@@ -274,6 +288,7 @@ struct ViewportPrep {
     input: ViewportInput,
     text_input: ViewportInput,
     screen_cfg: ScreenIslandCfg,
+    row_offset: u16,
     ime_pos: Option<(u16, u16)>,
     quote_pos: Option<(f32, f32)>,
     canvas_base: El,
@@ -298,8 +313,12 @@ fn prepare_viewport(
     );
     let avail_h = layout.body_h.max(layout.cell_h);
     let clip_w = f32::from(layout.fit_cols) * layout.cell_w;
-    let ime_pos =
-        (focused && !snap.cursor.password_input).then(|| crate::retained::cursor_ime_cell(snap));
+    let vis_rows = layout.vis_rows.max(1);
+    let row_offset = crate::retained::visible_row_offset(snap, vis_rows);
+    tab.retained.vis_rows.set(vis_rows);
+    tab.retained.row_offset.set(row_offset);
+    let ime_pos = (focused && !snap.cursor.password_input)
+        .then(|| crate::retained::cursor_ime_cell(snap, vis_rows));
     tab.retained
         .note_outer_rendered(tab, snap_gen, snap, ime_pos, a11y_active);
     let input = ViewportInput {
@@ -307,6 +326,7 @@ fn prepare_viewport(
         tab_id: tab.id.clone(),
         cell_w: layout.cell_w,
         cell_h: layout.cell_h,
+        avail_h,
         cw_px: layout.cw_px,
         ch_px: layout.ch_px,
         cols_cap: snap.cols.max(1),
@@ -315,7 +335,7 @@ fn prepare_viewport(
         motion: snap.mouse_motion,
         sgr_pixels: snap.mouse_sgr_pixels,
         narrow,
-        origin: (PAD_X, PAD_Y),
+        origin: (PAD_X, layout.pad_y),
     };
     let text_input = ViewportInput {
         origin: (0.0, 0.0),
@@ -330,6 +350,7 @@ fn prepare_viewport(
         cell_h: layout.cell_h,
         scale: layout.scale,
         fit_cols: layout.fit_cols,
+        vis_rows,
         clip_w,
         avail_h,
         focused,
@@ -346,15 +367,16 @@ fn prepare_viewport(
                 .flatten()
         })
         .flatten()
-        .map(|(left, last)| {
-            let below = f32::from(last + 1) * layout.cell_h + 6.0;
+        .and_then(|(left, last)| {
+            let vis_last = last.checked_sub(row_offset)?;
+            let below = f32::from(vis_last.saturating_add(1)) * layout.cell_h + 6.0;
             let y = if below + 28.0 > avail_h {
-                (f32::from(last) * layout.cell_h - 34.0).max(0.0)
+                (f32::from(vis_last) * layout.cell_h - 34.0).max(0.0)
             } else {
                 below
             };
             let x = (f32::from(left) * layout.cell_w).min((clip_w - 90.0).max(0.0));
-            (x, y)
+            Some((x, y))
         });
     let canvas_base = with_prefixed_key("terminal-canvas-", &tab.id, |k| el().key(k))
         .w(clip_w)
@@ -367,14 +389,15 @@ fn prepare_viewport(
         .min_h(0.0)
         .pl(PAD_X)
         .pr(PAD_X - SCROLLBAR_W)
-        .pt(PAD_Y)
-        .pb(PAD_Y)
+        .pt(layout.pad_y)
+        .pb(layout.pad_y)
         .cursor(Cursor::Text)
         .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
     ViewportPrep {
         input,
         text_input,
         screen_cfg,
+        row_offset,
         ime_pos,
         quote_pos,
         canvas_base,
@@ -462,7 +485,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
             })
     };
     let marks = if a11y_active {
-        marks_a11y_el(p, snap, layout.cell_h, avail_h)
+        marks_a11y_el(p, snap, layout.cell_h, avail_h, layout.pad_y, prep.row_offset)
     } else {
         let marks_cfg = MarksIslandCfg {
             ws_key: ws_key.to_owned(),
@@ -471,7 +494,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
             avail_h,
         };
         el().key("terminal-marks-region")
-            .absolute(0.0, PAD_Y)
+            .absolute(0.0, layout.pad_y)
             .w(PAD_X)
             .h(avail_h)
             .clip_soft(0.0)
