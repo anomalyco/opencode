@@ -211,6 +211,9 @@ pub trait PickerHost: Sized + 'static {
     fn picker_changed(&mut self, _scope: &str) {}
     /// Whether switching agents is enabled by host settings (`general.showCustomAgents`).
     fn picker_agent_enabled(&self) -> bool { true }
+    /// Whether the model list leads with Recent (Settings › General › Show recent models). Off,
+    /// recent models stay in their provider's group; picks are still recorded.
+    fn picker_show_recent(&self) -> bool { true }
     /// Whether the toolbar shows the agent's picker (`packages/app/src/composer/model.ts`
     /// `agentOptions`, `packages/app/src/composer/editor/editor.tsx`): shown whenever agent
     /// switching is enabled and selectable agents are present (including `Build`), on a subagent
@@ -356,11 +359,15 @@ pub trait PickerHost: Sized + 'static {
         let selection = self.selection();
         let pk = self.pickers();
         match kind {
-            Kind::Model => pk.cached_model_items(
-                &selection.model.provider,
-                &selection.model.id,
-                || models::model_items(pk, &selection.model.key()),
-            ),
+            Kind::Model => {
+                let show_recent = self.picker_show_recent();
+                pk.cached_model_items(
+                    &selection.model.provider,
+                    &selection.model.id,
+                    show_recent,
+                    || models::model_items(pk, &selection.model.key(), show_recent),
+                )
+            }
             Kind::Agent => PickerItems::from_vec(
                 pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
             ),

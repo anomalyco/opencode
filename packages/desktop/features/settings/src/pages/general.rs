@@ -1,5 +1,5 @@
 //! Settings › Preferences (`settings/general/general.tsx`): Interface layout, Language, Default
-//! environment, Auto-accept permissions, Show agent, Follow-up behavior, Pinch to zoom and
+//! environment, Auto-accept permissions, Show agent, Show recent models, Follow-up behavior, Pinch to zoom and
 //! Spellcheck, this app's own rows (Terminal placement, macOS Option-as-Meta, Windows shell
 //! prompt marks), and the sections plugins put on the page (`PluginSettingsSections page="general"`).
 
@@ -131,6 +131,8 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
         .keywords("permissions approve allow auto accept default"),
     gen_switch("settings-show-custom-agents", "show-agent", key!("settings.general.row.showCustomAgents.title"), key!("settings.general.row.showCustomAgents.description"), |s| s.show_agent, |x, on| x.show_agent = on)
         .omit_search_description(),
+    gen_switch("settings-show-recent-models", "show-recent-models-switch", key!("rune.settings.general.row.showRecentModels.title"), key!("rune.settings.general.row.showRecentModels.description"), |s| s.show_recent_models, |x, on| x.show_recent_models = on)
+        .keywords("recent models model picker list provider group"),
     gen_choice::<FollowUp>("settings-follow-up-behavior", "settings-follow-up-behavior-select", key!("settings.general.row.followUpBehavior.title"), RowDescription::Dynamic(follow_up_description), |s| s.follow_up.name(), |x, id| x.follow_up = FollowUp::parse(Some(id)))
         .keywords("queue steer follow up")
         .omit_search_description(),

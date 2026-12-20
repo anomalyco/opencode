@@ -116,7 +116,8 @@ impl<'a> IntoIterator for &'a PickerItems {
 }
 
 /// Complete invalidation stamp for `model_items`, covering every catalog slice,
-/// preference list (`favorites`, `recent`, `user` visibility), and active UI locale.
+/// preference list (`favorites`, `recent`, `user` visibility), the Show recent models setting, and
+/// active UI locale.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ModelItemsStamp {
     catalog_id: u64,
@@ -125,11 +126,12 @@ struct ModelItemsStamp {
     providers_ptr: usize,
     prefs_hash: u64,
     prefs_lens: (usize, usize, usize),
+    show_recent: bool,
     locale_id: &'static str,
 }
 
 impl ModelItemsStamp {
-    fn capture(pk: &Pickers, cat: &PickerCatalog, state: &PickersState) -> Self {
+    fn capture(pk: &Pickers, cat: &PickerCatalog, state: &PickersState, show_recent: bool) -> Self {
         let prefs = &state.prefs;
         let mut h = FxHasher::default();
         prefs.favorites.hash(&mut h);
@@ -142,6 +144,7 @@ impl ModelItemsStamp {
             providers_ptr: Arc::as_ptr(&cat.providers.0).addr(),
             prefs_hash: h.finish(),
             prefs_lens: (prefs.favorites.len(), prefs.recent.len(), prefs.user.len()),
+            show_recent,
             locale_id: opencode_i18n::locale().id(),
         }
     }
@@ -223,18 +226,20 @@ impl ModelItemsCache {
 
 impl Pickers {
     /// Returns the cached ranked/grouped model list when every catalog, preference, search query,
-    /// active model, and locale input matches; otherwise builds via `build` and caches the result.
+    /// active model, Show recent models and locale input matches; otherwise builds via `build`
+    /// and caches the result.
     pub(crate) fn cached_model_items(
         &self,
         current_provider: &str,
         current_id: &str,
+        show_recent: bool,
         build: impl FnOnce() -> Vec<Item>,
     ) -> PickerItems {
         // Subscribe the enclosing `rune::region` to all three cells even on a cache hit.
         let cat = &*self.catalog;
         let state = &*self.state;
         let query = self.search.text.as_str();
-        let stamp = ModelItemsStamp::capture(self, cat, state);
+        let stamp = ModelItemsStamp::capture(self, cat, state, show_recent);
         let provider_filter = state.provider_filter.as_deref();
         if let Some(hit) = state.items_cache.get(&stamp, query, provider_filter, current_provider, current_id) {
             return hit;
