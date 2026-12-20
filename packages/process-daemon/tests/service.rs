@@ -339,6 +339,38 @@ fn list_returns_terminals_in_creation_order() {
 }
 
 #[test]
+fn list_and_get_answer_while_a_controller_stops_reading() {
+    let service = std::sync::Arc::new(TerminalService::new(64 * 1024));
+    let flooding = service.create_pty(command("exec yes flood")).unwrap().id;
+    let quiet = service.create_pty(command("exec sleep 1000")).unwrap().id;
+    let stalled = service
+        .attach(
+            flooding,
+            0,
+            "stalled".into(),
+            AttachmentRole::Controller,
+            true,
+        )
+        .unwrap();
+    // Let the flood fill the controller's queue so the actor backpressures.
+    thread::sleep(Duration::from_secs(1));
+
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let requests = std::sync::Arc::clone(&service);
+    thread::spawn(move || {
+        let listed = requests.list(ProcessMode::Pty).unwrap().len();
+        requests.get(flooding).unwrap();
+        requests.get(quiet).unwrap();
+        let _ = done_tx.send(listed);
+    });
+    assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(2));
+
+    service.terminate(flooding).unwrap();
+    service.terminate(quiet).unwrap();
+    drop(stalled);
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn foreground_process_tracks_deepest_tty_attached_job() {
     let service = TerminalService::new(64 * 1024);
