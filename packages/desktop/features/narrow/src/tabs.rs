@@ -21,7 +21,7 @@ static DRAFT_PENCIL: Icon = Icon {
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{INSTANT, activity_ring, tab_busy_glyph};
+use opencode_ui::style::{activity_ring, tab_busy_glyph};
 use opencode_ui::tab::TabExt;
 
 use crate::host::{NarrowHost, NarrowTab, NarrowTabStatus};
@@ -257,7 +257,6 @@ fn button(key: &str, washed: Option<rune::Color>, glyph: &'static rune::Icon, si
         .gap(8.0)
         .center_y()
         .radius(6.0)
-        .hover_motion(INSTANT, INSTANT)
         .children(washed.map(|c| wash(c, 6.0)))
         .child(row().size(16.0, 16.0).center().child(icon(glyph, size).color(glyph_ink)))
         .child(text(label.to_owned()).font(ROW).color(ink).truncate().shrink().min_w(0.0))

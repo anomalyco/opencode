@@ -15,7 +15,7 @@ use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::view::sidebar::row_motion::{self, GLIDE};
 use crate::view::sidebar::section_head::{self, FADE, fade};
-use crate::view::{INSTANT, UI_MED};
+use crate::view::UI_MED;
 
 mod design;
 mod items;
@@ -435,7 +435,6 @@ fn render_session_row(
                 .radius(6.0)
                 .focus_inset(p)
                 .hover_group_focus()
-                .hover_motion(INSTANT, INSTANT)
                 .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
                 .hover(if highlighted { p.pressed } else { p.hover })
                 .press(p.pressed)

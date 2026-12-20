@@ -115,7 +115,7 @@ fn large_output_card(p: &Pal, out_len: usize, partial: bool, action: El, excerpt
 
 #[inline(never)]
 fn shell_hover_wrap(first: El, second: El) -> El {
-    col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(first).child(second)
+    col().w_full().hover_group_focus().child(first).child(second)
 }
 
 const GAP: f32 = crate::timeline::rhythm::S - 6.0;

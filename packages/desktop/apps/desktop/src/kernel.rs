@@ -289,7 +289,7 @@ pub fn build() -> Kernel<App> {
             })
         };
     }
-    b.register_overlay(pal_overlay!("overlay.pickers", layer::SURFACE_POPOVER, |s, p| opencode_pickers::view::layer(s, &p)).above("narrow.sheet"));
+    b.register_overlay(pal_overlay!("overlay.pickers", layer::SURFACE_POPOVER, |s, p| opencode_pickers::view::layer(s, &p)).with_is_open(|s| s.composer_ext.pickers.open().is_some() || s.composer_ext.pickers.manage.is_some()).above("narrow.sheet"));
     b.register_overlay(
         pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
             .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open()).above("overlay.attachments.viewer")
@@ -320,7 +320,7 @@ pub fn build() -> Kernel<App> {
     // to preserve existing key order (mutually exclusive in practice; swallows all keys while open).
     b.register_overlay(
         pal_overlay!(crate::view::move_recovery::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::view::move_recovery::view(s, &p, cx))
-            .with_key(crate::view::move_recovery::key)
+            .with_is_open(crate::view::move_recovery::is_open).with_key(crate::view::move_recovery::key)
             .after_key(crate::mcp::OVERLAY_ID)
             .with_dismiss(crate::view::move_recovery::keep),
     );
@@ -471,7 +471,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Known: requires `launch.poll` (`INGEST_SERVERS`) for `Source::Live { writes: Some(_) }`;
     // precaution: mutates `settings_open`, `route`, `tabs`, `projects`, and `composer.focused`.
     b.register_overlay(
-        OverlayRegistration::<App>::new(crate::deep_links::DEEP_LINK_OVERLAY_ID)
+        OverlayRegistration::<App>::new(crate::deep_links::DEEP_LINK_OVERLAY_ID).with_is_open(crate::deep_links::asking)
             .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
                 crate::deep_links::dialog(s, &crate::palette::pal(s.dark(cx)), cx)
             })

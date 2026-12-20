@@ -26,7 +26,7 @@ use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PlanKey, PlanWeights,
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{CODE, INSTANT, UI, readable};
+use crate::style::{CODE, UI, readable};
 
 static EXPAND_GAP: Icon = Icon {
     name: "timeline-diff-expand-gap",
@@ -232,7 +232,7 @@ impl Look {
         // changed one it mixes toward its own fill, which leaves it as it is.
         line = match fill {
             Some(f) => line.fill(f),
-            None => line.hover(p.diff.hover).hover_motion(INSTANT, INSTANT),
+            None => line.hover(p.diff.hover),
         };
         if let Some(b) = bar {
             let bar_el = if bottom_r > 0.0 {
@@ -271,8 +271,7 @@ impl Look {
             .items_start()
             .child(gutter)
             .child(readable(p, code_txt).grow(1.0).min_w(0.0).pl(2.0 * ch).pr(ch))
-            .hover(p.diff.hover)
-            .hover_motion(INSTANT, INSTANT);
+            .hover(p.diff.hover);
         if self.assistive {
             line.role("listitem").label(line_a11y_label(LineKind::Context, false, number, line_text))
         } else { line }
@@ -294,7 +293,6 @@ impl Look {
             .center_y()
             .fill(p.diff.separator)
             .hover(p.diff.hover)
-            .hover_motion(INSTANT, INSTANT)
             .role("button")
             .label(a11y)
             .expanded(expanded)

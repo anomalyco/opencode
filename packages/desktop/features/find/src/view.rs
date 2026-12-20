@@ -4,7 +4,6 @@ use opencode_ui::find_bar::{COUNT_FONT, chrome_with_count, close_button_shell, i
 use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::{Elevate as _, kit};
-use opencode_ui::style::INSTANT;
 use opencode_ui::virtual_key::with_u64_key;
 use rune::{
     Align, Color, Direction, El, MenuItem, PointerEvent, Shadow, Side, Span, Spring, TextStyle,
@@ -49,7 +48,6 @@ pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
             .fill(if open { p.row_active } else { Color::TRANSPARENT })
             .hover(p.hover)
             .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
             .focus_inset(p)
             .preserve_focus_on_press(true)
             .on_hover_change(|s: &mut H, inside, tx: &mut Tx| preview::on_hover(s, Zone::Trigger, inside, tx))
@@ -171,7 +169,6 @@ pub fn preview_overlay<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .radius(6.0)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .focusable(false)
         .preserve_focus_on_press(true)
         .on_press(|s: &mut H, tx: &mut Tx| {
@@ -265,7 +262,6 @@ fn build_rail<H: FindHost + 'static>(p: &Pal, total: usize, cur: usize, active: 
             .radius(2.0)
             .hover(p.hover)
             .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
             .focusable(false)
             .preserve_focus_on_press(true)
             .child(el().size(bw, bh).radius(1.5).fill(fill));

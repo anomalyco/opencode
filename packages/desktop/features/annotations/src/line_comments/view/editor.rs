@@ -6,7 +6,6 @@ use opencode_ui::focus::{self, FocusExt};
 use rune::{Color, El, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text};
 use session_view::dock::{Variant, button};
 use session_view::palette::{Elevate as _, Pal};
-use session_view::style::INSTANT;
 
 use crate::line_comments::machine::Draft;
 use crate::line_comments::{LineCommentsHost, Spot, line_comment_config, line_comment_field};
@@ -194,7 +193,7 @@ fn v1_action_shell(p: &Pal, border: Color, key: &str, label: &str, primary: bool
         } else {
             (p.hover, p.pressed)
         };
-        b.focus_default(p).hover(hover_fill).press(press_fill).hover_motion(INSTANT, INSTANT)
+        b.focus_default(p).hover(hover_fill).press(press_fill)
     } else {
         b.opacity(0.5).disabled(true).focusable(false)
     }

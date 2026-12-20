@@ -3,7 +3,7 @@
 use browser_pane::{PermissionDecision, PermissionKind};
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
-use rune::{Anim, El, Tx, col, el, icon, row, text};
+use rune::{El, Tx, col, el, icon, row, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
@@ -309,7 +309,6 @@ fn dismiss_icon_btn<H: 'static>(p: &Pal, key: String, label: &'static str, on_pr
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(on_press)
         .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
 }

@@ -442,7 +442,6 @@ fn row_el(p: &Pal, item: BrowseRow<'_>, key: &str, active: bool) -> El {
 }
 
 pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
-    let kit = &crate::palette::kit(p);
     let home = s.kernel.slots.get(&crate::projects::HOME_STATE);
     let (edit, hint, selected) = match &home.browser {
         Browser::Closed => return vec![],
@@ -451,6 +450,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
             (search, t!("home.sessions.search.placeholder.scoped", scope = &project.name), *selected)
         }
     };
+    let kit = &crate::palette::kit(p);
     let collected = collect_items(s);
     let win = widgets::dialog_window(cx, s.effective_zoom());
     let max_vp_h = (widgets::DialogSize::Normal.max_height(win[1], true) - CARD_CHROME_H).max(0.0);

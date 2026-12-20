@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    Anim, Color, Drag, El, GrowthSpec, Phase, ScrollSpec, Tx, col, memo, rich, row, text,
+    Color, Drag, El, GrowthSpec, Phase, ScrollSpec, Tx, col, memo, rich, row, text,
 };
 use rune_kit::ScrollBar;
 use rune_kit::diff::Side;
@@ -18,7 +18,6 @@ use super::state::{CodeDocState, Content, FileLineSelection, FileMatch};
 use crate::notes::{Handoff, LineNotes, LineRange};
 use crate::{CodeLook, EDGE_FADE, LINE_H, TraceHooks, expand_tabs};
 
-const INSTANT: Anim = Anim::INSTANT;
 /// Hard UTF-8 byte ceiling shaped per visual line in `code_col_base` so multi-megabyte minified
 /// single-line files never allocate ~80 MB in the text shaper. Oversized lines window around the
 /// active Find match when present; full raw lines stay untouched in `SourceLines` for gutter line
@@ -787,7 +786,7 @@ impl<S: 'static> Inner<S> {
         if selected || quiet {
             return line;
         }
-        line.hover(l.hover).hover_motion(INSTANT, INSTANT)
+        line.hover(l.hover)
     }
 }
 

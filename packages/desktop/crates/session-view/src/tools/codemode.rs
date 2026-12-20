@@ -460,7 +460,6 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
         .border(crate::scroller::border_width(0.5), p.border)
         .border_layout()
         .hover_group()
-        .hover_motion(INSTANT, INSTANT)
         .child(grid)
         .child(
             el().key("copy")

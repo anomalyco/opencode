@@ -13,7 +13,7 @@ use super::Call;
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, TOOL_CODE, UI};
+use crate::style::{TOOL_CODE, UI};
 
 /// `--execute-line-trim`: `(var(--line-height-base) - var(--line-height-compact)) / 2`
 /// = `(20 - 16) / 2 = 2 pt` (`timeline-next.css:74-77`, `opencode#67434`).
@@ -221,7 +221,6 @@ pub fn still(line: El) -> El {
     col()
         .w_full()
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(line)
 }
 
@@ -257,7 +256,6 @@ pub(super) fn execute_more_face(p: &Pal, hidden: usize) -> El {
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(
             text(label)
                 .font(TOOL_CODE)
@@ -330,8 +328,7 @@ pub(super) fn execute_call_line(
             .expanded(open)
             .radius(4.0)
             .focus_default(p)
-            .hover_group_focus()
-            .hover_motion(INSTANT, INSTANT);
+            .hover_group_focus();
     }
     line
 }
@@ -361,8 +358,7 @@ pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, f
         .expanded(open)
         .radius(4.0)
         .focus_default(p)
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT);
+        .hover_group_focus();
     if !flat {
         line = line.child(el().w(14.0).center().child(chevron(p, open)));
     }
@@ -426,6 +422,5 @@ pub(super) fn execute_view_code_face(p: &Pal) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&icons::CODE_SLASH, 14.0).color(p.text))
 }

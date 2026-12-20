@@ -435,7 +435,7 @@ fn icon_button(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Res
     let pressed = a.flag("pressed");
     let expanded = a.flag("expanded");
     let active = pressed || expanded;
-    let mut b = row().role("button").size(side, side).center().radius(6.0).hover(pal.hover).press(pal.pressed).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT);
+    let mut b = row().role("button").size(side, side).center().radius(6.0).hover(pal.hover).press(pal.pressed);
     if a.get("expanded").is_some() {
         b = b.expanded(expanded);
     } else if a.get("pressed").is_some() {
@@ -666,7 +666,6 @@ pub fn dialog_header(a: &mut NodeArgs, attach_close: impl FnOnce(El) -> El) -> R
         let label = a.string("closeLabel").map_or_else(|| opencode_i18n::t!("common.close").to_owned(), str::to_owned);
         let close = el().key("dialog-close-button").role("button").label(label).size(20.0, 20.0).mt(-2.0).mr(-2.0)
             .radius(4.0).center().hover(pal.hover).press(pal.pressed)
-            .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
             .child(rune_icon(&widgets::DIALOG_CLOSE, 16.0).color(pal.icon_muted));
         header = header.child(attach_close(close));
     }

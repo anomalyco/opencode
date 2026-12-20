@@ -382,7 +382,7 @@ fn finish_composer_box(
     // instantly with zero view commits while prompt keyboard focus keeps it hidden
     // (`editor.css:87`).
     let box_el = if toolbar.is_some() {
-        box_el.hover_group_pointer().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        box_el.hover_group_pointer()
     } else {
         box_el
     };
@@ -524,7 +524,7 @@ fn prompt_pad_version<S: ComposerHost>(s: &S, p: &Pal, prep: &PromptPadPrep<'_>)
         (
             edit.marks(),
             edit.soft_breaks(),
-            edit.blocks().len(),
+            if plain { 0usize } else { edit.blocks().len() },
             edit.concealed(),
             edit.replacements(),
         ),
@@ -666,11 +666,14 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
                 .retained(region, move |s: &S, cx: &mut rune::Cx<S>| {
                     let p = sync_pal(s, cx);
                     let prep = prep_prompt_pad(s, &p, "");
-                    if prep.edit.is_secure() || !prep.edit.blocks().is_empty() {
+                    if prep.edit.is_secure()
+                        || (!prep.edit.is_plain()
+                            && prep.edit.blocks().iter().any(|b| *b != rune::Block::Paragraph))
+                    {
                         return finish_prompt_pad(s, &p, prep);
                     }
                     let ver = prompt_pad_version(s, &p, &prep);
-                    rune::region_with("editor-pad-inner", ver, || finish_prompt_pad(s, &p, prep))
+                    rune::region_with("editor-pad", ver, || finish_prompt_pad(s, &p, prep))
                 })
         },
         move |s, p, scope, shell| match submit_region {

@@ -494,7 +494,6 @@ pub fn trigger(s: &App, p: &Pal) -> El {
         .radius(6.0)
         .center()
         .focus_inset(p)
-        .hover_motion(session_view::style::INSTANT, session_view::style::INSTANT)
         .child(icon(&ic::PLUS, 16.0).color(if open { p.icon } else { p.icon_muted }))
         .on_press(|s: &mut App, tx: &mut Tx| {
             if s.kernel.slots.get(&ADD_MENU).open() { s.close_add_menu(Close::Outside, tx) } else { s.open_add_menu(tx) }

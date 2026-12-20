@@ -19,7 +19,7 @@ use crate::{CloseButtonMode, SessionPane};
 
 use super::super::pane::hash_icon_source;
 use super::widths::{FILE_TAB_UI, TAB_SMALL, TAB_UI};
-use super::{INSTANT, on_open_tab_menu, safe_id};
+use super::{on_open_tab_menu, safe_id};
 
 /// Copyable mouse-close width-hold parameters; `MouseClose` (and its owned `session_id`) is
 /// materialized only when a close button or middle-click actually fires.
@@ -112,7 +112,6 @@ fn tab_pill_shell(
         .hover_group()
         .fill(if active { p.layer2 } else { Color::TRANSPARENT })
         .hover(if active { p.layer2 } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -415,7 +414,6 @@ fn close_button<H: PanelsHost + 'static>(
         .radius(4.0)
         .center()
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(close)
         .child(
             icon(&ic::CLOSE, 16.0)

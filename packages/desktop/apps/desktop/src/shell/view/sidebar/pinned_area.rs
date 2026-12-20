@@ -382,7 +382,6 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             .hover_group_focus()
             .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
             .hover(if highlighted || marked { Color::TRANSPARENT } else { p.hover })
-            .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 if press_uid.as_deref().is_some_and(|u| pin_drag::take_press(s, u)) {
                     return;
@@ -496,7 +495,6 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], show_hin
         .focus_inset(p)
         .fill(if d.active { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
         .hover(if d.active || marked { Color::TRANSPARENT } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut App, tx: &mut Tx| pins::open_pin(s, &pin_click, tx))
         // A middle click unpins it and closes its tab (`onMiddleClick`, opencode#66265).
         .closable_tab(move |s: &mut App, tx: &mut Tx| pins::close(s, &pin_close, tx))

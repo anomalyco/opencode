@@ -218,7 +218,6 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
         .radius(4.0)
         .cursor(rune::Cursor::Pointer)
         .hover_group_focus()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .instant_changes()
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if crate::disclosure::press_fold(s, tx, &key, &row_key, &row_key, 0.0) {

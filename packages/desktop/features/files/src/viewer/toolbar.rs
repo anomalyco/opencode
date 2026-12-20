@@ -5,13 +5,11 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{Item, Menu, MenuButton as _, PopupHost};
 use opencode_ui::style::{UI_MED, UI_SMALL};
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Align, Anim, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
 use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 
 use crate::{FilesHost, markdown, view};
-
-const INSTANT: Anim = Anim::INSTANT;
 
 /// `artifact-view.css`'s `@container (max-width: 600px)`.
 pub(super) const META_MIN_W: f32 = 600.0;
@@ -25,7 +23,6 @@ fn tool_shell(p: &Pal, key: &'static str, glyph: &'static Icon, on: bool, label:
         .fill(if on { p.row_active } else { Color::TRANSPARENT })
         .hover(if on { p.row_active } else { p.hover })
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label(label)
         .help(help.to_owned())
@@ -124,7 +121,6 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
         .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = cur.label))
@@ -144,7 +140,6 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
         .fill(if open { p.hover } else { Color::TRANSPARENT })
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label_static(opencode_i18n::t!("plugin.file.open.menu"))
         .help(opencode_i18n::t!("plugin.file.open.menu"))
@@ -346,7 +341,6 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
         // (`artifact-view.css`'s `[data-source-only]`, opencode#65976).
         .fill(if source && !previewable { p.code_bg } else { p.layer1 })
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(
             row()
                 .key("files-artifact-filename")

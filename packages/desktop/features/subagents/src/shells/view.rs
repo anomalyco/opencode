@@ -6,7 +6,7 @@ use rune_knobs::Knobs;
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt;
 use session_view::palette::{Elevate as _, Pal, kit};
-use session_view::style::{INSTANT, UI};
+use session_view::style::UI;
 
 use super::tail;
 use super::{Shell, dispatch};
@@ -286,7 +286,6 @@ fn build_row_shell(p: &Pal, key: &str, mark: El, command: &str, detail: Option<E
         .radius(ROW_RADIUS)
         .focus_default(p)
         .hover(p.row_active)
-        .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
         .child(mark)
         .child(text(one_line(command)).key("command").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).truncate_fade_width(TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
@@ -331,7 +330,6 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool, armed: bool) -> 
         .focus_default(p)
         .hover(hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .instant_changes()
         .child(text(words).key("stop-word").font(STOP).color(ink).single_line())
 }
@@ -375,7 +373,6 @@ fn build_back_button_shell(p: &Pal, back_lit: bool) -> El {
         .fill(if back_lit { p.hover } else { p.hover.alpha(0.0) })
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .instant_changes()
         .child(icon(&ic::ARROW_LEFT, 16.0).color(p.icon_muted))
 }
@@ -413,7 +410,7 @@ fn build_panel_stop_shell(p: &Pal, stopping: bool, disabled: bool) -> El {
     if disabled {
         stop.disabled(true).busy(stopping)
     } else {
-        stop.focus_default(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
+        stop.focus_default(p).hover(p.hover).press(p.pressed)
     }
 }
 

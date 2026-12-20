@@ -6,13 +6,12 @@ use std::rc::Rc;
 use opencode_ui::palette::Pal;
 use opencode_ui::panel_chrome as chrome;
 use opencode_ui::style::{UI_MED, UI_SMALL};
-use rune::{Anim, Color, Direction, El, GrowthSpec, Span, Tx, col, icon, rich, row, text};
+use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, icon, rich, row, text};
 use rune_theme_opencode::tree_icons;
 
 use super::{attach_open_in_context, kind_status};
 use crate::{FilesHost, ops};
 
-const INSTANT: Anim = Anim::INSTANT;
 const LIST_ROW_H: f32 = 28.0;
 // Calibrated Inter 530 medium on an even 20 pt line height.
 const LIST_LABEL: rune::TextStyle = UI_MED.lh(20.0);
@@ -122,7 +121,6 @@ pub fn filtered_files_view_with_pick<H: FilesHost + 'static>(
                     .radius(6.0)
                     .fill(if on { pal.pressed } else { Color::TRANSPARENT })
                     .hover(if on { pal.pressed } else { pal.hover })
-                    .hover_motion(INSTANT, INSTANT)
                     .role("option")
                     .checked(highlighted)
                     .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))

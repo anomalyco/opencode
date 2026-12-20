@@ -123,8 +123,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
         .radius(6.0)
         .center()
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT);
+        .press(p.pressed);
     toggle = if in_strip {
         toggle
             .focusable(false)

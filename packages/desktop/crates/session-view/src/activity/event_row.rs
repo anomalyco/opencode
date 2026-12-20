@@ -14,7 +14,7 @@ use super::tiles::{self, RightWord, SubagentStage, SubagentTimer, TileKind, Tile
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, ROW_GAP, TOOL_CODE, UI, UI_MED, arrow, readable};
+use crate::style::{ROW_GAP, TOOL_CODE, UI, UI_MED, arrow, readable};
 
 const GLYPH_IN: f32 = 0.12;
 const GLYPH_OUT: f32 = 0.07;
@@ -320,7 +320,6 @@ fn mark_frame(word: &str) -> El {
 /// each side with a 4 radius, and the shared ring 2 outside it while the keyboard has it. No underline.
 pub(super) fn hoverable(p: &Pal, row: El) -> El {
     row.ml(-6.0).mr(-6.0).px(6.0).radius(4.0).hover(p.hover).hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .focus_default(p)
 }
 
@@ -646,7 +645,7 @@ fn subagent_tile<S: TimelineHost>(
         Some(child) => tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
             .label(said).role("link").on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref())),
         None => tiles::row_line("subagent-tile", slot_el, left, right)
-            .label(said).role("group").hover_group().hover_motion(INSTANT, INSTANT),
+            .label(said).role("group").hover_group(),
     };
     if let Some(err) = err {
         line = line.help(err);

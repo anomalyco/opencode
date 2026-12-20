@@ -136,6 +136,7 @@ impl Feature<App> for TimelineExtrasFeature {
             .register_slot(&crate::permission::PERMISSION_SENT);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.todos")
+                .with_is_open(|s| matches!(*s.route, Route::Session { .. }) && TodosHost::todo_open(s))
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     if let crate::Route::Session { id, .. } = &*s.route

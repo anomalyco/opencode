@@ -167,7 +167,6 @@ impl Clips {
             .fill(p.layer2)
             .hover(p.hover)
             .press(p.pressed)
-            .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
             .border(1.0, p.border_muted)
             .role("button")
             .focusable(true)

@@ -10,7 +10,6 @@ use opencode_ui::popup::PopupHost;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::INSTANT;
 use opencode_ui::tab::TabExt;
 use opencode_ui::virtual_key::with_sanitized_key;
 
@@ -116,7 +115,6 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
             .center_y()
             .radius(4.0)
             .hover(p.hover)
-            .hover_motion(INSTANT, INSTANT)
             .on_press(move |s: &mut H, tx: &mut Tx| on_all_files_press(s, &sid, tx))
             .child(text(t!("plugin.file.tree.all")).font(BUTTON).color(p.text))
     };
