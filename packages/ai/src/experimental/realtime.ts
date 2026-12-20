@@ -17,8 +17,15 @@ export type RealtimeTransportInput =
 export type RealtimeTransportType = RealtimeTransportInput["type"]
 
 export type RealtimeTransport =
-  | { readonly type: "webrtc"; readonly sdp: string }
-  | { readonly type: "websocket"; readonly url: string; readonly token: string; readonly expiresAt: number }
+  | { readonly type: "webrtc"; readonly sdp: string; readonly interaction?: string }
+  | {
+      readonly type: "websocket"
+      readonly url: string
+      readonly token: string
+      readonly expiresAt: number
+      /** The session the client attaches to, for engines whose socket opens with it (Gemini Live Interactions' `interaction.connect`). */
+      readonly interaction?: string
+    }
 
 export type RealtimeSession = Readonly<Record<string, unknown>>
 
@@ -46,6 +53,7 @@ export const engines = [
   { id: "openai-realtime", provider: "openai", api: "realtime", transports: ["webrtc", "websocket"] },
   { id: "xai-realtime", provider: "xai", api: "realtime", transports: ["websocket"] },
   { id: "gemini-live", provider: "google", api: "bidi-generate-content", transports: ["websocket"] },
+  { id: "gemini-live-interactions", provider: "google", api: "live-interactions", transports: ["webrtc", "websocket"] },
 ] as const
 
 export type RealtimeEngine = (typeof engines)[number]
@@ -144,6 +152,49 @@ export const connect = Effect.fn("Realtime.connect")(function* (input: RealtimeC
         expiresAt: Math.floor(expiresAt / 1000),
       }
     }
+    case "gemini-live-interactions": {
+      const baseURL = normalizeBaseURL(input.baseURL ?? GOOGLE_BASE_URL)
+      const options = { authHeader: "x-goog-api-key", headers: input.headers, timeout: input.timeout }
+      // Live Interactions sessions must not be stored.
+      const interaction = yield* post(
+        resolved.id,
+        `${baseURL}/interactions`,
+        input.apiKey,
+        { ...input.session, model: input.model, store: false },
+        InteractionResponse,
+        options,
+      )
+      if (input.transport.type === "webrtc") {
+        const data = yield* post(
+          resolved.id,
+          `${baseURL}/interactions/${encodeURIComponent(interaction.id)}:webrtc`,
+          input.apiKey,
+          { offer_sdp: input.transport.sdp },
+          WebRTCAnswerResponse,
+          options,
+        )
+        return { type: "webrtc" as const, sdp: data.answer_sdp, interaction: interaction.id }
+      }
+      const url = `${toWebSocketURL(baseURL)}/interactions/live`
+      if (auth !== "ephemeral")
+        return { ...(yield* directWebSocket(resolved.id, url, auth, input.apiKey)), interaction: interaction.id }
+      // The token stays valid for reconnects to the same interaction until it expires (30 minutes by default).
+      const token = yield* post(
+        resolved.id,
+        `${baseURL}/interactions/${encodeURIComponent(interaction.id)}/auth_tokens`,
+        input.apiKey,
+        {},
+        InteractionAuthTokenResponse,
+        options,
+      )
+      return {
+        type: "websocket" as const,
+        url,
+        token: token.auth_token,
+        expiresAt: Math.floor(Date.parse(token.expires_at) / 1000),
+        interaction: interaction.id,
+      }
+    }
   }
 })
 
@@ -180,6 +231,17 @@ const ClientSecretResponse = Schema.fromJsonString(
 const AuthTokenResponse = Schema.fromJsonString(
   Schema.Struct({
     name: Schema.String,
+  }),
+)
+
+const InteractionResponse = Schema.fromJsonString(Schema.Struct({ id: Schema.String }))
+
+const WebRTCAnswerResponse = Schema.fromJsonString(Schema.Struct({ answer_sdp: Schema.String }))
+
+const InteractionAuthTokenResponse = Schema.fromJsonString(
+  Schema.Struct({
+    auth_token: Schema.String,
+    expires_at: Schema.String,
   }),
 )
 

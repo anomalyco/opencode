@@ -143,6 +143,106 @@ describe("experimental Realtime", () => {
     ),
   )
 
+  it.effect("starts Gemini Live Interactions sessions over WebRTC and WebSocket", () => {
+    const calls: string[] = []
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(1760000000_000)
+      const engine = Realtime.engines.find((item) => item.id === "gemini-live-interactions")!
+      const session = {
+        system_instruction: "Brief.",
+        tools: [{ type: "function", name: "get_weather", parameters: { type: "object" } }],
+        generation_config: { thinking_level: "low" },
+      }
+
+      expect(
+        yield* Realtime.connect({
+          engine,
+          model: "gemini-live-duplex-1",
+          apiKey: Secret.make("gemini-key"),
+          session,
+          transport: { type: "webrtc", sdp: "v=0\r\no=offer\r\n", dcid: 4 },
+        }),
+      ).toEqual({ type: "webrtc", sdp: "v=0\r\no=google-answer\r\n", interaction: "v1_rtc" })
+
+      expect(
+        yield* Realtime.connect({
+          engine,
+          model: "gemini-live-1",
+          apiKey: Secret.make("gemini-key"),
+          session,
+          transport: { type: "websocket" },
+        }),
+      ).toEqual({
+        type: "websocket",
+        url: "wss://generativelanguage.googleapis.com/v1beta/interactions/live",
+        token: "auth_tokens/abc",
+        expiresAt: 1760001800,
+        interaction: "v1_ws",
+      })
+
+      expect(
+        yield* Realtime.connect({
+          engine,
+          model: "gemini-live-1",
+          apiKey: Secret.make("gemini-proxy-key"),
+          baseURL: "https://proxy.example.com/gemini/v1beta/",
+          headers: { "x-route": "gemini" },
+          auth: "direct",
+          transport: { type: "websocket" },
+        }),
+      ).toEqual({
+        type: "websocket",
+        url: "wss://proxy.example.com/gemini/v1beta/interactions/live",
+        token: "gemini-proxy-key",
+        expiresAt: 1760003600,
+        interaction: "v1_proxy",
+      })
+
+      expect(calls).toEqual([
+        "POST https://generativelanguage.googleapis.com/v1beta/interactions",
+        "POST https://generativelanguage.googleapis.com/v1beta/interactions/v1_rtc:webrtc",
+        "POST https://generativelanguage.googleapis.com/v1beta/interactions",
+        "POST https://generativelanguage.googleapis.com/v1beta/interactions/v1_ws/auth_tokens",
+        "POST https://proxy.example.com/gemini/v1beta/interactions",
+      ])
+    }).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.gen(function* () {
+            const req = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+            calls.push(`${req.method} ${req.url}`)
+            expect(req.headers.get("authorization")).toBeNull()
+            const body = JSON.parse(input.text)
+            if (req.url === "https://proxy.example.com/gemini/v1beta/interactions") {
+              expect(req.headers.get("x-goog-api-key")).toBe("gemini-proxy-key")
+              expect(req.headers.get("x-route")).toBe("gemini")
+              expect(body).toEqual({ model: "gemini-live-1", store: false })
+              return input.respond(JSON.stringify({ id: "v1_proxy" }))
+            }
+            expect(req.headers.get("x-goog-api-key")).toBe("gemini-key")
+            if (req.url === "https://generativelanguage.googleapis.com/v1beta/interactions") {
+              expect(body).toEqual({
+                system_instruction: "Brief.",
+                tools: [{ type: "function", name: "get_weather", parameters: { type: "object" } }],
+                generation_config: { thinking_level: "low" },
+                model: body.model,
+                store: false,
+              })
+              return input.respond(JSON.stringify({ id: body.model === "gemini-live-duplex-1" ? "v1_rtc" : "v1_ws" }))
+            }
+            if (req.url === "https://generativelanguage.googleapis.com/v1beta/interactions/v1_rtc:webrtc") {
+              expect(body).toEqual({ offer_sdp: "v=0\r\no=offer\r\n" })
+              return input.respond(JSON.stringify({ answer_sdp: "v=0\r\no=google-answer\r\n" }))
+            }
+            expect(req.url).toBe("https://generativelanguage.googleapis.com/v1beta/interactions/v1_ws/auth_tokens")
+            expect(body).toEqual({})
+            return input.respond(JSON.stringify({ auth_token: "auth_tokens/abc", expires_at: "2025-10-09T09:23:20Z" }))
+          }),
+        ),
+      ),
+    )
+  })
+
   it.effect("rejects unsupported transports before network I/O", () =>
     Effect.gen(function* () {
       const liveWs = yield* Realtime.connect({
