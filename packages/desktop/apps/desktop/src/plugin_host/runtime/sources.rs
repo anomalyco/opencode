@@ -197,6 +197,7 @@ impl EmbeddedBuiltin {
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         }
     }
 }

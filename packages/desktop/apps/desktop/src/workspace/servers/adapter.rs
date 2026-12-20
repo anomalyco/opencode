@@ -501,7 +501,6 @@ impl ServerRuntimeHost for App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn retry_sidecar_plugins_if_failed(&mut self, key: &ServerKey) {
         crate::plugin_host::retry_sidecar_plugins_if_failed(self, key);
     }

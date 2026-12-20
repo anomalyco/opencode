@@ -478,7 +478,6 @@ pub(super) fn desired_host(host: &dyn ServerRuntimeHost) -> ServerKey {
 
 /// `App::turn_scope`: the turn starts checked out on the page's server.
 pub(super) fn enter_host(host: &mut dyn ServerRuntimeHost) {
-    #[cfg(not(target_arch = "wasm32"))]
     let mut switched = None;
     if host.is_live_untracked() {
         let stamp = {
@@ -492,15 +491,13 @@ pub(super) fn enter_host(host: &mut dyn ServerRuntimeHost) {
                 host.peer_enter(); snap::snap(host); host.peer_leave();
                 swap_to(host, &want, true);
                 host.turn_stamp_slot().enter.set(None);
-                #[cfg(not(target_arch = "wasm32"))]
-                { switched = Some(want); }
+                switched = Some(want);
             } else { host.turn_stamp_slot().enter.set(Some(stamp)); }
         }
     }
     set_current(&host.checkout().slot.active);
     host.peer_enter();
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(want) = switched && is_local_sidecar(&want) { host.retry_sidecar_plugins_if_failed(&want); }
+    if let Some(want) = switched { host.retry_sidecar_plugins_if_failed(&want); }
 }
 
 /// `App::turn_scope`: the turn ends; the copy goes back.
@@ -517,8 +514,7 @@ pub(super) fn switch_host(host: &mut dyn ServerRuntimeHost, key: &ServerKey) {
     if *key == host.checkout().slot.active || !host.is_live() { return; }
     host.prepare_server_switch(); snap::snap(host); host.peer_leave();
     swap_to(host, key, true); set_current(key); host.peer_enter(); host.finish_server_switch();
-    #[cfg(not(target_arch = "wasm32"))]
-    if is_local_sidecar(key) { host.retry_sidecar_plugins_if_failed(key); }
+    host.retry_sidecar_plugins_if_failed(key);
 }
 
 /// Temporarily checks out `key` for `with_server`, returning the prior active key to restore.

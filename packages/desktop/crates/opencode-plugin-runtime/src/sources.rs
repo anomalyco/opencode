@@ -9,6 +9,9 @@ use std::sync::Arc;
 use opencode_plugin_spec::{Compat, ContractVersion, Manifest};
 use rune_sha::Sha256;
 
+mod memory;
+pub use memory::{from_files, record_key};
+
 use crate::catalogs::Catalogs;
 
 /// Where a plugin comes from, highest first.
@@ -75,7 +78,11 @@ pub struct Found {
     pub options: Option<serde_json::Value>,
     /// Optional provenance label (e.g. npm package name & version) shown in trust UI and Settings.
     pub provenance: Option<String>,
+    /// Originating server key for remote package plugins (None for local or built-in plugins).
+    pub server: Option<String>,
 }
+
+
 
 /// Build-time JSON form of `plugin.toml` embedded for built-in plugins so startup avoids
 /// `rune-toml` parsing on native targets (and `wasm32` omits `rune-toml` entirely).
@@ -108,7 +115,6 @@ fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
     Ok(m)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn unsupported_toml_value() -> serde_json::Value {
     // Private 1-key object (not `Null`, which `Option<T>` accepts as `None`) so Serde's
     // `IgnoredAny` skips unknown fields while every known `Manifest` field rejects it.
@@ -118,7 +124,6 @@ fn unsupported_toml_value() -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn toml_to_json(mut value: rune_toml::Value) -> serde_json::Value {
     // `rune_toml::Value` implements iterative `Drop`, so move payloads out via `&mut`.
     match &mut value {
@@ -142,7 +147,6 @@ fn toml_to_json(mut value: rune_toml::Value) -> serde_json::Value {
 }
 
 /// Reads and checks a TOML manifest against the contract this host implements.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn parse(src: &str) -> Result<Manifest, String> {
     // `rune-toml` parses TOML 1.0, so TOML 1.1-only `\xHH` and `\e` escapes are not accepted.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
@@ -181,6 +185,7 @@ pub fn read_embedded(
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         },
         Err(e) => Found {
             manifest: placeholder("embedded"),
@@ -194,6 +199,7 @@ pub fn read_embedded(
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         },
     })
 }
@@ -240,6 +246,7 @@ pub fn read(tier: Tier, dir: &Path) -> Option<Found> {
                 hash: None,
                 options: None,
                 provenance: None,
+                server: None,
             });
         }
     };
@@ -260,6 +267,7 @@ pub fn read(tier: Tier, dir: &Path) -> Option<Found> {
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         },
         Err(e) => Found {
             manifest: placeholder(&folder),
@@ -269,6 +277,7 @@ pub fn read(tier: Tier, dir: &Path) -> Option<Found> {
             hash: None,
             options: None,
             provenance: None,
+            server: None,
         },
     })
 }
@@ -427,11 +436,8 @@ impl Origin {
 /// Hardening limits for walking a plugin folder on disk.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_WALK_DEPTH: usize = 16;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_FILES: usize = 512;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_FILE_BYTES: u64 = 2 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Directory names always skipped while walking a plugin folder (package managers, build outputs,

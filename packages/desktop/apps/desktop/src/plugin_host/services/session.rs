@@ -48,9 +48,10 @@ struct SessionsHost {
 
 impl sessions_binding::Service for SessionsHost {
     fn get(&self, ctx: &mut HostCtx<'_>, id: String, server: Option<String>) -> JsResult<Encoded<Option<spec::Session>>> {
+        let Some(target) = super::session_peer::scoped_server_key(self.vmx.half.server.as_deref(), server.as_deref().filter(|s| !s.is_empty())) else { return Ok(Encoded::Ready(TypedVal::null())); };
         with_app("Sessions.Get", |app| {
             let active = crate::servers::runtime::active(app);
-            if let Some(key) = server.as_deref().filter(|s| !s.is_empty()).map(resolve_server_key).filter(|k| !crate::servers::runtime::same_peer_key(k, active)) {
+            if let Some(key) = target.filter(|k| !super::session_peer::is_active_server(k, active)) {
                 cx::read(Dep::Servers);
                 cx::read(Dep::PeerSessions(key.clone()));
                 peer_session_value(ctx, app, &key, &id).map(Encoded::Ready)
@@ -79,15 +80,17 @@ impl sessions_binding::Service for SessionsHost {
                 Ok(())
             };
             let srv_opt = opts.server.as_deref().filter(|s| !s.is_empty());
-            if srv_opt == Some("*") {
+            let origin = self.vmx.half.server.as_deref();
+            if srv_opt == Some("*") && origin.is_none() {
                 cx::read(Dep::Sessions);
                 cx::read(Dep::Servers);
                 cx::read(Dep::AllSessions);
                 push_active(ctx, &mut items)?;
-                for key in distinct_other_listed_keys(&active) {
-                    push_peer_sessions(ctx, &mut items, &key, dir_filter)?;
-                }
-            } else if let Some(key) = srv_opt.map(resolve_server_key).filter(|k| !crate::servers::runtime::same_peer_key(k, &active)) {
+                for key in distinct_other_listed_keys(&active) { push_peer_sessions(ctx, &mut items, &key, dir_filter)?; }
+            } else if let Some(key) = match super::session_peer::scoped_server_key(origin, srv_opt) {
+                Some(t) => t.filter(|k| !super::session_peer::is_active_server(k, &active)),
+                None => return Ok(Encoded::Ready(items.finish(ctx))),
+            } {
                 cx::read(Dep::Servers);
                 cx::read(Dep::PeerSessions(key.clone()));
                 push_peer_sessions(ctx, &mut items, &key, dir_filter)?;
@@ -544,7 +547,7 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, opts_val))
                 .map_err(|e| JsError::runtime(format!("ServerResourceOptions: {e}")))?
         };
-        let explicit_server = opts.server.filter(|s| !s.is_empty());
+        let explicit_server = super::net::enforce_server_scope(half.server.as_deref(), opts.server.filter(|s| !s.is_empty()), &path).map_err(JsError::runtime)?;
         with_app("Server.Resource", |app| {
             // Each server's reads are cached apart: a panel in a tab from another server reads that
             // server's answer, never this one's. Strip any `local:` prefix when an explicit server

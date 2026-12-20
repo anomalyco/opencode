@@ -37,6 +37,27 @@ pub fn resolve_server_key(key: &str) -> ServerKey {
     }
 }
 
+/// Returns `None` when a remote plugin asks for a server other than its `origin`; otherwise
+/// returns the resolved target key (`Some(None)` means the caller's active server).
+pub(super) fn scoped_server_key(origin: Option<&str>, requested: Option<&str>) -> Option<Option<ServerKey>> {
+    let Some(origin) = origin else {
+        return Some(requested.map(resolve_server_key));
+    };
+    let norm = origin.trim_end_matches('/');
+    if requested.is_some_and(|r| r.trim_end_matches('/') != norm) {
+        return None;
+    }
+    Some(Some(resolve_server_key(norm)))
+}
+
+/// Whether `key` refers to `active`, accounting for remote `--server` URLs keyed as `sidecar`.
+pub(super) fn is_active_server(key: &ServerKey, active: &ServerKey) -> bool {
+    same_peer_key(key, active)
+        || (active.is_sidecar()
+            && crate::servers::runtime::own_server()
+                .is_some_and(|s| s.base.trim_end_matches('/') == key.as_str().trim_end_matches('/')))
+}
+
 /// Returns a live `opencode_kit::client::Server` handle for `key` across all connected servers.
 /// Listed, signed-in server keys outside `active`, deduplicating `wasm32` peer aliases.
 pub(super) fn distinct_other_listed_keys(active: &ServerKey) -> Vec<ServerKey> {
@@ -64,6 +85,12 @@ pub(crate) fn live_server(app: &App, key: &ServerKey) -> Option<opencode_kit::cl
     }
     if key.is_sidecar() {
         return crate::servers::runtime::own_server();
+    }
+    if !crate::servers::runtime::signed_out(&ServerKey::sidecar())
+        && let Some(own) = crate::servers::runtime::own_server()
+        && own.base.trim_end_matches('/') == key.as_str().trim_end_matches('/')
+    {
+        return Some(own);
     }
     let listed = crate::servers::runtime::listed();
     listed

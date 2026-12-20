@@ -141,7 +141,7 @@ fn start_app_half_host(host: &mut dyn PluginLifecycleVmHost, id: &str) -> bool {
         return false;
     }
     super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), id);
-    let StartInputs { manifest, origin, tier, precompiled, options, provenance } =
+    let StartInputs { manifest, origin, tier, precompiled, options, provenance, server } =
         host.clone_start_inputs(i, false);
     let (catalogs, sources, compiled) = host.resolve_app_half(id, &origin, precompiled, &entry);
     host.ensure_app_half(AppHalfEnsure {
@@ -153,6 +153,7 @@ fn start_app_half_host(host: &mut dyn PluginLifecycleVmHost, id: &str) -> bool {
         compiled,
         options,
         provenance,
+        server,
     });
     true
 }
@@ -172,6 +173,7 @@ fn start_deferred_app_half_host(host: &dyn PluginLifecycleVmHost, found: &Found,
         compiled: None,
         options,
         provenance: found.provenance.clone(),
+        server: found.server.as_deref().map(Arc::from),
     });
 }
 
@@ -191,7 +193,7 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
         return;
     }
     super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), &id);
-    let StartInputs { manifest, origin, tier, precompiled, options, provenance } =
+    let StartInputs { manifest, origin, tier, precompiled, options, provenance, server } =
         host.clone_start_inputs(i, true);
     let folder = plugin_folder(&origin, &id);
     let (catalogs, sources, precompiled) =
@@ -225,6 +227,7 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
                 compiled: app_compiled,
                 options,
                 provenance,
+                server,
             });
         }
     }

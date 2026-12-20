@@ -197,6 +197,12 @@ debug = false
 opt-level = 2
 codegen-units = 32
 
+# `psychoscript` already builds at `-O2` via `package."*"`, but Cargo keeps `debug-assertions`
+# on in `dev`, inflating `COMPILE_STACK_PER_LEVEL` 16x (16 KiB vs 1 KiB) so `wasm32` dev builds
+# (which cannot spawn a larger-stack thread) reject ordinary plugins as nested too deeply.
+[profile.dev.package.psychoscript]
+debug-assertions = false
+
 # `rune` itself is now a thin (~6.3 s) re-export facade after the workspace split and inherits
 # opt-level = 2 from `package."*"` in both `dev` and `dev-fast`.
 [profile.dev.package.project-icon]

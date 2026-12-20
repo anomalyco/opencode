@@ -275,7 +275,6 @@ pub(crate) trait ServerRuntimeHost {
     fn sync_shown(&self);
     fn prepare_server_switch(&self);
     fn finish_server_switch(&mut self);
-    #[cfg(not(target_arch = "wasm32"))]
     fn retry_sidecar_plugins_if_failed(&mut self, key: &ServerKey);
     fn leave_server_peer(&mut self, key: &ServerKey);
     fn forget_parked_server(&mut self, key: &ServerKey, old_base: &str);

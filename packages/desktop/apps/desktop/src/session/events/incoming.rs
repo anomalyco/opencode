@@ -221,10 +221,8 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::settings::on_invalidate(s, crate::settings::SettingsInvalidation::ServerReconnected(&active_server));
             crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
-                if crate::servers::runtime::is_local_sidecar(&active_server) { crate::plugin_host::on_sidecar_plugins_updated(s, &active_server); }
-            }
+            crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
+            crate::plugin_host::on_sidecar_plugins_updated(s, &active_server);
             // A restarted server forgets its file watches (`server.connected` in Desktop), and a
             // change made meanwhile went unreported.
             if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, true); }
@@ -240,10 +238,8 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.reconnected_starts(tx);
             if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, false); }
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
-                if crate::servers::sidecar::managed() && crate::servers::runtime::is_local_sidecar(&active_server) { crate::plugin_host::on_sidecar_plugins_updated(s, &active_server); }
-            }
+            crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
+            crate::plugin_host::on_sidecar_plugins_updated(s, &active_server);
         }
         Incoming::Status(e) => status_toast::from_server(s, e),
         Incoming::Failed(e) => failed(s, e, tx),

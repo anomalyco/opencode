@@ -450,7 +450,6 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
             if let Some(version) = version {
                 host.observe_sidecar_healthy(pid, version, notice_gen);
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if !was_healthy {
                 host.retry_sidecar_plugins_if_failed(&key);
             }
