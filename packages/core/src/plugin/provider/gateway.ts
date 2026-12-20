@@ -11,6 +11,7 @@ const catalogAliases: Record<string, string> = {
   bedrock: "amazon-bedrock",
   fireworks: "fireworks-ai",
   gemini: "google",
+  github_copilot: "github-copilot",
   "opencode-zen": "opencode",
   vertex: "google-vertex",
 }
@@ -84,4 +85,14 @@ export function catalogModel(editor: ProviderEditor, id: string, self: string) {
   return [id, bare]
     .flatMap((candidate) => catalogs.map((catalog) => editor.get(Provider.ID.make(catalog))?.models.get(candidate)))
     .find((model) => model !== undefined && model.enabled)
+}
+
+/** Whether `id` names `known` directly or with a `<provider>/` prefix that resolves to `known.providerID`. */
+export function isCatalogModelID(id: string, known: { readonly id: string; readonly providerID: string }) {
+  if (id === known.id) return true
+  const slash = id.indexOf("/")
+  if (slash <= 0 || id.startsWith("@")) return false
+  const prefix = id.slice(0, slash)
+  const bare = id.slice(slash + 1)
+  return bare === known.id && (catalogAliases[prefix] ?? prefix) === known.providerID
 }

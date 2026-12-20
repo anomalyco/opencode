@@ -185,6 +185,20 @@ const catalog = Effect.fn(function* () {
         }),
       ],
     })
+    editor.add({
+      info: {
+        ...Provider.Info.empty(Provider.ID.make("github-copilot")),
+        package: "@opencode/ai/providers/github-copilot",
+      },
+      models: [
+        model("github-copilot", "claude-opus-5.5", {
+          name: "Claude Opus 5.5",
+          capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+          limit: { context: 200_000, output: 64_000 },
+          status: "active",
+        }),
+      ],
+    })
   })
 })
 
@@ -295,6 +309,7 @@ describe("LiteLLMPlugin", () => {
         litellm.state.info = {
           data: [
             ...captured.model_info.data,
+            { model_name: "github-copilot-auto", model_info: { display_name: "GitHub Copilot Auto", mode: "chat" } },
             { litellm_params: { model: "openai/nameless" } },
             { model_name: "bad-limit", model_info: { max_input_tokens: "lots" } },
           ],
@@ -330,12 +345,14 @@ describe("LiteLLMPlugin", () => {
           cost: [{ input: 1, output: 2, cache: { read: 1, write: 1 } }],
         })
         expect(yield* discoveredModel("bare-custom")).toMatchObject({
+          name: "bare-custom",
           capabilities: { tools: false, input: ["text"] },
           limit: { context: 200_000, output: 32_000 },
           cost: [],
         })
+        expect((yield* discoveredModel("github-copilot-auto"))?.name).toBe("GitHub Copilot Auto")
         // Embedding, transcription and malformed entries are left out.
-        expect(yield* modelIDs).toEqual(["bare-custom", "claude-sonnet", "stub-chat"])
+        expect(yield* modelIDs).toEqual(["bare-custom", "claude-sonnet", "github-copilot-auto", "stub-chat"])
       }),
     ),
   )
@@ -732,6 +749,40 @@ describe("LiteLLMPlugin", () => {
         expect((yield* discoveredModel("team-pinned"))?.name).toBe("Pinned")
         expect((yield* discoveredModel("gpt-4o"))?.name).toBe("GPT-4o")
         expect((yield* discoveredModel("openai/gpt-4o"))?.name).toBe("GPT-4o")
+      }),
+    ),
+  )
+
+  it.effect("matches catalog provider aliases without an alias suffix and prefers LiteLLM display_name", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            {
+              model_name: "github_copilot/claude-opus-5.5",
+              litellm_params: { model: "github_copilot/claude-opus-5.5" },
+              model_info: { mode: "chat" },
+            },
+            {
+              model_name: "team-opus",
+              litellm_params: { model: "github_copilot/claude-opus-5.5" },
+              model_info: { display_name: "Team Opus", mode: "chat" },
+            },
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* catalog()
+        yield* install()
+
+        expect(yield* discoveredModel("github_copilot/claude-opus-5.5")).toMatchObject({
+          name: "Claude Opus 5.5",
+          limit: { context: 200_000, output: 64_000 },
+        })
+        expect(yield* discoveredModel("team-opus")).toMatchObject({
+          name: "Team Opus",
+          limit: { context: 200_000, output: 64_000 },
+        })
       }),
     ),
   )

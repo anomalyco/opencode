@@ -33,6 +33,8 @@ const maxPages = 50
 /** A model a gateway lists, with what it reports about it. Anything unset is unknown, not false. */
 export interface Listed {
   readonly id: string
+  /** Display name reported by the gateway, when it provides one. */
+  readonly name?: string
   /** The model the gateway sends it to, when the gateway says. */
   readonly upstream?: string
   /** Other model names the gateway says its target goes by, for finding it on models.dev. */
@@ -136,6 +138,7 @@ const Deployment = Schema.Struct({
     Schema.NullOr(
       Schema.Struct({
         base_model: Schema.optional(Schema.NullOr(Schema.String)),
+        display_name: Schema.optional(Schema.NullOr(Schema.String)),
         mode: Schema.optional(Schema.NullOr(Schema.String)),
         max_input_tokens: Count,
         max_output_tokens: Count,
@@ -159,6 +162,7 @@ const decodeLiteLLMListed = Schema.decodeUnknownOption(
     id: Schema.NonEmptyString,
     model: Schema.optional(Schema.NullOr(Schema.String)),
     base_model: Schema.optional(Schema.NullOr(Schema.String)),
+    display_name: Schema.optional(Schema.NullOr(Schema.String)),
     mode: Schema.optional(Schema.NullOr(Schema.String)),
     max_input_tokens: Count,
     max_output_tokens: Count,
@@ -372,7 +376,7 @@ export function applyDiscoveredModels(editor: ProviderEditor, providerID: string
     if (item.chat === false || (known?.type !== undefined && known.type !== "chat")) continue
     editor.models.update(providerID, item.id, (model) => {
       model.modelID = Model.ID.make(item.id)
-      model.name = known?.name ?? item.id
+      model.name = item.name ?? known?.name ?? item.id
       const reported = item.modalities?.filter((input) => input !== "text") ?? []
       // models.dev knows the model's inputs, but an OpenAI-compatible gateway carries text and images, and PDFs
       // only when it says so.
@@ -486,8 +490,10 @@ export function fetchModels(
           const targets = [item.model, item.base_model].filter(
             (target): target is string => typeof target === "string" && target.length > 0,
           )
+          const name = item.display_name?.trim()
           return {
             id: item.id,
+            ...(name ? { name } : {}),
             plain: true,
             ...(targets.length > 0 ? { targets } : {}),
             ...(item.mode ? { chat: chatModes.has(item.mode) } : {}),
@@ -614,6 +620,7 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
         : undefined
     const input = typeof first?.input_cost_per_token === "number" ? perToken(first.input_cost_per_token) : undefined
     const output = typeof first?.output_cost_per_token === "number" ? perToken(first.output_cost_per_token) : undefined
+    const name = infos.map((info) => info.display_name?.trim()).find(Boolean)
     const upstream = items[0]?.litellm_params?.model
     const targets = Array.from(
       new Set(
@@ -630,6 +637,7 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
     )
     return {
       id,
+      ...(name ? { name } : {}),
       ...(typeof upstream === "string" ? { upstream } : {}),
       ...(targets.length > 0 ? { targets } : {}),
       chat: infos.every((info) => !info.mode || chatModes.has(info.mode)),
