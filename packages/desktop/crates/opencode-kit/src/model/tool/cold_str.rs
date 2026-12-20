@@ -549,6 +549,14 @@ impl ColdStr {
         }
     }
 
+    #[inline]
+    pub(crate) fn as_arc(&self) -> Option<Arc<str>> {
+        match self {
+            Self::Plain(s) | Self::Incompressible(s) => Some(Arc::clone(s)),
+            Self::Empty | Self::Compressed { .. } => None,
+        }
+    }
+
     /// Returns `(discriminant, raw_len, bytes)` of the in-memory representation for zero-allocation,
     /// zero-decompression hashing; any storage-state transition changes the discriminant.
     #[inline]
