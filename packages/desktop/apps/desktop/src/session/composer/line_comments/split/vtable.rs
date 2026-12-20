@@ -92,6 +92,7 @@ pub(crate) struct AnnotationsModule {
     pub(crate) quote_editor_open: fn(&mut App, u64, Option<Anchor>),
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) quote_editor_close: fn(&mut App, bool),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) quote_add: fn(&mut App, bool, &mut Tx),
     pub(crate) quote_can_quote: fn(&App, &str) -> bool,
     pub(crate) quote_can_quote_active_markdown: fn(&App) -> bool,
@@ -176,6 +177,7 @@ pub(super) fn build_module() -> AnnotationsModule {
         quote_editor_open: |s, key, anchor| quote::editor::open(s, key, anchor),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         quote_editor_close: |s, focus| quote::editor::close(s, focus),
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         quote_add: |s, comment, tx| quote::add(s, comment, tx),
         quote_can_quote: |s, selected| quote::can_quote(s, selected),
         quote_can_quote_active_markdown: |s| quote::can_quote_active_markdown(s),

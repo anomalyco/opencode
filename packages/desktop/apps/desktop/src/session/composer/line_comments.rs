@@ -10,47 +10,29 @@
 pub(crate) mod split;
 
 pub use opencode_feature_annotations::line_comments::{
-    CommentMenuPick, Discarded, LineComment, LineComments, LineCommentsHost, Mode, Range,
-    SavedCommentsLoaded, SessionComments, Spot, Surface, diff_selection, focus,
-    focused_comment_id, focused_comment_id_matching, machine,
+    Discarded, Range, Spot, Surface, focused_comment_id_matching,
 };
 
 pub mod host {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub use opencode_feature_annotations::line_comments::host::Notes;
-    pub use opencode_feature_annotations::line_comments::host::{
-        code_doc_preview, code_doc_selection, diff_doc_file_selection, diff_doc_preview,
-        diff_doc_selection, pose_quiet, pose_quiet_matching, scroll_code_doc, scroll_diff_doc,
-        set_code_doc_selection, set_diff_doc_selection,
-    };
+    pub use opencode_feature_annotations::line_comments::host::pose_quiet_matching;
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub use super::split::vtable::Notes;
 }
 
-pub mod selection {
-    pub use opencode_feature_annotations::line_comments::selection::{Event, Offer, State};
-
-    use rune::{Cx, El, Tx};
-    use session_view::palette::Pal;
-
-    use crate::App;
-
-    pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) -> bool {
-        super::split::selection_dispatch(s, event, tx)
-    }
-
-    pub fn toolbar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
-        super::split::selection_toolbar(s, p, cx)
-    }
-}
-
 use std::rc::Rc;
 
+use opencode_feature_annotations::line_comments::host::{
+    code_doc_preview, code_doc_selection, diff_doc_file_selection, diff_doc_preview,
+    scroll_code_doc, scroll_diff_doc, set_code_doc_selection, set_diff_doc_selection,
+};
+use opencode_feature_annotations::line_comments::{LineComments, LineCommentsHost, machine, selection};
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::model::CommentOrigin;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::Menu;
-use rune::{El, Mods, Tx, Waker};
+use rune::{El, Mods, Tx};
 use rune_kit::diff::Side;
 use serde_json::Value;
 
@@ -69,17 +51,7 @@ pub fn add_comment_with_id(
 pub fn update_comment_by_id(s: &mut App, server: &ServerKey, sid: &str, id: &str, comment: String) -> bool { split::update_comment_by_id(s, server, sid, id, comment) }
 pub fn set_focused_comment(s: &mut App, server: &ServerKey, sid: &str, id: Option<&str>, tx: &mut Tx) { split::set_focused_comment(s, server, sid, id, tx); }
 pub fn remove_line_comment(s: &mut App, server: &ServerKey, sid: &str, id: &str) { split::remove_line_comment(s, server, sid, id); }
-pub fn clear_line_comments(s: &mut App, server: &ServerKey, sid: &str) { split::clear_line_comments(s, server, sid); }
-pub fn open_line_comment_card(s: &mut App, key: u64, tx: &mut Tx) { split::open_line_comment_card(s, key, tx); }
-pub fn remove_line_comment_card(s: &mut App, key: u64) { split::remove_line_comment_card(s, key); }
-pub fn restore_discarded_comment(s: &mut App, d: Discarded, tx: &mut Tx) { split::restore_discarded_comment(s, d, tx); }
-pub fn line_comment(s: &mut App, spot: &Spot, event: machine::Event, tx: &mut Tx) { split::line_comment(s, spot, event, tx); }
-pub fn line_comment_field(s: &mut App, spot: &Spot, event: FieldEvent, tx: &mut Tx) -> bool { split::line_comment_field(s, spot, event, tx) }
-pub fn line_comment_config(s: &App, spot: &Spot) -> Config { split::line_comment_config(s, spot) }
 pub fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool { split::line_comments_modifiers(s, mods, tx) }
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool { split::poll_line_comments(s, tx) }
-pub fn poll_saved(s: &mut App) -> bool { split::poll_saved(s) }
-pub fn setup(s: &mut App, waker: Waker) { split::setup_waker(s, waker); }
 
 pub(crate) static LINE_COMMENTS: Slot<LineComments> = Slot::new();
 
@@ -123,7 +95,7 @@ pub(crate) fn forget_server(app: &mut App, key: &ServerKey, permanent: bool, tx:
         .is_some_and(|lc| lc.has_server_state(key, same, track_boot_read))
     {
         if app.kernel.slots.untracked(&LINE_COMMENTS).has_server_selection(key, same) {
-            selection::dispatch(app, selection::Event::Clear, tx);
+            split::selection_dispatch(app, selection::Event::Clear, tx);
         }
         app.kernel
             .slots
@@ -462,31 +434,31 @@ impl App {
 
     pub fn clear_line_comments(&mut self, sid: &str) {
         let server = self.comment_server_for_session(sid);
-        clear_line_comments(self, &server, sid);
+        split::clear_line_comments(self, &server, sid);
     }
 
     pub(crate) fn restore_discarded_comment(&mut self, d: Discarded, tx: &mut Tx) {
-        restore_discarded_comment(self, d, tx);
+        split::restore_discarded_comment(self, d, tx);
     }
 
     pub fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {
-        open_line_comment_card(self, key, tx);
+        split::open_line_comment_card(self, key, tx);
     }
 
     pub fn remove_line_comment_card(&mut self, key: u64) {
-        remove_line_comment_card(self, key);
+        split::remove_line_comment_card(self, key);
     }
 
     pub fn line_comment(&mut self, spot: &Spot, event: machine::Event, tx: &mut Tx) {
-        line_comment(self, spot, event, tx);
+        split::line_comment(self, spot, event, tx);
     }
 
     pub fn line_comment_field(&mut self, spot: &Spot, event: FieldEvent, tx: &mut Tx) -> bool {
-        line_comment_field(self, spot, event, tx)
+        split::line_comment_field(self, spot, event, tx)
     }
 
     pub fn line_comment_config(&self, spot: &Spot) -> Config {
-        line_comment_config(self, spot)
+        split::line_comment_config(self, spot)
     }
 
     pub fn remove_line_comment(&mut self, sid: &str, id: &str) {
@@ -541,7 +513,7 @@ impl Feature<App> for AnnotationsFeature {
                 crate::overlays::escape_band::CHROME,
                 split::is_comment_selection_escape_open,
                 |s, _, tx| {
-                    selection::dispatch(s, selection::Event::Clear, tx);
+                    split::selection_dispatch(s, selection::Event::Clear, tx);
                 },
             )
             .after("escape.peek"),
@@ -553,12 +525,12 @@ impl Feature<App> for AnnotationsFeature {
             crate::quote::poll(s, now, tx)
         });
         builder.schedule(crate::tick::stage::INGEST_SESSION_PRE, "line_comments.poll", |s, _, tx| {
-            poll(s, tx)
+            split::poll_line_comments(s, tx)
         });
         builder.schedule(
             crate::tick::stage::PERSIST_FLUSH,
             "annotations.poll_saved",
-            |s, _, _| s.persists() && poll_saved(s),
+            |s, _, _| s.persists() && split::poll_saved(s),
         );
     }
 }
@@ -571,11 +543,11 @@ pub(crate) fn other_file_impl(s: &App, spot: &Spot) -> bool {
 
 pub(crate) fn view_selection_impl(s: &App, spot: &Spot) -> Option<Range> {
     match spot.surface {
-        Surface::Files => s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path).and_then(host::code_doc_selection),
+        Surface::Files => s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path).and_then(code_doc_selection),
         Surface::Review | Surface::Narrow => {
             let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
             let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            host::diff_doc_file_selection(diffs, &spot.path)
+            diff_doc_file_selection(diffs, &spot.path)
         }
     }
 }
@@ -585,9 +557,9 @@ pub(crate) fn set_view_selection_impl(s: &mut App, spot: &Spot, range: Option<Ra
         Surface::Files => {
             let want = range.map(|r| Range { start: r.start, end: r.end, side: None, end_side: None });
             let unchanged = s.kernel.slots.untracked(&crate::files::FILES).sessions.get(&spot.session)
-                .and_then(|w| w.docs.get(&spot.path)).is_none_or(|d| host::code_doc_selection(d) == want);
+                .and_then(|w| w.docs.get(&spot.path)).is_none_or(|d| code_doc_selection(d) == want);
             if !unchanged && let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
-                host::set_code_doc_selection(d, range);
+                set_code_doc_selection(d, range);
             }
         }
         Surface::Review | Surface::Narrow => {
@@ -598,22 +570,22 @@ pub(crate) fn set_view_selection_impl(s: &mut App, spot: &Spot, range: Option<Ra
             });
             let unchanged = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session)
                 .and_then(|sr| if spot.surface == Surface::Review { Some(&sr.diffs) } else { sr.narrow.diff(&spot.path) })
-                .is_none_or(|diffs| diffs.file_index(&spot.path).is_none() || host::diff_doc_file_selection(diffs, &spot.path) == want);
+                .is_none_or(|diffs| diffs.file_index(&spot.path).is_none() || diff_doc_file_selection(diffs, &spot.path) == want);
             if unchanged { return; }
             let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) else { return };
             let diffs = if spot.surface == Surface::Review { Some(&mut sr.diffs) } else { sr.narrow.diff_mut(&spot.path) };
-            if let Some(diffs) = diffs { host::set_diff_doc_selection(diffs, &spot.path, range); }
+            if let Some(diffs) = diffs { set_diff_doc_selection(diffs, &spot.path, range); }
         }
     }
 }
 
 pub(crate) fn line_preview_impl(s: &App, spot: &Spot, range: Range) -> Option<String> {
     match spot.surface {
-        Surface::Files => host::code_doc_preview(s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?, range),
+        Surface::Files => code_doc_preview(s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?, range),
         Surface::Review | Surface::Narrow => {
             let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
             let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            host::diff_doc_preview(diffs, &spot.path, range)
+            diff_doc_preview(diffs, &spot.path, range)
         }
     }
 }
@@ -628,12 +600,12 @@ pub(crate) fn scroll_to_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: &
     match spot.surface {
         Surface::Files => {
             if let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
-                host::scroll_code_doc(d, &spot.session, &spot.path, range, tx);
+                scroll_code_doc(d, &spot.session, &spot.path, range, tx);
             }
         }
         Surface::Review => {
             if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) {
-                host::scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
+                scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
             }
         }
         Surface::Narrow => {}

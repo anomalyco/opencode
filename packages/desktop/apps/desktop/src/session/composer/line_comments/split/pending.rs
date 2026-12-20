@@ -1,26 +1,43 @@
-//! Server-scoped deferred line-comment operation buffer and wake gate for the `annotations` Wasm
-//! split chunk (`all(target_arch = "wasm32", rune_wasm_split)`).
+//! Server-scoped deferred line-comment operation buffer, wake gate, and pending loading/retry/
+//! stale-build overlay for the `annotations` Wasm split chunk
+//! (`all(target_arch = "wasm32", rune_wasm_split)`).
 //!
-//! Background/plugin line-comment mutations are keyed by each server's [`ServerKey`],
-//! `App::server_jobs_token` (`Weak<()>`), and normalized endpoint base rather than the foreground
-//! route, matching `subagents::split::sync`.
+//! Background/plugin line-comment mutations are keyed by each server's resolved checkout
+//! [`ServerKey`], `App::server_jobs_token` (`Weak<()>`), and normalized endpoint base rather than
+//! the foreground route, matching `subagents::split::sync`.
 
 #![deny(unsafe_code)]
 
-use std::sync::Weak;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use opencode_code_view::notes::Handoff;
-use opencode_feature_annotations::line_comments::{Spot, machine, saved, selection};
+use opencode_feature_annotations::line_comments::{LineComments, Range, Spot, machine, saved, selection};
+use opencode_i18n::t;
+use opencode_kernel::AppEnv;
 use opencode_kit::servers::ServerKey;
-use rune::{Tracked, Tx};
+use opencode_ui::popover::{self, MENU};
+use rune::lazy::{LazyError, LazyView};
+use rune::split::SplitError;
+use rune::{Align, Cx, El, Key, KeyEvent, Tracked, Transition, Tx, Waker, col, el, row, text};
+use rune_kit::ButtonVariant;
+use session_view::dialog::DialogSize;
+use session_view::palette::Pal;
 
 use super::super::LINE_COMMENTS;
-use super::lazy::{OpenKind, cancel_card_if, is_slot_stale, request_load, request_open};
+use super::lazy::{
+    OpenKind, SURFACE_NAME, cancel_card_if, composer_dock_visible, dismiss_pending, is_slot_stale,
+    request_load, request_open, restore_unstarted_phase, retry_load, schedule_poll_now,
+};
 use super::vtable::{AddCommentArgs, AnnotationsModule, Notes};
-use super::ANNOTATIONS_SPLIT;
-use crate::surfaces::split::{ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS};
-use crate::{App, Source};
+use super::{ANNOTATIONS_SPLIT, is_pending_modal_open};
+use crate::palette::kit;
+use crate::surfaces::split::{
+    ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, skeleton_bar, toast_load_failure,
+};
+use crate::widgets::{self, DialogKind, Fit};
+use crate::{App, Route, Source};
 
 const MAX_PENDING_SERVERS: usize = 16;
 
@@ -33,7 +50,7 @@ pub(super) struct WakeGate {
 }
 
 impl WakeGate {
-    pub(super) fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
+    fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
         let same = self.bits.load(Ordering::Acquire) == bits;
         if (self.armed_gen.load(Ordering::Acquire) != 0 || (self.failed.load(Ordering::Acquire) && !now_past_due)) && same {
             return None;
@@ -48,7 +65,7 @@ impl WakeGate {
         Some(id)
     }
 
-    pub(super) fn mark_failed(&self, id: u64) {
+    fn mark_failed(&self, id: u64) {
         if self.take_fired(id) {
             self.failed.store(true, Ordering::Release);
         }
@@ -59,7 +76,7 @@ impl WakeGate {
         self.failed.store(false, Ordering::Release);
     }
 
-    pub(super) fn take_fired(&self, id: u64) -> bool {
+    fn take_fired(&self, id: u64) -> bool {
         self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 }
@@ -80,7 +97,9 @@ pub(super) struct ServerLcOps {
     token: Weak<()>,
     base: Option<String>,
     adds: Vec<AddCommentArgs>,
-    focused: Vec<(String, String)>,
+    /// Per-session explicit focus override: `Some(id)` focuses `id`, `None` explicitly clears
+    /// focus so a replayed `Add` does not restore focus the caller dismissed.
+    focused: Vec<(String, Option<String>)>,
 }
 
 impl ServerLcOps {
@@ -111,6 +130,11 @@ impl PendingLcOps {
         let before = self.servers.len();
         self.servers.retain(|e| e.token.strong_count() > 0 && e.has_replayable());
         self.servers.len() != before
+    }
+
+    fn find(&self, server: &ServerKey, token: &Weak<()>, base: Option<&str>) -> Option<&ServerLcOps> {
+        let same = crate::servers::runtime::same_peer_key;
+        self.servers.iter().find(|e| same(&e.server, server) && e.matches_identity(token, base))
     }
 
     fn find_mut(&mut self, server: &ServerKey, token: &Weak<()>, base: Option<&str>) -> Option<&mut ServerLcOps> {
@@ -147,6 +171,63 @@ fn current_base(s: &App) -> Option<&str> {
     }
 }
 
+fn maybe_has_saved_rows(s: &App) -> bool {
+    if !s.persists()
+        || s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.saved_checked_empty)
+    {
+        return false;
+    }
+    if !crate::storage::is_ready() {
+        return true;
+    }
+    crate::storage::keys(saved::NAMESPACE).is_none_or(|keys| keys.iter().any(|k| k.starts_with(saved::KEY_PREFIX)))
+}
+
+fn active_entry<'a>(s: &'a App, server: &ServerKey, token: &Weak<()>, base: Option<&str>) -> Option<&'a ServerLcOps> {
+    let st = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT)?;
+    if st.phase == LoadPhase::Initialized { return None; }
+    st.lazy.pending_lc_ops.find(server, token, base)
+}
+
+pub(super) fn has_pending_comment(s: &App, server: &ServerKey, sid: &str, id: &str) -> bool {
+    let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
+    active_entry(s, server, &token, base.as_deref())
+        .is_some_and(|e| e.adds.iter().any(|a| a.sid == sid && a.id == id))
+}
+
+pub(super) fn pending_focused_comment(s: &App, server: &ServerKey, sid: &str) -> Option<Option<String>> {
+    let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
+    let entry = active_entry(s, server, &token, base.as_deref())?;
+    if let Some((_, opt)) = entry.focused.iter().find(|(esid, _)| esid == sid) {
+        return Some(opt.clone());
+    }
+    entry.adds.iter().rev().find(|a| a.sid == sid).map(|a| Some(a.id.clone()))
+}
+
+pub(super) fn pending_comments_for(s: &App, server: &ServerKey, sid: &str) -> Vec<(String, String, Range, String)> {
+    let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
+    let Some(entry) = active_entry(s, server, &token, base.as_deref()) else { return Vec::new() };
+    entry.adds.iter().filter(|a| a.sid == sid)
+        .map(|a| (a.id.clone(), a.file.clone(), a.selection, a.comment.clone()))
+        .collect()
+}
+
+pub(super) fn pending_comments_version(s: &App, server: &ServerKey, sid: &str) -> u64 {
+    let Some(st) = s.kernel.slots.try_get(&ANNOTATIONS_SPLIT) else { return 0 };
+    if st.phase == LoadPhase::Initialized { return 0; }
+    let (token, base) = (s.server_jobs_token(), current_base(s));
+    let Some(entry) = st.lazy.pending_lc_ops.find(server, &token, base) else { return 0 };
+    let has_add = entry.adds.iter().any(|a| a.sid == sid);
+    let focus = entry.focused.iter().find(|(esid, _)| esid == sid).map(|(_, opt)| opt.as_deref());
+    if !has_add && focus.is_none() { return 0; }
+    let mut h = DefaultHasher::new();
+    for a in entry.adds.iter().filter(|a| a.sid == sid) {
+        (&a.id, &a.file, a.selection, &a.comment).hash(&mut h);
+    }
+    focus.hash(&mut h);
+    h.finish().max(1)
+}
+
 pub(super) fn poll_saved_unloaded(s: &mut App) {
     if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.saved_checked) || !crate::storage::is_ready() {
         return;
@@ -166,75 +247,124 @@ pub(super) fn poll_saved_unloaded(s: &mut App) {
 
 pub(super) fn add_comment_unloaded(s: &mut App, args: AddCommentArgs, tx: &mut Tx) {
     let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
+    let resolved = s.checkout.resolve_server(&args.server).unwrap_or_else(|| args.server.clone());
+    if s.kernel.slots.try_untracked(&LINE_COMMENTS).is_some_and(LineComments::has_deleted_comment_tombstones) {
+        s.kernel.slots.get_mut(&LINE_COMMENTS).unrecord_deleted_comment(
+            &args.server, &args.sid, &args.id, crate::servers::runtime::same_peer_key,
+        );
+    }
     let should_load = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
         if is_slot_stale(st) {
             return;
         }
-        let entry = st.lazy.pending_lc_ops.entry_mut(args.server.clone(), token, base);
+        let entry = st.lazy.pending_lc_ops.entry_mut(resolved, token, base);
+        let sid = args.sid.clone();
         if let Some(pos) = entry.adds.iter().position(|a| a.sid == args.sid && a.id == args.id) {
             entry.adds[pos] = args;
         } else {
             if entry.adds.len() >= MAX_PENDING_ACTIONS {
                 let evicted = entry.adds.remove(0);
-                entry.focused.retain(|(esid, eid)| *esid != evicted.sid || *eid != evicted.id);
+                let still_has = entry.adds.iter().any(|a| a.sid == evicted.sid);
+                entry.focused.retain(|(esid, eid)| {
+                    *esid != evicted.sid || match eid {
+                        Some(fid) => *fid != evicted.id,
+                        None => still_has,
+                    }
+                });
             }
             entry.adds.push(args);
         }
+        entry.focused.retain(|(esid, _)| *esid != sid);
         st.phase == LoadPhase::Idle && st.slot.is_idle()
     };
-    if should_load {
-        request_load(s, false, false, Some(tx));
-    }
+    s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
+    if should_load { request_load(s, false, false, Some(tx)); }
 }
 
 pub(super) fn update_comment_unloaded(s: &mut App, server: &ServerKey, sid: &str, id: &str, comment: String) -> bool {
     let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
-    let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
-    let Some(entry) = st.lazy.pending_lc_ops.find_mut(server, &token, base.as_deref()) else { return false };
-    if let Some(item) = entry.adds.iter_mut().find(|a| a.sid == sid && a.id == id) {
-        item.comment = comment;
-        return true;
-    }
-    false
-}
-
-pub(super) fn set_focused_unloaded(s: &mut App, server: &ServerKey, sid: &str, id: Option<&str>, tx: &mut Tx) {
-    let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
-    let should_load = {
-        let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return };
-        if is_slot_stale(st) {
-            return;
-        }
-        let Some(entry) = st.lazy.pending_lc_ops.find_mut(server, &token, base.as_deref()) else { return };
-        entry.focused.retain(|(esid, _)| esid != sid);
-        if let Some(id) = id && entry.adds.iter().any(|a| a.sid == sid && a.id == id) {
-            entry.focused.push((sid.to_owned(), id.to_owned()));
-            st.phase == LoadPhase::Idle && st.slot.is_idle()
+    let updated = {
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
+        let Some(entry) = st.lazy.pending_lc_ops.find_mut(server, &token, base.as_deref()) else { return false };
+        if let Some(item) = entry.adds.iter_mut().find(|a| a.sid == sid && a.id == id) {
+            item.comment = comment;
+            true
         } else {
             false
         }
     };
-    if should_load {
-        request_load(s, false, false, Some(tx));
-    }
+    if updated { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); }
+    updated
 }
 
-fn prune_lc_ops(s: &mut App, server: &ServerKey, sid: &str, id: Option<&str>) {
-    let same = crate::servers::runtime::same_peer_key;
-    let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return };
-    for e in &mut st.lazy.pending_lc_ops.servers {
-        if !same(&e.server, server) {
-            continue;
+pub(super) fn set_focused_unloaded(s: &mut App, server: &ServerKey, sid: &str, id: Option<&str>, tx: &mut Tx) {
+    let (token, base) = (s.server_jobs_token(), current_base(s).map(str::to_owned));
+    let (changed, should_load) = {
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return };
+        if is_slot_stale(st) { return; }
+        let may_have_saved = !st.lazy.saved_checked_empty;
+        let Some(entry) = st.lazy.pending_lc_ops.find_mut(server, &token, base.as_deref()) else { return };
+        match id {
+            None => {
+                let has_adds = entry.adds.iter().any(|a| a.sid == sid);
+                let has_focus = entry.focused.iter().any(|(esid, _)| esid == sid);
+                if !has_adds && !has_focus { return; }
+                entry.focused.retain(|(esid, _)| esid != sid);
+                if has_adds { entry.focused.push((sid.to_owned(), None)); }
+                let _dropped = st.lazy.pending_lc_ops.prune_dead();
+                (true, false)
+            }
+            Some(id) => {
+                if !entry.adds.iter().any(|a| a.sid == sid && a.id == id) && !may_have_saved {
+                    return;
+                }
+                entry.focused.retain(|(esid, _)| esid != sid);
+                entry.focused.push((sid.to_owned(), Some(id.to_owned())));
+                (true, st.phase == LoadPhase::Idle && st.slot.is_idle())
+            }
         }
+    };
+    if changed { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); }
+    if should_load { request_load(s, false, false, Some(tx)); }
+}
+
+fn prune_lc_ops(s: &mut App, server: &ServerKey, sid: &str, id: Option<&str>) -> bool {
+    let same = crate::servers::runtime::same_peer_key;
+    let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
+    let mut changed = false;
+    for e in &mut st.lazy.pending_lc_ops.servers {
+        if !same(&e.server, server) { continue; }
+        let before_a = e.adds.len();
         e.adds.retain(|a| a.sid != sid || id.is_some_and(|want| a.id != want));
-        e.focused.retain(|(esid, eid)| esid != sid || id.is_some_and(|want| eid != want));
+        let still_has = e.adds.iter().any(|a| a.sid == sid);
+        let before_f = e.focused.len();
+        e.focused.retain(|(esid, eid)| {
+            esid != sid || match (id, eid) {
+                (None, _) => false,
+                (Some(want), Some(fid)) => fid != want,
+                (Some(_), None) => still_has,
+            }
+        });
+        changed |= e.adds.len() != before_a || e.focused.len() != before_f;
     }
-    let _dropped = st.lazy.pending_lc_ops.prune_dead();
+    changed |= st.lazy.pending_lc_ops.prune_dead();
+    changed
 }
 
 pub(super) fn remove_comment_unloaded(s: &mut App, server: &ServerKey, sid: &str, id: &str) {
-    prune_lc_ops(s, server, sid, Some(id));
+    if prune_lc_ops(s, server, sid, Some(id)) {
+        s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
+    }
+    let mut need_load = false;
+    if maybe_has_saved_rows(s) {
+        s.kernel.slots.get_mut(&LINE_COMMENTS).record_deleted_comment(
+            server, sid, id, crate::servers::runtime::same_peer_key,
+        );
+        let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
+        st.lazy.saved_load_requested = true;
+        need_load = st.phase == LoadPhase::Idle && st.slot.is_idle();
+    }
     if s.active_session_id() == Some(sid) && s.is_active_comment_server(server) {
         let removed_key = s.kernel.slots.get(&crate::quote::QUOTE).items.iter()
             .find(|q| q.comment.file().is_some_and(|f| f.id.as_deref() == Some(id))).map(|q| q.key);
@@ -246,10 +376,24 @@ pub(super) fn remove_comment_unloaded(s: &mut App, server: &ServerKey, sid: &str
             cancel_card_if(s, key, false);
         }
     }
+    if need_load { request_load(s, false, false, None); }
 }
 
 pub(super) fn clear_comments_unloaded(s: &mut App, server: &ServerKey, sid: &str) {
-    prune_lc_ops(s, server, sid, None);
+    if prune_lc_ops(s, server, sid, None) {
+        s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
+    }
+    if maybe_has_saved_rows(s) {
+        s.kernel.slots.get_mut(&LINE_COMMENTS).record_cleared_session(
+            server, sid, crate::servers::runtime::same_peer_key,
+        );
+        let start = {
+            let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
+            st.lazy.saved_load_requested = true;
+            st.phase == LoadPhase::Idle && st.slot.is_idle()
+        };
+        if start { request_load(s, false, false, None); }
+    }
 }
 
 pub(super) fn remove_card_unloaded(s: &mut App, key: u64) {
@@ -257,9 +401,7 @@ pub(super) fn remove_card_unloaded(s: &mut App, key: u64) {
     let file_id = s.kernel.slots.get(&crate::quote::QUOTE).items.iter()
         .find(|q| q.key == key).and_then(|q| q.comment.file()).and_then(|f| f.id.clone());
     if let Some(id) = file_id && let Some(sid) = s.active_session_id().map(str::to_owned) {
-        if !s.is_active_comment_server(&server) {
-            return;
-        }
+        if !s.is_active_comment_server(&server) { return; }
         remove_comment_unloaded(s, &server, &sid, &id);
     } else {
         s.kernel.slots.get_mut(&crate::quote::QUOTE).remove(key);
@@ -273,22 +415,18 @@ pub(super) fn remove_card_unloaded(s: &mut App, key: u64) {
 pub(super) fn replay_lc_ops(s: &mut App, module: AnnotationsModule, entries: Vec<ServerLcOps>, tx: &mut Tx) -> bool {
     let mut replayed = false;
     for entry in entries {
-        if entry.token.strong_count() == 0 {
-            continue;
-        }
-        let srv = entry.server.clone();
-        let did = crate::servers::runtime::with_server(s, &srv, |s| {
+        if entry.token.strong_count() == 0 { continue; }
+        let Some(target) = s.checkout.resolve_server(&entry.server) else { continue };
+        let did = crate::servers::runtime::with_server(s, &target, |s| {
             let tok = s.server_jobs_token();
-            if !entry.matches_identity(&tok, current_base(s)) {
-                return false;
-            }
+            if !entry.matches_identity(&tok, current_base(s)) { return false; }
             let mut applied = false;
             for add in entry.adds {
                 (module.lc_add_with_id)(s, add, tx);
                 applied = true;
             }
             for (sid, id) in entry.focused {
-                (module.lc_set_focused)(s, &srv, &sid, Some(&id), tx);
+                (module.lc_set_focused)(s, &target, &sid, id.as_deref(), tx);
                 applied = true;
             }
             applied
@@ -308,7 +446,8 @@ pub(super) fn line_comment_unloaded(s: &mut App, spot: &Spot, event: machine::Ev
         machine::Event::SelectionEnded(Some(r)) => record_lc_handoff(s, spot.clone(), Handoff::Ended(Some(r)), tx),
         machine::Event::DraftOpened(_) | machine::Event::CommentToggled { .. }
         | machine::Event::CommentFocused { .. } | machine::Event::EditOpened { .. } => {
-            tx.instant(); request_open(s, OpenKind::LineCommentEvent { spot: Box::new(spot.clone()), event }, Some(tx));
+            tx.instant();
+            request_open(s, OpenKind::LineCommentEvent { spot: Box::new(spot.clone()), event }, Some(tx));
         }
         machine::Event::DraftSubmitted { .. } | machine::Event::EditSubmitted { .. }
         | machine::Event::CommentHovered(_) | machine::Event::CommentDeleted { .. } => {}
@@ -327,11 +466,13 @@ pub(super) fn record_lc_selection(s: &mut App, offer: selection::Offer, tx: &mut
     s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     if idle { request_load(s, false, false, Some(tx)); }
 }
+
 pub(super) fn clear_pending_lc_selection(s: &mut App) {
     if s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.pending_lc_selection.take().is_some()) {
         s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     }
 }
+
 pub(super) fn record_lc_handoff(s: &mut App, spot: Spot, handoff: Handoff, tx: &mut Tx) {
     if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(is_slot_stale) { return; }
     s.sync_history();
@@ -341,16 +482,29 @@ pub(super) fn record_lc_handoff(s: &mut App, spot: Spot, handoff: Handoff, tx: &
         st.lazy.pending_lc_handoff = Some(PendingLcHandoff { origin, spot, handoff });
         st.phase == LoadPhase::Idle && st.slot.is_idle()
     };
+    s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
     if idle { request_load(s, false, false, Some(tx)); }
 }
+
 pub(super) fn clear_pending_lc_handoff(s: &mut App) {
-    if let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) { st.lazy.pending_lc_handoff = None; }
+    if s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.pending_lc_handoff.take().is_some()) {
+        s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
+    }
 }
+
 pub(super) fn selection_dispatch_unloaded(s: &mut App, event: selection::Event, tx: &mut Tx) -> bool {
     match event {
         selection::Event::Clear | selection::Event::Press => {
-            let had = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| st.lazy.pending_lc_selection.is_some());
-            clear_pending_lc_selection(s); had
+            let clear_handoff = matches!(event, selection::Event::Clear);
+            let had = {
+                let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT) else { return false };
+                let a = st.lazy.pending_lc_selection.take().is_some();
+                let b = clear_handoff && st.lazy.pending_lc_handoff.take().is_some();
+                if (a || b) && st.lazy.active_modal().is_none() { restore_unstarted_phase(st); }
+                a || b
+            };
+            if had { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); }
+            had
         }
         selection::Event::Release(offer, _) => { record_lc_selection(s, offer, tx); true }
         selection::Event::Tick(_) | selection::Event::Add => false,
@@ -387,4 +541,118 @@ pub(super) fn replay_open(s: &mut App, m: AnnotationsModule, kind: OpenKind, tx:
             true
         }
     }
+}
+
+fn dismiss_scrim() -> El {
+    el().key("annotations-split-dismiss").a11y_hidden().absolute(0.0, 0.0).w_full().h_full()
+        .transition(Transition::none())
+        .on_background_press(|s: &mut App, tx: &mut Tx| { tx.instant(); let _cancelled = dismiss_pending(s, false, Some(tx)); })
+}
+
+fn skeleton(p: &Pal) -> El {
+    col().key("annotations-split-skeleton").w_full().padding(14.0).gap(10.0)
+        .child(skeleton_bar(p, 140.0, 12.0, 0.8))
+        .child(skeleton_bar(p, 210.0, 10.0, 0.5))
+        .child(skeleton_bar(p, 160.0, 10.0, 0.4))
+}
+
+fn failed(p: &Pal, err: &LazyError<SplitError>) -> El {
+    let stale = matches!(err, LazyError::Load(SplitError::Stale { .. }));
+    let title = if stale { "A new version is available" } else { "Couldn't load comments" };
+    let detail = if stale { "Reload the page to open comments with the latest build." }
+        else if matches!(err, LazyError::TimedOut) { "Loading timed out. Check your connection and try again." }
+        else { "Check your connection and try again." };
+    let k = &kit(p);
+    let primary = if stale {
+        widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
+            .on_press(|s: &mut App, tx: &mut Tx| { tx.instant(); if !reload_browser_page() { toast_load_failure(s, SURFACE_NAME, true); } })
+            .build(k).key("annotations-split-reload")
+    } else {
+        widgets::button(t!("common.retry"), ButtonVariant::Contrast)
+            .on_press(|s: &mut App, tx: &mut Tx| { tx.instant(); retry_load(s, tx); })
+            .build(k).key("annotations-split-retry")
+    };
+    let close = widgets::button(t!("common.close"), ButtonVariant::Neutral)
+        .on_press(|s: &mut App, tx: &mut Tx| { tx.instant(); let _cancelled = dismiss_pending(s, true, Some(tx)); })
+        .build(k).key("annotations-split-close");
+    col().key("annotations-split-failed").w_full().padding(14.0).gap(10.0)
+        .child(text(title).font(widgets::BODY_MED).color(p.text).wrap().w_full())
+        .child(text(detail).font(widgets::BODY).color(p.muted).wrap().w_full())
+        .child(row().gap(8.0).pt(2.0).child(primary).child(close))
+}
+
+pub(super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
+    let split = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
+    let Some(ctx) = split.lazy.active_modal() else { return Vec::new() };
+    if !ctx.origin_valid(s, true) || !split.lazy.active_modal_item_exists(s, true) {
+        schedule_poll_now(s);
+        return Vec::new();
+    }
+    let Route::Session { server, .. } = &*s.route else { schedule_poll_now(s); return Vec::new(); };
+    if !crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) {
+        schedule_poll_now(s);
+        return Vec::new();
+    }
+    if split.slot.value().is_some() { schedule_poll_now(s); }
+    let p = &crate::palette::pal(s.dark(cx));
+    let title = t!("session.quote.addComment");
+    let body = LazyView::new(&split.slot).region("annotations-split-region", title).region_role("group")
+        .placeholder(|| skeleton(p)).failed(|err| failed(p, err)).ready(|_| skeleton(p)).finish().w_full();
+    let anchor = if composer_dock_visible(s, true) {
+        let preferred = split.lazy.active_anchor();
+        if cx.window_layout(&preferred).is_some() { Some(preferred) }
+        else { cx.window_layout("composer-dock").map(|_| "composer-dock".to_owned()) }
+    } else {
+        None
+    };
+    if let Some(anchor) = anchor {
+        let surface = popover::surface::<App>(p, MENU, "annotations-split-surface", title).w(280.0).child(body);
+        return vec![dismiss_scrim(), popover::place(&s.diag.knobs, surface, &anchor, rune::Side::Top, Align::Start, 8.0)];
+    }
+    // Narrow Changes/Files views, `location_missing`, and unmounted anchors omit `composer-dock`;
+    // center the fallback dialog so its card is always visible whenever the scrim is active.
+    let win = widgets::dialog_window(cx, AppEnv::zoom(s));
+    let card = widgets::dialog_card(p, DialogKind::Form)
+        .key("annotations-split-card")
+        .child(body)
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| { tx.instant(); let _cancelled = dismiss_pending(s, true, Some(tx)); });
+    widgets::sized_modal("annotations-split-modal", p, DialogSize::Normal, Fit::Content, win, card)
+}
+
+pub(super) fn arm_wake_timer(gate: &Arc<WakeGate>, schedule: Waker, due: f64, now: f64) {
+    let Some(window) = web_sys::window() else { return };
+    let Some(id) = gate.arm(due.to_bits(), now >= due) else { return };
+    let gate = Arc::clone(gate);
+    let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
+    let mut scheduled = false;
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
+            && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
+            && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
+        {
+            scheduled = true;
+            return;
+        }
+        drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
+    });
+    if !scheduled { gate.mark_failed(id); return; }
+    wasm_bindgen_futures::spawn_local(async move {
+        drop(wasm_bindgen_futures::JsFuture::from(promise).await);
+        if gate.take_fired(id) { schedule(); }
+    });
+}
+
+pub(super) fn swallow_pending_key(s: &App, ev: &KeyEvent, tx: &Tx) -> bool {
+    if ev.key == Key::Escape || !is_pending_modal_open(s) { return false; }
+    let focused = tx.focused();
+    if matches!(focused, Some("annotations-split-retry" | "annotations-split-reload" | "annotations-split-close")) {
+        return false;
+    }
+    let plain_mods = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo);
+    let swallow_enter = ev.key == Key::Enter && !(ev.mods.alt || ev.mods.logo);
+    let swallow_text = plain_mods
+        && matches!(&ev.key, Key::Text(t) if !t.is_empty() && !t.chars().any(char::is_control));
+    let swallow_edit = matches!(ev.key, Key::Backspace | Key::Delete) && !(ev.mods.alt || ev.mods.logo);
+    (swallow_enter || swallow_text || swallow_edit)
+        && focused.is_none_or(|k| matches!(k, "prompt" | "annotations-split-surface" | "annotations-split-card"))
 }

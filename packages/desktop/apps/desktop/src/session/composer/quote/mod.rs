@@ -1,8 +1,9 @@
 //! Desktop host adapter for `opencode-feature-annotations::quote` (`features/annotations`).
 //!
-//! `QUOTE`, `QUOTE_MORE`, and lightweight types/predicates stay in `main.wasm`; `dyn QuoteHost`
-//! coercion, toolbar/editor views, and quote cards sit behind `#[rune::split("annotations")]`
-//! via [`split`] and `crate::line_comments::split`.
+//! `QUOTE` and lightweight types/predicates stay eagerly registered in `main.wasm` (`QUOTE_MORE`
+//! initializes on demand via `get_or_default`); `dyn QuoteHost` coercion, toolbar/editor views,
+//! and quote cards sit behind `#[rune::split("annotations")]` via [`split`] and
+//! `crate::line_comments::split`.
 
 #![deny(unsafe_code)]
 
@@ -13,12 +14,13 @@ mod card_stories;
 mod stories;
 
 pub use opencode_feature_annotations::quote::{
-    FollowUp, MAX_LEN, OUTLINE_QUOTE, Origin, Pending, QuoteHost, Quotes, SelectionUpdate,
-    SendResult, comment, file_source, machine, place, quote_text,
+    OUTLINE_QUOTE, QuoteHost, SelectionUpdate, comment, file_source, machine,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use opencode_feature_annotations::quote::quote_text;
 
 pub mod cards {
-    pub use opencode_feature_annotations::quote::cards::{card, chip_key};
+    pub use opencode_feature_annotations::quote::cards::chip_key;
 
     use rune::El;
     use session_view::palette::Pal;
@@ -29,25 +31,22 @@ pub mod cards {
 }
 
 pub mod editor {
-    pub use opencode_feature_annotations::quote::editor::{FollowUp, PathSearch, SendResult};
-
-    use rune::{Cx, El, Mods, Tx};
-    use session_view::palette::Pal;
+    use rune::{Mods, Tx};
 
     use crate::App;
 
     pub fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool { super::split::editor_modifiers(s, mods, tx) }
-    pub fn view(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> { super::split::editor_view(s, p, cx) }
 }
 
+use opencode_feature_annotations::quote::{FollowUp, Quotes, SendResult};
 use opencode_kit::client::Server;
-use rune::{Cx, El, SelectionChange, TextMark, Tx};
+use rune::{SelectionChange, TextMark, Tx};
 use rune_knobs::Knobs;
 use serde_json::Value;
-use session_view::palette::Pal;
 
 use crate::{App, Route, Source};
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub fn add(s: &mut App, comment: bool, tx: &mut Tx) { split::add(s, comment, tx); }
 pub fn can_quote(s: &App, selected: &str) -> bool { split::can_quote(s, selected) }
 pub fn can_quote_active_markdown(s: &App) -> bool { split::can_quote_active_markdown(s) }
@@ -65,7 +64,6 @@ pub fn quote_selected_from(s: &mut App, selected: &str, src: Value, comment: boo
 pub fn selected_in(s: &App, message: &str) -> Option<String> { split::selected_in(s, message) }
 pub fn selection_changed(s: &mut App, change: &SelectionChange, tx: &mut Tx) { split::selection_changed(s, change, tx); }
 pub fn send_result(s: &mut App, id: &str, result: SendResult) { split::send_result(s, id, result); }
-pub fn toolbar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> { split::toolbar(s, p, cx) }
 pub fn typed(s: &mut App, tx: &mut Tx) { split::typed(s, tx); }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

@@ -11,7 +11,7 @@
 
 use opencode_feature_annotations::quote::comment::Anchor;
 use opencode_feature_annotations::quote::{SelectionUpdate, SendResult};
-use rune::{Cx, El, Mods, SelectionChange, TextMark, Tx};
+use rune::{El, Mods, SelectionChange, TextMark, Tx};
 use serde_json::Value;
 use session_view::palette::Pal;
 
@@ -33,17 +33,9 @@ pub(super) fn editor_modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     ready_module(s).is_some_and(|m| (m.quote_editor_modifiers)(s, mods, tx))
 }
-pub(super) fn editor_view(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { (eager_module().quote_editor_view)(s, p, cx) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.quote_editor_view)(s, p, cx) } else { None }
-}
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(super) fn add(s: &mut App, comment: bool, tx: &mut Tx) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().quote_add)(s, comment, tx);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.quote_add)(s, comment, tx); } else { lazy::add_unloaded(s, comment, tx); }
 }
 pub(super) fn can_quote(s: &App, selected: &str) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -61,7 +53,7 @@ pub(super) fn dismiss(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().quote_dismiss)(s, tx) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.quote_dismiss)(s, tx) } else { split::lazy::cancel_pending(s, true, Some(tx)) }
+    if let Some(m) = ready_module(s) { (m.quote_dismiss)(s, tx) } else { split::lazy::dismiss_pending(s, true, Some(tx)) }
 }
 pub(super) fn markdown_selection_changed(s: &mut App, sid: &str, path: &str, scroll_key: &str, up: SelectionUpdate<'_>, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -127,13 +119,7 @@ pub(super) fn send_result(s: &mut App, id: &str, result: SendResult) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().quote_send_result)(s, id, result);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.quote_send_result)(s, id, result); } else { }
-}
-pub(super) fn toolbar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { (eager_module().quote_toolbar)(s, p, cx) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.quote_toolbar)(s, p, cx) } else { None }
+    if let Some(m) = ready_module(s) { (m.quote_send_result)(s, id, result); }
 }
 pub(super) fn typed(s: &mut App, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -211,11 +197,12 @@ pub(crate) mod lazy {
         selected.len() > MAX_LEN && selected.char_indices().nth(MAX_LEN).is_some()
     }
     fn clear_timeline(s: &mut App) {
-        if let Some(st) = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT)
-            && matches!(st.lazy.quote.selection, Some(PendingSelection::Timeline { .. }))
-        {
-            st.lazy.quote.selection = None;
-        }
+        let had = s.kernel.slots.try_get_mut_untracked(&ANNOTATIONS_SPLIT).is_some_and(|st| {
+            let hit = matches!(st.lazy.quote.selection, Some(PendingSelection::Timeline { .. }));
+            if hit { st.lazy.quote.selection = None; }
+            hit
+        });
+        if had { s.kernel.slots.touch(&ANNOTATIONS_SPLIT); }
     }
     fn clear_markdown(s: &mut App, path: &str, scroll_key: &str) -> bool {
         let hit = {
@@ -311,6 +298,7 @@ pub(crate) mod lazy {
             st.lazy.quote.selection = Some(PendingSelection::Timeline { origin, session, change: change.clone() });
             st.phase == LoadPhase::Idle && st.slot.is_idle()
         };
+        s.kernel.slots.touch(&ANNOTATIONS_SPLIT);
         if idle { request_load(s, false, false, Some(tx)); }
     }
 
@@ -379,22 +367,6 @@ pub(crate) mod lazy {
         if QuoteHost::quote_session(s).is_none() || truncated || clean.is_empty() { return; }
         drop(take_selection(s));
         attach_quote(s, AttachQuote { text: clean, source: Some(src), marks: Vec::new(), comment, anchor: anchor.filter(|_| comment) }, tx);
-    }
-    pub(super) fn add_unloaded(s: &mut App, comment: bool, tx: &mut Tx) {
-        let Some(sel) = take_selection(s) else { return };
-        if !sel.is_valid(s) { return; }
-        let (raw, raw_trunc, source, marks) = match sel {
-            PendingSelection::Timeline { change, .. } => {
-                let Some(ts) = change.selection() else { return };
-                let marks = ts.texts().iter().filter(|t| t.is_selected()).map(|t| t.mark()).collect();
-                (ts.text().to_owned(), ts.truncated(), None, marks)
-            }
-            PendingSelection::Markdown { path, text, truncated, marks, .. } => (text, truncated, Some(file_source(&path)), marks),
-        };
-        if raw_trunc { return; }
-        let (clean, trunc) = quote_text(&raw);
-        if trunc || clean.is_empty() { return; }
-        attach_quote(s, AttachQuote { text: clean, source, marks, comment, anchor: None }, tx);
     }
     pub(super) fn typed_unloaded(s: &mut App, tx: &mut Tx) {
         if take_selection(s).is_some() { tx.clear_text_selection(); }
