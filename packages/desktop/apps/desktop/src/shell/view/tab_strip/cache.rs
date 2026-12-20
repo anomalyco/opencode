@@ -37,6 +37,19 @@ pub(super) fn slot_ver<T: 'static>(s: &App, slot: &'static Slot<T>) -> CellVer {
     (s.kernel.slots.cell_id(slot), s.kernel.slots.version(slot))
 }
 
+/// Non-delta transcript signal version while `App::unsent` retains any entry, so
+/// `App::run_expected` / `prompt_in_flight` transitions (such as `session.shell.started`
+/// appending a `Message::Note`) invalidate cached busy marks without waking on intra-step
+/// streaming deltas or when the outbox is empty.
+#[inline]
+pub(super) fn transcript_signal_version(s: &App) -> Option<CellVer> {
+    if Tracked::untracked(&s.unsent).session_ids().next().is_none() {
+        return None;
+    }
+    let (cell, ver) = cell_ver(&s.transcripts);
+    Some(s.transcript_edits.session_signal_version(cell, ver))
+}
+
 #[inline]
 pub(super) fn shrink_if_excess<T>(v: &mut Vec<T>) {
     if v.capacity() > v.len().saturating_mul(2).saturating_add(8) {
@@ -72,6 +85,7 @@ pub(super) struct StripDataGateKey {
     stops_ver: CellVer,
     starts_ver: CellVer,
     unsent_ver: CellVer,
+    transcript_signal: Option<CellVer>,
     unread_ready: bool,
     prefs_gen: u64,
     unread_gen: u64,
@@ -233,6 +247,7 @@ pub(super) fn data_gate_key(
         stops_ver: cell_ver(&s.stops),
         starts_ver: cell_ver(&s.queue.starts),
         unsent_ver: cell_ver(&s.unsent),
+        transcript_signal: transcript_signal_version(s),
         unread_ready: crate::session_menu::unread::ready(s),
         prefs_gen: crate::session_menu::preferences::current_generation(),
         unread_gen: crate::session_menu::unread::current_generation(),
@@ -412,6 +427,11 @@ pub(super) fn store(
 
 /// Preserves the exact reactive subscriptions `compute_tab_meta` would establish on a full pass so
 /// enclosing `titlebar`/`sidebar` regions still invalidate on status, project, or server updates.
+///
+/// `s.transcripts` is intentionally not read here (matching `App::last_settled_for`, which reads
+/// it untracked) so intra-step streaming deltas never wake `titlebar`/`sidebar`; non-delta
+/// transcript edits that can flip `App::run_expected` are forwarded via
+/// [`transcript_signal_version`] in `StripDataGateKey` and `open_tabs_sessions_stamp`.
 pub(super) fn subscribe_hit(s: &App, tabs_len: usize) {
     if tabs_len == 0 {
         return;

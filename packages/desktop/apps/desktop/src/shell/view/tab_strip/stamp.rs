@@ -16,7 +16,7 @@ use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rustc_hash::FxHasher;
 
-use super::cache::{CAP, CellVer, cell_ver, shrink_if_excess, slot_ver};
+use super::cache::{CAP, CellVer, cell_ver, shrink_if_excess, slot_ver, transcript_signal_version};
 use crate::App;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,7 +187,9 @@ fn hash_requests_pending(s: &App) -> u64 {
 }
 
 /// Narrow untracked stamp of `SessionInfo` display metadata for open tabs (and optionally pinned
-/// sessions) on the active server, paired with `sessions_lineage_version(s)`.
+/// sessions) on the active server, paired with `sessions_lineage_version(s)` and the non-delta
+/// transcript signal while `App::unsent` is non-empty (so enclosing `titlebar`/`sidebar` regions
+/// invalidate if `App::run_expected` flips without touching `running`/`unsent`).
 pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
     let tabs_ver = cell_ver(&s.tabs);
     let sessions_lineage = crate::session_cost::sessions_lineage_version(s);
@@ -196,6 +198,7 @@ pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
     let here = s.checkout.active_untracked();
     let requests_ver = cell_ver(&s.requests);
     let pending_ver = cell_ver(&s.pending);
+    let transcript_signal = transcript_signal_version(s);
     let pins_ver = include_pins.then(|| slot_ver(s, &crate::tabs::pins::PINS));
     let rows_key = StampRowsKey { tabs_ver, sessions_lineage, checkout_ver };
 
@@ -273,7 +276,7 @@ pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
             e.req_valid = true;
         }
         let mut h = FxHasher::default();
-        (e.tabs_hash, include_pins, pins_hash, e.req_hash).hash(&mut h);
+        (e.tabs_hash, include_pins, pins_hash, e.req_hash, transcript_signal).hash(&mut h);
         h.finish()
     })
 }
