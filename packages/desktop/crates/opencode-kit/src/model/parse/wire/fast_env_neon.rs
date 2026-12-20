@@ -171,8 +171,8 @@ unsafe fn compact_write_64(
 }
 
 /// Secondary 64-byte SIMD loop handling chunks containing escaped `\"` or non-ASCII UTF-8 bytes.
-/// Runs until either a chunk hits an unsupported escape/control/closing `"` (returns `false`), or
-/// a clean ASCII `\n`-only chunk completes / fewer than 64 bytes remain (returns `true`).
+/// Runs until a chunk hits an unsupported escape/control/closing `"`, a clean ASCII `\n`-only chunk
+/// completes, or fewer than 64 bytes remain; returns `true` iff at least one 64-byte chunk advanced.
 ///
 /// # Safety
 /// Caller must ensure `sp` is readable for `n` bytes, `dp` is writable for `n` bytes, `*w <= *i <= n`,
