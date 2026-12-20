@@ -155,210 +155,214 @@ pub(crate) fn configure_markdown<S: TimelineHost>(
     configure_markdown_offset::<S>(p, md, extras, 0)
 }
 
-#[inline(never)]
-fn apply_markdown_core(
-    pal: &Pal,
-    md: Markdown,
-    style: MarkdownStyle,
-    copied: &[String],
-    wrap_scope: &Rc<str>,
-    overflow_frame: Option<&str>,
-    wrap_meta: (bool, usize, Option<u64>),
+struct MarkdownCoreSpec<'a> {
+    copied: &'a [String],
+    wrap_scope: &'a Rc<str>,
+    overflow_frame: Option<&'a str>,
+    wrap_default: bool,
+    code_index_offset: usize,
+    source_key: Option<u64>,
     selectable: bool,
-) -> Markdown {
-    let (wrap_default, code_index_offset, source_key) = wrap_meta;
+}
+
+#[inline(never)]
+fn apply_markdown_core(pal: &Pal, md: Markdown, style: MarkdownStyle, spec: MarkdownCoreSpec<'_>) -> Markdown {
     md.autolink_code(true)
         .style(style)
-        .selectable(selectable)
+        .selectable(spec.selectable)
         .scroll_wide(true)
         // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`)
         // so long URLs wrap inside the column while `scroll_wide(true)` keeps code and tables scrolling.
         .wrap_anywhere(true)
-        .wrap_code(wrap_default)
+        .wrap_code(spec.wrap_default)
         .code_frame_key((
             (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable),
             opencode_ui::readability::stamp(),
             opencode_i18n::locale().id(),
-            copied,
-            wrap_default,
-            wrap_scope,
-            overflow_frame,
+            spec.copied,
+            spec.wrap_default,
+            spec.wrap_scope,
+            spec.overflow_frame,
             crate::scroller::device_scale().to_bits(),
-            code_index_offset,
-            source_key,
+            spec.code_index_offset,
+            spec.source_key,
         ))
 }
 
-fn configure_markdown_offset<S: TimelineHost>(
-    p: &Pal,
-    md: Markdown,
-    extras: MarkdownExtras<'_>,
-    code_index_offset: usize,
-) -> Markdown {
+mod ops {
+    use rune::{PointerPress, Tx};
+    use crate::TimelineHost;
+    use crate::images::menu::MenuAt;
+
+    pub(super) trait MdLinkOps: 'static {
+        fn can_open_session(&self) -> bool;
+        fn dismiss_chip_preview(&mut self, tx: &mut Tx);
+        fn open_session(&mut self, id: &str, tx: &mut Tx);
+        fn open_link(&mut self, url: &str, tx: &mut Tx);
+        fn session_chip_menu(&mut self, id: &str, press: PointerPress, tx: &mut Tx);
+        fn reply_link_menu(&mut self, url: &str, press: PointerPress, tx: &mut Tx) -> bool;
+        fn active_session_id(&self) -> Option<&str>;
+        fn context_menu(&mut self, at: MenuAt, press: PointerPress, tx: &mut Tx);
+    }
+
+    const _: Option<&dyn MdLinkOps> = None;
+
+    impl<S: TimelineHost> MdLinkOps for S {
+        fn can_open_session(&self) -> bool { <S as TimelineHost>::can_open_session(self) }
+        fn dismiss_chip_preview(&mut self, tx: &mut Tx) { crate::session_chips::preview::dismiss(self, tx); }
+        fn open_session(&mut self, id: &str, tx: &mut Tx) { <S as TimelineHost>::open_session(self, id, tx); }
+        fn open_link(&mut self, url: &str, tx: &mut Tx) { <S as TimelineHost>::open_link(self, url, tx); }
+        fn session_chip_menu(&mut self, id: &str, press: PointerPress, tx: &mut Tx) { <S as TimelineHost>::session_chip_menu(self, id, press, tx); }
+        fn reply_link_menu(&mut self, url: &str, press: PointerPress, tx: &mut Tx) -> bool { <S as TimelineHost>::reply_link_menu(self, url, press, tx) }
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn context_menu(&mut self, at: MenuAt, press: PointerPress, tx: &mut Tx) { <S as TimelineHost>::context_menu(self, at, press, tx); }
+    }
+}
+
+type CodeLinkMap = HashMap<String, Option<String>>;
+
+#[inline(never)]
+fn on_md_link(
+    s: &mut dyn ops::MdLinkOps, url: &str, check_can_open: bool, instant_external: bool,
+    code_links: Option<&CodeLinkMap>, tx: &mut Tx,
+) {
     use crate::user_parts::{session_of_link, session_of_raw_link};
+    match session_of_link(url) {
+        Some(_) if tx.button() == rune::PointerButton::Middle => {}
+        Some(id) if !check_can_open || s.can_open_session() => {
+            s.dismiss_chip_preview(tx);
+            s.open_session(id, tx);
+        }
+        Some(_) => {}
+        None if session_of_raw_link(url).is_some() => {}
+        None if unverified_code_link(url, code_links) => {}
+        None => {
+            if instant_external { tx.instant(); }
+            s.open_link(url, tx);
+        }
+    }
+}
+
+#[inline(never)]
+fn on_md_link_secondary(
+    s: &mut dyn ops::MdLinkOps, url: &str, press: rune::PointerPress,
+    code_links: Option<&CodeLinkMap>, target: (Option<&str>, Option<&str>), tx: &mut Tx,
+) {
+    use crate::user_parts::{session_of_link, session_of_raw_link};
+    if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
+        s.dismiss_chip_preview(tx);
+        s.session_chip_menu(id, press, tx);
+    } else if (unverified_code_link(url, code_links) || !s.reply_link_menu(url, press, tx))
+        && let Some(mid) = target.1
+    {
+        let at = crate::images::menu::MenuAt {
+            session: target.0.map(str::to_owned).or_else(|| s.active_session_id().map(str::to_owned)),
+            message: Some(mid.to_owned()),
+            image: None,
+        };
+        s.context_menu(at, press, tx);
+    }
+}
+
+struct CodeFrameSpec {
+    pal: Pal, copied: Rc<[String]>, wrap_default: bool, wrap_scope: Rc<str>,
+    overflow_frame: Option<Rc<str>>, code_index_offset: usize, code_source: Option<wrap::CodeSourceRef>,
+}
+
+struct LinkWireSpec {
+    check_can_open_session: bool, instant_external: bool, code_links: Option<CodeLinks>,
+}
+
+struct SecondaryLinkSpec {
+    code_links: Option<CodeLinks>, msg_session: Option<String>, message: Option<Rc<str>>,
+}
+
+type LinkHelpWireFn<'a> =
+    dyn Fn(Markdown, Option<&CodeLinks>, Option<u64>, Rc<[(String, String)]>) -> Markdown + 'a;
+
+struct MarkdownWireHooks<'a> {
+    has_chip_preview: bool,
+    code_frame: &'a dyn Fn(Markdown, CodeFrameSpec) -> Markdown,
+    on_link: &'a dyn Fn(Markdown, LinkWireSpec) -> Markdown,
+    diagram_frame: &'a dyn Fn(Markdown, Pal, Rc<MarkdownStyle>) -> Markdown,
+    link_help: &'a LinkHelpWireFn<'a>,
+    on_link_secondary: &'a dyn Fn(Markdown, SecondaryLinkSpec) -> Markdown,
+    on_link_hover: &'a dyn Fn(Markdown) -> Markdown,
+}
+
+#[inline(never)]
+fn configure_markdown_inner(
+    p: &Pal, md: Markdown, extras: MarkdownExtras<'_>, code_index_offset: usize, hooks: &MarkdownWireHooks<'_>,
+) -> Markdown {
     let MarkdownExtras {
-        style,
-        highlights,
-        copied,
-        tips,
-        has_session_refs,
-        may_have_links,
-        has_fence,
-        code_links,
-        code_wrap,
-        link_opts,
-        selectable,
+        style, highlights, copied, tips, has_session_refs, may_have_links, has_fence,
+        code_links, code_wrap, link_opts, selectable,
     } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
     let full = has_fence.then(|| wrap::shared_markdown_style(&style));
     let code_key = code_links_key(code_links.as_deref());
-    let CodeWrap {
-        default: wrap_default,
-        scope: wrap_scope,
-        overrides: wrap_overrides,
-        overflow_frame,
-        source: code_source,
-    } = code_wrap;
-    let MarkdownLinkOpts {
-        check_can_open_session,
-        instant_external,
-        session: msg_session,
-        message,
-    } = link_opts;
+    let CodeWrap { default: wrap_default, scope: wrap_scope, overrides: wrap_overrides, overflow_frame, source: code_source } = code_wrap;
+    let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
     let source_key = code_source.as_ref().map(wrap::CodeSourceRef::frame_key);
-    let mut md = apply_markdown_core(
-        &pal,
-        md,
-        style,
-        &copied,
-        &wrap_scope,
-        overflow_frame.as_deref(),
-        (wrap_default, code_index_offset, source_key),
-        selectable,
-    );
-    // Callers pass a fresh Markdown; skip when empty to avoid work on the common path.
+    let mut md = apply_markdown_core(&pal, md, style, MarkdownCoreSpec { copied: &copied, wrap_scope: &wrap_scope, overflow_frame: overflow_frame.as_deref(), wrap_default, code_index_offset, source_key, selectable });
     if !highlights.is_empty() {
         md = md.highlights(highlights.iter().cloned());
     }
-    md = md
-        .code_frame({
-            let wrap_scope = Rc::clone(&wrap_scope);
-            move |card, c| {
-                wrap::code_card::<S>(
-                    &pal,
-                    card,
-                    c,
-                    &copied,
-                    wrap_default,
-                    &wrap_scope,
-                    overflow_frame.as_deref(),
-                    code_index_offset,
-                    code_source.as_ref(),
-                )
-            }
-        })
-        .on_link_key((check_can_open_session, instant_external, code_key));
-    md = if code_links.is_none() && !check_can_open_session && !instant_external {
-        md.on_link_tx(
-            |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
-                Some(_) if tx.button() == rune::PointerButton::Middle => {}
-                Some(id) => {
-                    crate::session_chips::preview::dismiss(s, tx);
-                    s.open_session(id, tx);
-                }
-                None if session_of_raw_link(url).is_some() || url.starts_with(CODE_LINK) => {}
-                None => s.open_link(url, tx),
-            },
-        )
-    } else {
-        let code_click = code_links.as_ref().map(Rc::clone);
-        md.on_link_tx(
-            move |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
-                // A session's chip is the app's own address: a middle click opens nothing (Desktop's
-                // window-open handler refuses its own pages).
-                Some(_) if tx.button() == rune::PointerButton::Middle => {}
-                Some(id) if !check_can_open_session || s.can_open_session() => {
-                    crate::session_chips::preview::dismiss(s, tx);
-                    s.open_session(id, tx);
-                }
-                Some(_) => {}
-                None if session_of_raw_link(url).is_some() => {}
-                // Block attacker-authored `[click](opencode-code-path:...)` links in Markdown: only
-                // app-verified inline code spans present in `code_links` may use `CODE_LINK`.
-                None if unverified_code_link(url, code_click.as_deref()) => {}
-                None => {
-                    if instant_external {
-                        tx.instant();
-                    }
-                    s.open_link(url, tx);
-                }
-            },
-        )
-    };
+    md = (hooks.code_frame)(md, CodeFrameSpec {
+        pal, copied, wrap_default, wrap_scope: Rc::clone(&wrap_scope), overflow_frame, code_index_offset, code_source,
+    })
+    .on_link_key((check_can_open_session, instant_external, code_key));
+    md = (hooks.on_link)(md, LinkWireSpec {
+        check_can_open_session, instant_external, code_links: code_links.as_ref().map(Rc::clone),
+    });
     if let Some(full) = full {
-        md = md
-            .diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full))
-            .diagram_frame_key((
-                pal.theme,
-                pal.generation,
-                pal.dark,
-                pal.forced,
-                pal.readable,
-                opencode_ui::readability::stamp(),
-                opencode_i18n::locale().id(),
-                crate::diagram::shown_id(),
-            ));
+        md = (hooks.diagram_frame)(md, pal, full).diagram_frame_key((
+            pal.theme, pal.generation, pal.dark, pal.forced, pal.readable,
+            opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::diagram::shown_id(),
+        ));
     }
     if may_have_links || code_links.is_some() || !tips.is_empty() {
-        md = outline::apply_markdown_link_help::<S>(md, code_links.as_ref(), code_key, tips);
+        md = (hooks.link_help)(md, code_links.as_ref(), code_key, tips);
     }
-    md = outline::apply_markdown_overrides(
-        md,
-        wrap_overrides,
-        &wrap_scope,
-        wrap_default,
-        code_index_offset,
-        has_session_refs,
-        &pal,
-    );
-    md = md.on_link_secondary_key((code_key, msg_session.as_deref(), message.as_deref()));
-    md = if code_links.is_none() && message.is_none() {
-        md.on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| {
-            if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
-                crate::session_chips::preview::dismiss(s, tx);
-                s.session_chip_menu(id, press, tx);
-            } else if !url.starts_with(CODE_LINK) {
-                let _ = s.reply_link_menu(url, press, tx);
-            }
-        })
-    } else {
-        let code_menu = code_links.as_ref().map(Rc::clone);
-        md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
-            if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
-                crate::session_chips::preview::dismiss(s, tx);
-                s.session_chip_menu(id, press, tx);
-            } else if (unverified_code_link(url, code_menu.as_deref())
-                || !s.reply_link_menu(url, press, tx))
-                && let Some(mid) = &message
-            {
-                let at = crate::images::menu::MenuAt {
-                    session: msg_session
-                        .clone()
-                        .or_else(|| s.active_session_id().map(str::to_owned)),
-                    message: Some(mid.to_string()),
-                    image: None,
-                };
-                s.context_menu(at, press, tx);
-            }
-        })
-    };
-    if S::HAS_CHIP_PREVIEW && has_session_refs {
-        md = md.on_link_hover_key(()).on_link_hover(|s: &mut S, url, rect, tx| {
-            crate::session_chips::preview::on_link_hover(s, url, rect, tx);
-        });
+    md = outline::apply_markdown_overrides(md, wrap_overrides, &wrap_scope, wrap_default, code_index_offset, has_session_refs, &pal)
+        .on_link_secondary_key((code_key, msg_session.as_deref(), message.as_deref()));
+    md = (hooks.on_link_secondary)(md, SecondaryLinkSpec {
+        code_links: code_links.as_ref().map(Rc::clone), msg_session, message,
+    });
+    if hooks.has_chip_preview && has_session_refs {
+        md = (hooks.on_link_hover)(md.on_link_hover_key(()));
     }
     outline::apply_markdown_code_links(md, p, code_links)
+}
+
+#[inline]
+fn configure_markdown_offset<S: TimelineHost>(
+    p: &Pal, md: Markdown, extras: MarkdownExtras<'_>, code_index_offset: usize,
+) -> Markdown {
+    configure_markdown_inner(p, md, extras, code_index_offset, &MarkdownWireHooks {
+        has_chip_preview: S::HAS_CHIP_PREVIEW,
+        code_frame: &|md, c| md.code_frame(move |card, block| {
+            wrap::code_card::<S>(&c.pal, card, block, &c.copied, c.wrap_default, &c.wrap_scope, c.overflow_frame.as_deref(), c.code_index_offset, c.code_source.as_ref())
+        }),
+        on_link: &|md, l| if l.code_links.is_none() && !l.check_can_open_session && !l.instant_external {
+            md.on_link_tx(|s: &mut S, url: &str, tx: &mut Tx| on_md_link(s, url, false, false, None, tx))
+        } else {
+            md.on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| {
+                on_md_link(s, url, l.check_can_open_session, l.instant_external, l.code_links.as_deref(), tx);
+            })
+        },
+        diagram_frame: &|md, pal, full| md.diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full)),
+        link_help: &outline::apply_markdown_link_help::<S>,
+        on_link_secondary: &|md, l| if l.code_links.is_none() && l.message.is_none() {
+            md.on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| on_md_link_secondary(s, url, press, None, (None, None), tx))
+        } else {
+            md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
+                on_md_link_secondary(s, url, press, l.code_links.as_deref(), (l.msg_session.as_deref(), l.message.as_deref()), tx);
+            })
+        },
+        on_link_hover: &|md| md.on_link_hover(crate::session_chips::preview::on_link_hover::<S>),
+    })
 }
 
 /// Pre-scanned content hints from `timeline::row_height::TextScan` used to skip redundant
@@ -504,143 +508,27 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
     )
 }
 
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
-    p: &Pal,
-    src: &str,
-    fade: f32,
-    streaming: bool,
-    animate: bool,
-    style: MarkdownStyle,
-    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
-    copied: Rc<[String]>,
-    make_message: impl FnOnce() -> Option<Rc<str>>,
-    make_media: impl FnOnce() -> Option<MdMedia>,
-    chips: &[(String, String)],
-    tentative: Option<rune::Direction>,
-    code_links: Option<CodeLinks>,
-    code_wrap: CodeWrap,
-    hints: Option<MarkdownHints>,
-    stream_key: Option<rune_kit::markdown::StreamSourceKey>,
-    split_opts: SplitMarkdownOpts,
+    p: &Pal, src: &str, fade: f32, streaming: bool, animate: bool, style: MarkdownStyle,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)], copied: Rc<[String]>,
+    make_message: impl FnOnce() -> Option<Rc<str>>, make_media: impl FnOnce() -> Option<MdMedia>,
+    chips: &[(String, String)], tentative: Option<rune::Direction>, code_links: Option<CodeLinks>,
+    code_wrap: CodeWrap, hints: Option<MarkdownHints>,
+    stream_key: Option<rune_kit::markdown::StreamSourceKey>, split_opts: SplitMarkdownOpts,
 ) -> El {
-    // Its texts join the timeline's selection group rather than forming one of their own, so
-    // a drag runs on out of this reply into the rest of the timeline.
-    let rewritten = S::rewrite_markdown(src);
-    let raw_src = rewritten.as_deref().unwrap_or(src);
-    let hints = if rewritten.is_some() { None } else { hints };
-    let table_key = if rewritten.is_some() {
-        None
-    } else {
-        split_opts.table_key
-    };
-    let build = |enhanced: &crate::table_fmt::EnhancedView<'_>| -> El {
-        let md_src = enhanced.text;
-        let has_session_refs = !chips.is_empty()
-            || hints.map_or_else(|| md_src.contains("session-raw:"), |h| h.has_ses_raw);
-        let remapped_ranges: Vec<Vec<Range<usize>>> =
-            if !highlights.is_empty() && enhanced.is_edited() {
-                highlights
-                    .iter()
-                    .map(|(rs, _)| {
-                        normalize_highlight_ranges(rs)
-                            .into_iter()
-                            .map(|r| enhanced.remap_range(r))
-                            .collect()
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        let remapped_highlights: Vec<(&[Range<usize>], rune_kit::Highlight)> =
-            if remapped_ranges.is_empty() {
-                Vec::new()
-            } else {
-                remapped_ranges
-                    .iter()
-                    .zip(highlights)
-                    .map(|(rs, (_, hl))| (rs.as_slice(), hl.clone()))
-                    .collect()
-            };
-        let highlights = if remapped_highlights.is_empty() {
-            highlights
-        } else {
-            remapped_highlights.as_slice()
-        };
-        let (has_img, has_link) = hints.map_or((true, true), |h| (h.has_img, h.has_link));
-        let media = if has_img || has_link {
-            make_media()
-        } else {
-            None
-        };
-        let may_have_any_link = has_img
-            || has_link
-            || code_links.is_some()
-            || md_src.contains("](")
-            || md_src.contains('<')
-            || md_src.contains("]:");
-        let link_opts = MarkdownLinkOpts {
-            check_can_open_session: false,
-            instant_external: false,
-            session: None,
-            message: if may_have_any_link {
-                make_message().or_else(|| media.as_ref().and_then(|m| m.message.clone()))
-            } else {
-                None
-            },
-        };
-        let has_fence = hints.map_or_else(
-            || md_src.contains("```") || md_src.contains("~~~"),
-            |h| h.has_fence,
-        ) && wrap::may_have_mermaid_diagram(md_src);
-        let role = split_opts.table_key.map(|key| key.role);
-        let split = matches!(
-            role,
-            Some(crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail)
-        );
-        let base = outline::build_markdown_base(outline::MarkdownBaseSpec {
-            raw_src_len: raw_src.len(),
-            md_src_len: md_src.len(),
-            streaming,
-            animate,
-            rewritten: rewritten.is_some(),
-            stream_key,
-            edit_state: enhanced.stream_edit_state(),
-            split,
-            windowed: split_opts.windowed,
-            scope: &code_wrap.scope,
-        });
-        let code_ok = streaming && rewritten.is_none() && !enhanced.is_edited();
-        let md = configure_markdown_offset::<S>(
-            p,
-            base.heading_level_offset(split_opts.heading_level_offset),
-            MarkdownExtras {
-                style,
-                highlights,
-                copied,
-                tips: shared_tips(chips),
-                has_session_refs,
-                may_have_links: may_have_any_link || has_session_refs,
-                has_fence,
-                code_links,
-                code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
-                link_opts,
-                selectable: true,
-            },
-            split_opts.code_index_offset,
-        );
-        let (md, favicons_only) = match media {
-            Some(m) if has_img => (crate::images::markdown_pictures::<S>(p, md, m), None),
-            Some(m) if has_link => (md, Some(m.store)),
-            _ => (md, None),
-        };
-        outline::finish_markdown_el(p, md, md_src, animate, fade, tentative, favicons_only)
-    };
-    if hints.is_some_and(|h| !h.has_pipe) {
-        build(&crate::table_fmt::EnhancedView::borrowed(raw_src))
-    } else {
-        crate::table_fmt::with_enhanced_tables(raw_src, streaming, table_key, build)
-    }
+    let mut make_message = Some(make_message);
+    let mut make_media = Some(make_media);
+    outline::markdown_styled_wrap_split_inner(p, outline::WrapSplitArgs {
+        src, rewritten: S::rewrite_markdown(src), fade, streaming, animate, style, highlights,
+        copied,
+        make_message: &mut || make_message.take().and_then(|f| f()),
+        make_media: &mut || make_media.take().and_then(|f| f()),
+        chips, tentative, code_links, code_wrap, hints, stream_key, split_opts,
+        configure: &configure_markdown_offset::<S>,
+        pictures: &crate::images::markdown_pictures::<S>,
+    })
 }
 
 /// Renders plugin-supplied Markdown with configurable `selectable`, highlights, native Mermaid

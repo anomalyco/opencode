@@ -293,6 +293,111 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
 /// `top_offset` pulls the section up inside `body_slot` (for example `-3.0` under `TurnTail`'s
 /// 36 pt lane) so a closing `body_slot` (`h(0.0)`) contributes exact `0.0` layout height and
 /// never shortens the row while shutting.
+struct ReasoningBodyArgs<'a> {
+    key: &'a str,
+    default_open: bool,
+    fold_row: String,
+    hold: String,
+    hint: f32,
+    parts: &'a [ThoughtPart<'a>],
+    stream_meta: &'a [ThoughtStreamMeta],
+    closing: bool,
+    fade: f32,
+    top_offset: f32,
+}
+
+struct ReasoningSplitArgs<'a> {
+    part_scope: &'a str,
+    src: &'a str,
+    reveal: f32,
+    animate: bool,
+    stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    style: &'a rune_kit::MarkdownStyle,
+}
+
+struct ThoughtMdArgs<'a> {
+    src: &'a str,
+    reveal: f32,
+    streaming: bool,
+    animate: bool,
+    style: rune_kit::MarkdownStyle,
+    part_scope: &'a str,
+    hints: Option<MarkdownHints>,
+    stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+}
+
+struct CollapseArgs {
+    key: String,
+    default_open: bool,
+    fold_row: String,
+    hold: String,
+    hint: f32,
+}
+
+mod ops {
+    use rune::{Direction, El};
+
+    use super::{
+        CodeWrap, CollapseArgs, NESTED_GAP, SplitMarkdownOpts, ThoughtMdArgs,
+        markdown_styled_wrap_scanned, markdown_styled_wrap_split, nested_collapsible,
+        streaming_motion,
+    };
+    use crate::TimelineHost;
+    use crate::diagram::Diagrams;
+    use crate::images::MediaStore;
+    use crate::palette::Pal;
+
+    pub(super) trait ReasoningOps: 'static {
+        fn streaming_motion(&self) -> bool;
+        fn reply_link_help_version(&self) -> Option<u64>;
+        fn has_rewrite_markdown(&self, src: &str) -> bool;
+        fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool;
+        fn media_store(&self) -> &MediaStore;
+        fn diagrams(&self) -> &Diagrams;
+        fn genui_width(&self) -> f32;
+        fn genui_diagram_width(&self) -> f32;
+        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8) -> El;
+        fn render_split_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, dir: Option<Direction>, opts: SplitMarkdownOpts) -> El;
+        fn collapse_section(&self, p: &Pal, body: El, target: CollapseArgs) -> El;
+    }
+
+    const _: Option<&dyn ReasoningOps> = None;
+
+    impl<S: TimelineHost> ReasoningOps for S {
+        fn streaming_motion(&self) -> bool { streaming_motion(self) }
+        fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
+        fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
+        fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool { !S::code_block_actions(p, lang, "").is_empty() }
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn diagrams(&self) -> &Diagrams { <S as TimelineHost>::diagrams(self) }
+        fn genui_width(&self) -> f32 { crate::genui::width(self) }
+        fn genui_diagram_width(&self) -> f32 { crate::genui::diagram_width(self) }
+        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8) -> El {
+            markdown_styled_wrap_scanned::<S>(
+                p, args.src, args.reveal, args.streaming, args.animate, args.style,
+                &[], crate::copied::empty(), || None, || None, &[], None, None,
+                CodeWrap::scoped(args.part_scope), args.hints, args.stream_key, heading_offset,
+            )
+        }
+        fn render_split_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, dir: Option<Direction>, opts: SplitMarkdownOpts) -> El {
+            markdown_styled_wrap_split::<S>(
+                p, args.src, args.reveal, args.streaming, args.animate, args.style,
+                &[], crate::copied::empty(), || None, || None, &[], dir, None,
+                CodeWrap::scoped(args.part_scope), args.hints, args.stream_key, opts,
+            )
+        }
+        fn collapse_section(&self, p: &Pal, body: El, target: CollapseArgs) -> El {
+            nested_collapsible(
+                p,
+                NESTED_GAP,
+                body,
+                crate::disclosure::collapse_in_row::<S>(target.key, target.default_open, target.fold_row, target.hold, target.hint),
+            )
+        }
+    }
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reasoning_body<S: TimelineHost>(
     s: &S,
@@ -308,7 +413,13 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     fade: f32,
     top_offset: f32,
 ) -> El {
-    let animate = streaming_motion(s);
+    reasoning_body_inner(s, p, ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset })
+}
+
+#[inline(never)]
+fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs<'_>) -> El {
+    let ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset } = a;
+    let animate = s.streaming_motion();
     let last_idx = match parts {
         [_] => Some(0),
         _ => parts
@@ -348,33 +459,30 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
             && let Some(split_el) = try_render_reasoning_split(
                 s,
                 p,
-                &part_scope,
-                body_str,
-                reveal,
-                animate,
-                meta.stream_key,
-                &style,
+                ReasoningSplitArgs {
+                    part_scope: &part_scope,
+                    src: body_str,
+                    reveal,
+                    animate,
+                    stream_key: meta.stream_key,
+                    style: &style,
+                },
             )
         {
             return split_el;
         }
-        markdown_styled_wrap_scanned::<S>(
+        s.render_scanned_md(
             p,
-            body_str,
-            reveal,
-            part.streaming,
-            animate,
-            style,
-            &[],
-            crate::copied::empty(),
-            || None,
-            || None,
-            &[],
-            None,
-            None,
-            CodeWrap::scoped(&part_scope),
-            meta.hints,
-            meta.stream_key,
+            ThoughtMdArgs {
+                src: body_str,
+                reveal,
+                streaming: part.streaming,
+                animate,
+                style,
+                part_scope: &part_scope,
+                hints: meta.hints,
+                stream_key: meta.stream_key,
+            },
             reply_heading_offset(body_str, part.streaming),
         )
     };
@@ -392,11 +500,10 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     };
     let trim = last_trim.get();
     let body = if trim > 0.0 { body.mb(-trim) } else { body };
-    let section = nested_collapsible(
+    let section = s.collapse_section(
         p,
-        NESTED_GAP,
         body,
-        crate::disclosure::collapse_in_row::<S>(key.to_owned(), default_open, fold_row, hold, hint),
+        CollapseArgs { key: key.to_owned(), default_open, fold_row, hold, hint },
     );
     outline::finish_reasoning_body(section, top_offset, closing)
 }
@@ -404,19 +511,15 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
 /// Attempts to render a live streaming reasoning part as a memoized settled prefix plus an active
 /// trailing block, mirroring `TurnText`'s `stream_prefix::try_render_split` so streaming deltas
 /// only rebuild the active trailing block instead of re-parsing the full thought buffer.
-#[allow(clippy::too_many_arguments)]
-fn try_render_reasoning_split<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn try_render_reasoning_split(
+    s: &dyn ops::ReasoningOps,
     p: &Pal,
-    part_scope: &str,
-    src: &str,
-    reveal: f32,
-    animate: bool,
-    stream_key: Option<rune_kit::markdown::StreamSourceKey>,
-    style: &rune_kit::MarkdownStyle,
+    a: ReasoningSplitArgs<'_>,
 ) -> Option<El> {
-    let link_help_ver = S::reply_link_help_version()?;
-    if S::rewrite_markdown(src).is_some() {
+    let ReasoningSplitArgs { part_scope, src, reveal, animate, stream_key, style } = a;
+    let link_help_ver = s.reply_link_help_version()?;
+    if s.has_rewrite_markdown(src) {
         return None;
     }
     let info = crate::timeline::stream_prefix::find_split(src, stream_key)?;
@@ -424,10 +527,8 @@ fn try_render_reasoning_split<S: TimelineHost>(
         return None;
     }
     if info.settled_fences > 0
-        && (!S::code_block_actions(p, None, "").is_empty()
-            || info
-                .settled_langs()
-                .any(|lang| !S::code_block_actions(p, lang, "").is_empty()))
+        && (s.has_code_block_actions(p, None)
+            || info.settled_langs().any(|lang| s.has_code_block_actions(p, lang)))
     {
         return None;
     }
@@ -469,8 +570,8 @@ fn try_render_reasoning_split<S: TimelineHost>(
         }
         if info.settled_fences > 0 {
             (
-                crate::genui::width(s).to_bits(),
-                crate::genui::diagram_width(s).to_bits(),
+                s.genui_width().to_bits(),
+                s.genui_diagram_width().to_bits(),
                 crate::diagram::shown_id(),
                 s.diagrams().hidden_in(settled),
                 (
@@ -487,23 +588,19 @@ fn try_render_reasoning_split<S: TimelineHost>(
         crate::timeline::stream_prefix::prefix_stream_key(stream_key, src.len(), settled.len());
     let prefix_el = opencode_ui::virtual_key::with_prefixed_key(part_scope, "-md-prefix", |prefix_key| {
         rune::memo(prefix_key, prefix_ver, || {
-            markdown_styled_wrap_split::<S>(
+            s.render_split_md(
                 p,
-                settled,
-                0.0,
-                false,
-                animate,
-                style.clone(),
-                &[],
-                crate::copied::empty(),
-                || None,
-                || None,
-                &[],
+                ThoughtMdArgs {
+                    src: settled,
+                    reveal: 0.0,
+                    streaming: false,
+                    animate,
+                    style: style.clone(),
+                    part_scope,
+                    hints: Some(info.settled_hints),
+                    stream_key: prefix_sk,
+                },
                 None,
-                None,
-                CodeWrap::scoped(part_scope),
-                Some(info.settled_hints),
-                prefix_sk,
                 SplitMarkdownOpts {
                     table_key: Some(crate::table_fmt::TableCacheKey::new(
                         table_doc_key,
@@ -524,34 +621,31 @@ fn try_render_reasoning_split<S: TimelineHost>(
         let mixed_epoch = k.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (info.split as u64);
         rune_kit::markdown::StreamSourceKey::new(k.source_id, mixed_epoch, tail.len())
     });
-    let tail_el = markdown_styled_wrap_split::<S>(
-        p,
-        tail,
-        reveal,
-        true,
-        animate,
-        style.clone(),
-        &[],
-        crate::copied::empty(),
-        || None,
-        || None,
-        &[],
-        info.tail_dir,
-        None,
-        CodeWrap::scoped(part_scope),
-        Some(info.tail_hints),
-        tail_stream_key,
-        SplitMarkdownOpts {
-            table_key: Some(crate::table_fmt::TableCacheKey::new(
-                table_doc_key,
-                crate::table_fmt::StreamRole::Tail,
-            )),
-            code_index_offset: info.settled_source_fences,
-            heading_level_offset: heading_offset,
-            windowed: false,
-        },
-    )
-    .key("md-tail");
+    let tail_el = s
+        .render_split_md(
+            p,
+            ThoughtMdArgs {
+                src: tail,
+                reveal,
+                streaming: true,
+                animate,
+                style: style.clone(),
+                part_scope,
+                hints: Some(info.tail_hints),
+                stream_key: tail_stream_key,
+            },
+            info.tail_dir,
+            SplitMarkdownOpts {
+                table_key: Some(crate::table_fmt::TableCacheKey::new(
+                    table_doc_key,
+                    crate::table_fmt::StreamRole::Tail,
+                )),
+                code_index_offset: info.settled_source_fences,
+                heading_level_offset: heading_offset,
+                windowed: false,
+            },
+        )
+        .key("md-tail");
     let tail_el = if info.seam_mt > 0.0 {
         tail_el.mt(info.seam_mt)
     } else {
