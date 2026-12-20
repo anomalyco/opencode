@@ -4,6 +4,7 @@
 use serde_json::json;
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use super::EngineManager;
 use super::sign_in_gate::HeldNav;
@@ -184,8 +185,15 @@ impl EngineManager {
         for partition in remote_dirty {
             self.cookies.on_partition_dirty(&self.contexts, &partition, crate::cookies::LinkSide::Other);
         }
-        self.cookies.poll(&self.contexts);
+        let has_awake = self.has_awake_tabs();
+        self.cookies.poll(&self.contexts, has_awake);
         self.dispatch_sign_in_loads();
+    }
+
+    /// Earliest instant at which the main loop must wake for a deferred cookie flush, sign-in
+    /// copy gate timeout, or (while awake with remote partitions) periodic remote mirror poll.
+    pub fn next_cookie_wake(&self, now: Instant, has_awake: bool) -> Option<Instant> {
+        self.cookies.next_wake(now, has_awake, &self.contexts)
     }
 
     /// A newly opened remote tab starts (or joins) the partition's initial profile -> remote

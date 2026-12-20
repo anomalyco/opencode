@@ -376,10 +376,70 @@ impl EngineManager {
         }
     }
 
-    /// Whether any managed tab is currently awake (used on macOS to relax the idle run-loop pump).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Whether any managed tab is currently awake (visible or held unthrottled in the background).
     pub fn has_awake_tabs(&self) -> bool {
         self.tabs.values().any(|t| t.render_mode.is_awake())
+    }
+
+    /// Whether any background work still requires the 1 Hz dormant fallback pump (held passkey
+    /// commands, active downloads, in-flight cookie wipes/mirrors/gates, queued deferred context
+    /// loads, extension commands/probes, queued picks/clears, or active input-guard probes).
+    pub fn has_dormant_work(&self) -> bool {
+        if !self.passkey_held.is_empty()
+            || self.downloads.has_active()
+            || self.cookies.has_in_flight()
+            || self.contexts.has_ready_loads()
+            || self.extensions.as_ref().is_some_and(crate::extensions::ExtensionHost::has_in_flight)
+        {
+            return true;
+        }
+        for t in self.tabs.values() {
+            if !t.internal_picked.lock().unwrap().is_empty() {
+                return true;
+            }
+            if !t.pending_clears.lock().unwrap().is_empty() {
+                return true;
+            }
+            if t.input_guard.lock().unwrap().has_active_probe() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether every awake tab is settled so macOS `PumpState::AwakeIdle` can relax from 100 ms to
+    /// 1 s (matching Windows/Linux): no awake tab loading, no extension popup open, no pending
+    /// first-frame acceptance watchdog, and no pending pick, clear, passkey, or resize-settle timer.
+    #[cfg(target_os = "macos")]
+    pub fn is_awake_settled(&self) -> bool {
+        if !self.passkey_held.is_empty() || self.contexts.has_ready_loads() {
+            return false;
+        }
+        let software = self.software_mode.is_software();
+        for t in self.tabs.values() {
+            if !t.internal_picked.lock().unwrap().is_empty() {
+                return false;
+            }
+            if !t.pending_clears.lock().unwrap().is_empty() {
+                return false;
+            }
+            if !t.render_mode.is_awake() {
+                continue;
+            }
+            if t.is_popup || t.screen_info_sync.wake_at().is_some() {
+                return false;
+            }
+            if !software && t.accel_watchdog.wake_at().is_some() {
+                return false;
+            }
+            if t.snap.lock().unwrap().loading {
+                return false;
+            }
+            if t.input_guard.lock().unwrap().has_active_probe() {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn handle_set_visible_tabs(&mut self, tab_ids: Vec<u64>) {
@@ -591,6 +651,7 @@ impl EngineManager {
     }
 
     pub(super) fn sync_tab_visibility(&mut self) {
+        let was_awake = self.has_awake_tabs();
         let legacy = self.lifecycle_mode == LifecycleMode::Legacy;
         let focused_tab = self.focused_tab;
         let next_cdp_id = &self.next_cdp_id;
@@ -614,6 +675,9 @@ impl EngineManager {
             for (id, is_frozen) in ext_frozen_updates {
                 ext.set_tab_frozen(id, is_frozen);
             }
+        }
+        if !was_awake && self.has_awake_tabs() {
+            self.cookies.flush_on_wake(&self.contexts);
         }
     }
 }

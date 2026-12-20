@@ -97,13 +97,16 @@ const BURST_PUMP_DELAY: Duration = Duration::from_millis(16);
 const BURST_FOR: Duration = Duration::from_secs(3);
 #[cfg(target_os = "macos")]
 const BURST_FOR: Duration = Duration::from_secs(2);
-/// Steady safety fallback cap while at least one tab is awake (10 Hz on macOS vs 1 Hz on
-/// Windows/Linux); `Event::Pump`-announced work still wakes immediately at 60-120+ fps.
-#[cfg(not(target_os = "macos"))]
-const AWAKE_IDLE_PUMP_DELAY: Duration = Duration::from_secs(1);
+/// Safety fallback cap on macOS while an awake tab is still settling (loading, awaiting
+/// first-frame acceptance, hosting an extension popup, or holding a pending pick/passkey/resize
+/// settle timer); `Event::Pump`-announced work still wakes immediately at 60-120+ fps.
 #[cfg(target_os = "macos")]
-const AWAKE_IDLE_PUMP_DELAY: Duration = Duration::from_millis(100);
-/// Safety fallback cap when zero tabs are awake (0 tabs or all tabs hidden).
+const AWAKE_SETTLING_PUMP_DELAY: Duration = Duration::from_millis(100);
+/// Steady safety fallback cap while at least one tab is awake and settled (1 Hz across all
+/// platforms); `Event::Pump`-announced work still wakes immediately at 60-120+ fps.
+const AWAKE_IDLE_PUMP_DELAY: Duration = Duration::from_secs(1);
+/// Safety fallback cap when zero tabs are awake while background work (extensions, downloads,
+/// cookie wipes/mirrors/gates, passkey holds, or input-guard probes) is still in flight.
 const DORMANT_PUMP_DELAY: Duration = Duration::from_secs(1);
 /// Poll cadence while a Windows tab waits for the host's release fence to free a texture slot.
 const FRAME_RETRY: Duration = Duration::from_millis(2);
@@ -138,13 +141,20 @@ pub enum Event {
 /// Explicit state machine governing the sidecar's safety fallback pump cadence.
 ///
 /// Direct `Event::Pump(delay_ms)` callbacks from CEF's `on_schedule_message_pump_work` and
-/// incoming host commands wake `rx.recv_timeout` immediately (`Event::Pump`-announced work drives
+/// incoming host commands wake the loop immediately (`Event::Pump`-announced work drives
 /// 60-120+ fps); this machine bounds only the maximum sleep interval between fallback turns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PumpState {
-    /// Zero awake tabs (0 tabs or all tabs hidden): 1 Hz safety cap.
+    /// Zero awake tabs and no in-flight background work: no fallback cap (block in `rx.recv()`
+    /// when no explicit deadline is armed).
     Dormant,
-    /// At least one awake tab with no recent burst (100 ms on macOS, 1 s on Windows/Linux).
+    /// Zero awake tabs with background work still in flight: 1 Hz safety cap.
+    DormantPending,
+    /// At least one awake tab with no recent burst, still awaiting load/frame/popup settle
+    /// (100 ms safety cap on macOS).
+    #[cfg(target_os = "macos")]
+    AwakeSettling,
+    /// At least one awake tab with no recent burst and all awake tabs settled (1 Hz cap).
     AwakeIdle,
     /// Active interaction, startup, navigation, or extension burst until `until` (16 ms cap).
     Burst { until: Instant },
@@ -154,8 +164,14 @@ enum PumpState {
 enum PumpEvent {
     /// Host command, extension activity, or (on macOS) navigation occurred at `now`.
     Activity(Instant),
-    /// Main loop turn evaluating whether a burst expired or awake-tab presence changed.
-    Tick { now: Instant, has_awake: bool },
+    /// Main loop turn evaluating whether a burst expired or tab/work readiness changed.
+    Tick {
+        now: Instant,
+        has_awake: bool,
+        dormant_work: bool,
+        #[cfg(target_os = "macos")]
+        awake_settled: bool,
+    },
 }
 
 impl PumpState {
@@ -167,12 +183,15 @@ impl PumpState {
         }
     }
 
-    /// Safety fallback pump cap for the current state.
-    fn cap(self) -> Duration {
+    /// Safety fallback pump cap for the current state (`None` when truly dormant).
+    fn cap(self) -> Option<Duration> {
         match self {
-            Self::Dormant => DORMANT_PUMP_DELAY,
-            Self::AwakeIdle => AWAKE_IDLE_PUMP_DELAY,
-            Self::Burst { .. } => BURST_PUMP_DELAY,
+            Self::Dormant => None,
+            Self::DormantPending => Some(DORMANT_PUMP_DELAY),
+            #[cfg(target_os = "macos")]
+            Self::AwakeSettling => Some(AWAKE_SETTLING_PUMP_DELAY),
+            Self::AwakeIdle => Some(AWAKE_IDLE_PUMP_DELAY),
+            Self::Burst { .. } => Some(BURST_PUMP_DELAY),
         }
     }
 
@@ -191,41 +210,42 @@ fn step_pump_cadence(state: &mut PumpState, event: PumpEvent) {
                 until: until.max(now + BURST_FOR),
             };
         }
-        (PumpState::Dormant | PumpState::AwakeIdle, PumpEvent::Activity(now)) => {
+        (_, PumpEvent::Activity(now)) => {
             *state = PumpState::Burst {
                 until: now + BURST_FOR,
             };
         }
         (PumpState::Burst { until }, PumpEvent::Tick { now, .. }) if now < until => {}
-        (
-            PumpState::Burst { .. } | PumpState::Dormant,
-            PumpEvent::Tick {
-                has_awake: true, ..
-            },
-        ) => {
+        #[cfg(target_os = "macos")]
+        (_, PumpEvent::Tick { has_awake: true, awake_settled: false, .. }) => {
+            *state = PumpState::AwakeSettling;
+        }
+        (_, PumpEvent::Tick { has_awake: true, .. }) => {
             *state = PumpState::AwakeIdle;
         }
-        (
-            PumpState::Burst { .. } | PumpState::AwakeIdle,
-            PumpEvent::Tick {
-                has_awake: false, ..
-            },
-        ) => {
+        (_, PumpEvent::Tick { has_awake: false, dormant_work: true, .. }) => {
+            *state = PumpState::DormantPending;
+        }
+        (_, PumpEvent::Tick { has_awake: false, dormant_work: false, .. }) => {
             *state = PumpState::Dormant;
         }
-        (
-            PumpState::AwakeIdle,
-            PumpEvent::Tick {
-                has_awake: true, ..
-            },
-        )
-        | (
-            PumpState::Dormant,
-            PumpEvent::Tick {
-                has_awake: false, ..
-            },
-        ) => {}
     }
+}
+
+fn tick_pump_state(pump_state: &mut PumpState, manager: &EngineManager, now: Instant, has_awake: bool) {
+    if matches!(*pump_state, PumpState::Burst { until } if now < until) {
+        return;
+    }
+    step_pump_cadence(
+        pump_state,
+        PumpEvent::Tick {
+            now,
+            has_awake,
+            dormant_work: !has_awake && manager.has_dormant_work(),
+            #[cfg(target_os = "macos")]
+            awake_settled: has_awake && manager.is_awake_settled(),
+        },
+    );
 }
 
 /// Whether something the engine waits for is there, and since when it isn't.
@@ -637,8 +657,9 @@ fn run_browser_inner(
                     true
                 }
                 Event::Pump(delay_ms) => {
-                    let at = Instant::now() + Duration::from_millis(delay_ms.max(0) as u64);
-                    pump_at = Some(pump_at.map_or(at, |current| current.min(at)));
+                    if let Some(at) = Instant::now().checked_add(Duration::from_millis(delay_ms.max(0) as u64)) {
+                        pump_at = Some(pump_at.map_or(at, |current| current.min(at)));
+                    }
                     true
                 }
                 Event::ExtensionsVerified(startup) => {
@@ -683,16 +704,12 @@ fn run_browser_inner(
             pump_at = Some(now);
         }
         let now = Instant::now();
-        step_pump_cadence(
-            &mut pump_state,
-            PumpEvent::Tick {
-                now,
-                has_awake: manager.has_awake_tabs(),
-            },
-        );
-        let cap = pump_state.cap();
+        let has_awake = manager.has_awake_tabs();
+        tick_pump_state(&mut pump_state, &manager, now, has_awake);
         let pump_due = pump_at.is_some_and(|at| at <= now);
-        if pump_due || now.saturating_duration_since(last_pump) >= cap {
+        let cap_due = pump_state.cap().is_some_and(|cap| now.saturating_duration_since(last_pump) >= cap);
+        let cookie_due = manager.next_cookie_wake(now, has_awake).is_some_and(|at| at <= now);
+        if pump_due || cap_due || cookie_due {
             if pump_due {
                 pump_at = None;
             }
@@ -735,28 +752,35 @@ fn run_browser_inner(
         if quit_at.is_some_and(|at| at <= now) {
             break;
         }
+        let has_awake = manager.has_awake_tabs();
+        tick_pump_state(&mut pump_state, &manager, now, has_awake);
+        let cap = pump_state.cap();
         let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
+        let cookie_wake = manager.next_cookie_wake(now, has_awake);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let wake = {
-            let mut cap_at = last_pump + cap;
+            let mut cap_at = cap.map(|c| last_pump + c);
             if run_loop_hit_cap {
-                cap_at = cap_at.min(now + BURST_PUMP_DELAY);
+                let burst_at = now + BURST_PUMP_DELAY;
+                cap_at = Some(cap_at.map_or(burst_at, |at| at.min(burst_at)));
             }
-            let pump_wake = pump_at.map_or(cap_at, |at| at.min(cap_at));
-            [Some(pump_wake), quit_at, frame_wake]
+            [pump_at, cap_at, quit_at, frame_wake, cookie_wake]
                 .into_iter()
                 .flatten()
                 .min()
-                .unwrap_or(cap_at)
         };
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let wake = {
-            let fallback = now + cap;
-            [Some(pump_at.unwrap_or(fallback)), quit_at, frame_wake]
+            let fallback = cap.map(|c| now + c);
+            let pump_wake = if pump_state == PumpState::DormantPending {
+                [pump_at, fallback].into_iter().flatten().min()
+            } else {
+                pump_at.or(fallback)
+            };
+            [pump_wake, quit_at, frame_wake, cookie_wake]
                 .into_iter()
                 .flatten()
                 .min()
-                .unwrap_or(fallback)
         };
         #[cfg(windows)]
         high_res_timer.sync(
@@ -764,19 +788,27 @@ fn run_browser_inner(
                 || frame_wake.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50))
                 || pump_at.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50)),
         );
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let wait = wake.saturating_duration_since(Instant::now());
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let wait = wake.saturating_duration_since(now);
-        let event = match rx.recv_timeout(wait) {
-            Ok(event) => event,
-            Err(RecvTimeoutError::Timeout) => {
-                if pump_at.is_none() {
-                    pump_at = Some(Instant::now());
+        let event = match wake {
+            Some(wake) => {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let wait = wake.saturating_duration_since(Instant::now());
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                let wait = wake.saturating_duration_since(now);
+                match rx.recv_timeout(wait) {
+                    Ok(event) => event,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if pump_at.is_none() {
+                            pump_at = Some(Instant::now());
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
-                continue;
             }
-            Err(RecvTimeoutError::Disconnected) => break,
+            None => match rx.recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            },
         };
         if !dispatch!(event) {
             break;
