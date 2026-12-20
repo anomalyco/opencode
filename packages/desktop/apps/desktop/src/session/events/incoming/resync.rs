@@ -84,10 +84,19 @@ impl GapBaseline {
             .map(|ms| ms.max(0) as u64)
             .max()
             .unwrap_or_else(|| crate::wall_ms().max(0) as u64);
+        let open_tabs: Option<HashSet<&str>> = (tabs.len() > 8 && sessions.len() > 8).then(|| {
+            tabs.iter()
+                .filter(|t| !t.is_draft() && t.server == *srv)
+                .map(|t| t.id.as_str())
+                .collect()
+        });
+        let has_tab = |sid: &str| match &open_tabs {
+            Some(set) => set.contains(sid),
+            None => tabs.iter().any(|t| !t.is_draft() && t.server == *srv && t.id == sid),
+        };
         for i in sessions.iter() {
-            if (running.contains(i.id.as_str())
-                || transcripts.contains_key(i.id.as_str())
-                || tabs.iter().any(|t| !t.is_draft() && t.server == *srv && t.id == i.id))
+            let sid = i.id.as_str();
+            if (running.contains(sid) || transcripts.contains_key(sid) || has_tab(sid))
                 && !out.insert_session(i, running)
             {
                 break;
