@@ -363,12 +363,7 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
             }
         },
     );
-    changed |= blur_slot(
-        s,
-        &crate::automations::AUTOMATIONS,
-        |a| a.query.focused,
-        |a| a.query.focused = false,
-    );
+    changed |= crate::automations::split::blur_query(s);
     if crate::plugin_host::field_focused(s) {
         crate::plugin_host::blur_fields(s);
         changed = true;
