@@ -114,7 +114,7 @@ mod flyout_ops {
         fn model_effort(&self, key: &str) -> Option<String> { <S as PickerHost>::model_effort(self, key) }
         fn model_budget(&self, key: &str) -> Option<(String, bool)> { <S as PickerHost>::model_budget(self, key) }
         fn item(&self, p: &Pal, spec: ItemSpec<'_>, action: ItemAction) -> El {
-            super::item::<S>(p, spec.lit, spec.id, spec.role, spec.checked, spec.label, spec.end, move |s: &mut S, tx: &mut Tx| {
+            super::item::<S>(p, spec, move |s: &mut S, tx: &mut Tx| {
                 match &action {
                     ItemAction::ChooseEffort { key, effort } => s.choose_effort(key, effort, tx),
                     ItemAction::ToggleFavorite { key } => {
@@ -276,14 +276,10 @@ fn slide_inward_dx(w: f32) -> Option<f32> {
 /// corners, on the hover overlay while the pointer is on it, inside the flyout's 2 pt inset.
 fn item<S: PickerHost>(
     p: &Pal,
-    lit: Option<&str>,
-    id: &str,
-    role: &'static str,
-    checked: Option<bool>,
-    label: &str,
-    end: El,
+    spec: flyout_ops::ItemSpec<'_>,
     press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    let flyout_ops::ItemSpec { lit, id, role, checked, label, end } = spec;
     let option = id.to_owned();
     let lit = lit == Some(id);
     let mut r = row().key(id.to_owned()).role(role).label(label.to_owned()).h(MENU.row_h).w_full().pl(MENU.pad_l).pr(MENU.pad_r).gap(8.0).center_y().radius(MENU.row_radius)

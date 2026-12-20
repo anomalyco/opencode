@@ -384,12 +384,11 @@ mod header_ops {
 fn attach_header_popover(
     s: &dyn header_ops::HeaderOps,
     target: El,
-    scrim_key: &'static str,
+    scrim: El,
     anchor: &'static str,
     align: Align,
     surface: El,
 ) -> El {
-    let scrim = s.close_scrim(scrim_key).a11y_hidden();
     let surface = s.wire_popover_escape(surface.escape_band(EscapeBand::POPOVER), anchor);
     let placed = pop::place(s.knobs(), surface, anchor, Side::Bottom, align, 6.0);
     target
@@ -414,10 +413,11 @@ fn lead_header_inner(
                 first_row_key.clone(),
             );
             if let HeaderMenu::Accounts { active: lit } = s.pickers().header_menu {
+                let scrim = s.close_scrim("model-account-scrim").a11y_hidden();
                 attach_header_popover(
                     s,
                     btn,
-                    "model-account-scrim",
+                    scrim,
                     "model-dialog-account",
                     Align::Start,
                     account_menu_surface(s, p, info, lit),
@@ -432,10 +432,11 @@ fn lead_header_inner(
     let go_el = info.go_usage.as_ref().map(|go| {
         let mut trigger = s.go_trigger(p, go, now_ms, go_open, first_row_key);
         if let HeaderMenu::GoUsage { active: lit } = s.pickers().header_menu {
+            let scrim = s.close_scrim("go-meter-scrim").a11y_hidden();
             trigger = attach_header_popover(
                 s,
                 trigger,
-                "go-meter-scrim",
+                scrim,
                 "go-meter-trigger",
                 Align::End,
                 s.go_popover(p, go, now_ms, lit == Some(0)),

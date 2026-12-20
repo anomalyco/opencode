@@ -130,7 +130,7 @@ mod dialog_ops {
             dialog
                 // Presses on its own space stay in it, off the scrim.
                 .on_press(|_: &mut S| {})
-                .on_key(|s: &mut S, ev, tx| workspace::header_menu_key(s, ev, tx))
+                .on_key(workspace::header_menu_key::<S>)
         }
         fn list(&self, p: &Pal) -> El { super::list::<S>(self, p) }
         fn wire_model_row(&self, row: El, key: &str) -> El {

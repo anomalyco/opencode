@@ -222,7 +222,7 @@ mod layer_ops {
         fn scrim(&self) -> El {
             pop::scrim_with::<S>(
                 "picker-presets-dismiss",
-                |s: &S| <S as PickerHost>::knobs(s),
+                <S as PickerHost>::knobs,
                 |s: &mut S, tx| s.close_picker_with(menu::CloseReason::Outside, tx),
             )
         }

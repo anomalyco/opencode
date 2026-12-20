@@ -109,7 +109,10 @@ mod provider_ops {
         fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
         fn provider_mark(&self, p: &Pal, provider: &str) -> Option<El> { self.picker_provider_mark(p, provider) }
         fn wire_toggle(&self, header: El, fold: String) -> El {
-            header.on_press(move |s: &mut S, tx: &mut Tx| super::toggle_collapsed(s.pickers_mut(), &fold, tx))
+            header.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                super::toggle_collapsed(s.pickers_mut(), &fold);
+            })
         }
         fn wire_pick(&self, opt: El, pick: String) -> El {
             opt.on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
@@ -118,8 +121,7 @@ mod provider_ops {
 }
 
 #[inline(never)]
-fn toggle_collapsed(pk: &mut super::Pickers, fold: &str, tx: &mut Tx) {
-    tx.instant();
+fn toggle_collapsed(pk: &mut super::Pickers, fold: &str) {
     if !pk.collapsed_providers.remove(fold) {
         pk.collapsed_providers.insert(fold.to_owned());
         pk.hover = super::hover::Hover::fresh();

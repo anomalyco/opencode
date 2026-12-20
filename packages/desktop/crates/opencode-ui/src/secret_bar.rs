@@ -435,7 +435,7 @@ impl<H: PopupHost + 'static> SecretBarOps for HostSecretBar<'_, H> {
             .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
                 escape_bar(s, ev, tx, get_mut, on_cancel)
             })
-            .on_submit(move |s: &mut H, tx: &mut Tx| on_submit(s, tx))
+            .on_submit(on_submit)
     }
 
     fn wire_value(&self, input: TextInput) -> TextInput {
@@ -451,7 +451,7 @@ impl<H: PopupHost + 'static> SecretBarOps for HostSecretBar<'_, H> {
             .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
                 escape_bar(s, ev, tx, get_mut, on_cancel)
             })
-            .on_submit(move |s: &mut H, tx: &mut Tx| on_submit(s, tx))
+            .on_submit(on_submit)
     }
 
     fn wire_eye(&self, btn: El) -> El {
