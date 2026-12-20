@@ -5,36 +5,53 @@
 //! them, two at most a session. The palette and Home's search each keep one, which asks for a
 //! query of two characters or more; the newest question wins (`SearchSurface`).
 //!
-//! A profile without the tables (schema 2 off, `RUNE_STORAGE_V2`; storage in memory; the browser)
-//! answers each question with an error: the palette and Home then search what official's do
-//! (titles; Home's projects too), so they announce nothing.
+//! A native profile without the tables (schema 2 off, `RUNE_STORAGE_V2`; storage in memory)
+//! answers each question with an error; on `wasm32`, the polling state machine and helpers are
+//! compiled out and replaced with zero-sized no-op stubs returning `Shown::Off` / `false` / `&[]`
+//! / `None`. The palette and Home then search what official's do (titles; Home's projects too), so
+//! they announce nothing.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::borrow::Cow;
-#[cfg(target_arch = "wasm32")]
-use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
-use opencode_kit::model::{Project, SessionInfo};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::model::Project;
+use opencode_kit::model::SessionInfo;
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_search::SearchFold;
 use opencode_search::fulltext::{Kind, Snippet};
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_storage::Storage;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod plain;
+#[cfg(not(target_arch = "wasm32"))]
 mod rank;
+#[cfg(not(target_arch = "wasm32"))]
 mod state;
 
+#[cfg(not(target_arch = "wasm32"))]
 use plain::collapse_ws;
+#[cfg(not(target_arch = "wasm32"))]
 use rank::{Stored, fulltext_rank};
+#[cfg(not(target_arch = "wasm32"))]
 pub use state::{ArchivedMode, QueryScope};
+#[cfg(not(target_arch = "wasm32"))]
 use state::{Coverage, Effect, Event, Last, ScopeRef, State};
 
 /// The fewest characters a question has: one letter matches nearly every message.
+#[cfg(not(target_arch = "wasm32"))]
 const MIN_CHARS: usize = 2;
 /// Rows a surface shows from full text, after its title matches.
 pub const ROWS: usize = 20;
 
 /// Object-safe host boundary for local full-text message search across the palette and Home surfaces.
+#[cfg(not(target_arch = "wasm32"))]
 pub trait FulltextHost: opencode_kernel::AppEnv {
     fn fulltext(&self) -> &Surfaces;
     fn fulltext_mut(&mut self) -> &mut Surfaces;
@@ -127,6 +144,7 @@ pub enum Shown {
 }
 
 /// The storage lane's answer to `(query, scope)`, as it lands.
+#[cfg(not(target_arch = "wasm32"))]
 struct Landed {
     generation: u64,
     query: String,
@@ -141,6 +159,7 @@ pub enum Surface {
     Home,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn same_shown(a: &Shown, b: &Shown) -> bool {
     match (a, b) {
         (Shown::Nothing, Shown::Nothing) | (Shown::Off, Shown::Off) => true,
@@ -149,6 +168,7 @@ fn same_shown(a: &Shown, b: &Shown) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct FullText {
     state: State,
@@ -161,29 +181,17 @@ pub struct FullText {
     inbox: Arc<Mutex<Vec<Landed>>>,
     /// Lock-free flag mirroring `!inbox.is_empty()` so idle checks avoid locking the inbox mutex.
     has_inbox: Arc<AtomicBool>,
-    #[cfg(not(target_arch = "wasm32"))]
     surface: opencode_storage::native::search::SearchSurface,
-    #[cfg(target_arch = "wasm32")]
-    generation: AtomicU64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FullText {
     fn is_current(&self, generation: u64) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.surface.current(generation)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.generation.load(Ordering::Acquire) == generation
-        }
+        self.surface.current(generation)
     }
 
     fn cancel(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
         self.surface.cancel();
-        #[cfg(target_arch = "wasm32")]
-        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     fn step(&mut self, event: Event) -> Option<Effect> {
@@ -200,12 +208,14 @@ impl FullText {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct Surfaces {
     palette: FullText,
     home: FullText,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Surfaces {
     fn get(&self, which: Surface) -> &FullText {
         match which {
@@ -272,21 +282,25 @@ impl Surfaces {
 }
 
 /// What `which` shows from full text for its query now.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fulltext(host: &dyn FulltextHost, which: Surface) -> Shown {
     host.fulltext().shown(which)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn indexing_history(host: &dyn FulltextHost, which: Surface) -> bool {
     host.fulltext().indexing_history(which)
 }
 
 /// The query each surface searches now, empty while it searches nothing.
+#[cfg(not(target_arch = "wasm32"))]
 fn fulltext_query(host: &dyn FulltextHost, which: Surface) -> Cow<'_, str> {
     collapse_ws(host.surface_query(which))
 }
 
 /// Asks each surface's question when its query changed, and lands the answers: true when
 /// what shows changed.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn poll_fulltext(host: &mut dyn FulltextHost) -> bool {
     let mut changed = false;
     for which in [Surface::Palette, Surface::Home] {
@@ -436,28 +450,21 @@ fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String, scope: Q
     }));
 }
 
-/// The browser keeps no search tables.
-#[cfg(target_arch = "wasm32")]
-fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String, scope: QueryScope) {
-    let ft = host.fulltext().get(which);
-    let mut guard = ft.inbox.lock().unwrap_or_else(|e| e.into_inner());
-    let generation = ft.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    guard.push(Landed { generation, query, scope, hits: Err("no search tables in the browser".into()) });
-    ft.has_inbox.store(true, Ordering::Release);
-}
-
 /// `which`'s full text rows now (none while it shows nothing or is off).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fulltext_rows(host: &dyn FulltextHost, which: Surface) -> &[Row] {
     host.fulltext().rows(which)
 }
 
 /// The message to open session `id` at from `which`'s results for `query`: the one that
 /// matched, when only its messages did (its title doesn't hold the query).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn found_message(host: &dyn FulltextHost, which: Surface, id: &str, query: &str) -> Option<String> {
     found_message_in_rows(fulltext_rows(host, which), host.session(id), id, query)
 }
 
 /// Resolves the matching message ID for `id` from `rows` when `session`'s title does not contain `query`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn found_message_in_rows(rows: &[Row], session: Option<&SessionInfo>, id: &str, query: &str) -> Option<String> {
     let q = query.trim();
     let fold = SearchFold::for_query(q);
@@ -467,6 +474,99 @@ pub fn found_message_in_rows(rows: &[Row], session: Option<&SessionInfo>, id: &s
 }
 
 /// The row for `id` among `which`'s full text rows.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fulltext_row(host: &dyn FulltextHost, which: Surface, id: &str) -> Option<(Arc<[Row]>, usize)> {
     host.fulltext().row(which, id)
+}
+
+/// Object-safe host boundary (empty on `wasm32`, where local SQLite FTS tables do not exist).
+#[cfg(target_arch = "wasm32")]
+pub trait FulltextHost: opencode_kernel::AppEnv {}
+
+/// Zero-sized placeholder on `wasm32`, where local SQLite FTS tables do not exist.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub struct FullText;
+
+/// Zero-sized placeholder on `wasm32`, where local SQLite FTS tables do not exist.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub struct Surfaces;
+
+#[cfg(target_arch = "wasm32")]
+impl Surfaces {
+    pub fn shown(&self, _which: Surface) -> Shown {
+        Shown::Off
+    }
+
+    /// Monotonic revision (always `0` on `wasm32`).
+    pub fn displayed_rev(&self, _which: Surface) -> u64 {
+        0
+    }
+
+    /// Always `true` on `wasm32` (no local full-text queries or inbox exist).
+    pub fn is_idle(&self) -> bool {
+        true
+    }
+
+    pub fn indexing_history(&self, _which: Surface) -> bool {
+        false
+    }
+
+    pub fn rows(&self, _which: Surface) -> &[Row] {
+        &[]
+    }
+
+    /// No-op on `wasm32`, where local full-text tables and native stories are disabled.
+    pub fn stage(&mut self, _which: Surface, _query: &str, _rows: Vec<Row>) {}
+
+    pub fn row(&self, _which: Surface, _id: &str) -> Option<(Arc<[Row]>, usize)> {
+        None
+    }
+}
+
+/// What `which` shows from full text on `wasm32`: always [`Shown::Off`].
+#[cfg(target_arch = "wasm32")]
+pub fn fulltext(_host: &dyn FulltextHost, _which: Surface) -> Shown {
+    Shown::Off
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn indexing_history(_host: &dyn FulltextHost, _which: Surface) -> bool {
+    false
+}
+
+/// No-op on `wasm32`: local SQLite FTS tables do not exist.
+#[cfg(target_arch = "wasm32")]
+pub fn poll_fulltext(_host: &mut dyn FulltextHost) -> bool {
+    false
+}
+
+/// `which`'s full text rows on `wasm32`: always empty.
+#[cfg(target_arch = "wasm32")]
+pub fn fulltext_rows(_host: &dyn FulltextHost, _which: Surface) -> &[Row] {
+    &[]
+}
+
+/// Always `None` on `wasm32`, where local full-text tables do not exist.
+#[cfg(target_arch = "wasm32")]
+pub fn found_message(_host: &dyn FulltextHost, _which: Surface, _id: &str, _query: &str) -> Option<String> {
+    None
+}
+
+/// Always `None` on `wasm32`, where local full-text tables do not exist.
+#[cfg(target_arch = "wasm32")]
+pub fn found_message_in_rows(
+    _rows: &[Row],
+    _session: Option<&SessionInfo>,
+    _id: &str,
+    _query: &str,
+) -> Option<String> {
+    None
+}
+
+/// Always `None` on `wasm32`, where local full-text tables do not exist.
+#[cfg(target_arch = "wasm32")]
+pub fn fulltext_row(_host: &dyn FulltextHost, _which: Surface, _id: &str) -> Option<(Arc<[Row]>, usize)> {
+    None
 }
