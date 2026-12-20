@@ -460,9 +460,16 @@ pub mod preview {
     }
 
     struct PendingHover {
+        source_id: u64,
         url: String,
         rect: [f32; 4],
         session: Option<String>,
+    }
+
+    impl PendingHover {
+        fn matches_context(&self, source_id: u64, session: Option<&str>) -> bool {
+            self.source_id == source_id && self.session.as_deref() == session
+        }
     }
 
     thread_local! {
@@ -511,7 +518,9 @@ pub mod preview {
         let Some(pending) = PENDING.with(|cell| cell.borrow_mut().take()) else {
             return;
         };
-        if !S::HAS_CHIP_PREVIEW || pending.session.as_deref() != s.active_session_id() {
+        if !S::HAS_CHIP_PREVIEW
+            || !pending.matches_context(s.transcript_source_id(), s.active_session_id())
+        {
             return;
         }
         preview_impl::on_link_hover(s, Some(pending.url.as_str()), Some(pending.rect), tx);
@@ -544,27 +553,31 @@ pub mod preview {
             PENDING.with(|cell| *cell.borrow_mut() = None);
             return;
         };
+        let source_id = s.transcript_source_id();
         let session = s.active_session_id();
-        let (unchanged, was_none) = PENDING.with(|cell| {
+        let (unchanged, target_changed) = PENDING.with(|cell| {
             let mut slot = cell.borrow_mut();
-            let was_none = slot.is_none();
             if slot.as_ref().is_some_and(|cur| {
-                cur.url == u
+                cur.matches_context(source_id, session)
+                    && cur.url == u
                     && cur.rect.map(f32::to_bits) == r.map(f32::to_bits)
-                    && cur.session.as_deref() == session
             }) {
-                return (true, was_none);
+                return (true, false);
             }
+            let target_changed = slot
+                .as_ref()
+                .is_none_or(|cur| !cur.matches_context(source_id, session) || cur.url != u);
             *slot = Some(PendingHover {
+                source_id,
                 url: u.to_owned(),
                 rect: r,
                 session: session.map(str::to_owned),
             });
-            (false, was_none)
+            (false, target_changed)
         });
         if !unchanged
             && (state == LightboxLoadState::Idle
-                || (was_none && matches!(state, LightboxLoadState::Failed { stale: false, .. })))
+                || (target_changed && matches!(state, LightboxLoadState::Failed { stale: false, .. })))
         {
             request_lightbox_load();
         }
@@ -586,7 +599,10 @@ pub mod preview {
         }
         PENDING.with(|cell| {
             let mut slot = cell.borrow_mut();
-            if slot.as_ref().is_some_and(|cur| cur.session.as_deref() != s.active_session_id()) {
+            if slot
+                .as_ref()
+                .is_some_and(|cur| !cur.matches_context(s.transcript_source_id(), s.active_session_id()))
+            {
                 *slot = None;
             }
         });
@@ -599,7 +615,9 @@ pub mod preview {
             return (h.view)(s, p, cx);
         }
         let active_pending = PENDING.with(|cell| {
-            cell.borrow().as_ref().is_some_and(|cur| cur.session.as_deref() == s.active_session_id())
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|cur| cur.matches_context(s.transcript_source_id(), s.active_session_id()))
         });
         if !active_pending {
             return None;

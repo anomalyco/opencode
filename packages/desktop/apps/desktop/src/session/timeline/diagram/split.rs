@@ -24,7 +24,7 @@ use opencode_kernel::Slot;
 use rune::lazy::{LazyError, LazyState};
 use rune::split::{SplitError, SplitSlot, slot};
 use rune::tracked::Paused;
-use rune::{Cx, El, KeyEvent, Tracked, Tx, Waker};
+use rune::{Cx, El, KeyEvent, Tracked, Tx, WakeKey, Waker};
 use rune_kit::MarkdownStyle;
 use session_view::diagram::{
     DetailsSplitBridge, LightboxLoadState, close_immediate, has_lightbox_request, key_unloaded,
@@ -40,6 +40,8 @@ use crate::surfaces::split::{LoadPhase, reload_browser_page, toast_load_failure,
 
 const SURFACE_NAME: &str = "media lightbox";
 const RETRY_COOLDOWN_SECS: f64 = 15.0;
+/// Unique even ASCII `WakeKey` (`b"med_lbox"`, LSB `0`, disjoint from `cold_pack`'s odd keys).
+const MEDIA_LIGHTBOX_WAKE_KEY: WakeKey = WakeKey::new(0x6d65_645f_6c62_6f78);
 
 /// Per-window split slot (`0` new `App` fields; populated lazily on first overlay open).
 static MEDIA_LIGHTBOX_SPLIT: Slot<MediaLightboxSplit> = Slot::new_untracked_mut();
@@ -317,20 +319,25 @@ fn schedule_poll_now(s: &App) {
     }));
 }
 
-fn sync_wake_timer(s: &App, open: bool, now: f64) {
+fn sync_wake_timer(s: &App, tx: &mut Tx, open: bool, now: f64) {
     let Some(st) = s.kernel.slots.try_untracked(&MEDIA_LIGHTBOX_SPLIT) else { return };
-    let Some(schedule) = st.schedule_poll.as_ref() else {
-        st.wake_gate.disarm();
-        return;
-    };
     let due = if st.slot.is_loading() || st.slot.is_waiting_retry() {
         st.slot.next_wake_at()
     } else if open && matches!(st.phase, LoadPhase::Failed { stale: false }) {
         st.last_failed_at.map(|prev| prev + RETRY_COOLDOWN_SECS)
     } else {
         None
-    };
-    arm_deadline(&st.wake_gate, schedule, due, now);
+    }
+    .filter(|d| d.is_finite());
+    match st.schedule_poll.as_ref() {
+        Some(schedule) => arm_deadline(&st.wake_gate, schedule, due, now),
+        None => st.wake_gate.disarm(),
+    }
+    if let Some(d) = due {
+        tx.wake_at_key(MEDIA_LIGHTBOX_WAKE_KEY, d);
+    } else {
+        tx.cancel_wake(MEDIA_LIGHTBOX_WAKE_KEY);
+    }
 }
 
 fn drive_requested(st: &mut MediaLightboxSplit, tx: &mut Tx) -> bool {
@@ -394,6 +401,7 @@ fn request_load(s: &mut App, allow_retry: bool, explicit_retry: bool, tx: &mut T
     }
     let video_woke = notify_video_state(s, prev_state);
     if became_stale {
+        tx.cancel_wake(MEDIA_LIGHTBOX_WAKE_KEY);
         toast_load_failure(s, SURFACE_NAME, true);
         if video_woke {
             wake_app(s);
@@ -404,7 +412,7 @@ fn request_load(s: &mut App, allow_retry: bool, explicit_retry: bool, tx: &mut T
         let _polled = drive_poll(s, tx);
         return;
     }
-    sync_wake_timer(s, any_overlay_open(s), now);
+    sync_wake_timer(s, tx, any_overlay_open(s), now);
     if changed || video_woke {
         wake_app(s);
     }
@@ -427,17 +435,19 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
     let (is_idle, cooldown_due, needs_step) = match s.kernel.slots.try_untracked(&MEDIA_LIGHTBOX_SPLIT) {
         None => (true, false, false),
         Some(st) => {
+            let waiting_retry = st.slot.is_waiting_retry();
             let due = (open || load_req) && cooldown_elapsed(st, now);
-            let active_load = st.slot.is_loading() && !st.slot.is_waiting_retry();
-            let backoff_due = st.slot.is_waiting_retry()
+            let requested = st.phase.is_requested() && !waiting_retry;
+            let active_load = st.slot.is_loading() && !waiting_retry;
+            let backoff_due = waiting_retry
                 && st.slot.next_wake_at().is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d));
-            let step = st.phase.is_requested() || active_load || backoff_due || st.slot.value().is_some() || due;
+            let step = requested || active_load || backoff_due || st.slot.value().is_some() || due;
             (st.phase == LoadPhase::Idle, due, step)
         }
     };
     let want_start = (open || load_req) && is_idle;
     if !needs_step && !want_start && !retry_req && !fresh {
-        sync_wake_timer(s, open, now);
+        sync_wake_timer(s, tx, open, now);
         return false;
     }
     ensure_waker(s);
@@ -480,10 +490,7 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
             if show_toast {
                 st.failure_toast_shown = true;
             }
-            let wake_due = (transitioned && !stale && open)
-                .then(|| st.last_failed_at.map(|prev| prev + RETRY_COOLDOWN_SECS))
-                .flatten();
-            (changed || transitioned, None, Some((stale, show_toast, wake_due)))
+            (changed || transitioned, None, Some((stale, show_toast)))
         } else {
             (changed, None, None)
         }
@@ -507,16 +514,15 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
         if session_view::tools::details_open(s) {
             Tracked::touch(&s.timeline_fx.expanded);
         }
+        tx.cancel_wake(MEDIA_LIGHTBOX_WAKE_KEY);
         tx.instant();
         wake_app(s);
         return true;
     }
-    let changed = changed || notify_video_state(s, prev_state);
-    if let Some((stale, show_toast, wake_due)) = failed {
-        if let Some(due) = wake_due {
-            tx.wake_at(due);
-        }
-        sync_wake_timer(s, open, now);
+    let notified = notify_video_state(s, prev_state);
+    let changed = changed || notified;
+    if let Some((stale, show_toast)) = failed {
+        sync_wake_timer(s, tx, open, now);
         if show_toast {
             toast_load_failure(s, SURFACE_NAME, stale);
         }
@@ -525,7 +531,7 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         return changed;
     }
-    sync_wake_timer(s, open, now);
+    sync_wake_timer(s, tx, open, now);
     changed
 }
 
