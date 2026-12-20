@@ -40,8 +40,10 @@ pub enum Action {
     Session(String),
     /// A session on another server (`⇧⌘F` searches them all).
     RemoteSession { server: ServerKey, id: String },
-    /// A project's folder on a server, where Quick Open starts a new session.
-    Project { server: ServerKey, directory: String },
+    /// A project on a server: picking it shows its sessions (`scope::drill`).
+    Project { server: ServerKey, id: String, directory: String },
+    /// A new session in a project's folder: the first row of the Sessions tab narrowed to it.
+    NewSession { server: ServerKey, directory: String },
     /// A command's id in the host command catalog.
     Command(&'static str),
     /// A workspace file's path, from the session's folder.
@@ -249,7 +251,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
         Action::Session(id) | Action::RemoteSession { id, .. } => (id.as_str(), ""),
         Action::Command(_) | Action::Setting(_) => ("", e.group),
         Action::File(path) => (path.as_str(), e.group),
-        Action::Project { .. } => ("", ""),
+        Action::Project { .. } | Action::NewSession { .. } => ("", ""),
     };
     if let Some(exact) = crate::parse_session_id(q)
         && id == exact
@@ -273,7 +275,7 @@ pub fn matches(e: &Entry, q: &str) -> bool {
 pub fn rank(entries: Vec<Entry>, q: &str) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
         Action::Command(_) => 0u8,
-        Action::Project { .. } => 1,
+        Action::Project { .. } | Action::NewSession { .. } => 1,
         Action::Session(_) | Action::RemoteSession { .. } => 2,
         Action::Setting(_) => 3,
         Action::File(_) => 4,
@@ -522,7 +524,8 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     // Archived sessions have a tab of their own, so the recent rows no longer end with the way
     // to them.
     if matches!(sw.mode, SwitcherMode::Sessions | SwitcherMode::Archived) {
-        return searched_sessions(host, q, group, listed, sessions);
+        let found = searched_sessions(host, q, group, listed, sessions);
+        return crate::scope::new_session(host, q, group).into_iter().chain(found).collect();
     }
     let all_sessions = if !host.switcher().remotes.is_empty() {
         // Merge every online visible server's sessions (`createAllServerSessionEntries`, `opencode#67779`).
