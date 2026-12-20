@@ -243,6 +243,18 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
         .filter(|s| s.journaled && s.phase != Phase::Accepted)
         .cloned()
         .collect();
+    let max_seq_by_session_id: Option<HashMap<(&str, &str), i64>> = (pending.len() > 8).then(|| {
+        let mut map: HashMap<(&str, &str), i64> = HashMap::with_capacity(pending.len());
+        for p in &pending {
+            map.entry((p.session.as_str(), p.id.as_str())).and_modify(|hi| if p.seq > *hi { *hi = p.seq; }).or_insert(p.seq);
+        }
+        map
+    });
+    let has_later = |session: &str, id: &str, seq: i64| match &max_seq_by_session_id {
+        Some(map) => map.get(&(session, id)).is_some_and(|&hi| hi > seq),
+        None => pending.iter().any(|p| p.session == session && p.id == id && p.seq > seq),
+    };
+    let mut max_tx_seq: HashMap<&str, Option<i64>> = HashMap::new();
     for s in &pending {
         if !matches!(s.phase, Phase::Failed { .. }) {
             let already_in_inbox = host.inboxes().get(&s.session).is_some_and(|i| i.items.iter().any(|i| i.id == s.id));
@@ -257,8 +269,7 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
                     .then(|| {
                         host.inboxes().get(&s.session).and_then(|inbox| {
                             inbox.items.iter().position(|other| {
-                                other.delivery == Delivery::Queue
-                                    && pending.iter().any(|p| p.session == s.session && p.id == other.id && p.seq > s.seq)
+                                other.delivery == Delivery::Queue && has_later(&s.session, &other.id, s.seq)
                             })
                         })
                     })
@@ -283,7 +294,23 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
         }
         let t = host.transcripts_mut().entry(s.session.clone()).or_insert_with(|| Transcript::new(s.session.clone(), vec![]));
         let msg = Message::User { id: s.id.clone(), text: s.draft.text.clone().into() };
-        let later_pos = t.messages.iter().position(|m| pending.iter().any(|p| p.session == s.session && p.id == m.id() && p.seq > s.seq));
+        let later_pos = match &max_seq_by_session_id {
+            Some(map) => {
+                let hi = max_tx_seq.entry(s.session.as_str()).or_insert_with(|| {
+                    t.messages.iter().filter_map(|m| map.get(&(s.session.as_str(), m.id())).copied()).max()
+                });
+                let pos = if hi.is_some_and(|v| v > s.seq) {
+                    t.messages.iter().position(|m| map.get(&(s.session.as_str(), m.id())).is_some_and(|&seq| seq > s.seq))
+                } else {
+                    None
+                };
+                if let Some(&s_max) = map.get(&(s.session.as_str(), s.id.as_str())) {
+                    *hi = Some(hi.map_or(s_max, |v| v.max(s_max)));
+                }
+                pos
+            }
+            None => t.messages.iter().position(|m| has_later(&s.session, m.id(), s.seq)),
+        };
         match later_pos {
             Some(at) => t.messages.insert(at, msg),
             None => t.messages.push(msg),
