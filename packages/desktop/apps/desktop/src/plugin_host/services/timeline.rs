@@ -2,13 +2,13 @@
 //! anchor tracking, and programmatic scroll-to-message navigation with cross-session switching,
 //! history paging with deadlines, sticky header clearance, and optional pulse highlight.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_kernel::Slot;
-use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::model::{Message, Transcript};
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::bindings::{Encoded, services::timeline as binding};
 use opencode_plugin_spec as spec;
@@ -21,6 +21,12 @@ use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
 use crate::servers::runtime::same_peer_key;
+
+mod turns;
+#[cfg(feature = "perf-monitor")]
+pub(crate) use turns::estimated_bytes;
+pub use turns::collect_turns;
+pub(crate) use turns::{collect_cache_session_ids, prune_turns_cache};
 
 /// Duration of the subtle row pulse highlight after `Timeline.ScrollToMessage({ highlight: true })`.
 const PULSE_SECS: f64 = 1.5;
@@ -143,6 +149,8 @@ pub struct TimelineNavSlot {
     pub last_render_anchor: Cell<u64>,
     /// Cached `has_render_reader` keyed on `(READER_CACHE_GEN, contrib::epoch())`.
     pub cached_reader: Cell<Option<(u64, u64, bool)>>,
+    /// Bounded 8-session / 4 MiB incremental prefix cache for `Timeline.Turns` / [`collect_turns`].
+    turns_cache: RefCell<turns::TurnsCache>,
 }
 
 /// Kernel-registered slot owning plugin timeline scroll paging and pulse highlight state.
@@ -225,81 +233,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
 }
 
-/// Ordered user and assistant turn summaries for session `sid`.
-pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
-    let Some(t) = app.transcripts.get(sid) else {
-        return Vec::new();
-    };
-    let revert = app.session(sid).and_then(opencode_kit::model::SessionInfo::revert);
-    let busy = app.busy(sid);
-    let mut out = Vec::new();
-    struct PendingAssistant {
-        id: String,
-        timestamp: f64,
-        steps: i64,
-        all_settled: bool,
-        texts: Vec<String>,
-    }
-    let mut cur: Option<PendingAssistant> = None;
-    let flush = |cur: &mut Option<PendingAssistant>, out: &mut Vec<TurnSummary>, is_tail: bool| {
-        if let Some(a) = cur.take() {
-            out.push(TurnSummary {
-                id: a.id.clone(),
-                message_id: a.id,
-                role: spec::TurnRole::Assistant,
-                text: a.texts.join("\n\n"),
-                timestamp: a.timestamp,
-                steps: a.steps,
-                completed: a.all_settled && !(is_tail && busy),
-            });
-        }
-    };
-
-    for msg in &t.messages[..t.visible_len(revert)] {
-        match msg {
-            Message::User { id, text } => {
-                flush(&mut cur, &mut out, false);
-                let ts = opencode_kit::model::user_created(id).unwrap_or(0) as f64;
-                out.push(TurnSummary {
-                    id: id.clone(),
-                    message_id: id.clone(),
-                    role: spec::TurnRole::User,
-                    text: text.as_cow().into_owned(),
-                    timestamp: ts,
-                    steps: 1,
-                    completed: true,
-                });
-            }
-            Message::Assistant(a) => {
-                let ts = if a.created > 0 { a.created } else { a.completed.unwrap_or(0) };
-                let entry = cur.get_or_insert_with(|| PendingAssistant {
-                    id: a.id.clone(),
-                    timestamp: ts as f64,
-                    steps: 0,
-                    all_settled: true,
-                    texts: Vec::new(),
-                });
-                entry.steps += 1;
-                entry.all_settled &= a.completed.is_some() || a.has_error();
-                if entry.timestamp == 0.0 && ts > 0 {
-                    entry.timestamp = ts as f64;
-                }
-                for part in &a.parts {
-                    if let Part::Text { text } = part
-                        && !text.is_blank()
-                    {
-                        entry.texts.push(text.with_str(|s| s.trim().to_owned()));
-                    }
-                }
-            }
-            Message::Note { .. } => flush(&mut cur, &mut out, false),
-            Message::Notice(_) | Message::Compaction(_) => {}
-        }
-    }
-    flush(&mut cur, &mut out, true);
-    out
-}
-
 /// O(1) version hash for `Dep::TimelineTurns(sid)` and `Timeline.Changed`.
 pub fn turns_version_for(app: &App, sid: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
@@ -370,13 +303,18 @@ pub fn active_message(app: &App) -> Option<String> {
     if let Some(prompt) = seeking_prompt(app, sid) {
         return Some(prompt.to_owned());
     }
-    let (row_key, _) = app.timeline_fx.ends.recall.place(sid)?;
-    if let Some(id) = row_key.strip_prefix("u-").or_else(|| row_key.strip_prefix("ui-")) {
-        return Some(id.to_owned());
+    let (row_key, direct) = app.timeline_fx.ends.recall.with_place_key(sid, |k| {
+        match k.strip_prefix("u-").or_else(|| k.strip_prefix("ui-")) {
+            Some(id) => (id.to_owned(), true),
+            None => (k.to_owned(), false),
+        }
+    })?;
+    if direct {
+        return Some(row_key);
     }
     let t = rune::Tracked::untracked(&app.transcripts).get(sid)?;
     let rows = session_view::timeline::rows(app, t);
-    let idx = (0..rows.len()).find(|&i| rows.get(i).is_some_and(|r| r.key == row_key))?;
+    let idx = rows.iter().position(|r| r.key == row_key)?;
     row_message_id(t, &rows, idx)
 }
 

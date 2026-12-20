@@ -162,13 +162,16 @@ pub(crate) fn peer_session_value(
     }
     if !crate::servers::runtime::signed_out(key)
         && let Some(peer) = crate::servers::runtime::peer(key)
-        && let Some(Some((info, busy, msgs))) = peer.with_data(|sessions, running, transcripts| {
-            sessions.iter().find(|s| s.id == id).map(|s| {
-                (s.clone(), running.contains(s.id.as_str()), transcripts.get(s.id.as_str()).map(|t| t.messages.len()))
-            })
-        })
     {
-        return peer_session_record(ctx, key, &info, busy, msgs).map(TypedVal::some);
+        let found = peer.with_data(|sessions, running, transcripts| {
+            sessions.iter().find(|s| s.id == id).map(|s| {
+                let msgs = transcripts.get(s.id.as_str()).map(|t| t.messages.len());
+                peer_session_record(ctx, key, s, running.contains(s.id.as_str()), msgs)
+            })
+        });
+        if let Some(Some(res)) = found {
+            return res.map(TypedVal::some);
+        }
     }
     if let Some(tab) = app.tabs.iter().find(|t| !t.is_draft() && same_peer_key(&t.server, key) && t.id == id) {
         return other_server_session(ctx, app, tab).map(TypedVal::some);
@@ -189,22 +192,19 @@ pub(crate) fn push_peer_sessions(
     let Some(peer) = crate::servers::runtime::peer(key) else {
         return Ok(());
     };
-    let rows: Vec<_> = peer
-        .with_data(|sessions, running, transcripts| {
-            sessions
-                .iter()
-                .filter(|s| dir_filter.is_none_or(|d| s.directory == d))
-                .map(|s| {
-                    (s.clone(), running.contains(s.id.as_str()), transcripts.get(s.id.as_str()).map(|t| t.messages.len()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    items.reserve(rows.len());
-    for (info, busy, msgs) in rows {
-        items.push(peer_session_record(ctx, key, &info, busy, msgs)?);
-    }
-    Ok(())
+    peer.with_data(|sessions, running, transcripts| {
+        let count = match dir_filter {
+            Some(dir) => sessions.iter().filter(|s| s.directory == dir).count(),
+            None => sessions.len(),
+        };
+        items.reserve(count);
+        for s in sessions.iter().filter(|s| dir_filter.is_none_or(|d| s.directory == d)) {
+            let msgs = transcripts.get(s.id.as_str()).map(|t| t.messages.len());
+            items.push(peer_session_record(ctx, key, s, running.contains(s.id.as_str()), msgs)?);
+        }
+        Ok(())
+    })
+    .unwrap_or(Ok(()))
 }
 
 /// Strips any embedded userinfo (username/password) from a server URL so credentials never leak.
@@ -270,41 +270,41 @@ pub(super) fn session_status_for(
     busy: bool,
     has_error: bool,
 ) -> &'static str {
-    let (mut has_perm, mut has_form) = if info.parent.is_none() {
-        let (perm, form) = app.family_requests(&info.id);
-        (perm.is_some(), form.is_some())
-    } else {
-        (false, false)
-    };
-    if !has_perm && !has_form {
-        for (sid, req_id) in app.requests.iter() {
-            if sid != &info.id && !app.descends(sid, &info.id) {
-                continue;
-            }
-            let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
-                Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
-                Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
-                None => (!req_id.starts_with("per"), false),
-            };
-            if is_form {
-                has_form = true;
-            } else if !app
-                .kernel
-                .slots
-                .get(&crate::permission::PERMISSION_SENT)
-                .for_server(app.checkout.active_untracked())
-                .busy(req_id)
-                && (!app.auto_accepts(sid) || required)
-            {
-                has_perm = true;
+    let requests = &*app.requests;
+    if !requests.is_empty() {
+        let mut has_form = false;
+        if info.parent.is_none() {
+            let (perm, form) = app.family_requests(&info.id);
+            if perm.is_some() { return "waiting-permission"; }
+            has_form = form.is_some();
+        }
+        if !has_form {
+            for (sid, req_id) in requests {
+                if sid != &info.id && !app.descends(sid, &info.id) {
+                    continue;
+                }
+                let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
+                    Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
+                    Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
+                    None => (!req_id.starts_with("per"), false),
+                };
+                if is_form {
+                    has_form = true;
+                } else if !app
+                    .kernel
+                    .slots
+                    .get(&crate::permission::PERMISSION_SENT)
+                    .for_server(app.checkout.active_untracked())
+                    .busy(req_id)
+                    && (!app.auto_accepts(sid) || required)
+                {
+                    return "waiting-permission";
+                }
             }
         }
+        if has_form { return "waiting-question"; }
     }
-    if has_perm {
-        "waiting-permission"
-    } else if has_form {
-        "waiting-question"
-    } else if busy {
+    if busy {
         "busy"
     } else if has_error || info.outcome_str() == Some("failed") {
         "error"
@@ -340,27 +340,30 @@ fn peer_session_record(
         model.map_or("", |m| m.variant.as_str()),
         &info.agent,
     ));
-    TypedVal::snapshot(ctx, &format!("session:{}:{}", server_id(key), info.id), version, || {
-        let has_model = model.is_some_and(|m| !m.id.is_empty());
-        Ok(spec::Session {
-            id: info.id.to_string(),
-            server_id: server_id(key),
-            directory: info.directory.clone(),
-            title: info.title.to_string(),
-            parent_id: info.parent.as_deref().map(str::to_owned),
-            project_id: (!info.project.is_empty() && info.project != "global")
-                .then(|| info.project.as_str().to_owned()),
-            agent: (!info.agent.is_empty()).then(|| info.agent.as_str().to_owned()),
-            variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
-            busy,
-            version: (version >> 11) as i64,
-            provider_id: has_model.then(|| model.map(|m| m.provider.clone()).unwrap_or_default()),
-            model_id: has_model.then(|| model.map(|m| m.id.clone()).unwrap_or_default()),
-            created: Some(info.created as f64),
-            updated: Some(info.updated as f64),
-            messages: messages.map(|m| m as i64),
-            status: Some(status),
-            ..Default::default()
+    let srv = server_id_str(key);
+    with_stack_key_parts(&["session:", srv, ":", info.id.as_str()], |slot| {
+        TypedVal::snapshot(ctx, slot, version, || {
+            let has_model = model.is_some_and(|m| !m.id.is_empty());
+            Ok(spec::Session {
+                id: info.id.to_string(),
+                server_id: srv.to_owned(),
+                directory: info.directory.clone(),
+                title: info.title.to_string(),
+                parent_id: info.parent.as_deref().map(str::to_owned),
+                project_id: (!info.project.is_empty() && info.project != "global")
+                    .then(|| info.project.as_str().to_owned()),
+                agent: (!info.agent.is_empty()).then(|| info.agent.as_str().to_owned()),
+                variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
+                busy,
+                version: (version >> 11) as i64,
+                provider_id: has_model.then(|| model.map(|m| m.provider.clone()).unwrap_or_default()),
+                model_id: has_model.then(|| model.map(|m| m.id.clone()).unwrap_or_default()),
+                created: Some(info.created as f64),
+                updated: Some(info.updated as f64),
+                messages: messages.map(|m| m as i64),
+                status: Some(status),
+                ..Default::default()
+            })
         })
     })
 }
