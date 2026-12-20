@@ -254,31 +254,73 @@ fn composer_visible(s: &App, tracked: bool) -> bool {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn text_has_session_link(text: &str, id: &str) -> bool {
-    if !text.contains("://") { return false; }
-    let mut from = 0;
-    while let Some(rel) = text[from..].find("://") {
-        let sep = from + rel;
-        let start = text[..sep]
-            .char_indices()
-            .rfind(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '-'))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let tail = sep + 3;
-        let end = text[tail..]
-            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`'))
-            .map_or(text.len(), |i| tail + i);
-        if crate::deep_links::message_session(&text[start..end]) == Some(id) { return true; }
-        from = tail;
+fn line_has_session_link(line: &str, id: &str) -> bool {
+    if !line.contains("://") { return false; }
+    let b = line.as_bytes();
+    let (mut i, len) = (0, b.len());
+    while i < len {
+        if b[i] == b'\\' && i + 1 < len && b[i + 1].is_ascii_punctuation() { i += 2; continue; }
+        if b[i] == b'`' {
+            let n = b[i..].iter().take_while(|&&c| c == b'`').count();
+            i = line[i + n..].find(&line[i..i + n]).map_or(i + n, |c| i + n + c + n);
+            continue;
+        }
+        if b[i..].starts_with(b"://") {
+            let start = line[..i].char_indices()
+                .rfind(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '-'))
+                .map_or(0, |(idx, c)| idx + c.len_utf8());
+            let tail = i + 3;
+            let end = line[tail..]
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`' | '\\'))
+                .map_or(len, |idx| tail + idx);
+            if crate::deep_links::message_session(&line[start..end]) == Some(id) { return true; }
+            i = tail;
+            continue;
+        }
+        i += 1;
     }
     false
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn text_has_session_ref(text: &str, id: &str) -> bool {
-    let chip = text.contains("ses_")
+fn markdown_has_session_link(text: &str, id: &str) -> bool {
+    if !text.contains("://") { return false; }
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        let run = |c: char| trimmed.chars().take_while(|&x| x == c).count();
+        if let Some((c, n)) = fence {
+            if indent < 4 && run(c) >= n && trimmed[run(c)..].trim().is_empty() { fence = None; }
+            continue;
+        }
+        if indent < 4 && (run('`') >= 3 || run('~') >= 3) {
+            let c = if run('`') >= 3 { '`' } else { '~' };
+            fence = Some((c, run(c)));
+            continue;
+        }
+        if line_has_session_link(line, id) { return true; }
+    }
+    false
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn markdown_has_session_ref(text: &str, id: &str) -> bool {
+    (text.contains("ses_") && opencode_kit::mention::find_session_ids(text).into_iter().any(|(_, sid)| sid == id))
+        || markdown_has_session_link(text, id)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn plain_has_session_ref(text: &str, id: &str) -> bool {
+    text.contains("ses_")
         && (opencode_kit::mention::session_tokens(text).into_iter().any(|(_, sid)| sid == id)
-            || opencode_kit::mention::find_session_ids(text).into_iter().any(|(_, sid)| sid == id));
-    chip || text_has_session_link(text, id)
+            || opencode_kit::mention::plain_session_ids(text).into_iter().any(|(_, sid)| sid == id))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn user_text_has_session_ref(text: &str, id: &str) -> bool {
+    if session_view::user_markdown::active_on(text) { markdown_has_session_ref(text, id) }
+    else { plain_has_session_ref(text, id) }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -290,11 +332,11 @@ fn notice_has_session_ref(n: &Notice, id: &str) -> bool {
 fn assistant_has_session_ref(a: &Assistant, id: &str) -> bool {
     let need = |may_have: bool| may_have || !id.starts_with("ses_");
     a.parts.iter().any(|part| match part {
-        Part::Text { text } => need(text.may_have_session_id()) && text_has_session_ref(&text.as_cow(), id),
-        Part::Reasoning { text, .. } => need(text.may_have_session_id()) && text_has_session_ref(&text.as_cow(), id),
+        Part::Text { text } => need(text.may_have_session_id()) && markdown_has_session_ref(&text.as_cow(), id),
+        Part::Reasoning { text, .. } => need(text.may_have_session_id()) && markdown_has_session_ref(&text.as_cow(), id),
         Part::Tool(tool) => {
             let sum = tool.payload.summary();
-            sum.subagent_session() == Some(id) || sum.error().is_some_and(|e| text_has_session_ref(e, id))
+            sum.subagent_session() == Some(id) || sum.error().is_some_and(|e| markdown_has_session_ref(e, id))
         }
     })
 }
@@ -311,12 +353,9 @@ fn timeline_chip_present(s: &App, id: &str, tracked: bool) -> bool {
     let transcripts = if tracked { &*s.transcripts } else { rune::Tracked::untracked(&s.transcripts) };
     let in_transcript = transcripts.get(sid.as_str()).is_some_and(|t| {
         t.messages.iter().any(|msg| match msg {
-            Message::User { text, .. } => need(text.may_have_session_id()) && text.with_str(|st| {
-                text_has_session_ref(st, id)
-                    || (st.contains("ses_") && opencode_kit::mention::plain_session_ids(st).into_iter().any(|(_, r)| r == id))
-            }),
+            Message::User { text, .. } => need(text.may_have_session_id()) && text.with_str(|st| user_text_has_session_ref(st, id)),
             Message::Assistant(a) => assistant_has_session_ref(a, id),
-            Message::Note { text, step, .. } => text_has_session_ref(text, id) || assistant_has_session_ref(step, id),
+            Message::Note { step, .. } => assistant_has_session_ref(step, id),
             Message::Notice(n) => notice_has_session_ref(n, id),
             Message::Compaction(_) => false,
         })
@@ -324,7 +363,7 @@ fn timeline_chip_present(s: &App, id: &str, tracked: bool) -> bool {
     if in_transcript { return true; }
     let inboxes = if tracked { &*s.inboxes } else { rune::Tracked::untracked(&s.inboxes) };
     inboxes.get(sid.as_str()).is_some_and(|ib| {
-        ib.items.iter().any(|item| text_has_session_ref(&item.text, id))
+        ib.items.iter().any(|item| user_text_has_session_ref(&item.text, id))
             || ib.waiting_notices().any(|n| notice_has_session_ref(n, id))
     })
 }
