@@ -21994,6 +21994,9 @@
               "env_secrets": {
                 "type": "boolean"
               },
+              "remote_gui_plugins": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {

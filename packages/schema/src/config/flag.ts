@@ -60,11 +60,20 @@ export const registry = {
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
+  remote_gui_plugins:
+    "Serve and load Psychoscript ./gui-experimental plugin files for remote servers and the web app. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=remote_gui_plugins or experimental.remote_gui_plugins: true.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select", "no_project"]
+export const ui: readonly Key[] = [
+  "full_codemode",
+  "mcp_apps",
+  "env_secrets",
+  "sidebar_multi_select",
+  "no_project",
+  "remote_gui_plugins",
+]
 
 export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",
@@ -72,6 +81,7 @@ export const optInOnly: ReadonlySet<Key> = new Set([
   "env_secrets",
   "model_speeds",
   "idle_compaction",
+  "remote_gui_plugins",
 ])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */

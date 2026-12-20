@@ -31,6 +31,7 @@ pub const FLAGS: &[&str] = &[
     "no_project",
     "sidebar_multi_select",
     "env_secrets",
+    "remote_gui_plugins",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
@@ -40,6 +41,7 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "env_secrets",
     "model_speeds",
     "idle_compaction",
+    "remote_gui_plugins",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

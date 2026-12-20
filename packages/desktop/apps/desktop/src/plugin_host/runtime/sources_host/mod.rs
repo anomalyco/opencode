@@ -195,6 +195,9 @@ pub(in crate::plugin_host::runtime) trait PluginSourcesHost {
     /// Returns the server key currently active in this window.
     fn active_server_key(&self) -> ServerKey;
 
+    /// Whether `key`'s default-location `remote_gui_plugins` UI flag is enabled (`false` while loading or unset).
+    fn remote_gui_plugins_enabled(&self, key: &ServerKey) -> bool;
+
     fn project_scope_version(&self) -> u64;
 
     /// Returns sorted, deduplicated absolute local-sidecar directories that are actively needed
