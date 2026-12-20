@@ -603,10 +603,10 @@ mod split_bridge {
     use std::hash::{Hash, Hasher};
     use std::ops::Range;
     use std::rc::Rc;
-    use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
+    use opencode_ui::virtual_key::with_u64_key;
     use rune::{El, Tracked, Tx, col, row, text};
     use rune_kit::markdown;
-    use super::{ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl, width_for};
+    use super::{ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl};
     use crate::focus::FocusExt;
     use crate::palette::Pal;
     use crate::style::{UI, markdown_style, markdown_styled};
@@ -720,15 +720,10 @@ mod split_bridge {
             let mut call_fade = || fade.take().map_or(0.0, |f| f());
             return (h.reply_in)(s, p, a, &mut call_fade);
         }
-        if !has_ui_fence(completed_lines(a.src, a.streaming)) || !s.code_block_lang("ui") { return None; }
-        defer_load();
-        let state = LOAD_STATE.get();
-        let status = with_prefixed_key("genui-split-", a.scope, |key| status_region::<S>(p, key, state, false));
-        let md = markdown_styled::<S>(
-            p, a.src, fade(), a.streaming, markdown_style(p, p.text, width_for(s, Some(a.session))), &[],
-            crate::copied::current(s), None, a.chips, None, a.links,
-        );
-        Some(col().w_full().child(md).child(status))
+        // Return `None` so `timeline/markdown.rs` keeps its full Markdown fallback path;
+        // `genui::split::poll` invalidates memos on ready and toasts failures via `toast_load_failure`.
+        if has_ui_fence(completed_lines(a.src, a.streaming)) && s.code_block_lang("ui") { defer_load(); }
+        None
     }
 
     pub(super) fn standalone<S: TimelineHost>(p: &Pal, source: &str, width: f32, streaming: bool) -> Option<El> {
