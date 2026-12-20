@@ -78,6 +78,7 @@ import { claim } from "./util/highlights"
 import { DialogThemeList } from "./component/dialog-theme-list"
 import { DialogHelp } from "./ui/dialog-help"
 import { DialogAgent } from "./component/dialog-agent"
+import { claimOrchestratorIntro, DialogOrchestrator, orchestratorSettings, useOrchestrator } from "./component/dialog-orchestrator"
 import { DialogSessionList } from "./component/dialog-session-list"
 import { DialogOpen, DialogOpenKey, moveOpenSession } from "./component/dialog-open"
 import { SessionTabs } from "./component/session-tabs"
@@ -803,6 +804,30 @@ function App() {
       .catch(toast.error)
   })
 
+  // Tells the user once when the Orchestrator agent appears on its own, unless they already configured it.
+  const orchestrator = useOrchestrator()
+  let orchestratorNoticed = false
+  createEffect(() => {
+    if (orchestratorNoticed || !plugins.ready() || client.connection.status() !== "connected") return
+    if (route.data.type !== "home" || !orchestrator.enabled()) return
+    // The server config loads separately from the agent list; wait for it before deciding.
+    const entries = data.location.config.list(location.ref)
+    if (entries === undefined) return
+    orchestratorNoticed = true
+    if (orchestratorSettings(entries).configured) return
+    void claimOrchestratorIntro(storage)
+      .then((show) => {
+        if (show)
+          toast.show({
+            title: "Orchestrator is available",
+            message: "shift+tab to switch · /orchestrator to configure",
+            variant: "info",
+            duration: 12000,
+          })
+      })
+      .catch(toast.error)
+  })
+
   const connected = useConnected()
   const appCommands = createMemo(() =>
     [
@@ -1000,6 +1025,19 @@ function App() {
           local.model.cycleFavorite(-1)
         },
       },
+      ...(orchestrator.available()
+        ? [
+            {
+              name: "orchestrator.configure",
+              title: "Configure Orchestrator",
+              category: "Agent",
+              slash: { name: "orchestrator" },
+              run: () => {
+                dialog.replace(() => <DialogOrchestrator />)
+              },
+            },
+          ]
+        : []),
       {
         name: "agent.list",
         title: "Switch agent",
