@@ -1,5 +1,5 @@
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
-import { isNotNull, isNull, ne, or } from "drizzle-orm"
+import { isNotNull, isNull, ne, notLike, or } from "drizzle-orm"
 import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
 import { absoluteArrayColumn, absoluteColumn } from "../database/path.js"
 import { Timestamps } from "../database/schema.sql.js"
@@ -27,6 +27,9 @@ export const ProjectTable = sqliteTable("project", {
   sandboxes: absoluteArrayColumn().notNull(),
   commands: text({ mode: "json" }).$type<{ start?: string }>(),
 })
+
+/** Scratch folders back sessions but are not user-managed projects. */
+export const visibleProject = notLike(ProjectTable.id, "scratch-%")
 
 /** @deprecated Use WorktreeTable from worktree/sql instead. */
 export const ProjectDirectoryTable = sqliteTable(

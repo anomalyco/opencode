@@ -1,0 +1,268 @@
+#!/usr/bin/env bun
+/**
+ * Writes each provider's bundled models (`src/providers/catalog/<provider>.json`) from the models.dev v2 catalog
+ * and syncs the byte-identical Rust copies in `packages/ai-rs/crates/opencode-ai/catalog/`.
+ *
+ *   bun run catalog [path-or-url]
+ *   bun script/catalog.ts [path-or-url]
+ *
+ * A file holds a provider's chat models grouped by the API they default to, one model per line. A model's API is its
+ * `recommended_api` when the provider serves it, else the first one it serves; the `sdk.opencodeai` entrypoint names
+ * the provider's API. APIs the provider doesn't serve at its own base URL are skipped.
+ */
+import path from "node:path"
+import { syncCatalogs } from "../../ai-rs/script/sync-catalog.ts"
+
+// models.dev provider -> `sdk.opencodeai` entrypoint -> [API name, base URL the provider sends that API to].
+const PROVIDERS: Record<string, Record<string, readonly [string, string]>> = {
+  anthropic: { "@opencode/ai/providers/anthropic": ["messages", "https://api.anthropic.com/v1"] },
+  openai: {
+    "@opencode/ai/providers/openai/responses": ["responses", "https://api.openai.com/v1"],
+    "@opencode/ai/providers/openai/chat": ["chat-completions", "https://api.openai.com/v1"],
+  },
+  opencode: {
+    "@opencode/ai/providers/openai-compatible": ["chat-completions", "https://opencode.ai/inference/openai/v1"],
+    "@opencode/ai/providers/anthropic": ["messages", "https://opencode.ai/inference/anthropic/v1"],
+    "@opencode/ai/providers/openai/responses": ["responses", "https://opencode.ai/inference/openai/v1"],
+    "@opencode/ai/providers/google": ["generate-content", "https://opencode.ai/inference/google/v1beta"],
+    "@opencode/ai/providers/google/interactions": ["interactions", "https://opencode.ai/inference/google/v1beta"],
+    "@opencode/ai/providers/mistral": ["mistral-chat", "https://opencode.ai/inference/openai/v1"],
+  },
+}
+
+type Json = Record<string, unknown>
+
+type ParsedApi = {
+  sdk?: string
+  baseUrl?: string
+  capabilities: ParsedCapabilities
+  compatibility: { reasoningField?: unknown; maxTokensField?: unknown }
+}
+
+type ParsedCapabilities = {
+  tools?: Json
+  reasoning?: Json
+  cache?: false | { implicit?: true | Json; explicit?: true | Json }
+  effortUpdates?: unknown
+  promptCacheKey?: unknown
+  structuredOutput?: unknown
+  temperature?: unknown
+  topP?: unknown
+  topK?: unknown
+  systemUpdates?: unknown
+  store?: unknown
+  streamUsage?: unknown
+  serviceTier?: unknown
+}
+
+type ParsedModel = {
+  id: string
+  type: "chat" | "image"
+  recommendedApi?: string
+  apis: ReadonlyArray<{ protocol: string; entry: ParsedApi }>
+  capabilities: ParsedCapabilities
+  limit?: Json
+  cost?: unknown
+  modalities?: unknown
+}
+
+function isRecord(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function parseCapabilities(raw: unknown): ParsedCapabilities {
+  if (!isRecord(raw)) return {}
+  const cache = raw.cache
+  return {
+    tools: isRecord(raw.tools) ? raw.tools : undefined,
+    reasoning: isRecord(raw.reasoning) ? raw.reasoning : undefined,
+    cache:
+      cache === false
+        ? false
+        : isRecord(cache)
+          ? {
+              implicit: cache.implicit === true ? true : isRecord(cache.implicit) ? cache.implicit : undefined,
+              explicit: cache.explicit === true ? true : isRecord(cache.explicit) ? cache.explicit : undefined,
+            }
+          : undefined,
+    effortUpdates: raw.effort_updates,
+    promptCacheKey: raw.prompt_cache_key,
+    structuredOutput: raw.structured_output,
+    temperature: raw.temperature,
+    topP: raw.top_p,
+    topK: raw.top_k,
+    systemUpdates: raw.system_updates,
+    store: raw.store,
+    streamUsage: raw.stream_usage,
+    serviceTier: raw.service_tier,
+  }
+}
+
+function parseModel(raw: unknown): { ok: true; model: ParsedModel } | { ok: false; reason: string } | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.length === 0) {
+    return { ok: false, reason: "expected object with string id" }
+  }
+  if (raw.type !== "chat" && raw.type !== "image") return undefined
+  if (raw.api !== undefined && !isRecord(raw.api)) {
+    return { ok: false, reason: "expected api object" }
+  }
+  const apis = Object.entries(raw.api ?? {}).flatMap(([protocol, entry]) => {
+    if (!isRecord(entry)) return []
+    const compatibility = isRecord(entry.compatibility) ? entry.compatibility : undefined
+    return [
+      {
+        protocol,
+        entry: {
+          sdk: isRecord(entry.sdk) && typeof entry.sdk.opencodeai === "string" ? entry.sdk.opencodeai : undefined,
+          baseUrl: typeof entry.base_url === "string" ? entry.base_url : undefined,
+          capabilities: parseCapabilities(entry.capabilities),
+          compatibility: {
+            reasoningField: compatibility?.reasoning_field,
+            maxTokensField: compatibility?.max_tokens_field,
+          },
+        },
+      },
+    ]
+  })
+  return {
+    ok: true,
+    model: {
+      id: raw.id,
+      type: raw.type,
+      recommendedApi: typeof raw.recommended_api === "string" ? raw.recommended_api : undefined,
+      apis,
+      capabilities: parseCapabilities(raw.capabilities),
+      limit: isRecord(raw.limit) ? raw.limit : undefined,
+      cost: raw.cost,
+      modalities: raw.modalities,
+    },
+  }
+}
+
+async function loadCatalog(source: string): Promise<Json> {
+  const data: unknown = source.startsWith("https://")
+    ? await fetch(source).then(async (response) => {
+        if (!response.ok) throw new Error(`${source} returned ${response.status} ${response.statusText}`)
+        return response.json()
+      })
+    : await Bun.file(source).json()
+  if (!isRecord(data)) throw new Error(`Expected JSON object from ${source}`)
+  return data
+}
+
+const source = process.argv[2] ?? "https://models.dev/experimental/v2.0/api.json"
+const catalog = await loadCatalog(source)
+
+for (const [provider, entrypoints] of Object.entries(PROVIDERS)) {
+  const providerData = catalog[provider]
+  if (!isRecord(providerData) || !isRecord(providerData.models)) {
+    throw new Error(`Missing provider "${provider}" models in ${source}`)
+  }
+
+  const models = Object.entries(providerData.models)
+    .flatMap(([key, raw]) => {
+      const parsed = parseModel(raw)
+      if (!parsed) return []
+      if (!parsed.ok) {
+        console.warn(`Skipping invalid models.dev entry ${provider}/${key}: ${parsed.reason}`)
+        return []
+      }
+      return [parsed.model]
+    })
+    .sort((a, b) => a.id.localeCompare(b.id))
+
+  const groups = new Map<string, string[]>()
+  for (const model of models) {
+    const served = model.apis.flatMap(({ protocol, entry }) => {
+      const api = entry.sdk ? entrypoints[entry.sdk] : undefined
+      return api && api[1] === entry.baseUrl ? [{ protocol, entry, name: api[0] }] : []
+    })
+    const api = served.find((item) => item.protocol === model.recommendedApi) ?? served[0]
+    if (!api) continue
+    const entry = model.type === "chat" ? (definition(model, api.entry, api.name) ?? {}) : {}
+    const line = `${JSON.stringify(model.id)}:${JSON.stringify(entry)}`
+    groups.set(api.name, [...(groups.get(api.name) ?? []), line])
+  }
+  const body = [...groups].map(([api, lines]) => `${JSON.stringify(api)}:{\n${lines.join(",\n")}\n}`).join(",\n")
+  await Bun.write(path.join(import.meta.dir, `../src/providers/catalog/${provider}.json`), `{\n${body}\n}\n`)
+}
+
+await syncCatalogs({ providers: Object.keys(PROVIDERS) })
+
+function definition(model: ParsedModel, api: ParsedApi, name: string) {
+  return defined({
+    capabilities: capabilities(model.capabilities, api.capabilities, name),
+    compatibility: defined(api.compatibility),
+    limits: defined({ context: model.limit?.context, input: model.limit?.input, output: model.limit?.output }),
+    cost: camel(model.cost),
+    modalities: model.modalities,
+  })
+}
+
+// models.dev states the mid-conversation flags and `prompt_cache_key` false when untested, so only a yes is kept:
+// unset leaves the protocol's own detection.
+function capabilities(model: ParsedCapabilities, api: ParsedCapabilities, name: string) {
+  const yes = (value: unknown) => (value === true ? true : undefined)
+  const updates = api.tools?.updates ?? model.tools?.updates
+  return defined({
+    tools: defined({
+      ...model.tools,
+      ...api.tools,
+      updates: Array.isArray(updates) && updates.length > 0 ? updates : undefined,
+      // Only Responses lowers async tools so far, so another API's flag (Anthropic Messages') stays out.
+      async: name === "responses" ? yes(api.tools?.async ?? model.tools?.async) : undefined,
+    }),
+    reasoning: defined({
+      ...model.reasoning,
+      updates: yes(api.effortUpdates ?? model.effortUpdates),
+    }),
+    cache:
+      model.cache === undefined || model.cache === false
+        ? model.cache
+        : defined({
+            implicit:
+              model.cache.implicit === true
+                ? true
+                : model.cache.implicit &&
+                  (defined({ ttl: model.cache.implicit.ttl, minTokens: model.cache.implicit.min_tokens }) ?? true),
+            explicit:
+              model.cache.explicit === true
+                ? true
+                : model.cache.explicit &&
+                  (defined({
+                    ttl: model.cache.explicit.ttl,
+                    maxBreakpoints: model.cache.explicit.max_breakpoints,
+                    targets: model.cache.explicit.targets,
+                    minTokens: model.cache.explicit.min_tokens,
+                  }) ??
+                    true),
+            affinity: yes(model.promptCacheKey),
+          }),
+    structuredOutput: model.structuredOutput,
+    temperature: model.temperature,
+    topP: model.topP,
+    topK: model.topK,
+    systemUpdates: yes(api.systemUpdates ?? model.systemUpdates),
+    store: model.store,
+    streamUsage: model.streamUsage,
+    serviceTier: model.serviceTier,
+  })
+}
+
+// models.dev's cost as it is, with keys in camelCase like every other field. Cache lifetimes ("5m") and condition values
+// are data, and have no underscores to convert.
+function camel(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(camel)
+  if (!isRecord(value)) return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key.replace(/_([a-z])/g, (_, char) => char.toUpperCase()),
+      camel(item),
+    ]),
+  )
+}
+
+function defined(record: Json) {
+  const entries = Object.entries(record).filter(([, value]) => value !== undefined)
+  return entries.length === 0 ? undefined : Object.fromEntries(entries)
+}

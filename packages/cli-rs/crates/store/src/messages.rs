@@ -7,12 +7,66 @@ use std::collections::HashSet;
 
 use crate::changes::Touched;
 use crate::core::{Delta, Effect, Head, Ticket};
-use crate::sessions::SessionKey;
+use crate::driver::Window;
+use crate::sessions::{Anchor, SessionKey};
 use crate::state::{Error, OVERLAY_LIMIT, State};
+
+/// Sizes of the older pages that a new read of the newest page may read to reach the loaded history
+/// (`bridgePageLimits`). They grow: a short gap costs one small page, and the longest gap closed costs three requests.
+pub(crate) const BRIDGE_PAGE_LIMITS: [i64; 3] = [20, 40, 140];
+
+/// Messages per page a reader scrolls by, and of the first page `Home` reads.
+pub const PAGE_SIZE: i64 = 60;
+
+/// The most messages a reader's window holds before a page it loads drops whole pages at the other end, outside the
+/// messages it shows (see [`crate::LoadMore::keep`]).
+pub const MAX_MESSAGES: usize = 400;
+
+/// What a head read fetched: the newest page with any bridging older pages (oldest last, as the server returns them),
+/// the cursor after the oldest fetched page, and refreshed copies of unsettled kept messages.
+pub(crate) struct HeadPages {
+    pub(crate) data: Vec<SessionMessageInfo>,
+    pub(crate) next: Option<String>,
+    /// The cursor to the messages newer than the newest one fetched.
+    pub(crate) previous: Option<String>,
+    pub(crate) refreshed: HashMap<String, SessionMessageInfo>,
+}
+
+/// A message that later events still change (`unsettled`). A client that missed those events holds it as it was.
+fn unsettled(message: &SessionMessageInfo) -> bool {
+    match message {
+        SessionMessageInfo::Assistant(assistant) => {
+            assistant.time.completed.is_none()
+                || assistant.content.iter().any(|part| {
+                    matches!(
+                        part,
+                        SessionMessageAssistantContentItem::Tool(SessionMessageAssistantTool {
+                            state: SessionMessageAssistantToolState::Streaming(_)
+                                | SessionMessageAssistantToolState::Running(_),
+                            ..
+                        })
+                    )
+                })
+        }
+        SessionMessageInfo::Shell(shell) => shell.status == SessionMessageShellStatus::Running,
+        SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_)) => true,
+        _ => false,
+    }
+}
+
+fn is_idle(message: &SessionMessageInfo) -> bool {
+    matches!(message, SessionMessageInfo::Idle(_))
+}
 
 /// A message's key in its transcript, never given to another message of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MessageKey(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StreamPart {
+    Text(i64),
+    Reasoning(i64),
+}
 
 /// One session's loaded messages, oldest first, found by ID or by key.
 #[derive(Debug, Clone, Default)]
@@ -23,11 +77,38 @@ pub struct Transcript {
     /// The position of each key's item, by key; `u32::MAX` once it left. The next key is its length.
     positions: Vec<u32>,
     index: HashMap<String, usize>,
+    /// Parts whose start we saw while their assistant was loaded.
+    streaming: HashSet<(MessageKey, StreamPart)>,
+    /// An idle marker was among the items since they were read.
+    seen_idle: bool,
+    /// The item a trim cut at, whose turn started among the items the trim dropped, and when that turn's prompt was
+    /// created if it was among them too.
+    front: Option<(MessageKey, Option<f64>)>,
 }
 
 impl Transcript {
     pub fn items(&self) -> &[SessionMessageInfo] {
         &self.items
+    }
+
+    /// Whether the session's turns end at idle markers: one was loaded since the items were read, even if a trim
+    /// dropped it since.
+    pub fn seen_idle(&self) -> bool {
+        self.seen_idle
+    }
+
+    /// When the prompt of the turn the oldest items belong to was created, after a trim dropped it: until an older page
+    /// brings the idle marker before them, that turn starts before the items.
+    pub fn front_start(&self) -> Option<f64> {
+        self.front_turn().flatten()
+    }
+
+    /// The oldest items' turn started before them, where a trim cut: `Some`, with when its prompt was created if the
+    /// trim dropped it, until an older page brings an idle marker before them.
+    fn front_turn(&self) -> Option<Option<f64>> {
+        let (key, start) = self.front?;
+        let position = self.position(key)?;
+        (!self.items[..position].iter().any(is_idle)).then_some(start)
     }
 
     /// The key of each item.
@@ -74,6 +155,7 @@ impl Transcript {
 
     /// Replaces every item. One that was here by ID keeps its key, so its rows stay.
     pub(crate) fn replace(&mut self, items: Vec<SessionMessageInfo>) {
+        self.seen_idle |= items.iter().any(is_idle);
         for key in &self.keys {
             self.positions[key.0 as usize] = u32::MAX;
         }
@@ -94,6 +176,7 @@ impl Transcript {
 
     /// Puts `older` before the items, each under a new key.
     pub(crate) fn prepend(&mut self, mut older: Vec<SessionMessageInfo>) {
+        self.seen_idle |= older.iter().any(is_idle);
         let mut keys: Vec<MessageKey> = (0..older.len()).map(|_| self.mint()).collect();
         keys.append(&mut self.keys);
         older.append(&mut self.items);
@@ -110,10 +193,18 @@ impl Transcript {
         }
         self.keys.retain(|key| self.positions[key.0 as usize] != u32::MAX);
         self.items.retain(keep);
+        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
         self.index = HashMap::new();
         self.reindex(0);
         self.items.shrink_to_fit();
         self.keys.shrink_to_fit();
+        self.forget_turns();
+    }
+
+    /// Forgets what the items that left said of the session's turns, after a revert or an eviction.
+    fn forget_turns(&mut self) {
+        self.seen_idle = self.items.iter().any(is_idle);
+        self.front = None;
     }
 
     /// Appends unless the ID is present; reports whether it did.
@@ -121,6 +212,7 @@ impl Transcript {
         if self.index.contains_key(item.id()) {
             return false;
         }
+        self.seen_idle |= is_idle(&item);
         let key = self.mint();
         self.positions[key.0 as usize] = self.items.len() as u32;
         self.index.insert(item.id().to_owned(), self.items.len());
@@ -132,30 +224,66 @@ impl Transcript {
     /// Replaces the item with the same ID, or appends it.
     pub(crate) fn upsert(&mut self, item: SessionMessageInfo) {
         match self.index.get(item.id()) {
-            Some(&position) => self.items[position] = item,
+            Some(&position) => {
+                self.streaming.retain(|(key, _)| *key != self.keys[position]);
+                self.items[position] = item;
+            }
             None => {
                 self.append(item);
             }
         }
     }
 
-    pub(crate) fn remove(&mut self, id: &str) -> Option<SessionMessageInfo> {
+    /// Removes `id` and returns its former position, if present.
+    pub(crate) fn remove(&mut self, id: &str) -> Option<usize> {
         let position = self.index.remove(id)?;
-        let item = self.items.remove(position);
+        self.items.remove(position);
         let key = self.keys.remove(position);
+        self.streaming.retain(|(stream, _)| *stream != key);
         self.positions[key.0 as usize] = u32::MAX;
         self.reindex(position);
-        Some(item)
+        Some(position)
     }
 
-    /// Moves the item to the end.
-    pub(crate) fn move_last(&mut self, id: &str) {
-        let Some(position) = self.index.get(id).copied() else { return };
+    /// Moves the item to the end and returns its former position, if present.
+    pub(crate) fn move_last(&mut self, id: &str) -> Option<usize> {
+        let position = self.index.get(id).copied()?;
         let item = self.items.remove(position);
         self.items.push(item);
         let key = self.keys.remove(position);
         self.keys.push(key);
         self.reindex(position);
+        Some(position)
+    }
+
+    /// Drops the first `count` items. When they show where the first kept item's turn started (after an idle marker, or
+    /// at the session's first message, `first`), it remembers that, and when the turn's prompt was created if it goes
+    /// with them.
+    fn drain_front(&mut self, count: usize, first: bool) {
+        self.front = self.keys.get(count).copied().zip(self.turn_start(count, first));
+        for (item, key) in self.items.drain(..count).zip(self.keys.drain(..count)) {
+            self.positions[key.0 as usize] = u32::MAX;
+            self.index.remove(item.id());
+        }
+        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
+        self.reindex(0);
+    }
+
+    /// Whether the turn of item `at` started before it, as the items before it or an earlier trim show, with when its
+    /// prompt was created if it is before it too. A session without idle markers (legacy) starts a turn at each prompt,
+    /// and none is remembered.
+    fn turn_start(&self, at: usize, first: bool) -> Option<Option<f64>> {
+        let before = &self.items[..at];
+        // Past an earlier trim's cut, every item before `at` is of the turn it cut: no idle marker is among them.
+        let (from, start) = match before.iter().rposition(is_idle) {
+            Some(idle) => (idle + 1, None),
+            None if first && self.seen_idle => (0, None),
+            None => (0, self.front_turn()?),
+        };
+        let prompt = before[from..]
+            .iter()
+            .find(|item| matches!(item, SessionMessageInfo::User(_) | SessionMessageInfo::Synthetic(_)));
+        Some(start.or(prompt.map(MessageExt::created)))
     }
 
     /// Drops every item from `position` on.
@@ -163,6 +291,7 @@ impl Transcript {
         for key in self.keys.drain(position..) {
             self.positions[key.0 as usize] = u32::MAX;
         }
+        self.streaming.retain(|(key, _)| self.positions[key.0 as usize] != u32::MAX);
         for item in self.items.drain(position..) {
             self.index.remove(item.id());
         }
@@ -286,6 +415,48 @@ fn omit_message_file_data(message: &mut SessionMessageInfo) {
     }
 }
 
+/// Drops what no reader of the store uses and what it would cost to keep: the provider's replay state (`native`,
+/// reasoning signatures among it), the step's snapshots and raw finish reason, and a running tool's durable `data`. Of
+/// a compaction's `native` only whether it carries the provider's window stays (`{ "messages": true }`), which its row
+/// shows.
+fn drop_unread(message: &mut SessionMessageInfo) {
+    match message {
+        SessionMessageInfo::Assistant(assistant) => {
+            (assistant.native, assistant.snapshot, assistant.raw_finish) = (None, None, None);
+            for part in &mut assistant.content {
+                match part {
+                    SessionMessageAssistantContentItem::Text(text) => text.native = None,
+                    SessionMessageAssistantContentItem::Reasoning(reasoning) => reasoning.native = None,
+                    SessionMessageAssistantContentItem::Tool(tool) => {
+                        tool.native = None;
+                        if let SessionMessageAssistantToolState::Running(state) = &mut tool.state {
+                            state.data = None;
+                        }
+                    }
+                    SessionMessageAssistantContentItem::Unknown(_) => {}
+                }
+            }
+        }
+        SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(done)) => {
+            done.native = provider_window(done.native.as_ref());
+        }
+        _ => {}
+    }
+}
+
+/// `{ "messages": true }` when a compaction's `native` carries the provider's window.
+fn provider_window(native: Option<&SessionMessageNative>) -> Option<SessionMessageNative> {
+    let messages = native?.get("messages")?;
+    let empty = match messages {
+        Value::Null => true,
+        Value::Bool(value) => !value,
+        Value::Number(number) => number.as_f64().is_none_or(|number| number == 0.0),
+        Value::String(text) => text.is_empty(),
+        Value::Array(_) | Value::Object(_) => false,
+    };
+    (!empty).then(|| SessionMessageNative::from([("messages".to_owned(), Value::Bool(true))]))
+}
+
 impl State {
     pub fn messages(&self, session: &SessionID) -> &[SessionMessageInfo] {
         self.transcript(session).map(Transcript::items).unwrap_or_default()
@@ -304,6 +475,17 @@ impl State {
         self.sessions.get(session).is_some_and(|session| session.cursor.is_some())
     }
 
+    /// True while the loaded messages stop short of the newest (a reader paged away from the tail): live events then
+    /// change the loaded messages but add none, and [`crate::Data::message_latest`] reads the newest page again.
+    pub fn has_newer_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> bool {
+        self.sessions.get(session.as_ref()).is_some_and(|session| session.newer.is_some() || session.reattaching)
+    }
+
+    /// The loaded messages stop short of the newest and no head read replaces them: live events add no rows.
+    pub(crate) fn beyond_tail(&self, session: &(impl AsRef<str> + ?Sized)) -> bool {
+        self.sessions.get(session.as_ref()).is_some_and(|session| session.newer.is_some())
+    }
+
     /// The newest page of `session` is read, and no invalidation came after.
     pub fn messages_read(&self, session: &SessionID) -> bool {
         let read = crate::reads::Read::Session(session.as_str(), crate::reads::SessionRead::Messages);
@@ -318,6 +500,7 @@ impl State {
         if self.omit_file_data {
             omit_message_file_data(&mut message);
         }
+        drop_unread(&mut message);
         message
     }
 
@@ -326,10 +509,22 @@ impl State {
         self.sessions.get_or_insert(session).transcript.get_or_insert_default()
     }
 
+    /// Whether live events add rows to `session`'s transcript. Those of a subagent nobody opened or an evicted session
+    /// would only hold memory nobody reads, until a read of its newest page follows it again.
+    pub(crate) fn follows(&self, session: &SessionID) -> bool {
+        self.sessions.get(session).is_none_or(|record| {
+            !record.unfollowed
+                || record.transcript.is_some()
+                || record.head_read.is_some()
+                || record.reads[crate::reads::SessionRead::Messages].has()
+        })
+    }
+
     /// Appends `item` unless present (`message.insert`).
     pub(crate) fn insert_message(&mut self, session: &SessionID, item: SessionMessageInfo) {
-        // A session the store found missing shows nothing, whatever arrives late (model O9).
-        if self.is_missing(session) {
+        // A session the store found missing shows nothing, whatever arrives late (model O9). A new row is newer than
+        // a window that stops short of the newest.
+        if self.is_missing(session) || !self.follows(session) || self.beyond_tail(session) {
             return;
         }
         let key = self.sessions.entry(session);
@@ -347,11 +542,20 @@ impl State {
     }
 
     pub(crate) fn upsert_message(&mut self, session: &SessionID, item: SessionMessageInfo) {
+        // This client's own submissions show wherever they go.
+        if !self.outbox.contains(item.id()) && !self.follows(session) {
+            return;
+        }
         let id = SessionMessageID(item.id().to_owned());
+        // Not even this client's own submission: it would sit after the page the reader looks at.
+        let beyond = self.beyond_tail(session);
         let transcript = self.transcript_mut(session);
         if transcript.contains(&id.0) {
             transcript.upsert(item);
             self.message_changed(session, &id);
+            return;
+        }
+        if beyond {
             return;
         }
         transcript.append(item);
@@ -378,42 +582,140 @@ impl State {
         }
     }
 
-    /// Publishes the head page of a transcript (models M2); true when the order of what overtook the read is unknown,
+    /// The head read `head`, while it is still the active read of its transcript window.
+    fn live_head(&self, head: &Head) -> Option<&HeadRead> {
+        let record = self.sessions.get(&head.session)?;
+        if record.incarnation != head.incarnation {
+            return None;
+        }
+        record.head_read.as_ref().filter(|read| read.ticket == head.read)
+    }
+
+    /// Where the loaded messages that are where the server placed them are in the transcript, oldest first: none
+    /// when the transcript is not anchored or `read` overflowed, and excluding pending/outbox inputs (which sit where
+    /// they were admitted until delivered) and rows events created during `read` (which `publish_head` places by
+    /// `durable.seq`).
+    fn history_for_head(&self, session: &SessionID, read: &HeadRead) -> Vec<usize> {
+        let Some(record) = self.sessions.get(session) else { return Vec::new() };
+        if read.overflowed {
+            return Vec::new();
+        }
+        let Some(transcript) = &record.transcript else { return Vec::new() };
+        let items = match record.anchored {
+            Anchor::None => return Vec::new(),
+            Anchor::Live => transcript.items(),
+            Anchor::Prefix(n) => &transcript.items()[..n.min(transcript.items().len())],
+        };
+        let pending: HashSet<&str> = self.inputs(session).into_iter().collect();
+        let created: HashSet<&str> = read.created.iter().map(|(id, _)| id.as_str()).collect();
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                let id = item.id();
+                !self.outbox.contains(id) && !pending.contains(id) && !created.contains(id)
+            })
+            .map(|(position, _)| position)
+            .collect()
+    }
+
+    /// The oldest loaded history ID when `first` does not fall inside it (`apart`, history half), or `None` when
+    /// `head` ended, has no anchored history, or already meets it.
+    pub(crate) fn head_gap(&self, head: &Head, first: &str) -> Option<String> {
+        let read = self.live_head(head)?;
+        let items = self.messages(&head.session);
+        let history = self.history_for_head(&head.session, read);
+        let oldest = items[*history.first()?].id();
+        (!history.iter().any(|&position| items[position].id() == first)).then(|| oldest.to_owned())
+    }
+
+    /// Loaded messages older than `first` that are still running and must be read again while `head` is live.
+    pub(crate) fn head_unsettled(&self, head: &Head, first: &str) -> Vec<SessionMessageID> {
+        let Some(read) = self.live_head(head) else { return Vec::new() };
+        let items = self.messages(&head.session);
+        let history = self.history_for_head(&head.session, read);
+        let Some(at) = history.iter().position(|&position| items[position].id() == first) else { return Vec::new() };
+        history[..at]
+            .iter()
+            .map(|&position| &items[position])
+            .filter(|item| unsettled(item))
+            .map(|item| SessionMessageID(item.id().to_owned()))
+            .collect()
+    }
+
+    /// Publishes the head pages of a transcript (models M2); true when the order of what overtook the read is unknown,
     /// so it must read again.
     ///
-    /// The page wins. A row an event created during the read that the page lacks is placed by its `durable.seq`
+    /// When the fetched pages start inside the loaded anchored history, the loaded messages before them stay (with
+    /// refreshed copies for any that were still running) along with their cursor; otherwise the fetched pages replace
+    /// the transcript. A row an event created during the read that the pages lack is placed by its `durable.seq`
     /// against a page row also created during the read: higher means newer than the page, so it is appended; lower
-    /// means older than the page, so it is dropped, and an older page brings it back. A row created before the read
-    /// and missing from the page is older too. Without such a page row (and with older rows on the server) the order
-    /// is unknown: the page is published alone and read again. Message IDs never decide the order. A page row created
-    /// during the read keeps its local copy; the durable edits that overtook the read then replay onto the rest. Each
-    /// sets a whole value, so a replay the page holds changes nothing.
-    fn publish_head(
-        &mut self,
-        session: &SessionID,
-        read: HeadRead,
-        page: Vec<SessionMessageInfo>,
-        next: Option<String>,
-    ) -> bool {
+    /// means older than the page, so it is dropped, and an older page brings it back. Without such a page row (and
+    /// with older rows on the server) the order is unknown: the transcript is published without it and read again.
+    /// Message IDs never decide the order. A page row created during the read keeps its local copy; the durable edits
+    /// that overtook the read then replay onto the rest. Each sets a whole value, so a replay the page holds changes
+    /// nothing.
+    ///
+    /// The kept messages stay where they are, or move: a long transcript is never copied to be compared.
+    fn publish_head(&mut self, session: &SessionID, read: HeadRead, pages: HeadPages) -> bool {
+        let cuts = page_cuts(&pages.data, pages.next.clone(), pages.previous.clone(), false);
         let seq = |id: &str| read.created.iter().find(|(created, _)| created == id).map(|(_, seq)| *seq);
         // The stream saw the whole life of a row it created during the read, deltas included.
-        let fetched: Vec<_> = page
+        let mut seen_fetched = HashSet::new();
+        let mut fetched: Vec<_> = pages
+            .data
             .into_iter()
-            .rev()
+            .filter(|item| seen_fetched.insert(item.id().to_owned()))
             .map(|item| match seq(item.id()).and_then(|_| self.message(session, item.id())) {
                 Some(local) => local.clone(),
                 None => self.stored(item),
             })
             .collect();
+        fetched.reverse();
         let ids: HashSet<String> = fetched.iter().map(|item| item.id().to_owned()).collect();
+        let mut refreshed: HashMap<String, SessionMessageInfo> =
+            pages.refreshed.into_iter().map(|(id, item)| (id, self.stored(item))).collect();
+        // The pages the reader loaded stay when the fetched messages start inside them: the messages before that point
+        // cannot have been removed, since a revert removes from its boundary to the end. `prefix` holds their
+        // positions in the transcript, ascending.
+        let prefix: Option<Vec<usize>> = fetched.first().and_then(|first| {
+            let items = self.messages(session);
+            let mut history = self.history_for_head(session, &read);
+            let at = history.iter().position(|&position| items[position].id() == first.id())?;
+            if history[..at].iter().any(|&position| ids.contains(items[position].id())) {
+                return None;
+            }
+            history.truncate(at);
+            Some(history)
+        });
+        // Kept pages keep the cursor to the page before them. When `fetched` starts at the first loaded message
+        // (`prefix` is empty) and the server reports no older pages, drop the old cursor too.
+        let kept_cursor = match (&prefix, &pages.next) {
+            (Some(_), Some(_)) => true,
+            (Some(kept), None) => !kept.is_empty(),
+            _ => false,
+        };
+        let next = match kept_cursor {
+            true => self.sessions.get(session).and_then(|record| record.cursor.clone()),
+            false => pages.next,
+        };
+        let prefix = prefix.unwrap_or_default();
+        let transcript = self.transcript(session);
+        let in_prefix = |id: &str| {
+            let position = transcript.and_then(|transcript| transcript.index.get(id));
+            position.is_some_and(|position| prefix.binary_search(position).is_ok())
+        };
+        let mut kept = ids.clone();
         let anchor = fetched.iter().filter_map(|item| seq(item.id())).min();
-        let mut streamed: Vec<&(String, i64)> = read.created.iter().filter(|(id, _)| !ids.contains(id)).collect();
+        let mut streamed: Vec<&(String, i64)> =
+            read.created.iter().filter(|(id, _)| !kept.contains(id) && !in_prefix(id)).collect();
         let unknown = read.overflowed || (next.is_some() && anchor.is_none() && !streamed.is_empty());
         streamed.sort_by_key(|(_, seq)| *seq);
-        let mut kept = ids.clone();
         let streamed: Vec<_> = streamed
             .into_iter()
-            .filter(|(id, seq)| !unknown && (next.is_none() || Some(*seq) > anchor) && kept.insert(id.clone()))
+            .filter(|(id, seq)| {
+                !unknown && (next.is_none() || Some(*seq) > anchor) && !in_prefix(id) && kept.insert(id.clone())
+            })
             .filter_map(|(id, _)| self.message(session, id).cloned())
             .collect();
         // A read racing an admission must not wipe its local transcript row.
@@ -423,58 +725,83 @@ impl State {
             .filter(|item| matches!(item, SessionInboxInfo::User(_) | SessionInboxInfo::Synthetic(_)))
             .map(|item| item.id())
             .collect();
-        let local: Vec<_> = self
+        let mut local: Vec<_> = self
             .messages(session)
             .iter()
             .filter(|item| {
-                (self.outbox.contains(item.id()) || admitted.contains(item.id())) && kept.insert(item.id().to_owned())
+                (self.outbox.contains(item.id()) || admitted.contains(item.id()))
+                    && !in_prefix(item.id())
+                    && kept.insert(item.id().to_owned())
             })
             .cloned()
             .collect();
+        // A window short of the tail dropped the rows of the inbox: they show again with the tail.
+        let unshown =
+            self.pending(session).iter().filter(|item| !in_prefix(item.id()) && kept.insert(item.id().to_owned()));
+        local.extend(unshown.filter_map(crate::inbox::row));
         // The transcript only holds delivered input, so a pending row it contains missed its
         // inbox.delivered event (and maybe its enqueued echo) while the event stream was down.
         let delivered: Vec<String> =
             admitted.iter().filter(|id| ids.contains(**id)).map(|id| (*id).to_owned()).collect();
-        let mut messages = fetched;
-        messages.extend(streamed);
-        messages.extend(local);
+        let mut rest = fetched;
+        rest.extend(streamed);
+        rest.extend(local);
         for id in &delivered {
             self.outbox.remove(id);
             self.remove_pending(session, id);
         }
         let key = self.sessions.entry(session);
         let record = &mut self.sessions[key];
-        let paged = record.cursor.is_some() == next.is_some();
+        record.anchored = if unknown { Anchor::Prefix(prefix.len() + rest.len()) } else { Anchor::Live };
+        let paged = record.cursor.is_some() == next.is_some() && record.transcript.is_some();
         record.cursor = next;
+        record.cursor_asc &= kept_cursor;
+        record.reattaching = false;
+        let transcript = record.transcript.get_or_insert_default();
         // Like TS `reconcile`: the same IDs in the same order only update the changed messages.
-        let current = record.transcript.as_mut().filter(|transcript| {
-            paged
-                && transcript.items().iter().map(SessionMessageInfo::id).eq(messages.iter().map(SessionMessageInfo::id))
-        });
-        match current {
-            None => {
-                record.transcript.get_or_insert_default().replace(messages);
-                self.touch_key(key, Touched::SHAPE);
-            }
-            Some(transcript) => {
-                let mut changed = false;
-                for (position, message) in messages.into_iter().enumerate() {
-                    if transcript.items()[position] != message {
-                        self.log.message(key, transcript.keys()[position]);
-                        transcript.items_mut()[position] = message;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.touch_key(key, Touched::CONTENT);
+        let same = paged
+            && transcript.items.len() == prefix.len() + rest.len()
+            && prefix.iter().enumerate().all(|(at, position)| at == *position)
+            && transcript.items[prefix.len()..]
+                .iter()
+                .map(SessionMessageInfo::id)
+                .eq(rest.iter().map(SessionMessageInfo::id));
+        if same {
+            let mut changed = false;
+            let fresh = prefix
+                .iter()
+                .filter_map(|&position| Some((position, refreshed.remove(transcript.items[position].id())?)));
+            let rest = rest.into_iter().enumerate().map(|(offset, message)| (prefix.len() + offset, message));
+            for (position, message) in fresh.collect::<Vec<_>>().into_iter().chain(rest) {
+                if transcript.items[position] != message {
+                    self.log.message(key, transcript.keys[position]);
+                    transcript.items[position] = message;
+                    changed = true;
                 }
             }
+            if changed {
+                self.touch_key(key, Touched::CONTENT);
+            }
+        } else {
+            let mut wanted = prefix.iter().copied().peekable();
+            let mut messages: Vec<_> = std::mem::take(&mut transcript.items)
+                .into_iter()
+                .enumerate()
+                .filter(|(position, _)| wanted.next_if_eq(position).is_some())
+                .map(|(_, item)| refreshed.remove(item.id()).unwrap_or(item))
+                .collect();
+            messages.extend(rest);
+            transcript.replace(messages);
+            self.touch_key(key, Touched::SHAPE);
         }
         // A replayed edit already asked for what it reads when it arrived.
         let mut ignored = Vec::new();
         for event in &read.edits {
             self.apply(event, &mut ignored);
         }
+        // Even a replayed start may precede the snapshot: the empty part it left has no known prefix.
+        self.transcript_mut(session).streaming.clear();
+        self.add_cuts(key, cuts);
         unknown
     }
 
@@ -485,11 +812,20 @@ impl State {
         message: &(impl AsRef<str> + ?Sized),
         f: impl FnOnce(&mut SessionMessageAssistant),
     ) {
+        self.edit_parts(session, message, |assistant, _, _| f(assistant));
+    }
+
+    fn edit_parts(
+        &mut self,
+        session: &(impl AsRef<str> + ?Sized),
+        message: &(impl AsRef<str> + ?Sized),
+        f: impl FnOnce(&mut SessionMessageAssistant, MessageKey, &mut HashSet<(MessageKey, StreamPart)>),
+    ) {
         let Some((key, position)) = self.edited(session.as_ref(), message.as_ref()) else { return };
         let Some(transcript) = &mut self.sessions[key].transcript else { return };
-        let SessionMessageInfo::Assistant(assistant) = &mut transcript.items_mut()[position] else { return };
-        f(assistant);
-        let message = transcript.keys()[position];
+        let SessionMessageInfo::Assistant(assistant) = &mut transcript.items[position] else { return };
+        let message = transcript.keys[position];
+        f(assistant, message, &mut transcript.streaming);
         self.touch_message(key, message);
     }
 
@@ -529,88 +865,41 @@ impl State {
         });
     }
 
-    /// Edits the latest text part (`editText`).
-    fn edit_text(
-        &mut self,
-        session: &(impl AsRef<str> + ?Sized),
-        message: &(impl AsRef<str> + ?Sized),
-        f: impl FnOnce(&mut SessionMessageAssistantText),
-    ) {
-        self.edit_assistant(session, message, |assistant| {
-            let part = assistant.content.iter_mut().rev().find_map(|part| match part {
-                SessionMessageAssistantContentItem::Text(part) => Some(part),
-                _ => None,
-            });
-            if let Some(part) = part {
-                f(part);
-            }
-        });
-    }
-
-    /// Edits the latest reasoning part that has not completed (`editReasoning`).
-    fn edit_reasoning(
-        &mut self,
-        session: &(impl AsRef<str> + ?Sized),
-        message: &(impl AsRef<str> + ?Sized),
-        f: impl FnOnce(&mut SessionMessageAssistantReasoning),
-    ) {
-        self.edit_assistant(session, message, |assistant| {
-            let part = assistant.content.iter_mut().rev().find_map(|part| match part {
-                SessionMessageAssistantContentItem::Reasoning(part)
-                    if part.time.as_ref().is_none_or(|time| time.completed.is_none()) =>
-                {
-                    Some(part)
-                }
-                _ => None,
-            });
-            if let Some(part) = part {
-                f(part);
-            }
-        });
-    }
-
     pub(crate) fn on_step_started(&mut self, event: &SessionStepStarted) {
         let data = &event.data;
         let session = &data.session_id;
         let started = data.started as f64;
-        if self.is_missing(session) {
+        if self.is_missing(session) || !self.follows(session) {
             return;
         }
         let transcript = self.transcript_mut(session);
         if let Some(SessionMessageInfo::Assistant(existing)) = transcript.get_mut(&data.assistant_message_id.0) {
             existing.agent = data.agent.clone();
             existing.model = data.model.clone();
+            existing.credential_id = data.credential_id.clone();
             existing.retry = None;
             existing.error = None;
             existing.finish = None;
-            existing.raw_finish = None;
-            existing.native = None;
             existing.time.created = started;
             existing.time.first_token = None;
             existing.time.streamed = None;
             existing.time.completed = None;
-            if let Some(snapshot) = &data.snapshot {
-                existing.snapshot.get_or_insert_default().start = Some(snapshot.clone());
-            }
             self.message_changed(session, &data.assistant_message_id);
             return;
         }
         if let Some(current) = transcript.active_assistant() {
-            current.retry = None;
             current.time.completed = Some(event.created);
             let id = current.id.clone();
             self.message_changed(session, &id);
         }
+        self.clear_retry(session);
         let assistant = SessionMessageAssistant {
             id: data.assistant_message_id.clone(),
             r#type: tag::Assistant,
             agent: data.agent.clone(),
             model: data.model.clone(),
+            credential_id: data.credential_id.clone(),
             metadata: event.metadata.clone(),
-            snapshot: data.snapshot.as_ref().map(|snapshot| SessionMessageAssistantSnapshot {
-                start: Some(snapshot.clone()),
-                ..Default::default()
-            }),
             time: SessionMessageAssistantTime { created: started, ..Default::default() },
             ..Default::default()
         };
@@ -636,13 +925,8 @@ impl State {
         self.edit_assistant(&data.session_id, &data.assistant_message_id, |assistant| {
             assistant.time.completed = Some(event.created);
             assistant.finish = Some(data.finish.clone());
-            assistant.raw_finish = data.raw_finish.clone();
-            assistant.native = data.native.clone();
             assistant.cost = Some(data.cost);
             assistant.tokens = Some(data.tokens.clone());
-            if let Some(snapshot) = &data.snapshot {
-                assistant.snapshot.get_or_insert_default().end = Some(snapshot.clone());
-            }
         });
     }
 
@@ -651,8 +935,6 @@ impl State {
         self.edit_assistant(&data.session_id, &data.assistant_message_id, |assistant| {
             assistant.time.completed = Some(event.created);
             assistant.finish = Some(SessionMessageAssistantFinish::from(data.finish.as_deref().unwrap_or("error")));
-            assistant.raw_finish = data.raw_finish.clone();
-            assistant.native = data.native.clone();
             assistant.error = Some(data.error.clone());
             assistant.retry = None;
             if let (Some(cost), Some(tokens)) = (data.cost, &data.tokens) {
@@ -665,7 +947,8 @@ impl State {
     /// A start the snapshot already holds (its `ordinal` counts the message's text parts) is skipped, so a replay
     /// over a fresh page does not show the part twice.
     pub(crate) fn on_text_started(&mut self, session: &SessionID, message: &SessionMessageID, ordinal: i64) {
-        self.edit_assistant(session, message, |assistant| {
+        self.edit_parts(session, message, |assistant, key, streaming| {
+            streaming.insert((key, StreamPart::Text(ordinal)));
             let held = assistant
                 .content
                 .iter()
@@ -682,12 +965,18 @@ impl State {
     }
 
     pub(crate) fn on_text_ended(&mut self, data: &SessionTextEndedData) {
-        self.edit_text(&data.session_id, &data.assistant_message_id, |text| text.text.clone_from(&data.text));
+        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
+            streaming.remove(&(key, StreamPart::Text(data.ordinal)));
+            if let Some(part) = last_text(assistant) {
+                part.text.clone_from(&data.text);
+            }
+        });
     }
 
     pub(crate) fn on_reasoning_started(&mut self, event: &SessionReasoningStarted) {
         let data = &event.data;
-        self.edit_assistant(&data.session_id, &data.assistant_message_id, |assistant| {
+        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
+            streaming.insert((key, StreamPart::Reasoning(data.ordinal)));
             let held = assistant
                 .content
                 .iter()
@@ -699,7 +988,7 @@ impl State {
             assistant.content.push(SessionMessageAssistantContentItem::Reasoning(SessionMessageAssistantReasoning {
                 r#type: tag::Reasoning,
                 text: String::new(),
-                native: data.native.clone(),
+                native: None,
                 time: Some(SessionMessageShellTime { created: event.created, completed: None }),
             }));
         });
@@ -707,15 +996,14 @@ impl State {
 
     pub(crate) fn on_reasoning_ended(&mut self, event: &SessionReasoningEnded) {
         let data = &event.data;
-        self.edit_reasoning(&data.session_id, &data.assistant_message_id, |reasoning| {
+        self.edit_parts(&data.session_id, &data.assistant_message_id, |assistant, key, streaming| {
+            streaming.remove(&(key, StreamPart::Reasoning(data.ordinal)));
+            let Some(reasoning) = last_reasoning(assistant) else { return };
             reasoning.text.clone_from(&data.text);
             reasoning.time = Some(SessionMessageShellTime {
                 created: reasoning.time.as_ref().map_or(event.created, |time| time.created),
                 completed: Some(event.created),
             });
-            if data.native.is_some() {
-                reasoning.native = data.native.clone();
-            }
         });
     }
 
@@ -757,11 +1045,11 @@ impl State {
         self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
             tool.time.ran = Some(event.created);
             tool.executed = Some(data.executed);
-            tool.native = data.native.clone();
             tool.state = SessionMessageAssistantToolState::Running(SessionMessageToolStateRunning {
                 status: tag::Running,
                 input: data.input.clone(),
                 metadata: Default::default(),
+                data: None,
             });
         });
     }
@@ -790,7 +1078,6 @@ impl State {
                 content,
             });
             tool.executed = Some(data.executed || tool.executed == Some(true));
-            merge_native(&mut tool.native, &data.native);
             tool.time.completed = Some(event.created);
         });
     }
@@ -816,7 +1103,6 @@ impl State {
                 content,
             });
             tool.executed = Some(data.executed || tool.executed == Some(true));
-            merge_native(&mut tool.native, &data.native);
             tool.time.completed = Some(event.created);
         });
     }
@@ -831,9 +1117,17 @@ impl State {
         });
     }
 
-    /// Clears the retry notice of the active assistant message.
+    /// A failed stream can retry after its assistant message has already completed.
     pub(crate) fn clear_retry(&mut self, session: &SessionID) {
-        let Some(current) = self.transcript_mut(session).active_assistant() else { return };
+        let transcript = self.sessions.get_mut(session).and_then(|session| session.transcript.as_mut());
+        let Some(current) = transcript.and_then(|transcript| {
+            transcript.items.iter_mut().rev().find_map(|message| match message {
+                SessionMessageInfo::Assistant(assistant) => Some(assistant),
+                _ => None,
+            })
+        }) else {
+            return;
+        };
         if current.retry.take().is_some() {
             let id = current.id.clone();
             self.message_changed(session, &id);
@@ -897,22 +1191,59 @@ impl State {
     }
 
     /// `session.revert.committed`: drops messages at or after the boundary.
-    pub(crate) fn revert_messages(&mut self, session: &SessionID, to: &SessionMessageID) {
-        let transcript = self.transcript_mut(session);
-        let Some(position) = transcript.items().iter().position(|item| item.id() >= to.as_str()) else { return };
+    pub(crate) fn revert_messages(&mut self, session: &SessionID, to: &SessionMessageID, effects: &mut Vec<Effect>) {
+        let Some(key) = self.sessions.key(session) else { return };
+        let record = &mut self.sessions[key];
+        let Some(transcript) = record.transcript.as_mut() else { return };
+        // Message IDs do not sort in time order (queued prompts keep their admission ID, automation prompts are
+        // `msg_aut_*`), so find the boundary itself.
+        let Some(position) = transcript.items().iter().position(|item| item.id() == to.as_str()) else {
+            if transcript.items().is_empty() {
+                return;
+            }
+            // The boundary isn't loaded, so where the revert cut is unknown: unanchored, the next head read replaces
+            // what is loaded.
+            (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
+            self.invalidate(crate::reads::Read::Session(session.as_str(), crate::reads::SessionRead::Messages));
+            effects.push(Effect::Messages(session.clone()));
+            self.touch_key(key, Touched::SHAPE);
+            return;
+        };
         transcript.truncate(position);
-        self.touch(session, Touched::SHAPE);
+        transcript.forget_turns();
+        if let Anchor::Prefix(n) = &mut record.anchored {
+            *n = (*n).min(position);
+        }
+        // Short of the tail, the newer cursor names a message the revert removed: what is left reaches the new tail,
+        // or nothing is left and the newest page replaces it. A revert past every loaded message also removed the one
+        // the older cursor names, so the newest page replaces them too.
+        if record.newer.is_some() || (position == 0 && record.cursor.is_some()) {
+            record.anchored = Anchor::Prefix(position);
+            if position == 0 {
+                (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
+            }
+            self.add_cuts(key, Vec::new());
+            self.follow_tail(key, effects);
+        }
+        self.touch_key(key, Touched::SHAPE);
     }
 
     /// Applies a streaming delta: it appends to the part it names.
     pub(crate) fn apply_delta(&mut self, delta: Delta<'_>) {
         self.event_seq = None;
         match delta {
-            Delta::Text { session, message, delta } => {
-                self.edit_text(session, message, |text| text.text.push_str(delta))
-            }
-            Delta::Reasoning { session, message, delta } => {
-                self.edit_reasoning(session, message, |reasoning| reasoning.text.push_str(delta))
+            Delta::Fragment { session, message, part, delta } => {
+                self.edit_parts(session, message, |assistant, key, streaming| {
+                    let text = match part {
+                        StreamPart::Text(_) => last_text(assistant).map(|p| &mut p.text),
+                        StreamPart::Reasoning(_) => last_reasoning(assistant).map(|p| &mut p.text),
+                    };
+                    if let Some(text) = text
+                        && (!text.is_empty() || streaming.contains(&(key, part)))
+                    {
+                        text.push_str(delta);
+                    }
+                });
             }
             Delta::ToolInput { session, message, tool, delta } => self.edit_tool(session, message, tool, |tool| {
                 if let SessionMessageAssistantToolState::Streaming(state) = &mut tool.state {
@@ -941,6 +1272,9 @@ impl State {
     pub(crate) fn on_compaction_ended(&mut self, event: &SessionCompactionEnded) {
         let data = &event.data;
         let session = &data.session_id;
+        if !self.follows(session) {
+            return;
+        }
         let transcript = self.transcript_mut(session);
         let completed = |id: SessionMessageID, metadata, time| {
             SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(SessionMessageCompactionCompleted {
@@ -951,7 +1285,8 @@ impl State {
                 status: tag::Completed,
                 reason: data.reason.clone(),
                 model: data.model.clone(),
-                native: data.native.clone(),
+                credential_id: data.credential_id.clone(),
+                native: provider_window(data.native.as_ref()),
                 summary: data.text.clone(),
                 cost: data.cost,
                 tokens: data.tokens.clone(),
@@ -976,6 +1311,9 @@ impl State {
     pub(crate) fn on_compaction_failed(&mut self, event: &SessionCompactionFailed) {
         let data = &event.data;
         let session = &data.session_id;
+        if !self.follows(session) {
+            return;
+        }
         let transcript = self.transcript_mut(session);
         let running = running_compaction(transcript).and_then(|position| match &transcript.items()[position] {
             SessionMessageInfo::Compaction(SessionMessageCompaction::Running(current)) => {
@@ -1014,10 +1352,22 @@ fn running_compaction(transcript: &Transcript) -> Option<usize> {
         .rposition(|item| matches!(item, SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_))))
 }
 
-fn merge_native(target: &mut Option<SessionMessageNative>, next: &Option<SessionMessageNative>) {
-    if let Some(next) = next {
-        target.get_or_insert_default().extend(next.iter().map(|(key, value)| (key.clone(), value.clone())));
-    }
+fn last_text(assistant: &mut SessionMessageAssistant) -> Option<&mut SessionMessageAssistantText> {
+    assistant.content.iter_mut().rev().find_map(|part| match part {
+        SessionMessageAssistantContentItem::Text(part) => Some(part),
+        _ => None,
+    })
+}
+
+fn last_reasoning(assistant: &mut SessionMessageAssistant) -> Option<&mut SessionMessageAssistantReasoning> {
+    assistant.content.iter_mut().rev().find_map(|part| match part {
+        SessionMessageAssistantContentItem::Reasoning(part)
+            if part.time.as_ref().is_none_or(|t| t.completed.is_none()) =>
+        {
+            Some(part)
+        }
+        _ => None,
+    })
 }
 
 /// What overtook one head read of a transcript (models M2): the rows events created, each with its event's
@@ -1092,22 +1442,36 @@ impl State {
     pub(crate) fn complete_messages(
         &mut self,
         head: Head,
-        result: Result<SessionMessagesResponse, Error>,
+        result: Result<HeadPages, Error>,
         effects: &mut Vec<Effect>,
     ) {
         let session = &head.session;
         let read = HeadRead::take(self, session, head.read);
-        let response = match result {
-            Ok(response) => response,
-            Err(error) => return self.evict_missing(&error),
+        let pages = match result {
+            Ok(pages) => pages,
+            Err(error) => {
+                self.abandon_reattach(session);
+                return self.evict_missing(&error);
+            }
         };
         let Some(read) = read else { return };
-        let reread = self.incarnation(session) != head.incarnation
-            || self.publish_head(session, read, response.data, response.cursor.next.flatten());
+        let reread = self.incarnation(session) != head.incarnation || self.publish_head(session, read, pages);
         if reread {
             self.invalidate_key(head.ticket.key);
             effects.push(Effect::Messages(head.session));
         }
+    }
+
+    /// After a failed read of the newest page that `End` started, the page it was to replace is not the tail: it goes,
+    /// keeping this client's unsent submissions, and the next read starts over.
+    fn abandon_reattach(&mut self, session: &SessionID) {
+        let outbox = &self.outbox;
+        let Some(record) = self.sessions.get_mut(session).filter(|record| record.reattaching) else { return };
+        record.reattaching = false;
+        if let Some(transcript) = &mut record.transcript {
+            transcript.retain(|item| outbox.contains(item.id()));
+        }
+        self.touch(session, Touched::SHAPE);
     }
 
     /// Upserts one projected message (the `session.model.selected` read), unless a head read dropped the row as older
@@ -1174,38 +1538,47 @@ impl State {
         // No view reads `messages_loading` (the transcript keeps its own flag), so it logs no change.
         record.loading = true;
         record.message_load = Some(token);
-        Some((token, Page { cursor, incarnation: record.incarnation }))
+        Some((token, Page { cursor, asc: record.cursor_asc, incarnation: record.incarnation }))
     }
 
     /// Where a load that read from `page` goes on: `None` while `page` is current, so its pages publish; else from
     /// the cursor a refresh left, `Some(None)` when none is left.
     pub(crate) fn page_moved(&self, session: &SessionID, page: &Page) -> Option<Option<Page>> {
-        let current = self.sessions.get(session).and_then(|session| session.cursor.as_ref());
+        let record = self.sessions.get(session);
+        let current = record.and_then(|session| session.cursor.as_ref());
         let incarnation = self.incarnation(session);
         if current == Some(&page.cursor) && incarnation == page.incarnation {
             return None;
         }
-        Some(current.map(|cursor| Page { cursor: cursor.clone(), incarnation }))
+        let asc = record.is_some_and(|session| session.cursor_asc);
+        Some(current.map(|cursor| Page { cursor: cursor.clone(), asc, incarnation }))
     }
 
-    /// Publishes older pages read from `page`, oldest last in `fetched`, while `page` is current.
-    pub(crate) fn complete_older(
-        &mut self,
-        session: &SessionID,
-        page: &Page,
-        fetched: Vec<SessionMessageInfo>,
-        next: Option<String>,
-    ) {
-        if self.page_moved(session, page).is_some() {
-            return;
+    /// Publishes older pages read from `page`, oldest last in `fetched`, while `page` is current; with `keep`, then
+    /// drops the newest pages past it (see [`State::trim`]).
+    pub(crate) fn complete_older(&mut self, session: &SessionID, page: &Page, older: Older) {
+        if self.page_moved(session, page).is_none() {
+            self.prepend_older(session, older);
         }
-        let fetched: Vec<_> = fetched.into_iter().map(|item| self.stored(item)).collect();
-        let record = self.sessions.get_or_insert(session);
+    }
+
+    fn prepend_older(&mut self, session: &SessionID, older: Older) {
+        let fetched: Vec<_> = older.fetched.into_iter().map(|item| self.stored(item)).collect();
+        let key = self.sessions.entry(session);
+        let record = &mut self.sessions[key];
         let transcript = record.transcript.get_or_insert_default();
-        let older = fetched.into_iter().rev().filter(|item| !transcript.contains(item.id())).collect();
-        transcript.prepend(older);
-        record.cursor = next;
-        self.touch(session, Touched::SHAPE);
+        let prepended: Vec<_> = fetched.into_iter().rev().filter(|item| !transcript.contains(item.id())).collect();
+        let added = prepended.len();
+        transcript.prepend(prepended);
+        if let Anchor::Prefix(n) = &mut record.anchored {
+            *n += added;
+        }
+        record.cursor = older.next;
+        self.add_cuts(key, older.cuts);
+        if let Some(keep) = &older.keep {
+            self.trim(key, keep, false);
+        }
+        self.touch_key(key, Touched::SHAPE);
     }
 
     /// Ends the older-page load `token` of `session`.
@@ -1216,20 +1589,384 @@ impl State {
     }
 }
 
-/// Where an older-page load reads from: a cursor of the transcript window it began in.
+/// Where an older-page load reads from: a cursor of the transcript window it began in, and whether its pages list
+/// oldest first.
 #[derive(Debug, Clone)]
 pub(crate) struct Page {
     pub(crate) cursor: String,
+    pub(crate) asc: bool,
     pub(crate) incarnation: u64,
+}
+
+/// Older pages an older-page load read, oldest last, with their edges, the cursor past the oldest, and the messages the
+/// reader shows.
+pub(crate) struct Older {
+    pub(crate) fetched: Vec<SessionMessageInfo>,
+    pub(crate) cuts: Vec<Cut>,
+    pub(crate) next: Option<String>,
+    pub(crate) keep: Option<Keep>,
+}
+
+/// The messages a reader shows, oldest and newest, by ID: a page a load adds drops pages at the other end of the loaded
+/// messages only past these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keep {
+    pub oldest: String,
+    pub newest: String,
+}
+
+/// The edge of a page the server listed: a message, and the server's cursor to the messages past it, older or newer.
+/// The loaded messages are cut only at these, so the cursor of the cut end lists exactly what was dropped.
+#[derive(Debug, Clone)]
+pub(crate) struct Cut {
+    id: String,
+    cursor: String,
+    /// The cursor's pages list oldest first.
+    asc: bool,
+    /// The cursor lists the older messages.
+    older: bool,
+}
+
+/// The two edges of a page, newest first in `data`, with the cursors past its oldest and its newest message.
+pub(crate) fn page_cuts(
+    data: &[SessionMessageInfo],
+    older: Option<String>,
+    newer: Option<String>,
+    asc: bool,
+) -> Vec<Cut> {
+    let oldest = data.last().zip(older).map(|(item, cursor)| (item, cursor, true));
+    let newest = data.first().zip(newer).map(|(item, cursor)| (item, cursor, false));
+    oldest
+        .into_iter()
+        .chain(newest)
+        .map(|(item, cursor, older)| Cut { id: item.id().to_owned(), cursor, asc, older })
+        .collect()
+}
+
+/// A read that moves a session's loaded messages away from the tail (see [`crate::driver::Window`]).
+#[derive(Debug, Clone)]
+pub(crate) struct WindowRead {
+    pub(crate) session: SessionID,
+    pub(crate) incarnation: u64,
+    /// The session's `window_read` while this read is current.
+    pub(crate) token: u64,
+    /// The newer cursor it reads from, and whether its pages list oldest first; `None` reads a page that replaces the
+    /// loaded messages.
+    pub(crate) cursor: Option<(String, bool)>,
+    /// It reads newest-first pages until one holds a message.
+    pub(crate) around: bool,
+    pub(crate) keep: Option<Keep>,
+}
+
+/// Cuts a session keeps; a long session read many times over holds no more.
+const CUT_LIMIT: usize = 64;
+
+impl State {
+    /// Remembers the edges of pages just published, keeping those of loaded messages only.
+    fn add_cuts(&mut self, key: SessionKey, cuts: Vec<Cut>) {
+        let record = &mut self.sessions[key];
+        let Some(transcript) = &record.transcript else { return record.cuts.clear() };
+        record.cuts.extend(cuts);
+        record.cuts.retain(|cut| transcript.contains(&cut.id));
+        let over = record.cuts.len().saturating_sub(CUT_LIMIT);
+        record.cuts.drain(..over);
+    }
+
+    /// Drops whole pages from one end of the loaded messages while they hold more than [`MAX_MESSAGES`], keeping a
+    /// page past what the reader shows (`keep`) so a move back does not read it again: the oldest pages (`older`), or
+    /// the newest, which stops the window short of the tail. It drops the fewest pages that bring the messages back to
+    /// [`MAX_MESSAGES`], or else as many as `keep` allows.
+    fn trim(&mut self, key: SessionKey, keep: &Keep, older: bool) {
+        let record = &mut self.sessions[key];
+        let Some(transcript) = &mut record.transcript else { return };
+        let (Some(&first), Some(&last)) = (transcript.index.get(&keep.oldest), transcript.index.get(&keep.newest))
+        else {
+            return;
+        };
+        let (len, margin) = (transcript.items.len(), PAGE_SIZE as usize);
+        if len <= MAX_MESSAGES {
+            return;
+        }
+        let kept = |at: usize| if older { len - at } else { at + 1 };
+        // The latest cut at a message wins a tie.
+        let cut = record
+            .cuts
+            .iter()
+            .rev()
+            .filter(|cut| cut.older == older)
+            .filter_map(|cut| Some((*transcript.index.get(&cut.id)?, cut)))
+            .filter(
+                |(at, _)| if older { *at > 0 && at + margin <= first } else { *at >= last + margin && at + 1 < len },
+            )
+            .min_by_key(|(at, _)| (kept(*at) > MAX_MESSAGES, kept(*at).abs_diff(MAX_MESSAGES)));
+        let Some((at, cut)) = cut else { return };
+        let cursor = Some(cut.cursor.clone());
+        if older {
+            transcript.drain_front(at, record.cursor.is_none());
+            (record.cursor, record.cursor_asc) = (cursor, cut.asc);
+            if let Anchor::Prefix(n) = &mut record.anchored {
+                *n = n.saturating_sub(at);
+            }
+        } else {
+            transcript.truncate(at + 1);
+            record.newer = cursor.map(|cursor| (cursor, cut.asc));
+            // A head read in flight would bring the tail back.
+            record.head_read = None;
+            if let Anchor::Prefix(n) = &mut record.anchored {
+                *n = (*n).min(at + 1);
+            }
+        }
+        self.last_edited = None;
+        self.add_cuts(key, Vec::new());
+    }
+
+    /// Begins a read that moves the window of `session`: the first page, or the next newer one while the window stops
+    /// short of the tail. `None` when there is no newer page to read.
+    pub(crate) fn begin_window(
+        &mut self,
+        session: &SessionID,
+        window: &Window,
+        keep: Option<Keep>,
+    ) -> Option<WindowRead> {
+        let cursor = match window {
+            Window::Newer => Some(self.sessions.get(session)?.newer.clone()?),
+            _ => None,
+        };
+        let token = self.token();
+        let record = self.sessions.get_mut(session)?;
+        record.window_read = token;
+        let around = matches!(window, Window::Around(_));
+        Some(WindowRead { session: session.clone(), incarnation: record.incarnation, token, cursor, around, keep })
+    }
+
+    /// Whether the window read `token` of `session` is still current: `End`, a later window read or a cancel ends it.
+    pub(crate) fn window_current(&self, session: &SessionID, token: u64) -> bool {
+        self.sessions.get(session).is_some_and(|record| record.window_read == token)
+    }
+
+    /// Whether a page of the window read `read` publishes: `End`, a later window read, a cancel or a newer page that
+    /// moved the window since ends it.
+    pub(crate) fn window_applies(&self, read: &WindowRead) -> bool {
+        self.sessions.get(&read.session).is_some_and(|record| {
+            record.incarnation == read.incarnation
+                && record.window_read == read.token
+                && read.cursor.as_ref().is_none_or(|cursor| record.newer.as_ref() == Some(cursor))
+        })
+    }
+
+    /// Ends the window read of `session` in flight, if any: it publishes nothing.
+    pub(crate) fn cancel_window(&mut self, session: &SessionID) {
+        if let Some(record) = self.sessions.get_mut(session) {
+            record.window_read = 0;
+        }
+    }
+
+    /// Publishes a page `read` fetched, unless the window moved meanwhile. The first page replaces the loaded messages,
+    /// unless it holds the whole session; a newer page joins the window and drops its oldest pages past `keep`. A
+    /// short page reaches the newest message: the window follows the tail again from a head read, which also brings
+    /// what live events added meanwhile.
+    pub(crate) fn complete_window(
+        &mut self,
+        read: WindowRead,
+        page: SessionMessagesResponse,
+        effects: &mut Vec<Effect>,
+    ) {
+        let session = &read.session;
+        let Some(key) = self.sessions.key(session).filter(|_| self.window_applies(&read)) else { return };
+        let record = &mut self.sessions[key];
+        record.window_read = 0;
+        let asc = !read.around && read.cursor.as_ref().is_none_or(|(_, asc)| *asc);
+        let (older, newer) = (page.cursor.previous.flatten(), page.cursor.next.flatten());
+        let (older, newer) = if asc { (older, newer) } else { (newer, older) };
+        // The page around a message keeps the window short of the tail even when it is the newest page: a newer read
+        // then finds nothing and reads the tail again, with what live events added meanwhile.
+        let full = read.around || page.data.len() >= PAGE_SIZE as usize;
+        let mut data: Vec<_> = page.data.into_iter().map(|item| self.stored(item)).collect();
+        if asc {
+            data.reverse();
+        }
+        let cuts = page_cuts(&data, older.clone(), newer.clone(), asc);
+        if read.cursor.is_none() && !full {
+            // The page is the whole session: what it holds before the loaded messages is their older history.
+            return self.prepend_older(session, Older { fetched: data, cuts, next: None, keep: None });
+        }
+        let record = &mut self.sessions[key];
+        let transcript = record.transcript.get_or_insert_default();
+        data.reverse();
+        if read.cursor.is_none() {
+            transcript.replace(data);
+            transcript.streaming.clear();
+            // The first page has nothing older; the page around a message keeps the cursor past its oldest.
+            let cursor = older.filter(|_| read.around);
+            (record.cursor, record.cursor_asc, record.anchored, record.head_read) = (cursor, false, Anchor::Live, None);
+            record.cuts.clear();
+        } else {
+            for item in data {
+                transcript.append(item);
+            }
+        }
+        record.newer = newer.filter(|_| full).map(|cursor| (cursor, asc));
+        self.last_edited = None;
+        self.add_cuts(key, cuts);
+        if let Some(keep) = &read.keep {
+            self.trim(key, keep, true);
+        }
+        if self.sessions[key].newer.is_none() {
+            // What the window holds is where the server placed it; rows events add from now on follow a gap the head
+            // read closes.
+            let record = &mut self.sessions[key];
+            record.anchored =
+                Anchor::Prefix(record.transcript.as_ref().map_or(0, |transcript| transcript.items().len()));
+            self.follow_tail(key, effects);
+        }
+        self.touch_key(key, Touched::SHAPE);
+    }
+
+    /// Reads the newest page of `key`'s session again, now that its window follows the tail: the read adds what the
+    /// window missed while it stopped short of it.
+    fn follow_tail(&mut self, key: SessionKey, effects: &mut Vec<Effect>) {
+        let record = &mut self.sessions[key];
+        record.newer = None;
+        record.reads[crate::reads::SessionRead::Messages].invalidate();
+        effects.push(Effect::Messages(record.id.clone()));
+    }
+
+    /// Returns a window that stops short of the tail to the newest page (`End`), from one head read that replaces it.
+    /// A window read still in flight (`Home`, the Timeline's page) ends too, so it cannot land after.
+    pub(crate) fn reattach(&mut self, session: &SessionID, effects: &mut Vec<Effect>) {
+        let Some(key) = self.sessions.key(session) else { return };
+        let record = &mut self.sessions[key];
+        record.window_read = 0;
+        if record.newer.is_none() && !record.reattaching {
+            return;
+        }
+        (record.anchored, record.cursor, record.cursor_asc, record.reattaching) = (Anchor::None, None, false, true);
+        record.cuts.clear();
+        self.follow_tail(key, effects);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `End` ends a `Home` still in flight, and a revert that removes the page a window stops at returns it to the
+    /// tail, from a head read.
+    #[test]
+    fn end_and_a_revert_return_a_window_to_the_tail() {
+        let (mut state, session) = (State::default(), SessionID::from("ses_a"));
+        state.transcript_mut(&session).append(message("tail"));
+        let page = |ids: &mut dyn Iterator<Item = usize>| -> SessionMessagesResponse {
+            let data: Vec<_> = ids.map(|n| message(&format!("m{n:03}"))).collect();
+            SessionMessagesResponse {
+                data,
+                cursor: SessionMessagesResponseCursor { next: Some(Some("c".into())), previous: None },
+            }
+        };
+        let home = state.begin_window(&session, &Window::First, None).unwrap();
+        state.reattach(&session, &mut Vec::new());
+        state.complete_window(home, page(&mut (0..60)), &mut Vec::new());
+        assert!(state.message(&session, "tail").is_some() && !state.has_newer_messages(&session));
+        let home = state.begin_window(&session, &Window::First, None).unwrap();
+        state.complete_window(home, page(&mut (0..60)), &mut Vec::new());
+        assert!(state.beyond_tail(&session));
+        let mut effects = Vec::new();
+        state.revert_messages(&session, &SessionMessageID("m030".into()), &mut effects);
+        assert!(!state.beyond_tail(&session) && matches!(effects[..], [Effect::Messages(_)]));
+        assert_eq!(state.messages(&session).len(), 30);
+    }
+
+    /// A revert past every loaded message at the tail also removed the one the older cursor names: the tail is read again.
+    #[test]
+    fn a_revert_past_the_loaded_messages_drops_the_older_cursor() {
+        let (mut state, session, mut effects) = (State::default(), SessionID::from("ses_a"), Vec::new());
+        state.transcript_mut(&session).append(message("m050"));
+        state.sessions.get_mut(&session).unwrap().cursor = Some("c".into());
+        state.revert_messages(&session, &SessionMessageID("m040".into()), &mut effects);
+        assert!(!state.has_more_messages(&session) && matches!(effects[..], [Effect::Messages(_)]));
+    }
+
     fn message(id: &str) -> SessionMessageInfo {
-        serde_json::from_value(serde_json::json!({ "id": id, "type": "user", "text": "", "time": { "created": 1 } }))
-            .unwrap()
+        item(id, "user", 1)
+    }
+
+    fn item(id: &str, kind: &str, created: u64) -> SessionMessageInfo {
+        let item = serde_json::json!({
+            "id": id, "type": kind, "text": "", "outcome": "succeeded", "time": { "created": created },
+        });
+        serde_json::from_value(item).unwrap()
+    }
+
+    /// A page past [`MAX_MESSAGES`] drops the fewest pages at the other end that bring the window back to it, else as
+    /// many as the reader's rows allow, and keeps the cursor of the cut.
+    #[test]
+    fn a_trim_drops_the_fewest_pages() {
+        let ids: Vec<String> = (0..460).map(|n| format!("m{n:03}")).collect();
+        // Whether the oldest pages drop, the reader's oldest and newest rows, and the messages kept.
+        for (older, (oldest, newest), kept) in
+            [(true, (300, 320), 400), (true, (100, 120), 420), (false, (100, 140), 400), (false, (300, 350), 420)]
+        {
+            let (mut state, session) = (State::default(), SessionID::from("ses_a"));
+            state.transcript_mut(&session).replace(ids.iter().map(|id| message(id)).collect());
+            let key = state.sessions.key(&session).unwrap();
+            // Pages of 20, cut at their oldest message toward the older pages, or at their newest toward the newer.
+            let edge = |page: usize| if older { page * 20 } else { page * 20 + 19 };
+            let cut = |page| Cut { id: ids[edge(page)].clone(), cursor: format!("c{page}"), asc: false, older };
+            state.sessions[key].cuts = (0..23).map(cut).collect();
+            state.trim(key, &Keep { oldest: ids[oldest].clone(), newest: ids[newest].clone() }, older);
+            let (record, messages) = (&state.sessions[key], state.messages(&session));
+            let (at, end, cursor) = match older {
+                true => (460 - kept, messages.first(), record.cursor.clone()),
+                false => (kept - 1, messages.last(), record.newer.clone().map(|(cursor, _)| cursor)),
+            };
+            let cut = (messages.len(), end.map(SessionMessageInfo::id), cursor);
+            assert_eq!(cut, (kept, Some(ids[at].as_str()), Some(format!("c{}", at / 20))), "{older} {oldest}");
+        }
+    }
+
+    /// A trim that drops a turn's idle marker and prompt remembers when the turn started and that the session marks
+    /// turns with idle markers, until an older page brings the marker back or a revert rewrites the turn. A legacy
+    /// session's turns start at each prompt, and a window that may start mid-turn says nothing.
+    #[test]
+    fn a_trim_remembers_the_turn_it_cuts() {
+        let turn = [
+            item("i0", "idle", 1),
+            item("p", "user", 1000),
+            item("s", "user", 5000),
+            item("a1", "system", 6000),
+            item("a2", "system", 7000),
+            item("i1", "idle", 8000),
+        ];
+        let trimmed = |items: &[SessionMessageInfo], count, first| {
+            let mut transcript = Transcript::default();
+            transcript.replace(items.to_vec());
+            transcript.drain_front(count, first);
+            transcript
+        };
+        let seen = |transcript: &Transcript| (transcript.seen_idle(), transcript.front_start());
+        assert_eq!(seen(&trimmed(&turn, 3, false)), (true, Some(1000.0)));
+        assert_eq!(seen(&trimmed(&turn[1..], 2, true)), (true, Some(1000.0)));
+        assert_eq!(seen(&trimmed(&turn[1..], 2, false)), (true, None));
+        assert_eq!(seen(&trimmed(&turn[1..5], 2, true)), (false, None));
+        let mut transcript = trimmed(&turn, 3, false);
+        transcript.drain_front(1, false);
+        assert_eq!(seen(&transcript), (true, Some(1000.0)));
+        transcript.prepend(vec![item("i2", "idle", 1)]);
+        assert_eq!(seen(&transcript), (true, None));
+        // A trim that ends at the idle marker leaves the prompt to the next one, which still knows the turn started.
+        let mut transcript = trimmed(&turn, 1, false);
+        transcript.drain_front(2, false);
+        assert_eq!(seen(&transcript), (true, Some(1000.0)));
+        // An older page with an idle marker after a prompt shows that prompt is of an earlier turn.
+        let mut transcript = trimmed(&turn, 1, false);
+        transcript.prepend(vec![item("z", "user", 50), item("i2", "idle", 60)]);
+        transcript.drain_front(1, false);
+        assert_eq!(seen(&transcript), (true, None));
+
+        let (mut state, session) = (State::default(), SessionID::from("ses_a"));
+        *state.transcript_mut(&session) = trimmed(&turn, 3, false);
+        state.revert_messages(&session, &SessionMessageID("i1".into()), &mut Vec::new());
+        assert_eq!(state.transcript(&session).map(seen), Some((false, None)));
     }
 
     /// A message keeps its key while it stays, also through a reload of its page, so its rows stay; a key that left

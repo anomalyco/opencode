@@ -1,0 +1,124 @@
+/* Boxed install command block (install-box.tsx): half content width (columns 1–2) on desktop,
+   full width on small screens, using the site's mono scale and surface tokens. */
+[data-site][data-page="product"] [data-component="install-box"] {
+  margin-top: 2rem;
+  font-family: var(--font-mono);
+
+  [data-slot="box"] {
+    width: calc((100% - var(--gutter)) / 2);
+    background: var(--bg-weak);
+    border: 1px solid var(--border);
+
+    @media (max-width: 48rem) {
+      width: 100%;
+    }
+  }
+
+  [data-slot="box-head"] {
+    display: flex;
+    align-items: center;
+    padding: 0.625rem 0.875rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  [data-slot="tabs"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 1rem;
+
+    button {
+      position: relative;
+      padding: 0 0 0.5rem;
+      margin-bottom: -1px;
+      border: 0;
+      border-bottom: 1.5px solid transparent;
+      background: none;
+      font-family: var(--font-mono);
+      font-size: var(--mono-size);
+      line-height: 1.4;
+      color: var(--text);
+      cursor: pointer;
+      transition:
+        color 150ms ease,
+        border-color 150ms ease;
+
+      &:hover,
+      &:focus-visible {
+        color: var(--text-strong);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--link);
+        outline-offset: 2px;
+      }
+
+      &[aria-selected="true"] {
+        color: var(--text-strong);
+        border-bottom-color: var(--text-strong);
+      }
+    }
+  }
+
+  [data-slot="box-body"] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.75rem 0.875rem;
+  }
+
+  [data-slot="cmd"] {
+    font-family: var(--font-mono);
+    font-size: var(--mono-size);
+    line-height: 1.4;
+    color: var(--text-strong);
+    white-space: nowrap;
+    overflow-x: auto;
+    min-width: 0;
+  }
+
+  [data-slot="prompt"] {
+    color: var(--text-weak);
+    user-select: none;
+  }
+
+  [data-slot="copy"] {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    flex-shrink: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-weak);
+    cursor: pointer;
+    transition: color 150ms ease;
+
+    svg {
+      width: 1rem;
+      height: 1rem;
+    }
+
+    &:hover,
+    &:focus-visible,
+    &[data-state="copied"] {
+      color: var(--text-strong);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--link);
+      outline-offset: 1px;
+    }
+  }
+
+  /* Match tap-targets.css: expand coarse-pointer hit areas to 44×44px without changing layout. */
+  @media (pointer: coarse) {
+    :is([data-slot="tabs"] button, [data-slot="copy"])::before {
+      content: "";
+      position: absolute;
+      inset: min(0px, calc(50% - 22px));
+    }
+  }
+}

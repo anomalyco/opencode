@@ -1,7 +1,7 @@
 export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
-import { LLMClient, Message, type AIError } from "@opencode/ai/effect"
+import { AI, AIError, Message } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -10,7 +10,11 @@ import { Plugin } from "../plugin/service.js"
 import type { Instructions } from "../instructions/index.js"
 import { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
-import type { AgentNotFoundError } from "./error.js"
+import type { PromptInput } from "@opencode/schema/prompt-input"
+import type { Skill } from "../skill.js"
+import { SessionPrompt } from "./prompt.js"
+import { canInline, userContent } from "./runner/to-llm-message.js"
+import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { ModelRetry } from "../model-retry.js"
@@ -19,6 +23,9 @@ import type { SessionSchema } from "./schema.js"
 import { SessionUsage } from "./usage.js"
 
 export type Error =
+  | AttachmentError
+  | SkillNotFoundError
+  | Skill.LoadError
   | AgentNotFoundError
   | Instructions.InitializationBlocked
   | SessionRunnerModel.Error
@@ -27,34 +34,58 @@ export type Error =
 
 export type Result = SessionUsage.Recorded & { readonly text: string }
 
+export interface Input {
+  readonly session: SessionSchema.Info
+  readonly prompt: string
+  readonly files?: PromptInput.Prompt["files"]
+  readonly skills?: PromptInput.Prompt["skills"]
+}
+
+const userMessage = Effect.fnUntraced(function* (input: Input) {
+  if (!input.files?.length && !input.skills?.length) return Message.user(input.prompt)
+  const prompt = yield* SessionPrompt.materialize(
+    { text: input.prompt, files: input.files, skills: input.skills },
+    { stage: false },
+  )
+  // Transient requests have no follow-up tool calls to read opaque binaries from disk.
+  for (const file of prompt.files ?? []) {
+    if (!canInline(file))
+      return yield* new AttachmentError({
+        uri: file.name ?? "attachment",
+        message: `Cannot include ${file.name ?? "this attachment"} in a one-shot answer (${file.mime}).`,
+      })
+  }
+  return Message.user(userContent(prompt))
+})
+
 /**
  * Generates text from current Session context without mutating history.
  * Usage is reported like a step's and added to the Session's totals.
  */
-export const generate = Effect.fn("SessionGenerate.generate")(function* (input: {
-  session: SessionSchema.Info
-  prompt: string
-}) {
+export const generate = Effect.fn("SessionGenerate.generate")(function* (input: Input) {
   const instances = yield* Instance.Service
   const database = yield* Database.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {
     yield* Plugin.awaitActivation
     const context = yield* SessionContext.Service
+    const message = yield* userMessage(input)
     const selection = yield* context.select(input.session.id)
-    const model = yield* context.resolveModel(selection.session, { kind: "generate", agent: selection.agent.id })
-    const history = yield* SessionHistory.preview(database.db, selection.session.id, selection.instructions, model.ref)
+    const session = selection.session
+    const model = yield* context.resolveModel(session, { kind: "generate", agent: selection.agent.id })
+    const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
     const transcript = SessionModelRequest.baseTranscript({
       agent: selection.agent.info,
       model,
       tools: selection.tools,
       initial: history.initial,
       messages: history.messages,
+      attachmentPaths: yield* context.attachmentPaths(history.messages),
     })
     const prepared = yield* context.request.generate({
-      session: selection.session,
+      session,
       agent: selection.agent.id,
       model,
       tools: selection.tools,
@@ -62,17 +93,17 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       messages: [
         ...transcript.messages,
         ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
-        Message.user(input.prompt),
+        message,
       ],
     })
     yield* Effect.logInfo("sending session generation request", {
-      sessionID: selection.session.id,
+      sessionID: session.id,
       providerID: model.ref.providerID,
       modelID: model.ref.id,
     })
     const response = yield* llm.generate(prepared.request, prepared.options).pipe(ModelRetry.retry)
     const usage = SessionUsage.record(response.usage, model.cost)
-    yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: selection.session.id, source: "generate", ...usage })
-    return { text: response.text, ...usage }
+    yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: session.id, source: "generate", ...usage })
+    return { text: Message.text(response.message), ...usage }
   }).pipe(instances.provide(input.session))
 })

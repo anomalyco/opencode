@@ -1,0 +1,357 @@
+//! Non-generic file-group and file-row builders outlined from [`super`].
+
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rune::{El, Tx, col};
+use rune_kit::diff::FileDiff;
+use rune_knobs::Knobs;
+
+use super::super::{
+    Call, Ctx, Display, Press, Trigger, busy, diff, fallback, session_relative, still, trigger,
+    write_file_disclosure_key,
+};
+use super::{
+    Entry, FileGroup, Item, Kind, RADIUS, RowShape, change_badge, diagnostics, file_trigger_face,
+    wrap_file_item,
+};
+use crate::disclosure::Disclosures;
+use crate::palette::Pal;
+use crate::{ChangedFile, ScriptFileFallback, TimelineHost};
+
+pub(super) struct GroupSpec<'a, 's> {
+    pub(super) first: &'s Call<'a>,
+    pub(super) calls: &'s [Call<'a>],
+    pub(super) open: bool,
+    pub(super) split: (usize, bool),
+    pub(super) edges: (bool, bool),
+    pub(super) group: FileGroup<'s>,
+}
+
+struct FileItemArgs<'a> {
+    group: &'a str,
+    row_key: String,
+    default_open: bool,
+    shape: RowShape,
+    target: Option<ChangedFile>,
+}
+
+struct LazyFile {
+    session: String,
+    msg: String,
+    path: String,
+}
+
+pub(super) struct ToggleArgs {
+    key: String,
+    default_open: bool,
+    fold_row: String,
+    hold: String,
+    gap_card_prefix: String,
+    close_hint: f32,
+    lazy_load: Option<LazyFile>,
+}
+
+pub(super) struct FallbackViewArgs<'a> {
+    session: &'a str,
+    msg: &'a str,
+    path: &'a str,
+    kind: Kind,
+    gap: (&'a str, u64),
+    bottom_r: f32,
+    request_load: bool,
+}
+
+pub(super) trait FileOps: 'static {
+    fn empty_group_trigger(&self, p: &Pal, cx: Ctx<'_>, first: &Call<'_>, pending: &Call<'_>, title: &'static str) -> El;
+    fn knobs(&self) -> &Knobs;
+    fn session_relative<'p>(&self, session: &str, path: &'p str) -> &'p str;
+    fn expanded(&self) -> &Disclosures;
+    fn expanded_mut(&mut self) -> &mut Disclosures;
+    fn is_open(&self, key: &str, default_open: bool) -> bool;
+    fn is_shutting(&self, key: &str) -> bool;
+    fn set_in_row(&mut self, tx: &mut Tx, args: &ToggleArgs);
+    fn should_load_fallback(&self, session: &str, msg: &str, path: &str) -> bool;
+    fn load_script_file(&mut self, session: &str, path: &str);
+    fn unpin_script_file(&mut self, session: &str, path: &str);
+    fn fallback_estimated_lines(&self, session: &str, msg: &str, path: &str, kind: Kind) -> usize;
+    fn changed_file_actions(&self, p: &Pal, session: &str, file: ChangedFile, row_key: &str) -> Option<El>;
+    fn timeline_frame(&self) -> Option<&'static str>;
+    fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope_r: (u64, f32)) -> El;
+    fn fallback_view(&self, p: &Pal, args: FallbackViewArgs<'_>) -> El;
+    fn attach_toggle(&self, trigger: El, args: ToggleArgs) -> El;
+    fn attach_growth_settled(&self, out: El, key: String, gap_card_prefix: String) -> El;
+}
+
+const _: Option<&dyn FileOps> = None;
+
+impl<S: TimelineHost> FileOps for S {
+    fn empty_group_trigger(&self, p: &Pal, cx: Ctx<'_>, first: &Call<'_>, pending: &Call<'_>, title: &'static str) -> El {
+        let d = Display::of(self, cx, pending, false);
+        still(trigger(self, p, cx, first, d, Trigger { title: title.into(), ..Default::default() }, Press::None, None))
+    }
+    fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+    fn session_relative<'p>(&self, session: &str, path: &'p str) -> &'p str { session_relative(self, session, path) }
+    fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+    fn expanded_mut(&mut self) -> &mut Disclosures { <S as TimelineHost>::expanded_mut(self) }
+    fn is_open(&self, key: &str, default_open: bool) -> bool { crate::disclosure::is_open(self, key, default_open) }
+    fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+    fn set_in_row(&mut self, tx: &mut Tx, args: &ToggleArgs) {
+        crate::disclosure::set_in_row::<S>(
+            args.key.clone(),
+            args.default_open,
+            args.fold_row.clone(),
+            args.hold.clone(),
+            args.close_hint,
+        )(self, tx);
+    }
+    fn should_load_fallback(&self, session: &str, msg: &str, path: &str) -> bool {
+        matches!(
+            <S as TimelineHost>::script_file_fallback(self, session, msg, path, false),
+            ScriptFileFallback::Unloaded | ScriptFileFallback::Missing | ScriptFileFallback::Failed
+        )
+    }
+    fn load_script_file(&mut self, session: &str, path: &str) {
+        <S as TimelineHost>::load_script_file(self, session, path);
+    }
+    fn unpin_script_file(&mut self, session: &str, path: &str) {
+        <S as TimelineHost>::unpin_script_file(self, session, path);
+    }
+    fn fallback_estimated_lines(&self, session: &str, msg: &str, path: &str, kind: Kind) -> usize {
+        fallback::estimated_lines(self, session, msg, path, kind)
+    }
+    fn changed_file_actions(&self, p: &Pal, session: &str, file: ChangedFile, row_key: &str) -> Option<El> {
+        <S as TimelineHost>::changed_file_actions(self, p, session, file, row_key)
+    }
+    fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
+    fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, (scope, row_r): (u64, f32)) -> El {
+        diff::view::<S>(self, p, fd, plain_add, gap_prefix, scope, row_r)
+    }
+    fn fallback_view(&self, p: &Pal, a: FallbackViewArgs<'_>) -> El {
+        fallback::view(self, p, a.session, a.msg, a.path, a.kind, a.gap, a.bottom_r, a.request_load)
+    }
+    fn attach_toggle(&self, trigger: El, args: ToggleArgs) -> El {
+        trigger.on_press(move |s: &mut S, tx: &mut Tx| run_file_toggle(s, &args, tx))
+    }
+    fn attach_growth_settled(&self, out: El, key: String, gap_card_prefix: String) -> El {
+        out.on_growth_settled_tx(move |s: &mut S, tx: &mut Tx| {
+            if crate::disclosure::settle_shut::<S>(s, tx, &key) {
+                s.expanded_mut().retain(|gk| !diff::matches_card_gap(gk, &gap_card_prefix));
+            }
+        })
+    }
+}
+
+#[inline(never)]
+fn run_file_toggle(s: &mut dyn FileOps, args: &ToggleArgs, tx: &mut Tx) {
+    let was_shutting = s.is_shutting(&args.key);
+    let opening = !s.is_open(&args.key, args.default_open);
+    if opening && !was_shutting {
+        s.expanded_mut().retain(|gk| !diff::matches_card_gap(gk, &args.gap_card_prefix));
+    }
+    s.set_in_row(tx, args);
+    if !opening && !s.is_shutting(&args.key) {
+        s.expanded_mut().retain(|gk| !diff::matches_card_gap(gk, &args.gap_card_prefix));
+    }
+    if let Some(lazy) = &args.lazy_load {
+        if opening {
+            if s.should_load_fallback(&lazy.session, &lazy.msg, &lazy.path) {
+                s.load_script_file(&lazy.session, &lazy.path);
+            }
+        } else {
+            s.unpin_script_file(&lazy.session, &lazy.path);
+        }
+    }
+}
+
+#[inline(never)]
+pub(super) fn group_entries_inner<'a>(
+    s: &dyn FileOps,
+    p: &Pal,
+    cx: Ctx<'_>,
+    entries: &mut dyn Iterator<Item = Entry<'a>>,
+    spec: GroupSpec<'a, '_>,
+) -> El {
+    let mut items: Vec<Item<'a>> = Vec::new();
+    for e in entries {
+        match items.iter_mut().find(|i| i.path == e.path) {
+            Some(i) => i.entries.push(e),
+            None => items.push(Item { path: e.path, entries: vec![e] }),
+        }
+    }
+    if items.is_empty() {
+        // Nothing changed yet: the first tool's title alone, its file count to come.
+        let title = match spec.first.name {
+            "edit" | "multiedit" => opencode_i18n::t!("ui.messagePart.title.edit"),
+            "write" => opencode_i18n::t!("ui.messagePart.title.write"),
+            _ => opencode_i18n::t!("ui.tool.patch"),
+        };
+        let pending = spec.calls.iter().find(|c| busy(c.status, cx.live)).unwrap_or(spec.first);
+        return s.empty_group_trigger(p, cx, spec.first, pending, title);
+    }
+    // Consecutive file changes share one stacked accordion card with shared outer corners and
+    // 1 pt overlapped dividers (`accordion.css:15`).
+    let len = items.len();
+    let (shown, closing) = spec.split;
+    let shown = shown.min(len);
+    let fold = crate::disclosure::fold(s.knobs());
+    let edge = rune::StreamEdge { word_fade: 0.0, ..rune::edge::FEATHER };
+    let growth = |c: El| c.transition(rune::Transition::none()).whole_rows().growth(rune::GrowthSpec { spring: fold, edge });
+    let mut visible = growth(col().key("files-shown").w_full());
+    let mut tail = col().key("files-tail").w_full();
+    let mut has_tail = false;
+    let mut keyed: Vec<&str> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let owner = item.entries[0].call;
+        // The first row a call shows carries its key, so opening the call from the host keeps it in view.
+        let row_key = if keyed.contains(&owner.id) { format!("file-{}-{i}", spec.first.id) } else { format!("tool-{}", owner.id) };
+        keyed.push(owner.id);
+        // In a script patch group, each file opens by the id of its first change so a later
+        // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
+        let disc_group = if matches!(spec.group, FileGroup::Script(_)) { owner.id } else { spec.first.id };
+        let shape = RowShape {
+            first: i == 0 && spec.edges.0,
+            last: (i + 1 == len && spec.edges.1) || (closing && i + 1 == shown),
+            overlap: i > 0 || !spec.edges.0,
+        };
+        let (file, err_row) = file_item_inner(
+            s,
+            p,
+            cx,
+            item,
+            FileItemArgs { group: disc_group, row_key, default_open: spec.open, shape, target: spec.group.action_target(item) },
+        );
+        if i < shown {
+            visible = visible.child(file).children(err_row);
+        } else {
+            tail = tail.child(file).children(err_row);
+            has_tail = true;
+        }
+    }
+    // Outer column has no flex gap before `body_slot`, so a zero-height closing tail never
+    // leaves an extra gap that would jolt away when `Shutting` expires.
+    let mut card = col().key("files").w_full().child(visible);
+    if has_tail {
+        card = card.child(crate::disclosure::body_slot(growth(tail), closing));
+    }
+    card
+}
+
+/// One row inside a stacked file accordion, and under it the change while open, and the file's
+/// errors.
+#[inline(never)]
+fn file_item_inner(
+    s: &dyn FileOps,
+    p: &Pal,
+    cx: Ctx<'_>,
+    item: &Item<'_>,
+    args: FileItemArgs<'_>,
+) -> (El, Option<El>) {
+    let FileItemArgs { group, row_key, default_open, shape, target } = args;
+    let shown = s.session_relative(cx.session, item.path);
+    let mut k = String::new();
+    write_file_disclosure_key(&mut k, group, shown);
+    // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
+    let open = s.is_open(&k, default_open);
+    let closing = !open && s.is_shutting(&k);
+    let show_body = open || closing;
+    let first_entry = &item.entries[0];
+    let owner = first_entry.call;
+    let owner_sum = owner.summary();
+    let diag_file = owner_sum.input.path().unwrap_or(item.path);
+    let errors = first_entry
+        .check_diagnostics
+        .then(|| diagnostics(p, owner_sum.diagnostics(), diag_file))
+        .flatten();
+    // The card's bottom corners round whichever section ends it: the errors, the change or the row.
+    let end = errors.is_none();
+    let top = if shape.first { RADIUS } else { 0.0 };
+    let bottom = if shape.last && end && !show_body { RADIUS } else { 0.0 };
+    let kind = item.kind();
+    let (chained, counts) = if show_body {
+        let ch = item.chained(cx.session);
+        let cnt = if kind == Kind::Update { item.counts(ch.as_deref()) } else { (0, 0) };
+        (ch, cnt)
+    } else {
+        (None, if kind == Kind::Update { item.collapsed_update_counts() } else { (0, 0) })
+    };
+    let diffs = show_body.then(|| item.patch_diffs(chained));
+    let fallback_msg = item.last_lazy_file_msg();
+    let gap_card_prefix = diff::card_gap_prefix(cx.session, &k);
+    let close_hint = if open {
+        let ds = diffs.as_deref().unwrap_or(&[]);
+        let mut lines: usize = ds.iter().flat_map(|fd| &fd.hunks).map(|h| h.lines.len() + 1).sum();
+        lines = lines.saturating_add(diff::open_gap_lines(s.expanded(), &gap_card_prefix));
+        if let Some(msg) = fallback_msg {
+            let fb_kind = if ds.is_empty() { kind } else { Kind::Update };
+            lines = lines.saturating_add(s.fallback_estimated_lines(cx.session, msg, item.path, fb_kind));
+        }
+        lines as f32 * diff::ROW
+    } else {
+        0.0
+    };
+    let change = change_badge(p, kind, counts);
+    // Matches the contiguous keyed suffix of `trigger` inside `header` so Rune's sticky-header
+    // hold (`fold_hidden_above`) and `recall::Marks::is_header_stuck` share one key.
+    let sticky_key = format!("head/{row_key}");
+    // Each file item folds on its own `files-shown` / `files-tail` growth stack so Rune delegates
+    // the height delta via `nested_deficits` without re-animating the parent group or clipping
+    // sibling file rows.
+    let toggle_args = ToggleArgs {
+        key: k.clone(),
+        default_open,
+        fold_row: row_key.clone(),
+        hold: sticky_key.clone(),
+        gap_card_prefix: gap_card_prefix.clone(),
+        close_hint,
+        lazy_load: item.last_lazy_file_msg().map(|m| LazyFile {
+            session: cx.session.to_owned(),
+            msg: m.to_owned(),
+            path: item.path.to_owned(),
+        }),
+    };
+    let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
+    let trigger = s.attach_toggle(
+        file_trigger_face(p, shown, row_key, open, top, bottom, change, actions.is_some()),
+        toggle_args,
+    );
+    let views = diffs.map(|diffs| {
+        let corner = if shape.last && end { RADIUS } else { 0.0 };
+        let inner = (corner - 1.0).max(0.0);
+        let has_patches = !diffs.is_empty();
+        let diff_count = diffs.len();
+        let plain_add = kind == Kind::Add;
+        let mut views = col()
+            .key("views")
+            .w_full()
+            .children(diffs.into_iter().enumerate().map(|(di, fd)| {
+                let mut sh = std::collections::hash_map::DefaultHasher::new();
+                (s.timeline_frame(), cx.session, &k, di).hash(&mut sh);
+                let gap_prefix = diff::diff_gap_prefix(cx.session, &k, di);
+                let row_r = if fallback_msg.is_none() && di + 1 == diff_count { inner } else { 0.0 };
+                s.diff_view(p, fd, plain_add, &gap_prefix, (sh.finish(), row_r))
+            }));
+        if let Some(msg) = fallback_msg {
+            let fb_kind = if has_patches { Kind::Update } else { kind };
+            let mut sh = std::collections::hash_map::DefaultHasher::new();
+            (s.timeline_frame(), cx.session, &k, diff_count).hash(&mut sh);
+            let fb_prefix = diff::fallback_gap_prefix(cx.session, &k);
+            views = views.child(s.fallback_view(
+                p,
+                FallbackViewArgs {
+                    session: cx.session,
+                    msg,
+                    path: item.path,
+                    kind: fb_kind,
+                    gap: (&fb_prefix, sh.finish()),
+                    bottom_r: inner,
+                    request_load: !closing,
+                },
+            ));
+        }
+        views
+    });
+    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, actions, views, errors, crate::disclosure::fold(s.knobs()));
+    let out = if closing { s.attach_growth_settled(out, k, gap_card_prefix) } else { out };
+    (out, err_row)
+}

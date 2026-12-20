@@ -5,8 +5,8 @@ import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 
-test("a failed shell command in an existing session toasts and restores the composer", async () => {
-  await using state = await tmpdir()
+async function start(prefix: string) {
+  const state = await tmpdir()
   const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
@@ -14,7 +14,7 @@ test("a failed shell command in an existing session toasts and restores the comp
   const shell = Promise.withResolvers<string>()
   const events = createEventStream()
   // The draft stash is process-wide, so reruns use a fresh session for an empty composer.
-  const sessionID = `ses_shell_failure_${crypto.randomUUID()}`
+  const sessionID = `${prefix}_${crypto.randomUUID()}`
   const location = { directory, project: { id: "project", directory, canonical: directory } }
   const calls = createFetch(async (url, request) => {
     if (url.pathname === `/api/session/${sessionID}`)
@@ -58,19 +58,40 @@ test("a failed shell command in an existing session toasts and restores the comp
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
-  try {
-    await ready.promise
-    await setup.waitForFrame((frame) => frame.includes("Demo Model"))
-    await setup.mockInput.typeText("!")
-    await setup.mockInput.typeText("echo restored")
-    setup.mockInput.pressEnter()
-    expect(await shell.promise).toBe("echo restored")
-    const frame = await setup.waitForFrame((frame) => frame.includes("Shell unavailable"))
-    expect(frame).toContain("Failed to run shell command")
-    expect(frame).toContain("echo restored")
-  } finally {
-    setup.renderer.destroy()
-    await task
-    await server.stop()
+  return {
+    setup,
+    shell,
+    ready: ready.promise,
+    async [Symbol.asyncDispose]() {
+      setup.renderer.destroy()
+      await task
+      await server.stop()
+      await state[Symbol.asyncDispose]()
+    },
   }
+}
+
+test("a failed shell command in an existing session toasts and restores the composer", async () => {
+  await using app = await start("ses_shell_failure")
+  const { setup, shell } = app
+  await app.ready
+  await setup.waitForFrame((frame) => frame.includes("Demo Model"))
+  await setup.mockInput.typeText("!")
+  await setup.mockInput.typeText("echo restored")
+  setup.mockInput.pressEnter()
+  expect(await shell.promise).toBe("echo restored")
+  const frame = await setup.waitForFrame((frame) => frame.includes("Shell unavailable"))
+  expect(frame).toContain("Failed to run shell command")
+  expect(frame).toContain("echo restored")
+})
+
+test("a ! typed after other text in one burst stays in the prompt instead of entering shell mode", async () => {
+  await using app = await start("ses_shell_bang")
+  const { setup } = app
+  await app.ready
+  await setup.waitForFrame((frame) => frame.includes("Demo Model"))
+  await setup.mockInput.typeText("say hi! now")
+  const frame = await setup.waitForFrame((frame) => frame.includes("hi") && frame.includes("now"))
+  expect(frame).toContain("say hi! now")
+  expect(frame).toContain("Build · Demo Model")
 })

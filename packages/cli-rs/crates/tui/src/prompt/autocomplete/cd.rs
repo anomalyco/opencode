@@ -1,8 +1,8 @@
 //! `/cd` moves the current session or selects the directory of the next session on home.
 
 use opencode_api::generated::{AbsolutePath, LocationGetInput, LocationQueryInput, SessionMoveInput};
-use opencode_ui::keymap::Slash;
-use opencode_ui::path::Flavor;
+use opencode_tui_ui::keymap::Slash;
+use opencode_tui_ui::path::Flavor;
 
 use super::parse;
 use crate::prelude::*;

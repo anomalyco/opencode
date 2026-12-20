@@ -21,10 +21,7 @@
   {"path":"/api/session/ses_b/message","json":{"data":[{"id":"msg_1","type":"user","text":"Why?","time":{"created":1}}],"cursor":{}}},
   {"path":"/api/session/ses_b/inbox","json":{"data":[]}},
   {"method":"POST","path":"/api/session/ses_b/agent"},
-  {"method":"POST","path":"/api/session/ses_b/prompt","json":{"data":{"id":"msg_p","sessionID":"ses_b","time":{"created":3},"type":"user","payload":{"text":"hello"},"delivery":"steer"}}},
-  {"path":"/api/session/dummy","json":{"data":{"id":"dummy","title":"","projectID":"proj_test","cost":0,"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},"time":{"created":1,"updated":1},"location":{"directory":"/tmp/opencode/packages/tui"}}}},
-  {"path":"/api/session/dummy/message","json":{"data":[],"cursor":{}}},
-  {"path":"/api/session/dummy/inbox","json":{"data":[]}}
+  {"method":"POST","path":"/api/session/ses_b/prompt","json":{"data":{"id":"msg_p","sessionID":"ses_b","time":{"created":3},"type":"user","payload":{"text":"hello"},"delivery":"steer"}}}
  ],
  "steps": [
   {"checkpoint":"sent","until":"Fix the parser","fixture":"C.13/prompt-continue/sent"}
@@ -39,6 +36,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[{"id":"build","name":"build","mode":"primary","hidden":false,"permissions":[],"request":{"settings":{},"headers":{},"body":{}}}]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_b"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_b/terminal","query":{},"status":200,"json":{"data":[]}},

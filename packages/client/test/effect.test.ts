@@ -127,6 +127,54 @@ test("session instructions methods use the public HTTP contract", async () => {
   ])
 })
 
+test("machine.update encodes omitted optional fields cleanly", async () => {
+  const requests: Array<{ method: string; url: string; body?: unknown }> = []
+  const httpClient = HttpClient.make((request) => {
+    const body =
+      request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : undefined
+    requests.push({ method: request.method, url: request.url, body })
+    const full = typeof body === "object" && body !== null && "version" in body
+    return Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        Response.json({
+          data: {
+            machine: "gpu",
+            version: full ? "0.3.0" : "0.2.0",
+            state: full ? "downloading" : "up-to-date",
+            ...(full ? { runningProcesses: 1, activeForwards: 0 } : {}),
+          },
+        }),
+      ),
+    )
+  })
+  const results = await Effect.gen(function* () {
+    const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000" })
+    const defaults = yield* client.experimental.machine.update({ name: "gpu" })
+    const forced = yield* client.experimental.machine.update({ name: "gpu", mode: "force" })
+    const targeted = yield* client.experimental.machine.update({ name: "gpu", version: "0.3.0" })
+    const explicit = yield* client.experimental.machine.update({ name: "gpu", version: "0.3.0", mode: "force" })
+    return { defaults, forced, targeted, explicit }
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+  expect(results).toEqual({
+    defaults: { machine: "gpu", version: "0.2.0", state: "up-to-date" },
+    forced: { machine: "gpu", version: "0.2.0", state: "up-to-date" },
+    targeted: { machine: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
+    explicit: { machine: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
+  })
+  expect(requests).toEqual([
+    { method: "POST", url: "http://localhost:3000/api/experimental/machine/gpu/update", body: {} },
+    { method: "POST", url: "http://localhost:3000/api/experimental/machine/gpu/update", body: { mode: "force" } },
+    { method: "POST", url: "http://localhost:3000/api/experimental/machine/gpu/update", body: { version: "0.3.0" } },
+    {
+      method: "POST",
+      url: "http://localhost:3000/api/experimental/machine/gpu/update",
+      body: { version: "0.3.0", mode: "force" },
+    },
+  ])
+})
+
 test("event.subscribe exposes and decodes the native Effect event stream", async () => {
   const httpClient = HttpClient.make((request) =>
     Effect.succeed(

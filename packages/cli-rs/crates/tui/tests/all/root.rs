@@ -147,3 +147,127 @@ fn the_environment_is_uploaded_when_the_status_follows_server_connected() {
     assert!(app.wait_until(support::WAIT, upload), "{:?}", writes(&memory));
     drop(tui);
 }
+
+#[test]
+fn a_startup_prompt_sent_to_session_is_not_resubmitted_by_a_later_home_view() {
+    let app = TestApp::new(100, 30);
+    let mut routes = routes();
+    routes.push(MemoryRoute::json(
+        "POST",
+        "/api/session/ses_b/prompt",
+        200,
+        &json!({ "data": {
+            "id": "msg_b", "sessionID": "ses_b", "time": { "created": 4 }, "type": "user",
+            "payload": { "text": "STARTUP_ONCE" }, "delivery": "steer",
+        } }),
+    ));
+    let memory = Memory::new(routes);
+    let tui = mount(
+        &app,
+        &memory,
+        support::session_route("ses_b"),
+        Args { session: Some(SessionID("ses_b".into())), prompt: Some("STARTUP_ONCE".into()), ..Args::default() },
+    );
+    let prompts = || {
+        memory
+            .requests()
+            .into_iter()
+            .filter(|logged| logged.method == "POST" && logged.path.ends_with("/prompt"))
+            .map(|logged| {
+                let id = logged.path.split('/').nth(3).unwrap_or_default().to_owned();
+                let text = logged.body.as_ref().and_then(|body| body["text"].as_str()).unwrap_or_default().to_owned();
+                (id, text)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(app.wait_until(support::WAIT, || prompts().len() == 1), "{:?}", prompts());
+    assert_eq!(prompts(), [("ses_b".to_owned(), "STARTUP_ONCE".to_owned())]);
+
+    tui.navigate(Route::Home);
+    assert!(
+        app.wait_until(support::WAIT, || app.text().contains("Demo Model") && !app.text().contains("STARTUP_ONCE"))
+    );
+    app.type_text("NEXT_PROMPT");
+    app.press("return");
+    assert!(app.wait_until(support::WAIT, || prompts().len() == 2), "{:?}", prompts());
+    assert_eq!(prompts()[1].1, "NEXT_PROMPT");
+    assert_ne!(prompts()[1].0, "ses_b");
+    drop(tui);
+}
+
+#[test]
+fn a_home_startup_prompt_is_submitted_once_and_not_refilled_by_a_later_home_view() {
+    let app = TestApp::new(100, 30);
+    let memory = Memory::new(routes());
+    let tui = mount(&app, &memory, Route::Home, Args { prompt: Some("HOME_ONCE".into()), ..Args::default() });
+    let texts = || {
+        memory
+            .requests()
+            .into_iter()
+            .filter(|logged| logged.method == "POST" && logged.path.ends_with("/prompt"))
+            .map(|logged| logged.body.as_ref().and_then(|body| body["text"].as_str()).unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(app.wait_until(support::WAIT, || texts().len() == 1), "{:?}", texts());
+    assert_eq!(texts(), ["HOME_ONCE"]);
+
+    tui.navigate(Route::Home);
+    assert!(app.wait_until(support::WAIT, || app.text().contains("Demo Model") && !app.text().contains("HOME_ONCE")));
+    app.type_text("NEXT_PROMPT");
+    app.press("return");
+    assert!(app.wait_until(support::WAIT, || texts().len() == 2), "{:?}", texts());
+    assert_eq!(texts(), ["HOME_ONCE", "NEXT_PROMPT"]);
+    drop(tui);
+}
+
+/// `--continue --prompt` with no session to continue, or a failed lookup, lands home with the prompt's text unsent
+/// (`finishStartup`, continue-startup.test.tsx): no session is created and nothing is sent. An explicit `--session`
+/// wins over `--continue`, and the prompt goes to that session.
+#[test]
+fn continue_finds_no_session_or_yields_to_session_and_keeps_the_startup_prompt() {
+    let failed = MemoryRoute::json("GET", "/api/session", 500, &json!({ "message": "list failed" }));
+    let failing: Vec<_> = std::iter::once(failed).chain(routes()).collect();
+    for routes in [routes(), failing] {
+        let app = TestApp::new(100, 30);
+        let memory = Memory::new(routes);
+        let deps =
+            Deps { route: Route::Home, continue_: true, events: true, ..support::deps(Arc::new(memory.clone())) };
+        let tui = opencode_tui::mount_with(&app, deps, Args { prompt: Some("hello".into()), ..Args::default() });
+        assert!(app.wait_until(support::WAIT, || app.text().contains("Demo Model") && app.text().contains("hello")));
+        // Typing lands after it in the composer: the text was neither sent nor cleared.
+        app.type_text("!");
+        assert!(app.wait_until(support::WAIT, || app.text().contains("hello!")), "{}", app.text());
+        assert_eq!(writes(&memory), Vec::<String>::new());
+        drop(tui);
+    }
+    let mut routes = routes();
+    routes.push(MemoryRoute::json("POST", "/api/session/ses_b/prompt", 200, &json!({ "data": session("ses_b") })));
+    let app = TestApp::new(100, 30);
+    let memory = Memory::new(routes);
+    let deps = Deps {
+        route: support::session_route("ses_b"),
+        continue_: true,
+        events: true,
+        ..support::deps(Arc::new(memory.clone()))
+    };
+    let session = Some(SessionID("ses_b".into()));
+    let tui = opencode_tui::mount_with(&app, deps, Args { session, prompt: Some("hello".into()), ..Args::default() });
+    let sent = || writes(&memory).contains(&"POST /api/session/ses_b/prompt".to_owned());
+    assert!(app.wait_until(support::WAIT, sent), "{:?}", writes(&memory));
+    assert!(!writes(&memory).contains(&"POST /api/session".to_owned()), "{:?}", writes(&memory));
+    drop(tui);
+}
+
+/// `--continue` mounts no route until it resolves, so the first one (`OPENCODE_ROUTE`) is never read, and with nothing
+/// to continue it ends home.
+#[test]
+fn continue_reads_no_first_route_and_ends_home() {
+    let app = TestApp::new(100, 30);
+    let memory = Memory::new(routes());
+    let route = support::session_route("ses_missing");
+    let deps = Deps { route, continue_: true, events: true, ..support::deps(Arc::new(memory.clone())) };
+    let tui = opencode_tui::mount_with(&app, deps, Args::default());
+    assert!(app.wait_until(support::WAIT, || *tui.route() == Route::Home && app.text().contains("Demo Model")));
+    let read = memory.requests().into_iter().any(|logged| logged.path.contains("ses_missing"));
+    assert!(!read, "{:?}", memory.requests().iter().map(|logged| logged.path.clone()).collect::<Vec<_>>());
+}

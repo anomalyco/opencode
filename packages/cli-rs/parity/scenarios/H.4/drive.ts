@@ -11,6 +11,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
 import { Frontend, Handshake } from "@opencode/protocol/simulation"
+import { Terminal } from "@opencode/protocol/simulation/terminal"
 import { buildRust, command, parityRoot, sandbox, type Side } from "../../cli/client"
 import { connectDrive } from "../../sim/drive"
 
@@ -39,14 +40,14 @@ const steps: Step[] = [
     result: Handshake.Response,
   },
   { method: "ui.matches", params: { text: "ctrl+p commands" }, result: Frontend.Matches, until: true },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "home" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "home" },
   { method: "ui.type", params: { text: "hello drive" }, result: Frontend.State },
   { method: "ui.matches", params: { text: "hello drive" }, result: Frontend.Matches },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "typed" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "typed" },
   // The simulated server has no provider, so both clients answer a submit with the integration dialog.
   { method: "ui.enter", result: Frontend.State },
   { method: "ui.matches", params: { text: "Popular" }, result: Frontend.Matches, until: true },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "submitted" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "submitted" },
   { method: "ui.press", params: { key: "escape" }, result: Frontend.State },
   { method: "ui.press", params: { key: "backspace" }, result: Frontend.State },
   { method: "ui.press", params: { key: "a", modifiers: { ctrl: true } }, result: Frontend.State },
@@ -55,7 +56,7 @@ const steps: Step[] = [
   { method: "ui.mouse", params: { action: "scroll", x: 10, y: 5, direction: "down" }, result: Frontend.State },
   { method: "ui.mouse", params: { action: "move", x: 100, y: 5 } },
   { method: "ui.resize", params: { cols: 90, rows: 28 }, result: Frontend.State },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "edited-resized" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "edited-resized" },
   // TS lists its renderables; the Rust TUI has no renderable numbers and lists none (`T14a-drive-capabilities`).
   { method: "ui.state", result: Frontend.State },
 ]
@@ -137,7 +138,7 @@ async function drive(side: Side, server: string) {
   )
   const drive = await connectDrive(endpoint, side)
   const call = drive.call
-  const captures: Record<string, Frontend.CapturedFrame> = {}
+  const captures: Record<string, Terminal.CapturedFrame> = {}
   const outcomes: unknown[] = []
   for (const step of steps) {
     console.error(`${side} ${step.method} ${JSON.stringify(step.params ?? {})}`)
@@ -153,7 +154,7 @@ async function drive(side: Side, server: string) {
     }
     if (!step.result) throw new Error(`${side} ${step.method}: expected an error, got a result`)
     const decoded = Schema.decodeUnknownSync(step.result)(response.result)
-    if (step.capture) captures[step.capture] = decoded as Frontend.CapturedFrame
+    if (step.capture) captures[step.capture] = decoded as Terminal.CapturedFrame
     outcomes.push(summary(step.method, decoded))
   }
   drive.close()
@@ -166,7 +167,7 @@ async function drive(side: Side, server: string) {
 function summary(method: string, decoded: unknown) {
   if (method === "simulation.handshake") return { capabilities: (decoded as Handshake.Response).capabilities }
   if (method === "ui.capture") {
-    const frame = decoded as Frontend.CapturedFrame
+    const frame = decoded as Terminal.CapturedFrame
     return { cols: frame.cols, rows: frame.rows, cursor: frame.cursor }
   }
   if (method === "ui.matches") return decoded
@@ -174,7 +175,7 @@ function summary(method: string, decoded: unknown) {
   return { editor: state.focused.editor, elements: state.elements.length }
 }
 
-function text(frame: Frontend.CapturedFrame) {
+function text(frame: Terminal.CapturedFrame) {
   return frame.lines
     .map((line) =>
       line.spans
@@ -186,8 +187,8 @@ function text(frame: Frontend.CapturedFrame) {
 }
 
 // Cells that differ in text, colors, or attributes, and the rows with a text difference.
-function compare(ts: Frontend.CapturedFrame, rs: Frontend.CapturedFrame) {
-  const cells = (frame: Frontend.CapturedFrame) =>
+function compare(ts: Terminal.CapturedFrame, rs: Terminal.CapturedFrame) {
+  const cells = (frame: Terminal.CapturedFrame) =>
     frame.lines.map((line) =>
       line.spans.flatMap((span) => {
         const chars = [...span.text]

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use opencode_plugin::node::Fences;
-use opencode_ui::markdown::CodeBlockRenderers;
-use opencode_ui::theme::{Catalog, Theme, ThemeMode};
+use opencode_tui_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::Value;
@@ -125,7 +125,10 @@ fn markdown(app: &TestApp, theme: &Theme, streaming: bool) -> Markdown {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::default());
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
     for render in setup.inline_math() {
@@ -134,8 +137,8 @@ fn markdown(app: &TestApp, theme: &Theme, streaming: bool) -> Markdown {
             Some(render(&Dark, tex)?.iter().map(|span| opencode_plugin::node::styled(&theme, span, None)).collect())
         }));
     }
-    let syntax = opencode_ui::code::syntax_theme(theme);
-    opencode_ui::markdown::view(app, theme, &syntax, &renderers, true, streaming)
+    let syntax = opencode_tui_ui::code::syntax_theme(theme);
+    opencode_tui_ui::markdown::view(app, theme, &syntax, &renderers, true, streaming)
 }
 
 /// The radical and matrix layouts have known differences, and TS draws two blank rows above a formula after a block
@@ -176,7 +179,7 @@ fn markdown_math_renders() {
         ("Energy is $E=mc^2$ here.", "Energy is E = mc² here."),
         ("Then \\(\\alpha \\le \\frac{1}{2}\\) holds.", "Then α ≤ 1/2 holds."),
         ("A root $\\sqrt{x+1}$, a sum $\\sum_{i=1}^n i$.", "A root √(x + 1), a sum ∑ⁿᵢ₌₁ i."),
-        ("Broken $\\frac{1}{x$ here.", "Broken \\frac{1}{x here."),
+        ("Broken $\\frac{1}{x$ here.", "Broken $\\frac{1}{x$ here."),
         ("cost \\$5 and $x^2$ now", "cost $5 and x² now"),
         ("Text $x \\$ y$ after", "Text x$y after"),
         ("an $open formula", "an $open formula"),
@@ -215,7 +218,8 @@ fn streaming_inline_math_shows_once_closed() {
         assert!(frame.contains("Energy E = mc² now"), "{frame}");
     }
     assert!(frames[4].contains("and $x^"), "{}", frames[4]);
-    assert!(frames[5].contains("and x^ too"), "{}", frames[5]);
+    // TeX that does not render keeps its delimiters, as in TS.
+    assert!(frames[5].contains("and $x^$ too"), "{}", frames[5]);
 }
 
 fn stream(chunks: &[&str], stop: bool) -> Vec<String> {
@@ -309,12 +313,15 @@ fn removed_streaming_fences_leave_nothing_kept() {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::new(Some(gone.clone())));
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
-    let syntax = opencode_ui::code::syntax_theme(&theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(&theme);
     for _ in 0..5 {
-        let view = opencode_ui::markdown::view(&app, &theme, &syntax, &renderers, true, true);
+        let view = opencode_tui_ui::markdown::view(&app, &theme, &syntax, &renderers, true, true);
         app.root().add(&view);
         view.append("```latex\nx^2");
         app.render();
@@ -548,4 +555,26 @@ fn sources_layouts_and_nesting_are_bounded() {
         .spawn(move || sources.iter().map(|source| crate::parse::parse(source).is_err()).collect::<Vec<_>>());
     assert_eq!(parsed.unwrap().join().unwrap(), [true; 6]);
     assert_eq!(crate::render(&format!("{}x{}", "{".repeat(255), "}".repeat(255))).unwrap().to_string(), "x");
+}
+
+#[test]
+fn accepts_the_control_space_in_strict_mode() {
+    use crate::parse::{Node, Role};
+    let expected = Node::Row(vec![
+        Node::Symbol { value: "a".into(), role: Some(Role::Ordinary) },
+        Node::Space(1),
+        Node::Symbol { value: "b".into(), role: Some(Role::Ordinary) },
+    ]);
+    assert_eq!(crate::parse::parse(r"a\ b").unwrap(), expected);
+    assert!(crate::parse::parse(r"\forall \varepsilon>0\ \exists K\in\mathbb{N}").is_ok());
+    for whitespace in ["\n", "\t", "\r\n"] {
+        assert_eq!(crate::parse::parse(&format!("a\\{whitespace}b")).unwrap(), expected, "{whitespace:?}");
+    }
+}
+
+/// A formula that parses but draws nothing shows its source, which Find counts.
+#[test]
+fn blank_formula_does_not_draw() {
+    assert!(crate::draws(r"\frac{a}{b}"));
+    assert!(!crate::draws(r"\quad"));
 }

@@ -4,8 +4,8 @@ use opencode_api::generated::{
     FormAnswer, FormBooleanField, FormExternalField, FormField, FormMultiselectField, FormStringField, FormValue,
     FormWhenOp, FormWhenValue,
 };
-use opencode_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
-use opencode_ui::prompt::{PromptProps, prompt};
+use opencode_tui_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
+use opencode_tui_ui::prompt::{PromptProps, prompt};
 
 use crate::local::Local;
 use crate::prelude::*;
@@ -459,7 +459,7 @@ fn string_choice(local: &Local, title: String, string: FormStringField, resolve:
         let theme = &cx.theme;
         let height = (count + rows.iter().filter(|row| row.description.is_some()).count())
             .min((usize::from(app.size().1) / 2).saturating_sub(6).max(3));
-        let list = ScrollBox::new(app).scrollbars(false).content_gap(1);
+        let list = cx.scroll_box().scrollbars(false).content_gap(1);
         list.height(height as u32);
         let focused = theme.text.formfield.focused;
         let textarea = Textarea::new(app)

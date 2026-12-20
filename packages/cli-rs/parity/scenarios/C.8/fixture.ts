@@ -6,6 +6,7 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { command, type Side } from "../../cli/client"
+import { defineCli } from "../../cli/run"
 import type { Route } from "../../lib/fake-server"
 
 export const env = { OPENCODE_CHANNEL: "local", OPENCODE_TS_BIN: "/nonexistent/opencode-ts" }
@@ -36,6 +37,15 @@ export function info(urls: string[]): Route {
 }
 
 export const pairRoute: Route = { method: "POST", path: "/api/pair", json: { code: "PAIRCODE42", expires_in: 600 } }
+
+export const registered = (steps: string[][], routes: Route[]) =>
+  defineCli({
+    args: [],
+    command: script(steps),
+    env,
+    server: { version: false, routes: [info(["http://127.0.0.1:4096"]), ...routes] },
+    setup: register,
+  })
 
 // Several commands in one shell, each followed by its exit code, then the config file, so a case compares what the
 // edits wrote.

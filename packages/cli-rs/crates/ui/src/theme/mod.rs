@@ -18,14 +18,14 @@ use opentui::style::Color;
 pub use opentui::theme::ThemeMode;
 
 pub use catalog::{Catalog, Loaded, ThemeSource, is_theme_source};
-pub(crate) use color::contrast;
+pub(crate) use color::{Oklch, contrast, linear_to_srgb, oklab_to_linear, srgb_to_linear, to_oklch};
 pub use color::{from_hex, tint};
 pub use discovery::{config_directories, discover};
 pub use state::{Effect, ModeSetting, ThemeError, ThemeState, ThemeStateOptions};
 pub use system::{TerminalColors, generate_system, terminal_mode};
 pub use tokens::{
-    ActionStates, Actions, Background, Base, Diff, DiffBackground, DiffLineNumber, DiffPair, DiffText, Feedback,
-    Markdown, Raised, Stateful, Syntax, Text, TextFeedback, Tokens,
+    ActionStates, Actions, Background, Base, Diff, DiffBackground, DiffLineNumber, DiffPair, DiffText, Feedback, Find,
+    FindBackground, FindText, Markdown, Raised, Stateful, Syntax, Text, TextFeedback, Tokens,
 };
 
 /// The hue steps, lightest role first: index 0 is step 100.

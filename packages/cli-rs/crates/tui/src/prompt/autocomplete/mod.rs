@@ -1,22 +1,24 @@
 //! Slash-command, mention, file, and directory completion for the prompt.
 
 pub mod cd;
-pub use opencode_ui::prompt_input::parse;
+pub use opencode_tui_ui::prompt_input::parse;
 pub mod parts;
+pub(crate) mod reference;
 
 use opencode_api::generated::{
-    AgentInfoMode, FileFindInput, FileListInput, FileSystemEntryType, LocationQueryInput, ReferenceSource,
+    AgentInfoMode, FileFindInput, FileListInput, FileSystemEntry, FileSystemEntryType, LocationQueryInput,
+    ReferenceSource,
 };
 use opencode_api::js::locale_compare;
 use opencode_local::jsonl::{self, Frecency};
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_store::location::{Catalog, Location};
-use opencode_ui::dialog::FocusId;
-use opencode_ui::fuzzy;
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input;
-use opencode_ui::select::{move_wrap, truncate, truncate_middle};
+use opencode_tui_ui::dialog::FocusId;
+use opencode_tui_ui::fuzzy;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input;
+use opencode_tui_ui::select::{move_wrap, truncate, truncate_middle};
 use opentui::app::{AppProxy, ProxyError};
 use opentui::input::{MouseButton, MouseEventKind};
 use std::cell::OnceCell;
@@ -27,6 +29,7 @@ use unicode_width::UnicodeWidthStr;
 
 use self::parse::DirectorySearch;
 use self::parts::Kind;
+use self::reference::Match;
 use crate::prelude::*;
 use crate::prompt::editor::Inner;
 
@@ -245,6 +248,8 @@ struct Destructive {
 #[derive(Clone, Debug)]
 struct Item {
     display: String,
+    /// A slash command's other names: they match a search, and the row shows the one it names.
+    aliases: Vec<String>,
     value: Option<String>,
     description: Option<String>,
     is_directory: bool,
@@ -260,6 +265,7 @@ impl Item {
     fn new(display: impl Into<String>, action: Action) -> Self {
         Self {
             display: display.into(),
+            aliases: Vec::new(),
             value: None,
             description: None,
             is_directory: false,
@@ -273,19 +279,57 @@ impl Item {
     }
 }
 
-/// The last file or directory search that finished, for the mode it ran in.
+/// A file an `@` search found: the server path its URI names and the path its mention shows.
+#[derive(Clone, Debug)]
+struct Entry {
+    is_directory: bool,
+    server: String,
+    shown: String,
+}
+
+/// The alias and path of the reference a nested `@alias/…` search lists inside.
+type Scope = Option<(String, String)>;
+
+/// The last file or directory search that finished, for the mode, query and reference scope it ran in.
 #[derive(Clone, Debug, Default)]
 struct Results {
+    /// The directory picker's rows.
     items: Vec<Item>,
+    /// The files an `@` search found, made into rows with the line range typed now.
+    entries: Vec<Entry>,
     failed: bool,
     mode: Option<Mode>,
     query: String,
     resolved: bool,
+    /// The location the search ran in.
+    directory: String,
+    scope: Scope,
+}
+
+impl Results {
+    /// Whether these results answer `search`: only one in the same location does, and inside a reference only the
+    /// same query's, so a listing never shows, or is picked, while another location's or directory's loads.
+    fn answers(&self, search: &Search) -> bool {
+        self.mode == Some(search.mode)
+            && self.directory == search.directory
+            && self.scope == search.scope
+            && (search.scope.is_none() || self.query == search.query)
+    }
+}
+
+/// A file or directory search: the query without its line range, in a location and, for `@alias/…`, inside a
+/// reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Search {
+    mode: Mode,
+    query: String,
+    directory: String,
+    scope: Scope,
 }
 
 pub struct Autocomplete(Rc<State>);
 
-type Requested = Option<(Mode, String, String)>;
+type Requested = Option<Search>;
 
 pub struct Open {
     mode: Mode,
@@ -314,6 +358,8 @@ struct State {
     /// Last search requested for this open popup.
     requested: RefCell<Requested>,
     loading: Cell<bool>,
+    /// Whether the search the popup shows failed.
+    failed: Cell<bool>,
     generation: Cell<u64>,
     /// Set while a pick edits the prompt; its input is handled once the pick is done.
     editing: Cell<bool>,
@@ -370,6 +416,7 @@ pub fn mount(tui: &Tui, prompt: &Rc<Inner>, anchor: &View) -> Autocomplete {
         results: RefCell::default(),
         requested: RefCell::default(),
         loading: Cell::new(false),
+        failed: Cell::new(false),
         generation: Cell::new(0),
         editing: Cell::new(false),
         options: RefCell::default(),
@@ -535,7 +582,7 @@ impl State {
             parts::replace(&prompt.textarea, self.index.get(), cursor, "");
         }
         self.confirming.replace(None);
-        self.requested.replace(None);
+        self.forget();
         self.visible.set(None);
         self.mode.take();
         if let Some(tui) = self.tui.upgrade() {
@@ -544,8 +591,21 @@ impl State {
             }
             tui.keymap.sync_mode();
         }
+        for child in self.list.children() {
+            child.detach();
+        }
+        self.options.borrow_mut().clear();
         self.popup.visible(false);
         self.request_redraw();
+    }
+
+    /// Drops the search in flight and the input it ran for, as a resource whose source goes away: its answer never
+    /// lands, and the same input searches again.
+    fn forget(&self) {
+        if self.requested.take().is_some() {
+            self.generation.set(self.generation.get() + 1);
+            self.loading.set(false);
+        }
     }
 
     /// Track the prompt's anchor while the popup is open, including the first layout after remount.
@@ -593,50 +653,50 @@ impl State {
             self.confirming.replace(None);
         }
         let location = prompt.location(&tui);
-        if mode != Mode::Command && self.reference_match(&tui, &location, mode).is_none() {
-            self.fetch(&tui, mode, &search, &location);
+        let matched = self.reference_match(&tui, &location, mode, &search);
+        // Commands search no files. A bare alias is its own row; `alias/…` lists inside the reference.
+        let query = match &matched {
+            _ if mode == Mode::Command => None,
+            None => Some((reference::mention_search_base(&search).to_owned(), None)),
+            Some(matched) => {
+                let scope = Some((matched.alias.clone(), matched.path.clone()));
+                matched.subquery.clone().map(|subquery| (subquery, scope))
+            }
+        };
+        let key = query.map(|(query, scope)| Search { mode, query, directory: location.directory.clone(), scope });
+        match &key {
+            Some(key) => self.fetch(&tui, key),
+            // `@home/` → `@home` → `@home/` lists again, and retries a failed listing.
+            None => self.forget(),
         }
-        let options = self.compute(&tui, &prompt, &location, mode, &search);
+        let results = self.results.borrow().clone();
+        let results = if key.is_some_and(|key| results.answers(&key)) { results } else { Results::default() };
+        self.failed.set(results.failed);
+        let options = self.compute(&tui, &prompt, &location, mode, matched.as_ref(), results);
         self.selected.set(self.selected.get().min(options.len().saturating_sub(1)));
         *self.options.borrow_mut() = options;
         self.render(&tui);
     }
 
-    fn reference_match(&self, tui: &Tui, location: &Location, mode: Mode) -> Option<String> {
+    fn reference_match(&self, tui: &Tui, location: &Location, mode: Mode, search: &str) -> Option<Match> {
         if mode != Mode::Reference {
             return None;
         }
-        let search = self.search.borrow().clone();
-        let base = parse::file_line_range(&search).0;
-        let alias = base.split('/').next().unwrap_or_default().to_owned();
-        tui.data.read(|state| {
-            state
-                .location(Some(location))?
-                .reference
-                .as_ref()?
-                .iter()
-                .find(|reference| reference.hidden != Some(true) && reference.name == alias)
-                .map(|reference| reference.name.clone())
-        })
+        tui.data.read(|state| reference::match_query(search, state.location(Some(location))?.reference.as_ref()?))
     }
 
     /// Start a search unless this popup already requested the same input.
-    fn fetch(&self, tui: &Tui, mode: Mode, search: &str, location: &Location) {
-        let key = (mode, search.to_owned(), location.directory.clone());
-        if self.requested.borrow().as_ref() == Some(&key) {
+    fn fetch(&self, tui: &Tui, search: &Search) {
+        if self.requested.borrow().as_ref() == Some(search) {
             return;
         }
-        self.requested.replace(Some(key));
+        self.requested.replace(Some(search.clone()));
         self.loading.set(true);
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         let client = tui.data.client().clone();
-        let base = parse::file_line_range(search).0.to_owned();
-        let range = parse::file_line_range(search).1;
-        let query = search.to_owned();
-        let directory = location.directory.clone();
-        let home = home();
         let width = self.content_width(tui);
+        let key = search.clone();
         let finish = bind!(self.prompt, |prompt, results: Option<Results>| {
             let Some(complete) = prompt.autocomplete.get() else { return };
             let state = &complete.0;
@@ -644,61 +704,103 @@ impl State {
                 return;
             }
             state.loading.set(false);
+            let previous = state.results.borrow().clone();
             let next = match results {
                 Some(results) => results,
-                None => {
-                    let previous = state.results.borrow().clone();
-                    if previous.mode == Some(mode) {
-                        Results { failed: true, ..previous }
-                    } else {
-                        Results { failed: true, mode: Some(mode), query: query.clone(), ..Results::default() }
-                    }
+                // A directory search that fails keeps the rows the same query listed.
+                None if key.mode == Mode::Directory && previous.answers(&key) && previous.query == key.query => {
+                    Results { failed: true, ..previous }
                 }
+                None => Results {
+                    failed: true,
+                    mode: Some(key.mode),
+                    query: key.query.clone(),
+                    directory: key.directory.clone(),
+                    scope: key.scope.clone(),
+                    ..Results::default()
+                },
             };
             state.results.replace(next);
             state.refresh();
         });
-        let request_location = Some(LocationQueryInput { directory: Some(directory.clone()) });
-        let query_for_results = search.to_owned();
-        if mode == Mode::Directory {
-            let search = parse::directory_search(Flavor::NATIVE, &base, &directory, &home);
-            let input = FileListInput { location: request_location, path: Some(search.directory.clone()) };
+        let location = Some(LocationQueryInput { directory: Some(search.directory.clone()) });
+        if search.mode == Mode::Directory {
+            let listing = parse::directory_search(Flavor::NATIVE, &search.query, &search.directory, &home());
+            let input = FileListInput { location, path: Some(listing.directory.clone()) };
+            let (query, directory) = (search.query.clone(), search.directory.clone());
             tui.app.spawn(async move { client.file_list(&input).await }, move |_, result| {
                 finish(result.ok().map(|output| Results {
-                    items: directory_items(&base, &search, output, width),
-                    failed: false,
+                    items: directory_items(&query, &listing, output, width),
                     mode: Some(Mode::Directory),
-                    query: query_for_results,
+                    query,
                     resolved: true,
+                    directory,
+                    ..Results::default()
                 }))
             });
             return;
         }
+        let found = {
+            let search = search.clone();
+            move |entries| Results {
+                entries,
+                mode: Some(Mode::Reference),
+                query: search.query,
+                resolved: true,
+                directory: search.directory,
+                scope: search.scope,
+                ..Results::default()
+            }
+        };
+        if let Some((alias, root)) = search.scope.clone() {
+            let list = move |path: String| {
+                let input = FileListInput { location: location.clone(), path: Some(path) };
+                let client = client.clone();
+                async move { client.file_list(&input).await }
+            };
+            let walk = {
+                let (directory, root, subquery) = (search.directory.clone(), root.clone(), search.query.clone());
+                async move { reference::list_entries(list, &directory, &root, &subquery, 20).await }
+            };
+            tui.app.spawn(walk, move |_, listed| {
+                let entry = |entry: FileSystemEntry| {
+                    let is_directory = entry.r#type == FileSystemEntryType::Directory;
+                    let (shown, server) = reference::resolve_file(&root, &alias, &entry.path.0, is_directory)?;
+                    Some(Entry { is_directory, server, shown })
+                };
+                finish(listed.map(|listed| found(listed.into_iter().filter_map(entry).collect())))
+            });
+            return;
+        }
+        let directory = search.directory.clone();
         let input =
-            FileFindInput { location: request_location, query: base, limit: Some(20), ..FileFindInput::default() };
+            FileFindInput { location, query: search.query.clone(), limit: Some(20), ..FileFindInput::default() };
         tui.app.spawn(async move { client.file_find(&input).await }, move |_, result| {
             finish(result.ok().map(|output| {
-                let root = output.location.directory.0.clone();
-                Results {
-                    items: output
-                        .data
-                        .iter()
-                        .map(|entry| file_item(&root, &entry.path.0, &entry.r#type, range, width))
-                        .collect(),
-                    failed: false,
-                    mode: Some(Mode::Reference),
-                    query: query_for_results,
-                    resolved: true,
-                }
+                let root = match output.location.directory.0.as_str() {
+                    "" => directory.as_str(),
+                    root => root,
+                };
+                let entry = |entry: &FileSystemEntry| Entry {
+                    is_directory: entry.r#type == FileSystemEntryType::Directory,
+                    server: reference::join_server_path(root, &entry.path.0),
+                    shown: entry.path.0.clone(),
+                };
+                found(output.data.iter().map(entry).collect())
             }))
         });
     }
 
-    fn compute(&self, tui: &Tui, prompt: &Inner, location: &Location, mode: Mode, search: &str) -> Vec<Item> {
-        let results = {
-            let results = self.results.borrow();
-            if results.mode == Some(mode) { results.clone() } else { Results::default() }
-        };
+    fn compute(
+        &self,
+        tui: &Tui,
+        prompt: &Inner,
+        location: &Location,
+        mode: Mode,
+        matched: Option<&Match>,
+        results: Results,
+    ) -> Vec<Item> {
+        let search = self.search.borrow().clone();
         let width = self.content_width(tui);
         if mode == Mode::Directory {
             let supplemental: Vec<Item> = if results.resolved && results.query.is_empty() {
@@ -712,11 +814,20 @@ impl State {
                 .chain(results.items.into_iter().filter(|item| !seen.contains(&item.absolute)))
                 .collect();
         }
+        let range = parse::file_line_range(&search).1;
+        let files: Vec<Item> = match mode {
+            Mode::Reference => results.entries.iter().map(|entry| file_item(entry, range, width)).collect(),
+            _ => Vec::new(),
+        };
         let references = reference_items(tui, location);
-        if let Some(name) = self.reference_match(tui, location, mode) {
-            return references.into_iter().filter(|item| item.display == format!("@{name}")).collect();
+        match matched {
+            Some(matched) if matched.subquery.is_some() => return files,
+            Some(matched) => {
+                let display = format!("@{}", matched.alias);
+                return references.into_iter().filter(|item| item.display == display).collect();
+            }
+            None => {}
         }
-        let files = if mode == Mode::Reference { results.items } else { Vec::new() };
         let others: Vec<Item> = match mode {
             Mode::Reference => {
                 skill_items(tui, location).into_iter().chain(references).chain(agent_items(tui, location)).collect()
@@ -728,13 +839,22 @@ impl State {
             return others.into_iter().chain(files).collect();
         }
         let complete = &tui.prompt.complete;
-        let targets: Vec<(&str, Option<&str>)> = others
+        let targets: Vec<Target> = others
             .iter()
-            .map(|item| (item.value.as_deref().unwrap_or(&item.display), item.description.as_deref()))
+            .map(|item| {
+                let shown = item.value.as_deref().unwrap_or(&item.display);
+                (shown, item.description.as_deref(), item.aliases.as_slice())
+            })
             .collect();
-        rank(mode, search, &targets, |index| others[index].path.as_deref().map_or(0.0, |path| complete.score(path)))
+        rank(mode, &search, &targets, |index| others[index].path.as_deref().map_or(0.0, |path| complete.score(path)))
             .into_iter()
-            .map(|index| others[index].clone())
+            .map(|index| {
+                let mut item = others[index].clone();
+                if let Some(alias) = matched_alias(&item.display, &item.aliases, &search) {
+                    item.display = pad_end(format!("/{alias}"), item.display.encode_utf16().count());
+                }
+                item
+            })
             .chain(files)
             .take(ROWS)
             .collect()
@@ -866,10 +986,12 @@ impl State {
         let shown = item.value.as_deref().unwrap_or(&item.display).trim_end();
         let path = shown.strip_prefix('@').unwrap_or(shown);
         let cursor = textarea.cursor_offset();
-        let text = if self.visible.get() == Some(Mode::Directory) {
-            if path.ends_with('/') { path.to_owned() } else { format!("{path}/") }
-        } else {
-            format!("@{path}/")
+        let text = match self.visible.get() {
+            Some(Mode::Directory) if path.ends_with('/') => path.to_owned(),
+            Some(Mode::Directory) => format!("{path}/"),
+            // A listed directory ends in `/` already; one from a Windows server may end in `\` instead.
+            _ if path.ends_with('/') => format!("@{path}"),
+            _ => format!("@{}/", path.strip_suffix('\\').unwrap_or(path)),
         };
         parts::replace(textarea, self.index.get(), cursor, &text);
         self.selected.set(0);
@@ -922,8 +1044,7 @@ impl State {
         let row_bg = theme.background.raised.high;
         let options = self.options.borrow();
         if options.is_empty() {
-            let results = self.results.borrow();
-            let failed = results.mode == Some(mode) && results.failed;
+            let failed = self.failed.get();
             let loading = self.loading.get();
             let message = match mode {
                 Mode::Command => "No matching commands",
@@ -1019,29 +1140,36 @@ impl State {
     }
 }
 
-/// The fuzzy order of options shown as `targets` (their value or display, and description) for `search`,
-/// at most ten (`fuzzysort.go` in the `options` memo). Prefix matches score double, and frecency raises a
-/// path's score.
-fn rank(mode: Mode, search: &str, targets: &[(&str, Option<&str>)], frecency: impl Fn(usize) -> f64) -> Vec<usize> {
+/// An option as [`rank`] reads it: its value or display, its description, and its aliases.
+type Target<'a> = (&'a str, Option<&'a str>, &'a [String]);
+
+/// The fuzzy order of the options `targets` for `search`, at most ten (`fuzzysort.go` in the `options` memo).
+/// Prefix matches score double, and frecency raises a path's score.
+fn rank(mode: Mode, search: &str, targets: &[Target], frecency: impl Fn(usize) -> f64) -> Vec<usize> {
     let prefix = match mode {
         Mode::Reference => "@",
         Mode::Command => "/",
         Mode::Directory => "",
     };
     let starts = format!("{prefix}{search}");
-    let keys: Vec<&str> = targets.iter().map(|(key, _)| parse::file_line_range(key.trim_end()).0).collect();
+    let keys: Vec<(&str, String)> =
+        targets.iter().map(|(key, _, aliases)| (parse::file_line_range(key.trim_end()).0, aliases.join(" "))).collect();
     // Descriptions count for slash commands only; for `@` they surfaced unrelated items.
-    let fields: Vec<[Option<&str>; 2]> = targets
+    let fields: Vec<[Option<&str>; 3]> = targets
         .iter()
         .zip(&keys)
-        .map(|((_, description), key)| [Some(*key), description.filter(|_| mode == Mode::Command)])
+        .map(|((_, description, _), (key, aliases))| {
+            [Some(*key), description.filter(|_| mode == Mode::Command), Some(aliases.as_str())]
+        })
         .collect();
     fuzzy::go_scored(
         parse::file_line_range(search).0,
         &fields,
         |fields| *fields,
         |_, score, index| {
-            let bonus = if keys[index].starts_with(&starts) { 2.0 } else { 1.0 };
+            let (shown, _, aliases) = targets[index];
+            let named = keys[index].0.starts_with(&starts) || matched_alias(shown, aliases, search).is_some();
+            let bonus = if named { 2.0 } else { 1.0 };
             score * bonus * (1.0 + frecency(index))
         },
         if mode == Mode::Reference { 0.5 } else { 0.0 },
@@ -1049,11 +1177,27 @@ fn rank(mode: Mode, search: &str, targets: &[(&str, Option<&str>)], frecency: im
     )
 }
 
+/// The alias `search` names when it does not name the command itself, so `/quit` lists `/quit`, not `/exit`.
+fn matched_alias<'a>(display: &str, aliases: &'a [String], search: &str) -> Option<&'a String> {
+    if display.strip_prefix('/').is_some_and(|name| name.starts_with(search)) {
+        return None;
+    }
+    let named = aliases.iter().find(|alias| *alias == search);
+    named.or_else(|| aliases.iter().find(|alias| alias.starts_with(search)))
+}
+
+/// `padEnd`: `text` with spaces up to `width` UTF-16 units.
+fn pad_end(mut text: String, width: usize) -> String {
+    let pad = width.saturating_sub(text.encode_utf16().count());
+    text.push_str(&" ".repeat(pad));
+    text
+}
+
 fn split_border() -> [char; 11] {
     [' ', ' ', ' ', ' ', ' ', '┃', ' ', ' ', ' ', ' ', ' ']
 }
 
-fn rail(app: &App, theme: &opencode_ui::theme::Theme, color: Option<Color>, row: &View) -> View {
+fn rail(app: &App, theme: &opencode_tui_ui::theme::Theme, color: Option<Color>, row: &View) -> View {
     View::new(app)
         .row()
         .child(&Text::new(app, "┃").width(1).shrink(0.0).fg(color.unwrap_or(theme.border.base)))
@@ -1118,17 +1262,12 @@ fn command_items(tui: &Tui, location: &Location) -> Vec<Item> {
         .keymap
         .commands()
         .into_iter()
-        .flat_map(|command| {
-            let Some(slash) = command.slash.clone() else { return Vec::new() };
-            let description = command.description.clone().or(command.title.clone());
-            std::iter::once(slash.name.clone())
-                .chain(slash.aliases.clone())
-                .map(|name| {
-                    let action =
-                        if slash.arguments { Action::Slash(name.clone()) } else { Action::Run(command.id.clone()) };
-                    Item { description: description.clone(), ..Item::new(format!("/{name}"), action) }
-                })
-                .collect()
+        .filter_map(|command| {
+            let slash = command.slash?;
+            let display = format!("/{}", slash.name);
+            let action = if slash.arguments { Action::Slash(slash.name) } else { Action::Run(command.id) };
+            let description = command.description.or(command.title);
+            Some(Item { aliases: slash.aliases, description, ..Item::new(display, action) })
         })
         .collect();
     let server =
@@ -1139,13 +1278,14 @@ fn command_items(tui: &Tui, location: &Location) -> Vec<Item> {
         ..Item::new(format!("/{}", command.name), Action::Slash(command.name.clone()))
     }));
     items.sort_by(|a, b| locale_compare(&a.display, &b.display));
-    let max = items.iter().map(|item| item.display.encode_utf16().count()).max().unwrap_or(0);
-    if max == 0 {
-        return items;
-    }
+    // Pad for aliases too, since a row shows the alias the search matched.
+    let names = |item: &Item| {
+        let aliases = item.aliases.iter().map(|alias| alias.encode_utf16().count() + 1).max().unwrap_or(0);
+        aliases.max(item.display.encode_utf16().count())
+    };
+    let max = items.iter().map(names).max().unwrap_or(0);
     for item in &mut items {
-        let pad = max + 2 - item.display.encode_utf16().count();
-        item.display.push_str(&" ".repeat(pad));
+        item.display = pad_end(std::mem::take(&mut item.display), max + 2);
     }
     items
 }
@@ -1207,6 +1347,7 @@ fn reference_items(tui: &Tui, location: &Location) -> Vec<Item> {
             };
             Item {
                 description: Some(format!(" {source}")),
+                is_directory: true,
                 label: Some("reference"),
                 ..Item::new(
                     format!("@{}", reference.name),
@@ -1214,7 +1355,7 @@ fn reference_items(tui: &Tui, location: &Location) -> Vec<Item> {
                         text: reference.name.clone(),
                         kind: Kind::File,
                         part: json!({
-                            "uri": parse::file_url(Flavor::NATIVE, &reference.path.0),
+                            "uri": reference::server_file_url(&reference.path.0),
                             "name": reference.name,
                         }),
                         visit: Some(reference.name.clone()),
@@ -1225,40 +1366,30 @@ fn reference_items(tui: &Tui, location: &Location) -> Vec<Item> {
         .collect()
 }
 
-fn file_item(
-    root: &str,
-    path: &str,
-    kind: &FileSystemEntryType,
-    range: Option<parse::LineRange>,
-    width: usize,
-) -> Item {
-    let is_directory = *kind == FileSystemEntryType::Directory;
-    let range = range.filter(|_| !is_directory);
-    let mut uri = parse::file_url(Flavor::NATIVE, &parse::resolve(Flavor::NATIVE, root, path));
-    let filename = match range {
+/// A found file's row, with the line range typed now unless it is a directory.
+fn file_item(entry: &Entry, range: Option<parse::LineRange>, width: usize) -> Item {
+    let mut uri = reference::server_file_url(&entry.server);
+    let filename = match range.filter(|_| !entry.is_directory) {
         Some(range) => {
             uri.push_str(&format!("?start={}", range.start));
             if let Some(end) = range.end {
                 uri.push_str(&format!("&end={end}"));
             }
-            match range.end {
-                Some(end) => format!("{path}#{}-{end}", range.start),
-                None => format!("{path}#{}", range.start),
-            }
+            format!("{}{}", entry.shown, range.suffix())
         }
-        None => path.to_owned(),
+        None => entry.shown.clone(),
     };
     Item {
         value: Some(filename.clone()),
-        is_directory,
-        path: Some(path.to_owned()),
+        is_directory: entry.is_directory,
+        path: Some(entry.shown.clone()),
         ..Item::new(
             truncate_middle(&filename, width),
             Action::Part {
                 text: filename.clone(),
                 kind: Kind::File,
                 part: json!({ "uri": uri, "name": filename }),
-                visit: Some(path.to_owned()),
+                visit: Some(entry.shown.clone()),
             },
         )
     }
@@ -1331,21 +1462,28 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../parity/fixtures/E.3/fuzzy.json");
         let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 28);
+        assert_eq!(cases.len(), 32);
         for case in cases {
             let (mode, key) = match case["mode"].as_str().unwrap() {
                 "command" => (Mode::Command, "command"),
                 _ => (Mode::Reference, "reference"),
             };
-            let targets: Vec<(&str, Option<&str>)> = fixture["corpus"][key]
+            let options: Vec<(&str, Option<&str>, Vec<String>)> = fixture["corpus"][key]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|option| (option["display"].as_str().unwrap(), option["description"].as_str()))
+                .map(|option| {
+                    let aliases = serde_json::from_value(option["aliases"].clone()).unwrap_or_default();
+                    (option["display"].as_str().unwrap(), option["description"].as_str(), aliases)
+                })
                 .collect();
+            let targets: Vec<Target> =
+                options.iter().map(|(display, text, names)| (*display, *text, &names[..])).collect();
             let query = case["query"].as_str().unwrap();
-            let expected: Vec<usize> = serde_json::from_value(case["results"].clone()).unwrap();
-            assert_eq!(rank(mode, query, &targets, |_| 0.0), expected, "{key} {query:?}");
+            let shown = |index: usize| (index, matched_alias(targets[index].0, targets[index].2, query).cloned());
+            let actual: Vec<_> = rank(mode, query, &targets, |_| 0.0).into_iter().map(shown).collect();
+            let expected: Vec<(usize, Option<String>)> = serde_json::from_value(case["results"].clone()).unwrap();
+            assert_eq!(actual, expected, "{key} {query:?}");
         }
     }
 

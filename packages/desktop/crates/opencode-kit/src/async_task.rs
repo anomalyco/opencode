@@ -1,0 +1,439 @@
+//! Cross-target async task primitives without Tokio or WebAssembly JSPI.
+//!
+//! On native targets, async tasks run on `rune_core::task`'s shared worker pool (and `Latest`'s
+//! 4-worker concurrency limiter) driven by [`block_on_fast`], which caches a thread-local
+//! `Thread::park`/`unpark` waker to avoid per-call heap allocation. On `wasm32`, tasks run on the
+//! browser's microtask queue via `wasm_bindgen_futures::spawn_local`, where `JsFuture`/`JsValue`
+//! are `!Send` so future bounds omit `+ Send`.
+
+#![forbid(unsafe_code)]
+
+use std::borrow::Cow;
+use std::future::Future;
+use std::ops::ControlFlow;
+use std::pin::Pin;
+use std::sync::mpsc::SendError;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use rune_core::Waker;
+
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+/// Heap-allocated pinned future (`+ Send` on native, `!Send`-compatible on `wasm32`).
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Heap-allocated pinned future (`+ Send` on native, `!Send`-compatible on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// Polls `fut` once synchronously with [`std::task::Waker::noop`], returning `Some(out)` when it
+/// completes immediately (such as adopting an already-settled browser prefetch) or `None` when it
+/// would suspend (dropping `fut`).
+pub fn try_block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let mut fut = std::pin::pin!(fut);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(out) => Some(out),
+        Poll::Pending => None,
+    }
+}
+
+/// Runs `fut` to completion on the current thread using a thread-local cached `park`/`unpark`
+/// waker (zero per-call heap allocation on the non-reentrant fast path).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
+    // Acquire `restore` before `fut` is pinned in the inner block so `fut` drops (including on
+    // unwind) before `Restore` returns the waker to `SIGNAL`.
+    let restore = native_signal::block_on_enter();
+    let mut out = None;
+    {
+        let mut fut = std::pin::pin!(fut);
+        let poll = std::pin::pin!(std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
+            Poll::Ready(value) => {
+                out = Some(value);
+                Poll::Ready(())
+            }
+            Poll::Pending => Poll::Pending,
+        }));
+        native_signal::block_on_dyn(&restore, poll);
+    }
+    let Some(value) = out else {
+        unreachable!("block_on_dyn completed without output");
+    };
+    value
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native_signal {
+    use std::cell::Cell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::Thread;
+
+    struct ThreadSignal {
+        thread: Thread,
+        notified: AtomicBool,
+    }
+
+    impl Wake for ThreadSignal {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.notified.store(true, Ordering::Release);
+            self.thread.unpark();
+        }
+    }
+
+    type Cached = (Arc<ThreadSignal>, Waker);
+
+    thread_local! {
+        static SIGNAL: Cell<Option<Cached>> = const { Cell::new(None) };
+    }
+
+    #[must_use]
+    pub(super) struct Restore(Option<Cached>);
+
+    impl Drop for Restore {
+        #[inline(never)]
+        fn drop(&mut self) {
+            if let Some(entry) = self.0.take() {
+                SIGNAL.try_with(|cell| drop(cell.replace(Some(entry)))).ok();
+            }
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn block_on_enter() -> Restore {
+        let cached = SIGNAL.try_with(Cell::take).ok().flatten().unwrap_or_else(|| {
+            let signal = Arc::new(ThreadSignal {
+                thread: std::thread::current(),
+                notified: AtomicBool::new(false),
+            });
+            let waker = Waker::from(Arc::clone(&signal));
+            (signal, waker)
+        });
+        Restore(Some(cached))
+    }
+
+    #[inline(never)]
+    pub(super) fn block_on_dyn(guard: &Restore, mut fut: Pin<&mut dyn Future<Output = ()>>) {
+        let Some((signal, waker)) = guard.0.as_ref() else {
+            unreachable!("Restore initialized with Some");
+        };
+        // Clear any stale notification once with Acquire ordering before entering the poll loop.
+        signal.notified.swap(false, Ordering::Acquire);
+        let mut cx = Context::from_waker(waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(()) => return,
+                Poll::Pending => {
+                    while !signal.notified.swap(false, Ordering::Acquire) {
+                        std::thread::park();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Spawns `fut` on `rune_core::task`'s shared foreground pool.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_async<'a, F>(name: impl Into<Cow<'a, str>>, fut: F) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    rune_core::task::spawn(name, move || block_on_fast(fut))
+}
+
+/// Spawns `fut` on the browser microtask executor via `wasm_bindgen_futures::spawn_local`.
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_async<'a, F>(name: impl Into<Cow<'a, str>>, fut: F) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + 'static,
+{
+    let _ = name;
+    web::spawn_boxed(Box::pin(fut));
+    Ok(())
+}
+
+/// Spawns background `fut` on `rune_core::task`'s shared background pool.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_async_background<'a, F>(name: impl Into<Cow<'a, str>>, fut: F) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    rune_core::task::spawn_background(name, move || block_on_fast(fut))
+}
+
+/// Spawns background `fut` on the browser microtask executor via `wasm_bindgen_futures::spawn_local`.
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_async_background<'a, F>(name: impl Into<Cow<'a, str>>, fut: F) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + 'static,
+{
+    let _ = name;
+    web::spawn_boxed(Box::pin(fut));
+    Ok(())
+}
+
+/// Spawns `fut` after `delay` on `rune_core::task`'s shared timer and worker pool.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_async_after<'a, F>(
+    name: impl Into<Cow<'a, str>>,
+    delay: Duration,
+    fut: F,
+) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    rune_core::task::spawn_after(name, delay, move || block_on_fast(fut))
+}
+
+/// Spawns `fut` after `delay` using [`sleep_async`] on `wasm_bindgen_futures::spawn_local`.
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_async_after<'a, F>(
+    name: impl Into<Cow<'a, str>>,
+    delay: Duration,
+    fut: F,
+) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + 'static,
+{
+    let _ = name;
+    web::spawn_after_boxed(delay, Box::pin(fut));
+    Ok(())
+}
+
+/// Suspends for `wait` (blocking the worker thread natively; cancellable `setTimeout` on `wasm32`).
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn sleep_async(wait: Duration) {
+    if !wait.is_zero() {
+        rune_core::task::sleep(wait);
+    }
+}
+
+/// Suspends for `wait` via a `window.setTimeout` promise, returning immediately if `wait` is zero
+/// or no `window` exists, and clearing the timeout handle if dropped early.
+#[cfg(target_arch = "wasm32")]
+pub async fn sleep_async(wait: Duration) {
+    if wait.is_zero() {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let mut handle = None;
+    let mut resolve_fn = None;
+    let ms = wait.as_millis().min(i32::MAX as u128) as i32;
+    let timer = js_sys::Promise::new(&mut |resolve, _| {
+        handle = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+            .ok();
+        if handle.is_none() {
+            resolve.call0(&wasm_bindgen::JsValue::NULL).ok();
+        } else {
+            resolve_fn = Some(resolve);
+        }
+    });
+    struct ClearTimeout {
+        window: web_sys::Window,
+        handle: Option<i32>,
+        resolve: Option<js_sys::Function>,
+    }
+    impl Drop for ClearTimeout {
+        fn drop(&mut self) {
+            if let Some(h) = self.handle.take() {
+                self.window.clear_timeout_with_handle(h);
+            }
+            // Settle the pending Promise on cancellation so `JsFuture` drops its `Rc` callbacks and waker.
+            if let Some(resolve) = self.resolve.take() {
+                resolve.call0(&wasm_bindgen::JsValue::NULL).ok();
+            }
+        }
+    }
+    let mut clear = ClearTimeout { window, handle, resolve: resolve_fn };
+    wasm_bindgen_futures::JsFuture::from(timer).await.ok();
+    clear.handle = None;
+    clear.resolve = None;
+}
+
+/// Sender for a serial async queue returned by [`async_queue`]. Dropping the last sender lets
+/// pending items finish draining.
+pub struct AsyncQueue<T> {
+    #[cfg(not(target_arch = "wasm32"))]
+    inner: rune_core::task::Queue<T>,
+    #[cfg(target_arch = "wasm32")]
+    inner: web::queue::Inner<T>,
+}
+
+impl<T> Clone for AsyncQueue<T> {
+    fn clone(&self) -> Self {
+        Self { inner: self.inner.clone() }
+    }
+}
+
+impl<T: Send + 'static> AsyncQueue<T> {
+    /// Enqueues `value` without waiting for earlier items. Returns `Err(SendError(value))` if the
+    /// queue's handler stopped or no worker could start its drain.
+    pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+        self.inner.send(value)
+    }
+}
+
+/// Creates a serial async queue: messages run in send order, one at a time, until `each` returns
+/// `ControlFlow::Break(())` or every [`AsyncQueue`] sender is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn async_queue<T, F, Fut>(name: impl Into<String>, mut each: F) -> AsyncQueue<T>
+where
+    T: Send + 'static,
+    F: FnMut(T) -> Fut + Send + 'static,
+    Fut: Future<Output = ControlFlow<()>> + Send + 'static,
+{
+    AsyncQueue {
+        inner: rune_core::task::queue(name, move |item| block_on_fast(each(item))),
+    }
+}
+
+/// Creates a serial async queue drained one item at a time on `wasm_bindgen_futures::spawn_local`.
+#[cfg(target_arch = "wasm32")]
+pub fn async_queue<T, F, Fut>(name: impl Into<String>, each: F) -> AsyncQueue<T>
+where
+    T: Send + 'static,
+    F: FnMut(T) -> Fut + 'static,
+    Fut: Future<Output = ControlFlow<()>> + 'static,
+{
+    let _ = name;
+    AsyncQueue { inner: web::queue::create(each) }
+}
+
+/// Latest-wins async request matching `rune_core::Latest<T>`: supersedes earlier requests, drops
+/// stale answers, and wakes `waker` once when a fresh answer lands.
+pub struct AsyncLatest<T: Send + 'static> {
+    #[cfg(not(target_arch = "wasm32"))]
+    inner: rune_core::Latest<T>,
+    #[cfg(target_arch = "wasm32")]
+    inner: web::latest::WebLatest<T>,
+}
+
+impl<T: Send + 'static> Default for AsyncLatest<T> {
+    fn default() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self { inner: rune_core::Latest::default() }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self { inner: web::latest::WebLatest::new(None) }
+        }
+    }
+}
+
+impl<T: Send + 'static> AsyncLatest<T> {
+    pub fn new(waker: Waker) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self { inner: rune_core::Latest::new(waker) }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self { inner: web::latest::WebLatest::new(Some(waker)) }
+        }
+    }
+
+    pub fn debounce(mut self, wait: Duration) -> Self {
+        self.inner = self.inner.debounce(wait);
+        self
+    }
+
+    pub fn set_waker(&self, waker: Waker) {
+        self.inner.set_waker(waker);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn request<K, F, Fut>(&self, input: K, work: F)
+    where
+        K: Send + 'static,
+        F: FnOnce(K) -> Fut + Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        self.inner.request(input, move |k| block_on_fast(work(k)));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn request<K, F, Fut>(&self, input: K, work: F)
+    where
+        K: Send + 'static,
+        F: FnOnce(K) -> Fut + 'static,
+        Fut: Future<Output = T> + 'static,
+    {
+        self.inner.request(None, input, work);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn request_opt<K, F, Fut>(&self, input: K, work: F)
+    where
+        K: Send + 'static,
+        F: FnOnce(K) -> Fut + Send + 'static,
+        Fut: Future<Output = Option<T>> + Send + 'static,
+    {
+        self.inner.request_opt(input, move |k| block_on_fast(work(k)));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn request_opt<K, F, Fut>(&self, input: K, work: F)
+    where
+        K: Send + 'static,
+        F: FnOnce(K) -> Fut + 'static,
+        Fut: Future<Output = Option<T>> + 'static,
+    {
+        self.inner.request_opt(input, work);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn request_if_changed<K, F, Fut>(&self, key: &K, work: F)
+    where
+        K: Clone + PartialEq + Send + 'static,
+        F: FnOnce(K) -> Fut + Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        self.inner.request_if_changed(key, move |k| block_on_fast(work(k)));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn request_if_changed<K, F, Fut>(&self, key: &K, work: F)
+    where
+        K: Clone + PartialEq + Send + 'static,
+        F: FnOnce(K) -> Fut + 'static,
+        Fut: Future<Output = T> + 'static,
+    {
+        self.inner.request_if_changed(key, work);
+    }
+
+    pub fn take(&self) -> Option<T> {
+        self.inner.take()
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.inner.is_pending()
+    }
+
+    pub fn has_ready(&self) -> bool {
+        self.inner.has_ready()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.inner.is_busy()
+    }
+
+    pub fn cancel(&self) {
+        self.inner.cancel();
+    }
+}

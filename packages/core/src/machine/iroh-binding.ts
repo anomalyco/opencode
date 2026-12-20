@@ -1,4 +1,4 @@
-import type { Endpoint, EndpointAddr, EndpointId } from "@number0/iroh"
+import type { Endpoint, EndpointAddr, EndpointId, RelayMode } from "@number0/iroh"
 import { createRequire } from "node:module"
 
 // The Iroh binding, an optional dependency with no build for some platforms (Intel Macs). The CLI build replaces this
@@ -10,6 +10,7 @@ export interface Binding {
   readonly Endpoint: typeof Endpoint
   readonly EndpointAddr: typeof EndpointAddr
   readonly EndpointId: typeof EndpointId
+  readonly RelayMode: typeof RelayMode
 }
 
 const name = "@number0/iroh"

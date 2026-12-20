@@ -1161,8 +1161,8 @@ fn the_transcript_takes_three_verbs_from_a_handler_only() {
 /// A host with a theme and nothing else, for adopting trees straight into a [`reconcile::Tree`].
 struct Plain {
     app: opentui::testing::TestApp,
-    keymap: opencode_ui::dialog::DialogKeymap,
-    theme: opencode_ui::theme::Theme,
+    keymap: opencode_tui_ui::dialog::DialogKeymap,
+    theme: opencode_tui_ui::theme::Theme,
 }
 
 impl opencode_plugin::Host for Plain {
@@ -1170,11 +1170,11 @@ impl opencode_plugin::Host for Plain {
         &self.app
     }
 
-    fn theme(&self) -> opencode_ui::theme::Theme {
+    fn theme(&self) -> opencode_tui_ui::theme::Theme {
         self.theme.clone()
     }
 
-    fn keymap(&self) -> &opencode_ui::dialog::DialogKeymap {
+    fn keymap(&self) -> &opencode_tui_ui::dialog::DialogKeymap {
         &self.keymap
     }
 }
@@ -1182,12 +1182,12 @@ impl opencode_plugin::Host for Plain {
 fn plain() -> Plain {
     Plain {
         app: opentui::testing::TestApp::new(40, 10),
-        keymap: opencode_ui::dialog::DialogKeymap::new(
-            opencode_ui::keymap::Keybinds::defaults(),
-            opencode_ui::keymap::Options::default(),
+        keymap: opencode_tui_ui::dialog::DialogKeymap::new(
+            opencode_tui_ui::keymap::Keybinds::defaults(),
+            opencode_tui_ui::keymap::Options::default(),
         ),
-        theme: opencode_ui::theme::Catalog::default()
-            .load("opencode", opencode_ui::theme::ThemeMode::Dark)
+        theme: opencode_tui_ui::theme::Catalog::default()
+            .load("opencode", opencode_tui_ui::theme::ThemeMode::Dark)
             .unwrap()
             .theme,
     }
@@ -1195,7 +1195,7 @@ fn plain() -> Plain {
 
 fn adopt(host: &Plain, tree: &mut reconcile::Tree, nodes: &[v2::Node]) -> Result<(), reconcile::Refused> {
     let act: opencode_plugin::node::Act = std::rc::Rc::new(|_| {});
-    let slot = |_: &opentui::prelude::View, _: &str| None;
+    let slot = |_: &str| None;
     let source = |source: &v2::Source| match source {
         v2::Source::Text(text) => Some(std::rc::Rc::from(text.as_str())),
         _ => None,
@@ -2470,7 +2470,7 @@ fn the_hook_stays_the_roots_last_child() {
     let app = harness.app.app();
     let hook = app.root().children().last().map(|last| last.id());
     let late = View::new(app).absolute().width(1).height(1);
-    opencode_ui::root::add(app, &late);
+    opencode_tui_ui::root::add(app, &late);
     for _ in 0..3 {
         harness.app.press("f11");
         harness.app.scroll(4, 4, true);
@@ -2586,7 +2586,7 @@ fn an_event_acts_on_the_mount_it_came_from() {
             mount
         })
         .collect();
-    opencode_ui::root::add(app, &frame);
+    opencode_tui_ui::root::add(app, &frame);
     let settle = || {
         for _ in 0..3 {
             harness.app.advance(Duration::from_millis(1));
@@ -2674,7 +2674,7 @@ fn a_handler_and_a_layout_name_the_mount_they_are_for() {
         mount
     };
     let mut mounts: Vec<_> = cells.iter().map(open).collect();
-    opencode_ui::root::add(app, &frame);
+    opencode_tui_ui::root::add(app, &frame);
     let settle = || {
         for _ in 0..3 {
             harness.app.advance(Duration::from_millis(1));

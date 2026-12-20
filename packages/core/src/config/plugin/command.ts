@@ -8,6 +8,7 @@ import path from "path"
 import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
 import { ChildProcess } from "effect/process"
 import { Agent } from "../../agent.js"
+import { Command } from "../../command.js"
 import { Config } from "../../config.js"
 import { Location } from "../../location.js"
 import { Session } from "../../session.js"
@@ -174,7 +175,7 @@ function evaluateTemplate(
   },
 ) {
   return Effect.gen(function* () {
-    const args = parseArguments(input)
+    const args = Command.parseArguments(input)
     const placeholders = template.match(placeholderRegex) ?? []
     const last = Math.max(0, ...placeholders.map((item) => Number(item.slice(1))))
     const withArguments = template.replaceAll(argumentRegex, (match, index) => {
@@ -218,12 +219,6 @@ function evaluateTemplate(
   })
 }
 
-function parseArguments(input: string) {
-  return (input.match(argsRegex) ?? []).map((arg) => arg.replace(quoteTrimRegex, ""))
-}
-
-const argsRegex = /(?:\[Image\s+\d+\]|"[^"]*"|'[^']*'|[^\s"']+)/gi
 const placeholderRegex = /\$([1-9]\d*)/g
 const argumentRegex = /\$(?:ARGUMENTS|([1-9]\d*))/g
-const quoteTrimRegex = /^["']|["']$/g
 const shellRegex = /!`([^`]+)`/g

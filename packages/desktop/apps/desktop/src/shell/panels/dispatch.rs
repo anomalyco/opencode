@@ -1,0 +1,91 @@
+//! Panel provider dispatch combining Psychoscript plugin panels with native Rust panel providers
+//! (currently `"mcp-app"` on desktop).
+
+use opencode_feature_panels::{
+    ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc,
+    PanelViewCtx, SessionPane,
+};
+use rune::{El, Tx};
+use session_view::palette::Pal;
+
+use crate::App;
+
+pub(super) fn providers(app: &App) -> Vec<PanelRegistration> {
+    #[allow(unused_mut)]
+    let mut out = crate::plugin_host::panels::providers(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    out.push(crate::surfaces::mcp_apps::panel_registration());
+    out
+}
+
+pub(super) fn list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if ctx.plugin == crate::surfaces::mcp_apps::PLUGIN {
+        return crate::surfaces::mcp_apps::panel_list(app, ctx);
+    }
+    crate::plugin_host::panels::list(app, ctx)
+}
+
+pub(super) fn render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    if ctx.plugin == crate::surfaces::mcp_apps::PLUGIN {
+        return crate::surfaces::mcp_apps::panel_render(app, p, ctx);
+    }
+    crate::plugin_host::panels::render(app, p, ctx)
+}
+
+pub(super) fn wide(app: &App, plugin: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if plugin == crate::surfaces::mcp_apps::PLUGIN {
+        return true;
+    }
+    crate::plugin_host::panels::wide(app, plugin)
+}
+
+pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if ctx.plugin == crate::surfaces::mcp_apps::PLUGIN {
+        return Vec::new();
+    }
+    crate::plugin_host::panels::launchers(app, ctx)
+}
+
+pub(super) fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if plugin == crate::surfaces::mcp_apps::PLUGIN {
+        crate::surfaces::mcp_apps::panel_closed(app, session, tab, tx);
+        return;
+    }
+    crate::plugin_host::panels::closed(app, plugin, session, tab, tx);
+}
+
+pub(super) fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo {
+    #[cfg(not(target_arch = "wasm32"))]
+    if plugin == crate::surfaces::mcp_apps::PLUGIN {
+        return ClosedTabInfo::Deny;
+    }
+    crate::plugin_host::panels::closed_info(app, plugin, session, tab)
+}
+
+pub(super) fn restore(
+    app: &mut App,
+    plugin: &str,
+    session: &str,
+    tab: &str,
+    data: Option<&str>,
+    tx: &mut Tx,
+) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if plugin == crate::surfaces::mcp_apps::PLUGIN {
+        return false;
+    }
+    crate::plugin_host::panels::restore(app, plugin, session, tab, data, tx)
+}
+
+pub(super) fn home_pane(app: &App, plugin: &str) -> Option<SessionPane> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if plugin == crate::surfaces::mcp_apps::PLUGIN {
+        return Some(SessionPane::Side);
+    }
+    crate::plugin_host::panels::home_pane(app, plugin)
+}

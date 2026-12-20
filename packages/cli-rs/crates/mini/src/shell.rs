@@ -7,11 +7,12 @@ use std::time::Instant;
 use opencode_local::cli_config::{CliConfig, MiniWorkSpinner, NewLocation, ThemeMode as ConfigMode, Visibility};
 use opencode_local::model_pref::ModelPreferences;
 use opencode_store::target::{self, Prepared, SessionTarget, TargetError};
-use opencode_ui::motion::{Spinner, SpinnerColor};
-use opencode_ui::theme::ThemeMode;
+use opencode_tui_ui::motion::{Spinner, SpinnerColor};
+use opencode_tui_ui::program_status::{self, Pending, PendingState, Sent};
+use opencode_tui_ui::theme::ThemeMode;
 use opencode_util::error::{self, Context as _};
 use opencode_util::path::Flavor;
-use opentui::native::{Control, KittyKeyboard, MouseTracking};
+use opentui::native::{Control, KittyKeyboard, MouseTracking, ProgramKind};
 use opentui::split::{Scrollback, SplitFooter};
 
 use crate::footers::Footers;
@@ -137,11 +138,14 @@ pub fn run(input: Input) -> error::Result<()> {
         size: Cell::new(SplitFooter::of(app.session()).map_or((0, 0), |footer| footer.terminal_size())),
         exit_splash: Cell::new(false),
         failure: RefCell::new(None),
+        program: RefCell::default(),
     });
     mini.set_title(None);
     mini.paint_status();
     mini.apply_height();
     mini.wire();
+    // The root's first report, once the loop runs and the terminal takes it.
+    mini.app.defer(bind!(mini, |mini, _| mini.report_status()));
     // The entry header, before the session resolves (`queueSplash("entry")`).
     if settings.splash == Visibility::Show
         && let Err(error) = mini.write_entry()
@@ -167,6 +171,8 @@ pub fn run(input: Input) -> error::Result<()> {
         .inspect_err(|error| log::warn!("mini could not capture stderr: {error}"))
         .ok();
     let result = app.run();
+    // A loop that ended without `close` (a signal, the input's end) leaves records the app no longer reaches.
+    program_status::clear(&mut mini.program.borrow_mut(), |_| release_program_status());
     if let Some(stderr) = stderr {
         stderr.stop();
     }
@@ -293,6 +299,8 @@ struct Mini {
     size: Cell<(u16, u16)>,
     exit_splash: Cell<bool>,
     failure: RefCell<Option<error::Error>>,
+    /// The OSC 7501 records the terminal took.
+    program: RefCell<Sent>,
 }
 
 /// The running work spinner and what it was built for: the color, the motion, and mono, and when the work started.
@@ -438,6 +446,7 @@ impl Mini {
             &session.directory,
             self.settings.get().thinking == Visibility::Show,
         );
+        self.report_status();
         if target.resume {
             self.reset_for_replay(cx);
         }
@@ -648,16 +657,16 @@ impl Mini {
             return;
         }
         let motion = if settings.mono {
-            opencode_ui::motion::seed_mono()
+            opencode_tui_ui::motion::seed_mono()
         } else {
-            opencode_ui::motion::work_spinner(settings.work_spinner.as_str())
-                .unwrap_or_else(opencode_ui::motion::seed_mono)
+            opencode_tui_ui::motion::work_spinner(settings.work_spinner.as_str())
+                .unwrap_or_else(opencode_tui_ui::motion::seed_mono)
         };
         // `glow={!mono}`: mono draws every frame in the plain color.
         let paint = if settings.mono {
             SpinnerColor::Solid(color)
         } else {
-            opencode_ui::motion::one_cell_color(&motion, color)
+            opencode_tui_ui::motion::one_cell_color(&motion, color)
         };
         if let Some(work) = current.as_mut()
             && (work.motion, work.mono) == (settings.work_spinner, settings.mono)
@@ -726,7 +735,7 @@ impl Mini {
             })
         };
         if let Err(error) = result.and_then(|()| self.write_entry()) {
-            cx.fail(error);
+            self.abort(cx, error);
         }
     }
 
@@ -944,6 +953,7 @@ impl Mini {
                 session.title = Some(title.clone());
             }
             self.set_title(Some(title));
+            self.report_status();
         }
         for commit in output.commits {
             self.write(cx, commit);
@@ -955,9 +965,14 @@ impl Mini {
             if patch.status.is_some() {
                 self.set_notice("");
             }
-            let limit = self.selection().and_then(|model| crate::variants::context_limit(&self.providers(), &model));
-            if let (Some(Some(usage)), Some(limit)) = (patch.usage.as_mut(), limit) {
-                usage.percent = Some((usage.tokens as f64 / limit as f64 * 100.0 + 0.5).floor() as u64);
+            if let Some(Some(usage)) = patch.usage.as_mut() {
+                let limit = patch
+                    .step_usage
+                    .then(|| {
+                        self.selection().and_then(|model| crate::variants::context_limit(&self.providers(), &model))
+                    })
+                    .flatten();
+                apply_usage_percent(self.state.borrow().usage.as_ref(), usage, patch.step_usage, limit);
             }
             self.patch(|state| {
                 if let Some(running) = patch.running {
@@ -989,7 +1004,7 @@ impl Mini {
         if let Err(error) = self.writer.borrow_mut().append(commit) {
             log::warn!("mini scrollback write failed: {error}");
             if self.footer.is_split() {
-                cx.fail(error);
+                self.abort(cx, error);
             }
         }
     }
@@ -1004,7 +1019,7 @@ impl Mini {
 
     fn complete(&self, cx: &mut Cx<'_>) {
         if let Err(error) = self.writer.borrow_mut().complete(false) {
-            cx.fail(error);
+            self.abort(cx, error);
         }
     }
 
@@ -1425,7 +1440,7 @@ impl Mini {
                 let session = session.clone();
                 async move {
                     replay::wait(&client, &session, connected).await?;
-                    replay::messages(&client, &session, limit).await
+                    replay::projected(&client, &session, limit).await
                 }
             },
             move |cx, result| {
@@ -1464,7 +1479,7 @@ impl Mini {
         let summary = crate::scrollback::TurnSummary {
             agent: self.agent_label(&self.state.borrow().agent),
             model,
-            duration: opencode_ui::locale::duration(started.elapsed().as_millis() as f64),
+            duration: opencode_tui_ui::locale::duration(started.elapsed().as_millis() as f64),
         };
         let mut commit = Commit::system(format!("{} · {} · {}", summary.agent, summary.model, summary.duration));
         commit.summary = Some(summary);
@@ -1615,6 +1630,7 @@ impl Mini {
                 self.exit_splash.set(true);
             }
         }
+        self.clear_status();
         if cfg!(target_os = "linux") {
             self.app.set_title("");
         }
@@ -1820,6 +1836,37 @@ impl Mini {
             previous = Some(group.id);
         }
         self.status.set_text(spans);
+        self.report_status();
+    }
+
+    /// The root's clear, which TS's runtime `finally` sends however mini ends; nothing once it went.
+    fn clear_status(&self) {
+        program_status::clear(&mut self.program.borrow_mut(), |record| self.app.set_program_status(record.status()));
+    }
+
+    /// Ends the loop with `error`, clearing OSC 7501 while the terminal still takes it.
+    fn abort(&self, cx: &mut Cx<'_>, error: impl Into<opentui::Error>) {
+        self.clear_status();
+        cx.fail(error);
+    }
+
+    /// OSC 7501 (`createProgramStatus`): the session's record and the root summary, until the footer closes.
+    fn report_status(&self) {
+        let session = {
+            let state = self.state.borrow();
+            if state.closed {
+                return;
+            }
+            let working =
+                state.running || state.turn || !self.prompt.queued().is_empty() || self.footers.running_subagents() > 0;
+            let session = self.session.borrow();
+            session
+                .as_ref()
+                .and_then(|session| pending(&session.id, session.title.as_deref(), self.footers.blocker(), working))
+        };
+        program_status::sync(&mut self.program.borrow_mut(), session.as_slice(), |record| {
+            self.app.set_program_status(record.status())
+        });
     }
 
     fn status_groups(&self, state: &State) -> Vec<status::Group> {
@@ -1909,11 +1956,15 @@ impl Mini {
             model: shown.then(|| (model.0.clone(), model.2.clone())),
             agent: shown.then(|| self.agent_label(&state.agent)),
             context: usage.filter(|usage| usage.tokens > 0).map(|usage| {
-                let full = status::context_usage(usage.tokens, usage.percent);
-                let compact = usage.percent.map_or_else(|| full.clone(), |percent| format!("{percent}% ctx"));
+                let base = status::context_usage(usage.tokens, usage.percent);
+                let compact = usage.percent.map_or_else(|| base.clone(), |percent| format!("{percent}% ctx"));
+                let full = match usage_cache_label(usage) {
+                    Some(hit) => format!("{base} · {hit}"),
+                    None => base,
+                };
                 (compact, full)
             }),
-            cost: usage.and_then(|usage| usage.cost).filter(|cost| *cost != 0.0).map(status::money),
+            cost: usage.and_then(|usage| usage.cost).filter(|cost| cost.is_finite() && *cost > 0.0).map(status::money),
             provider: if shown { model.1.clone() } else { None },
             menu: shortcut("command.palette.show").filter(|_| !takeover && !shell).map(|key| status::Action {
                 key,
@@ -1954,7 +2005,10 @@ impl Mini {
             if usage.tokens > 0 {
                 details.push(status::context_usage(usage.tokens, usage.percent));
             }
-            if let Some(cost) = usage.cost.filter(|cost| *cost != 0.0) {
+            if let Some(hit) = usage_cache_label(usage) {
+                details.push(hit);
+            }
+            if let Some(cost) = usage.cost.filter(|cost| cost.is_finite() && *cost > 0.0) {
                 details.push(status::money(cost));
             }
         }
@@ -1987,7 +2041,7 @@ impl Mini {
                 } else {
                     title.to_owned()
                 };
-                self.app.set_title(&opencode_ui::terminal_title(&format!("OC | {short}")));
+                self.app.set_title(&opencode_tui_ui::terminal_title(&format!("OC | {short}")));
             }
         }
     }
@@ -2059,6 +2113,56 @@ fn directory_label(flavor: Flavor, directory: &str, home: &std::path::Path) -> S
     display.replace('\\', "/")
 }
 
+/// Fills `usage.percent` from `limit` on a new `session.step.ended` (when `tokens > 0`), or preserves
+/// the previous step's computed percent across `session.usage.updated`.
+fn apply_usage_percent(
+    previous: Option<&replay::Usage>,
+    usage: &mut replay::Usage,
+    step_usage: bool,
+    limit: Option<u64>,
+) {
+    usage.percent = if step_usage {
+        limit
+            .filter(|limit| usage.tokens > 0 && *limit > 0)
+            .map(|limit| (usage.tokens as f64 / limit as f64 * 100.0 + 0.5).floor() as u64)
+    } else {
+        previous.filter(|prev| usage.tokens > 0 && prev.tokens == usage.tokens).and_then(|prev| prev.percent)
+    };
+}
+
+/// `cacheHit` in `RunFooterView`: `99.5% cache`, omitted when absent or non-finite.
+fn usage_cache_label(usage: &replay::Usage) -> Option<String> {
+    usage
+        .cache_hit_percent
+        .filter(|percent| percent.is_finite())
+        .map(|percent| format!("{} cache", opencode_tui_ui::locale::format_percent(percent)))
+}
+
+/// OSC 7501's root clear straight to the terminal, for an exit the app no longer reaches it on: after its loop, or from
+/// the CLI's signal teardown. A terminal without the protocol ignores it; a restored Windows console might print it.
+pub fn release_program_status() -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    out.write_all(b"\x1b]7501;state=clear\x1b\\").and_then(|()| out.flush()).is_ok()
+}
+
+/// The session waits for input while a permission or form shows, and works while a turn, a queued prompt or a subagent
+/// runs.
+fn pending(id: &str, title: Option<&str>, blocker: Option<ProgramKind>, working: bool) -> Option<Pending> {
+    let state = match blocker {
+        Some(ProgramKind::Permission) => {
+            PendingState::Blocked { kind: ProgramKind::Permission, message: "Permission needs input".to_owned() }
+        }
+        Some(kind) => PendingState::Blocked { kind, message: "Input needs response".to_owned() },
+        None if working => PendingState::Working,
+        None => return None,
+    };
+    Some(Pending { id: id.to_owned(), title: title.map(str::to_owned), state })
+}
+
 fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
@@ -2070,6 +2174,53 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reports of TS's footer test (`footer.test.ts`): idle, a turn, a form, a permission, the turn again, idle, and
+    /// the root's clear at exit. An unchanged state sends nothing.
+    #[test]
+    fn program_status_follows_the_footer() {
+        let mut sent = Sent::default();
+        let mut reports: Vec<String> = Vec::new();
+        let mut deliver = |record: &program_status::Record| {
+            reports.push(format!("{:?}:{}", record.state, record.id));
+            true
+        };
+        let steps = [
+            (None, false),
+            (None, true),
+            (None, true),
+            (Some(ProgramKind::Question), true),
+            (Some(ProgramKind::Permission), true),
+            (None, true),
+            (None, false),
+        ];
+        for (blocker, working) in steps {
+            let session = pending("ses_mini", None, blocker, working);
+            program_status::sync(&mut sent, session.as_slice(), &mut deliver);
+        }
+        program_status::clear(&mut sent, &mut deliver);
+        // `close` cleared it, so the clear after the loop sends nothing.
+        program_status::clear(&mut sent, &mut deliver);
+        let blocked = |kind| format!("{:?}", opentui::native::ProgramState::Blocked(Some(kind)));
+        let (question, permission) = (blocked(ProgramKind::Question), blocked(ProgramKind::Permission));
+        assert_eq!(
+            reports,
+            [
+                "Idle:".to_owned(),
+                "Working:".to_owned(),
+                "Working:ses_mini".to_owned(),
+                format!("{question}:"),
+                format!("{question}:ses_mini"),
+                format!("{permission}:"),
+                format!("{permission}:ses_mini"),
+                "Working:".to_owned(),
+                "Working:ses_mini".to_owned(),
+                "Clear:ses_mini".to_owned(),
+                "Idle:".to_owned(),
+                "Clear:".to_owned(),
+            ]
+        );
+    }
 
     /// `-m provider/model` on a session of that model keeps the session's variant (`pickVariant`).
     #[test]
@@ -2128,5 +2279,35 @@ mod tests {
         assert_eq!(directory_label(w, "C:\\Users\\me\\src\\app", home), "~/src/app");
         assert_eq!(directory_label(w, "C:\\Users\\meow", home), "C:/Users/meow");
         assert_eq!(capitalize("build"), "Build");
+    }
+
+    #[test]
+    fn usage_cache_label_formats_finite_percentages_only() {
+        let mk = |cache_hit_percent| replay::Usage { tokens: 1000, percent: Some(10), cache_hit_percent, cost: None };
+        assert_eq!(usage_cache_label(&mk(None)), None);
+        assert_eq!(usage_cache_label(&mk(Some(0.0))).as_deref(), Some("0% cache"));
+        assert_eq!(usage_cache_label(&mk(Some(99.0))).as_deref(), Some("99% cache"));
+        assert_eq!(usage_cache_label(&mk(Some(99.5))).as_deref(), Some("99.5% cache"));
+        assert_eq!(usage_cache_label(&mk(Some(100.0))).as_deref(), Some("100% cache"));
+        assert_eq!(usage_cache_label(&mk(Some(f64::NAN))), None);
+
+        // Step ended on 200k model -> 50%; usage.updated preserves 50% even without a limit or after switching models.
+        let mut step = replay::Usage { tokens: 100_000, percent: None, cache_hit_percent: Some(99.5), cost: Some(0.2) };
+        apply_usage_percent(None, &mut step, true, Some(200_000));
+        assert_eq!(step.percent, Some(50));
+        let mut updated =
+            replay::Usage { tokens: 100_000, percent: None, cache_hit_percent: Some(99.5), cost: Some(0.5) };
+        apply_usage_percent(Some(&step), &mut updated, false, Some(100_000));
+        assert_eq!(updated.percent, Some(50));
+        // Cost-only update with 0 tokens never invents 0%.
+        let mut cost_only = replay::Usage { tokens: 0, percent: None, cache_hit_percent: None, cost: Some(0.1) };
+        apply_usage_percent(None, &mut cost_only, true, Some(200_000));
+        assert_eq!(cost_only.percent, None);
+        // If the step had no percent (catalog unloaded), usage.updated does not synthesize one later.
+        let mut unknown = replay::Usage { tokens: 50_000, percent: None, cache_hit_percent: None, cost: None };
+        apply_usage_percent(None, &mut unknown, true, None);
+        let mut later = replay::Usage { tokens: 50_000, percent: None, cache_hit_percent: None, cost: Some(0.1) };
+        apply_usage_percent(Some(&unknown), &mut later, false, Some(200_000));
+        assert_eq!(later.percent, None);
     }
 }

@@ -1,0 +1,177 @@
+---
+title: "控制台網路搜尋"
+description: "透過控制台為 OpenCode 和你自己的程式碼提供託管的網路搜尋。"
+---
+
+控制台透過 **OpenCode Web Search** 為已連接的 OpenCode 使用者提供託管的網路搜尋，你自己的程式碼也能透過 [HTTP](#http-api) 使用。成員不需要提供個別的搜尋供應商金鑰。
+
+每次成功搜尋收費 **$0.01**，從工作區餘額扣款，並計入消費上限。
+
+## 啟用
+
+OpenCode Web Search 預設為開啟。目前或曾經有 [Go](/console/go) 訂閱的工作區則預設為關閉。
+
+工作區擁有者和管理員可以隨時開啟或關閉：
+
+1. 以工作區擁有者或管理員身分登入[控制台](https://opencode.ai/console)。
+2. 開啟 **Settings › Workspace**，並在 **General** 下開啟或關閉 **OpenCode Web Search**。
+
+接著每位成員使用 `/connect` 將 OpenCode 連接到工作區。
+
+```text
+/connect
+```
+
+工作區設定會選取 **OpenCode Web Search** 作為預設供應商。成員不需要設定 `websearch.provider`，也不需要新增供應商 API 金鑰。若成員自行設定 `websearch.provider`，則會保留該選擇。
+
+## 搜尋
+
+在提示詞中向 OpenCode 詢問最新資訊。搜尋會從 OpenCode 執行，而不是從控制台中的互動頁面執行。
+
+```text
+Find the latest Bun release and summarize the changes with source links.
+```
+
+託管供應商會搜尋公開網路並回傳最多八個結果。OpenCode 會使用這些結果回答提示詞並引用來源。
+
+設定權限或停用工具請參閱[網路搜尋指南](/websearch)。
+
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` 可以從你自己的程式碼執行一次搜尋，使用的供應商、價格和限制都和 OpenCode 相同。
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+此 API 只負責搜尋，沒有擷取頁面的端點。若需要回傳段落以外的內容，請自行下載結果中的 `url`。
+
+### 驗證
+
+將[個人 API 金鑰](/console/api#personal-api-keys)或[服務帳號金鑰](/console/api#service-accounts)作為 bearer 權杖傳送。搜尋費用會向建立該金鑰的工作區收取，並計入該金鑰所代表的成員或服務帳號的[預算](/console/budgets)。
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+金鑰需要 **Models › Request** 權限。**Models only** 或 **Full access** 的金鑰都具備此權限。**Read only** 金鑰無法搜尋，會回傳 `403`。**Custom** 金鑰需要：
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### 請求
+
+傳送包含查詢的 JSON 主體。
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| 欄位         | 必填 | 值                                                       |
+| ------------ | ---- | -------------------------------------------------------- |
+| `query`      | 是   | 1 到 500 個字元，開頭和結尾不可有空白。                  |
+| `providerID` | 否   | `opencode`，也是唯一的供應商。其他任何值都會回傳 `400`。 |
+
+- 包含其他欄位、主體超過 4 KB，或查詢不符合上述規則時，會回傳 `400`。
+- 查詢會送往公開的網路搜尋，請勿包含密鑰和私有程式碼。
+
+### 回應
+
+搜尋成功時會回傳 `200` 和最多八個結果。清單可能是空的。
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| 欄位                       | 意義                                                             |
+| -------------------------- | ---------------------------------------------------------------- |
+| `providerID`               | 一律為 `opencode`。                                              |
+| `results[].url`            | 頁面的 HTTPS URL。                                               |
+| `results[].title`          | 頁面標題。可能不存在。                                           |
+| `results[].content`        | 頁面中與查詢最相符的段落，最多 16,000 個字元。可能不存在。       |
+| `results[].time.published` | 頁面的發布時間，以自 Unix epoch 起算的毫秒數表示。未知時不存在。 |
+
+### 檢查可用性
+
+`GET https://opencode.ai/console/api/websearch/provider` 會列出供應商，不會執行搜尋，也不會收取任何費用。工作區關閉網路搜尋時會回傳 `404`。**Read only** 金鑰也能呼叫此端點。
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### 作為工具使用
+
+若要讓任何模型都能使用網路搜尋，請定義一個名為 `web_search`、接受 `query` 的一般函式工具。模型呼叫此工具時，將查詢傳送到這個端點，再把結果作為工具結果回傳。
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### 限制
+
+- 每個工作區每秒最多可執行 5 次搜尋，由工作區的所有成員和金鑰共用。
+- 超過上限或服務忙碌時，搜尋會回傳 `429`，並附上以秒為單位的 `Retry-After` 標頭。
+- 控制台不會替你重試搜尋。你每重試一次請求，都算是一次新的搜尋。
+
+### 錯誤
+
+| 狀態  | 意義                                                                                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `400` | 主體無效。請參閱[請求](#request)。                                                                                             |
+| `401` | 未提供憑證，或金鑰已到期或已撤銷。                                                                                             |
+| `402` | 工作區無法支付這次搜尋。可能是資金或授信額度不足、超出預算，或有逾期未付的發票。回應不會說明是哪一種原因，請到控制台檢查帳單。 |
+| `403` | 金鑰沒有 **Models › Request** 權限。                                                                                           |
+| `404` | 工作區已關閉網路搜尋，或工作區規則不允許該金鑰所代表的成員或服務帳號使用。                                                     |
+| `429` | 超過速率限制。請在 `Retry-After` 標頭指定的秒數後重試。                                                                        |
+| `451` | 你所在的地區無法使用網路搜尋。                                                                                                 |
+| `503` | 搜尋供應商暫時無法使用。請稍後重試；若有 `Retry-After` 標頭，請等待其指定的秒數後再試。                                        |
+
+## 帳單
+
+搜尋回傳有效結果集後，控制台會收取 **$0.01**。失敗與受速率限制的搜尋不會收費。透過 HTTP 使用時，只有 `200` 回應會收費，你送出的每次重試都會視為新的搜尋計費。
+
+開啟 **Usage › My usage**（若只顯示 **Usage**，則開啟它），即可查看與模型用量分開列出的網路搜尋費用。涵蓋全部支出的預算會計入網路搜尋。[用量匯出 API](/console/api/usage-export) 只包含模型用量。
+
+## 隱私
+
+託管網路搜尋採零資料保留。控制台和提供託管搜尋的供應商會處理每筆查詢及其結果，但不會儲存內容。

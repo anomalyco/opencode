@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import type { FileSystem } from "@opencode/core/filesystem"
-import { DateTime, Effect, Fiber, Layer, LayerMap, Schema, Stream } from "effect"
+import { DateTime, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import path from "path"
 import { pathToFileURL } from "url"
 import { eq } from "drizzle-orm"
@@ -24,15 +24,14 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
-import {
-  BlobRefTable,
-  BlobTable,
-  SessionInboxTable,
-  SessionMessageTable,
-  SessionTable,
-} from "@opencode/core/session/sql"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { BlobStore } from "@opencode/core/blob-store"
+import { BlobV2Table } from "@opencode/core/blob-store/sql"
+import { refRows } from "./fixture/blob-refs"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Image } from "@opencode/core/image"
 import { Plugin } from "@opencode/core/plugin"
@@ -46,7 +45,6 @@ import { Flag } from "@opencode/core/flag"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { SessionStored } from "@opencode/core/session/stored"
-import { SessionBlob } from "@opencode/core/session/blob"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { PromptInput } from "@opencode/schema/prompt-input"
 
@@ -74,6 +72,10 @@ const execution = Layer.succeed(
       Effect.sync(() => {
         wakeCalls.push(sessionID)
       }),
+    poke: (sessionID) =>
+      Effect.sync(() => {
+        wakeCalls.push(sessionID)
+      }),
     awaitIdle: () => Effect.void,
   }),
 )
@@ -93,7 +95,7 @@ const locations = makeGlobalNode({
     Effect.gen(function* () {
       const app = yield* App.Service
       const bus = yield* Bus.Service
-      return yield* LayerMap.make(
+      return yield* makeLocationServiceMap(
         (ref: Location.Ref) =>
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
           Layer.mergeAll(
@@ -133,8 +135,10 @@ const harness = (channel?: string) =>
         Bus.node,
         SessionProjector.node,
         SessionStore.node,
+        SessionInbox.node,
         Session.node,
         SessionTransfer.node,
+        BlobStore.node,
       ]),
       [
         Bus.node.replace(Bus.configured({ persist: true })),
@@ -291,18 +295,6 @@ describe("Session.prompt", () => {
       activeSessions.add(sessionID)
       expect(Array.from(yield* session.active)).toEqual([sessionID])
     }).pipe(Effect.ensuring(Effect.sync(() => activeSessions.clear()))),
-  )
-
-  it.effect("delegates execution continuation through SessionExecution", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      executionCalls.length = 0
-      wakeCalls.length = 0
-      yield* session.resume(sessionID)
-      expect(executionCalls).toEqual([sessionID])
-      expect(wakeCalls).toEqual([])
-    }),
   )
 
   it.effect("delegates process-local interruption through SessionExecution", () =>
@@ -619,26 +611,21 @@ describe("Session.prompt", () => {
         .where(eq(SessionInboxTable.id, message.id))
         .get()
         .pipe(Effect.orDie)
-      const [hash] = (yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).map((blob) => blob.hash)
+      const [hash] = (yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).map((blob) => blob.hash)
       expect(hash).toBeDefined()
       expect(row?.payload).toMatchObject({ files: [{ uri: SessionStored.ref(hash!), mime: "image/png" }] })
-      expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([
-        { session_id: mediaSessionID, message_id: message.id, seq: expect.any(Number), hash },
-      ])
+      expect(yield* refRows).toEqual([{ session: mediaSessionID, message: message.id, seq: expect.any(Number), hash }])
     }),
   )
 
   it.effect("forks a session's inline media into blobs when its location enables media_blob", () =>
     Effect.gen(function* () {
       yield* setup
-      const { db } = yield* Database.Service
       const child = yield* forkInlineParent("ses_fork_media", mediaDirectory)
 
-      const hash = SessionBlob.hashBytes(Buffer.from(pngBase64, "base64"))
+      const hash = BlobStore.Bytes.of(Buffer.from(pngBase64, "base64")).hash
       expect(child.data).toMatchObject({ files: [{ uri: SessionStored.ref(hash), mime: "image/png" }] })
-      expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([
-        { session_id: child.session_id, message_id: child.id, seq: 1, hash },
-      ])
+      expect(yield* refRows).toEqual([{ session: child.session_id, message: child.id, seq: 1, hash }])
     }),
   )
 
@@ -651,7 +638,7 @@ describe("Session.prompt", () => {
         const child = yield* forkInlineParent("ses_fork_plain", "/project").pipe(Effect.provide(mediaBlob))
 
         expect(child.data).toMatchObject({ files: [{ data: pngBase64, mime: "image/png" }] })
-        expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+        expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
       }),
   )
 
@@ -674,7 +661,7 @@ describe("Session.prompt", () => {
       expect(yield* session.messages({ sessionID: imported.id, order: "asc" })).toEqual(
         mediaMessages("ses_import_broken"),
       )
-      expect(yield* db.select().from(BlobTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
     }),
   )
 
@@ -685,10 +672,17 @@ describe("Session.prompt", () => {
       const session = yield* Session.Service
       const transfer = yield* SessionTransfer.Service
       // A blob no session references, awaiting sweep; the import names it but never held its bytes.
-      const orphan = "d".repeat(64)
+      const orphan = BlobStore.Hash.make("d".repeat(64))
       yield* db
-        .insert(BlobTable)
-        .values({ hash: orphan, mime: "image/png", bytes: 3, data: Buffer.from("abc"), time_created: 1 })
+        .insert(BlobV2Table)
+        .values({
+          id: BlobStore.ID.create(),
+          hash: orphan,
+          mime: "image/png",
+          bytes: 3,
+          time_created: 1,
+          time_updated: 1,
+        })
         .run()
         .pipe(Effect.orDie)
 
@@ -700,14 +694,10 @@ describe("Session.prompt", () => {
         location: { directory: AbsolutePath.make(mediaDirectory) },
       })
 
-      const hash = SessionBlob.hashBytes(Buffer.from(pngBase64, "base64"))
-      expect(
-        yield* db
-          .select({ session: BlobRefTable.session_id, hash: BlobRefTable.hash })
-          .from(BlobRefTable)
-          .all()
-          .pipe(Effect.orDie),
-      ).toEqual([{ session: imported.id, hash }])
+      const hash = BlobStore.Bytes.of(Buffer.from(pngBase64, "base64")).hash
+      expect((yield* refRows).map((ref) => ({ session: ref.session, hash: ref.hash }))).toEqual([
+        { session: imported.id, hash },
+      ])
     }),
   )
 
@@ -731,7 +721,7 @@ describe("Session.prompt", () => {
         location: { directory: AbsolutePath.make("/project") },
       })
 
-      const hash = SessionBlob.hashBytes(Buffer.from(pngBase64, "base64"))
+      const hash = BlobStore.Bytes.of(Buffer.from(pngBase64, "base64")).hash
       const inboxRow = yield* db
         .select()
         .from(SessionInboxTable)
@@ -739,7 +729,19 @@ describe("Session.prompt", () => {
         .get()
         .pipe(Effect.orDie)
       expect(inboxRow?.payload).toMatchObject({ files: [{ uri: SessionStored.ref(hash), mime: "image/png" }] })
-      expect(yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)).toEqual([{ hash }])
+      // A row per session, sharing one file.
+      expect(
+        yield* db
+          .select({ session: BlobV2Table.session_id, hash: BlobV2Table.hash })
+          .from(BlobV2Table)
+          .all()
+          .pipe(Effect.orDie),
+      ).toEqual(
+        expect.arrayContaining([
+          { session: sessionID, hash },
+          { session: Session.ID.make("ses_import_dev"), hash },
+        ]),
+      )
       expect(yield* session.messages({ sessionID: imported.id, order: "asc" })).toEqual(mediaMessages("ses_import_dev"))
     }),
   )
@@ -769,7 +771,7 @@ describe("Session.prompt", () => {
       const media = yield* imported("ses_import_media", mediaDirectory)
       const plain = yield* imported("ses_import_plain", "/project")
 
-      const hash = SessionBlob.hashBytes(Buffer.from(pngBase64, "base64"))
+      const hash = BlobStore.Bytes.of(Buffer.from(pngBase64, "base64")).hash
       const uri = SessionStored.ref(hash)
       const mediaRows = yield* rows(media.id)
       expect(mediaRows.map((row) => row.data)).toMatchObject([
@@ -778,15 +780,12 @@ describe("Session.prompt", () => {
       ])
       expect(JSON.stringify(mediaRows)).not.toContain(pngBase64)
       expect(JSON.stringify(yield* rows(plain.id))).toContain(pngBase64)
-      expect(yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)).toEqual([{ hash }])
-      expect(
-        yield* db
-          .select({ session: BlobRefTable.session_id, message: BlobRefTable.message_id, seq: BlobRefTable.seq })
-          .from(BlobRefTable)
-          .orderBy(BlobRefTable.seq)
-          .all()
-          .pipe(Effect.orDie),
-      ).toEqual(mediaRows.map((row) => ({ session: media.id, message: row.id, seq: row.seq })))
+      expect(yield* db.select({ hash: BlobV2Table.hash }).from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([
+        { hash },
+      ])
+      expect((yield* refRows).map((ref) => ({ session: ref.session, message: ref.message, seq: ref.seq }))).toEqual(
+        mediaRows.map((row) => ({ session: media.id, message: row.id, seq: row.seq })),
+      )
       expect(yield* session.messages({ sessionID: media.id, order: "asc" })).toEqual(messages("ses_import_media"))
       expect(yield* session.messages({ sessionID: plain.id, order: "asc" })).toEqual(messages("ses_import_plain"))
     }),
@@ -863,6 +862,31 @@ describe("Session.prompt", () => {
           name: "main.ts",
         },
         { data: notes, mime: "text/plain", source: { type: "inline" }, name: "notes" },
+      ])
+    }),
+  )
+
+  it.effect("falls back to the declared MIME, then the extension, for unrecognized binary data", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const data = Buffer.from([0, 0, 1, 2]).toString("base64")
+
+      const message = yield* session.prompt({
+        sessionID,
+        text: "Transcribe these",
+        files: [
+          { uri: `data:audio/mpeg;base64,${data}`, name: "padded" },
+          { uri: `data:;base64,${data}`, name: "clip.wav" },
+          { uri: `data:text/plain;base64,${data}`, name: "notes.txt" },
+        ],
+        resume: false,
+      })
+
+      expect(message.payload.files).toEqual([
+        { data, mime: "audio/mpeg", source: { type: "inline" }, name: "padded" },
+        { data, mime: "audio/wav", source: { type: "inline" }, name: "clip.wav" },
+        { data, mime: "application/octet-stream", source: { type: "inline" }, name: "notes.txt" },
       ])
     }),
   )
@@ -981,26 +1005,6 @@ describe("Session.prompt", () => {
     }),
   )
 
-  it.effect("returns the original recorded message when the ID is retried", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      const input = {
-        sessionID,
-        id: messageID,
-        text: "Fix the failing tests",
-        resume: false,
-      }
-
-      const first = yield* session.prompt(input)
-      const retried = yield* session.prompt(input)
-
-      expect(retried).toEqual(first)
-      expect(yield* session.messages({ sessionID })).toEqual([])
-      expect(yield* admittedCount).toBe(1)
-    }),
-  )
-
   it.effect("reconciles an exact retry from the promoted message without admission history", () =>
     Effect.gen(function* () {
       yield* setup
@@ -1042,16 +1046,19 @@ describe("Session.prompt", () => {
     Effect.gen(function* () {
       yield* setup
       const session = yield* Session.Service
+      const { db } = yield* Database.Service
       const input = {
         sessionID,
         id: messageID,
         text: "Recover committed prompt",
-        resume: false,
+        resume: true,
       }
+      // The first admission rang the doorbell, but its poke was lost before execution saw it.
       const first = yield* session.prompt(input)
+      expect(yield* SessionDoorbell.peek(db, sessionID)).toBe(true)
       wakeCalls.length = 0
 
-      const retried = yield* session.prompt({ ...input, resume: true })
+      const retried = yield* session.prompt(input)
 
       expect(retried).toEqual(first)
       expect(wakeCalls).toEqual([sessionID])
@@ -1281,24 +1288,6 @@ describe("Session.prompt", () => {
       wakeCalls.length = 0
 
       yield* session.prompt({ sessionID, text: "Run by default" })
-
-      expect(executionCalls).toEqual([])
-      expect(wakeCalls).toEqual([sessionID])
-    }),
-  )
-
-  it.effect("starts execution when resume is explicitly true", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      executionCalls.length = 0
-      wakeCalls.length = 0
-
-      yield* session.prompt({
-        sessionID,
-        text: "Run explicitly",
-        resume: true,
-      })
 
       expect(executionCalls).toEqual([])
       expect(wakeCalls).toEqual([sessionID])

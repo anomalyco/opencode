@@ -1,7 +1,7 @@
 use indexmap::IndexMap;
 use opencode_parity::{Fixture, compare, fixtures_dir};
-use opencode_ui::theme::{Catalog, TerminalColors, Theme, ThemeMode, from_hex, generate_system};
-use opencode_ui::{code, diff, markdown};
+use opencode_tui_ui::theme::{Catalog, TerminalColors, Theme, ThemeMode, from_hex, generate_system, terminal_mode};
+use opencode_tui_ui::{code, diff, markdown};
 use opentui::native::Capture;
 use opentui::prelude::*;
 use opentui::style::Attributes;
@@ -63,31 +63,70 @@ fn equal_themes_share_one_syntax_theme() {
 }
 
 #[test]
-fn paste_chip_text_is_the_page_color_on_a_transparent_page() {
-    let tokyo = "#1a1b26 #f7768e #9ece6a #e0af68 #7aa2f7 #ad8ee6 #449dab #a9b1d6 #414868 #ff7a93 #b9f27c #ff9e64 #7da6ff #bb9af7 #0db9d7 #c0caf5";
-    let day = "#e9e9ed #f52a65 #587539 #8c6c3e #2e7de9 #9854f1 #007197 #6172b0 #a1a6c5 #f52a65 #587539 #8c6c3e #2e7de9 #9854f1 #007197 #3760bf";
-    let system = |palette: &str, background: &str, foreground: &str, mode| {
+fn paste_chip_text_is_the_page_color_or_a_readable_one_on_a_transparent_page() {
+    // `paste-chip.test.ts`: on the system theme, the terminal's background or text, whichever reads better on its
+    // yellow, or black or white when neither reaches 4.5:1.
+    let terminals = [
+        (
+            "VS Code Dark",
+            "#1e1e1e",
+            "#cccccc",
+            "#000000 #cd3131 #0dbc79 #e5e510 #2472c8 #bc3fbc #11a8cd #e5e5e5 #666666 #f14c4c #23d18b #f5f543 #3b8eea #d670d6 #29b8db #e5e5e5",
+            "#1e1e1e",
+        ),
+        (
+            "Catppuccin Mocha",
+            "#1e1e2e",
+            "#cdd6f4",
+            "#45475a #f38ba8 #a6e3a1 #f9e2af #89b4fa #f5c2e7 #94e2d5 #bac2de #585b70 #f38ba8 #a6e3a1 #f9e2af #89b4fa #f5c2e7 #94e2d5 #a6adc8",
+            "#1e1e2e",
+        ),
+        (
+            "xterm light",
+            "#ffffff",
+            "#000000",
+            "#000000 #cd0000 #00cd00 #cdcd00 #0000ee #cd00cd #00cdcd #e5e5e5 #7f7f7f #ff0000 #00ff00 #ffff00 #5c5cff #ff00ff #00ffff #ffffff",
+            "#000000",
+        ),
+        (
+            "Tango light",
+            "#eeeeec",
+            "#2e3436",
+            "#2e3436 #cc0000 #4e9a06 #c4a000 #3465a4 #75507b #06989a #d3d7cf #555753 #ef2929 #8ae234 #fce94f #729fcf #ad7fa8 #34e2e2 #eeeeec",
+            "#2e3436",
+        ),
+        (
+            "Solarized Light",
+            "#fdf6e3",
+            "#657b83",
+            "#073642 #dc322f #859900 #b58900 #268bd2 #d33682 #2aa198 #eee8d5 #002b36 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3",
+            "#000000",
+        ),
+    ];
+    for (name, background, foreground, palette, expected) in terminals {
         let colors = TerminalColors {
             palette: palette.split(' ').map(|color| Some(color.to_owned())).collect(),
             default_foreground: Some(foreground.to_owned()),
             default_background: Some(background.to_owned()),
             ..TerminalColors::default()
         };
+        let mode = terminal_mode(&colors).unwrap();
         let mut catalog = Catalog::default();
         catalog.set_system(Some(generate_system(&colors, mode)));
-        catalog.load("system", mode).unwrap().theme
-    };
+        let theme = catalog.load("system", mode).unwrap().theme;
+        let style = code::syntax_theme(&theme).get("extmark.paste").unwrap();
+        assert_eq!((style.fg, style.bg), (Some(from_hex(expected)), Some(theme.text.feedback.warning.base)), "{name}");
+    }
+    // An opaque page is the chip text. A custom theme without a background is black on its orange.
     let mut unknown: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../tui/src/theme/assets/tokyonight.json")).unwrap();
     unknown["theme"]["background"] = "none".into();
     let mut catalog = Catalog::default();
     catalog.set_custom(IndexMap::from([("unknown".to_owned(), unknown)]));
     let cases = [
-        ("system dark", system(tokyo, "#1a1b26", "#a9b1d6", ThemeMode::Dark), "#1a1b26", "#e0af68"),
-        ("system light", system(day, "#e1e2e7", "#3760bf", ThemeMode::Light), "#e1e2e7", "#8c6c3e"),
         ("tokyonight dark", theme("tokyonight", ThemeMode::Dark), "#1a1b26", "#ff966c"),
         ("tokyonight light", theme("tokyonight", ThemeMode::Light), "#e1e2e7", "#b15c00"),
-        ("no background", catalog.load("unknown", ThemeMode::Dark).unwrap().theme, "#171828", "#ff966c"),
+        ("no background", catalog.load("unknown", ThemeMode::Dark).unwrap().theme, "#000000", "#ff966c"),
     ];
     for (name, theme, fg, bg) in cases {
         let style = code::syntax_theme(&theme).get("extmark.paste").unwrap();
@@ -159,6 +198,19 @@ fn markdown_table_matches_typescript() {
 }
 
 #[test]
+fn markdown_table_grid_lines_use_the_theme_border_color() {
+    let (app, theme) = app(60, 12);
+    let syntax = code::syntax_theme(&theme);
+    let renderers = markdown::CodeBlockRenderers::default();
+    let view = markdown::view(&app, &theme, &syntax, &renderers, true, false)
+        .set_markdown("| name | value |\n| --- | --- |\n| alpha | 1 |");
+    app.root().add(&view);
+    let capture = app.render();
+    let corner = capture.cells.iter().find(|cell| cell.symbol == "┌").expect("table corner");
+    assert_eq!(corner.fg, theme.border.base);
+}
+
+#[test]
 fn markdown_rules_match_typescript() {
     let rules = "Before the rules.\n\n- - -\n\nBetween them.\n\n***\n\nAfter the rules.";
     assert_parity(&markdown_app(rules, true).render(), "U.4c/markdown-rules");
@@ -204,7 +256,7 @@ fn markdown_restyles_as_built_in_the_new_theme() {
     app.root().add(&view);
     app.render();
     let syntax = code::syntax_theme(&new);
-    markdown::restyle(&view, markdown::view_colors(&new, &syntax), &syntax);
+    markdown::restyle(&view, &new, markdown::view_colors(&new, &syntax), &syntax);
     view.append(end);
     let restyled = app.render();
 

@@ -1,0 +1,7 @@
+{
+  "events": [
+    { "t": 1.0, "type": "drag", "x": 340, "y": 80, "dx": 80, "dy": 0, "dur": 0.4 },
+    { "t": 2.0, "type": "tap", "key": "quote-add" },
+    { "t": 2.5, "type": "type", "text": "check this", "every": 0.04 }
+  ]
+}

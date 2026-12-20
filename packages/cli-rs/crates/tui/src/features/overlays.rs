@@ -2,24 +2,32 @@
 //! flashing during startup.
 
 use opencode_api::events::{State, Status};
-use opencode_ui::motion::Spinner;
+use opencode_tui_ui::motion::Spinner;
 
 use crate::prelude::*;
 
 /// `MigrationOverlay` starts polling after this, then polls at the same interval.
 const MIGRATION_POLL: Duration = Duration::from_millis(1000);
+/// The server answers 503 while it boots, so consecutive transient failures are retried for about 30 polls.
+const MIGRATION_RETRIES: u32 = 30;
 
 #[derive(Default)]
 pub struct Overlays {
     reconnecting: RefCell<Option<View>>,
     timer: Cell<Option<TimerId>>,
     migration: RefCell<Option<View>>,
+    migration_failures: Cell<u32>,
     connected: Cell<bool>,
     polling: Cell<bool>,
 }
 
 pub fn connected(tui: &Tui) -> bool {
     tui.overlays.connected.get()
+}
+
+/// Whether the lost connection's overlay shows, which dims the screen.
+pub(crate) fn reconnecting_shown(tui: &Tui) -> bool {
+    tui.overlays.reconnecting.borrow().is_some()
 }
 
 pub fn install(_tui: &Tui) {}
@@ -38,10 +46,12 @@ pub fn connection_changed(tui: &Tui, state: &State) {
             tui.app.set_timeout(MIGRATION_POLL, move |_| poll_migration(&weak));
         }
         crate::features::location::connected_again(tui);
+        crate::features::quick_switch::read_pins(tui);
     }
     if connected {
         if let Some(view) = overlays.reconnecting.take() {
             view.detach();
+            crate::frame::ring::layered(tui);
             tui.app.request_redraw();
         }
         return;
@@ -57,8 +67,9 @@ pub fn connection_changed(tui: &Tui, state: &State) {
                 return;
             }
             let view = reconnecting(&tui);
-            opencode_ui::root::add(&tui.app, &view);
+            opencode_tui_ui::root::add(&tui.app, &view);
             *tui.overlays.reconnecting.borrow_mut() = Some(view);
+            crate::frame::ring::layered(&tui);
             tui.app.request_redraw();
         }),
     )));
@@ -115,8 +126,20 @@ fn poll_migration(weak: &Weak<Tui>) {
         },
         bind!(weak, |tui, cx, result| {
             let status = match result {
-                Ok(status) => status,
-                Err(error) => return migration_failed(&tui, error.to_string()),
+                Ok(status) => {
+                    tui.overlays.migration_failures.set(0);
+                    status
+                }
+                Err(error) => {
+                    let failures = tui.overlays.migration_failures.get() + 1;
+                    tui.overlays.migration_failures.set(failures);
+                    if transient(&error) && failures <= MIGRATION_RETRIES {
+                        let weak = weak.clone();
+                        cx.app().set_timeout(MIGRATION_POLL, move |_| poll_migration(&weak));
+                        return;
+                    }
+                    return migration_failed(&tui, error.tui_message());
+                }
             };
             let progress = (status["status"] == "running").then(|| progress(&status["progress"]));
             set_migration(&tui, progress);
@@ -133,6 +156,16 @@ fn poll_migration(weak: &Weak<Tui>) {
             }
         }),
     );
+}
+
+fn transient(error: &opencode_api::error::Error) -> bool {
+    match error {
+        opencode_api::error::Error::Transport(_) => true,
+        opencode_api::error::Error::UnexpectedStatus { status } | opencode_api::error::Error::Status { status, .. } => {
+            *status >= 500
+        }
+        _ => false,
+    }
 }
 
 fn migration_failed(tui: &Tui, message: String) {
@@ -177,7 +210,7 @@ fn set_migration(tui: &Tui, progress: Option<String>) {
         .padding_x(2)
         .padding_y(1)
         .child(&spinner);
-    opencode_ui::root::add(&tui.app, &view);
+    opencode_tui_ui::root::add(&tui.app, &view);
     *tui.overlays.migration.borrow_mut() = Some(view);
     tui.app.request_redraw();
 }
