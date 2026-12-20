@@ -46,9 +46,19 @@ pub async fn execute_request(srv: &Server, request: McpRequest) -> McpReply {
             let result = srv.oauth_complete(&integration, &attempt, at, &code).await;
             McpReply::SignInSubmitted { attempt, submit, result }
         }
-        McpRequest::SyncAfterSignIn { dir, attempt, sync } => {
+        McpRequest::SyncAfterSignIn { dir, attempt, sync, replace } => {
             let at = (!dir.is_empty()).then_some(dir.as_str());
-            let result = srv.mcp_servers(at).await;
+            let result = async {
+                let initial = srv.mcp_servers(at).await?;
+                if replace.is_empty() {
+                    return Ok(initial);
+                }
+                for credential in replace {
+                    srv.credential_remove(&credential).await?;
+                }
+                srv.mcp_servers(at).await
+            };
+            let result = result.await;
             McpReply::SignInSynced { dir, attempt, sync, result }
         }
         McpRequest::OauthCancel { dir, integration, attempt } => {
@@ -56,13 +66,29 @@ pub async fn execute_request(srv: &Server, request: McpRequest) -> McpReply {
             drop(srv.oauth_cancel(&integration, &attempt, at).await);
             McpReply::None
         }
+        McpRequest::Reauthenticate { toggle } => {
+            let at = (!toggle.dir.is_empty()).then_some(toggle.dir.as_str());
+            let outcome = match reauthenticate_on_server(srv, at, &toggle.name).await {
+                Ok(outcome) => outcome,
+                Err(e) => ToggleOutcome::Threw(e),
+            };
+            McpReply::ToggleSettled { toggle, outcome }
+        }
+        McpRequest::SignOut { toggle } => {
+            let at = (!toggle.dir.is_empty()).then_some(toggle.dir.as_str());
+            let outcome = match sign_out_on_server(srv, at, &toggle.name).await {
+                Ok(outcome) => outcome,
+                Err(e) => ToggleOutcome::Threw(e),
+            };
+            McpReply::ToggleSettled { toggle, outcome }
+        }
     }
 }
 
 async fn toggle_on_server(srv: &Server, at: Option<&str>, name: &str, enabled: bool) -> Result<ToggleOutcome, String> {
     let found = srv.mcp_servers(at).await?.into_iter().find(|s| s.name == name);
     let Some(found) = found else {
-        return Ok(ToggleOutcome::Listed { list: srv.mcp_servers(at).await?, started: None });
+        return Ok(ToggleOutcome::Listed { list: srv.mcp_servers(at).await?, started: None, replace: Vec::new() });
     };
     if !enabled || !matches!(found.status, McpStatus::NeedsAuth(_)) {
         srv.mcp_toggle(name, at, enabled).await?;
@@ -82,5 +108,34 @@ async fn toggle_on_server(srv: &Server, at: Option<&str>, name: &str, enabled: b
         }
         _ => None,
     };
-    Ok(ToggleOutcome::Listed { list, started })
+    Ok(ToggleOutcome::Listed { list, started, replace: Vec::new() })
+}
+
+async fn reauthenticate_on_server(srv: &Server, at: Option<&str>, name: &str) -> Result<ToggleOutcome, String> {
+    let found = srv.mcp_servers(at).await?.into_iter().find(|s| s.name == name).ok_or_else(|| format!("MCP server not found: {name}"))?;
+    let id = found.integration.ok_or_else(|| format!("MCP server {name} is not OAuth-capable"))?;
+    let integration = srv.integration(&id, at).await?;
+    let replace = integration.connections.iter().filter(|c| c.credential).map(|c| c.id.clone()).collect::<Vec<_>>();
+    let method = integration
+        .methods
+        .iter()
+        .find(|m| m.kind == MethodKind::Oauth && m.form.is_empty())
+        .ok_or_else(|| format!("MCP server {name} requires an interactive authentication form"))?;
+    let auth = srv.oauth_connect(&id, at, method.id.as_deref().unwrap_or_default(), None).await?;
+    let list = srv.mcp_servers(at).await?;
+    Ok(ToggleOutcome::Listed { list, started: Some((id, auth)), replace })
+}
+
+async fn sign_out_on_server(srv: &Server, at: Option<&str>, name: &str) -> Result<ToggleOutcome, String> {
+    let found = srv.mcp_servers(at).await?.into_iter().find(|s| s.name == name).ok_or_else(|| format!("MCP server not found: {name}"))?;
+    let id = found.integration.ok_or_else(|| format!("No stored credentials for {name}"))?;
+    let integration = srv.integration(&id, at).await?;
+    let credentials = integration.connections.iter().filter(|c| c.credential).map(|c| c.id.clone()).collect::<Vec<_>>();
+    if credentials.is_empty() {
+        return Err(format!("No stored credentials for {name}"));
+    }
+    for credential in credentials {
+        srv.credential_remove(&credential).await?;
+    }
+    Ok(ToggleOutcome::Listed { list: srv.mcp_servers(at).await?, started: None, replace: Vec::new() })
 }

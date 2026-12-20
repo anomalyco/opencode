@@ -55,6 +55,10 @@ impl McpHost for App {
         active_mcp_directory(self)
     }
 
+    fn integration_on(&self, server: &ServerKey, dir: &str, id: &str) -> Option<opencode_kit::integration::Integration> {
+        crate::connect::ConnectHost::catalogs(self).integration_of(server, Some(dir), id).cloned()
+    }
+
     fn can_write(&self) -> bool {
         App::can_write(self)
     }

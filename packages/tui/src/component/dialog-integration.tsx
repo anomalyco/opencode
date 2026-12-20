@@ -122,7 +122,7 @@ export function connectionSummary(integration: Pick<IntegrationInfo, "connection
 }
 
 export function DialogIntegration(
-  props: { onConnected?: OnIntegrationConnected; integrationID?: string; autoConnect?: boolean } = {},
+  props: { onConnected?: OnIntegrationConnected; integrationID?: string; autoConnect?: boolean; reauthenticate?: boolean } = {},
 ) {
   const data = useData()
   const currentLocation = useLocation()
@@ -145,7 +145,7 @@ export function DialogIntegration(
     if (!integration) return
     const members = integrationMembers(integration, list())
     const choices = connectChoices(members)
-    if (members.some((member) => credentialConnections(member).length)) {
+    if (members.some((member) => credentialConnections(member).length) && !props.reauthenticate) {
       manageConnections(members, choices, location, dialog, props.onConnected)
       return
     }

@@ -232,6 +232,8 @@ export const Definitions = {
   "permission.prompt.fullscreen": keybind("ctrl+f", "Toggle permission prompt fullscreen"),
   "plugins.toggle": keybind("return", "Toggle plugin"),
   "dialog.mcp.toggle": keybind("space", "Toggle MCP server"),
+  "dialog.mcp.reauthenticate": keybind("ctrl+r", "Re-authenticate MCP server"),
+  "dialog.mcp.signOut": keybind("ctrl+d", "Sign out of MCP server"),
 
   terminal_suspend: keybind("ctrl+z", "Suspend terminal"),
   terminal_title_toggle: keybind("none", "Toggle terminal title"),

@@ -34,6 +34,8 @@ pub struct SignIn {
     pub(crate) field: TextEdit,
     /// Requests take numbers from here, so an answer whose number the state no longer holds is stale.
     issued: Seq,
+    /// Credentials replaced by this sign-in, removed only after it succeeds.
+    replace: Vec<String>,
 }
 
 impl SignIn {
@@ -57,6 +59,7 @@ impl SignIn {
             state: State::Failed(Failure::Auth(error)),
             field: TextEdit::default(),
             issued: Seq::default(),
+            replace: Vec::new(),
         }
     }
 }
@@ -259,7 +262,7 @@ fn dispose(host: &mut dyn McpHost, tx: &mut Tx) -> bool {
 
 /// Opens the sign-in dialog for server `name` of `dir` that the browser just started
 /// (`startMcpSignIn`).
-pub fn open(host: &mut dyn McpHost, server: ServerKey, dir: String, name: String, integration: String, auth: Authorization, tx: &mut Tx) {
+pub fn open(host: &mut dyn McpHost, server: ServerKey, dir: String, name: String, integration: String, auth: Authorization, replace: Vec<String>, tx: &mut Tx) {
     match host.mcp().sign_in.as_ref().map(|x| same_attempt(x, &server, &integration, &auth.attempt)) {
         Some(true) => return,
         Some(false) if server != host.foreground_server() => {
@@ -287,6 +290,7 @@ pub fn open(host: &mut dyn McpHost, server: ServerKey, dir: String, name: String
         state: State::Waiting { poll, accepted: false, entry: None, unreachable: None },
         field,
         issued,
+        replace,
     });
     let return_focus = tx.focused().map(str::to_owned);
     host.on_overlay_opened(SIGN_IN_OVERLAY_ID, return_focus);
@@ -311,8 +315,8 @@ fn sign_in_step(host: &mut dyn McpHost, server: &ServerKey, attempt: &str, event
 }
 
 fn run(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
-    let Some((server, integration, attempt, dir)) =
-        host.mcp().sign_in.as_ref().map(|x| (x.server.clone(), x.integration.clone(), x.attempt.clone(), x.dir.clone()))
+    let Some((server, integration, attempt, dir, replace)) =
+        host.mcp().sign_in.as_ref().map(|x| (x.server.clone(), x.integration.clone(), x.attempt.clone(), x.dir.clone(), x.replace.clone()))
     else {
         return;
     };
@@ -359,6 +363,7 @@ fn run(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
                             dir: dir.clone(),
                             attempt: attempt.clone(),
                             sync,
+                            replace: replace.clone(),
                         },
                     },
                 );
