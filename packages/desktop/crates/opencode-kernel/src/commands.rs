@@ -267,9 +267,7 @@ fn cached_keybind<'a, S>(
     entry: &CommandEntry<S>,
     slot: &'a OnceLock<Option<rune::Keybind>>,
 ) -> Option<&'a rune::Keybind> {
-    if entry.keybind.is_none() {
-        return None;
-    }
+    entry.keybind?;
     slot.get_or_init(|| entry.parsed_keybind()).as_ref()
 }
 
