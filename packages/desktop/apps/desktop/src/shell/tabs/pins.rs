@@ -272,30 +272,17 @@ pub enum HiddenMark {
 /// What a collapsed pin group's hidden sessions need (`hiddenMark`, `pinned-area.tsx`): the most
 /// urgent of them, Attention over Failed over Unread. The current session and muted ones' unread
 /// or failed runs don't count.
-pub fn hidden_mark(s: &App, group: &PinGroup) -> Option<HiddenMark> {
-    hidden_mark_inner(s, group, None)
-}
-
 pub(crate) fn hidden_mark_with(s: &App, group: &PinGroup, tabs: &TabIndex<'_>) -> Option<HiddenMark> {
-    hidden_mark_inner(s, group, Some(tabs))
-}
-
-fn hidden_mark_inner(s: &App, group: &PinGroup, tabs: Option<&TabIndex<'_>>) -> Option<HiddenMark> {
     if !state(s).doc.collapsed.get(&group.id).copied().unwrap_or(false) {
         return None;
     }
-    let mut owned = None;
     let (mut failed, mut unread) = (false, false);
-    for (i, r) in group.sessions.iter().enumerate() {
+    for r in &group.sessions {
         if is_current(s, r) {
             continue;
         }
-        let tab = match tabs {
-            Some(index) => index.get(r),
-            None => owned.get_or_insert_with(|| TabIndex::new(&s.tabs, group.sessions.len() - i)).get(r),
-        };
         let muted = crate::session_menu::preferences::muted(&r.server, &r.session_id);
-        match status_of_tab(s, r, tab) {
+        match status_of_tab(s, r, tabs.get(r)) {
             Some(crate::TabStatus::Attention) => return Some(HiddenMark::Attention),
             Some(crate::TabStatus::Failed) if !muted => failed = true,
             Some(crate::TabStatus::Unread) if !muted => unread = true,
@@ -307,10 +294,6 @@ fn hidden_mark_inner(s: &App, group: &PinGroup, tabs: Option<&TabIndex<'_>>) -> 
     } else {
         unread.then_some(HiddenMark::Unread)
     }
-}
-
-pub fn status_of(s: &App, r: &PinRef) -> Option<crate::TabStatus> {
-    status_of_tab(s, r, find_tab(&s.tabs, r))
 }
 
 pub(crate) fn status_of_tab(s: &App, r: &PinRef, tab: Option<&Tab>) -> Option<crate::TabStatus> {
