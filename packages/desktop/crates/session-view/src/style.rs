@@ -429,6 +429,12 @@ pub(crate) struct SplitMarkdownOpts {
     pub(crate) windowed: bool,
 }
 
+/// Whether a timeline Markdown block inside a vertical scrollport may window `> 32` blocks/rows.
+#[inline]
+pub(crate) fn allow_windowed_markdown(assistive: bool) -> bool {
+    !(cfg!(not(target_arch = "wasm32")) && assistive) && !crate::timeline::EAGER_ROWS.get()
+}
+
 #[inline]
 fn mix_table_fmt_epoch(raw_epoch: u64, edit_epoch: u64) -> u64 {
     let mixed = raw_epoch.wrapping_mul(0x517c_c1b7_2722_0a95)
@@ -555,6 +561,7 @@ pub fn markdown_plugin<S: TimelineHost>(
         stream_key: None,
         edit_state: crate::table_fmt::StreamEditState::Identity,
         split: false,
+        prefix: false,
         windowed: false,
         scope: &code_wrap.scope,
     });
