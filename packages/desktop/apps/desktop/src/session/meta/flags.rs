@@ -77,6 +77,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     // New session needs the server default's no_project flag in every tab layout.
     apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     if settings_open {
+        // Settings reads the server's default-location flags (the MCP Apps toggle).
+        apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
         finish(s, stamp, false);
         return false;
     }
