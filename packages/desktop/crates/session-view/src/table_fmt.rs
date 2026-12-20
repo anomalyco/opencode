@@ -667,7 +667,7 @@ fn collect_header_edits(src: &str, cells: &[Range<usize>], edits: &mut Vec<Edit>
 }
 
 pub(super) fn collect_unit_edits(src: &str, cell: Range<usize>, edits: &mut Vec<Edit>) {
-    if memchr::memchr(b' ', src[cell.clone()].as_bytes()).is_none() {
+    if memchr::memchr(b' ', &src.as_bytes()[cell.clone()]).is_none() {
         return;
     }
     let bytes = src.as_bytes();

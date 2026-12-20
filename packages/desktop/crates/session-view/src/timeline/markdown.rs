@@ -24,7 +24,7 @@ fn table_bleed_style_inner(
     body: &str,
     allow_bleed: bool,
     scan: Option<row_height::TextScan>,
-    exact_table_flag: bool,
+    exact_scan: bool,
     pane_w: &dyn Fn() -> f32,
     genui_w: &dyn Fn() -> f32,
     block_w: &dyn Fn() -> f32,
@@ -37,7 +37,7 @@ fn table_bleed_style_inner(
     let tw = table_width();
     let mut checked_table = match scan {
         Some(sc) if !sc.has(FLAG_TABLE) => Some(false),
-        Some(_) if exact_table_flag => Some(true),
+        Some(_) if exact_scan => Some(true),
         _ => None,
     };
     let mut has_table = || *checked_table.get_or_insert_with(|| group_hash::may_have_table(body));
@@ -51,7 +51,9 @@ fn table_bleed_style_inner(
     let (width, bool_code_ov) = match scan {
         Some(sc) => {
             let has_fence = sc.has(FLAG_FENCE);
-            if sc.has(FLAG_DISPLAY_MATH) || (has_fence && sc.has(FLAG_INDENT_FENCE)) {
+            let has_display_math = sc.has(FLAG_DISPLAY_MATH)
+                && (exact_scan || group_hash::may_display_math(body, has_fence));
+            if has_display_math || (has_fence && sc.has(FLAG_INDENT_FENCE)) {
                 (genui_w(), false)
             } else if has_table() {
                 (block_w(), false)
@@ -74,14 +76,14 @@ fn table_bleed_style<S: TimelineHost>(
     body: &str,
     allow_bleed: bool,
     scan: Option<row_height::TextScan>,
-    exact_table_flag: bool,
+    exact_scan: bool,
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
     table_bleed_style_inner(
         p,
         body,
         allow_bleed,
         scan,
-        exact_table_flag,
+        exact_scan,
         &|| crate::genui::pane_width_for(s, Some(session)),
         &|| crate::genui::width_for(s, Some(session)),
         &|| crate::genui::block_width_for(s, Some(session)),

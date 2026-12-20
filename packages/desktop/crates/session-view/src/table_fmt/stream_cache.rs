@@ -23,17 +23,18 @@ const MAX_STREAM_SLOTS: usize = 4;
 /// Hard ceiling on total heap bytes retained across all streaming table cache slots in TLS.
 const MAX_STREAM_CACHE_BYTES: usize = 256 * 1024;
 
+/// Returns the exclusive byte end offset (`pos + 2`) of the first `"--"` in `bytes`.
 #[inline]
-fn contains_double_dash(bytes: &[u8]) -> bool {
+fn first_double_dash_end(bytes: &[u8]) -> Option<usize> {
     let mut i = 0;
     while let Some(rel) = memchr::memchr(b'-', &bytes[i..]) {
         let pos = i + rel;
         if bytes.get(pos + 1) == Some(&b'-') {
-            return true;
+            return Some(pos + 2);
         }
         i = pos + 1;
     }
-    false
+    None
 }
 
 /// Logical role of a cached table-format stream within one document/view (`doc_key`).
@@ -298,7 +299,7 @@ impl PreparedStream {
 
 fn enhance_uncached(src: &str, streaming: bool) -> PreparedStream {
     let bytes = src.as_bytes();
-    if memchr::memchr(b'|', bytes).is_none() || !contains_double_dash(bytes) {
+    if memchr::memchr(b'|', bytes).is_none() || first_double_dash_end(bytes).is_none() {
         return PreparedStream::Borrowed;
     }
     enhance_uncached_cold(src, streaming)
@@ -341,9 +342,10 @@ fn init_active_stream_cold(
     src: &str,
     streaming: bool,
     verified_epoch: Option<u64>,
+    double_dash_end: usize,
 ) -> Box<ActiveStream> {
     ensure_rest_hook();
-    ActiveStream::new_active(src, streaming, verified_epoch)
+    ActiveStream::new_active(src, streaming, verified_epoch, double_dash_end)
 }
 
 fn reinstall_stream_cache(st: Box<ActiveStream>, key: SlotKey, epoch: u64) {
@@ -407,23 +409,25 @@ fn prepare_enhanced_stream(
                 if src.len() == last_src_len && streaming == last_streaming {
                     return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
                 }
-                if !st.has_double_dash {
-                    if src.len() >= validated_len {
+                match st.double_dash_end {
+                    None if src.len() >= validated_len => {
                         let start = validated_len.saturating_sub(1);
-                        if !contains_double_dash(&src.as_bytes()[start..]) {
+                        let Some(rel_end) = first_double_dash_end(&src.as_bytes()[start..]) else {
                             st.set_verified_bounds(src.len(), src.len(), streaming);
                             return PreparedStream::Cached {
                                 st,
                                 reinstall: Some((slot_key, epoch)),
                             };
-                        }
-                        st.has_double_dash = true;
+                        };
+                        st.double_dash_end = Some(start + rel_end);
                         st.advance(src, streaming, true, false, true);
                         return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
                     }
-                } else if src.len() >= st.verified_min_len(validated_len) {
-                    st.advance(src, streaming, true, src.len() >= last_src_len, true);
-                    return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
+                    Some(_) if src.len() >= st.verified_min_len(validated_len) => {
+                        st.advance(src, streaming, true, src.len() >= last_src_len, true);
+                        return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
+                    }
+                    _ => {}
                 }
             }
             (PrefixCheck::Unverified { .. }, None) if st.matches_unverified_prefix(src) => {
@@ -439,14 +443,14 @@ fn prepare_enhanced_stream(
     if memchr::memchr(b'|', bytes).is_none() {
         return PreparedStream::Borrowed;
     }
-    if !contains_double_dash(bytes) {
+    let Some(dd_end) = first_double_dash_end(bytes) else {
         let Some(verified_epoch) = key.verified_epoch else {
             return PreparedStream::Borrowed;
         };
         let st = init_waiting_stream_cold(verified_epoch, src.len(), streaming);
         return PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) };
-    }
-    let st = init_active_stream_cold(src, streaming, key.verified_epoch);
+    };
+    let st = init_active_stream_cold(src, streaming, key.verified_epoch, dd_end);
     PreparedStream::Cached { st, reinstall: Some((slot_key, epoch)) }
 }
 

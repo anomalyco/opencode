@@ -114,9 +114,10 @@ fn reuse_or_next_epoch(prev: OutputLineage) -> OutputLineage {
 /// Cached incremental table-enhancement state for one streaming document slot.
 pub(super) struct ActiveStream {
     pub(super) prefix: PrefixCheck,
-    /// `true` once `src` has been observed to contain `"--"`. `false` is only cached for
-    /// [`PrefixCheck::Verified`] slots containing `|` so subsequent tokens scan only `O(delta)`.
-    pub(super) has_double_dash: bool,
+    /// Exclusive byte end (`pos + 2 >= 2`) of the first `"--"` observed in `src`. `None` is only
+    /// cached for [`PrefixCheck::Verified`] slots containing `|` so subsequent tokens scan only
+    /// `O(delta)` bytes until `"--"` appears.
+    pub(super) double_dash_end: Option<usize>,
     settled_len: usize,
     settled_fence: FenceState,
     edits: Vec<Edit>,
@@ -136,7 +137,7 @@ impl ActiveStream {
                 last_src_len: src_len,
                 last_streaming: streaming,
             },
-            has_double_dash: false,
+            double_dash_end: None,
             settled_len: 0,
             settled_fence: FenceState::Open,
             edits: Vec::new(),
@@ -152,6 +153,7 @@ impl ActiveStream {
         src: &str,
         streaming: bool,
         verified_epoch: Option<u64>,
+        double_dash_end: usize,
     ) -> Box<Self> {
         let verified = verified_epoch.is_some();
         let prefix = match verified_epoch {
@@ -165,7 +167,7 @@ impl ActiveStream {
         };
         let mut st = Box::new(Self {
             prefix,
-            has_double_dash: true,
+            double_dash_end: Some(double_dash_end),
             settled_len: 0,
             settled_fence: FenceState::Open,
             edits: Vec::new(),
@@ -213,18 +215,36 @@ impl ActiveStream {
         }
     }
 
+    fn verified_validated_len(&self) -> usize {
+        match &self.prefix {
+            PrefixCheck::Verified { validated_len, .. } => *validated_len,
+            PrefixCheck::Unverified { .. } => 0,
+        }
+    }
+
     pub(super) fn verified_min_len(&self, validated_len: usize) -> usize {
-        self.open_table.as_ref().map_or(validated_len, |t| validated_len.max(t.min_src_len()))
+        let min = self.double_dash_end.map_or(validated_len, |dd| validated_len.max(dd));
+        self.open_table.as_ref().map_or(min, |t| min.max(t.min_src_len()))
     }
 
     pub(super) fn matches_unverified_prefix(&self, src: &str) -> bool {
         let PrefixCheck::Unverified { bytes } = &self.prefix else {
             return false;
         };
-        let min_len = self.open_table.as_ref().map_or(bytes.len(), OpenTable::min_src_len);
+        let Some(dd_end) = self.double_dash_end else {
+            return false;
+        };
+        let Some(dd_start) = dd_end.checked_sub(2) else {
+            return false;
+        };
+        let min_len = self
+            .open_table
+            .as_ref()
+            .map_or(bytes.len(), |t| bytes.len().max(t.min_src_len()))
+            .max(dd_end);
         !bytes.is_empty()
-            && src.len() >= bytes.len()
             && src.len() >= min_len
+            && src.as_bytes().get(dd_start..dd_end) == Some(b"--".as_slice())
             && src.as_bytes().starts_with(bytes.as_bytes())
     }
 
@@ -392,11 +412,11 @@ impl ActiveStream {
         );
         self.open_table = step.open_table;
         if verified {
-            self.set_verified_bounds(
-                step.validated_through.max(step.settled_cursor),
-                src.len(),
-                streaming,
-            );
+            let next_validated = self
+                .verified_validated_len()
+                .max(step.validated_through)
+                .max(step.settled_cursor);
+            self.set_verified_bounds(next_validated, src.len(), streaming);
         }
     }
 
@@ -547,6 +567,7 @@ impl ActiveStream {
         }
         self.mutated_prior = !can_reuse_tail;
         let old_settled_edits = self.settled_edits_len;
+        let prev_validated = if verified { self.verified_validated_len() } else { 0 };
         let capture_open = streaming && keep_slot;
 
         if let Some(mut tbl) = self.open_table.take() {
@@ -556,7 +577,7 @@ impl ActiveStream {
                         self.invalidate_open_out();
                         self.mutated_prior = true;
                     }
-                    let validated = self.settled_len.max(tbl.min_src_len());
+                    let validated = prev_validated.max(self.settled_len).max(tbl.min_src_len());
                     self.open_table = Some(tbl);
                     if verified {
                         self.set_verified_bounds(validated, src.len(), streaming);
@@ -587,7 +608,7 @@ impl ActiveStream {
                             } else {
                                 self.settled_edits_len
                             },
-                            start_validated: term_end,
+                            start_validated: term_end.max(prev_validated),
                         },
                         &mut self.edits,
                     );
@@ -608,7 +629,7 @@ impl ActiveStream {
                     start_settled: self.settled_len,
                     start_fence: self.settled_fence,
                     start_settled_edits: self.settled_edits_len,
-                    start_validated: self.settled_len,
+                    start_validated: self.settled_len.max(prev_validated),
                 },
                 &mut self.edits,
             );
