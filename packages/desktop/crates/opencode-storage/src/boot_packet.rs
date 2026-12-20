@@ -186,7 +186,7 @@ impl BootPacket {
         std::str::from_utf8(&self.bytes[r.clone()]).unwrap_or_default()
     }
 
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn bytes_of(&self, e: &Entry) -> &[u8] {
         &self.bytes[e.value.clone()]
     }
@@ -314,7 +314,7 @@ impl BootPacket {
     }
 
     /// A first-run screen for a file another process won't let this one read.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn held_empty() -> BootPacket {
         BootPacket { source: BootSource::Denied, ..BootPacket::default() }
     }
