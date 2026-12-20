@@ -52,7 +52,11 @@ fn open_notices(host: &mut dyn SettingsHost, tx: &mut Tx) {
     notices::open(host, tx);
 }
 
-fn credit_line<H: SettingsHost + 'static>(p: &Pal, key: &str, words: String, entries: &[(String, String)]) -> El {
+fn wire_external_link<H: SettingsHost + 'static>(el: El) -> El {
+    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+}
+
+fn credit_line(p: &Pal, key: &str, words: String, entries: &[(String, String)], wire_link: fn(El) -> El) -> El {
     let hover = LinkPaint::new().color(p.text).underline(p.text);
     let mut el = text(words.clone()).key(key.to_owned()).font(BODY).color(p.faint).wrap().align(rune::Align::Center);
     let mut cursor = 0usize;
@@ -64,7 +68,7 @@ fn credit_line<H: SettingsHost + 'static>(p: &Pal, key: &str, words: String, ent
             cursor = end;
         }
     }
-    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+    wire_link(el)
 }
 
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
@@ -123,10 +127,12 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                         .group_opacity(0.0, 1.0),
                 ),
         );
-    build_about_page::<H>(s, p, info.other_contributors, version_button, site, notices)
+    build_about_page(s, p, info.other_contributors, [version_button, site, notices], wire_external_link::<H>)
 }
 
-fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, version_button: El, site: El, notices: El) -> El {
+#[inline(never)]
+fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], wire_link: fn(El) -> El) -> El {
+    let [version_button, site, notices] = parts;
     let line = |key: &str, words: &str, faint: bool| {
         text(words.to_owned())
             .key(key.to_owned())
@@ -166,8 +172,8 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
                 .w_full()
                 .items_center()
                 .gap(16.0)
-                .child(credit_line::<H>(p, "writers", t!("settings.about.writtenByNames", names = opencode_i18n::list(&writers)), &writer_links))
-                .child(credit_line::<H>(p, "illustrators", t!("settings.about.illustratedByNames", names = opencode_i18n::list(&ILLUSTRATORS)), &illustrator_links)),
+                .child(credit_line(p, "writers", t!("settings.about.writtenByNames", names = opencode_i18n::list(&writers)), &writer_links, wire_link))
+                .child(credit_line(p, "illustrators", t!("settings.about.illustratedByNames", names = opencode_i18n::list(&ILLUSTRATORS)), &illustrator_links, wire_link)),
         )
         .child(
             col()
