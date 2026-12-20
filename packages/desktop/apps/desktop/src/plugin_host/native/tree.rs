@@ -339,9 +339,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                         }
                     }
                 });
-                if no_op {
-                    return;
-                }
+                if no_op { return; }
                 let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
                 let map = slot.handles.get_mut();
                 if query.is_empty() {
