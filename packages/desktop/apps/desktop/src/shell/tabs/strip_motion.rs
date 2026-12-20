@@ -6,6 +6,9 @@
 //! (`Transition::hold_layout`). Undo / ⇧⌘T reopen: the tab's page opens with the tab held out of
 //! the strip, then its slot opens and it fades in. Under Reduce Motion the tab changes instantly.
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod diff_split;
+
 use std::cell::Cell;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
@@ -52,6 +55,11 @@ impl Feature<App> for StripMotionFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&STRIP_MOTION);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            builder.add_setup("diff_render.waker", diff_split::setup_waker);
+            builder.add_close("diff_render.close", diff_split::on_close);
+        }
         builder.schedule(crate::tick::stage::REACT_SHELL, "strip-motion.poll", |s, _, tx| poll(s, tx));
     }
 }
