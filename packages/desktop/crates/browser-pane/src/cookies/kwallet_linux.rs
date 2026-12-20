@@ -37,7 +37,6 @@ const KWALLET_IFACE: &str = "org.kde.KWallet";
 const KWALLET_APP_ID: &str = "OpenCode";
 const DEFAULT_WALLET: &str = "kdewallet";
 const MAX_WALLET_NAME_BYTES: usize = MAX_DBUS_NAME_LEN;
-const OPEN_ALREADY_UNLOCKED_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDLE_CLOSE_RESERVE: Duration = Duration::from_millis(250);
 const TOTAL_CLOSE_RESERVE: Duration = Duration::from_millis(300);
 
@@ -230,19 +229,15 @@ fn query_daemon(
         return false;
     }
 
-    let Some(t) = next_rpc_timeout(state.work_deadline) else { return false };
-    let Ok(is_open) = conn.call::<_, bool>(
-        Some(owner), daemon.path, Some(KWALLET_IFACE), "isOpen", &(wallet.as_str(),), t,
-    ) else { return false };
-
-    let open_timeout = if is_open { OPEN_ALREADY_UNLOCKED_TIMEOUT } else { PROMPT_TIMEOUT };
+    // Even an already-open wallet can show an application-authorization dialog inside `open`, so
+    // always allow `PROMPT_TIMEOUT` and treat any `<= 0` handle or timeout as user denial.
     let handle = match conn.call::<(&str, i64, &str), i32>(
         Some(owner), daemon.path, Some(KWALLET_IFACE), "open",
-        &(wallet.as_str(), 0i64, KWALLET_APP_ID), open_timeout,
+        &(wallet.as_str(), 0i64, KWALLET_APP_ID), PROMPT_TIMEOUT,
     ) {
         Ok(h) if h > 0 => h,
-        Ok(_) | Err(Error::TimedOut) if !is_open => return true,
-        _ => return false,
+        Ok(_) | Err(Error::TimedOut) => return true,
+        Err(_) => return false,
     };
     let _handle_guard = KWalletHandleGuard {
         conn,
