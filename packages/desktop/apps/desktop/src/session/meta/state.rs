@@ -25,6 +25,8 @@ use crate::{App, Route};
 /// reach it (`SESSION_RESOLUTION_TIMEOUT_MS`).
 pub const TIMEOUT: f64 = 30.0;
 
+const INDEX_THRESHOLD: usize = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Resolution {
     /// Asked for at `since`; nothing knows it yet.
@@ -132,14 +134,19 @@ impl States {
             return None;
         }
         let entries = self.0.get(server);
-        if entries.is_none_or(|m| m.len() <= 16) && ids.len() <= 16 {
+        if entries.is_none_or(|m| m.len() <= INDEX_THRESHOLD) && ids.len() <= INDEX_THRESHOLD {
             return None;
         }
+        let local_set: Option<HashSet<&'a str>> = (id_set.is_none()
+            && ids.len() > INDEX_THRESHOLD
+            && entries.is_some_and(|m| m.len() > INDEX_THRESHOLD))
+        .then(|| ids.iter().map(String::as_str).collect());
+        let active_set = id_set.or(local_set.as_ref());
         let mut counts = HashMap::new();
         if let Some(entries) = entries {
             for entry in entries.values() {
                 if let Some(parent) = entry.parent.as_deref()
-                    && let Some(key) = match id_set {
+                    && let Some(key) = match active_set {
                         Some(set) => set.get(parent).copied(),
                         None => ids.iter().find(|d| d.as_str() == parent).map(String::as_str),
                     }
@@ -183,7 +190,7 @@ impl States {
             return;
         }
         let Some(entries) = self.0.get(server) else { return };
-        if entries.len() <= 16 {
+        if entries.len() <= INDEX_THRESHOLD && ids.len() <= INDEX_THRESHOLD {
             loop {
                 let before = ids.len();
                 for (id, entry) in entries {
@@ -198,6 +205,13 @@ impl States {
                     break;
                 }
             }
+            return;
+        }
+        if ids.len() <= INDEX_THRESHOLD
+            && !entries
+                .values()
+                .any(|entry| entry.parent.as_deref().is_some_and(|p| ids.iter().any(|d| d == p)))
+        {
             return;
         }
         let added: Vec<&str> = {
