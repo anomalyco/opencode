@@ -20,7 +20,8 @@ use super::EVAL_TIMEOUT;
 use super::host::EmbedsHost;
 #[cfg(not(target_arch = "wasm32"))]
 use super::machine::{
-    BridgeWaitEvent, BridgeWaitPoll, EmbedPhase, PendingEmbedCdp, PendingEmbedCdpKind, PluginEmbeds,
+    BridgeWaitEvent, BridgeWaitPoll, DrainMode, EmbedPhase, InboundEmbedMessage, PendingEmbedCdp,
+    PendingEmbedCdpKind, PluginEmbeds,
 };
 
 /// Maximum CSS bytes for a single `InsertCss` or `opts.css` stylesheet (256 KiB).
@@ -66,7 +67,9 @@ fn eval_fire_and_forget(host: &mut dyn EmbedsHost, tab_id: u64, expr: String) {
         return;
     }
     let params = serde_json::json!({ "expression": expr, "returnByValue": true });
-    host.send_cdp(tab_id, "Runtime.evaluate", params).ok();
+    if let Ok(req_id) = host.send_cdp(tab_id, "Runtime.evaluate", params) {
+        host.cancel_cdp(req_id);
+    }
 }
 
 /// Injects or updates a scoped `<style data-opencode-embed-css="...">` tag inside embed tab `tab_id`.
@@ -174,23 +177,68 @@ const BRIDGE_INSTALL_JS: &str = "(() => {    if (!window.__opencodeBridge) {    
 #[cfg(not(target_arch = "wasm32"))]
 const BRIDGE_WAIT_JS: &str = "(() => {    const b = window.__opencodeBridge;    return (b && typeof b.wait === 'function') ? b.wait() : null;})()";
 
-/// Arms an event-driven `awaitPromise` CDP wait on the in-page message bridge ONLY for mounted,
-/// synced `Ready` embeds whose owning plugin VM has subscribed to `Embeds.Message`. At most one
-/// wait stays in flight per tab; zero timers or idle CDP traffic run while awaiting messages.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> Option<Instant> {
+const BRIDGE_CANCEL_JS: &str = "(() => {    const b = window.__opencodeBridge;    if (b && b.waiter) {        const w = b.waiter;        b.waiter = null;        if (typeof w === 'function') w([]);    }    return true;})()";
+
+/// Flushes buffered inbound messages once subscribed, cancels in-flight waits on mounted
+/// unsubscribed embeds (clearing `bridge.waiter` so subsequent posts remain queued in JS), and
+/// arms an event-driven `awaitPromise` CDP wait for mounted, synced `Ready` embeds whose owning
+/// plugin VM is subscribed to `Embeds.Message`. Returns `(flushed_messages, next_wake)`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> (bool, Option<Instant>) {
+    let to_flush: Vec<String> = {
+        let host_ref: &dyn EmbedsHost = host;
+        let embeds = host_ref.embeds();
+        embeds
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                !e.pending_inbound.is_empty()
+                    && matches!(e.phase, EmbedPhase::Ready { .. })
+                    && has_message_listener(host_ref, embeds, &e.plugin_id, e.vm_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    let mut flushed = false;
+    if !to_flush.is_empty() {
+        let embeds = host.embeds_mut();
+        for id in to_flush {
+            let Some(entry) = embeds.entries.get_mut(&id) else { continue };
+            let (plugin_id, vm_id) = (entry.plugin_id.clone(), entry.vm_id);
+            let buffered: Vec<Data> = entry.pending_inbound.drain_all().collect();
+            for payload in buffered {
+                push_inbound(&mut embeds.inbound_messages, &plugin_id, vm_id, &id, payload);
+                flushed = true;
+            }
+        }
+    }
     if !host.has_live_sidecar() {
-        return None;
+        return (flushed, None);
     }
     let mounted = host.active_mounted_tab_ids();
     if mounted.is_empty() {
-        return None;
+        return (flushed, None);
     }
+    let mut to_cancel: Vec<(u64, u64)> = Vec::new();
     let mut due: Vec<(String, u64, bool)> = Vec::new();
     let mut next_wake: Option<Instant> = None;
     {
         let host_ref: &dyn EmbedsHost = host;
         let embeds = host_ref.embeds();
+        for (&req_id, pending) in &embeds.pending_cdp {
+            if !matches!(pending.kind, PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting))
+                || !mounted.contains(&pending.tab_id)
+            {
+                continue;
+            }
+            let subscribed = embeds.entries.get(&pending.embed_id).is_some_and(|e| {
+                has_message_listener(host_ref, embeds, &e.plugin_id, e.vm_id)
+            });
+            if !subscribed {
+                to_cancel.push((req_id, pending.tab_id));
+            }
+        }
         for (id, entry) in &embeds.entries {
             let EmbedPhase::Ready { tab_id, .. } = &entry.phase else { continue };
             if !entry.synced_ready || !mounted.contains(tab_id) {
@@ -199,10 +247,9 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> O
             if !has_message_listener(host_ref, embeds, &entry.plugin_id, entry.vm_id) {
                 continue;
             }
-            let in_flight = embeds
-                .pending_cdp
-                .values()
-                .any(|p| p.tab_id == *tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages));
+            let in_flight = embeds.pending_cdp.values().any(|p| {
+                p.tab_id == *tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages(_))
+            });
             if in_flight {
                 continue;
             }
@@ -213,6 +260,13 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> O
                     next_wake = Some(next_wake.map_or(at, |cur| cur.min(at)));
                 }
             }
+        }
+    }
+    for (req_id, tab_id) in to_cancel {
+        eval_fire_and_forget(host, tab_id, BRIDGE_CANCEL_JS.to_owned());
+        if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {
+            pending.kind = PendingEmbedCdpKind::DrainMessages(DrainMode::Cancelling);
+            pending.deadline = Some(now + EVAL_TIMEOUT);
         }
     }
     for (embed_id, tab_id, reinstall) in due {
@@ -228,7 +282,7 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> O
                         embed_id,
                         tab_id,
                         deadline: None,
-                        kind: PendingEmbedCdpKind::DrainMessages,
+                        kind: PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting),
                     },
                 );
             }
@@ -243,7 +297,7 @@ pub(super) fn poll_message_bridges(host: &mut dyn EmbedsHost, now: Instant) -> O
             }
         }
     }
-    next_wake
+    (flushed, next_wake)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -269,32 +323,38 @@ fn has_message_listener(
 /// Outcome of a settled `BRIDGE_WAIT_JS` `Runtime.evaluate` CDP request.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) enum BridgeReply {
-    /// One or more decoded inbound `Embeds.Message` payloads.
-    Messages(Vec<Data>),
-    /// `window.__opencodeBridge.wait` was absent (`null` sentinel); wait for `sync_ready_embed`.
+    /// One or more decoded inbound `Embeds.Message` payloads paired with serialized UTF-8 lengths.
+    Messages(Vec<(usize, Data)>),
+    /// Empty JSON array (expected when `BRIDGE_CANCEL_JS` cancels a wait; unexpected otherwise).
+    Empty,
+    /// `window.__opencodeBridge.wait` was absent (`null` sentinel).
     Missing,
-    /// CDP/JS error (e.g. execution context destroyed on navigation) or empty/invalid batch.
-    EmptyOrError,
+    /// CDP/JS error (e.g. execution context destroyed on navigation), non-array result, or batch
+    /// containing no valid decoded payloads.
+    Error,
 }
 
-/// Decodes the reply returned by `BRIDGE_WAIT_JS`, distinguishing a missing-bridge `null` sentinel
-/// and CDP/JS errors from a non-empty JSON string array, while enforcing a cumulative byte budget
-/// so a hostile page cannot flood host RAM in a single wait.
+/// Decodes the reply returned by `BRIDGE_WAIT_JS`, distinguishing an empty array, a missing-bridge
+/// `null` sentinel, and CDP/JS errors from a non-empty JSON string array, while enforcing a
+/// cumulative byte budget so a hostile page cannot flood host RAM in a single wait.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn decode_drained_messages(reply: Result<serde_json::Value, serde_json::Value>) -> BridgeReply {
-    let Ok(v) = reply else { return BridgeReply::EmptyOrError };
+    let Ok(v) = reply else { return BridgeReply::Error };
     if v.get("exceptionDetails").is_some() {
-        return BridgeReply::EmptyOrError;
+        return BridgeReply::Error;
     }
     let Some(val) = v.get("result").and_then(|r| r.get("value")) else {
-        return BridgeReply::EmptyOrError;
+        return BridgeReply::Error;
     };
     if val.is_null() {
         return BridgeReply::Missing;
     }
     let Some(arr) = val.as_array() else {
-        return BridgeReply::EmptyOrError;
+        return BridgeReply::Error;
     };
+    if arr.is_empty() {
+        return BridgeReply::Empty;
+    }
     let mut out = Vec::new();
     let mut total_bytes = 0usize;
     for item in arr.iter().take(64) {
@@ -304,10 +364,68 @@ pub(super) fn decode_drained_messages(reply: Result<serde_json::Value, serde_jso
         }
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
             total_bytes = total_bytes.saturating_add(raw.len());
-            out.push(json_to_data(&parsed));
+            out.push((raw.len(), json_to_data(&parsed)));
         }
     }
-    if out.is_empty() { BridgeReply::EmptyOrError } else { BridgeReply::Messages(out) }
+    if out.is_empty() { BridgeReply::Error } else { BridgeReply::Messages(out) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn push_inbound(
+    inbound: &mut Vec<InboundEmbedMessage>,
+    plugin_id: &Rc<str>,
+    vm_id: Option<u64>,
+    embed_id: &str,
+    payload: Data,
+) {
+    if inbound.len() >= MAX_INBOUND_EMBED_MESSAGES {
+        inbound.remove(0);
+    }
+    inbound.push((plugin_id.clone(), vm_id, embed_id.to_owned(), payload));
+}
+
+/// Queues decoded inbound messages for VM delivery when the owning plugin VM has an active
+/// `Embeds.Message` listener (flushing any previously buffered items first in FIFO order), or
+/// buffers them on the embed while unsubscribed so a reconnect does not lose in-flight messages.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn deliver_or_buffer_messages(
+    host: &mut dyn EmbedsHost,
+    embed_id: &str,
+    msgs: Vec<(usize, Data)>,
+) -> bool {
+    let subscribed = {
+        let host_ref: &dyn EmbedsHost = host;
+        let embeds = host_ref.embeds();
+        let Some(entry) = embeds.entries.get(embed_id) else { return false };
+        has_message_listener(host_ref, embeds, &entry.plugin_id, entry.vm_id)
+    };
+    let embeds = host.embeds_mut();
+    let Some(entry) = embeds.entries.get_mut(embed_id) else { return false };
+    entry.bridge_wait.step(BridgeWaitEvent::Messages);
+    if !subscribed {
+        if matches!(entry.phase, EmbedPhase::Ready { .. }) {
+            for (len, payload) in msgs {
+                entry.pending_inbound.push(len, payload);
+            }
+        }
+        return false;
+    }
+    let (plugin_id, vm_id) = (entry.plugin_id.clone(), entry.vm_id);
+    let buffered: Vec<Data> = if entry.pending_inbound.is_empty() {
+        Vec::new()
+    } else {
+        entry.pending_inbound.drain_all().collect()
+    };
+    let mut delivered = false;
+    for payload in buffered {
+        push_inbound(&mut embeds.inbound_messages, &plugin_id, vm_id, embed_id, payload);
+        delivered = true;
+    }
+    for (_, payload) in msgs {
+        push_inbound(&mut embeds.inbound_messages, &plugin_id, vm_id, embed_id, payload);
+        delivered = true;
+    }
+    delivered
 }
 
 const EMBED_MESSAGE_PROXY_JS: &str = r#"
@@ -386,6 +504,7 @@ pub(super) fn update_message_listeners(
     let mut map = host.embeds().message_listeners.borrow_mut();
     let key = (plugin_id, vm);
     let mut became_active = false;
+    let mut became_inactive = false;
     if delta > 0 {
         let count = map.entry(key).or_insert(0);
         became_active = *count == 0;
@@ -396,10 +515,18 @@ pub(super) fn update_message_listeners(
         *c = c.saturating_sub(delta.unsigned_abs() as usize);
         if *c == 0 {
             map.remove(&key);
+            became_inactive = true;
         }
     }
     drop(map);
-    if became_active && !host.embeds_untracked().entries.is_empty() {
+    let embeds = host.embeds_untracked();
+    let wake_arm = became_active && !embeds.entries.is_empty();
+    let wake_cancel = became_inactive
+        && embeds
+            .pending_cdp
+            .values()
+            .any(|p| matches!(p.kind, PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting)));
+    if wake_arm || wake_cancel {
         host.wake_untracked();
     }
 }
