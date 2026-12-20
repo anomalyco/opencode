@@ -139,7 +139,7 @@ pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
             (format!("plugin-{}", lp.manifest.id), title.as_str(), status(lp, dev), controls(p, lp, dev))
         });
         let list = crate::settings::settings_card(p, "plugins-list", rows);
-        root = root.child(crate::settings::section(p, "Plugins", list));
+        root = root.child(crate::settings::section(p, opencode_i18n::t!("settings.extensions.tab.plugins"), list));
     }
     Some(root.children(own))
 }

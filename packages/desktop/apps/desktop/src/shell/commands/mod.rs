@@ -112,6 +112,10 @@ impl App {
             .iter_with_keybinds()
             .filter(|(c, _)| !offered || c.is_enabled(self))
             .map(|(c, kb)| {
+                let label = |text: &'static str| match c.id.strip_prefix("model.preset.") {
+                    Some(number) => crate::plugin_host::icons::intern(&opencode_i18n::render(text, &[("number", &number)])),
+                    None => text,
+                };
                 let keys = c.bind_id.and_then(Bind::by_id);
                 let keybind = if keys.is_some() { None } else { kb.cloned() };
                 let chord = keybind.as_ref().and_then(|k| k.chords().first().copied());
@@ -119,8 +123,8 @@ impl App {
                     i64::from(c.order),
                     Command {
                         id: c.id,
-                        title: c.title_for(self),
-                        description: c.description_text().unwrap_or(""),
+                        title: label(c.title_for(self)),
+                        description: c.description_text().map(label).unwrap_or(""),
                         slash: c.slash,
                         complete: c.complete,
                         keys,
@@ -468,13 +472,13 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     );
     #[cfg(feature = "perf-monitor")]
     b.add_command(
-        CommandEntry::<App>::new(
+        CommandEntry::<App>::from_key(
             "perf.toggle",
-            "Toggle Performance",
+            opencode_i18n::key!("rune.command.perf.toggle"),
             order::PERF_TOGGLE,
             crate::shell::perf::toggle,
         )
-        .describe("Show or hide the live Performance monitor")
+        .describe(opencode_i18n::key!("rune.command.perf.toggle.description"))
         .section("general")
         .keybind("mod+shift+f3"),
     );
