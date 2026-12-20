@@ -321,14 +321,101 @@ opt-level = 0
 opt-level = 0
 
 # What ships, and what timing measures (build it with apps/desktop/scripts/release.ps1, which adds the
-# profile-guided optimisation profile): the whole program optimised as one (fat LTO, one codegen unit),
-# 25 to 60 minutes and about 10 GB for one rustc, so only on a machine that can spare them. No debug info:
-# with it the one LTO module outgrew 28 GB. Native stacks with names come from `perf` builds.
+# profile-guided optimisation profile): the whole program optimised as one (fat LTO, one codegen unit).
+# Default to `opt-level = "s"` instead of blanket `-O3` (matching upstream `anomalyco/rune`) to shrink
+# cold-code bloat, `SharedWS`, page faults, SHA-256 hashing, and `WinVerifyTrust` on the shipped
+# Windows DLL layout (and synchronous first-run Defender scanning on unseen one-file `.exe` builds,
+# `30-36 ms/MiB` per `apps/installer/scripts/package.ps1:132`), while keeping the 19 hot leaf/engine
+# crates below at `-O3`. `strip = "symbols"` is intentionally omitted: `apps/desktop/scripts/build-app.sh`
+# extracts `opencode-desktop.dSYM.zip` via `dsymutil` before stripping and exits non-zero if `strip`
+# cannot shrink the binary (and `OPENCODE_RUNE_KEEP_SYMBOLS=1` / PGO training and `package-linux.sh`
+# already manage stripping at package time). No debug info: with it the one LTO module outgrew 28 GB.
+# Native stacks with names come from `perf` builds.
 [profile.release]
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 incremental = false
 
+# Keep build scripts, proc-macros, and host build-deps (including `embed-plugins`'s `rune-psychoscript`
+# / `oxc_*`) at -O0 without debuginfo (matching Cargo's release default and `anomalyco/rune`, and
+# avoiding rustc 1.99.1's AArch64 `-O1` bug). Omit `[profile.release.package."*"]` here so a wildcard
+# cannot override `build-override` for external host crates.
+[profile.release.build-override]
+opt-level = 0
+debug = false
+
+# Keep 19 frame-hot crates at -O3 (upstream `anomalyco/rune`'s 6 leaf crates, `opencode-search`,
+# `project-icon`, `memchr`, plus the 10 `rune-*` engine crates below) while ~390+ remaining app/cold
+# crates build at -Os/-Oz/-O0 (inherited by `release-quick`, `release-thin`, and `perf`). In a 3x
+# interleaved Windows DX12 `--profile perf` A/B (`lto = false`, `cgu = 16`, no PGO), moving the 10
+# engine crates to -Os regressed `sum_cpu` by +28-34% (`paint` +25-46%, `encode` +31-33%, `update`
+# +27-36%), while `opencode-*` `view` did not regress (-11.2%). `scripts/web.ps1` pins the 17 crates
+# other than `rune-paint` and `rune-cpu-boot` back to `"z"` via `--config` so `app_bg.wasm` is unchanged.
+[profile.release.package.rune-cpu-boot]
+opt-level = 3
+[profile.release.package.rune-motion]
+opt-level = 3
+[profile.release.package.rune-paint]
+opt-level = 3
+[profile.release.package.rune-layout]
+opt-level = 3
+[profile.release.package.rune-shape]
+opt-level = 3
+[profile.release.package.rune-svg]
+opt-level = 3
+[profile.release.package.rune-runtime-paint]
+opt-level = 3
+[profile.release.package.rune-render-core]
+opt-level = 3
+[profile.release.package.rune-gpu]
+opt-level = 3
+[profile.release.package.rune-host]
+opt-level = 3
+[profile.release.package.rune-present]
+opt-level = 3
+[profile.release.package.rune-runtime]
+opt-level = 3
+[profile.release.package.rune-el]
+opt-level = 3
+[profile.release.package.rune-text]
+opt-level = 3
+[profile.release.package.rune-text-raster]
+opt-level = 3
+[profile.release.package.rune-image]
+opt-level = 3
+[profile.release.package.opencode-search]
+opt-level = 3
+[profile.release.package.project-icon]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
+
+# Keep 11 cold, offline, tooling, and background-worker interpreter crates compact at -Oz (matching
+# upstream `anomalyco/rune` for `wasmi*`/`wasmparser`). `rune-highlights` intentionally stays at -Os
+# because it runs synchronously on the UI thread for inline snippets, diffs, and Markdown.
+[profile.release.package.wasmi]
+opt-level = "z"
+[profile.release.package.wasmi_core]
+opt-level = "z"
+[profile.release.package.wasmi_ir]
+opt-level = "z"
+[profile.release.package.wasmi_collections]
+opt-level = "z"
+[profile.release.package.wasmparser]
+opt-level = "z"
+[profile.release.package.rune-devtools]
+opt-level = "z"
+[profile.release.package.rune-shell]
+opt-level = "z"
+[profile.release.package.rune-headless]
+opt-level = "z"
+[profile.release.package.rune-update]
+opt-level = "z"
+[profile.release.package.rune-wgsl]
+opt-level = "z"
+[profile.release.package.rune-media-av]
+opt-level = "z"
 
 # A release build in minutes, for iterating on something you then time with `release`: 16 codegen units,
 # no cross-crate LTO. Not incremental: an optimised build's incremental state outlived a Rune bump and
@@ -352,10 +439,67 @@ inherits = "release"
 lto = "thin"
 codegen-units = 16
 
+# Profiling build: inherits `release-quick` (`opt-level = "s"` plus hot `-O3` overrides, no LTO,
+# 16 CGUs) with line tables for workspace crates and hot Rune crates only, avoiding global debuginfo
+# across 400+ external dependencies.
 [profile.perf]
 inherits = "release-quick"
 incremental = false
-debug = 1
+debug = "line-tables-only"
+
+[profile.perf.build-override]
+opt-level = 0
+debug = false
+
+# Disable debuginfo for external deps without setting `opt-level`, so `build-override`'s `opt-level = 0`
+# stays intact for external proc-macros/build-deps (Cargo applies `package."*"` after `build-override`).
+[profile.perf.package."*"]
+debug = false
+
+# Keep line tables on hot Rune runtime/render crates so native profiler stacks resolve across Rune
+# without emitting debuginfo for the rest of the dependency graph.
+[profile.perf.package.rune-runtime]
+debug = "line-tables-only"
+[profile.perf.package.rune-runtime-paint]
+debug = "line-tables-only"
+[profile.perf.package.rune-layout]
+debug = "line-tables-only"
+[profile.perf.package.rune-paint]
+debug = "line-tables-only"
+[profile.perf.package.rune-text]
+debug = "line-tables-only"
+[profile.perf.package.rune-render-core]
+debug = "line-tables-only"
+[profile.perf.package.rune-gpu]
+debug = "line-tables-only"
+[profile.perf.package.rune-host]
+debug = "line-tables-only"
+[profile.perf.package.rune-el]
+debug = "line-tables-only"
+
+# Skip size/speed codegen on 10 cold non-hot crates in `perf` (-O0 avoids rustc 1.99.1's AArch64
+# -O1 bug). `rune-highlights` inherits -Os and `rune-media-av` inherits -Oz from `release` so neither
+# shows up as a synthetic -O0 hotspot in `perf` profiles.
+[profile.perf.package.rune-devtools]
+opt-level = 0
+[profile.perf.package.rune-shell]
+opt-level = 0
+[profile.perf.package.rune-headless]
+opt-level = 0
+[profile.perf.package.rune-update]
+opt-level = 0
+[profile.perf.package.rune-wgsl]
+opt-level = 0
+[profile.perf.package.wasmi]
+opt-level = 0
+[profile.perf.package.wasmi_core]
+opt-level = 0
+[profile.perf.package.wasmi_ir]
+opt-level = 0
+[profile.perf.package.wasmi_collections]
+opt-level = 0
+[profile.perf.package.wasmparser]
+opt-level = 0
 
 [workspace.lints.rust]
 # shared-lints begin
