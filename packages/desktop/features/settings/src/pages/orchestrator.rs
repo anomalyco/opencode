@@ -277,11 +277,12 @@ pub fn enabled(s: &dyn SettingsHost) -> bool {
     present(s, &s.settings_pages().server.key)
 }
 
-/// The Experimental row shows where the server's flag is on, or where the config sets it either
-/// way (so a stable build with nothing set sees no change, and turning it off can be undone).
+/// The Experimental row shows where this window can write the server's config (as MCP Apps'
+/// does) and the server's flag is on, or the config sets it either way (so a stable build with
+/// nothing set sees no change, and turning it off can be undone).
 pub fn row_visible(s: &dyn SettingsHost) -> bool {
     let key = s.active_server_key();
-    s.orchestrator_flag(&key) == Some(true) || snapshot(s, &key).is_some_and(|snap| snap.explicit.is_some())
+    s.can_write() && (s.orchestrator_flag(&key) == Some(true) || snapshot(s, &key).is_some_and(|snap| snap.explicit.is_some()))
 }
 
 /// Whether `server` has OpenCode Go models.
