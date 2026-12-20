@@ -3,8 +3,8 @@
 //! Every `unsafe` block in the Office GPU frame lane lives in this single Windows-only module.
 
 use std::ffi::c_void;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use office_protocol::AdapterLuid;
@@ -61,10 +61,11 @@ struct FenceWakeState {
 }
 
 // SAFETY: `ctx` is a non-null pointer returned by `Arc::as_ptr(&FenceWait::state)`. `FenceWait`
-// keeps that `Arc` alive until `UnregisterWaitEx(handle, Some(INVALID_HANDLE_VALUE))` returns,
-// synchronously waiting for any in-flight callback to finish. `FenceWakeState` is `Sync` and is
-// accessed only through shared references; `notify_fence_ready` takes `SlotCredits`'s leaf mutex
-// briefly and never calls `UnregisterWaitEx`.
+// keeps that `Arc` alive until `UnregisterWaitEx(handle, Some(INVALID_HANDLE_VALUE))` returns
+// `Ok(())` (synchronously waiting for any in-flight callback to finish), or intentionally leaks
+// that `Arc` for the lifetime of the process if `UnregisterWaitEx` returns `Err(_)`.
+// `FenceWakeState` is `Sync` and is accessed only through shared references; `notify_fence_ready`
+// takes `SlotCredits`'s leaf mutex briefly and never calls `UnregisterWaitEx`.
 #[allow(unsafe_code)]
 unsafe extern "system" fn on_release_fence_signaled(ctx: *mut c_void, _timed_out: bool) {
     // SAFETY: validity, alignment, aliasing, and lifetime of `ctx` are guaranteed above.
@@ -78,12 +79,14 @@ unsafe extern "system" fn on_release_fence_signaled(ctx: *mut c_void, _timed_out
 ///
 /// The registered handle is always unregistered synchronously via
 /// `UnregisterWaitEx(handle, Some(INVALID_HANDLE_VALUE))` before `state` or the waited `event`
-/// handle can be dropped.
+/// handle can be dropped. If `UnregisterWaitEx` fails to confirm cancellation, `poisoned` becomes
+/// `true` and `state` is intentionally leaked so no callback can ever dereference freed memory.
 #[derive(Default)]
 pub(super) struct FenceWait {
     handle: Option<HANDLE>,
     armed_seq: Option<u64>,
     last_event_seq: u64,
+    poisoned: bool,
     state: Option<Arc<FenceWakeState>>,
 }
 
@@ -93,16 +96,24 @@ impl FenceWait {
         self.last_event_seq
     }
 
+    /// Returns `true` when a prior `UnregisterWaitEx` returned `Err(_)` and cancellation was not
+    /// confirmed. Callers must never rearm, close, or drop the associated event handle or fence.
+    pub(super) fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
     fn is_armed_for(&self, seq: u64) -> bool {
-        self.handle.is_some()
+        !self.poisoned
+            && self.handle.is_some()
             && self.armed_seq == Some(seq)
             && self.state.as_ref().is_some_and(|s| !s.fired.load(Ordering::Acquire))
     }
 
     /// Synchronously unregisters any active wait so no callback can run after return.
     ///
-    /// Callers must not hold `SlotCredits`'s internal mutex and must not invoke this from inside
-    /// the threadpool wait callback.
+    /// Callers must not hold `SlotCredits`'s internal mutex, must not invoke this from inside the
+    /// threadpool wait callback, and must check [`Self::is_poisoned`] before rearming or closing
+    /// the waited event handle.
     #[allow(unsafe_code)]
     pub(super) fn disarm(&mut self) {
         self.armed_seq = None;
@@ -112,13 +123,22 @@ impl FenceWait {
         // SAFETY: `handle` came from a successful `RegisterWaitForSingleObject` call and has not
         // been unregistered yet. `INVALID_HANDLE_VALUE` blocks until any in-flight callback
         // returns; `office-raster` is never the callback thread and holds no `SlotCredits` lock.
-        unsafe { UnregisterWaitEx(handle, Some(INVALID_HANDLE_VALUE)) }.ok();
+        if unsafe { UnregisterWaitEx(handle, Some(INVALID_HANDLE_VALUE)) }.is_err() {
+            self.poisoned = true;
+            if let Some(state) = self.state.take() {
+                // SAFETY: only reached on catastrophic Win32 cancellation failure where
+                // `UnregisterWaitEx` could not confirm quiescence; intentionally leaks the `Arc`
+                // (~32 B) for the rest of the process lifetime instead of risking a use-after-free
+                // of the callback's raw context pointer.
+                std::mem::forget(state);
+            }
+        }
     }
 
     /// Arms `event` for `fence >= seq` and registers a one-shot threadpool wait on `event`.
     ///
-    /// Returns `true` when the wait is armed for `seq`, or `false` if any Win32 / D3D12 call fails
-    /// so the caller can fall back to the bounded 2 ms poll slice.
+    /// Returns `true` when the wait is armed for `seq`, or `false` if this wait is poisoned or any
+    /// Win32 / D3D12 call fails so the caller can fall back to the bounded 2 ms poll slice.
     #[allow(unsafe_code)]
     pub(super) fn arm(
         &mut self,
@@ -127,33 +147,40 @@ impl FenceWait {
         seq: u64,
         credits: &Arc<SlotCredits>,
     ) -> bool {
+        if self.poisoned {
+            return false;
+        }
         if self.is_armed_for(seq) {
             return true;
         }
         self.disarm();
+        if self.poisoned {
+            return false;
+        }
         let state = self.state.get_or_insert_with(|| {
             Arc::new(FenceWakeState { credits: Arc::clone(credits), fired: AtomicBool::new(false) })
         });
         state.fired.store(false, Ordering::Release);
         let ctx = Arc::as_ptr(state).cast::<c_void>();
         // SAFETY: `event` is a valid manual-reset event owned by the slot and has no registered
-        // threadpool wait after `self.disarm()`.
+        // threadpool wait after `self.disarm()` succeeded without poisoning.
         if unsafe { ResetEvent(event.raw()) }.is_err() {
             return false;
         }
-        // SAFETY: `fence` is a live `ID3D12Fence` and `event` stays open until after `fence` is
-        // released (or both are retired behind `wgpu::Queue::on_submitted_work_done` on drop).
-        // D3D12 signals `event` immediately if the fence has already reached `seq`.
+        // SAFETY: `fence` is a live `ID3D12Fence` and `event` stays open until `fence` reaches
+        // `seq` (retained in `RETIRED_RELEASE_FENCES` on drop if incomplete, or intentionally
+        // leaked if `UnregisterWaitEx` fails). D3D12 signals `event` immediately if already `>= seq`.
         if unsafe { fence.SetEventOnCompletion(seq, event.raw()) }.is_err() {
             return false;
         }
         self.last_event_seq = self.last_event_seq.max(seq);
         let mut handle = INVALID_HANDLE_VALUE;
         // SAFETY: `event.raw()` remains open and `ctx` remains valid (stable `Arc` allocation held
-        // in `self.state`) until after `self.disarm()` synchronously unregisters `handle`.
-        // `WT_EXECUTEONLYONCE` fires the callback at most once (so a manual-reset event does not
-        // retrigger), and `WT_EXECUTEINWAITTHREAD` runs the brief lock-and-notify directly on the
-        // wait thread without queuing a worker thread.
+        // in `self.state`) until after `self.disarm()` synchronously unregisters `handle` (or both
+        // are intentionally leaked on cancellation failure). `WT_EXECUTEONLYONCE` fires the
+        // callback at most once (so a manual-reset event does not retrigger), and
+        // `WT_EXECUTEINWAITTHREAD` runs the brief lock-and-notify directly on the wait thread
+        // without queuing a worker thread.
         let registered = unsafe {
             RegisterWaitForSingleObject(
                 &raw mut handle,
@@ -179,37 +206,99 @@ impl Drop for FenceWait {
     }
 }
 
-/// Keeps an in-flight `ID3D12Fence` (producer-ready or per-slot release) and its Win32 event
-/// `HANDLE` alive inside a `wgpu::Queue::on_submitted_work_done` callback so neither is closed
-/// while D3D12 may still execute `Signal` / `SetEventOnCompletion`.
+/// Keeps an incomplete host-signaled release `ID3D12Fence` and its Win32 event `HANDLE` alive
+/// until the independent host GPU queue signals `target_seq` (or `u64::MAX` on device removal).
+struct PendingRelease {
+    // Declared before `_event` so the COM fence releases before `CloseHandle(event)`.
+    fence: ID3D12Fence,
+    _event: OwnedHandle,
+    target_seq: u64,
+}
+
+// SAFETY: `ID3D12Fence` is a free-threaded COM object (`GetCompletedValue` and `IUnknown::Release`
+// are thread-safe per the D3D12 spec), and `OwnedHandle` wraps a process-wide Win32 event `HANDLE`
+// that is safe to close via `CloseHandle` from any thread once `FenceWait` has been cleanly
+// unregistered and the fence has reached `target_seq` (or `u64::MAX` on device removal).
+// `Mutex<Vec<PendingRelease>>` only requires `PendingRelease: Send` to be `Send + Sync`.
+#[allow(unsafe_code)]
+unsafe impl Send for PendingRelease {}
+
+static RETIRED_RELEASE_FENCES: OnceLock<Mutex<Vec<PendingRelease>>> = OnceLock::new();
+
+fn take_completed_releases(entries: &mut Vec<PendingRelease>) -> Vec<PendingRelease> {
+    let mut completed = Vec::new();
+    let mut idx = 0;
+    while idx < entries.len() {
+        // `u64::MAX` (device removal) is `>=` every `target_seq`, so lost devices drain too.
+        if fence_completed_value(&entries[idx].fence) >= entries[idx].target_seq {
+            completed.push(entries.swap_remove(idx));
+        } else {
+            idx += 1;
+        }
+    }
+    completed
+}
+
+/// Drops any retired cross-queue release `(fence, event)` pairs whose host-signaled fence has
+/// reached its target sequence (or `u64::MAX` on device removal).
+pub(super) fn drain_retired_release_fences() {
+    let Some(lock) = RETIRED_RELEASE_FENCES.get() else {
+        return;
+    };
+    let completed = {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        take_completed_releases(&mut guard)
+    };
+    drop(completed);
+}
+
+/// Retains a host-signaled release `(fence, event)` pair until `GetCompletedValue() >= target_seq`
+/// (or `u64::MAX` on device removal), draining already-completed entries outside the mutex.
+///
+/// The host signals each release fence on an independent D3D12 queue, so submitting an empty batch
+/// on the engine's producer queue cannot order `CloseHandle(event)` after the host's `Signal`.
+/// Callers must confirm [`FenceWait::is_poisoned`] is `false` after disarming before calling this.
+pub(super) fn retire_release_fence(fence: ID3D12Fence, event: OwnedHandle, target_seq: u64) {
+    if fence_completed_value(&fence) >= target_seq {
+        drop(fence);
+        drop(event);
+        return;
+    }
+    let lock = RETIRED_RELEASE_FENCES.get_or_init(|| Mutex::new(Vec::new()));
+    let completed = {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let completed = take_completed_releases(&mut guard);
+        guard.push(PendingRelease { fence, _event: event, target_seq });
+        completed
+    };
+    drop(completed);
+}
+
+/// Keeps a signaled producer-ready `ID3D12Fence` and its Win32 event `HANDLE` alive inside a
+/// `wgpu::Queue::on_submitted_work_done` callback after a timeout so neither is closed while the
+/// GPU queue may still execute `Signal` / `SetEventOnCompletion`.
 struct RetainedReady {
-    // `_fence` is declared before `_event` so the COM fence releases before `CloseHandle(event)`.
     _fence: ID3D12Fence,
     _event: OwnedHandle,
 }
 
 // SAFETY: D3D12 `ID3D12Fence` is a free-threaded COM object (`IUnknown::Release` is thread-safe
 // per the D3D12 spec), and a Win32 event `HANDLE` is process-wide and safe to close via
-// `CloseHandle` from wgpu's completion thread once any `FenceWait` has been unregistered and the
-// pair is retired behind a trailing GPU submission.
+// `CloseHandle` from wgpu's completion thread once retired behind a trailing GPU submission.
 #[allow(unsafe_code)]
 unsafe impl Send for RetainedReady {}
 
-/// Defers dropping `(fence, event)` pairs behind one empty `wgpu` submission placed strictly after
-/// prior queue work (matching `rune-media`'s `retire_fences_on` pattern). Callers must disarm any
-/// `FenceWait` referencing `event` before calling this.
-pub(super) fn retire_fences(
+/// Defers dropping `(fence, event)` behind an empty `wgpu` submission placed strictly after the
+/// raw `ID3D12CommandQueue::Signal` call (matching `rune-media`'s `retire_fences_on` pattern).
+pub(super) fn retire_ready_fence(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    fences: Vec<(ID3D12Fence, OwnedHandle)>,
+    fence: ID3D12Fence,
+    event: OwnedHandle,
 ) {
-    if fences.is_empty() {
-        return;
-    }
-    let retained: Vec<RetainedReady> =
-        fences.into_iter().map(|(fence, event)| RetainedReady { _fence: fence, _event: event }).collect();
+    let retained = RetainedReady { _fence: fence, _event: event };
     let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("office-retire-fences"),
+        label: Some("office-retire-ready-fence"),
     });
     queue.submit([encoder.finish()]);
     queue.on_submitted_work_done(move || drop(retained));

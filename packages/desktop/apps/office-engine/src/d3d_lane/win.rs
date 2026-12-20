@@ -47,7 +47,7 @@ impl WinSlotFence {
     }
 
     fn arm_wait(&mut self, seq: u64, credits: &Arc<SlotCredits>) -> bool {
-        if self.failed_seq == Some(seq) {
+        if self.wait.is_poisoned() || self.failed_seq == Some(seq) {
             return false;
         }
         let Some(fence) = self.release_fence.as_ref() else {
@@ -67,13 +67,37 @@ impl WinSlotFence {
         false
     }
 
-    fn take_pending_fence(&mut self) -> Option<(ID3D12Fence, OwnedHandle)> {
-        let target = self.wait.last_event_seq();
-        // `u64::MAX` signals device removal, so `completed_value() >= target` skips dead devices.
-        if target == 0 || self.completed_value() >= target || self.event.is_none() {
-            return None;
+    /// Disarms the threadpool wait (outside `SlotCredits`'s mutex) and retires or leaks
+    /// `(release_fence, event)` before drop. Idempotent so both `D3dLane::drop` and
+    /// `WinSlotFence::drop` can invoke it safely.
+    fn release_wait_resources(&mut self) {
+        self.disarm_wait();
+        if self.wait.is_poisoned() {
+            // `UnregisterWaitEx` failed to confirm cancellation; intentionally leak both handles
+            // instead of closing them while the threadpool wait or D3D12 may still reference them.
+            if let Some(fence) = self.release_fence.take() {
+                std::mem::forget(fence);
+            }
+            if let Some(event) = self.event.take() {
+                std::mem::forget(event);
+            }
+            return;
         }
-        Some((self.release_fence.take()?, self.event.take()?))
+        let target = self.wait.last_event_seq();
+        // `u64::MAX` signals device removal, so `completed_value() < target` skips lost devices.
+        if target > 0
+            && self.completed_value() < target
+            && self.event.is_some()
+            && let (Some(fence), Some(event)) = (self.release_fence.take(), self.event.take())
+        {
+            dx12::retire_release_fence(fence, event, target);
+        }
+    }
+}
+
+impl Drop for WinSlotFence {
+    fn drop(&mut self) {
+        self.release_wait_resources();
     }
 }
 
@@ -96,20 +120,16 @@ pub struct D3dLane {
 
 impl Drop for D3dLane {
     fn drop(&mut self) {
-        let mut pending = Vec::new();
         if let ReadyFenceState::InFlight { fence, event, .. } =
             std::mem::replace(&mut self.ready, ReadyFenceState::Retired)
             && fence_completed_value(&fence) != u64::MAX
         {
-            pending.push((fence, event));
+            dx12::retire_ready_fence(&self.device, &self.queue, fence, event);
         }
         for slot in &mut self.pool.slots {
-            slot.extra.disarm_wait();
-            if let Some(pair) = slot.extra.take_pending_fence() {
-                pending.push(pair);
-            }
+            slot.extra.release_wait_resources();
         }
-        dx12::retire_fences(&self.device, &self.queue, pending);
+        dx12::drain_retired_release_fences();
     }
 }
 
@@ -120,6 +140,7 @@ impl D3dLane {
         offer: GpuLaneOffer,
         credits: Arc<SlotCredits>,
     ) -> Result<Self, String> {
+        dx12::drain_retired_release_fences();
         let actual_luid = device_adapter_luid(device)
             .ok_or_else(|| "GPU lane requires wgpu's DX12 backend".to_owned())?;
         if actual_luid != offer.adapter_luid {
