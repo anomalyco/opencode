@@ -38,7 +38,7 @@ struct PolledTcpWait {
 }
 
 impl PolledTcpWait {
-    fn new(stream: &TcpStream, abort: &AbortHandle, readable: bool) -> PollerInit {
+    fn try_register(stream: &TcpStream, abort: &AbortHandle, readable: bool) -> PollerInit {
         let Ok(poller) = polling::Poller::new().map(Arc::new) else {
             return PollerInit::Unavailable;
         };
@@ -85,7 +85,7 @@ impl<'a> ClientReadWait<'a> {
             return None;
         }
         if stream.set_read_timeout(None).is_ok() && stream.set_nonblocking(true).is_ok() {
-            match PolledTcpWait::new(stream, abort, true) {
+            match PolledTcpWait::try_register(stream, abort, true) {
                 PollerInit::Ready(wait) => {
                     return Some(Self { stream, wait: Some(wait), restore_blocking });
                 }
@@ -96,11 +96,11 @@ impl<'a> ClientReadWait<'a> {
                     return None;
                 }
                 PollerInit::Unavailable => {
-                    stream.set_nonblocking(false).ok();
+                    stream.set_nonblocking(false).ok()?;
                 }
             }
         }
-        stream.set_read_timeout(Some(CLIENT_POLL_SLICE)).ok();
+        stream.set_read_timeout(Some(CLIENT_POLL_SLICE)).ok()?;
         Some(Self { stream, wait: None, restore_blocking: false })
     }
 
@@ -162,7 +162,7 @@ fn write_all_abortable(
                 }
                 let wait = match wait_slot {
                     Some(w) => w,
-                    None => match PolledTcpWait::new(stream, abort, false) {
+                    None => match PolledTcpWait::try_register(stream, abort, false) {
                         PollerInit::Ready(w) => wait_slot.insert(w),
                         PollerInit::Aborted | PollerInit::Unavailable => return false,
                     },
