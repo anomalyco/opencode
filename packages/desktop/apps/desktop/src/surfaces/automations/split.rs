@@ -223,6 +223,13 @@ fn request_load_inner(
     explicit: bool,
     tx: &mut Tx,
 ) {
+    let keep_existing = select.is_none()
+        && *rune::Tracked::untracked(&s.route) == Route::Automations
+        && s.kernel
+            .slots
+            .try_untracked(&AUTOMATIONS_SPLIT)
+            .and_then(|st| st.pending_select.as_ref())
+            .is_some_and(|sel| sel.origin.matches_server(s));
     let changed = {
         let st = s
             .kernel
@@ -230,6 +237,8 @@ fn request_load_inner(
             .get_or_default_mut_untracked(&AUTOMATIONS_SPLIT);
         if let Some(sel) = select {
             st.pending_select = Some(sel);
+        } else if !keep_existing {
+            st.pending_select = None;
         }
         st.explicit_request |= explicit;
         let mut changed = false;
@@ -294,11 +303,17 @@ fn request_load_from_render(s: &App) {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn retry_load(s: &mut App, tx: &mut Tx) {
+    // Pass `None` so `request_load_inner` preserves a still-valid `pending_select` across retry.
     request_load_inner(s, None, true, true, tx);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn enter_route(s: &mut App, tx: &mut Tx) {
+    if *rune::Tracked::untracked(&s.route) != Route::Automations
+        && let Some(st) = s.kernel.slots.try_get_mut_untracked(&AUTOMATIONS_SPLIT)
+    {
+        st.pending_select = None;
+    }
     if let Some(cur) = s.current_tab() {
         *s.gestures.home_return_tab = Some(cur);
     }
@@ -342,12 +357,23 @@ fn leave_route(s: &mut App, tx: &mut Tx) {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let on_route = *rune::Tracked::untracked(&s.route) == Route::Automations;
-    let active = s
-        .kernel
-        .slots
-        .try_untracked(&AUTOMATIONS_SPLIT)
-        .is_some_and(|st| st.needs_poll() || (on_route && st.phase == LoadPhase::Idle));
-    if !active {
+    let (needs_step, drop_pending) = match s.kernel.slots.try_untracked(&AUTOMATIONS_SPLIT) {
+        Some(st) => {
+            let drop_pending = st
+                .pending_select
+                .as_ref()
+                .is_some_and(|sel| !on_route || !sel.origin.matches_server(s));
+            let needs_step = st.needs_poll() || (on_route && st.phase == LoadPhase::Idle);
+            (needs_step, drop_pending)
+        }
+        None => (false, false),
+    };
+    if !needs_step {
+        if drop_pending
+            && let Some(st) = s.kernel.slots.try_get_mut_untracked(&AUTOMATIONS_SPLIT)
+        {
+            st.pending_select = None;
+        }
         return false;
     }
     enum Outcome {
@@ -398,9 +424,13 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 },
             )
         } else if let Some(stale) = slot_failed_stale(&st.slot) {
-            let had_pending = st.pending_select.take().is_some();
+            // Preserve `pending_select` across retryable failures while the user stays on the
+            // Automations route and originating server so clicking Retry still selects it.
+            if drop_pending || stale {
+                st.pending_select = None;
+            }
             let same_failure = st.phase == LoadPhase::Failed { stale };
-            if same_failure && !had_pending {
+            if same_failure {
                 (changed, Outcome::Pending)
             } else {
                 st.phase = LoadPhase::Failed { stale };
@@ -412,11 +442,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 (true, Outcome::Failed { stale, show_toast })
             }
         } else {
-            if st
-                .pending_select
-                .as_ref()
-                .is_some_and(|sel| !sel.origin.token_alive() || !on_route)
-            {
+            if drop_pending {
                 st.pending_select = None;
             }
             (changed, Outcome::Pending)

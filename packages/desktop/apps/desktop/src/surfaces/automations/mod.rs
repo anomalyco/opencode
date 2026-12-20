@@ -1,6 +1,6 @@
 //! Desktop host adapter for `opencode-feature-automations` (`features/automations`).
 //!
-//! Lightweight constants (`CLOCK`) and `format::pending_trigger_label` (used synchronously by the
+//! Lightweight constants (`CLOCK`, `DELETE_OVERLAY_ID`) and `format::pending_trigger_label` (used synchronously by the
 //! permission approval dock) stay in `main.wasm`; the screen, dialogs, polling source, and `State`
 //! slot sit behind `#[rune::split("automations")]` in [`split`].
 
@@ -20,7 +20,7 @@ use crate::App;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use adapter::AUTOMATIONS;
 pub use adapter::AutomationsFeature;
-pub use opencode_feature_automations::CLOCK;
+pub use opencode_feature_automations::{CLOCK, DELETE_OVERLAY_ID};
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 use opencode_feature_automations::{ask_delete, detail, edit, fold, parts, samples};
 
