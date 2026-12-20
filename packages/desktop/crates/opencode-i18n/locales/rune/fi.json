@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "Suorita enintään 15 sekunnin välein",
   "rune.automations.edit.yourZone": "aikavyöhykkeesi ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Hae istuntoja, projekteja ja komentoja yhdestä välilehdillä varustetusta valintaikkunasta ja rajaa istunnot tiettyyn projektiin.",
-  "rune.settings.experimental.row.unifiedSearch.title": "Yhtenäinen haku"
+  "rune.settings.experimental.row.unifiedSearch.title": "Yhtenäinen haku",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Päämallisi koordinoi ja tarkistaa, ja aliagentit tekevät suurimman osan käytännön työstä. Käyttöönotto lisää Orchestrator-sivun sivupalkkiin.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS tai projektin määritykset asettavat Orchestratorin, joten tällä asetuksella ei ole vaikutusta.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Päämallisi koordinoi ja tarkistaa. Aliagentit tekevät suurimman osan käytännön työstä.",
+  "rune.settings.orchestrator.note": "Päämalli on viestikentässä valitsemasi malli.",
+  "rune.settings.orchestrator.worker.title": "Työmalli",
+  "rune.settings.orchestrator.worker.description": "Malli Orchestratorin käynnistämille aliagenteille.",
+  "rune.settings.orchestrator.worker.automatic": "Automaattinen · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Sama kuin päämalli",
+  "rune.settings.orchestrator.worker.recommended": "Suositeltu",
+  "rune.toast.orchestrator.ready.title": "Orchestrator on valmis",
+  "rune.toast.orchestrator.ready.description": "{{main}} koordinoi, {{worker}} tekee suurimman osan käytännön työstä. Molemmat sisältyvät OpenCode Go -tilaukseen.",
+  "rune.toast.orchestrator.on.title": "Orchestrator on käytössä",
+  "rune.toast.orchestrator.switch": "Vaihda",
+  "rune.toast.orchestrator.settings": "Asetukset",
+  "rune.toast.orchestrator.chooseWorker": "Valitse työmalli"
 }

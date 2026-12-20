@@ -354,5 +354,22 @@
   "rune.automations.edit.tooOftenCode": "Uruchamiaj najwyżej co 15 sekund",
   "rune.automations.edit.yourZone": "twoja strefa czasowa ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Wyszukuj sesje, projekty i polecenia w jednym oknie z kartami oraz zawężaj sesje do wybranego projektu.",
-  "rune.settings.experimental.row.unifiedSearch.title": "Ujednolicone wyszukiwanie"
+  "rune.settings.experimental.row.unifiedSearch.title": "Ujednolicone wyszukiwanie",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Model główny koordynuje i sprawdza, a subagenci wykonują większość pracy praktycznej. Włączenie tej opcji dodaje stronę Orchestrator do panelu bocznego.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS lub konfiguracja projektu ustawia Orchestrator, więc to ustawienie nie ma wpływu.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Model główny koordynuje i sprawdza. Subagenci wykonują większość pracy praktycznej.",
+  "rune.settings.orchestrator.note": "Model główny wybierasz w polu wiadomości.",
+  "rune.settings.orchestrator.worker.title": "Model roboczy",
+  "rune.settings.orchestrator.worker.description": "Model dla subagentów uruchamianych przez Orchestrator.",
+  "rune.settings.orchestrator.worker.automatic": "Automatycznie · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Taki sam jak model główny",
+  "rune.settings.orchestrator.worker.recommended": "Zalecane",
+  "rune.toast.orchestrator.ready.title": "Orchestrator jest gotowy",
+  "rune.toast.orchestrator.ready.description": "{{main}} koordynuje, a {{worker}} wykonuje większość pracy praktycznej. Oba są dostępne w OpenCode Go.",
+  "rune.toast.orchestrator.on.title": "Orchestrator jest włączony",
+  "rune.toast.orchestrator.switch": "Przełącz",
+  "rune.toast.orchestrator.settings": "Ustawienia",
+  "rune.toast.orchestrator.chooseWorker": "Wybierz model roboczy"
 }

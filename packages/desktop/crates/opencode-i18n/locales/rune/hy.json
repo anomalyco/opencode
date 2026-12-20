@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "Գործարկեք այն առավելագույնը 15 վայրկյանը մեկ անգամ",
   "rune.automations.edit.yourZone": "ձեր ժամային գոտին ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Որոնեք սեսիաներ, նախագծեր և հրամաններ ներդիրներով մեկ պատուհանում և զտեք սեսիաներն ըստ նախագծի։",
-  "rune.settings.experimental.row.unifiedSearch.title": "Միասնական որոնում"
+  "rune.settings.experimental.row.unifiedSearch.title": "Միասնական որոնում",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Հիմնական մոդելը համակարգում և ստուգում է, իսկ ենթագործակալները կատարում են գործնական աշխատանքի մեծ մասը։ Միացնելու դեպքում կողագոտում ավելանում է Orchestrator էջ։",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS-ը կամ նախագծի կազմաձևը սահմանում է Orchestrator-ը, ուստի այս կարգավորումն ազդեցություն չունի։",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Հիմնական մոդելը համակարգում և ստուգում է։ Ենթագործակալները կատարում են գործնական աշխատանքի մեծ մասը։",
+  "rune.settings.orchestrator.note": "Հիմնական մոդելն այն է, որն ընտրում եք մուտքագրման դաշտում։",
+  "rune.settings.orchestrator.worker.title": "Աշխատող մոդել",
+  "rune.settings.orchestrator.worker.description": "Մոդել Orchestrator-ի գործարկած ենթագործակալների համար։",
+  "rune.settings.orchestrator.worker.automatic": "Ավտոմատ · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Նույնը, ինչ հիմնական մոդելը",
+  "rune.settings.orchestrator.worker.recommended": "Խորհուրդ է տրվում",
+  "rune.toast.orchestrator.ready.title": "Orchestrator-ը պատրաստ է",
+  "rune.toast.orchestrator.ready.description": "{{main}}-ը համակարգում է, {{worker}}-ը կատարում է գործնական աշխատանքի մեծ մասը։ Երկուսն էլ ներառված են OpenCode Go-ում։",
+  "rune.toast.orchestrator.on.title": "Orchestrator-ը միացված է",
+  "rune.toast.orchestrator.switch": "Փոխել",
+  "rune.toast.orchestrator.settings": "Կարգավորումներ",
+  "rune.toast.orchestrator.chooseWorker": "Ընտրել աշխատող մոդել"
 }

@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "ຕັ້ງໃຫ້ເຮັດວຽກບໍ່ຖີ່ກວ່າທຸກໆ 15 ວິນາທີ",
   "rune.automations.edit.yourZone": "ເຂດເວລາຂອງທ່ານ ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "ຄົ້ນຫາເຊດຊັນ, ໂປຣເຈັກ ແລະ ຄຳສັ່ງ ໄດ້ຈາກກ່ອງໂຕ້ຕອບດຽວທີ່ມີແຖບ ແລະ ກັ່ນຕອງເຊດຊັນຕາມໂປຣເຈັກ.",
-  "rune.settings.experimental.row.unifiedSearch.title": "ການຄົ້ນຫາແບບລວມ"
+  "rune.settings.experimental.row.unifiedSearch.title": "ການຄົ້ນຫາແບບລວມ",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "ຕົວແບບຫຼັກຂອງທ່ານປະສານງານ ແລະ ກວດທານ ສ່ວນເອເຈນຍ່ອຍເຮັດວຽກຕົວຈິງສ່ວນໃຫຍ່. ເມື່ອເປີດ ຈະເພີ່ມໜ້າ Orchestrator ໃສ່ແຖບດ້ານຂ້າງ.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ຫຼື ການຕັ້ງຄ່າໂຄງການກຳນົດ Orchestrator ຢູ່ ດັ່ງນັ້ນການຕັ້ງຄ່ານີ້ຈຶ່ງບໍ່ມີຜົນ.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "ຕົວແບບຫຼັກຂອງທ່ານປະສານງານ ແລະ ກວດທານ. ເອເຈນຍ່ອຍເຮັດວຽກຕົວຈິງສ່ວນໃຫຍ່.",
+  "rune.settings.orchestrator.note": "ຕົວແບບຫຼັກແມ່ນຕົວທີ່ທ່ານເລືອກໃນຊ່ອງຂຽນ.",
+  "rune.settings.orchestrator.worker.title": "ຕົວແບບເຮັດວຽກ",
+  "rune.settings.orchestrator.worker.description": "ຕົວແບບສຳລັບເອເຈນຍ່ອຍທີ່ Orchestrator ເລີ່ມ.",
+  "rune.settings.orchestrator.worker.automatic": "ອັດຕະໂນມັດ · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "ຄືກັບຕົວແບບຫຼັກ",
+  "rune.settings.orchestrator.worker.recommended": "ແນະນຳ",
+  "rune.toast.orchestrator.ready.title": "Orchestrator ພ້ອມແລ້ວ",
+  "rune.toast.orchestrator.ready.description": "{{main}} ປະສານງານ, {{worker}} ເຮັດວຽກຕົວຈິງສ່ວນໃຫຍ່. ທັງສອງລວມຢູ່ໃນ OpenCode Go.",
+  "rune.toast.orchestrator.on.title": "Orchestrator ເປີດຢູ່",
+  "rune.toast.orchestrator.switch": "ສະຫຼັບ",
+  "rune.toast.orchestrator.settings": "ການຕັ້ງຄ່າ",
+  "rune.toast.orchestrator.chooseWorker": "ເລືອກຕົວແບບເຮັດວຽກ"
 }

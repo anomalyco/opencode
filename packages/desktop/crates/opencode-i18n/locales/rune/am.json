@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "ቢበዛ በየ15 ሰከንዱ እንዲሠራ ያድርጉት",
   "rune.automations.edit.yourZone": "የእርስዎ የሰዓት ሰቅ ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "ክፍለ ጊዜዎችን፣ ፕሮጀክቶችን እና ትዕዛዞችን ትሮች ባሉት አንድ የንግግር ሳጥን ውስጥ ይፈልጉ፤ ክፍለ ጊዜዎችንም በአንድ ፕሮጀክት ይገድቡ።",
-  "rune.settings.experimental.row.unifiedSearch.title": "የተዋሃደ ፍለጋ"
+  "rune.settings.experimental.row.unifiedSearch.title": "የተዋሃደ ፍለጋ",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "ዋናው ሞዴልዎ ያስተባብራል እና ይገመግማል፤ ንዑስ ወኪሎች አብዛኛውን ተግባራዊ ሥራ ይሠራሉ። ማብራት የOrchestrator ገጽን ወደ ጎን አሞሌው ያክላል።",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ወይም የፕሮጀክት ውቅር Orchestratorን ይወስናል፤ ስለዚህ ይህ ቅንብር ተፅዕኖ የለውም።",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "ዋናው ሞዴልዎ ያስተባብራል እና ይገመግማል። ንዑስ ወኪሎች አብዛኛውን ተግባራዊ ሥራ ይሠራሉ።",
+  "rune.settings.orchestrator.note": "ዋናው ሞዴል በመጻፊያው ውስጥ የሚመርጡት ነው።",
+  "rune.settings.orchestrator.worker.title": "የሠራተኛ ሞዴል",
+  "rune.settings.orchestrator.worker.description": "Orchestrator ለሚጀምራቸው ንዑስ ወኪሎች ሞዴል።",
+  "rune.settings.orchestrator.worker.automatic": "ራስ-ሰር · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "ከዋናው ሞዴል ጋር አንድ",
+  "rune.settings.orchestrator.worker.recommended": "የሚመከር",
+  "rune.toast.orchestrator.ready.title": "Orchestrator ዝግጁ ነው",
+  "rune.toast.orchestrator.ready.description": "{{main}} ያስተባብራል፣ {{worker}} አብዛኛውን ተግባራዊ ሥራ ይሠራል። ሁለቱም በOpenCode Go ውስጥ ተካትተዋል።",
+  "rune.toast.orchestrator.on.title": "Orchestrator በርቷል",
+  "rune.toast.orchestrator.switch": "ቀይር",
+  "rune.toast.orchestrator.settings": "ቅንብሮች",
+  "rune.toast.orchestrator.chooseWorker": "የሠራተኛ ሞዴል ይምረጡ"
 }

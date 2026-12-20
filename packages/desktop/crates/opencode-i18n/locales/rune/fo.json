@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "Koyr hana í mesta lagi 15. hvørt sekund",
   "rune.automations.edit.yourZone": "títt tíðarøki ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Leita í setum, verkætlanum og boðum úr einum glugga við flipum, og avmarka setur til eina verkætlan.",
-  "rune.settings.experimental.row.unifiedSearch.title": "Samlað leiting"
+  "rune.settings.experimental.row.unifiedSearch.title": "Samlað leiting",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Høvuðsmodellið samskipar og eftirkannar, meðan undiragentar gera tað mesta av tí verkliga arbeiðinum. Tá tað verður tendrað, verður ein Orchestrator-síða løgd í síðubjálkan.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ella uppsetingin hjá eini verkætlan ásetur Orchestrator, so henda stillingin hevur onga ávirkan.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Høvuðsmodellið samskipar og eftirkannar. Undiragentar gera tað mesta av tí verkliga arbeiðinum.",
+  "rune.settings.orchestrator.note": "Høvuðsmodellið er tað, tú velur í skrivifeltinum.",
+  "rune.settings.orchestrator.worker.title": "Arbeiðsmodell",
+  "rune.settings.orchestrator.worker.description": "Modell til undiragentarnar, sum Orchestrator byrjar.",
+  "rune.settings.orchestrator.worker.automatic": "Sjálvvirkandi · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Sama sum høvuðsmodellið",
+  "rune.settings.orchestrator.worker.recommended": "Viðmælt",
+  "rune.toast.orchestrator.ready.title": "Orchestrator er klárt",
+  "rune.toast.orchestrator.ready.description": "{{main}} samskipar, {{worker}} ger tað mesta av tí verkliga arbeiðinum. Bæði eru við í OpenCode Go.",
+  "rune.toast.orchestrator.on.title": "Orchestrator er tendrað",
+  "rune.toast.orchestrator.switch": "Skift",
+  "rune.toast.orchestrator.settings": "Stillingar",
+  "rune.toast.orchestrator.chooseWorker": "Vel arbeiðsmodell"
 }

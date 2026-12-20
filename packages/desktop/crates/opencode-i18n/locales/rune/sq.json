@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "Ekzekutojeni jo më shpesh se çdo 15 sekonda",
   "rune.automations.edit.yourZone": "zona juaj kohore ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Kërkoni sesione, projekte dhe komanda nga një dritare e vetme dialogu me skeda dhe kufizoni sesionet në një projekt.",
-  "rune.settings.experimental.row.unifiedSearch.title": "Kërkim i unifikuar"
+  "rune.settings.experimental.row.unifiedSearch.title": "Kërkim i unifikuar",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Modeli yt koordinon dhe shqyrton, ndërsa nënagjentët bëjnë pjesën më të madhe të punës praktike. Aktivizimi shton një faqe Orchestrator në shiritin anësor.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ose konfigurimi i projektit cakton Orchestrator, ndaj ky cilësim nuk ka efekt.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Modeli yt koordinon dhe shqyrton. Nënagjentët bëjnë pjesën më të madhe të punës praktike.",
+  "rune.settings.orchestrator.note": "Modeli kryesor është ai që zgjedh në fushën e shkrimit.",
+  "rune.settings.orchestrator.worker.title": "Modeli i punës",
+  "rune.settings.orchestrator.worker.description": "Modeli për nënagjentët që nis Orchestrator.",
+  "rune.settings.orchestrator.worker.automatic": "Automatik · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Njësoj si modeli kryesor",
+  "rune.settings.orchestrator.worker.recommended": "Rekomanduar",
+  "rune.toast.orchestrator.ready.title": "Orchestrator është gati",
+  "rune.toast.orchestrator.ready.description": "{{main}} koordinon, {{worker}} bën pjesën më të madhe të punës praktike. Të dy përfshihen në OpenCode Go.",
+  "rune.toast.orchestrator.on.title": "Orchestrator është aktiv",
+  "rune.toast.orchestrator.switch": "Kalo",
+  "rune.toast.orchestrator.settings": "Cilësimet",
+  "rune.toast.orchestrator.chooseWorker": "Zgjidh modelin e punës"
 }

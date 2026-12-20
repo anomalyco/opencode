@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "شغّلها مرة كل 15 ثانية كحد أقصى",
   "rune.automations.edit.yourZone": "منطقتك الزمنية ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "ابحث في الجلسات والمشاريع والأوامر من نافذة واحدة مقسّمة إلى علامات تبويب، واعرض جلسات مشروع معيّن فقط.",
-  "rune.settings.experimental.row.unifiedSearch.title": "البحث الموحّد"
+  "rune.settings.experimental.row.unifiedSearch.title": "البحث الموحّد",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "ينسّق النموذج الرئيسي ويراجع، بينما تنجز الوكلاء الفرعية معظم العمل الفعلي. يؤدي تفعيله إلى إضافة صفحة Orchestrator إلى الشريط الجانبي.",
+  "rune.settings.experimental.row.orchestrator.overridden": "يُعيّن OPENCODE_FLAGS أو تكوين المشروع Orchestrator، لذا لا يؤثر هذا الإعداد.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "ينسّق النموذج الرئيسي ويراجع. تنجز الوكلاء الفرعية معظم العمل الفعلي.",
+  "rune.settings.orchestrator.note": "النموذج الرئيسي هو الذي تختاره في المحرر.",
+  "rune.settings.orchestrator.worker.title": "نموذج العمل",
+  "rune.settings.orchestrator.worker.description": "نموذج الوكلاء الفرعية التي يشغّلها Orchestrator.",
+  "rune.settings.orchestrator.worker.automatic": "تلقائي · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "مثل النموذج الرئيسي",
+  "rune.settings.orchestrator.worker.recommended": "موصى به",
+  "rune.toast.orchestrator.ready.title": "Orchestrator جاهز",
+  "rune.toast.orchestrator.ready.description": "ينسّق {{main}}، وينجز {{worker}} معظم العمل الفعلي. كلاهما مضمن في OpenCode Go.",
+  "rune.toast.orchestrator.on.title": "Orchestrator مفعّل",
+  "rune.toast.orchestrator.switch": "التبديل",
+  "rune.toast.orchestrator.settings": "الإعدادات",
+  "rune.toast.orchestrator.chooseWorker": "اختيار نموذج العمل"
 }

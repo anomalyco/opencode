@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "Uni koʻpi bilan har 15 soniyada bir marta ishga tushiring",
   "rune.automations.edit.yourZone": "vaqt mintaqangiz ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Seanslar, loyihalar va buyruqlarni varaqli bitta oynadan qidiring hamda seanslarni loyiha boʻyicha filtrlang.",
-  "rune.settings.experimental.row.unifiedSearch.title": "Yagona qidiruv"
+  "rune.settings.experimental.row.unifiedSearch.title": "Yagona qidiruv",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Asosiy modelingiz muvofiqlashtiradi va tekshiradi, quyi agentlar esa amaliy ishning katta qismini bajaradi. Uni yoqish yon panelga Orchestrator sahifasini qo‘shadi.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS yoki loyiha konfiguratsiyasi Orchestrator-ni belgilaydi, shuning uchun bu sozlama ta’sir qilmaydi.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Asosiy modelingiz muvofiqlashtiradi va tekshiradi. Quyi agentlar amaliy ishning katta qismini bajaradi.",
+  "rune.settings.orchestrator.note": "Asosiy model — yozish maydonida tanlagan modelingiz.",
+  "rune.settings.orchestrator.worker.title": "Ishchi model",
+  "rune.settings.orchestrator.worker.description": "Orchestrator ishga tushiradigan quyi agentlar uchun model.",
+  "rune.settings.orchestrator.worker.automatic": "Avtomatik · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Asosiy model bilan bir xil",
+  "rune.settings.orchestrator.worker.recommended": "Tavsiya etilgan",
+  "rune.toast.orchestrator.ready.title": "Orchestrator tayyor",
+  "rune.toast.orchestrator.ready.description": "{{main}} muvofiqlashtiradi, {{worker}} amaliy ishning katta qismini bajaradi. Ikkalasi ham OpenCode Go tarkibiga kiradi.",
+  "rune.toast.orchestrator.on.title": "Orchestrator yoqilgan",
+  "rune.toast.orchestrator.switch": "O‘tish",
+  "rune.toast.orchestrator.settings": "Sozlamalar",
+  "rune.toast.orchestrator.chooseWorker": "Ishchi modelni tanlang"
 }

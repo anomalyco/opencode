@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "En fazla 15 saniyede bir çalıştırın",
   "rune.automations.edit.yourZone": "saat diliminiz ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Oturumları, projeleri ve komutları sekmeli tek bir pencereden arayın ve oturumları bir projeyle sınırlayın.",
-  "rune.settings.experimental.row.unifiedSearch.title": "Birleşik arama"
+  "rune.settings.experimental.row.unifiedSearch.title": "Birleşik arama",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Ana modeliniz koordinasyon ve inceleme yapar, alt ajanlar ise uygulamalı işlerin çoğunu üstlenir. Açıldığında kenar çubuğuna bir Orchestrator sayfası eklenir.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS veya proje yapılandırması Orchestrator ayarını belirlediği için bu ayarın etkisi yoktur.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Ana modeliniz koordinasyon ve inceleme yapar. Alt ajanlar uygulamalı işlerin çoğunu üstlenir.",
+  "rune.settings.orchestrator.note": "Ana model, oluşturucuda seçtiğiniz modeldir.",
+  "rune.settings.orchestrator.worker.title": "Çalışan modeli",
+  "rune.settings.orchestrator.worker.description": "Orchestrator tarafından başlatılan alt ajanların modeli.",
+  "rune.settings.orchestrator.worker.automatic": "Otomatik · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Ana modelle aynı",
+  "rune.settings.orchestrator.worker.recommended": "Önerilen",
+  "rune.toast.orchestrator.ready.title": "Orchestrator hazır",
+  "rune.toast.orchestrator.ready.description": "{{main}} koordinasyonu sağlar, {{worker}} ise uygulamalı işlerin çoğunu üstlenir. Her ikisi de OpenCode Go kapsamındadır.",
+  "rune.toast.orchestrator.on.title": "Orchestrator açık",
+  "rune.toast.orchestrator.switch": "Geçiş yap",
+  "rune.toast.orchestrator.settings": "Ayarlar",
+  "rune.toast.orchestrator.chooseWorker": "Çalışan modeli seç"
 }

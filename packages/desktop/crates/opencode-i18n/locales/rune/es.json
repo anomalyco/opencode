@@ -515,5 +515,22 @@
   "rune.sidecar.competing": "Es posible que otra instancia de OpenCode esté compitiendo por el servicio local en segundo plano.",
   "rune.sidecar.retrying": "Reintentando iniciar el servicio local en segundo plano (intento n.º {{attempt}}). Es posible que otra instancia de OpenCode lo esté reemplazando.",
   "rune.settings.shortcuts.recordKeys": "Grabar teclas",
-  "rune.settings.shortcuts.stopRecording": "Detener grabación"
+  "rune.settings.shortcuts.stopRecording": "Detener grabación",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Tu modelo principal coordina y revisa, y los subagentes realizan la mayor parte del trabajo práctico. Al activarlo, se añade una página de Orchestrator a la barra lateral.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS o la configuración del proyecto establece Orchestrator, por lo que este ajuste no tiene efecto.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Tu modelo principal coordina y revisa. Los subagentes realizan la mayor parte del trabajo práctico.",
+  "rune.settings.orchestrator.note": "El modelo principal es el que eliges en el cuadro de redacción.",
+  "rune.settings.orchestrator.worker.title": "Modelo de trabajo",
+  "rune.settings.orchestrator.worker.description": "Modelo para los subagentes que inicia Orchestrator.",
+  "rune.settings.orchestrator.worker.automatic": "Automático · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Igual que el modelo principal",
+  "rune.settings.orchestrator.worker.recommended": "Recomendado",
+  "rune.toast.orchestrator.ready.title": "Orchestrator está listo",
+  "rune.toast.orchestrator.ready.description": "{{main}} coordina y {{worker}} realiza la mayor parte del trabajo práctico. Ambos están incluidos en OpenCode Go.",
+  "rune.toast.orchestrator.on.title": "Orchestrator está activado",
+  "rune.toast.orchestrator.switch": "Cambiar",
+  "rune.toast.orchestrator.settings": "Ajustes",
+  "rune.toast.orchestrator.chooseWorker": "Elegir modelo de trabajo"
 }

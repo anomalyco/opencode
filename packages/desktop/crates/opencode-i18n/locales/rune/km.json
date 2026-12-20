@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "ដំណើរការវាមិនឲ្យញឹកញាប់ជាងរៀងរាល់ 15 វិនាទីម្ដងទេ",
   "rune.automations.edit.yourZone": "ល្វែងម៉ោងរបស់អ្នក ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "ស្វែងរកវគ្គ គម្រោង និងពាក្យបញ្ជាពីប្រអប់តែមួយដែលមានផ្ទាំង ហើយច្រោះវគ្គឱ្យនៅត្រឹមគម្រោងមួយ។",
-  "rune.settings.experimental.row.unifiedSearch.title": "ការស្វែងរករួម"
+  "rune.settings.experimental.row.unifiedSearch.title": "ការស្វែងរករួម",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "ម៉ូដែលចម្បងរបស់អ្នកសម្របសម្រួល និងពិនិត្យ ខណៈភ្នាក់ងាររងធ្វើការងារជាក់ស្តែងភាគច្រើន។ ការបើកវានឹងបន្ថែមទំព័រ Orchestrator ទៅរបារចំហៀង។",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ឬការកំណត់រចនាសម្ព័ន្ធគម្រោងកំណត់ Orchestrator ដូច្នេះការកំណត់នេះមិនមានប្រសិទ្ធភាពទេ។",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "ម៉ូដែលចម្បងរបស់អ្នកសម្របសម្រួល និងពិនិត្យ។ ភ្នាក់ងាររងធ្វើការងារជាក់ស្តែងភាគច្រើន។",
+  "rune.settings.orchestrator.note": "ម៉ូដែលចម្បងគឺជាម៉ូដែលដែលអ្នកជ្រើសក្នុងប្រអប់សរសេរ។",
+  "rune.settings.orchestrator.worker.title": "ម៉ូដែលការងារ",
+  "rune.settings.orchestrator.worker.description": "ម៉ូដែលសម្រាប់ភ្នាក់ងាររងដែល Orchestrator ចាប់ផ្ដើម។",
+  "rune.settings.orchestrator.worker.automatic": "ស្វ័យប្រវត្តិ · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "ដូចម៉ូដែលចម្បង",
+  "rune.settings.orchestrator.worker.recommended": "បានណែនាំ",
+  "rune.toast.orchestrator.ready.title": "Orchestrator រួចរាល់",
+  "rune.toast.orchestrator.ready.description": "{{main}} សម្របសម្រួល ហើយ {{worker}} ធ្វើការងារជាក់ស្តែងភាគច្រើន។ ទាំងពីររួមបញ្ចូលក្នុង OpenCode Go។",
+  "rune.toast.orchestrator.on.title": "Orchestrator បានបើក",
+  "rune.toast.orchestrator.switch": "ប្ដូរទៅ",
+  "rune.toast.orchestrator.settings": "ការកំណត់",
+  "rune.toast.orchestrator.chooseWorker": "ជ្រើសម៉ូដែលការងារ"
 }

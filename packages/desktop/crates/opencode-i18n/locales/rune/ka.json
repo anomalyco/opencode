@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "გაუშვით მაქსიმუმ ყოველ 15 წამში ერთხელ",
   "rune.automations.edit.yourZone": "თქვენი სასაათო სარტყელი ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "მოძებნეთ სესიები, პროექტები და ბრძანებები ჩანართებიან ერთ ფანჯარაში და გაფილტრეთ სესიები პროექტის მიხედვით.",
-  "rune.settings.experimental.row.unifiedSearch.title": "ერთიანი ძიება"
+  "rune.settings.experimental.row.unifiedSearch.title": "ერთიანი ძიება",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "თქვენი მთავარი მოდელი კოორდინაციასა და მიმოხილვას ახორციელებს, ქვეაგენტები კი პრაქტიკული სამუშაოს უმეტესობას ასრულებენ. ჩართვისას გვერდით ზოლს Orchestrator-ის გვერდი ემატება.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS ან პროექტის კონფიგურაცია განსაზღვრავს Orchestrator-ს, ამიტომ ეს პარამეტრი არ მოქმედებს.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "თქვენი მთავარი მოდელი კოორდინაციასა და მიმოხილვას ახორციელებს. ქვეაგენტები პრაქტიკული სამუშაოს უმეტესობას ასრულებენ.",
+  "rune.settings.orchestrator.note": "მთავარი მოდელი არის ის, რომელსაც შეყვანის ველში ირჩევთ.",
+  "rune.settings.orchestrator.worker.title": "სამუშაო მოდელი",
+  "rune.settings.orchestrator.worker.description": "მოდელი ქვეაგენტებისთვის, რომლებსაც Orchestrator უშვებს.",
+  "rune.settings.orchestrator.worker.automatic": "ავტომატური · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "იგივე, რაც მთავარი მოდელი",
+  "rune.settings.orchestrator.worker.recommended": "რეკომენდებულია",
+  "rune.toast.orchestrator.ready.title": "Orchestrator მზადაა",
+  "rune.toast.orchestrator.ready.description": "{{main}} კოორდინაციას ახორციელებს, {{worker}} კი პრაქტიკული სამუშაოს უმეტესობას ასრულებს. ორივე შედის OpenCode Go-ში.",
+  "rune.toast.orchestrator.on.title": "Orchestrator ჩართულია",
+  "rune.toast.orchestrator.switch": "გადართვა",
+  "rune.toast.orchestrator.settings": "პარამეტრები",
+  "rune.toast.orchestrator.chooseWorker": "აირჩიეთ სამუშაო მოდელი"
 }

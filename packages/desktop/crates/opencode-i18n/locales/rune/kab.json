@@ -839,5 +839,22 @@
   "rune.settings.server.starting.description": "{{server}} la d-yekkar. Iɣewwaren-is ad d-banen dagi mi ara yewjed.",
   "rune.sidebar.unsentDraft": "Tamerkast ur nettwazen ara",
   "rune.settings.shortcuts.recordKeys": "Sekles tisura",
-  "rune.settings.shortcuts.stopRecording": "Seḥbes asekles"
+  "rune.settings.shortcuts.stopRecording": "Seḥbes asekles",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Amodel agejdan inek ad yesuddes yerna ad yessenqed, imeggiyen isnawan ad gen tuget n umahil srid. Ma tremdeḍ-t, asebter n Orchestrator ad yettwarnu ɣer ufeggag n yidis.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS neɣ tawila n usenfaṛ i isbedden Orchestrator, ihi aɣewwar-a ur yesɛi ara asemdu.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Amodel agejdan inek ad yesuddes yerna ad yessenqed. Imeggiyen isnawan ad gen tuget n umahil srid.",
+  "rune.settings.orchestrator.note": "Amodel agejdan d win i tferneḍ deg teɣzut n tira.",
+  "rune.settings.orchestrator.worker.title": "Amodel n umahil",
+  "rune.settings.orchestrator.worker.description": "Amodel i yimeggiyen isnawan i d-yesenkar Orchestrator.",
+  "rune.settings.orchestrator.worker.automatic": "Awurman · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Am umodel agejdan",
+  "rune.settings.orchestrator.worker.recommended": "Yettuwelleh-d",
+  "rune.toast.orchestrator.ready.title": "Orchestrator ihegga",
+  "rune.toast.orchestrator.ready.description": "{{main}} ad yesuddes, {{worker}} ad yeg tuget n umahil srid. I sin llan deg OpenCode Go.",
+  "rune.toast.orchestrator.on.title": "Orchestrator yermed",
+  "rune.toast.orchestrator.switch": "Uɣal ɣur-s",
+  "rune.toast.orchestrator.settings": "Iɣewwaren",
+  "rune.toast.orchestrator.chooseWorker": "Fren amodel n umahil"
 }

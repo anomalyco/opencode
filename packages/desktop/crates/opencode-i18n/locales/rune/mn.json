@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "15 секундэд нэгээс илүүгүй удаа ажиллуулна уу",
   "rune.automations.edit.yourZone": "таны цагийн бүс ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "Сесс, төсөл, командуудыг табтай нэг цонхноос хайж, сессүүдийг тодорхой төслөөр шүүнэ.",
-  "rune.settings.experimental.row.unifiedSearch.title": "Нэгдсэн хайлт"
+  "rune.settings.experimental.row.unifiedSearch.title": "Нэгдсэн хайлт",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "Таны үндсэн загвар зохицуулж, хянадаг бөгөөд дэд агентууд бодит ажлын ихэнхийг гүйцэтгэнэ. Асаахад хажуугийн самбарт Orchestrator хуудас нэмэгдэнэ.",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS эсвэл төслийн тохиргоо Orchestrator-ийг тохируулсан тул энэ тохиргоо үйлчлэхгүй.",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "Таны үндсэн загвар зохицуулж, хянадаг. Дэд агентууд бодит ажлын ихэнхийг гүйцэтгэнэ.",
+  "rune.settings.orchestrator.note": "Үндсэн загвар нь бичих талбарт таны сонгосон загвар юм.",
+  "rune.settings.orchestrator.worker.title": "Ажлын загвар",
+  "rune.settings.orchestrator.worker.description": "Orchestrator-ийн эхлүүлдэг дэд агентуудын загвар.",
+  "rune.settings.orchestrator.worker.automatic": "Автоматаар · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "Үндсэн загвартай адил",
+  "rune.settings.orchestrator.worker.recommended": "Санал болгож байна",
+  "rune.toast.orchestrator.ready.title": "Orchestrator бэлэн",
+  "rune.toast.orchestrator.ready.description": "{{main}} зохицуулж, {{worker}} бодит ажлын ихэнхийг гүйцэтгэнэ. Хоёулаа OpenCode Go-д багтсан.",
+  "rune.toast.orchestrator.on.title": "Orchestrator асаалттай",
+  "rune.toast.orchestrator.switch": "Шилжих",
+  "rune.toast.orchestrator.settings": "Тохиргоо",
+  "rune.toast.orchestrator.chooseWorker": "Ажлын загвар сонгох"
 }

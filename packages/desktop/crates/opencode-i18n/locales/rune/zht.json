@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "最多每 15 秒執行一次",
   "rune.automations.edit.yourZone": "您的時區（{{zone}}）",
   "rune.settings.experimental.row.unifiedSearch.description": "在單一對話框中透過分頁搜尋工作階段、專案和指令，並可依專案篩選工作階段。",
-  "rune.settings.experimental.row.unifiedSearch.title": "統一搜尋"
+  "rune.settings.experimental.row.unifiedSearch.title": "統一搜尋",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "你的主模型負責協調和審查，子代理程式完成大部分實際工作。開啟後，側邊欄會新增 Orchestrator 頁面。",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS 或專案設定已設定 Orchestrator，因此此設定不會生效。",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "你的主模型負責協調和審查。子代理程式完成大部分實際工作。",
+  "rune.settings.orchestrator.note": "主模型是你在輸入框中選擇的模型。",
+  "rune.settings.orchestrator.worker.title": "工作模型",
+  "rune.settings.orchestrator.worker.description": "Orchestrator 啟動的子代理程式所使用的模型。",
+  "rune.settings.orchestrator.worker.automatic": "自動 · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "與主模型相同",
+  "rune.settings.orchestrator.worker.recommended": "推薦",
+  "rune.toast.orchestrator.ready.title": "Orchestrator 已就緒",
+  "rune.toast.orchestrator.ready.description": "{{main}} 負責協調，{{worker}} 完成大部分實際工作。兩者均包含在 OpenCode Go 中。",
+  "rune.toast.orchestrator.on.title": "Orchestrator 已開啟",
+  "rune.toast.orchestrator.switch": "切換",
+  "rune.toast.orchestrator.settings": "設定",
+  "rune.toast.orchestrator.chooseWorker": "選擇工作模型"
 }

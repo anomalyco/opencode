@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "အများဆုံး 15 စက္ကန့်လျှင် တစ်ကြိမ်သာ လည်ပတ်စေပါ",
   "rune.automations.edit.yourZone": "သင့်အချိန်ဇုန် ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "တဘ်များပါသည့် ဒိုင်ယာလော့ဂ်တစ်ခုတည်းမှ ဆက်ရှင်များ၊ ပရောဂျက်များနှင့် အမိန့်များကို ရှာဖွေနိုင်ပြီး ဆက်ရှင်များကို ပရောဂျက်တစ်ခုအတွင်းသာ ကန့်သတ်ရှာဖွေနိုင်သည်။",
-  "rune.settings.experimental.row.unifiedSearch.title": "ပေါင်းစည်းထားသော ရှာဖွေမှု"
+  "rune.settings.experimental.row.unifiedSearch.title": "ပေါင်းစည်းထားသော ရှာဖွေမှု",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "သင်၏ ပင်မမော်ဒယ်က ညှိနှိုင်းပြီး ပြန်လည်သုံးသပ်ကာ လက်အောက်ခံ အေးဂျင့်များက လက်တွေ့အလုပ်အများစုကို လုပ်ဆောင်သည်။ ဖွင့်လိုက်ပါက ဘေးဘားတွင် Orchestrator စာမျက်နှာကို ထည့်ပေးသည်။",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS သို့မဟုတ် ပရောဂျက်၏ ကွန်ဖစ်က Orchestrator ကို သတ်မှတ်ထားသောကြောင့် ဤဆက်တင်သည် သက်ရောက်မှုမရှိပါ။",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "သင်၏ ပင်မမော်ဒယ်က ညှိနှိုင်းပြီး ပြန်လည်သုံးသပ်သည်။ လက်အောက်ခံ အေးဂျင့်များက လက်တွေ့အလုပ်အများစုကို လုပ်ဆောင်သည်။",
+  "rune.settings.orchestrator.note": "ပင်မမော်ဒယ်သည် စာရေးအကွက်တွင် သင်ရွေးသည့် မော်ဒယ်ဖြစ်သည်။",
+  "rune.settings.orchestrator.worker.title": "အလုပ်မော်ဒယ်",
+  "rune.settings.orchestrator.worker.description": "Orchestrator စတင်ပေးသည့် လက်အောက်ခံ အေးဂျင့်များအတွက် မော်ဒယ်။",
+  "rune.settings.orchestrator.worker.automatic": "အလိုအလျောက် · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "ပင်မမော်ဒယ်နှင့် တူသည်",
+  "rune.settings.orchestrator.worker.recommended": "အကြံပြုထားသည်။",
+  "rune.toast.orchestrator.ready.title": "Orchestrator အသင့်ဖြစ်ပါပြီ",
+  "rune.toast.orchestrator.ready.description": "{{main}} က ညှိနှိုင်းပြီး {{worker}} က လက်တွေ့အလုပ်အများစုကို လုပ်ဆောင်သည်။ နှစ်ခုစလုံး OpenCode Go တွင် ပါဝင်သည်။",
+  "rune.toast.orchestrator.on.title": "Orchestrator ဖွင့်ထားသည်",
+  "rune.toast.orchestrator.switch": "ပြောင်းရန်",
+  "rune.toast.orchestrator.settings": "ဆက်တင်များ",
+  "rune.toast.orchestrator.chooseWorker": "အလုပ်မော်ဒယ် ရွေးပါ"
 }

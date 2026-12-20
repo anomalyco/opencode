@@ -352,5 +352,22 @@
   "rune.automations.edit.tooOftenCode": "সর্বোচ্চ প্রতি 15 সেকেন্ডে একবার চালান",
   "rune.automations.edit.yourZone": "আপনার টাইম জোন ({{zone}})",
   "rune.settings.experimental.row.unifiedSearch.description": "ট্যাবসহ একটি ডায়ালগ থেকেই সেশন, প্রজেক্ট ও কমান্ড খুঁজুন এবং সেশনগুলো নির্দিষ্ট প্রজেক্টে সীমিত করুন।",
-  "rune.settings.experimental.row.unifiedSearch.title": "একীভূত অনুসন্ধান"
+  "rune.settings.experimental.row.unifiedSearch.title": "একীভূত অনুসন্ধান",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "আপনার প্রধান মডেল সমন্বয় ও পর্যালোচনা করে, আর সাবএজেন্টগুলো বেশির ভাগ হাতে-কলমে কাজ করে। এটি চালু করলে সাইডবারে একটি Orchestrator পৃষ্ঠা যোগ হয়।",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS বা কোনো প্রকল্পের কনফিগ Orchestrator নির্ধারণ করে, তাই এই সেটিংটির কোনো প্রভাব নেই।",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "আপনার প্রধান মডেল সমন্বয় ও পর্যালোচনা করে। সাবএজেন্টগুলো বেশির ভাগ হাতে-কলমে কাজ করে।",
+  "rune.settings.orchestrator.note": "প্রধান মডেলটি হলো কম্পোজারে আপনার বেছে নেওয়া মডেল।",
+  "rune.settings.orchestrator.worker.title": "কর্মী মডেল",
+  "rune.settings.orchestrator.worker.description": "Orchestrator যে সাবএজেন্টগুলো চালু করে তাদের মডেল।",
+  "rune.settings.orchestrator.worker.automatic": "স্বয়ংক্রিয় · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "প্রধান মডেলের মতো",
+  "rune.settings.orchestrator.worker.recommended": "প্রস্তাবিত",
+  "rune.toast.orchestrator.ready.title": "Orchestrator প্রস্তুত",
+  "rune.toast.orchestrator.ready.description": "{{main}} সমন্বয় করে, {{worker}} বেশির ভাগ হাতে-কলমে কাজ করে। দুটিই OpenCode Go-তে অন্তর্ভুক্ত।",
+  "rune.toast.orchestrator.on.title": "Orchestrator চালু আছে",
+  "rune.toast.orchestrator.switch": "বেছে নিন",
+  "rune.toast.orchestrator.settings": "সেটিংস",
+  "rune.toast.orchestrator.chooseWorker": "কর্মী মডেল বেছে নিন"
 }

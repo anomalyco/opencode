@@ -565,5 +565,22 @@
   "rune.sidecar.competing": "另一个 OpenCode 实例可能正在争用本地后台服务。",
   "rune.sidecar.retrying": "正在重试启动本地后台服务（第 {{attempt}} 次尝试）。另一个 OpenCode 实例可能正在替换该服务。",
   "rune.settings.shortcuts.recordKeys": "录制按键",
-  "rune.settings.shortcuts.stopRecording": "停止录制"
+  "rune.settings.shortcuts.stopRecording": "停止录制",
+  "rune.settings.experimental.row.orchestrator.title": "Orchestrator",
+  "rune.settings.experimental.row.orchestrator.description": "你的主模型负责协调和审查，子代理完成大部分实际工作。开启后，侧边栏中会新增 Orchestrator 页面。",
+  "rune.settings.experimental.row.orchestrator.overridden": "OPENCODE_FLAGS 或项目配置已设置 Orchestrator，因此此设置不会生效。",
+  "rune.settings.orchestrator.title": "Orchestrator",
+  "rune.settings.orchestrator.description": "你的主模型负责协调和审查。子代理完成大部分实际工作。",
+  "rune.settings.orchestrator.note": "主模型是你在输入框中选择的模型。",
+  "rune.settings.orchestrator.worker.title": "工作模型",
+  "rune.settings.orchestrator.worker.description": "Orchestrator 启动的子代理所使用的模型。",
+  "rune.settings.orchestrator.worker.automatic": "自动 · {{model}} ({{provider}})",
+  "rune.settings.orchestrator.worker.inherit": "与主模型相同",
+  "rune.settings.orchestrator.worker.recommended": "推荐",
+  "rune.toast.orchestrator.ready.title": "Orchestrator 已就绪",
+  "rune.toast.orchestrator.ready.description": "{{main}} 负责协调，{{worker}} 完成大部分实际工作。两者均包含在 OpenCode Go 中。",
+  "rune.toast.orchestrator.on.title": "Orchestrator 已开启",
+  "rune.toast.orchestrator.switch": "切换",
+  "rune.toast.orchestrator.settings": "设置",
+  "rune.toast.orchestrator.chooseWorker": "选择工作模型"
 }
