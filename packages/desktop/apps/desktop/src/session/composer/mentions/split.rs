@@ -4,9 +4,9 @@
 //!
 //! Lightweight state slots (`MENTIONS`, `SESSION_REFS`), `query`/`active`, `mention_title`,
 //! `bubble_text`, `session_ref_of`, `open_mentioned`, `echo_wire_mentions`, and the unloaded
-//! `mention_wire`/`echo_mentions` fallback stay in `main.wasm` with zero `dyn MentionsHost`
-//! vtable references. On native desktop and unsplit web builds, [`ready_module`] returns the
-//! eagerly built `Copy` vtable synchronously in zero frames.
+//! `mention_wire`/`echo_mentions`/`resolve_skill_id` fallbacks stay in `main.wasm` with zero
+//! `dyn MentionsHost` vtable references. On native desktop and unsplit web builds, [`ready_module`]
+//! returns the eagerly built `Copy` vtable synchronously in zero frames.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -169,16 +169,17 @@ pub(super) mod lazy {
     use std::sync::{Arc, Mutex};
 
     use opencode_i18n::t;
+    use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part};
     use opencode_kit::servers::ServerKey;
     use rune::lazy::{LazyError, LazyView};
     use rune::split::SplitError;
-    use rune::{Cx, El, PointerPress, Tracked, Transition, Tx, Waker, col, row, text};
+    use rune::{Cx, El, Key, KeyEvent, PointerPress, Tracked, Transition, Tx, Waker, col, el, row, text};
     use rune_kit::ButtonVariant;
 
-    use super::{MENTIONS_SPLIT, MentionsModule, MentionsSplit};
+    use super::{MENTIONS_SPLIT, MentionsModule, MentionsSplit, ready_module};
     use crate::jobs::Apply;
     use crate::palette::{Pal, kit};
-    use crate::suggestions::SUGGEST;
+    use crate::suggestions::{SUGGEST, machine};
     use crate::surfaces::split::{
         ActionOrigin, LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale,
         toast_load_failure, wake_app,
@@ -193,18 +194,58 @@ pub(super) mod lazy {
     impl WakeGate {
         fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
             let same = self.bits.load(Ordering::Acquire) == bits;
-            if self.armed_gen.load(Ordering::Acquire) != 0 && same { return None; }
-            if self.failed.load(Ordering::Acquire) && same && !now_past_due { return None; }
+            if same && (self.armed_gen.load(Ordering::Acquire) != 0 || (self.failed.load(Ordering::Acquire) && !now_past_due)) { return None; }
             let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
             if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
-            self.bits.store(bits, Ordering::Release);
-            self.failed.store(false, Ordering::Release);
-            self.armed_gen.store(id, Ordering::Release);
+            self.bits.store(bits, Ordering::Release); self.failed.store(false, Ordering::Release); self.armed_gen.store(id, Ordering::Release);
             Some(id)
         }
         fn mark_failed(&self, id: u64) { if self.take_fired(id) { self.failed.store(true, Ordering::Release); } }
         fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); self.failed.store(false, Ordering::Release); }
         fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
+    }
+
+    fn composer_visible(s: &App, tracked: bool) -> bool {
+        if tracked { !crate::location_missing::replaces_composer(s) }
+        else { let _paused = rune::tracked::Paused::new(); !crate::location_missing::replaces_composer(s) }
+    }
+    fn source_matches_origin(s: &App, origin: &ActionOrigin) -> bool {
+        matches!(&*s.source, Source::Live { .. }) == origin.server.is_some()
+            && origin.server.as_ref().is_none_or(|k| crate::servers::runtime::same_peer_key(k, crate::servers::runtime::active(s)))
+    }
+    fn notice_contains_id(n: &Notice, id: &str) -> bool { matches!(&n.kind, NoticeKind::Finished(f) if f.child.as_deref() == Some(id)) }
+    fn assistant_contains_id(a: &Assistant, id: &str) -> bool {
+        a.parts.iter().any(|part| match part {
+            Part::Text { text } => text.may_have_session_id() && text.as_cow().contains(id),
+            Part::Reasoning { text, .. } => text.may_have_session_id() && text.as_cow().contains(id),
+            Part::Tool(tool) => {
+                let sum = tool.payload.summary();
+                sum.subagent_session() == Some(id) || sum.error().is_some_and(|e| e.contains(id))
+            }
+        })
+    }
+
+    fn timeline_chip_present(s: &App, id: &str, tracked: bool) -> bool {
+        let route = if tracked { &*s.route } else { Tracked::untracked(&s.route) };
+        let Route::Session { id: sid, .. } = route else { return s.session_untracked(id).is_some() };
+        if s.session_untracked(sid).is_some_and(|i| i.fork_source() == Some(id) || i.parent.as_deref() == Some(id)) {
+            return true;
+        }
+        let transcripts = if tracked { &*s.transcripts } else { Tracked::untracked(&s.transcripts) };
+        let in_transcript = transcripts.get(sid.as_str()).is_some_and(|t| {
+            t.messages.iter().any(|msg| match msg {
+                Message::User { text, .. } => text.may_have_session_id() && text.as_cow().contains(id),
+                Message::Assistant(a) => assistant_contains_id(a, id),
+                Message::Note { text, step, .. } => text.contains(id) || assistant_contains_id(step, id),
+                Message::Notice(n) => notice_contains_id(n, id),
+                Message::Compaction(_) => false,
+            })
+        });
+        if in_transcript { return true; }
+        let inboxes = if tracked { &*s.inboxes } else { Tracked::untracked(&s.inboxes) };
+        inboxes.get(sid.as_str()).is_some_and(|ib| {
+            ib.items.iter().any(|item| item.text.contains(id)) || ib.waiting_notices().any(|n| notice_contains_id(n, id))
+        })
     }
 
     struct ModalOrigin { origin: ActionOrigin, route: Route, nav_index: usize, settings_open: bool }
@@ -220,21 +261,35 @@ pub(super) mod lazy {
             if !context_open || !self.origin.matches_server(s) || !same_route || nav_index != self.nav_index || settings_open != self.settings_open {
                 return false;
             }
-            if let Some(sid) = self.origin.session.as_deref() && !self.origin.matches_target_session(s, sid) {
-                return false;
-            }
-            let location_ok = if tracked { !crate::location_missing::replaces_composer(s) }
-                else { let _paused = rune::tracked::Paused::new(); !crate::location_missing::replaces_composer(s) };
-            if !location_ok { return false; }
-            if !tracked { return true; }
-            matches!(&*s.source, Source::Live { .. }) == self.origin.server.is_some()
-                && self.origin.server.as_ref().is_none_or(|k| crate::servers::runtime::same_peer_key(k, crate::servers::runtime::active(s)))
+            if let Some(sid) = self.origin.session.as_deref() && !self.origin.matches_target_session(s, sid) { return false; }
+            composer_visible(s, tracked) && (!tracked || source_matches_origin(s, &self.origin))
         }
     }
 
     struct PendingOpen { ctx: Box<ModalOrigin> }
     struct StaleModal { ctx: Box<ModalOrigin> }
-    struct PendingChipMenu { id: String, press: PointerPress, origin: Box<ActionOrigin> }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ChipSource { ComposerPill, Timeline }
+
+    struct PendingChipMenu { id: String, press: PointerPress, origin: Box<ActionOrigin>, source: ChipSource }
+
+    impl PendingChipMenu {
+        fn is_valid(&self, s: &App, tracked: bool) -> bool {
+            let popup_open = if tracked { s.popup.is_open() } else { Tracked::untracked(&s.popup).is_open() };
+            if popup_open || !self.origin.matches_foreground(s) { return false; }
+            let target_ok = match self.source {
+                ChipSource::ComposerPill => {
+                    if tracked { let _route = &*s.route; }
+                    let composer = if tracked { &*s.composer } else { Tracked::untracked(&s.composer) };
+                    composer.pills().any(|(_, pid)| pid.strip_prefix("session:") == Some(self.id.as_str()))
+                        && composer_visible(s, tracked)
+                }
+                ChipSource::Timeline => timeline_chip_present(s, &self.id, tracked),
+            };
+            target_ok && (!tracked || source_matches_origin(s, &self.origin))
+        }
+    }
 
     #[derive(Default)]
     pub(super) struct State {
@@ -248,6 +303,9 @@ pub(super) mod lazy {
         fn active_context(&self) -> Option<&ModalOrigin> {
             self.pending_context.as_ref().map(|p| &*p.ctx).or_else(|| self.stale_context.as_ref().map(|m| &*m.ctx))
         }
+        fn active_directory(&self) -> Option<&ActionOrigin> {
+            self.pending_directory.as_deref().or(self.stale_directory.as_deref())
+        }
         fn has_replayable_pending(&self) -> bool {
             self.pending_context.is_some() || self.pending_directory.is_some() || self.pending_chip_menu.is_some()
         }
@@ -260,13 +318,6 @@ pub(super) mod lazy {
         Ready { became_ready: bool },
     }
 
-    // Keep `MentionsModule` and pending payloads outside `Outcome` to avoid `large_enum_variant`.
-    struct PollStep {
-        changed: bool, outcome: Outcome, module: Option<MentionsModule>, app_waker: Option<Waker>,
-        pending_context: Option<PendingOpen>, pending_directory: Option<Box<ActionOrigin>>,
-        pending_chip_menu: Option<PendingChipMenu>,
-    }
-
     #[derive(Clone, Copy, Default)]
     struct DropFlags {
         pending_context: bool, stale_context: bool, pending_directory: bool,
@@ -277,14 +328,36 @@ pub(super) mod lazy {
         fn any(self) -> bool {
             self.pending_context || self.stale_context || self.pending_directory || self.stale_directory || self.pending_chip_menu
         }
+        fn has_context(self) -> bool { self.pending_context || self.stale_context }
+        fn has_directory(self) -> bool { self.pending_directory || self.stale_directory }
     }
 
+    // Keep `MentionsModule` and pending payloads outside `Outcome` to avoid `large_enum_variant`.
+    struct PollStep {
+        changed: bool, dropped: DropFlags, outcome: Outcome, module: Option<MentionsModule>,
+        app_waker: Option<Waker>, pending_context: Option<PendingOpen>,
+        pending_directory: Option<Box<ActionOrigin>>, pending_chip_menu: Option<PendingChipMenu>,
+    }
+
+    fn empty_step(changed: bool, dropped: DropFlags, outcome: Outcome) -> PollStep {
+        PollStep { changed, dropped, outcome, module: None, app_waker: None, pending_context: None, pending_directory: None, pending_chip_menu: None }
+    }
     fn is_slot_stale(st: &MentionsSplit) -> bool {
         matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true)
     }
-
     fn has_directory_open(s: &App) -> bool {
         s.kernel.slots.try_untracked(&SUGGEST).is_some_and(|sg| sg.state.directory().is_some())
+    }
+    fn finish_open(s: &mut App, is_stale: bool, tx: &mut Tx) {
+        s.kernel.slots.touch(&MENTIONS_SPLIT);
+        if is_stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, tx); }
+    }
+    fn close_suggest_if_dropped(s: &mut App, dropped: DropFlags, tx: Option<&mut Tx>) {
+        let close_ctx = dropped.has_context() && s.kernel.slots.try_untracked(&SUGGEST).is_some_and(|sg| sg.state.context().is_some());
+        let close_dir = dropped.has_directory() && has_directory_open(s);
+        if !close_ctx && !close_dir { return; }
+        if let Some(tx) = tx { s.suggest(machine::Event::Close, tx); }
+        else if s.kernel.slots.contains(&SUGGEST) { machine::step(&mut s.kernel.slots.get_mut(&SUGGEST).state, machine::Event::Close); }
     }
 
     fn restore_phase_if_idle(st: &mut MentionsSplit) {
@@ -297,10 +370,7 @@ pub(super) mod lazy {
 
     fn drive_requested(st: &mut MentionsSplit, tx: &mut Tx) -> bool {
         let LoadPhase::Requested { retry } = st.phase else { return false };
-        if st.slot.is_idle() {
-            st.phase = LoadPhase::Requested { retry: false };
-            return st.slot.load(tx);
-        }
+        if st.slot.is_idle() { st.phase = LoadPhase::Requested { retry: false }; return st.slot.load(tx); }
         if retry && slot_failed_stale(&st.slot) == Some(false) {
             st.phase = LoadPhase::Requested { retry: false };
             return st.slot.retry(tx);
@@ -315,25 +385,24 @@ pub(super) mod lazy {
         st.lazy.wake_gate.disarm();
         let had_chip = st.lazy.pending_chip_menu.take().is_some();
         let moved_ctx = if let Some(p) = st.lazy.pending_context.take() {
-            st.lazy.stale_context = Some(StaleModal { ctx: p.ctx });
-            true
+            st.lazy.stale_context = Some(StaleModal { ctx: p.ctx }); true
         } else { false };
         let moved_dir = if let Some(d) = st.lazy.pending_directory.take() {
-            st.lazy.stale_directory = Some(d);
-            true
+            st.lazy.stale_directory = Some(d); true
         } else { false };
         !was_stale || had_chip || moved_ctx || moved_dir
     }
 
-    fn drop_invalid(st: &mut MentionsSplit, flags: DropFlags) -> bool {
-        let mut changed = false;
-        if flags.pending_context && st.lazy.pending_context.take().is_some() { changed = true; }
-        if flags.stale_context && st.lazy.stale_context.take().is_some() { changed = true; }
-        if flags.pending_directory && st.lazy.pending_directory.take().is_some() { changed = true; }
-        if flags.stale_directory && st.lazy.stale_directory.take().is_some() { changed = true; }
-        if flags.pending_chip_menu && st.lazy.pending_chip_menu.take().is_some() { changed = true; }
-        if changed { restore_phase_if_idle(st); }
-        changed
+    fn drop_invalid(st: &mut MentionsSplit, flags: DropFlags) -> DropFlags {
+        let dropped = DropFlags {
+            pending_context: flags.pending_context && st.lazy.pending_context.take().is_some(),
+            stale_context: flags.stale_context && st.lazy.stale_context.take().is_some(),
+            pending_directory: flags.pending_directory && st.lazy.pending_directory.take().is_some(),
+            stale_directory: flags.stale_directory && st.lazy.stale_directory.take().is_some(),
+            pending_chip_menu: flags.pending_chip_menu && st.lazy.pending_chip_menu.take().is_some(),
+        };
+        if dropped.any() { restore_phase_if_idle(st); }
+        dropped
     }
 
     pub(super) fn ready_tracked(s: &App) -> Option<MentionsModule> {
@@ -342,17 +411,17 @@ pub(super) mod lazy {
     }
 
     pub(in super::super) fn is_loading_or_pending(s: &App) -> bool {
-        s.kernel.slots.try_untracked(&MENTIONS_SPLIT).is_some_and(|st| {
-            st.phase.is_requested() || st.slot.is_loading() || st.slot.is_waiting_retry()
-        })
+        s.kernel.slots.try_untracked(&MENTIONS_SPLIT)
+            .is_some_and(|st| st.phase.is_requested() || st.slot.is_loading() || st.slot.is_waiting_retry())
     }
 
     pub(super) fn is_open(s: &App) -> bool {
         let st = s.kernel.slots.get(&MENTIONS_SPLIT);
         if st.phase == LoadPhase::Initialized { return s.kernel.slots.get(&SUGGEST).state.context().is_some(); }
-        let Some(ctx) = st.lazy.active_context() else { return false };
-        if ctx.origin_valid(s, true) { return true; }
-        schedule_poll_now(s);
+        let ctx_valid = st.lazy.active_context().is_some_and(|ctx| ctx.origin_valid(s, true));
+        let chip_valid = st.lazy.pending_chip_menu.as_ref().is_some_and(|m| m.is_valid(s, true));
+        if ctx_valid || chip_valid { return true; }
+        if st.lazy.active_context().is_some() || st.lazy.pending_chip_menu.is_some() { schedule_poll_now(s); }
         false
     }
 
@@ -394,10 +463,7 @@ pub(super) mod lazy {
             if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
                 && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
                 && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-            {
-                scheduled = true;
-                return;
-            }
+            { scheduled = true; return; }
             drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
         });
         if !scheduled { gate.mark_failed(id); return; }
@@ -412,21 +478,16 @@ pub(super) mod lazy {
         if needs_waker && let Some(w) = Tracked::untracked(&s.waker).clone() { setup_waker(s, w); }
         let (changed, settled, became_stale) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&MENTIONS_SPLIT);
-            let mut changed = false;
-            let mut became_stale = false;
+            let (mut changed, mut became_stale) = (false, false);
             if is_slot_stale(st) {
-                let moved = mark_stale(st);
-                changed |= moved;
-                became_stale = moved;
+                became_stale = mark_stale(st); changed |= became_stale;
             } else {
                 st.lazy.explicit_request = true;
                 match st.phase {
                     LoadPhase::Idle => { st.phase = LoadPhase::Requested { retry: false }; changed = true; }
                     LoadPhase::Failed { stale: false } => {
-                        st.lazy.failure_toast_shown = false;
-                        st.lazy.wake_gate.disarm();
-                        st.phase = LoadPhase::Requested { retry: true };
-                        changed = true;
+                        st.lazy.failure_toast_shown = false; st.lazy.wake_gate.disarm();
+                        st.phase = LoadPhase::Requested { retry: true }; changed = true;
                     }
                     LoadPhase::Requested { .. } | LoadPhase::Initialized | LoadPhase::Failed { stale: true } => {}
                 }
@@ -436,18 +497,17 @@ pub(super) mod lazy {
         };
         if changed { s.kernel.slots.touch(&MENTIONS_SPLIT); }
         if became_stale { toast_load_failure(s, SURFACE_NAME, true); return; }
-        if settled {
-            let _polled = poll(s, tx);
-        } else {
-            sync_wake_timer(s, tx.clock());
-            if changed { wake_app(s); }
-        }
+        if settled { let _polled = poll(s, tx); } else { sync_wake_timer(s, tx.clock()); if changed { wake_app(s); } }
     }
 
     pub(in super::super) fn on_context_open(s: &mut App, tx: &mut Tx) {
+        if !composer_visible(s, false) {
+            close_suggest_if_dropped(s, DropFlags { pending_context: true, ..Default::default() }, Some(tx));
+            cancel_context(s);
+            return;
+        }
         let already_valid = s.kernel.slots.try_untracked(&MENTIONS_SPLIT)
-            .and_then(|st| st.lazy.active_context())
-            .is_some_and(|ctx| ctx.origin_valid(s, false));
+            .and_then(|st| st.lazy.active_context()).is_some_and(|ctx| ctx.origin_valid(s, false));
         if already_valid { return; }
         // Flush any same-tick route move before capturing `ActionOrigin::nav_index`.
         s.sync_history();
@@ -464,25 +524,21 @@ pub(super) mod lazy {
             else { st.lazy.pending_context = Some(PendingOpen { ctx }); }
             stale
         };
-        s.kernel.slots.touch(&MENTIONS_SPLIT);
-        if is_stale { toast_load_failure(s, SURFACE_NAME, true); return; }
-        request_load(s, tx);
+        finish_open(s, is_stale, tx);
     }
 
+    fn clear_flags(s: &mut App, flags: DropFlags) {
+        if s.kernel.slots.try_get_mut_untracked(&MENTIONS_SPLIT).is_some_and(|st| drop_invalid(st, flags).any()) {
+            s.kernel.slots.touch(&MENTIONS_SPLIT);
+        }
+    }
     pub(in super::super) fn cancel_context(s: &mut App) {
-        let changed = {
-            let Some(st) = s.kernel.slots.try_get_mut_untracked(&MENTIONS_SPLIT) else { return };
-            let removed = st.lazy.pending_context.take().is_some() | st.lazy.stale_context.take().is_some();
-            if removed { restore_phase_if_idle(st); }
-            removed
-        };
-        if changed { s.kernel.slots.touch(&MENTIONS_SPLIT); }
+        clear_flags(s, DropFlags { pending_context: true, stale_context: true, ..Default::default() });
     }
 
     pub(in super::super) fn on_directory_open(s: &mut App, tx: &mut Tx) {
         let already_valid = s.kernel.slots.try_untracked(&MENTIONS_SPLIT)
-            .and_then(|st| st.lazy.pending_directory.as_deref().or(st.lazy.stale_directory.as_deref()))
-            .is_some_and(|origin| origin.matches_foreground(s));
+            .and_then(|st| st.lazy.active_directory()).is_some_and(|origin| origin.matches_foreground(s));
         if already_valid { return; }
         // Flush any same-tick route move before capturing `ActionOrigin::nav_index`.
         s.sync_history();
@@ -496,39 +552,30 @@ pub(super) mod lazy {
             else { st.lazy.pending_directory = Some(origin); }
             stale
         };
-        s.kernel.slots.touch(&MENTIONS_SPLIT);
-        if is_stale { toast_load_failure(s, SURFACE_NAME, true); return; }
-        request_load(s, tx);
+        finish_open(s, is_stale, tx);
     }
 
     pub(in super::super) fn cancel_directory(s: &mut App) {
-        let changed = {
-            let Some(st) = s.kernel.slots.try_get_mut_untracked(&MENTIONS_SPLIT) else { return };
-            let removed = st.lazy.pending_directory.take().is_some() | st.lazy.stale_directory.take().is_some();
-            if removed { restore_phase_if_idle(st); }
-            removed
-        };
-        if changed { s.kernel.slots.touch(&MENTIONS_SPLIT); }
+        clear_flags(s, DropFlags { pending_directory: true, stale_directory: true, ..Default::default() });
     }
 
-    pub(in super::super) fn request_chip_menu(s: &mut App, id: &str, press: PointerPress, tx: &mut Tx) {
+    pub(in super::super) fn request_chip_menu(s: &mut App, id: &str, press: PointerPress, tx: &mut Tx, from_composer: bool) {
         // Flush any same-tick route move before capturing `ActionOrigin::nav_index`.
         s.sync_history();
         let origin = Box::new(ActionOrigin::capture(s));
+        let source = if from_composer { ChipSource::ComposerPill } else { ChipSource::Timeline };
         let is_stale = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&MENTIONS_SPLIT);
             let stale = is_slot_stale(st);
             if stale { mark_stale(st); }
-            else { st.lazy.pending_chip_menu = Some(PendingChipMenu { id: id.to_owned(), press, origin }); }
+            else { st.lazy.pending_chip_menu = Some(PendingChipMenu { id: id.to_owned(), press, origin, source }); }
             stale
         };
-        s.kernel.slots.touch(&MENTIONS_SPLIT);
-        if is_stale { toast_load_failure(s, SURFACE_NAME, true); return; }
-        request_load(s, tx);
+        finish_open(s, is_stale, tx);
     }
 
     pub(in super::super) fn forget_server(s: &mut App, key: &ServerKey) {
-        let changed = {
+        let dropped = {
             let Some(st) = s.kernel.slots.try_get_mut_untracked(&MENTIONS_SPLIT) else { return };
             let flags = DropFlags {
                 pending_context: st.lazy.pending_context.as_ref().is_some_and(|p| p.ctx.origin.belongs_to_server(key)),
@@ -539,19 +586,38 @@ pub(super) mod lazy {
             };
             drop_invalid(st, flags)
         };
-        if changed { s.kernel.slots.touch(&MENTIONS_SPLIT); }
+        if dropped.any() { s.kernel.slots.touch(&MENTIONS_SPLIT); }
+        close_suggest_if_dropped(s, dropped, None);
     }
 
+    pub(in super::super) fn dismiss_overlay(s: &mut App, tx: &mut Tx) {
+        let all = DropFlags { pending_context: true, stale_context: true, pending_directory: true, stale_directory: true, pending_chip_menu: true };
+        let dropped = s.kernel.slots.try_get_mut_untracked(&MENTIONS_SPLIT).map_or_else(DropFlags::default, |st| drop_invalid(st, all));
+        if dropped.any() { s.kernel.slots.touch(&MENTIONS_SPLIT); }
+        close_suggest_if_dropped(s, dropped, Some(tx));
+    }
+
+    pub(in super::super) fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if ev.key != Key::Escape || ready_module(s).is_some() { return false; }
+        let (any_pending, any_valid) = s.kernel.slots.try_untracked(&MENTIONS_SPLIT).map_or((false, false), |st| {
+            let pending = st.lazy.active_context().is_some() || st.lazy.active_directory().is_some() || st.lazy.pending_chip_menu.is_some();
+            let valid = st.lazy.active_context().is_some_and(|c| c.origin_valid(s, false))
+                || st.lazy.active_directory().is_some_and(|o| has_directory_open(s) && o.matches_foreground(s))
+                || st.lazy.pending_chip_menu.as_ref().is_some_and(|m| m.is_valid(s, false));
+            (pending, valid)
+        });
+        if !any_pending { return false; }
+        let consume = any_valid && !s.popup.is_open() && s.kernel.overlays.top().is_none();
+        if consume { tx.instant(); }
+        dismiss_overlay(s, tx);
+        consume
+    }
+
+    fn dismiss_context(s: &mut App, tx: &mut Tx) { s.suggest(machine::Event::Close, tx); cancel_context(s); }
     fn retry_context(s: &mut App, tx: &mut Tx) {
         let valid = s.kernel.slots.try_untracked(&MENTIONS_SPLIT)
-            .and_then(|st| st.lazy.pending_context.as_ref())
-            .is_some_and(|p| p.ctx.origin_valid(s, false));
-        if valid { request_load(s, tx); } else { cancel_context(s); }
-    }
-
-    fn dismiss_context(s: &mut App, tx: &mut Tx) {
-        s.suggest(crate::suggestions::machine::Event::Close, tx);
-        cancel_context(s);
+            .and_then(|st| st.lazy.pending_context.as_ref()).is_some_and(|p| p.ctx.origin_valid(s, false));
+        if valid { request_load(s, tx); } else { dismiss_context(s, tx); }
     }
 
     fn compute_drop_flags(s: &App, st: &MentionsSplit) -> DropFlags {
@@ -561,31 +627,30 @@ pub(super) mod lazy {
             stale_context: st.lazy.stale_context.as_ref().is_some_and(|m| !m.ctx.origin_valid(s, false)),
             pending_directory: st.lazy.pending_directory.as_deref().is_some_and(|o| !dir_open || !o.matches_foreground(s)),
             stale_directory: st.lazy.stale_directory.as_deref().is_some_and(|o| !dir_open || !o.matches_foreground(s)),
-            pending_chip_menu: st.lazy.pending_chip_menu.as_ref().is_some_and(|m| !m.origin.matches_foreground(s)),
+            pending_chip_menu: st.lazy.pending_chip_menu.as_ref().is_some_and(|m| !m.is_valid(s, false)),
         }
     }
 
     fn step_slot(s: &mut App, drops: DropFlags, tx: &mut Tx) -> PollStep {
         let st = s.kernel.slots.get_or_default_mut_untracked(&MENTIONS_SPLIT);
-        let mut changed = drop_invalid(st, drops);
+        let dropped = drop_invalid(st, drops);
+        let mut changed = dropped.any();
         changed |= drive_requested(st, tx);
         changed |= st.slot.poll(tx);
         if let Some(module) = st.slot.value().copied() {
             let became_ready = st.phase != LoadPhase::Initialized;
             if became_ready {
-                st.phase = LoadPhase::Initialized;
-                st.lazy.explicit_request = false;
-                st.lazy.failure_toast_shown = false;
-                st.lazy.wake_gate.disarm();
+                st.phase = LoadPhase::Initialized; st.lazy.explicit_request = false;
+                st.lazy.failure_toast_shown = false; st.lazy.wake_gate.disarm();
             }
-            let app_waker = st.lazy.app_waker.take();
-            let pending_context = st.lazy.pending_context.take();
-            let pending_directory = st.lazy.pending_directory.take();
-            let pending_chip_menu = st.lazy.pending_chip_menu.take();
+            let (app_waker, pending_context, pending_directory, pending_chip_menu) = (
+                st.lazy.app_waker.take(), st.lazy.pending_context.take(),
+                st.lazy.pending_directory.take(), st.lazy.pending_chip_menu.take(),
+            );
             let dropped_stale = st.lazy.stale_context.take().is_some() | st.lazy.stale_directory.take().is_some();
             return PollStep {
                 changed: changed || became_ready || pending_context.is_some() || pending_directory.is_some() || pending_chip_menu.is_some() || dropped_stale,
-                outcome: Outcome::Ready { became_ready }, module: Some(module), app_waker,
+                dropped, outcome: Outcome::Ready { became_ready }, module: Some(module), app_waker,
                 pending_context, pending_directory, pending_chip_menu,
             };
         }
@@ -598,17 +663,10 @@ pub(super) mod lazy {
             let moved_stale = if stale { mark_stale(st) } else { st.phase = LoadPhase::Failed { stale: false }; false };
             st.lazy.explicit_request = false;
             if transitioned { st.lazy.failure_toast_shown |= show_toast; }
-            return PollStep {
-                changed: changed || had_chip || moved_stale || transitioned,
-                outcome: Outcome::Failed { stale, show_toast }, module: None, app_waker: None,
-                pending_context: None, pending_directory: None, pending_chip_menu: None,
-            };
+            return empty_step(changed || had_chip || moved_stale || transitioned, dropped, Outcome::Failed { stale, show_toast });
         }
         let loading = st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.next_wake_at().is_some();
-        PollStep {
-            changed, outcome: Outcome::Pending { loading }, module: None, app_waker: None,
-            pending_context: None, pending_directory: None, pending_chip_menu: None,
-        }
+        empty_step(changed, dropped, Outcome::Pending { loading })
     }
 
     pub(in super::super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -619,21 +677,18 @@ pub(super) mod lazy {
         }) else { return false };
         if !needs_step {
             if !drops.any() { return false; }
-            let changed = s.kernel.slots.try_get_mut_untracked(&MENTIONS_SPLIT).is_some_and(|st| drop_invalid(st, drops));
-            if changed { s.kernel.slots.touch(&MENTIONS_SPLIT); }
-            return changed;
+            let dropped = s.kernel.slots.try_get_mut_untracked(&MENTIONS_SPLIT)
+                .map_or_else(DropFlags::default, |st| drop_invalid(st, drops));
+            if dropped.any() { s.kernel.slots.touch(&MENTIONS_SPLIT); }
+            close_suggest_if_dropped(s, dropped, Some(tx));
+            return dropped.any();
         }
         let step = step_slot(s, drops, tx);
         if step.changed { s.kernel.slots.touch(&MENTIONS_SPLIT); }
+        close_suggest_if_dropped(s, step.dropped, Some(tx));
         match step.outcome {
-            Outcome::Pending { loading } => {
-                if loading { sync_wake_timer(s, tx.clock()); }
-                step.changed
-            }
-            Outcome::Failed { stale, show_toast } => {
-                if show_toast { toast_load_failure(s, SURFACE_NAME, stale); }
-                step.changed
-            }
+            Outcome::Pending { loading } => { if loading { sync_wake_timer(s, tx.clock()); } step.changed }
+            Outcome::Failed { stale, show_toast } => { if show_toast { toast_load_failure(s, SURFACE_NAME, stale); } step.changed }
             Outcome::Ready { became_ready } => {
                 let Some(module) = step.module else { return step.changed };
                 if became_ready {
@@ -642,14 +697,17 @@ pub(super) mod lazy {
                     }
                     if s.kernel.slots.contains(&super::super::MENTIONS) { s.kernel.slots.touch(&super::super::MENTIONS); }
                 }
-                let mut replayed = false;
-                let mut need_refresh = false;
-                if let Some(open) = step.pending_context && open.ctx.origin_valid(s, false) { need_refresh = true; }
-                if let Some(origin) = step.pending_directory && origin.matches_foreground(s) && has_directory_open(s) {
-                    need_refresh = true;
+                let (mut replayed, mut need_refresh, mut close_flags) = (false, false, DropFlags::default());
+                if let Some(open) = step.pending_context {
+                    if open.ctx.origin_valid(s, false) { need_refresh = true; } else { close_flags.pending_context = true; }
                 }
+                if let Some(origin) = step.pending_directory {
+                    if origin.matches_foreground(s) && has_directory_open(s) { need_refresh = true; }
+                    else { close_flags.pending_directory = true; }
+                }
+                if close_flags.any() { close_suggest_if_dropped(s, close_flags, Some(tx)); replayed = true; }
                 if need_refresh { s.refresh_suggestions(tx); replayed = true; }
-                if let Some(menu) = step.pending_chip_menu && menu.origin.matches_foreground(s) && !s.popup.is_open() {
+                if let Some(menu) = step.pending_chip_menu && menu.is_valid(s, false) {
                     (module.open_session_chip_menu)(s, &menu.id, menu.press, tx);
                     replayed = true;
                 }
@@ -658,11 +716,16 @@ pub(super) mod lazy {
         }
     }
 
+    fn dismiss_scrim(key: &'static str) -> El {
+        el().key(key).a11y_hidden().absolute(0.0, 0.0).w_full().h_full()
+            .focusable(false).press_focuses_below().hover_passes_below().transition(Transition::none())
+            .on_background_press(|s: &mut App, tx: &mut Tx| { tx.instant(); dismiss_overlay(s, tx); })
+            .on_secondary_press(|s: &mut App, _: PointerPress, tx: &mut Tx| { tx.instant(); dismiss_overlay(s, tx); })
+    }
+
     fn skeleton(p: &Pal) -> El {
         col().key("mentions-split-skeleton").w_full().padding(10.0).gap(8.0)
-            .child(skeleton_bar(p, 140.0, 12.0, 0.75))
-            .child(skeleton_bar(p, 200.0, 10.0, 0.45))
-            .child(skeleton_bar(p, 160.0, 10.0, 0.35))
+            .child(skeleton_bar(p, 140.0, 12.0, 0.75)).child(skeleton_bar(p, 200.0, 10.0, 0.45)).child(skeleton_bar(p, 160.0, 10.0, 0.35))
     }
 
     fn failed(p: &Pal, err: &LazyError<SplitError>) -> El {
@@ -692,9 +755,13 @@ pub(super) mod lazy {
 
     pub(super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
         let split = s.kernel.slots.get(&MENTIONS_SPLIT);
-        let Some(ctx) = split.lazy.active_context() else { return Vec::new() };
-        if !ctx.origin_valid(s, true) { schedule_poll_now(s); return Vec::new(); }
-        if split.slot.value().is_some() { schedule_poll_now(s); }
+        let (has_ctx, has_chip) = (split.lazy.active_context().is_some(), split.lazy.pending_chip_menu.is_some());
+        if !has_ctx && !has_chip { return Vec::new(); }
+        let ctx_valid = split.lazy.active_context().is_some_and(|ctx| ctx.origin_valid(s, true));
+        let chip_valid = split.lazy.pending_chip_menu.as_ref().is_some_and(|m| m.is_valid(s, true));
+        if (has_ctx && !ctx_valid) || (has_chip && !chip_valid) || split.slot.value().is_some() { schedule_poll_now(s); }
+        if !ctx_valid && !chip_valid { return Vec::new(); }
+        if !ctx_valid { return vec![dismiss_scrim("mentions-chip-menu-dismiss")]; }
         let width = cx
             .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
             .map_or(0.0, f32::from_bits);
@@ -709,6 +776,6 @@ pub(super) mod lazy {
             .role("listbox").label(title).above("composer", 8.0)
             .w(if width > 0.0 { width } else { 280.0 }).clip_soft(0.0).transition(Transition::none())
             .preserve_focus_on_press(true).on_press(|_: &mut App| {}).child(body);
-        vec![frame]
+        vec![dismiss_scrim("mentions-split-dismiss"), frame]
     }
 }

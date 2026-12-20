@@ -22,6 +22,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_mentions::Skill;
 use opencode_feature_mentions::{
     AttachedItem, ContextMenuPick, ContextMenuSpec, Mentions, SessionsStamp, Wire, title_of,
 };
@@ -85,13 +87,17 @@ pub mod refs {
         Some(SessionRef { title: info.title.to_string(), parent, busy, updated: if busy { 0 } else { info.updated } })
     }
 
-    /// Opens the session chip's context menu at `press`, loading the `mentions` chunk if needed.
+    /// Opens a composer session pill's context menu at `press`, loading `mentions` if needed.
     pub fn open_session_chip_menu(app: &mut App, id: &str, press: PointerPress, tx: &mut Tx) {
+        open_session_chip_menu_from(app, id, press, tx, true);
+    }
+
+    pub(super) fn open_session_chip_menu_from(app: &mut App, id: &str, press: PointerPress, tx: &mut Tx, from_composer: bool) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { (split::eager_module().open_session_chip_menu)(app, id, press, tx); }
+        { let _unused = from_composer; (split::eager_module().open_session_chip_menu)(app, id, press, tx); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         if let Some(m) = split::ready_module(app) { (m.open_session_chip_menu)(app, id, press, tx); }
-        else { split::lazy::request_chip_menu(app, id, press, tx); }
+        else { split::lazy::request_chip_menu(app, id, press, tx, from_composer); }
     }
 }
 
@@ -190,14 +196,23 @@ pub(crate) fn composer_dir(app: &App) -> Option<&str> {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn skills_for_scope<'a>(app: &'a App, server: &ServerKey, dir: &str) -> &'a [Skill] {
+    let mentions = app.kernel.slots.get(&MENTIONS);
+    if app.live() { mentions.skills_for_matching(server, dir, crate::servers::runtime::same_peer_key) }
+    else { mentions.fixture_skills(server) }
+}
+
 /// Resolves a skill `name_or_id` to its canonical id for the active server peer and routed
 /// session/composer directory (or fixture skills when not connected to a live server).
 pub(crate) fn resolve_skill_id<'a>(app: &'a App, name_or_id: &str) -> Option<&'a str> {
-    let m = split::ready_module(app)?;
     let server = crate::servers::runtime::active(app);
-    if !app.live() { return (m.resolve_skill_id_for)(app, server, "", name_or_id); }
-    let dir = composer_dir(app)?;
-    (m.resolve_skill_id_for)(app, server, dir, name_or_id)
+    let dir = if app.live() { composer_dir(app)? } else { "" };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (split::eager_module().resolve_skill_id_for)(app, server, dir, name_or_id) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = split::ready_module(app) { (m.resolve_skill_id_for)(app, server, dir, name_or_id) }
+    else { skills_for_scope(app, server, dir).iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str()) }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -245,7 +260,7 @@ fn mention_wire_unloaded(app: &App) -> Wire {
     }
     let pills: Vec<(Range<usize>, &str)> = app.composer.pills().collect();
     let dir = app.composer_directory();
-    let skills = app.kernel.slots.get(&MENTIONS).skills_for(crate::servers::runtime::active(app), &dir);
+    let skills = skills_for_scope(app, crate::servers::runtime::active(app), &dir);
     let mut out = opencode_feature_mentions::wire::wire_with(
         &app.composer.text,
         &pills,
@@ -539,7 +554,7 @@ impl App {
 
     /// The chip's menu at the pointer: Copy Session ID.
     pub fn open_session_chip_menu(&mut self, id: &str, press: PointerPress, tx: &mut Tx) {
-        refs::open_session_chip_menu(self, id, press, tx);
+        refs::open_session_chip_menu_from(self, id, press, tx, false);
     }
 }
 
@@ -554,12 +569,18 @@ impl Feature<App> for MentionsFeature {
             .register_slot(&split::MENTIONS_SPLIT)
             .register_slot(&MENTIONS)
             .register_slot(&SESSION_REFS);
-        builder.register_overlay(
-            OverlayRegistration::<App>::new("overlay.mentions")
-                .with_is_open(split::is_open)
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, split::render_overlay)
-                .above("overlay.todos"),
-        );
+        let overlay = OverlayRegistration::<App>::new("overlay.mentions")
+            .with_is_open(split::is_open)
+            .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| split::render_overlay(s, cx))
+            .above("overlay.todos");
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let overlay = overlay
+            // `POPUP` band (after `overlay.popup`) lets Escape cancel a pending chip menu or
+            // pending/stale `@` overlay before lower-priority dialogs or session actions.
+            .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| split::lazy::overlay_key(s, ev, tx))
+            .after_key("overlay.popup")
+            .with_dismiss(|s, tx| split::lazy::dismiss_overlay(s, tx));
+        builder.register_overlay(overlay);
         builder.add_setup("mentions.waker", split::setup_waker);
         builder.schedule(crate::tick::stage::DERIVE_COMPOSER, "mentions.poll", |s, _, tx| s.poll_mentions(tx));
     }
