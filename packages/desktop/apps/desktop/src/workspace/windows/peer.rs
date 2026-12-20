@@ -64,7 +64,7 @@ struct Member {
     view: View,
     resync_owed: bool,
     #[cfg(not(target_arch = "wasm32"))] filter: filter::MemberFilter,
-    wake_state: wake::MemberWake,
+    #[cfg(not(target_arch = "wasm32"))] wake_state: wake::MemberWake,
 }
 
 /// The server's event stream, while windows hold it (`ServerPeer`'s lifecycle: it opens with
@@ -438,11 +438,12 @@ fn sync_rpc_home(vault: &mut Vault, peer: &ServerPeer) -> bool {
 }
 
 fn push_member(peer: &ServerPeer, token: u64, wake: Option<rune::Waker>, app: Option<&App>) {
-    let wake_state = wake::push_member_entry(peer, token, wake.as_ref(), app);
+    #[cfg(not(target_arch = "wasm32"))] let wake_state = wake::push_member_entry(peer, token, wake.as_ref(), app);
+    #[cfg(target_arch = "wasm32")] wake::push_member_entry(peer, token, wake.as_ref(), app);
     peer.members.borrow_mut().push(Member {
         token, wake, heard: VecDeque::new(), unpolled_batches: 0, view: View::Current, resync_owed: false,
         #[cfg(not(target_arch = "wasm32"))] filter: filter::MemberFilter::new(),
-        wake_state,
+        #[cfg(not(target_arch = "wasm32"))] wake_state,
     });
     #[cfg(not(target_arch = "wasm32"))] filter::on_member_added(peer);
 }

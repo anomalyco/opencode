@@ -13,9 +13,10 @@
 //! - UI-thread `fan_out_heard` skips enqueuing and waking obstructed/sleeping siblings for pure
 //!   streaming ticks (`session.text.delta`, `session.reasoning.delta`, `session.step.streamed`,
 //!   `session.tool.progress`, `session.usage.updated`) already applied to the shared vault when no
-//!   plugin, fixture recorder, motion logger, pending session start, or degraded link wants them,
-//!   marking those siblings `View::Stale` + deferred so `Member::heard` stays bounded without
-//!   triggering an HTTP resync on resume.
+//!   plugin, fixture recorder, motion logger, assistive speech listener (for `session.text.delta`
+//!   and `session.step.streamed`), pending session start, or degraded link wants them, marking
+//!   those siblings `View::Stale` + deferred to avoid streaming-tick growth in `Member::heard`
+//!   without triggering an HTTP resync on resume (retained non-streaming events remain FIFO).
 //! - All `rune::Waker` calls run strictly outside the leaf `peer.wakers` mutex and all `RefCell`
 //!   borrows, preventing lock inversion.
 //!
@@ -89,10 +90,13 @@ mod imp {
     use crate::events::{Heard, PluginWantsStamp};
     use crate::{App, Source};
 
-    const STREAM_DELTA: u8 = 1 << 0;
+    const STREAM_TEXT_DELTA: u8 = 1 << 0;
     const STREAM_STEP: u8 = 1 << 1;
     const STREAM_TOOL_PROGRESS: u8 = 1 << 2;
     const STREAM_USAGE: u8 = 1 << 3;
+    const STREAM_REASONING_DELTA: u8 = 1 << 4;
+    const STREAM_DELTA: u8 = STREAM_TEXT_DELTA | STREAM_REASONING_DELTA;
+    const STREAM_SPEECH: u8 = STREAM_TEXT_DELTA | STREAM_STEP;
     const STREAM_ALL: u8 = STREAM_DELTA | STREAM_STEP | STREAM_TOOL_PROGRESS | STREAM_USAGE;
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,6 +202,7 @@ mod imp {
         checkout_ver: u64,
         starts_ver: u64,
         links_ver: u64,
+        speech: bool,
         mode: WindowMode,
         role: Role,
     }
@@ -226,6 +231,21 @@ mod imp {
     }
 
     #[inline]
+    fn speech_listening(app: &App) -> bool {
+        if app.kernel.slots.try_untracked(&crate::speech::SPEECH).is_none() { return false; }
+        let _paused = rune::tracked::Paused::new();
+        crate::speech::listening(app)
+    }
+
+    fn clear_member_suppressed(peer: &ServerPeer, token: u64) {
+        if let Ok(mut members) = peer.members.try_borrow_mut()
+            && let Some(m) = members.iter_mut().find(|m| m.token == token)
+        {
+            m.wake_state.suppressed = Deferred::Quiet;
+        }
+    }
+
+    #[inline]
     fn any_visible(entries: &[WakerEntry]) -> bool {
         entries.iter().any(|e| matches!(e.state, WakeState::Visible))
     }
@@ -241,7 +261,9 @@ mod imp {
             .or_else(|| entries.iter().position(|e| matches!(e.state, WakeState::Obstructed(_))))
     }
 
-    fn collect_locked(entries: &mut [WakerEntry], policy: WakePolicy, out: &mut Collected) {
+    /// Collects wakers matching `policy`, returning the elected obstructed leader's token (if any)
+    /// so UI-thread callers can clear its `MemberWake.suppressed` flag after releasing the lock.
+    fn collect_locked(entries: &mut [WakerEntry], policy: WakePolicy, out: &mut Collected) -> Option<u64> {
         if any_visible(entries) {
             for entry in entries {
                 match &mut entry.state {
@@ -249,27 +271,31 @@ mod imp {
                     WakeState::Obstructed(d) | WakeState::Sleeping(d) => *d = Deferred::Pending,
                 }
             }
-            return;
+            return None;
         }
         let leader = match policy {
             WakePolicy::VisibleOrLeader => leader_index(entries),
             WakePolicy::VisibleOnly => None,
         };
+        let mut woken_leader = None;
         for (idx, entry) in entries.iter_mut().enumerate() {
             if leader == Some(idx) {
                 entry.state = WakeState::Obstructed(Deferred::Quiet);
                 out.push(entry.wake.clone());
+                woken_leader = Some(entry.token);
             } else if let WakeState::Obstructed(d) | WakeState::Sleeping(d) = &mut entry.state {
                 *d = Deferred::Pending;
             }
         }
+        woken_leader
     }
 
     #[inline]
     fn stream_tick_bit(h: &Heard) -> u8 {
         let Heard::Event(e) = h else { return 0 };
         match e.ty.as_ref() {
-            "session.text.delta" | "session.reasoning.delta" => STREAM_DELTA,
+            "session.text.delta" => STREAM_TEXT_DELTA,
+            "session.reasoning.delta" => STREAM_REASONING_DELTA,
             "session.step.streamed" => STREAM_STEP,
             "session.tool.progress" => STREAM_TOOL_PROGRESS,
             "session.usage.updated" => STREAM_USAGE,
@@ -277,14 +303,7 @@ mod imp {
         }
     }
 
-    fn pack_wants(delta: bool, step: bool, progress: bool, usage: bool) -> u8 {
-        (if delta { STREAM_DELTA } else { 0 })
-            | (if step { STREAM_STEP } else { 0 })
-            | (if progress { STREAM_TOOL_PROGRESS } else { 0 })
-            | (if usage { STREAM_USAGE } else { 0 })
-    }
-
-    fn stream_wants_checked_out(s: &mut App) -> u8 {
+    fn stream_wants_checked_out(s: &mut App, speech: bool) -> u8 {
         let active = crate::servers::runtime::active(s).as_str();
         if matches!(Tracked::untracked(&s.source), Source::Fixture)
             || Tracked::untracked(&s.queue.starts).has_any_rollback()
@@ -293,10 +312,14 @@ mod imp {
             return STREAM_ALL;
         }
         let w = s.event_data_wants_cached();
-        pack_wants(w.delta_data, w.step_data, w.tool_progress_meta, w.usage_data)
+        (if w.delta_data { STREAM_DELTA } else { 0 })
+            | (if w.step_data { STREAM_STEP } else { 0 })
+            | (if w.tool_progress_meta { STREAM_TOOL_PROGRESS } else { 0 })
+            | (if w.usage_data { STREAM_USAGE } else { 0 })
+            | (if speech { STREAM_SPEECH } else { 0 })
     }
 
-    fn stream_wants_for_server(app: &App, server: &ServerKey, source: &Source) -> u8 {
+    fn stream_wants_for_server(app: &App, server: &ServerKey, source: &Source, speech: bool) -> u8 {
         if matches!(source, Source::Fixture)
             || Tracked::untracked(&app.queue.starts).has_any_rollback()
             || Tracked::untracked(&app.services.server_links).state(server.as_str()) != Link::Online
@@ -304,12 +327,12 @@ mod imp {
             return STREAM_ALL;
         }
         let wants = |ty| crate::plugin_host::wants_event_for_server(app, server, ty);
-        pack_wants(
-            wants("session.text.delta") || wants("session.reasoning.delta"),
-            wants("session.step.streamed"),
-            wants("session.tool.progress"),
-            wants("session.usage.updated"),
-        )
+        (if wants("session.text.delta") { STREAM_TEXT_DELTA } else { 0 })
+            | (if wants("session.reasoning.delta") { STREAM_REASONING_DELTA } else { 0 })
+            | (if wants("session.step.streamed") { STREAM_STEP } else { 0 })
+            | (if wants("session.tool.progress") { STREAM_TOOL_PROGRESS } else { 0 })
+            | (if wants("session.usage.updated") { STREAM_USAGE } else { 0 })
+            | (if speech { STREAM_SPEECH } else { 0 })
     }
 
     fn member_has_local_pending(m: &Member) -> bool {
@@ -322,19 +345,23 @@ mod imp {
     fn apply_peer_mode(peer: &ServerPeer, token: u64, next: WindowMode, role: Role, wakes: &mut Collected) -> bool {
         let shared_pending = has_shared_pending(peer);
         let Ok(mut members) = peer.members.try_borrow_mut() else { return false };
-        let (mut local_pending, mut changed) = (false, false);
-        if let Some(m) = members.iter_mut().find(|m| m.token == token) {
-            changed = m.wake_state.mode != next || m.wake_state.role != role;
-            m.wake_state.mode = next;
-            m.wake_state.role = role;
-            local_pending = member_has_local_pending(m);
-            if next.is_visible() && local_pending && m.wake.is_some() {
-                m.wake_state.suppressed = Deferred::Quiet;
+        let (mut local_pending, mut changed, mut other_suppressed) = (false, false, false);
+        for m in members.iter_mut() {
+            if m.token == token {
+                changed = m.wake_state.mode != next || m.wake_state.role != role;
+                m.wake_state.mode = next;
+                m.wake_state.role = role;
+                local_pending = member_has_local_pending(m);
+                if next.is_visible() && local_pending && m.wake.is_some() {
+                    m.wake_state.suppressed = Deferred::Quiet;
+                }
+            } else if m.wake_state.suppressed == Deferred::Pending {
+                other_suppressed = true;
             }
         }
         drop(members);
         if !changed { return true; }
-        let mut clear_self = false;
+        let mut clear_token = None;
         {
             let mut entries = peer.wakers.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(idx) = entries.iter().position(|e| e.token == token) {
@@ -349,30 +376,25 @@ mod imp {
                     WindowMode::Obstructed { .. }
                         if matches!(prev, WakeState::Sleeping(_))
                             && !any_visible(&entries)
-                            && (shared_pending || local_pending || any_deferred(&entries))
+                            && (shared_pending || local_pending || other_suppressed || any_deferred(&entries))
                             && leader_index(&entries) == Some(idx) =>
                     {
                         entries[idx].state = WakeState::Obstructed(Deferred::Quiet);
                         wakes.push(entries[idx].wake.clone());
-                        clear_self = true;
+                        clear_token = Some(token);
                     }
                     WindowMode::Sleeping { .. }
                         if !matches!(prev, WakeState::Sleeping(_))
                             && !any_visible(&entries)
-                            && (shared_pending || any_deferred(&entries)) =>
+                            && (shared_pending || other_suppressed || any_deferred(&entries)) =>
                     {
-                        collect_locked(&mut entries, WakePolicy::VisibleOrLeader, wakes);
+                        clear_token = collect_locked(&mut entries, WakePolicy::VisibleOrLeader, wakes);
                     }
                     _ => {}
                 }
             }
         }
-        if clear_self
-            && let Ok(mut members) = peer.members.try_borrow_mut()
-            && let Some(m) = members.iter_mut().find(|m| m.token == token)
-        {
-            m.wake_state.suppressed = Deferred::Quiet;
-        }
+        if let Some(woken) = clear_token { clear_member_suppressed(peer, woken); }
         true
     }
 
@@ -403,13 +425,14 @@ mod imp {
         true
     }
 
-    fn sync_parked_into(s: &mut App, mode: WindowMode, role: Role, wakes: &mut Collected) {
+    fn sync_parked_into(s: &mut App, mode: WindowMode, role: Role, speech: bool, wakes: &mut Collected) {
         let stamp = ParkedWakeStamp {
             plugins: PluginWantsStamp::capture(s),
             runtime_ver: crate::servers::runtime::version(),
             checkout_ver: s.checkout.version(),
             starts_ver: Tracked::version(&s.queue.starts),
             links_ver: Tracked::version(&s.services.server_links),
+            speech,
             mode,
             role,
         };
@@ -420,7 +443,7 @@ mod imp {
         let app: &App = s;
         crate::servers::runtime::visit_parked_stores(app, |key, source, link| {
             if let Some(peer) = &link.peer {
-                updates.push((Rc::clone(peer), link.token, stream_wants_for_server(app, key, source)));
+                updates.push((Rc::clone(peer), link.token, stream_wants_for_server(app, key, source, speech)));
             }
         });
         let mut all_ok = true;
@@ -519,43 +542,54 @@ mod imp {
                 clear_suppressed = true;
             }
         }
-        if clear_suppressed && let Some(m) = peer.members.borrow_mut().iter_mut().find(|m| m.token == token) {
-            m.wake_state.suppressed = Deferred::Quiet;
-        }
+        if clear_suppressed { clear_member_suppressed(peer, token); }
         out.wake_all();
     }
 
     pub fn remove_member(peer: &ServerPeer, token: u64) -> Collected {
         let shared_pending = has_shared_pending(peer);
+        let member_suppressed = match peer.members.try_borrow() {
+            Ok(members) => members.iter().any(|m| m.token != token && m.wake_state.suppressed == Deferred::Pending),
+            Err(_) => true,
+        };
         let mut out = Collected::None;
-        let mut entries = peer.wakers.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut removed_awake = false;
-        entries.retain(|e| {
-            if e.token == token {
-                removed_awake = !matches!(e.state, WakeState::Sleeping(_));
-                false
+        let woken_leader = {
+            let mut entries = peer.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut removed_awake = false;
+            entries.retain(|e| {
+                if e.token == token {
+                    removed_awake = !matches!(e.state, WakeState::Sleeping(_));
+                    false
+                } else {
+                    true
+                }
+            });
+            if removed_awake
+                && !entries.is_empty()
+                && !any_visible(&entries)
+                && (shared_pending || member_suppressed || any_deferred(&entries))
+            {
+                collect_locked(&mut entries, WakePolicy::VisibleOrLeader, &mut out)
             } else {
-                true
+                None
             }
-        });
-        if removed_awake && !entries.is_empty() && !any_visible(&entries) && (shared_pending || any_deferred(&entries)) {
-            collect_locked(&mut entries, WakePolicy::VisibleOrLeader, &mut out);
-        }
+        };
+        if let Some(woken) = woken_leader { clear_member_suppressed(peer, woken); }
         out
     }
 
     pub fn sync_checked_out(s: &mut App, peer: &ServerPeer, token: u64) {
-        let (mode, role) = (window_mode(s), window_role(s));
-        let wants = stream_wants_checked_out(s);
+        let (mode, role, speech) = (window_mode(s), window_role(s), speech_listening(s));
+        let wants = stream_wants_checked_out(s, speech);
         let mut wakes = Collected::None;
         update_member(peer, token, mode, role, wants, &mut wakes);
-        sync_parked_into(s, mode, role, &mut wakes);
+        sync_parked_into(s, mode, role, speech, &mut wakes);
         wakes.wake_all();
     }
 
     pub fn sync_parked(s: &mut App) {
         let mut wakes = Collected::None;
-        sync_parked_into(s, window_mode(s), window_role(s), &mut wakes);
+        sync_parked_into(s, window_mode(s), window_role(s), speech_listening(s), &mut wakes);
         wakes.wake_all();
     }
 
@@ -656,9 +690,6 @@ mod imp {
     use crate::App;
     use crate::events::Heard;
 
-    #[derive(Clone, Copy, Default)]
-    pub struct MemberWake;
-
     pub type WakeSet = Arc<Mutex<Vec<(u64, rune::Waker)>>>;
 
     #[inline]
@@ -673,11 +704,10 @@ mod imp {
     }
 
     #[inline]
-    pub fn push_member_entry(peer: &ServerPeer, token: u64, wake: Option<&rune::Waker>, _app: Option<&App>) -> MemberWake {
+    pub fn push_member_entry(peer: &ServerPeer, token: u64, wake: Option<&rune::Waker>, _app: Option<&App>) {
         if let Some(w) = wake {
             peer.wakers.lock().unwrap_or_else(PoisonError::into_inner).push((token, w.clone()));
         }
-        MemberWake
     }
 
     #[inline]
@@ -728,9 +758,9 @@ mod imp {
 }
 
 pub(super) use imp::{
-    MemberWake, WakeSet, fan_out_heard, make_waker, push_member_entry, remove_member, set_waker,
-    stale_others, take_resync_wake,
+    WakeSet, fan_out_heard, make_waker, push_member_entry, remove_member, set_waker, stale_others,
+    take_resync_wake,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use imp::{sync_checked_out, sync_parked};
+pub(super) use imp::{MemberWake, sync_checked_out, sync_parked};
 pub(crate) use imp::{set_obstruction, set_sleeping};
