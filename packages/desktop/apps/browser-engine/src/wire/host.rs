@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
@@ -20,8 +20,10 @@ struct TypeTag<'a> {
     ty: Cow<'a, str>,
 }
 
-/// Defines a `"type"`-tagged `snake_case` IPC enum that keeps Serde's `Serialize` layout
-/// while decoding from `&str` via a borrowed tag peek, avoiding `ContentDeserializer`.
+/// Defines a `"type"`-tagged `snake_case` IPC enum that decodes from `&str` via a borrowed
+/// tag peek (avoiding `ContentDeserializer`) without emitting a reverse `Serialize` impl.
+/// Field-level Serde options use `@serde(...)` after any `///` or `#[...]` attributes so they
+/// attach only to the generated `Fields` helper structs and not to the plain enum declaration.
 macro_rules! define_type_tagged_enum {
     (
         $(#[$enum_meta:meta])*
@@ -31,6 +33,7 @@ macro_rules! define_type_tagged_enum {
                 $tag:literal => $var:ident $({
                     $(
                         $(#[$field_meta:meta])*
+                        $(@serde($($field_serde:tt)*))?
                         $field:ident : $ty:ty
                     ),* $(,)?
                 })?
@@ -38,7 +41,6 @@ macro_rules! define_type_tagged_enum {
         }
     ) => {
         $(#[$enum_meta])*
-        #[serde(tag = "type", rename_all = "snake_case")]
         $vis enum $name {
             $(
                 $(#[$var_meta])*
@@ -61,7 +63,7 @@ macro_rules! define_type_tagged_enum {
                     $(
                         $tag => define_type_tagged_enum!(
                             @decode $name, $var, text,
-                            $({ $($(#[$field_meta])* $field: $ty),* })?
+                            $({ $($(#[serde($($field_serde)*)])? $field: $ty),* })?
                         ),
                     )*
                     other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
@@ -86,7 +88,7 @@ macro_rules! define_type_tagged_enum {
 }
 
 define_type_tagged_enum! {
-    #[derive(Clone, Debug, Serialize)]
+    #[derive(Clone, Debug)]
     pub enum HostMsg {
         /// `prompts`: the app shows and answers page dialogs, permission prompts, and HTTP auth;
         /// older apps leave it false so the engine suppresses dialogs and denies permissions/auth.
@@ -94,20 +96,21 @@ define_type_tagged_enum! {
         /// `download_save`: the app handles `EngineMsg::DownloadSaveRequest` via a native Save dialog.
         "hello" => Hello {
             mach_service: Option<String>,
+            #[allow(dead_code)]
             pid: u32,
-            #[serde(default)]
+            @serde(default)
             prompts: bool,
-            #[serde(default)]
+            @serde(default)
             extensions: bool,
-            #[serde(default)]
+            @serde(default)
             download_save: bool,
-            #[serde(default)]
+            @serde(default)
             tab_lifecycle: bool,
             /// The host window settled on software rendering and requires CPU BGRA frames.
-            #[serde(default)]
+            @serde(default)
             software_frames: bool,
             /// Highest damage-aware shared-memory CPU OSR protocol version supported by the host.
-            #[serde(default)]
+            @serde(default)
             cpu_shm_version: u32,
         },
         "open_tab" => OpenTab {
@@ -117,29 +120,30 @@ define_type_tagged_enum! {
             height_pt: f32,
             scale: f32,
             focused: bool,
-            #[serde(default)]
+            #[allow(dead_code)]
+            @serde(default)
             file_roots: Vec<String>,
             /// Partitioned `CefRequestContext` (`Default`, `IsolatedPreview`, `RemoteServer`, or
             /// `Private`). Non-default contexts are strictly invisible to extensions.
-            #[serde(default)]
+            @serde(default)
             context: ContextKind,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             preview: Option<PreviewSpec>,
             /// Set before browser creation so cold-start / restarted agent tabs never race OS file choosers or HTTP auth.
-            #[serde(default)]
+            @serde(default)
             agent_driven: bool,
             /// Legacy shorthand for `ContextKind::Private` when `context` is `Default`.
-            #[serde(default)]
+            @serde(default)
             isolated: bool,
             /// Allows navigating to loaded `chrome-extension://` pages (user tabs & popups only;
             /// never set for agent-driven or non-default context tabs).
-            #[serde(default)]
+            @serde(default)
             allow_extension_pages: bool,
             /// True when this tab is an anchored extension popup (enables content auto-sizing).
-            #[serde(default)]
+            @serde(default)
             is_popup: bool,
             /// When answering `EngineMsg::ExtensionOpenTab`, correlates this newly opened pane tab.
-            #[serde(default)]
+            @serde(default)
             ext_open_request_id: Option<u64>,
         },
         "click_extension" => ClickExtension { ext_id: String },
@@ -148,7 +152,11 @@ define_type_tagged_enum! {
         "reload_extension" => ReloadExtension { ext_id: String },
         "cancel_extension_open_tab" => CancelExtensionOpenTab { request_id: u64 },
         "extension_metrics" => ExtensionMetrics { request_id: u64 },
-        "set_tab_policy" => SetTabPolicy { tab_id: u64, file_roots: Vec<String> },
+        "set_tab_policy" => SetTabPolicy {
+            tab_id: u64,
+            #[allow(dead_code)]
+            file_roots: Vec<String>,
+        },
         "close_tab" => CloseTab { tab_id: u64 },
         "focus_tab" => FocusTab { tab_id: u64 },
         /// Exact set of currently visible pane tabs (`vec![]` when panel closed, on Home/Settings, or hidden).
@@ -169,7 +177,7 @@ define_type_tagged_enum! {
         "forward" => Forward { tab_id: u64 },
         "reload" => Reload {
             tab_id: u64,
-            #[serde(default)]
+            @serde(default)
             ignore_cache: bool,
         },
         "stop" => Stop { tab_id: u64 },
@@ -180,7 +188,7 @@ define_type_tagged_enum! {
         "set_audio_muted" => SetAudioMuted { tab_id: u64, muted: bool },
         "set_color_scheme" => SetColorScheme { dark: bool },
         "set_frame_rate" => SetFrameRate {
-            #[serde(default)]
+            @serde(default)
             tab_id: Option<u64>,
             fps: u32,
         },
@@ -216,7 +224,7 @@ define_type_tagged_enum! {
             forward: bool,
             match_case: bool,
             find_next: bool,
-            #[serde(default)]
+            @serde(default)
             user_initiated: bool,
         },
         "stop_find" => StopFind { tab_id: u64, clear_selection: bool },
@@ -224,7 +232,7 @@ define_type_tagged_enum! {
         "context_menu_action" => ContextMenuAction { tab_id: u64, id: u64, action: Option<ContextMenuCommand> },
         /// Updates or clears the local loopback tunnel proxy on a remote server partition.
         "set_partition_proxy" => SetPartitionProxy {
-            #[serde(alias = "partition")]
+            @serde(alias = "partition")
             server_id: String,
             proxy: Option<RemoteProxyConfig>,
         },
@@ -233,26 +241,26 @@ define_type_tagged_enum! {
         /// Lists all cookies in the default profile (or a `RemoteServer` partition), excluding probe.
         "profile_cookies_list" => ProfileCookiesList {
             request_id: u64,
-            #[serde(default)]
+            @serde(default)
             partition: Option<String>,
         },
         /// Imports/writes cookies into the default profile (or a `RemoteServer` partition) and flushes.
         "profile_cookies_set" => ProfileCookiesSet {
             request_id: u64,
-            #[serde(default)]
+            @serde(default)
             partition: Option<String>,
             cookies: Vec<WireCookie>,
             /// When true, abort without writing if the target store already holds any non-probe cookie.
-            #[serde(default)]
+            @serde(default)
             only_if_empty: bool,
             /// When true, skip cookies whose normalized `(host, path, name)` already exists in the store.
-            #[serde(default)]
+            @serde(default)
             preserve_existing: bool,
         },
         /// Deletes a single cookie by URL and name and flushes the store.
         "profile_cookie_delete" => ProfileCookieDelete {
             request_id: u64,
-            #[serde(default)]
+            @serde(default)
             partition: Option<String>,
             url: String,
             name: String,
@@ -265,7 +273,7 @@ define_type_tagged_enum! {
         /// for); older apps send none, and only the cookies are checked.
         "clear_profile_data" => ClearProfileData {
             request_id: u64,
-            #[serde(default)]
+            @serde(default)
             sites: Vec<String>,
         },
         /// Toggles two-way cookie mirroring between the default profile and remote server partitions.
@@ -274,7 +282,7 @@ define_type_tagged_enum! {
         "sync_remote_cookies" => SyncRemoteCookies {
             request_id: u64,
             partition: String,
-            #[serde(default)]
+            @serde(default)
             from_remote: bool,
         },
         /// Linux: releases dmabuf slot(s) up to `frame_id` of buffer set `pool`, and when `accepted`
@@ -285,14 +293,21 @@ define_type_tagged_enum! {
         /// macOS: confirms the host received, imported, and pushed an accelerated `IOSurface` frame
         /// for `tab_id` (`pool == 0`, `accepted == true`).
         "frame_read" => FrameRead {
+            #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
             tab_id: u64,
+            #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
             pool: u64,
+            #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
             frame_id: u64,
-            #[serde(default = "default_frame_accepted")]
+            #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+            @serde(default = "default_frame_accepted")
             accepted: bool,
         },
         /// Linux: the app can't import the engine's dmabufs; frames come as BGRA paints from now on.
-        "dmabuf_failed" => DmabufFailed { reason: String },
+        "dmabuf_failed" => DmabufFailed {
+            #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+            reason: String,
+        },
         /// Host grants bounded shared-memory ring slots for a tab's software OSR frames.
         /// On Unix, `slots` descriptors accompany this line via `SCM_RIGHTS`; on Windows, `handles`
         /// holds process-bound section handles duplicated into the engine PID.
@@ -304,15 +319,16 @@ define_type_tagged_enum! {
             height: u32,
             stride: u32,
             slots: u32,
-            #[serde(default)]
+            @serde(default)
             format: CpuPixelFormat,
-            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            @serde(default, skip_serializing_if = "Vec::is_empty")
             handles: Vec<u64>,
         },
         /// Host declined shared-memory slot allocation; engine falls back to base64 `CpuFrame`.
         "cpu_shm_deny" => CpuShmDeny {
             tab_id: u64,
             request_id: u64,
+            #[allow(dead_code)]
             reason: String,
         },
         /// Host finished reading dirty regions out of `slot` for `seq` and releases it for reuse.
@@ -321,9 +337,9 @@ define_type_tagged_enum! {
             generation: u64,
             slot: u32,
             seq: u64,
-            #[serde(default = "default_frame_accepted")]
+            @serde(default = "default_frame_accepted")
             accepted: bool,
-            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            @serde(default, skip_serializing_if = "std::ops::Not::not")
             need_keyframe: bool,
         },
         /// Host evicted or no longer holds `generation` for `tab_id`; engine drops to `Idle` and re-negotiates.
@@ -340,13 +356,13 @@ define_type_tagged_enum! {
             allow: bool,
             /// When `true` and `!allow`, answers with `CEF_PERMISSION_RESULT_DISMISS` so Chromium does
             /// not permanently block the origin (for `"Not now"`, timeouts, and origin changes).
-            #[serde(default)]
+            @serde(default)
             dismiss: bool,
             /// When `true` (`"Always allow"` / `"Never allow"` in `Default`), keeps the grant/block
             /// persistent in Chromium's `HostContentSettingsMap` until changed in `Settings > Browser`.
             /// When `false` (`"Allow this time"`), tracked as a per-tab visit grant and reset on
             /// cross-origin navigation, tab close, or shutdown.
-            #[serde(default)]
+            @serde(default)
             persist: bool,
         },
         /// Resets Chromium's `HostContentSettingsMap` entry for `(origin, kind)` back to `DEFAULT`
@@ -370,7 +386,7 @@ define_type_tagged_enum! {
             params: Value,
             session_id: Option<String>,
             /// The frame an element ref came from; the engine checks it belongs to `session_id`.
-            #[serde(default)]
+            @serde(default)
             frame_id: Option<String>,
         },
         /// Sets files on a `<input type="file">` strictly from `<profile>/opencode-page-uploads/<tab_id>/`.
@@ -379,9 +395,9 @@ define_type_tagged_enum! {
             request_id: u64,
             backend_node_id: i64,
             files: Vec<String>,
-            #[serde(default)]
+            @serde(default)
             session_id: Option<String>,
-            #[serde(default)]
+            @serde(default)
             frame_id: Option<String>,
         },
         /// Drops staged files onto `(x, y)` strictly from `<profile>/opencode-page-uploads/<tab_id>/`.
@@ -392,9 +408,9 @@ define_type_tagged_enum! {
             ok: bool,
             status: u16,
             mime: String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             content_length: Option<u64>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
+            @serde(default, skip_serializing_if = "Option::is_none")
             content_range: Option<String>,
         },
         /// App-proxied base64 body chunk for a pending `EngineMsg::PreviewFetch`.
