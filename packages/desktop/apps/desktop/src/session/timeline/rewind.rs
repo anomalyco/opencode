@@ -12,7 +12,11 @@ use std::hash::{Hash, Hasher};
 use opencode_feature_history::rewind::{self, RewindHost};
 use opencode_kit::client::Write;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_kit::model::{self, Message, NoticeKind};
+use opencode_kit::client::PathAttachment;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_kit::model::{self, Attachment, CommentOrigin, DiffSide, Message, NoticeKind, PromptComment};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_runtime::{ContextFile, DehydratedFile};
 use opencode_kit::model::{Inbox, SessionInfo, Transcript};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
@@ -512,15 +516,91 @@ fn state_fingerprint(s: &App, session: &str, revert: Option<&str>) -> u64 {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn hash_bytes_sample(h: &mut FxHasher, bytes: &[u8]) {
+    bytes.len().hash(h);
+    if bytes.len() <= 4096 {
+        bytes.hash(h);
+    } else {
+        let mid = bytes.len() / 2;
+        (&bytes[..1024], &bytes[mid - 512..mid + 512], &bytes[bytes.len() - 1024..], bytes.as_ptr() as usize).hash(h);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn hash_draft_parts(
+    h: &mut FxHasher,
+    text: &str,
+    pills: &[(std::ops::Range<usize>, String)],
+    files: &[Attachment],
+    paths: &[PathAttachment],
+    context: &[ContextFile],
+    quotes: &[PromptComment],
+) {
+    (text, pills.len()).hash(h);
+    for (r, id) in pills { (r.start, r.end, id.as_str()).hash(h); }
+    files.len().hash(h);
+    for f in files {
+        (f.mime.as_str(), f.name.as_str(), f.media.as_deref()).hash(h);
+        hash_bytes_sample(h, f.bytes.as_ref());
+    }
+    paths.len().hash(h);
+    for p in paths {
+        (p.name.as_str(), p.mime.as_str(), p.path.as_str(), p.mentions.len()).hash(h);
+        for m in &p.mentions { (m.start, m.end, m.text.as_str()).hash(h); }
+    }
+    context.len().hash(h);
+    for c in context { (c.path.as_str(), c.start, c.end).hash(h); }
+    quotes.len().hash(h);
+    for q in quotes {
+        match q {
+            PromptComment::Quote(v) => (0u8, v.text.as_str(), v.comment.as_deref(), v.source.as_ref().map(Value::to_string)).hash(h),
+            PromptComment::File(v) => {
+                let side = v.side.map(|d| match d { DiffSide::Deletions => 0u8, DiffSide::Additions => 1u8 });
+                let end_side = v.end_side.map(|d| match d { DiffSide::Deletions => 0u8, DiffSide::Additions => 1u8 });
+                let origin = v.origin.map(|o| match o { CommentOrigin::Review => 0u8, CommentOrigin::File => 1u8 });
+                (1u8, v.path.as_str(), v.lines, side, end_side, v.comment.as_str(), v.preview.as_deref(), origin, v.id.as_deref()).hash(h);
+            }
+            PromptComment::Note(v) => (
+                2u8, v.origin.as_str(), v.label.as_str(), v.title.as_deref(), v.subtitle.as_deref(),
+                v.icon.as_deref(), v.subject.as_str(), v.comment.as_str(), v.href.as_deref(),
+                v.live_subject.as_deref(), v.live_href.as_deref(),
+            ).hash(h),
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn hash_dehydrated(h: &mut FxHasher, dehydrated: &[(usize, DehydratedFile)]) {
+    dehydrated.len().hash(h);
+    for (slot, d) in dehydrated { (*slot, d.name.as_str(), d.mime.as_str(), d.size, d.blob_id.as_str()).hash(h); }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn draft_fingerprint(s: &App, session: &str) -> u64 {
     let mut h = FxHasher::default();
+    let owns = s.owns_session_draft(session);
+    let holds = s.composer_holds(session);
+    let queue_edit = crate::queue::QueueHost::queue_ops(s).get(session).and_then(crate::queue::machine::Queue::edit);
+    (owns, holds, queue_edit.is_some()).hash(&mut h);
     let draft = s.capture_draft(session);
-    (s.owns_session_draft(session), s.composer_holds(session), s.active_queue_edit_stash(session).is_some()).hash(&mut h);
-    draft.entry.text.hash(&mut h);
-    draft.entry.pills.len().hash(&mut h);
-    for (r, id) in &draft.entry.pills { (r.start, r.end, id.as_str()).hash(&mut h); }
-    (draft.files.len(), draft.dehydrated.len(), draft.paths.len(), draft.context.len(), draft.quotes.len()).hash(&mut h);
-    for (slot, _) in &draft.dehydrated { slot.hash(&mut h); }
+    hash_draft_parts(&mut h, &draft.entry.text, &draft.entry.pills, &draft.files, &draft.paths, &draft.context, &draft.quotes);
+    hash_dehydrated(&mut h, &draft.dehydrated);
+    // Hash active queue-edit metadata and both `draft` and `stash` so typing into a queued-prompt
+    // edit invalidates replay instead of being discarded by `leave_session_queue_edit_local`.
+    if let Some(edit) = queue_edit {
+        (edit.id.as_str(), edit.draft.shell, edit.stash.shell).hash(&mut h);
+        hash_draft_parts(&mut h, &edit.draft.entry.text, &edit.draft.entry.pills, &edit.draft.files, &edit.draft.paths, &edit.draft.context, &edit.draft.quotes);
+        hash_draft_parts(&mut h, &edit.stash.entry.text, &edit.stash.entry.pills, &edit.stash.files, &edit.stash.paths, &edit.stash.context, &edit.stash.quotes);
+    }
+    // Hash the live visible composer directly (including open quote-comment editor text) when held,
+    // since `capture_draft` returns `edit.stash` rather than the visible buffer during queue editing.
+    if owns && holds {
+        let live = Entry::of(&s.composer);
+        let quotes_slot = s.kernel.slots.get(&crate::quote::QUOTE);
+        let live_quotes = quotes_slot.quotes();
+        hash_draft_parts(&mut h, &live.text, &live.pills, &s.composer_ext.attach.files, &s.composer_ext.attach.paths, &s.composer_ext.attach.context, &live_quotes);
+        (std::mem::discriminant(&quotes_slot.comment), quotes_slot.comment.key(), quotes_slot.comment.draft().map(|d| d.text.as_str())).hash(&mut h);
+    }
     h.finish()
 }
 

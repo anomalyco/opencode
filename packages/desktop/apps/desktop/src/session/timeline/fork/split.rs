@@ -219,7 +219,7 @@ pub(crate) struct HistorySplit {
 impl Default for HistorySplit {
     fn default() -> Self {
         Self {
-            slot: slot(load_history_module),
+            slot: slot(loader::load_history_module),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             pending: None,
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -242,8 +242,17 @@ impl HistorySplit {
     fn needs_poll(&self) -> bool { self.slot.is_loading() || self.phase.is_requested() }
 }
 
-#[rune::split("history")]
-pub(crate) async fn load_history_module() -> HistoryModule { build_module() }
+// `#[rune::split]` splices the body block into `async move { $block }` for both the native wrapper
+// and the generated `const _: ()` wasm32 export (without forwarding outer `fn` attributes there).
+#[allow(unused_braces)]
+mod loader {
+    use super::{HistoryModule, build_module};
+
+    #[rune::split("history")]
+    pub(super) async fn load_history_module() -> HistoryModule {
+        build_module()
+    }
+}
 
 fn build_module() -> HistoryModule {
     HistoryModule {
