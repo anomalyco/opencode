@@ -80,14 +80,14 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let (line, decorated) = super::trigger_line(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None);
     if command.is_empty() {
         return disclosure(s, line, d, || {
-            let (out, shared) = shell_notice::current_output_shared(s, Some(cx.session), c);
-            body(console(s, p, cx.session, c.id, None, &out, shared), false, GAP)
+            let out = shell_notice::current_output_shared(s, Some(cx.session), c);
+            body(console(s, p, cx.session, c.id, None, out.as_str(), out.arc()), false, GAP)
         });
     }
     // Keep the command's path through the viewport even when folded. Only the open
     // or closing card needs output, scrolling, copy buttons or a ring.
-    let (out, shared) = if d.mounted() { shell_notice::current_output_shared(s, Some(cx.session), c) } else { (Cow::Borrowed(""), None) };
-    let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), &out, shared);
+    let out = if d.mounted() { shell_notice::current_output_shared(s, Some(cx.session), c) } else { shell_notice::SharedOutput::EMPTY };
+    let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), out.as_str(), out.arc());
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
     shell_hover_wrap(line.paint_order(1), slot)

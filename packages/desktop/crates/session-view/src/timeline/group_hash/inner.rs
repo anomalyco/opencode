@@ -530,7 +530,8 @@ pub(super) fn events_tile_stamp(
         s.copied_stamp().hash(&mut h);
     }
     if let Some(steps) = steps_from_locs(locs, messages, script_diffs) {
-        let tiles = s.timeline_tiles();
+        let is_solo =
+            s.timeline_tiles() && crate::timeline::steps_render_solo(&steps, row_key.contains(":events:"));
         for st in &steps {
             if let Some(e) = crate::activity::label::step_event(st)
                 && e.kind == crate::activity::events::Kind::Shell
@@ -543,9 +544,9 @@ pub(super) fn events_tile_stamp(
                     let item_open = fin.is_none()
                         && any_sub
                         && expanded.iter().any(|k| {
-                            k.strip_prefix(row_key)
-                                .is_some_and(|r| r.starts_with(":item-") || (tiles && r.starts_with(":solo:")))
-                                && k.strip_suffix(id).is_some_and(|head| head.ends_with(":sh:"))
+                            k.strip_prefix(row_key).is_some_and(|r| {
+                                if is_solo { r.starts_with(":solo:") } else { r.starts_with(":item-") }
+                            }) && k.strip_suffix(id).is_some_and(|head| head.ends_with(":sh:"))
                                 && crate::tools::shell_event_key_visible(expanded, k)
                         });
                     let live = if !item_open {

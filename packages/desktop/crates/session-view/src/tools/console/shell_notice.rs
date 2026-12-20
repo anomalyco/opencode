@@ -251,9 +251,35 @@ pub(crate) fn item_key_visible(expanded: &Disclosures, k: &str) -> bool {
     k.contains(":solo:sh:")
 }
 
-/// Whether a visibly mounted shell disclosure for `c`'s exact `shell_id` is open
-/// (`:solo:sh:{shell_id}` while tiles are enabled, or `:item-{k}:…:sh:{shell_id}` with every
-/// collapsible ancestor open). Bare `c-ev-{id}` list headers do not trigger streaming.
+/// Zero-copy output handle for `console::shell`, cloning `Arc<str>` instead of copying up to
+/// 256 KiB when displaying a retained `ShellFinished` body.
+pub(super) enum SharedOutput<'a> {
+    Borrowed(Cow<'a, str>, Option<Arc<str>>),
+    Arc(Arc<str>),
+}
+
+impl SharedOutput<'_> {
+    pub(super) const EMPTY: Self = Self::Borrowed(Cow::Borrowed(""), None);
+
+    pub(super) fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(s, _) => s,
+            Self::Arc(a) => a,
+        }
+    }
+
+    pub(super) fn arc(&self) -> Option<Arc<str>> {
+        match self {
+            Self::Borrowed(_, a) => a.clone(),
+            Self::Arc(a) => Some(Arc::clone(a)),
+        }
+    }
+}
+
+/// Whether a visibly mounted shell disclosure for `c`'s exact `shell_id` is open and matches
+/// the parent row's current rendered shape in the active session's projection (`:solo:sh:{id}`
+/// only when rendered as a single-shell tile; `:item-{k}:…:sh:{id}` only when rendered as a
+/// list item with all collapsible ancestors open). Bare `c-ev-{id}` headers never stream.
 pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let exp = s.expanded();
     if exp.none_touched() {
@@ -262,11 +288,30 @@ pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty()) else {
         return false;
     };
+    let Some(session) = s.active_session_id() else {
+        return false;
+    };
     let tiles = s.timeline_tiles();
     exp.iter().any(|k| {
-        k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
-            && (tiles || !k.contains(":solo:sh:"))
-            && item_key_visible(exp, k)
+        if !k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
+            || !item_key_visible(exp, k)
+        {
+            return false;
+        }
+        if let Some((parent, _)) = k.split_once(":solo:sh:") {
+            return tiles
+                && crate::timeline::shell_event_row_shape(s, session, parent, false, shell_id, None)
+                    == crate::timeline::ShellEventRowShape::Solo;
+        }
+        if let Some((parent, rest)) = k.split_once(":item-") {
+            let Some(idx) = rest.split(':').next().and_then(|n| n.parse::<usize>().ok()) else {
+                return false;
+            };
+            let nested = rest.contains(":g:sh:");
+            return crate::timeline::shell_event_row_shape(s, session, parent, nested, shell_id, Some(idx))
+                == crate::timeline::ShellEventRowShape::List;
+        }
+        false
     })
 }
 
@@ -292,18 +337,21 @@ pub(super) fn current_output_shared<'a, S: TimelineHost>(
     s: &'a S,
     session: Option<&str>,
     c: &Call<'a>,
-) -> (Cow<'a, str>, Option<Arc<str>>) {
+) -> SharedOutput<'a> {
     if let Some((id, _)) = follow(c, |_| false) {
         match resolve_output(s, session, Some(id), None) {
-            ResolvedShellOutput::Live(live) => return (Cow::Borrowed(live), None),
+            ResolvedShellOutput::Live(live) => return SharedOutput::Borrowed(Cow::Borrowed(live), None),
             ResolvedShellOutput::Finished(sr) => {
-                return (Cow::Owned(sr.body.as_deref().unwrap_or("").to_owned()), None);
+                return match &sr.body {
+                    Some(body) => SharedOutput::Arc(Arc::clone(body)),
+                    None => SharedOutput::EMPTY,
+                };
             }
-            ResolvedShellOutput::FinishedEmpty => return (Cow::Borrowed(""), None),
+            ResolvedShellOutput::FinishedEmpty => return SharedOutput::EMPTY,
             ResolvedShellOutput::None => {}
         }
     }
-    (output(c), c.payload.output_arc(c.status))
+    SharedOutput::Borrowed(output(c), c.payload.output_arc(c.status))
 }
 
 pub(super) fn current_output_len<S: TimelineHost>(
@@ -332,6 +380,7 @@ pub(crate) fn shell_console<S: TimelineHost>(
     card_id: &str,
     command: Option<&str>,
     body: Option<&str>,
+    shared: Option<Arc<str>>,
     empty_label: Option<&str>,
     copy_command: impl Fn(&mut S) -> Option<String> + 'static,
     copy_output: impl Fn(&mut S) -> Option<String> + 'static,
@@ -354,7 +403,7 @@ pub(crate) fn shell_console<S: TimelineHost>(
         stack = stack.child(section(s, p, card_id, part, words, copy_command));
     }
     if let Some(raw) = body.filter(|b| !b.is_empty()) {
-        let words = output_view_opt::<S>(p, session, None, raw, None, true);
+        let words = output_view_opt::<S>(p, session, None, raw, shared, true);
         let part = Part {
             name: "result",
             fill: p.layer1,

@@ -138,7 +138,7 @@ fn idle_created(v: &Value) -> i64 {
 /// Retained output and exit metadata from a finished background shell notice.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ShellFinished {
-    pub body: Option<Box<str>>,
+    pub body: Option<Arc<str>>,
     pub exit: Option<i64>,
     pub signal: Option<Box<str>>,
     pub timeout: bool,
@@ -215,8 +215,9 @@ pub(super) fn cap_job_body(raw: &str) -> Option<Box<str>> {
     cap_body(raw, true, true).0
 }
 
-pub(super) fn cap_shell_body(raw: &str) -> (Option<Box<str>>, bool) {
-    cap_body(raw, false, false)
+pub(super) fn cap_shell_body(raw: &str) -> (Option<Arc<str>>, bool) {
+    let (body, truncated) = cap_body(raw, false, false);
+    (body.map(|b| Arc::<str>::from(&*b)), truncated)
 }
 
 fn strip_shell_tail(raw: &str, output_len_utf16: Option<usize>) -> &str {

@@ -117,6 +117,10 @@ fn build_card<S: TimelineHost>(
     let shell_id = non_empty_shell(e);
     let resolved = crate::tools::resolve_shell_output(s, Some(session), shell_id, sr);
     let body = output_text(&resolved);
+    let shared = match &resolved {
+        ResolvedShellOutput::Finished(fin) => fin.body.clone(),
+        _ => None,
+    };
     let empty_label = if body.is_some() {
         None
     } else if matches!(resolved, ResolvedShellOutput::None) && live && sr.is_none() {
@@ -135,7 +139,7 @@ fn build_card<S: TimelineHost>(
         let raw = crate::tools::resolve_shell_output(s, Some(&sess), sid_owned.as_deref(), fallback.as_ref());
         Some(crate::tools::plain::clean(output_text(&raw)?).into_owned())
     };
-    crate::tools::shell_console(s, p, session, card_id, command, body, empty_label, copy_command, copy_output)
+    crate::tools::shell_console(s, p, session, card_id, command, body, shared, empty_label, copy_command, copy_output)
 }
 
 fn said_label(prefix: &str, command: &str, tag: Option<&(String, bool)>) -> String {
