@@ -789,6 +789,7 @@ export const create = (options: {
         lock.withPermit(
           Effect.gen(function* () {
             const result = update(calls)
+            if (result === false) return result
             if (yield* Ref.get(trailing)) return result
             const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
             if (wait <= 0) {
@@ -856,14 +857,24 @@ export const create = (options: {
                 // until the program ends its permission requests show on this call's.
                 const id = recorded?.callID ?? CallID.make(`call_${Identifier.ascending()}`)
                 yield* options.permission.nested(id, context.id).pipe(Scope.provide(scope))
+                const invocation = { running: true }
                 const call = nestedCall(
                   context.id,
                   options.executeTool(name, tool, input, {
                     ...context,
                     id,
                     codemode: true,
-                    // Progress replaces the execute call's own, so an inner tool's updates would hide the call rows.
-                    progress: () => Effect.void,
+                    progress: (update) =>
+                      update.mcpProgress === undefined
+                        ? Effect.void
+                        : record((items) => {
+                            const row = keys.get(key)
+                            if (!invocation.running || row === undefined || items[row]?.status !== "running")
+                              return false
+                            const item = items[row]
+                            // The parent publishes whole snapshots. Only this invocation's row gets the MCP update.
+                            items[row] = { ...item, metadata: { ...item.metadata, mcpProgress: update.mcpProgress } }
+                          }).pipe(Effect.asVoid),
                     // A stop is the execute call's to handle: a nested call never fails it with its own error.
                     cancel: undefined,
                     before: {
@@ -884,6 +895,7 @@ export const create = (options: {
                 const executed = yield* CodeModeDiffs.around(diffs, name, call).pipe(
                   // A suspend keeps the record for the call's re-run; any other end settles it.
                   Effect.onExit(() => {
+                    invocation.running = false
                     if (callContext.suspending?.() !== true) beforeCalls.delete(key)
                     return Effect.void
                   }),

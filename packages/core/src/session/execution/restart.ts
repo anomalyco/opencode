@@ -497,6 +497,7 @@ export const layer = (options?: Options) =>
             messageID: call.messageID,
             callID: Tool.CallID.make(call.callID),
             runID: call.runID,
+            progress: (update) => CodeModeJob.reportProgress(jobs, call.runID, update),
             input: call.input,
           })
           if (Option.isNone(waiting)) return { _tag: "Unavailable" } as const

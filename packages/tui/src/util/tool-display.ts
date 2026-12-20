@@ -27,6 +27,22 @@ export type ExecuteCall = {
   tool: string
   status: "running" | "completed" | "error" | "interrupted"
   input?: Record<string, unknown>
+  progress?: McpProgress
+}
+
+export type McpProgress = { label: string; fraction?: number }
+
+export function mcpProgress(value: unknown): McpProgress | undefined {
+  if (!isRecord(value)) return
+  const progress = finiteNumber(value.progress)
+  if (progress === undefined) return
+  const total = finiteNumber(value.total)
+  const message = typeof value.message === "string" ? value.message.replace(/\s+/g, " ").trim() : ""
+  const count = total === undefined ? String(progress) : `${progress}/${total}`
+  return {
+    label: message ? `${count} ${message}` : count,
+    ...(total !== undefined && total > 0 ? { fraction: Math.max(0, Math.min(1, progress / total)) } : {}),
+  }
 }
 
 export function executeCalls(value: unknown): ExecuteCall[] {
@@ -40,7 +56,15 @@ export function executeCalls(value: unknown): ExecuteCall[] {
       (status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted")
     )
       return []
-    return [{ tool, status, input: isRecord(call.input) ? call.input : undefined }]
+    const progress = status === "running" && isRecord(call.metadata) ? mcpProgress(call.metadata.mcpProgress) : undefined
+    return [
+      {
+        tool,
+        status,
+        input: isRecord(call.input) ? call.input : undefined,
+        ...(progress === undefined ? {} : { progress }),
+      },
+    ]
   })
 }
 

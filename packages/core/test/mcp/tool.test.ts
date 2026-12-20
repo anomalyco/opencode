@@ -6,6 +6,7 @@ import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
+import { isRecord } from "@opencode/util/record"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
 import { McpResourceTools } from "@opencode/core/tool/plugin/mcp-resource"
 import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
@@ -37,19 +38,106 @@ const setup = Effect.gen(function* () {
   yield* place.settled("fixture")
   yield* place.settled("direct")
   yield* place.mcpTool.flush
-  const call = (name: string, input: Record<string, unknown> = {}) =>
+  const call = (name: string, input: Record<string, unknown> = {}, progress?: Tool.Context["progress"]) =>
     executeTool(tools, {
       sessionID: SESSION,
       ...toolIdentity,
       call: { type: "tool-call", id: `call_${name}`, name, input },
+      progress,
     })
-  const run = (code: string) => call("execute", { code })
+  const run = (code: string, progress?: Tool.Context["progress"]) => call("execute", { code }, progress)
   return { server, place, tools, permission, asked, decision, call, run }
 })
 
 const text = (value: string) => ({ type: "text" as const, text: value })
 
 describe("MCP tools", () => {
+  it.live("forwards MCP progress to direct calls and to each concurrent Code Mode invocation", () =>
+    Effect.gen(function* () {
+      const { server, call, run } = yield* setup
+      const reply = new Map<string, () => void>()
+      const direct = { progress: 0, total: 10, message: "Starting" }
+      const first = { progress: 2 }
+      const second = { progress: 5, message: "Indexing" }
+      server.intercept((_request, body) => {
+        if (body?.method !== "tools/call" || !isRecord(body.params) || body.params.name !== "echo") return
+        const args = body.params.arguments
+        const meta = body.params._meta
+        if (!isRecord(args) || typeof args.text !== "string" || !isRecord(meta)) return
+        const label = args.text
+        const progressToken = meta.progressToken
+        const update = label === "direct" ? direct : label === "first" ? first : second
+        const encoder = new TextEncoder()
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              const send = (message: Record<string, unknown>) =>
+                controller.enqueue(
+                  encoder.encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", ...message })}\n\n`),
+                )
+              send({ method: "notifications/progress", params: { progressToken, ...update } })
+              reply.set(label, () => {
+                send({
+                  id: body.id,
+                  result: {
+                    resultType: "complete",
+                    content: [text(label)],
+                    ...(label === "second" ? { isError: true } : {}),
+                  },
+                })
+                send({ method: "notifications/progress", params: { progressToken, progress: 999 } })
+                controller.close()
+              })
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      })
+      const directUpdates: Tool.Metadata[] = []
+      const directCall = yield* call("direct_echo", { text: "direct" }, (update) =>
+        Effect.sync(() => void directUpdates.push(update)),
+      ).pipe(Effect.forkScoped)
+      yield* until(
+        "direct progress",
+        Effect.sync(() => directUpdates),
+        (updates) => updates.length > 0,
+      )
+      reply.get("direct")?.()
+      expect(yield* Fiber.join(directCall)).toMatchObject({ status: "completed", output: "direct" })
+      expect(directUpdates).toEqual([{ mcpProgress: direct }])
+
+      const snapshots: Tool.Metadata[] = []
+      const program = yield* run(
+        'return await Promise.allSettled([tools.fixture.echo({ text: "first" }), tools.fixture.echo({ text: "second" })])',
+        (update) => Effect.sync(() => void snapshots.push(update)),
+      ).pipe(Effect.forkScoped)
+      const expected = {
+        toolCalls: [
+          { tool: "fixture.echo", status: "running", input: { text: "first" }, metadata: { mcpProgress: first } },
+          { tool: "fixture.echo", status: "running", input: { text: "second" }, metadata: { mcpProgress: second } },
+        ],
+      }
+      const live = yield* until(
+        "both nested rows with progress",
+        Effect.sync(() => snapshots.at(-1)),
+        (update) =>
+          update?.toolCalls?.length === 2 &&
+          update.toolCalls.every((row: { metadata?: Tool.Metadata }) => row.metadata?.mcpProgress),
+      )
+      expect(live).toEqual(expected)
+      reply.get("second")?.()
+      reply.get("first")?.()
+      expect(yield* Fiber.join(program)).toMatchObject({
+        status: "completed",
+        metadata: { toolCalls: [{ status: "completed" }, { status: "error" }] },
+      })
+      expect(snapshots.every((snapshot) => Array.isArray(snapshot.toolCalls) && !("mcpProgress" in snapshot))).toBe(
+        true,
+      )
+      expect(JSON.stringify(snapshots)).not.toContain("999")
+    }),
+  )
+
   it.live("return what the server produced, in the shape the model reads", () =>
     Effect.gen(function* () {
       const { call, run } = yield* setup

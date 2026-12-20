@@ -407,6 +407,7 @@ export type JobProgress = {
   phase?: string
   etaSeconds?: number
   previews?: Array<string>
+  toolCalls?: Array<JsonValue>
 }
 
 export type FormMetadata1 = { [x: string]: any }
