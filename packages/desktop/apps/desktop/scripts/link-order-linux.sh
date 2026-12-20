@@ -230,15 +230,15 @@ if [ "$zig_cc" = 1 ]; then
   order="$tmpdir/order"
   # Match each listed function against the actual .text.* input section names (including
   # .text.hot.*, .text.unlikely.*, .text.startup.*, .text.exit.*). The two regexes in plain()
-  # are the list's own (startup-order.sh). Scan and filter objects in parallel round-robin slices
-  # (bounded batches of 64 to keep argv compact) so large archives do not pile onto one core, then
-  # merge deterministically under LC_ALL=C.
+  # are the list's own (startup-order.sh). Scan and filter objects in parallel contiguous slices
+  # (bounded batches of 64 to keep argv compact), then deduplicate in original encounter order and
+  # stable-sort by rank so tied ranks preserve exact single-threaded first-encounter order.
   scan_section_chunk() {
-    local start=$1 stride=$2 out_part=$3
+    local start=$1 end=$2 out_part=$3
     {
       local idx
       local -a batch=()
-      for ((idx = start; idx < ${#objects[@]}; idx += stride)); do
+      for ((idx = start; idx < end; idx++)); do
         batch+=("${objects[$idx]}")
         if [ "${#batch[@]}" -ge 64 ]; then
           if [ "$sec_tool" = readelf ]; then
@@ -322,22 +322,32 @@ if [ "$zig_cc" = 1 ]; then
   fi
   scan_parts=()
   scan_ok=1
+  obj_count=${#objects[@]}
   if [ "$scan_jobs" -le 1 ]; then
     scan_parts=("$tmpdir/part.0")
-    scan_section_chunk 0 1 "${scan_parts[0]}" || scan_ok=0
+    scan_section_chunk 0 "$obj_count" "${scan_parts[0]}" || scan_ok=0
   else
+    scan_base=$((obj_count / scan_jobs))
+    scan_rem=$((obj_count % scan_jobs))
+    scan_offset=0
     scan_pids=()
     for ((w = 0; w < scan_jobs; w++)); do
+      scan_len=$scan_base
+      if [ "$w" -lt "$scan_rem" ]; then
+        scan_len=$((scan_len + 1))
+      fi
+      scan_end=$((scan_offset + scan_len))
       part="$tmpdir/part.$w"
       scan_parts+=("$part")
-      scan_section_chunk "$w" "$scan_jobs" "$part" &
+      scan_section_chunk "$scan_offset" "$scan_end" "$part" &
       scan_pids+=("$!")
+      scan_offset=$scan_end
     done
     for pid in "${scan_pids[@]}"; do
       wait "$pid" || scan_ok=0
     done
   fi
-  if [ "$scan_ok" != 1 ] || ! LC_ALL=C sort -t $'\t' -k1,1n -k2,2 -u "${scan_parts[@]}" > "$order.ranked"; then
+  if [ "$scan_ok" != 1 ] || ! { LC_ALL=C awk -F $'\t' '!seen[$2]++' "${scan_parts[@]}" | LC_ALL=C sort -t $'\t' -n -s -k1,1 > "$order.ranked"; }; then
     note "failed to scan sections; linked without the order"
     rm -rf "$tmpdir"
     run_link "$@"
