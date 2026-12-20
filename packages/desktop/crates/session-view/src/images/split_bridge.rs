@@ -8,7 +8,7 @@
 //! splits cannot collide and `session-view/src/lib.rs` stays untouched.
 
 use std::any::{Any, TypeId};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::rc::Rc;
@@ -36,6 +36,25 @@ use crate::diagram::DetailsSplitBridge;
 use crate::palette::Pal;
 
 type MdPin<'a> = Option<(Option<&'a str>, &'a str)>;
+type FixtureMediaFn = fn(&MediaStore, &str, Option<Vec<u8>>);
+type ThumbnailSizeFn = fn(&MediaStore, &Attachment) -> (f32, f32);
+type NaturalSizeFn = fn(&MediaStore, &Attachment) -> Option<[u32; 2]>;
+type ImageSizedFn = fn(&MediaStore, &Attachment, f32) -> Option<Image>;
+type RetainPinFn = fn(&MediaStore, &Attachment) -> Option<Arc<()>>;
+type AttachmentBytesFn = fn(&MediaStore, &Attachment) -> Option<Arc<[u8]>>;
+type FetchedFn = fn(&MediaStore, &Attachment) -> Option<Fetched>;
+type GalleryFn = fn(&dyn Any, &Pal, GalleryArgs<'_>) -> Option<El>;
+type PrepareImagesFn = fn(&[Message], &ImageCache) -> Vec<PreparedImage>;
+type InlineImagesFn = fn(&[Message]) -> (usize, usize);
+type TrimTabSwitchFn = fn(&MediaStore, Pin<'_>, MdPin<'_>);
+type TrimMaintenanceFn = fn(&MediaStore, Pin<'_>, Pin<'_>, MdPin<'_>);
+type RestHiddenFn = fn(&MediaStore, Pin<'_>, Option<Pin<'_>>, MdPin<'_>, bool);
+type OverheadBytesFn = fn(&MediaStore, &mut HashSet<usize>) -> usize;
+type TrimUnpinnedFn = fn(&MediaStore, Option<Pin<'_>>, bool);
+
+/// Upper bound on tracked inline attachment identities while unloaded to prevent unbounded growth
+/// or retry loops if a large inline-image list renders while the chunk download is failing.
+const MAX_SEEN_INLINE: usize = 64;
 
 /// Load state for the lazy `attachment_media` Wasm split chunk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -56,40 +75,39 @@ pub(super) struct GalleryArgs<'a> {
 }
 
 #[derive(Clone, Copy)]
-#[allow(clippy::type_complexity)]
 struct AttachmentMediaHooks {
     host: TypeId,
     prepared_weight: fn(&PreparedImage) -> usize,
     clear_loading: fn(&Media),
     poll_upgrades: fn(&MediaStore) -> bool,
-    fixture_media: fn(&MediaStore, &str, Option<Vec<u8>>),
+    fixture_media: FixtureMediaFn,
     transcript_ready: fn(&MediaStore, &Transcript) -> bool,
     adopt: fn(&MediaStore, &[PreparedImage]),
-    thumbnail_size: fn(&MediaStore, &Attachment) -> (f32, f32),
-    natural_size: fn(&MediaStore, &Attachment) -> Option<[u32; 2]>,
-    image_sized: fn(&MediaStore, &Attachment, f32) -> Option<Image>,
+    thumbnail_size: ThumbnailSizeFn,
+    natural_size: NaturalSizeFn,
+    image_sized: ImageSizedFn,
     full_load: fn(&MediaStore, &Attachment) -> FullLoad,
-    retain_pin: fn(&MediaStore, &Attachment) -> Option<Arc<()>>,
-    bytes: fn(&MediaStore, &Attachment) -> Option<Arc<[u8]>>,
+    retain_pin: RetainPinFn,
+    bytes: AttachmentBytesFn,
     retry: fn(&MediaStore, &Attachment),
-    fetched: fn(&MediaStore, &Attachment) -> Option<Fetched>,
-    gallery: fn(&dyn Any, &Pal, GalleryArgs<'_>) -> Option<El>,
-    prepare_images: fn(&[Message], &ImageCache) -> Vec<PreparedImage>,
-    inline_images: fn(&[Message]) -> (usize, usize),
+    fetched: FetchedFn,
+    gallery: GalleryFn,
+    prepare_images: PrepareImagesFn,
+    inline_images: InlineImagesFn,
     trim_parked: fn(&MediaStore),
     needs_tab_switch_pins: fn(&MediaStore) -> bool,
     trim_active: fn(&MediaStore),
     rest: fn(&MediaStore),
-    trim_on_tab_switch: fn(&MediaStore, Pin<'_>, MdPin<'_>),
-    trim_maintenance: fn(&MediaStore, Pin<'_>, Pin<'_>, MdPin<'_>),
+    trim_on_tab_switch: TrimTabSwitchFn,
+    trim_maintenance: TrimMaintenanceFn,
     rest_pixels: fn(&MediaStore),
-    rest_hidden: fn(&MediaStore, Pin<'_>, Option<Pin<'_>>, MdPin<'_>, bool),
+    rest_hidden: RestHiddenFn,
     resume_visible: fn(&MediaStore) -> bool,
-    overhead_bytes: fn(&MediaStore, &mut HashSet<usize>) -> usize,
+    overhead_bytes: OverheadBytesFn,
     ref_bytes: fn(&MediaStore) -> usize,
     exceeds_active_ref_ceiling: fn(&MediaStore) -> bool,
     trim_active_ref_bytes: fn(&MediaStore, Pin<'_>),
-    trim_unpinned_ref_bytes: fn(&MediaStore, Option<Pin<'_>>, bool),
+    trim_unpinned_ref_bytes: TrimUnpinnedFn,
     stream_sources: fn() -> HashSet<usize>,
     total_bytes: fn(&mut HashSet<usize>) -> MediaBytes,
 }
@@ -105,6 +123,7 @@ thread_local! {
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
     static VERSION_BUMP: Cell<u64> = const { Cell::new(0) };
+    static SEEN_INLINE: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn poll_upgrades_hook(s: &MediaStore) -> bool { s.upgrades.poll(s) }
@@ -173,6 +192,36 @@ fn defer_load() {
     request_load();
 }
 
+/// View-safe retry or stale-build notice trigger (avoids `Tracked::touch` inside `view()`).
+/// `media_split::poll` drives `slot.retry` for transient failures or re-shows the stale-build
+/// reload toast without silently reloading over an unsent draft.
+fn queue_retry_or_stale_notice(stale: bool) {
+    if !stale { LOAD_REQ.set(true); }
+    if !RETRY_REQ.replace(true) && let Some(wake) = HOST_WAKE.get() { wake(); }
+}
+
+/// Records an inline attachment's `(ptr, len)` key (matching [`super::identity`]) up to
+/// [`MAX_SEEN_INLINE`], returning `true` only when newly seen so freshly attached/re-attached
+/// composer images retry after a failure without spin-looping on steady-state re-renders.
+fn note_inline_seen(a: &Attachment) -> bool {
+    if a.media.is_some() || a.bytes.is_empty() { return false; }
+    let key = (a.bytes.as_ptr().addr(), a.bytes.len());
+    SEEN_INLINE.with(|cell| {
+        let mut seen = cell.borrow_mut();
+        if seen.contains(&key) || seen.len() >= MAX_SEEN_INLINE { return false; }
+        seen.push(key);
+        true
+    })
+}
+
+fn clear_seen_inline() {
+    SEEN_INLINE.with(|cell| {
+        let mut seen = cell.borrow_mut();
+        seen.clear();
+        seen.shrink_to_fit();
+    });
+}
+
 fn visit_attachment_slices(messages: &[Message], mut visit: impl FnMut(&[Attachment]) -> bool) -> bool {
     let check_user = model::has_user_files();
     for m in messages.iter().rev() {
@@ -191,13 +240,23 @@ fn visit_attachment_slices(messages: &[Message], mut visit: impl FnMut(&[Attachm
     false
 }
 
-fn has_decodable_attachment(messages: &[Message], inline_only: bool) -> bool {
-    visit_attachment_slices(messages, |files| {
-        files.iter().any(|f| {
-            decodable(&f.mime)
-                && if inline_only { f.media.is_none() && !f.bytes.is_empty() } else { f.media.is_some() || !f.bytes.is_empty() }
-        })
-    })
+fn scan_decodable_attachments(messages: &[Message], inline_only: bool) -> bool {
+    let mut found = false;
+    let _done = visit_attachment_slices(messages, |files| {
+        for f in files {
+            let has_payload = if inline_only {
+                f.media.is_none() && !f.bytes.is_empty()
+            } else {
+                f.media.is_some() || !f.bytes.is_empty()
+            };
+            if decodable(&f.mime) && has_payload {
+                found = true;
+                let _new = note_inline_seen(f);
+            }
+        }
+        false
+    });
+    found
 }
 
 fn trim_parked_markdown(store: &MediaStore) {
@@ -251,13 +310,18 @@ impl DetailsSplitBridge {
             stream_sources: stream_sources_impl,
             total_bytes: total_bytes_impl,
         }));
+        clear_seen_inline();
         DEFERRED_RENDERED.replace(false)
     }
 }
 
 #[inline]
 pub(super) fn clear_loading(media: &Media) {
-    if let Some(h) = HOOKS.get() { (h.clear_loading)(media); }
+    if let Some(h) = HOOKS.get() { (h.clear_loading)(media); return; }
+    // Allow inline composer attachments to retry on the next render after a server reconnect.
+    if matches!(LOAD_STATE.get(), AttachmentMediaLoadState::Failed { stale: false }) {
+        clear_seen_inline();
+    }
 }
 
 #[inline]
@@ -275,7 +339,7 @@ pub(super) fn trim_parked(store: &MediaStore) {
 pub(super) fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedImage> {
     if let Some(h) = HOOKS.get() { return (h.prepare_images)(messages, cache); }
     if !matches!(LOAD_STATE.get(), AttachmentMediaLoadState::Failed { .. })
-        && has_decodable_attachment(messages, true)
+        && scan_decodable_attachments(messages, true)
     {
         defer_load();
     }
@@ -327,7 +391,12 @@ pub(super) fn gallery<S: TimelineHost>(s: &S, p: &Pal, args: GalleryArgs<'_>) ->
             AttachmentMediaLoadState::Idle
             | AttachmentMediaLoadState::Loading
             | AttachmentMediaLoadState::Ready => {
-                if s.media_store().slot.is_hidden() { record_deferred(); } else { defer_load(); }
+                if s.media_store().slot.is_hidden() {
+                    record_deferred();
+                } else {
+                    for (_, f) in &shown { let _new = note_inline_seen(f); }
+                    defer_load();
+                }
                 None
             }
         };
@@ -395,10 +464,11 @@ impl MediaStore {
     #[inline]
     pub fn transcript_ready(&self, t: &Transcript) -> bool {
         if let Some(h) = HOOKS.get() { return (h.transcript_ready)(self, t); }
+        if matches!(LOAD_STATE.get(), AttachmentMediaLoadState::Failed { .. }) {
+            return true;
+        }
         let window = &t.messages[t.messages.len().saturating_sub(LATEST)..];
-        if !has_decodable_attachment(window, false)
-            || matches!(LOAD_STATE.get(), AttachmentMediaLoadState::Failed { .. })
-        {
+        if !scan_decodable_attachments(window, false) {
             return true;
         }
         if self.slot.is_hidden() {
@@ -434,8 +504,10 @@ impl MediaStore {
         if self.slot.is_hidden() || !decodable(&a.mime) || (a.media.is_none() && a.bytes.is_empty()) {
             return None;
         }
-        if matches!(LOAD_STATE.get(), AttachmentMediaLoadState::Failed { .. }) {
+        let is_new_inline = note_inline_seen(a);
+        if let AttachmentMediaLoadState::Failed { stale } = LOAD_STATE.get() {
             record_deferred();
+            if is_new_inline { queue_retry_or_stale_notice(stale); }
             return None;
         }
         defer_load();
@@ -487,7 +559,8 @@ impl MediaStore {
         if let Some(h) = HOOKS.get() { return (h.fetched)(self, a); }
         let state = LOAD_STATE.get();
         let pending = state == AttachmentMediaLoadState::Loading
-            || (state == AttachmentMediaLoadState::Idle && LOAD_REQ.get());
+            || (state == AttachmentMediaLoadState::Idle && LOAD_REQ.get())
+            || (state == AttachmentMediaLoadState::Failed { stale: false } && RETRY_REQ.get());
         if pending && decodable(&a.mime) && (a.media.is_some() || !a.bytes.is_empty()) {
             return Some(Fetched::Loading);
         }

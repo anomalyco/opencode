@@ -385,6 +385,13 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let (load_req, retry_req) = DetailsSplitBridge::attachment_media_take_requests();
+    if retry_req
+        && slot_ref(s).is_some_and(|st| matches!(st.phase, LoadPhase::Failed { stale: true }))
+    {
+        toast_load_failure(s, SURFACE_NAME, true);
+        wake_app(s);
+        return true;
+    }
     let now = tx.clock();
     if !needs_poll_step(slot_ref(s), load_req, retry_req, now) {
         let rearm = slot_ref(s)
