@@ -498,10 +498,11 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     }
 
     menu = menu.separator();
-    if let crate::Source::Live { server, .. } = &*s.source
-        && !server.is_local()
+    // The server's name, not its endpoint: an SSH server's base is its local tunnel (opencode#74038).
+    if let crate::Source::Live { server: conn, .. } = &*s.source
+        && !conn.is_local()
     {
-        menu = menu.item(Item::new("server", server.base.clone()).icon(&ic::SERVER).detail());
+        menu = menu.item(Item::new("server", crate::servers::runtime::label(server)).icon(&ic::SERVER).detail());
     }
     let mut folder = Menu::new(dir.clone()).item(Item::new("copy-path", t!("session.location.copyPath")).icon(&ic::OUTLINE_COPY));
     if matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local()) {
