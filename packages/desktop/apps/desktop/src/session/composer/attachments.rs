@@ -192,6 +192,18 @@ pub fn stage_incompatible_audio(s: &mut App) -> bool {
     }
 }
 
+/// Whether any valid deferred attachment action is waiting for `composer_input` to load.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn has_pending_for_composer(s: &App) -> bool {
+    split::lazy::has_pending_attach(s)
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn has_pending_for_composer(_s: &App) -> bool {
+    false
+}
+
 impl App {
     pub fn attach_path(&mut self, path: &Path) {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]

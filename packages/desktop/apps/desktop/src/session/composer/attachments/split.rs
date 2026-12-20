@@ -126,16 +126,16 @@ pub(crate) mod lazy {
     use session_view::palette::Pal;
 
     use super::pending::{
-        InputTrigger, PendingAttach, PendingSlash, PendingSuggest, PopoverSlot, SURFACE_NAME,
-        StalePopover, WakeGate, arm_wake_timer, composer_visible, render_popover, replay_attach,
-        replay_suggest, try_dispatch_slash,
+        ComposerOrigin, InputTrigger, PendingAttach, PendingSlash, PendingSuggest, PopoverSlot,
+        SURFACE_NAME, StalePopover, WakeGate, arm_wake_timer, composer_visible, render_popover,
+        replay_attach, replay_suggest, try_dispatch_slash,
     };
     use super::{COMPOSER_INPUT_SPLIT, ComposerInputModule, ComposerInputSplit, ready_module};
     use crate::App;
     use crate::jobs::Apply;
     use crate::suggestions::SUGGEST;
     use crate::surfaces::split::{
-        ActionOrigin, LoadPhase, push_bounded, slot_failed_stale, toast_load_failure, wake_app,
+        LoadPhase, push_bounded, slot_failed_stale, toast_load_failure, wake_app,
     };
 
     #[derive(Default)]
@@ -431,10 +431,20 @@ pub(crate) mod lazy {
         if stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, true, Some(tx)); }
     }
 
+    pub(crate) fn has_pending_attach(s: &App) -> bool {
+        s.kernel
+            .slots
+            .get(&COMPOSER_INPUT_SPLIT)
+            .lazy
+            .pending_attach
+            .iter()
+            .any(|item| item.is_valid(s))
+    }
+
     pub(super) fn queue_suggest(
         s: &mut App,
         dedup_trigger: Option<InputTrigger>,
-        build: impl FnOnce(Box<ActionOrigin>) -> PendingSuggest,
+        build: impl FnOnce(Box<ComposerOrigin>) -> PendingSuggest,
         tx: &mut Tx,
     ) {
         if !composer_visible(s, false) { cancel_suggest(s); return; }
@@ -445,8 +455,7 @@ pub(crate) mod lazy {
             });
             if same_valid { return; }
         }
-        s.sync_history();
-        let item = build(Box::new(ActionOrigin::capture(s)));
+        let item = build(Box::new(ComposerOrigin::capture(s)));
         let stale = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_INPUT_SPLIT);
             st.lazy.pending_suggest = Some(item);

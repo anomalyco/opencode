@@ -1,7 +1,7 @@
 //! Unloaded-state entrypoints for attachments, slash commands, and suggestions on split `wasm32`.
 //!
 //! Cheap no-op paths return immediately without downloading `composer_input`. Interactive actions
-//! capture an [`ActionOrigin`] (after `App::sync_history`), queue bounded replay payloads, and
+//! capture a [`ComposerOrigin`] (after `App::sync_history`), queue bounded replay payloads, and
 //! kick off the chunk fetch.
 
 #![deny(unsafe_code)]
@@ -17,21 +17,21 @@ use super::lazy::{
     set_awaiting_slash, take_awaiting_slash,
 };
 use super::pending::{
-    PendingAttach, PendingSlash, PendingSuggest, detect_input_trigger,
-    has_incompatible_inline_audio, origin_valid, shell_mode, try_dispatch_slash,
+    CatalogState, ComposerOrigin, PendingAttach, PendingSlash, PendingSuggest, catalog_state,
+    detect_input_trigger, has_incompatible_inline_audio, shell_mode, try_dispatch_slash,
 };
 use super::vtable::{ComposerInputModule, PickedHandlesResult};
 use super::ready_module;
 use crate::App;
+use crate::send::SubmitMode;
+use crate::slash::{CommandRead, SlashHost};
 use crate::suggestions::{SUGGEST, SuggestionsHost, machine};
-use crate::surfaces::split::ActionOrigin;
 
 pub(crate) fn attach_path(s: &mut App, path: &Path) {
     if !crate::dropzone::accepts_attachments(s) {
         return;
     }
-    s.sync_history();
-    let origin = Box::new(ActionOrigin::capture(s));
+    let origin = Box::new(ComposerOrigin::capture(s));
     enqueue_attach(s, PendingAttach::AttachPath { path: path.to_path_buf(), origin }, None);
 }
 
@@ -39,8 +39,7 @@ pub(crate) fn attach_handles(s: &mut App, handles: Vec<FileHandle>) {
     if handles.is_empty() || !crate::dropzone::accepts_attachments(s) {
         return;
     }
-    s.sync_history();
-    let origin = Box::new(ActionOrigin::capture(s));
+    let origin = Box::new(ComposerOrigin::capture(s));
     enqueue_attach(s, PendingAttach::AttachHandles { handles, origin }, None);
 }
 
@@ -52,8 +51,7 @@ pub(crate) fn upload_clipboard(s: &mut App, name: String, mime: &str, bytes: Vec
     if !crate::dropzone::accepts_attachments(s) {
         return;
     }
-    s.sync_history();
-    let origin = Box::new(ActionOrigin::capture(s));
+    let origin = Box::new(ComposerOrigin::capture(s));
     enqueue_attach(s, PendingAttach::UploadClipboard { name, mime: mime.to_owned(), bytes, origin }, None);
 }
 
@@ -61,8 +59,7 @@ pub(crate) fn stage_incompatible_audio(s: &mut App) -> bool {
     if !has_incompatible_inline_audio(s) {
         return false;
     }
-    s.sync_history();
-    let origin = Box::new(ActionOrigin::capture(s));
+    let origin = Box::new(ComposerOrigin::capture(s));
     enqueue_attach(s, PendingAttach::StageIncompatibleAudio { origin }, None);
     true
 }
@@ -71,8 +68,7 @@ pub(crate) fn pick_attachment(s: &mut App, tx: &mut Tx) {
     if !crate::dropzone::accepts_attachments(s) {
         return;
     }
-    s.sync_history();
-    let origin = ActionOrigin::capture(s);
+    let origin = ComposerOrigin::capture(s);
     // Warm the chunk while the browser file picker is open, keeping `tx.pick_files`
     // synchronous inside the triggering user gesture.
     request_load(s, false, Some(tx));
@@ -84,7 +80,7 @@ pub(crate) fn pick_attachment(s: &mut App, tx: &mut Tx) {
     tx.pick_files(options, move |app: &mut App, result, tx: &mut Tx| {
         let mapped = result.map_err(|e| e.to_string());
         if let Some(m) = ready_module(app) {
-            if !origin_valid(&origin, app, false) {
+            if !origin.is_valid(app, false) {
                 return;
             }
             if matches!(&mapped, Ok(Some(h)) if !h.is_empty()) && !crate::dropzone::accepts_attachments(app) {
@@ -97,8 +93,8 @@ pub(crate) fn pick_attachment(s: &mut App, tx: &mut Tx) {
     });
 }
 
-fn on_picked_handles(s: &mut App, result: PickedHandlesResult, origin: ActionOrigin, tx: &mut Tx) {
-    if !origin_valid(&origin, s, false) {
+fn on_picked_handles(s: &mut App, result: PickedHandlesResult, origin: ComposerOrigin, tx: &mut Tx) {
+    if !origin.is_valid(s, false) {
         return;
     }
     match result {
@@ -117,14 +113,55 @@ fn on_picked_handles(s: &mut App, result: PickedHandlesResult, origin: ActionOri
     }
 }
 
-pub(crate) fn run_slash(s: &mut App, text: &str, tx: &mut Tx) -> bool {
+pub(crate) fn run_slash(s: &mut App, text: &str, mode: SubmitMode, tx: &mut Tx) -> bool {
     let trimmed = text.trim();
     if !trimmed.starts_with('/') {
         return false;
     }
     cancel_suggest(s);
-    enqueue_slash(s, PendingSlash::capture(s, trimmed.to_owned()), tx);
+    let pending = PendingSlash::capture(s, trimmed.to_owned(), mode);
+    enqueue_slash(s, pending, tx);
     true
+}
+
+pub(crate) fn run_slash_ready(
+    s: &mut App,
+    m: ComposerInputModule,
+    text: &str,
+    mode: SubmitMode,
+    tx: &mut Tx,
+) -> bool {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('/') || !s.live() || !SlashHost::slash_prefetch_ready(s) {
+        return (m.run_slash)(s, text, tx);
+    }
+    let srv = crate::servers::runtime::active(s).clone();
+    let dir = s.composer_directory();
+    let (needs_retry, needs_poll) = match SlashHost::slash(s).command_read(&srv, &dir) {
+        CommandRead::Failed => (true, true),
+        CommandRead::Pending => (false, true),
+        CommandRead::Loaded(_) => (false, false),
+    };
+    if needs_retry {
+        s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&srv, Some(dir.as_str()));
+    }
+    if needs_poll {
+        let _polled = (m.poll_commands)(s, tx);
+        crate::tick::record_slash_poll_stamp(s);
+    }
+    match catalog_state(s, trimmed) {
+        CatalogState::Loaded { is_server: true } => false,
+        CatalogState::Loaded { is_server: false } => (m.run_slash)(s, text, tx),
+        CatalogState::Pending => {
+            let pending = PendingSlash::capture(s, trimmed.to_owned(), mode);
+            set_awaiting_slash(s, pending);
+            true
+        }
+        CatalogState::Failed => {
+            crate::status_toast::fail(s, t!("rune.send.failed"), t!("common.requestFailed"));
+            true
+        }
+    }
 }
 
 pub(crate) fn poll_awaiting_slash(s: &mut App, m: ComposerInputModule, tx: &mut Tx) -> bool {

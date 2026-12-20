@@ -378,13 +378,20 @@ impl App {
     }
 
     pub fn run_slash(&mut self, text: &str, tx: &mut Tx) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { (crate::attachments::split::eager_module().run_slash)(self, text, tx) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        self.run_slash_with_mode(text, crate::send::SubmitMode::Default, tx)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    pub(crate) fn run_slash_with_mode(&mut self, text: &str, _mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
+        (crate::attachments::split::eager_module().run_slash)(self, text, tx)
+    }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn run_slash_with_mode(&mut self, text: &str, mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
         if let Some(m) = crate::attachments::split::ready_module(self) {
-            (m.run_slash)(self, text, tx)
+            crate::attachments::split::actions::run_slash_ready(self, m, text, mode, tx)
         } else {
-            crate::attachments::split::actions::run_slash(self, text, tx)
+            crate::attachments::split::actions::run_slash(self, text, mode, tx)
         }
     }
 

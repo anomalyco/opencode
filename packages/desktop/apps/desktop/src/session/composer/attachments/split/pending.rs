@@ -13,7 +13,8 @@ use opencode_ui::palette::Elevate;
 use rune::lazy::{LazyError, LazyView};
 use rune::split::SplitError;
 use rune::{
-    Cx, El, FileHandle, KeyEvent, PointerPress, Tracked, Transition, Tx, Waker, col, el, row, text,
+    Cx, El, FileHandle, KeyEvent, MarkRange, PointerPress, Tracked, Transition, Tx, Waker, col, el,
+    row, text,
 };
 use rune_kit::ButtonVariant;
 use session_view::palette::Pal;
@@ -22,7 +23,8 @@ use super::ComposerInputSplit;
 use super::lazy::{dismiss_overlay, retry_popover};
 use super::vtable::ComposerInputModule;
 use crate::palette::kit;
-use crate::slash::{CommandRead, SlashHost};
+use crate::send::{PromptOrigin, SubmitMode};
+use crate::slash::{CommandRead, SlashHost, parse_slash};
 use crate::suggestions::{SUGGEST, mention_trigger};
 use crate::surfaces::split::{ActionOrigin, reload_browser_page, skeleton_bar, toast_load_failure};
 use crate::{App, Route, Source, widgets};
@@ -42,16 +44,47 @@ pub(super) enum InputTrigger {
     Directory,
 }
 
+/// Captures [`ActionOrigin`] alongside the active draft's folder (`Route::Draft` only), because
+/// `App::set_draft_dir` updates the target project directory without changing `Route` or `nav`.
+#[derive(Clone)]
+pub(super) struct ComposerOrigin {
+    origin: ActionOrigin,
+    draft_dir: Option<String>,
+}
+
+impl ComposerOrigin {
+    pub(super) fn capture(s: &mut App) -> Self {
+        s.sync_history();
+        let origin = ActionOrigin::capture(s);
+        let draft_dir = {
+            let _paused = rune::tracked::Paused::new();
+            matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir().to_owned())
+        };
+        Self { origin, draft_dir }
+    }
+
+    pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
+        let check = || {
+            self.origin.token_alive()
+                && self.origin.matches_foreground(s)
+                && source_matches_origin(s, &self.origin)
+                && draft_dir_matches(s, self.draft_dir.as_deref())
+                && composer_visible(s, tracked)
+        };
+        if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
+    }
+}
+
 pub(super) enum PendingAttach {
-    AttachPath { path: PathBuf, origin: Box<ActionOrigin> },
-    AttachHandles { handles: Vec<FileHandle>, origin: Box<ActionOrigin> },
-    PickedHandles { handles: Vec<FileHandle>, origin: Box<ActionOrigin> },
-    UploadClipboard { name: String, mime: String, bytes: Vec<u8>, origin: Box<ActionOrigin> },
-    StageIncompatibleAudio { origin: Box<ActionOrigin> },
+    AttachPath { path: PathBuf, origin: Box<ComposerOrigin> },
+    AttachHandles { handles: Vec<FileHandle>, origin: Box<ComposerOrigin> },
+    PickedHandles { handles: Vec<FileHandle>, origin: Box<ComposerOrigin> },
+    UploadClipboard { name: String, mime: String, bytes: Vec<u8>, origin: Box<ComposerOrigin> },
+    StageIncompatibleAudio { origin: Box<ComposerOrigin> },
 }
 
 impl PendingAttach {
-    fn origin(&self) -> &ActionOrigin {
+    fn origin(&self) -> &ComposerOrigin {
         match self {
             Self::AttachPath { origin, .. }
             | Self::AttachHandles { origin, .. }
@@ -63,7 +96,7 @@ impl PendingAttach {
 
     pub(super) fn is_valid(&self, s: &App) -> bool {
         let _paused = rune::tracked::Paused::new();
-        if !origin_valid(self.origin(), s, false) {
+        if !self.origin().is_valid(s, false) {
             return false;
         }
         match self {
@@ -77,14 +110,14 @@ impl PendingAttach {
 }
 
 pub(super) enum PendingSuggest {
-    Input { origin: Box<ActionOrigin>, trigger: InputTrigger },
-    OpenCommands { origin: Box<ActionOrigin> },
-    OpenContext { origin: Box<ActionOrigin> },
-    HistoryKey { origin: Box<ActionOrigin>, event: Box<KeyEvent>, popover: bool },
+    Input { origin: Box<ComposerOrigin>, trigger: InputTrigger },
+    OpenCommands { origin: Box<ComposerOrigin> },
+    OpenContext { origin: Box<ComposerOrigin> },
+    HistoryKey { origin: Box<ComposerOrigin>, event: Box<KeyEvent>, popover: bool },
 }
 
 impl PendingSuggest {
-    fn origin(&self) -> &ActionOrigin {
+    fn origin(&self) -> &ComposerOrigin {
         match self {
             Self::Input { origin, .. }
             | Self::OpenCommands { origin }
@@ -93,7 +126,7 @@ impl PendingSuggest {
         }
     }
 
-    pub(super) fn into_origin(self) -> Box<ActionOrigin> {
+    pub(super) fn into_origin(self) -> Box<ComposerOrigin> {
         match self {
             Self::Input { origin, .. }
             | Self::OpenCommands { origin }
@@ -117,7 +150,7 @@ impl PendingSuggest {
     }
 
     pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
-        if !origin_valid(self.origin(), s, tracked) {
+        if !self.origin().is_valid(s, tracked) {
             return false;
         }
         match self {
@@ -134,14 +167,14 @@ impl PendingSuggest {
 }
 
 pub(super) struct StalePopover {
-    pub(super) origin: Box<ActionOrigin>,
+    pub(super) origin: Box<ComposerOrigin>,
     pub(super) slot: PopoverSlot,
     pub(super) from_input: bool,
 }
 
 impl StalePopover {
     pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
-        if !origin_valid(&self.origin, s, tracked) {
+        if !self.origin.is_valid(s, tracked) {
             return false;
         }
         match self.slot {
@@ -158,26 +191,32 @@ impl StalePopover {
 }
 
 pub(super) struct PendingSlash {
-    origin: Box<ActionOrigin>,
+    origin: Box<ComposerOrigin>,
+    mode: SubmitMode,
     wire_text: String,
     composer_text: String,
-    marks_len: usize,
+    marks: Vec<MarkRange>,
 }
 
 impl PendingSlash {
-    pub(super) fn capture(s: &mut App, wire_text: String) -> Self {
-        s.sync_history();
-        let origin = Box::new(ActionOrigin::capture(s));
+    pub(super) fn capture(s: &mut App, wire_text: String, mode: SubmitMode) -> Self {
+        let origin = Box::new(ComposerOrigin::capture(s));
         let composer = Tracked::untracked(&s.composer);
-        Self { origin, wire_text, composer_text: composer.text.clone(), marks_len: composer.marks().len() }
+        Self {
+            origin,
+            mode,
+            wire_text,
+            composer_text: composer.text.clone(),
+            marks: composer.marks().to_vec(),
+        }
     }
 
     pub(super) fn is_valid(&self, s: &App) -> bool {
-        if !origin_valid(&self.origin, s, false) || shell_mode(s, false) {
+        if !self.origin.is_valid(s, false) || shell_mode(s, false) {
             return false;
         }
         let composer = Tracked::untracked(&s.composer);
-        composer.text == self.composer_text && composer.marks().len() == self.marks_len
+        composer.text == self.composer_text && composer.marks() == self.marks.as_slice()
     }
 }
 
@@ -294,14 +333,8 @@ pub(super) fn composer_visible(s: &App, tracked: bool) -> bool {
     if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
 }
 
-pub(super) fn origin_valid(origin: &ActionOrigin, s: &App, tracked: bool) -> bool {
-    let check = || {
-        origin.token_alive()
-            && origin.matches_foreground(s)
-            && source_matches_origin(s, origin)
-            && composer_visible(s, tracked)
-    };
-    if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
+fn draft_dir_matches(s: &App, expected: Option<&str>) -> bool {
+    matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir()) == expected
 }
 
 pub(super) fn has_incompatible_inline_audio(s: &App) -> bool {
@@ -368,6 +401,46 @@ pub(super) fn replay_suggest(s: &mut App, m: ComposerInputModule, item: PendingS
     true
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CatalogState {
+    Loaded { is_server: bool },
+    Pending,
+    Failed,
+}
+
+pub(super) fn catalog_state(s: &App, trimmed: &str) -> CatalogState {
+    let srv = crate::servers::runtime::active(s);
+    let dir = s.composer_directory();
+    let slash = SlashHost::slash(s);
+    match slash.command_read(srv, &dir) {
+        CommandRead::Loaded(commands) => CatalogState::Loaded {
+            is_server: parse_slash(trimmed)
+                .is_some_and(|(name, _)| commands.iter().any(|c| c.name == name)),
+        },
+        CommandRead::Pending if slash.has_pending_fetch() => CatalogState::Pending,
+        CommandRead::Pending | CommandRead::Failed => CatalogState::Failed,
+    }
+}
+
+fn finish_builtin_slash(s: &mut App, trimmed: &str, typed: bool, tx: &mut Tx) {
+    let has_args = trimmed.contains(char::is_whitespace);
+    let is_local = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
+    if has_args && !is_local && s.composer.text.is_empty() {
+        if session_view::TimelineHost::smooth_timeline(s)
+            && !session_view::TimelineHost::reduced_motion(s)
+        {
+            tx.animated();
+            tx.motion(opencode_ui::roll::SLIDE);
+            tx.follow_edge();
+        } else {
+            tx.instant();
+        }
+    }
+    if s.narrow() && typed && s.composer.text.is_empty() {
+        s.composer.focused = false;
+    }
+}
+
 pub(super) fn try_dispatch_slash(
     s: &mut App,
     m: ComposerInputModule,
@@ -377,24 +450,30 @@ pub(super) fn try_dispatch_slash(
     if !slash.is_valid(s) {
         return (false, None);
     }
-    if (m.run_slash)(s, &slash.wire_text, tx) {
-        let trimmed = slash.wire_text.trim();
-        let has_args = trimmed.contains(char::is_whitespace);
-        let is_local = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
-        if has_args && !is_local && s.composer.text.is_empty() {
-            tx.instant();
+    let trimmed = slash.wire_text.trim();
+    if s.live() && SlashHost::slash_prefetch_ready(s) {
+        match catalog_state(s, trimmed) {
+            CatalogState::Pending => return (false, Some(slash)),
+            CatalogState::Failed => {
+                crate::status_toast::fail(s, t!("rune.send.failed"), t!("common.requestFailed"));
+                return (true, None);
+            }
+            CatalogState::Loaded { is_server: true } => {
+                s.submit_mode_from(slash.mode, PromptOrigin::Deferred, tx);
+                return (true, None);
+            }
+            CatalogState::Loaded { is_server: false } => {}
         }
+    }
+    let mut ran = false;
+    s.record_sent(|app| {
+        ran = (m.run_slash)(app, &slash.wire_text, tx);
+    });
+    if ran {
+        finish_builtin_slash(s, trimmed, !slash.composer_text.is_empty(), tx);
         return (true, None);
     }
-    let waiting = s.live() && SlashHost::slash_prefetch_ready(s) && {
-        let srv = crate::servers::runtime::active(s);
-        let dir = s.composer_directory();
-        matches!(SlashHost::slash(s).command_read(srv, &dir), CommandRead::Pending)
-    };
-    if waiting {
-        return (false, Some(slash));
-    }
-    s.send(tx);
+    s.submit_mode_from(slash.mode, PromptOrigin::Deferred, tx);
     (true, None)
 }
 
