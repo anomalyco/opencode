@@ -2,7 +2,7 @@
 //! `session_view::tools::{codemode, execute}` (including `execute/{plan,viewable}`).
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
-//! unsplit web builds bypass this module completely. `FreeLimitFeature::register` installs the
+//! unsplit web builds bypass this module completely. `TimelineExtrasFeature::register` installs the
 //! `setup_waker` hook before Frame 0 so the very first Code Mode or `execute` row rendered on
 //! cold start queues a single coalesced `jobs.poll` pass via `App::deliverer()`, downloads
 //! `codemode_tools`, installs the `Copy` function-pointer hook tables inside `session_view`, and

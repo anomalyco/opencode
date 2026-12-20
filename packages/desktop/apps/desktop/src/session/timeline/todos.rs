@@ -9,6 +9,8 @@
 // deny instead of forbid: split expands #[rune::split] with #[allow(unsafe_code)].
 #![deny(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod codemode_split;
 pub(crate) mod split;
 
 use opencode_feature_timeline_extras::todos::TodosHost;
@@ -203,6 +205,11 @@ impl Feature<App> for TimelineExtrasFeature {
                 rest(s, keep);
             })
             .add_close("timeline_extras.todos", split::todos_close);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            builder.add_setup("codemode_tools.waker", codemode_split::setup_waker);
+            builder.add_close("codemode_tools.close", codemode_split::on_close);
+        }
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "timeline_extras.todos", sync);
         builder.schedule(
             crate::tick::stage::DERIVE_TIMELINE,
