@@ -46,7 +46,7 @@ fn dismisses_message_popup(request: &Request) -> bool {
             | Request::OpenExternal(_) | Request::Reveal(_) | Request::OpenSettings(_)
             | Request::OpenDraft { .. } | Request::NewDraft { .. } | Request::OpenProject { .. }
             | Request::Toast { .. } | Request::OpenDialog { .. } | Request::OpenPopover { .. }
-            | Request::OpenIn { .. } | Request::RunCommand { .. } | Request::OpenPanel { .. }
+            | Request::OpenIn { .. } | Request::RunCommand { .. } | Request::ConnectServer(_) | Request::OpenPanel { .. }
             | Request::TogglePanel { .. } | Request::HidePanel { .. } | Request::OpenLink { .. }
     )
 }

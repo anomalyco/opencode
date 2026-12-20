@@ -477,7 +477,7 @@ impl servers_binding::Service for ServersHost {
         let Some(Some(target)) = scoped_server_key(self.half.server.as_deref(), Some(key.as_str())) else {
             return Err(super::JsError::runtime("Remote plugin cannot target another server"));
         };
-        cx::ask(&self.half.id, cx::Request::RunCommand { id: format!("server:{}", target.as_str()), input: None });
+        cx::ask(&self.half.id, cx::Request::ConnectServer(target.as_str().to_owned()));
         Ok(())
     }
 
