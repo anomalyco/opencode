@@ -125,6 +125,7 @@ fn main() -> io::Result<()> {
          const BUNDLE_MANIFEST: &[ManifestEntry] = &[
 ",
     );
+    let mut share_files = String::from("pub(crate) const SHARE_FILES: &[&str] = &[\n");
     for (id, (txt_path, spans_path)) in &locales {
         let txt_path = txt_path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("missing generated {id}.txt"))
@@ -151,9 +152,14 @@ fn main() -> io::Result<()> {
             spans.len(),
         )
         .ok();
+        let share_spans = format!("i18n/{id}.spans");
+        let share_txt = format!("i18n/{id}.txt");
+        writeln!(share_files, "    {share_spans:?},\n    {share_txt:?},").ok();
     }
     manifest.push_str("];
 ");
+    share_files.push_str("];\n");
+    manifest.push_str(&share_files);
     std::fs::write(out.join("bundle_manifest.rs"), manifest)?;
 
     if let Some(beside) = &beside {

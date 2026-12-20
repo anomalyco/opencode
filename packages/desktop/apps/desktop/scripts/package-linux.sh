@@ -152,13 +152,23 @@ i18n_rpm_files=""
 i18n_staged=0
 i18n_sample_txt=""
 i18n_sample_spans=""
+# Match `crates/opencode-i18n/build.rs` so externalized builds never silently ship without locales.
+i18n_required=0
+if [[ ${OPENCODE_RUNE_EMBED_I18N:-0} != 1 ]] && {
+  [[ ${OPENCODE_RUNE_PACKAGED:-0} == 1 ]] \
+    || [[ -n ${OPENCODE_RUNE_BUILD_CHANNEL:-} && ${OPENCODE_RUNE_BUILD_CHANNEL:-} != local ]] \
+    || [[ ${OPENCODE_RUNE_BUNDLE_ASSETS:-0} == 1 ]] \
+    || [[ ${OPENCODE_RUNE_BUNDLE_I18N:-0} == 1 ]]
+}; then
+  i18n_required=1
+fi
 if [[ ${OPENCODE_RUNE_EMBED_I18N:-0} != 1 && -d $i18n_src ]]; then
   # Externalized non-English locales written beside the binary by `crates/opencode-i18n/build.rs`.
   shopt -s nullglob
   i18n_files=("$i18n_src"/*.txt "$i18n_src"/*.spans)
   shopt -u nullglob
-  i18n_txt_count=0
-  i18n_spans_count=0
+  i18n_txt_stems=()
+  i18n_spans_stems=()
   if (( ${#i18n_files[@]} > 0 )); then
     for f in "${i18n_files[@]}"; do
       [[ -f $f ]] || continue
@@ -166,21 +176,33 @@ if [[ ${OPENCODE_RUNE_EMBED_I18N:-0} != 1 && -d $i18n_src ]]; then
       install -Dm644 "$f" "$root/usr/share/$slug/i18n/$base"
       if [[ $base == *.txt ]]; then
         i18n_sample_txt=${i18n_sample_txt:-$base}
-        i18n_txt_count=$((i18n_txt_count + 1))
+        i18n_txt_stems+=("${base%.txt}")
       else
         i18n_sample_spans=${i18n_sample_spans:-$base}
-        i18n_spans_count=$((i18n_spans_count + 1))
+        i18n_spans_stems+=("${base%.spans}")
       fi
     done
   fi
-  if (( i18n_txt_count > 0 || i18n_spans_count > 0 )); then
-    if (( i18n_txt_count != i18n_spans_count )); then
-      echo "package-linux: mismatched i18n directory $i18n_src ($i18n_txt_count .txt, $i18n_spans_count .spans)" >&2
+  if (( ${#i18n_txt_stems[@]} > 0 || ${#i18n_spans_stems[@]} > 0 )); then
+    i18n_txt_sorted=""
+    if (( ${#i18n_txt_stems[@]} > 0 )); then
+      i18n_txt_sorted=$(printf '%s\n' "${i18n_txt_stems[@]}" | LC_ALL=C sort)
+    fi
+    i18n_spans_sorted=""
+    if (( ${#i18n_spans_stems[@]} > 0 )); then
+      i18n_spans_sorted=$(printf '%s\n' "${i18n_spans_stems[@]}" | LC_ALL=C sort)
+    fi
+    if [[ $i18n_txt_sorted != "$i18n_spans_sorted" ]]; then
+      echo "package-linux: mismatched i18n locale pairs in $i18n_src (${#i18n_txt_stems[@]} .txt, ${#i18n_spans_stems[@]} .spans)" >&2
       exit 1
     fi
     i18n_rpm_files="/usr/share/$slug/i18n"
     i18n_staged=1
   fi
+fi
+if (( i18n_required && !i18n_staged )); then
+  echo "package-linux: missing or empty required i18n directory $i18n_src (set OPENCODE_RUNE_EMBED_I18N=1 if the binary embeds all locales)" >&2
+  exit 1
 fi
 icon_rpm_files=""
 for size in 16 22 24 32 48 64 128 256; do
@@ -527,7 +549,8 @@ if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
 fi
 if [[ -n $compat_relaunch_link ]]; then
   rpm -qp --list "$stem.rpm" | grep -Fx "/$compat_relaunch_link"
-  rpm -qplv "$stem.rpm" | grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug"
+  rpm_verbose=$(rpm -qplv "$stem.rpm")
+  grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug" <<< "$rpm_verbose"
 fi
 if (( i18n_staged )); then
   rpm_listing=$(rpm -qp --list "$stem.rpm")
