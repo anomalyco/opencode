@@ -381,14 +381,15 @@ mod imp {
                     tag,
                     mut packages,
                     failed_dirs,
+                    failed_ids,
                     partial_error,
                 } => {
                     let (effects, fetched_map) = COORD.with_borrow_mut(|c| {
                         let srv = c.servers.entry(key.clone()).or_default();
-                        let deferred_reloads = if failed_dirs.is_empty() {
+                        let deferred_reloads = if failed_dirs.is_empty() && failed_ids.is_empty() {
                             BTreeSet::new()
                         } else {
-                            let retained = retain_failed_scope_packages(&mut packages, &srv.fetched, &failed_dirs, &srv.scopes);
+                            let retained = retain_failed_scope_packages(&mut packages, &srv.fetched, &failed_dirs, &failed_ids, &srv.scopes);
                             retained_reload_ids(srv.machine.state(), |id, req| {
                                 srv.packages.get(id).is_some_and(|pkg| retained.contains(&pkg.snapshot.server_id) && pkg.version == req.generation && pkg.snapshot.origin.dir() == req.directory.as_deref())
                             })

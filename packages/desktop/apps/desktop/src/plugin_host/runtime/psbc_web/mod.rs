@@ -239,7 +239,7 @@ pub(super) fn on_async_ready(
         fail_pack_load(app, i, err);
     } else {
         let waiting_store =
-            !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.record_key(id));
+            !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.store_key(id));
         if waiting_store || needs_pack(app, i) {
             return;
         }

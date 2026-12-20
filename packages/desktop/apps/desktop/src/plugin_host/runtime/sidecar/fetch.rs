@@ -59,6 +59,7 @@ pub(super) enum FetchOutcome {
         tag: FetchTag,
         packages: Vec<FetchedPackage>,
         failed_dirs: BTreeSet<String>,
+        failed_ids: BTreeSet<String>,
         partial_error: Option<String>,
     },
     Unsupported {
@@ -306,16 +307,18 @@ pub(super) fn retain_failed_scope_packages(
     packages: &mut Vec<FetchedPackage>,
     prev_fetched: &BTreeMap<String, FetchedPackage>,
     failed_dirs: &BTreeSet<String>,
+    failed_ids: &BTreeSet<String>,
     scopes: &ScopeTracker,
 ) -> BTreeSet<String> {
     let seen: BTreeSet<String> = packages.iter().map(|p| p.entry.server_id.clone()).collect();
     let mut retained = BTreeSet::new();
     for (sid, prev) in prev_fetched {
         if !seen.contains(sid)
-            && prev
-                .project_scope_key
-                .as_deref()
-                .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key))
+            && (failed_ids.contains(sid)
+                || prev
+                    .project_scope_key
+                    .as_deref()
+                    .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key)))
         {
             retained.insert(sid.clone());
             packages.push(prev.clone());
@@ -382,6 +385,7 @@ async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
         })
         .collect();
     let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut failed_ids: BTreeSet<String> = BTreeSet::new();
     let mut first_error: Option<String> = None;
     for dir in project_dirs.iter().take(64) {
         let list = match list_plugins_ready(&server, Some(dir.as_str()), &mut retry_idx).await {
@@ -464,25 +468,30 @@ async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
                     });
                     continue;
                 }
-                return FetchOutcome::Failed {
-                    tag,
-                    error: format!("GET /api/plugin/gui ({server_id}): {err}"),
-                };
+                let msg = format!("GET /api/plugin/gui ({server_id}): {err}");
+                failed_ids.insert(server_id.clone());
+                first_error.get_or_insert_with(|| msg.clone());
+                if include_files && !cached.contains_key(&server_id) {
+                    let (_, found) = load_descriptor(&server_id, &provenance, &server_key, &server.base, true, &server_id, Vec::new(), Some(err.to_string()), None, &serde_json::Value::Null);
+                    packages.push(FetchedPackage {
+                        entry: SidecarGuiEntry { server_id, provenance, directory: String::new(), manifest: String::new(), revision: String::new(), options: serde_json::Value::Null, content: SidecarGuiContent::Unreadable { error: err.to_string() } },
+                        found,
+                        project_scope_key: None,
+                    });
+                }
+                continue;
             }
         }
     }
     let partial_error = first_error.map(|first| {
-        let extra = failed_dirs.len().saturating_sub(1);
-        if extra == 0 {
-            first
-        } else {
-            format!("{first} (+{extra} more project directories)")
-        }
+        let extra = failed_dirs.len().saturating_add(failed_ids.len()).saturating_sub(1);
+        if extra == 0 { first } else { format!("{first} (+{extra} more)") }
     });
     FetchOutcome::Fetched {
         tag,
         packages,
         failed_dirs,
+        failed_ids,
         partial_error,
     }
 }

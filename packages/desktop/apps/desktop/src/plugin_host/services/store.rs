@@ -267,7 +267,7 @@ impl store_binding::Service for StoreHost {
 }
 
 fn store_owner(vmx: &Rc<Vmx>) -> Rc<str> {
-    match opencode_plugin_runtime::sources::record_key(&vmx.half.id, vmx.half.server.as_deref()) {
+    match opencode_plugin_runtime::sources::secret_owner(&vmx.half.id, vmx.half.server.as_deref()) {
         std::borrow::Cow::Borrowed(_) => vmx.half.id.clone(),
         std::borrow::Cow::Owned(k) => Rc::from(k),
     }
