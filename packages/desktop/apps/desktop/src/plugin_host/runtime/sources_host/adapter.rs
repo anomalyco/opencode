@@ -20,7 +20,7 @@ use super::super::lifecycle::{self, reap, sync};
 use super::super::{app_half, poll_state, sources};
 use super::{
     PackageReplaceState, PackageUpdateKind, PluginSourcesEnv, PluginSourcesHost, ResolvedServer,
-    TrustPrompt, TrustSaveCallback, WindowSidecarSync,
+    TrustSaveCallback, WindowSidecarSync,
 };
 use crate::plugin_host::{Life, LifeEvent, Origin, PluginHost, Tier, Trust, console};
 use crate::{App, Route};
@@ -125,22 +125,6 @@ impl PluginSourcesHost for App {
 
     fn plugin_id(&self, index: usize) -> &str {
         &self.plugins.list[index].manifest.id
-    }
-
-    fn effective_zoom(&self) -> f32 {
-        App::effective_zoom(self)
-    }
-
-    fn pending_trust_prompt(&self) -> Option<TrustPrompt<'_>> {
-        let plugin = self.plugins.list.iter().find(|p| {
-            matches!(p.life, Life::AwaitingTrust) && matches!(p.trust, Trust::Unknown { .. })
-        })?;
-        Some(TrustPrompt {
-            manifest: &plugin.manifest,
-            origin: &plugin.origin,
-            tier: plugin.tier,
-            provenance: plugin.half.provenance.borrow().clone(),
-        })
     }
 
     fn take_trust(&mut self, index: usize) -> Trust {

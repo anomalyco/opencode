@@ -17,9 +17,7 @@ use std::sync::Arc;
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::machines::Trust;
-use opencode_plugin_runtime::sources::Found;
-use opencode_plugin_runtime::sources::{Origin, Tier};
-use opencode_plugin_spec::Manifest;
+use opencode_plugin_runtime::sources::{Found, Tier};
 use rune::{Tx, Waker};
 use rune_psychoscript::LogLevel;
 use serde_json::Value;
@@ -57,14 +55,6 @@ impl Drop for WindowSidecarSync {
 /// Window-thread completion callback invoked after a durable trust-grant record commit finishes.
 pub(in crate::plugin_host::runtime) type TrustSaveCallback =
     Box<dyn FnOnce(&mut dyn PluginSourcesHost, &mut Tx, Result<(), String>) + Send>;
-
-/// Borrowed snapshot of the first plugin awaiting a one-time trust decision in this window.
-pub(in crate::plugin_host::runtime) struct TrustPrompt<'a> {
-    pub(in crate::plugin_host::runtime) manifest: &'a Manifest,
-    pub(in crate::plugin_host::runtime) origin: &'a Origin,
-    pub(in crate::plugin_host::runtime) tier: Tier,
-    pub(in crate::plugin_host::runtime) provenance: Option<String>,
-}
 
 /// Classification of an existing `Tier::Package` entry when deciding whether a coordinator
 /// snapshot replacement can skip cross-window teardown.
@@ -150,12 +140,6 @@ pub(in crate::plugin_host::runtime) trait PluginSourcesHost {
 
     /// Returns the tracked manifest `id` of plugin `index`.
     fn plugin_id(&self, index: usize) -> &str;
-
-    /// Effective interface zoom multiplier for sizing the trust modal.
-    fn effective_zoom(&self) -> f32;
-
-    /// The plugin whose prompt shows now: the first waiting one the user hasn't put off.
-    fn pending_trust_prompt(&self) -> Option<TrustPrompt<'_>>;
 
     /// Removes and returns plugin `index`'s `Trust` state, leaving `Trust::NotNeeded` in place.
     fn take_trust(&mut self, index: usize) -> Trust;
