@@ -170,6 +170,7 @@ pub(super) mod lazy {
 
     use opencode_i18n::t;
     use opencode_kit::servers::ServerKey;
+    use opencode_ui::palette::Elevate;
     use rune::lazy::{LazyError, LazyView};
     use rune::split::SplitError;
     use rune::{Cx, El, Key, KeyEvent, PointerPress, Tracked, Transition, Tx, Waker, col, el, row, text};
