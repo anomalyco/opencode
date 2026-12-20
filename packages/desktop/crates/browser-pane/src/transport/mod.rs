@@ -722,7 +722,7 @@ pub(crate) fn wire_stream(
                 push_cpu_paint(paint, &surfaces, &cpu_slots, #[cfg(target_os = "linux")] &mut frames, #[cfg(target_os = "linux")] &pools);
                 continue;
             }
-            let Ok(msg) = serde_json::from_slice::<EngineMsg>(line_bytes) else { continue };
+            let Ok(msg) = EngineMsg::from_json_slice(line_bytes) else { continue };
             answers.heard(&rx_link);
             #[cfg(target_os = "linux")]
             match msg {
