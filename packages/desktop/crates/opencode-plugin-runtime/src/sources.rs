@@ -12,7 +12,7 @@ use rune_sha::Sha256;
 mod memory;
 pub use memory::{from_files, record_key, secret_owner};
 
-use crate::catalogs::Catalogs;
+use crate::catalogs::{Catalogs, LazyCatalog};
 
 /// Where a plugin comes from, highest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,6 +62,7 @@ pub enum Origin {
         files: &'static [(&'static str, &'static str)],
         psbc: &'static [(&'static str, &'static [u8])],
         catalogs: &'static [u8],
+        lazy_catalog: Option<&'static LazyCatalog>,
     },
 }
 
@@ -175,11 +176,7 @@ pub fn read_embedded(
     Some(match parsed {
         Ok(manifest) => Found {
             manifest,
-            origin: Origin::Embedded {
-                files,
-                psbc,
-                catalogs,
-            },
+            origin: Origin::Embedded { files, psbc, catalogs, lazy_catalog: None },
             tier: Tier::Bundled,
             error: None,
             hash: None,
@@ -189,11 +186,7 @@ pub fn read_embedded(
         },
         Err(e) => Found {
             manifest: placeholder("embedded"),
-            origin: Origin::Embedded {
-                files,
-                psbc,
-                catalogs,
-            },
+            origin: Origin::Embedded { files, psbc, catalogs, lazy_catalog: None },
             tier: Tier::Bundled,
             error: Some(format!("plugin.toml: {e}")),
             hash: None,
@@ -391,7 +384,7 @@ impl Origin {
     /// `files`, each language parsed the first time a string is read in it.
     pub fn catalogs(&self, files: &[(String, String)]) -> Catalogs {
         match self {
-            Origin::Embedded { catalogs, .. } => Catalogs::Table(catalogs),
+            Origin::Embedded { .. } => self.own_catalogs(),
             Origin::Dir { .. } => Catalogs::folder(files),
         }
     }
@@ -399,6 +392,7 @@ impl Origin {
     /// Its message catalogs built directly from this origin without cloning its file list.
     pub fn own_catalogs(&self) -> Catalogs {
         match self {
+            Origin::Embedded { lazy_catalog: Some(lazy), .. } => Catalogs::Lazy(lazy),
             Origin::Embedded { catalogs, .. } => Catalogs::Table(catalogs),
             Origin::Dir { files, .. } => Catalogs::folder_shared(Arc::clone(files)),
         }

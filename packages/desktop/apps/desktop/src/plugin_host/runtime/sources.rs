@@ -200,7 +200,7 @@ fn mapped_catalog(id: &str, fallback: &'static [u8]) -> &'static [u8] {
     let slots = SLOTS.get_or_init(|| {
         (0..embedded::CATALOG_SIZES.len()).map(|_| OnceLock::new()).collect()
     });
-    *slots[idx].get_or_init(|| {
+    slots[idx].get_or_init(|| {
         crate::bundle::map(&format!("plugin-catalogs/{id}.bin"))
             .filter(|bytes| bytes.len() == expected_len)
             .unwrap_or(fallback)
@@ -209,25 +209,29 @@ fn mapped_catalog(id: &str, fallback: &'static [u8]) -> &'static [u8] {
 
 #[cfg(not(disk_builtins))]
 struct EmbeddedBuiltin {
-    #[cfg(bundle_assets)]
-    id: &'static str,
     manifest: opencode_plugin_spec::Manifest,
     files: &'static [(&'static str, &'static str)],
     psbc: &'static [(&'static str, &'static [u8])],
     catalogs: &'static [u8],
+    #[cfg(bundle_assets)]
+    lazy_catalog: Option<opencode_plugin_runtime::catalogs::LazyCatalog>,
     error: Option<String>,
 }
 
 #[cfg(not(disk_builtins))]
 impl EmbeddedBuiltin {
-    fn to_found(&self) -> Found {
-        #[cfg(bundle_assets)]
-        let catalogs = mapped_catalog(self.id, self.catalogs);
-        #[cfg(not(bundle_assets))]
-        let catalogs = self.catalogs;
+    fn to_found(&'static self) -> Found {
         Found {
             manifest: self.manifest.clone(),
-            origin: Origin::Embedded { files: self.files, psbc: self.psbc, catalogs },
+            origin: Origin::Embedded {
+                files: self.files,
+                psbc: self.psbc,
+                catalogs: self.catalogs,
+                #[cfg(bundle_assets)]
+                lazy_catalog: self.lazy_catalog.as_ref(),
+                #[cfg(not(bundle_assets))]
+                lazy_catalog: None,
+            },
             tier: Tier::Bundled,
             error: self.error.clone(),
             hash: None,
@@ -248,13 +252,21 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
                 #[cfg(not(bundle_assets))]
                 let _ = id;
                 let found = opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs)?;
+                #[cfg(bundle_assets)]
+                let lazy_catalog = embedded::CATALOG_SIZES.iter().any(|(name, _)| *name == id).then_some(
+                    opencode_plugin_runtime::catalogs::LazyCatalog {
+                        id,
+                        english: catalogs,
+                        load: mapped_catalog,
+                    },
+                );
                 Some(EmbeddedBuiltin {
-                    #[cfg(bundle_assets)]
-                    id,
                     manifest: found.manifest,
                     files,
                     psbc,
                     catalogs,
+                    #[cfg(bundle_assets)]
+                    lazy_catalog,
                     error: found.error,
                 })
             })

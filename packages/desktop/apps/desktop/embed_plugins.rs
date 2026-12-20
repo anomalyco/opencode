@@ -352,15 +352,32 @@ fn embed_js_plugins(
     }
 
     if let Some(beside) = catalog_beside.as_deref() {
-        for entry in std::fs::read_dir(beside).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(beside)
+            .unwrap_or_else(|e| panic!("read {}: {e}", beside.display()))
+        {
+            let entry = entry.unwrap_or_else(|e| panic!("read {}: {e}", beside.display()));
             if !written_catalogs.contains(&entry.file_name()) {
                 let path = entry.path();
-                if path.is_dir() {
-                    std::fs::remove_dir_all(path).ok();
+                let file_type = entry
+                    .file_type()
+                    .unwrap_or_else(|e| panic!("stat {}: {e}", path.display()));
+                if file_type.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                        .unwrap_or_else(|e| panic!("remove {}: {e}", path.display()));
                 } else {
-                    std::fs::remove_file(path).ok();
+                    std::fs::remove_file(&path)
+                        .unwrap_or_else(|e| panic!("remove {}: {e}", path.display()));
                 }
             }
+        }
+    } else if !wasm
+        && let Some(profile) = out.ancestors().nth(3)
+    {
+        let stale = profile.join("plugin-catalogs");
+        if let Err(e) = std::fs::remove_dir_all(&stale)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            panic!("remove {}: {e}", stale.display());
         }
     }
 
