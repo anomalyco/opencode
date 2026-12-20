@@ -6,7 +6,7 @@ use opencode_kit::model::ToolSummary;
 use rune_knobs::Knobs;
 
 use super::{
-    Call, Ctx, as_flat_execute, busy, chrome, codemode, console, execute, files, log, media,
+    Call, Ctx, as_flat_execute, busy, chrome, codemode, console, execute, files, lists, log, media,
     output_len, trigger_inner, websearch_has_urls,
 };
 use crate::TimelineHost;
@@ -138,7 +138,10 @@ pub(super) fn shows_body_inner(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, afte
             let opens = s.mcp_expandable(cx.session, sum, name, sum.repeat_count());
             display_open(s, cx, c, opens)
         }
-        _ => false,
+        _ => {
+            let has_content = lists::generic_has_content(c);
+            display_open(s, cx, c, has_content)
+        }
     }
 }
 

@@ -2504,6 +2504,7 @@
   "toast.storage.writeFailed.description": "Browser storage is full or unavailable, so settings and layout changes may be lost when you reload.",
   "toast.storage.writeFailed.title": "Some changes are not being saved",
   "ui.basicTool.called": "Called `{{tool}}`",
+  "ui.basicTool.output": "Output",
   "ui.commentCard.addComment": "Add comment",
   "ui.commentCard.editComment": "Edit comment",
   "ui.commentCard.quote": "Quote",
