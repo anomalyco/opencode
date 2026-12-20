@@ -561,8 +561,7 @@ mod lazy {
         if !r.hydrated() || r.has_pending_draft_debounce() || r.has_pending_route_draft_debounce() { return None; }
         if slot_ref(s).is_some_and(|st| st.phase.is_requested()) { return None; }
         let st = UNLOADED_PERSIST.get();
-        if st.side_deferred { return None; }
-        if let Some(due) = st.due { return (due.is_finite() && now < due - 1e-5).then_some(due - 1e-5); }
+        if st.side_deferred || st.due.is_some() { return None; }
         st.flushed.is_some().then_some(f64::INFINITY)
     }
 
