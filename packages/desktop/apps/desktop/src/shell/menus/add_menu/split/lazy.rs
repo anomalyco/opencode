@@ -27,7 +27,7 @@ use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, w
 const SURFACE_NAME: &str = "add menu";
 const RETRY_COOLDOWN_SECS: f64 = 15.0;
 const UNBLOCK_POLL_SECS: f64 = 0.25;
-const ADD_MENU_WAKE_KEY: WakeKey = WakeKey::new(0x6164_645f_6d65_6e75);
+pub(super) const ADD_MENU_WAKE_KEY: WakeKey = WakeKey::new(0x6164_645f_6d65_6e75);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -109,7 +109,7 @@ fn restore_phase_if_idle(st: &mut AddMenuSplit) {
     }
     st.lazy.explicit_request = false;
     st.lazy.wake_gate.disarm();
-    if !st.slot.is_loading() && !st.slot.is_waiting_retry() && st.phase.is_requested() {
+    if !st.slot.is_loading() && st.phase.is_requested() {
         st.phase = slot_failed_stale(&st.slot)
             .map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
     }
@@ -177,14 +177,20 @@ fn schedule_if_eligible(s: &App) {
 }
 
 fn cancel_wake_if_idle(s: &App, tx: Option<&mut Tx>) {
-    let Some(tx) = tx else { return };
     let idle = s
         .kernel
         .slots
         .try_untracked(&ADD_MENU_SPLIT)
         .is_none_or(|st| !st.lazy.has_replayable_pending());
-    if idle {
+    if !idle {
+        return;
+    }
+    if let Some(tx) = tx {
         tx.cancel_wake(ADD_MENU_WAKE_KEY);
+    } else {
+        // Callers without `&mut Tx` (such as `composer_mode`) queue one coalesced `poll` so the
+        // next `jobs.poll` turn cancels the shared `ADD_MENU_WAKE_KEY` on `Tx`.
+        schedule_poll_now(s);
     }
 }
 
@@ -447,7 +453,10 @@ fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) ->
         if st.lazy.has_replayable_pending() {
             changed |= drive_requested(st, tx);
             changed |= st.slot.poll(tx);
-        } else if st.slot.is_loading() || st.slot.value().is_some() || st.slot.is_failed() {
+        } else if (st.slot.is_loading() && !st.slot.is_waiting_retry())
+            || st.slot.value().is_some()
+            || st.slot.is_failed()
+        {
             changed |= st.slot.poll(tx);
         }
     }
@@ -546,18 +555,19 @@ fn replay_submit(s: &mut App, m: AddMenuModule, item: PendingSubmit, tx: &mut Tx
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let surface_clear = surface_is_clear(s);
-    let Some((needs_step, has_pending, drops)) =
+    let Some((needs_step, drops)) =
         s.kernel.slots.try_untracked(&ADD_MENU_SPLIT).map(|st| {
             let pending = st.lazy.has_replayable_pending();
+            let in_flight = st.slot.is_loading() && !st.slot.is_waiting_retry();
             let needs = (pending && (st.phase.is_requested() || st.slot.is_waiting_retry()))
-                || st.slot.is_loading()
+                || in_flight
                 || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
                 || (st.phase == LoadPhase::Initialized && pending && surface_clear);
             let flags = DropFlags {
                 open: st.lazy.pending_open.as_ref().is_some_and(|p| !p.is_valid(s)),
                 submit: st.lazy.pending_submit.as_ref().is_some_and(|p| !p.is_valid(s)),
             };
-            (needs, pending, flags)
+            (needs, flags)
         })
     else {
         return false;
@@ -576,11 +586,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             sync_wake_timer(s, tx);
             return changed;
         }
-        if has_pending {
-            sync_wake_timer(s, tx);
-        } else {
-            tx.cancel_wake(ADD_MENU_WAKE_KEY);
-        }
+        sync_wake_timer(s, tx);
         return false;
     }
     let step = step_slot(s, drops, surface_clear, tx);

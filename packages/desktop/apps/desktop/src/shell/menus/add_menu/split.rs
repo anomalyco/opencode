@@ -71,7 +71,7 @@ struct AddMenuSplit {
 impl Default for AddMenuSplit {
     fn default() -> Self {
         Self {
-            slot: slot(loader::load_add_menu_module),
+            slot: slot(loader::load_add_menu_module).with_wake_key(lazy::ADD_MENU_WAKE_KEY),
             lazy: lazy::State::default(),
             phase: LoadPhase::Idle,
         }

@@ -11,6 +11,7 @@ use rune::tracked::Paused;
 use rune::Tracked;
 
 use super::super::ADD_MENU;
+use crate::history::Place;
 use crate::restore::RESTORE;
 use crate::servers::runtime::{listed, same_peer_key, signed_out};
 use crate::settings::SETTINGS_SCREEN;
@@ -142,6 +143,29 @@ fn route_stamp(s: &App) -> (u64, u64) {
     (Tracked::id(&s.route), Tracked::version(&s.route))
 }
 
+fn nav_stamp(s: &App) -> (u64, u64) {
+    (Tracked::id(&s.nav), Tracked::version(&s.nav))
+}
+
+fn has_same_route_settings(
+    places: &[Place],
+    origin_idx: usize,
+    cur: usize,
+    route: &Route,
+    settings_open: bool,
+) -> bool {
+    let same_settings = |p: &Place| p.settings.is_some() && p.route == *route;
+    if settings_open {
+        return places.get(cur).is_some_and(same_settings)
+            || places.get(cur + 1).is_some_and(same_settings);
+    }
+    let (lo, hi) = (cur.min(origin_idx), cur.max(origin_idx));
+    places.get(cur + 1).is_some_and(same_settings)
+        || places.get(lo..=hi).is_some_and(|span| {
+            span.iter().any(same_settings) && span.iter().all(|p| p.route == *route)
+        })
+}
+
 fn current_parked_drafts_ver(s: &App) -> Option<u64> {
     s.kernel.slots.try_untracked(&RESTORE).map(|r| r.parked_drafts_version())
 }
@@ -198,6 +222,10 @@ pub(super) struct UiOrigin {
     route: Route,
     route_stamp: (u64, u64),
     nav_index: usize,
+    nav_stamp: (u64, u64),
+    home_open_ver: u64,
+    home_return_ver: u64,
+    started_in_settings: bool,
     draft_dir: Option<String>,
     session_dir: Option<String>,
     pending_gen: u64,
@@ -218,6 +246,10 @@ impl UiOrigin {
             route,
             route_stamp: route_stamp(s),
             nav_index: Tracked::untracked(&s.nav).index(),
+            nav_stamp: nav_stamp(s),
+            home_open_ver: Tracked::version(&s.gestures.home_open),
+            home_return_ver: Tracked::version(&s.gestures.home_return_tab),
+            started_in_settings: is_settings_open(s),
             draft_dir: active_draft_dir(s),
             session_dir: active_session_dir(s),
             pending_gen: current_pending_gen(s),
@@ -247,18 +279,55 @@ impl UiOrigin {
             && span.iter().all(|place| place.route == self.route)
     }
 
+    fn route_stamp_matches(&self, s: &App, settings_open: bool) -> bool {
+        let (cur_id, cur_ver) = route_stamp(s);
+        if cur_id != self.route_stamp.0 {
+            return false;
+        }
+        let route_delta = cur_ver.wrapping_sub(self.route_stamp.1);
+        if route_delta == 0 {
+            return true;
+        }
+        // `shell/nav/history.rs::navigate` unconditionally reassigns `*self.route = route` for
+        // `Route::Draft` (even when unchanged on `Settings -> Back`), bumping `s.route`'s version
+        // without changing the draft. Permit that only when `History` stepped across a same-route
+        // Settings entry within the observed traversal budget and neither `home_open` nor
+        // `home_return_tab` changed (still rejecting `Home -> return` and `Session` hops).
+        if !matches!(self.route, Route::Draft(_))
+            || Tracked::version(&s.gestures.home_open) != self.home_open_ver
+            || Tracked::version(&s.gestures.home_return_tab) != self.home_return_ver
+        {
+            return false;
+        }
+        let (nav_id, nav_ver) = nav_stamp(s);
+        if nav_id != self.nav_stamp.0 {
+            return false;
+        }
+        let nav_delta = nav_ver.wrapping_sub(self.nav_stamp.1);
+        let back_budget =
+            if self.started_in_settings { nav_delta.div_ceil(2) } else { nav_delta / 2 };
+        if route_delta > back_budget {
+            return false;
+        }
+        let nav = Tracked::untracked(&s.nav);
+        let places = nav.places();
+        has_same_route_settings(&places, self.nav_index, nav.index(), &self.route, settings_open)
+    }
+
     pub(super) fn matches(&self, s: &App) -> bool {
-        // `route_stamp` rejects `Home -> return` and same-route round-trips even when `History`
-        // preserves `nav_index`; `parked_drafts_ver` / `shown_draft` catch normal-mode draft swaps
-        // where `restore::swap_composer_mode_draft` skips `AddMenu::swap_draft`.
+        let settings_open = is_settings_open(s);
+        // `route_stamp_matches` rejects `Home -> return` and same-route round-trips even when
+        // `History` preserves `nav_index`, while allowing `Draft -> Settings -> Back` where
+        // `navigate` reassigns the unchanged draft route; `parked_drafts_ver` / `shown_draft`
+        // catch normal-mode draft swaps where `restore::swap_composer_mode_draft` skips
+        // `AddMenu::swap_draft`.
         if current_pending_gen(s) != self.pending_gen
-            || route_stamp(s) != self.route_stamp
+            || !self.route_stamp_matches(s, settings_open)
             || current_parked_drafts_ver(s) != self.parked_drafts_ver
             || !shown_draft_matches(s, self.shown_draft.as_deref())
         {
             return false;
         }
-        let settings_open = is_settings_open(s);
         let server_ok = if settings_open {
             self.server.matches_shallow(s)
         } else {
