@@ -600,5 +600,5 @@ fn prompt_dir(t: &Transcript, mi: usize) -> Option<rune::Direction> {
     let Message::User { text, .. } = t.messages.get(idx)? else {
         return None;
     };
-    text.with_str(rune::Direction::of)
+    text.with_str(rune_kit::markdown::prose_dir)
 }
