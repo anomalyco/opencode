@@ -550,6 +550,9 @@ fn code_card_overflows(
     };
     let border_side = (0.5 * s + 1.0 / 64.0).floor().max(1.0) / s;
     let needed = widest + 24.0 + 2.0 * border_side;
+    if frame == "q-details-wrap" {
+        return rune::memo::layout_with(frame, move |r| r[2] > 0.0 && r[2] < needed).unwrap_or(false);
+    }
     let max_w = content_w().max(0.0);
     let side_pad = sides();
     let pred = move |r: [f32; 4]| (r[2] - side_pad).clamp(0.0, max_w) < needed;

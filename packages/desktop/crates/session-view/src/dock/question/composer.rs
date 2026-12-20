@@ -135,7 +135,7 @@ mod face_ops {
         fn busy(&self, f: &Form) -> bool;
         fn active_option(&self, f: &Form, tab: usize, n: usize, editing_here: bool) -> Option<usize>;
         fn header_tint(&self, form_id: &str, live: bool) -> bool;
-        fn markdown_view(&self, p: &Pal, text: &str) -> El;
+        fn markdown_view(&self, p: &Pal, scope: &str, width: f32, text: &str) -> El;
         fn problem(&self, f: &Form, tab: usize) -> Option<Problem>;
         fn header(&self, p: &Pal, a: HeaderArgs<'_>) -> El;
         fn attach_answers_key(&self, answers: El, bound: &Rc<BoundRequest>) -> El;
@@ -162,7 +162,14 @@ mod face_ops {
             active_option_ops(self, f, tab, n, editing_here)
         }
         fn header_tint(&self, form_id: &str, live: bool) -> bool { composer_fold::header_tint(self, form_id, live) }
-        fn markdown_view(&self, p: &Pal, text: &str) -> El { crate::timeline::parts::markdown_view::<S>(p, text, 1.0, false) }
+        fn markdown_view(&self, p: &Pal, scope: &str, width: f32, text: &str) -> El {
+            crate::style::markdown_styled_wrap_scanned::<S>(
+                p, text, 1.0, false, true, crate::style::markdown_style(p, p.text, width), &[],
+                crate::copied::shared(self), || None, || None, &[], None, None,
+                crate::style::CodeWrap::of(self, scope).with_overflow_frame(Some(Rc::from("q-details-wrap"))),
+                None, None, 0,
+            )
+        }
         fn problem(&self, f: &Form, tab: usize) -> Option<Problem> { problem(self, f, tab) }
         fn header(&self, p: &Pal, a: HeaderArgs<'_>) -> El {
             composer_fold::header(self, p, a.f, a.bound, a.tab, a.details, a.minimized, a.live)
@@ -239,7 +246,9 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
 
     let text_of = field_prompt(field);
     let markdown_el = prompt_has_markdown(minimized, text_of).then(|| {
-        readable(p, col().key("q-text").w_full().child(s.markdown_view(p, text_of)))
+        let scope = format!("q-{}-md-{tab}", f.id);
+        let width = composer_fold::prompt_width(f.fields.len(), minimized);
+        readable(p, col().key("q-text").w_full().child(s.markdown_view(p, &scope, width, text_of)))
     });
     let checked = (!minimized).then(|| s.dock().state.for_form(&f.id).and_then(|a| a.checked)).flatten();
     let prob = (checked == Some(tab)).then(|| s.problem(f, tab)).flatten();
