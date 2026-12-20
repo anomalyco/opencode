@@ -165,8 +165,13 @@ fn force_set_f32(slot: &rune::Live<f32>, value: f32) {
 /// Launches any slot still in `Arming` once its seeding frame has finished latching, preventing
 /// strands when `on_layout_any` is suppressed by `Feedback::Quiet` or an unchanged rect.
 pub(crate) fn arm_pending_slots(host: &dyn PanelsHost, tx: &mut Tx) {
-    let live = &host.side_untracked().live_size;
     let frame = tx.frame_id();
+    // Hidden/covered `poll_alone` runs outside an outer frame (`frame == 0`); skip mutating
+    // arming state or re-arming `Duration::ZERO` wakes until a real outer frame runs.
+    if frame == 0 {
+        return;
+    }
+    let live = &host.side_untracked().live_size;
     let mut wake = false;
     for (motion, slot) in [
         (&live.side_motion, &live.side_slot_w),

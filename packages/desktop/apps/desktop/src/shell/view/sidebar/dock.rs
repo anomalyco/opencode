@@ -155,12 +155,17 @@ pub(crate) fn end_poll(s: &App, tx: &mut Tx) {
             tx.animated();
         }
         Phase::Arming(mut f) => {
+            let frame = tx.frame_id();
+            // Hidden/covered `poll_alone` runs outside an outer frame (`frame == 0`); skip
+            // mutating arming state or re-arming `Duration::ZERO` wakes until a real frame runs.
+            if frame == 0 {
+                return;
+            }
             if !can_animate(s) {
                 lv.dock.cancel();
                 return;
             }
             tx.animated();
-            let frame = tx.frame_id();
             if f.seeded && frame != lv.dock.seeded_frame.get() {
                 arm_now(s, f.token, Pose::new(f.w, f.open));
             } else {
