@@ -498,7 +498,9 @@ mod view_ops {
             menu::on_image::<S>(draggable::<S>(thumb, dragged.clone()), dragged, message)
         }
         fn wire_open(&self, thumb: El, id: String, strip: Strip, image: Image) -> El {
+            let retain = strip.files.get(strip.at).and_then(|f| <S as TimelineHost>::media_store(self).retain_pin(f));
             thumb.on_press(move |s: &mut S, tx: &mut Tx| {
+                let _ = &retain;
                 let reply = reply_strip(s, &id);
                 let v = build_attachment_viewing(<S as TimelineHost>::media_store(s), &id, &strip, &image, reply);
                 open(s, v, tx);

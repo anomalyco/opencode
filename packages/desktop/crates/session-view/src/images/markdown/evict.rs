@@ -25,6 +25,7 @@ pub(super) enum EvictProtection {
     None,
     MountedBytesOnly,
     FrameAndMountedBytes,
+    FrameAndMounted,
 }
 
 impl MdStore {
@@ -180,13 +181,18 @@ impl MdStore {
             (usize::MAX, usize::MAX)
         };
         let pin_src = pin.and_then(|(dir, src)| image_source(dir, src));
-        self.trim_with_global(
+        let protection = if protect_frame {
+            EvictProtection::FrameAndMountedBytes
+        } else {
+            EvictProtection::None
+        };
+        self.trim_with_global_protected(
             pixel_budget,
             local,
             pin_src.as_ref().map(SourceCow::as_key),
             global_px,
             global,
-            protect_frame,
+            protection,
             pixel_scope,
             native,
         );
@@ -209,13 +215,15 @@ impl MdStore {
         // Never drop encoded bytes from an Active peer (memoized TurnText rows skip `get()`).
         let bytes_target = if parked { before_bytes.saturating_sub(byte_excess) } else { usize::MAX };
         let cur_frame = self.clock.protect_frame();
+        let active = cur_frame.is_some();
         let (after_px, after_bytes, trim) = trim_slots(
             &mut slots,
             before_px.saturating_sub(px_excess),
             bytes_target,
             None,
             cur_frame,
-            cur_frame.is_some(),
+            active,
+            active,
             if parked { 0 } else { 16 },
         );
         if trim.should_bump(parked) {
@@ -236,10 +244,12 @@ impl MdStore {
         pixel_scope: PeerScope,
         is_rest: bool,
     ) -> bool {
-        let protection = if protect_frame {
-            EvictProtection::FrameAndMountedBytes
-        } else {
+        let protection = if !protect_frame {
             EvictProtection::None
+        } else if !is_rest && pixel_budget > 0 {
+            EvictProtection::FrameAndMounted
+        } else {
+            EvictProtection::FrameAndMountedBytes
         };
         self.trim_with_global_protected(
             pixel_budget,
@@ -267,12 +277,16 @@ impl MdStore {
     ) -> bool {
         let _ = self.land_no_trim();
         let parked = self.clock.is_parked();
-        let (cur_frame, protect_live) = match protection {
-            EvictProtection::None => (None, false),
-            EvictProtection::MountedBytesOnly => (None, !parked),
+        let (cur_frame, protect_live, protect_live_pixels) = match protection {
+            EvictProtection::None => (None, false, false),
+            EvictProtection::MountedBytesOnly => (None, !parked, false),
             EvictProtection::FrameAndMountedBytes => {
                 let frame = self.clock.protect_frame();
-                (frame, frame.is_some())
+                (frame, frame.is_some(), false)
+            }
+            EvictProtection::FrameAndMounted => {
+                let frame = self.clock.protect_frame();
+                (frame, frame.is_some(), frame.is_some())
             }
         };
         let floor = if parked { 0 } else { 16 };
@@ -283,6 +297,7 @@ impl MdStore {
             pin,
             cur_frame,
             protect_live,
+            protect_live_pixels,
             floor,
         );
         let (px_ex, byte_ex) = budget::markdown_excess(self.id, self_px, self_bytes, global_px, global_bytes, pixel_scope);
@@ -296,6 +311,7 @@ impl MdStore {
                     pin,
                     cur_frame,
                     protect_live,
+                    false,
                     0,
                 );
                 trim = trim.merge(t2);
@@ -313,6 +329,7 @@ impl MdStore {
                         pin,
                         cur_frame,
                         protect_live,
+                        protect_live_pixels,
                         floor,
                     );
                     trim = trim.merge(t2);
@@ -345,6 +362,7 @@ fn slot_totals(slots: &FxHashMap<Source, Slot>, export: bool) -> (usize, usize) 
     (pixels, bytes_total)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trim_slots(
     slots: &mut FxHashMap<Source, Slot>,
     pixel_budget: usize,
@@ -352,6 +370,7 @@ fn trim_slots(
     pin: Option<SourceRef<'_>>,
     cur_frame: Option<u64>,
     protect_live: bool,
+    protect_live_pixels: bool,
     shrink_floor: usize,
 ) -> (usize, usize, TrimOutcome) {
     let (mut pixels, mut bytes_total) = slot_totals(slots, false);
@@ -362,9 +381,10 @@ fn trim_slots(
         let victim = slots
             .iter()
             .filter_map(|(k, s)| match s {
-                Slot::Decoding { last_used, last_frame, image, .. }
+                Slot::Decoding { last_used, last_frame, image, live, .. }
                     if pin != Some(k.as_key())
                         && !is_recent_frame(*last_frame, cur_frame)
+                        && !(protect_live_pixels && Arc::strong_count(live) > 1)
                         && (reload > reload_limit && s.reload_charge() > 0
                             || pixels > pixel_budget
                                 && (s.reload_charge() == 0 || !image.is_ready() || image.decoded_bytes() > 0)) =>

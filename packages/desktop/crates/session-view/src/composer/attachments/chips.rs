@@ -14,6 +14,8 @@ use crate::user_parts::{CARD_SUBTITLE, CARD_TITLE};
 const THUMB: (f32, f32) = (78.0, 52.0);
 
 mod ops {
+    use std::sync::Arc;
+
     use opencode_kit::model::Attachment;
     use opencode_kit::prompt::PathAttachment;
     use rune::{El, Image};
@@ -44,7 +46,7 @@ mod ops {
         fn media_store(&self) -> &MediaStore;
         fn smooth_timeline(&self) -> bool;
         fn reduced_motion(&self) -> bool;
-        fn with_alt_mention(&self, target: El, alt_held: bool, att_key: &str) -> El;
+        fn with_alt_mention(&self, target: El, alt_held: bool, att_key: &str, retain: Option<Arc<()>>) -> El;
         fn open_image(&self, thumb: El, held: El, strip: Strip, img: Image) -> El;
         fn remove_btn(&self, p: &Pal, name: &str, w: f32, kind: RemoveKind) -> El;
     }
@@ -65,7 +67,7 @@ mod ops {
         fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
         fn smooth_timeline(&self) -> bool { <S as TimelineHost>::smooth_timeline(self) }
         fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
-        fn with_alt_mention(&self, target: El, alt_held: bool, att_key: &str) -> El { with_alt_mention::<S>(target, alt_held, att_key) }
+        fn with_alt_mention(&self, target: El, alt_held: bool, att_key: &str, retain: Option<Arc<()>>) -> El { with_alt_mention::<S>(target, alt_held, att_key, retain) }
         fn open_image(&self, thumb: El, held: El, strip: Strip, img: Image) -> El { opens(self, thumb, held, strip, img, None) }
         fn remove_btn(&self, p: &Pal, name: &str, w: f32, kind: RemoveKind) -> El {
             remove_button(p, name, w, move |s: &mut S| match &kind {
@@ -128,7 +130,7 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
                     thumb = thumb.child(el().key("thumb-ring").absolute(0.0, 0.0).size(THUMB.0, THUMB.1).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert().a11y_hidden());
                 }
                 let inner = if alt_held {
-                    s.with_alt_mention(thumb, true, &att_key)
+                    s.with_alt_mention(thumb, true, &att_key, store.retain_pin(f))
                 } else {
                     let held = el().key("held").size(THUMB.0, THUMB.1);
                     s.open_image(thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img)
@@ -139,7 +141,7 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
             _ => {
                 let face = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
                 let face = if f.is_image() { face } else { queue_card(face, &att_key) };
-                (160.0, s.with_alt_mention(face, alt_held, &att_key))
+                (160.0, s.with_alt_mention(face, alt_held, &att_key, None))
             }
         };
         let remove = s.remove_btn(p, &f.name, w, ops::RemoveKind::Attachment(id.clone()));
@@ -150,7 +152,7 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
         let active = active_att.as_deref() == Some(att_key.as_str());
         let remove = s.remove_btn(p, &f.name, 160.0, ops::RemoveKind::Path(f.path.clone()));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-        let body = s.with_alt_mention(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key);
+        let body = s.with_alt_mention(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key, None);
         r = r.child(attachment_chip(format!("path-{}", f.path), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).
@@ -253,12 +255,13 @@ fn thumb_flight(att_epoch: u64, id: &str) -> El {
         .matched_motion(opencode_ui::roll::SLIDE)
 }
 
-fn with_alt_mention<S: ComposerHost>(el: El, alt_held: bool, att_key: &str) -> El {
+fn with_alt_mention<S: ComposerHost>(el: El, alt_held: bool, att_key: &str, retain: Option<std::sync::Arc<()>>) -> El {
     if !alt_held {
         return el;
     }
     let mk = att_key.to_owned();
     el.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
+        let _ = &retain;
         s.composer_mention_attachment(&mk, tx);
     })
 }
