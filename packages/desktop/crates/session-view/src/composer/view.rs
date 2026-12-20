@@ -673,7 +673,7 @@ pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
                         return finish_prompt_pad(s, &p, prep);
                     }
                     let ver = prompt_pad_version(s, &p, &prep);
-                    rune::region_with("editor-pad-inner", ver, || finish_prompt_pad(s, &p, prep))
+                    rune::region_with("editor-pad", ver, || finish_prompt_pad(s, &p, prep))
                 })
         },
         move |s, p, scope, shell| match submit_region {

@@ -320,7 +320,7 @@ pub fn build() -> Kernel<App> {
     // to preserve existing key order (mutually exclusive in practice; swallows all keys while open).
     b.register_overlay(
         pal_overlay!(crate::view::move_recovery::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::view::move_recovery::view(s, &p, cx))
-            .with_is_open(|s| s.location.recovery.is_some()).with_key(crate::view::move_recovery::key)
+            .with_is_open(crate::view::move_recovery::is_open).with_key(crate::view::move_recovery::key)
             .after_key(crate::mcp::OVERLAY_ID)
             .with_dismiss(crate::view::move_recovery::keep),
     );
