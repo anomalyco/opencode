@@ -172,14 +172,8 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         // When the Files tree becomes visible again, retry failed loads or run a throttled refresh.
         let side_open = host.side_open();
         let active_tab = host.active_file_tab();
-        let tree_owned = (!side_open || matches!(&active_tab, Some((_, Some(_)))))
-            .then(|| host.files_tree_shown_session())
-            .flatten();
-        let tree_shown: Option<&str> = match (side_open, &active_tab) {
-            (true, None) => None,
-            (true, Some((sid, None))) => Some(sid.as_str()),
-            _ => tree_owned.as_deref(),
-        };
+        let tree_owned = host.files_tree_shown_session();
+        let tree_shown = tree_owned.as_deref();
         // `shown_tree` holds `None` when hidden, `Some((sid, Some(DirKey)))` when bound to a live
         // `(server, directory)` or fixture root, and `Some((sid, None))` when visible without a
         // reachable binding so `vis_quiet` settles until `visibility_stamp` observes a change.

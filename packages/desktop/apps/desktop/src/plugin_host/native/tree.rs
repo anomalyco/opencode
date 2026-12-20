@@ -484,7 +484,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 
 pub(crate) fn expand_workspace_impl(s: &mut App, sid: &str, path: &str, open: bool) {
     if s.kernel.slots.get(&crate::files::FILES).sessions.get(sid).is_some_and(|w| w.expanded_dirs.contains(path)) != open {
-        s.toggle_workspace_dir(path);
+        crate::files::ops::toggle_workspace_dir_in(s, sid, path);
     }
 }
 
@@ -531,6 +531,7 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
     let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
+    super::files::queue_tree_load_if_needed(app, sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);
     }
