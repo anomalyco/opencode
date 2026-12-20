@@ -84,6 +84,13 @@ thread_local! {
 
 /// Clears cached command-slot metrics and releases table capacity on rest.
 pub(super) fn clear_on_rest() {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { clear_on_rest_impl() }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::clear_on_rest() }
+}
+
+fn clear_on_rest_impl() {
     let _ = LAST_SLOT
         .try_with(|c| {
             if let Ok(mut m) = c.try_borrow_mut() {
@@ -98,6 +105,13 @@ pub(super) fn clear_on_rest() {
 
 /// Approximate UI-thread heap bytes retained in `LAST_SLOT`.
 pub(super) fn cache_bytes() -> usize {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { cache_bytes_impl() }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::cache_bytes() }
+}
+
+fn cache_bytes_impl() -> usize {
     LAST_SLOT
         .try_with(|c| {
             c.try_borrow().map_or(0, |m| {
@@ -166,7 +180,7 @@ fn write_entry(id: &str, entry: SlotEntry) {
     let _ = LAST_SLOT_REST_HOOK
         .try_with(|done| {
             if !done.replace(true) {
-                rune::register_thread_rest_hook(clear_on_rest);
+                rune::register_thread_rest_hook(clear_on_rest_impl);
             }
         })
         .is_ok();
@@ -191,6 +205,13 @@ fn write_entry(id: &str, entry: SlotEntry) {
 /// testing either for a miss). While `timeline-estimate-width` is active, keeps both rects warm
 /// without tracking subpixel geometry changes and reuses the last measured placement.
 pub(super) fn measure(id: &str, area_key: &str, exact_when_held: bool) -> Option<SlotLayout> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { measure_impl(id, area_key, exact_when_held) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::measure(id, area_key, exact_when_held) }
+}
+
+fn measure_impl(id: &str, area_key: &str, exact_when_held: bool) -> Option<SlotLayout> {
     let env = current_env();
     if crate::timeline::held_width().is_some() {
         if let Some(cached) = read_entry(id, env) {
@@ -214,4 +235,55 @@ pub(super) fn measure(id: &str, area_key: &str, exact_when_held: bool) -> Option
     let metrics = SlotMetrics::from_rects(slot?, area?)?;
     write_entry(id, SlotEntry { env, metrics });
     Some(metrics.into_layout(true))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::cell::Cell;
+
+    use super::{SlotLayout, cache_bytes_impl, clear_on_rest_impl, measure_impl};
+    use crate::diagram::DetailsSplitBridge;
+    use crate::tools::log;
+
+    #[derive(Clone, Copy)]
+    struct SlotHooks {
+        clear_on_rest: fn(),
+        cache_bytes: fn() -> usize,
+        measure: fn(&str, &str, bool) -> Option<SlotLayout>,
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<SlotHooks>> = const { Cell::new(None) };
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn console_logs_install_slot() {
+            HOOKS.set(Some(SlotHooks {
+                clear_on_rest: clear_on_rest_impl,
+                cache_bytes: cache_bytes_impl,
+                measure: measure_impl,
+            }));
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear_on_rest() {
+        if let Some(h) = HOOKS.get() {
+            (h.clear_on_rest)();
+        }
+    }
+
+    #[inline]
+    pub(super) fn cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.cache_bytes)())
+    }
+
+    pub(super) fn measure(id: &str, area_key: &str, exact_when_held: bool) -> Option<SlotLayout> {
+        if let Some(h) = HOOKS.get() {
+            return (h.measure)(id, area_key, exact_when_held);
+        }
+        log::split_bridge::defer_load_for_key(log::split_bridge::hash_key(b'm', "", id));
+        None
+    }
 }

@@ -11,6 +11,8 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod console_logs_split;
 pub(crate) mod split;
 
 use std::borrow::Cow;
@@ -303,6 +305,8 @@ impl Feature<App> for FindFeature {
             rune::split::set_stale_build_waker(w.clone());
             split::set_waker(s, w);
         });
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        builder.add_setup("console_logs.waker", console_logs_split::setup_waker);
         // Scheduled outside `find.poll` because `find.poll` carries `SKIP_FIND_IDLE | SKIP_DRAG`
         // while `FIND` is still `State::Closed` during chunk download; `O(1)` untracked exit when idle.
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
