@@ -150,7 +150,7 @@ pub(super) fn gate_key(
         tabs_ver,
         sessions_ver: crate::session_cost::sessions_structural_version(s),
         session_states_ver: cell_ver(&s.services.session_states),
-        projects_ver: cell_ver(&s.projects),
+        projects_ver: crate::session_cost::projects_structural_version(s),
         new_worktree_ver: slot_ver(s, &crate::new_worktree::NEW_WORKTREE),
         sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         checkout_ver: cell_ver(s.checkout.tracked()),
