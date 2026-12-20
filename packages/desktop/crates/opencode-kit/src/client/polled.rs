@@ -106,6 +106,16 @@ impl PollSource for SseTransport {
     }
 }
 
+impl sealed::Sealed for Arc<TcpStream> {}
+
+impl PollSource for Arc<TcpStream> {
+    type Source = TcpStream;
+
+    fn poll_source(&self) -> &Self::Source {
+        self
+    }
+}
+
 /// A WebSocket registered in a shared [`Poller`].
 pub(crate) type PolledWebSocket = PolledSocket<WebSocket<MaybeTlsStream<TcpStream>>, Arc<Poller>>;
 
@@ -131,11 +141,12 @@ impl<T: PollSource, P: Borrow<Poller>> PolledSocket<T, P> {
         for<'a> &'a T::Source: AsRawSource,
     {
         // SAFETY: `PollSource` is sealed to types with a stable OS handle
-        // (`WebSocket<MaybeTlsStream<TcpStream>>` and `SseTransport`). On `Ok(())`, `poller` and
-        // `inner` move into `Self`, which withholds `&mut T` while `self.poller` is `Some` and
-        // calls `poller.delete(inner.poll_source())` in `Drop` (before `self.inner` drops) or in
-        // `delete()`/`deregister_mut()`. If `Self` is leaked via `mem::forget`, `inner` is leaked
-        // with it and never dropped. On `Err`, nothing was registered in `poller`.
+        // (`WebSocket<MaybeTlsStream<TcpStream>>`, `SseTransport`, and `Arc<TcpStream>`). On
+        // `Ok(())`, `poller` and `inner` move into `Self`, which withholds `&mut T` while
+        // `self.poller` is `Some` and calls `poller.delete(inner.poll_source())` in `Drop` (before
+        // `self.inner` drops) or in `delete()`/`deregister_mut()`. If `Self` is leaked via
+        // `mem::forget`, `inner` is leaked with it (keeping any `Arc<TcpStream>` refcount >= 1)
+        // and never dropped. On `Err`, nothing was registered in `poller`.
         #[allow(unsafe_code)]
         let res = unsafe { poller.borrow().add(inner.poll_source(), interest) };
         match res {
