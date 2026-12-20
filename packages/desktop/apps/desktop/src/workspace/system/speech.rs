@@ -569,7 +569,7 @@ fn replay_loading_events(app: &mut App) {
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode
         && matches!(l.turn, Turn::Idle)
         && let Some(viewed) = l.viewed.as_deref()
-        && loading.iter().find(|e| e.sid == viewed).is_some_and(|e| !matches!(e.ty, "session.execution.started" | "session.text.ended"))
+        && loading.iter().find(|e| e.sid == viewed && e.ty != "session.text.ended").is_some_and(|e| e.ty != "session.execution.started")
     {
         l.turn = Turn::Working { session: viewed.to_owned(), said: None, tools: Vec::new() };
     }

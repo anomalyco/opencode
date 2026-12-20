@@ -176,7 +176,7 @@ pub(crate) mod lazy {
         pub(crate) fn capture_active(s: &App) -> Self { Self { key: s.checkout.active_untracked().clone(), token: s.server_jobs_token() } }
         fn capture_for(s: &mut App, key: &ServerKey) -> Option<Self> {
             let token = if *s.checkout.active_untracked() == *key { Some(s.server_jobs_token()) }
-                else { crate::servers::runtime::with_server_no_snap(s, key, App::server_jobs_token) }?;
+                else { crate::servers::runtime::with_server_no_snap(s, key, |app| app.server_jobs_token()) }?;
             token.upgrade()?;
             Some(Self { key: key.clone(), token })
         }
@@ -244,7 +244,7 @@ pub(crate) mod lazy {
     pub(crate) enum PendingSnooze {
         Snooze { origin: TabOrigin, until_ms: i64 },
         RunMenu { origin: TabOrigin, id: &'static str },
-        Wake { uid: String, server: Option<ServerStamp>, how: How },
+        Wake { uid: String, server: ServerStamp, how: How },
     }
 
     struct PendingBatch { restore: Option<Arc<str>>, actions: VecDeque<PendingSnooze>, forgets: VecDeque<(ServerKey, Vec<String>)> }
@@ -450,7 +450,7 @@ pub(crate) mod lazy {
                 PendingSnooze::Snooze { origin, until_ms } => { if enabled && origin.still_open(s) { (module.snooze_tab)(s, &origin.uid, until_ms, tx); } }
                 PendingSnooze::RunMenu { origin, id } => { if enabled && origin.still_open(s) { let _handled = (module.snooze_run_menu)(s, &origin.uid, id, tx); } }
                 PendingSnooze::Wake { uid, server, how } => {
-                    if server.as_ref().is_none_or(|st| snooze::has_away_uid_on(s, &uid, &st.key) && st.with_live(s, |_| ()).is_some()) {
+                    if snooze::has_away_uid_on(s, &uid, &server.key) && server.with_live(s, |_| ()).is_some() {
                         (module.snooze_wake)(s, &uid, how, tx);
                     }
                 }
@@ -753,18 +753,19 @@ pub(crate) mod lazy {
     pub(crate) fn enqueue_snooze_wake(s: &mut App, uid: String, how: How, tx: &mut Tx) {
         let server = if let Some(key) = snooze::find_away_server(s, &uid) {
             let Some(stamp) = ServerStamp::capture_for(s, &key) else { return };
-            Some(stamp)
-        } else {
-            let queued = slot_ref(s).and_then(|st| {
-                st.lazy.pending_snooze.iter().rev().find_map(|act| match act {
-                    PendingSnooze::Snooze { origin, .. } | PendingSnooze::RunMenu { origin, .. } if origin.uid == uid => {
-                        Some(origin.server.clone())
-                    }
-                    _ => None,
-                })
-            });
-            if queued.is_none() && slot_ref(s).is_none_or(|st| st.lazy.pending_restore.is_none()) { return; }
+            stamp
+        } else if let Some(queued) = slot_ref(s).and_then(|st| {
+            st.lazy.pending_snooze.iter().rev().find_map(|act| match act {
+                PendingSnooze::Snooze { origin, .. } | PendingSnooze::RunMenu { origin, .. } if origin.uid == uid => Some(origin.server.clone()),
+                _ => None,
+            })
+        }) {
             queued
+        } else {
+            if slot_ref(s).is_none_or(|st| st.lazy.pending_restore.is_none()) { return; }
+            let active = s.checkout.active_untracked().clone();
+            let Some(stamp) = ServerStamp::capture_for(s, &active) else { return };
+            stamp
         };
         enqueue_snooze(s, PendingSnooze::Wake { uid, server, how }, tx);
     }
