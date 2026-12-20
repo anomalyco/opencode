@@ -659,14 +659,18 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
     };
     let cw = ctx_changed.then(|| rune::Tracked::untracked(&app.context_windows));
     let srv = inputs.server.as_str();
-    let cache_running = edited_ids.len().saturating_add(cw.map_or(0, |cw| {
-        entry.open_windows.len().saturating_add(cw.server_ids(srv).take(2).count())
-    })) > 1;
+    let mut queries = edited_ids.len();
+    if queries < 2 && let Some(cw) = cw {
+        queries += cw.server_ids(srv).take(2 - queries).count();
+        if queries < 2 {
+            queries += entry.open_windows.iter().filter(|rid| !cw.contains(srv, rid.as_str())).take(2 - queries).count();
+        }
+    }
     let mut scratch = SweepScratch {
         sessions: sessions_untracked,
         session_ids: None,
         running: None,
-        cache_running,
+        cache_running: queries > 1,
     };
     for id in edited_ids {
         if !refresh_sweep_row(entry, app, &mut scratch, id, false) {
