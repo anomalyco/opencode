@@ -27,10 +27,10 @@ use syntax::{
     table_margin, table_pair_matches,
 };
 
-use super::row_height::{FLAG_MATH, TextScan};
+use super::row_height::{FLAG_DISPLAY_MATH, FLAG_MATH, TextScan};
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{CodeWrap, MarkdownHints, SplitMarkdownOpts, reply_heading_offset_split};
+use crate::style::{CodeWrap, MarkdownHints, SplitMarkdownOpts, reply_heading_offset_split_keyed};
 use crate::table_fmt::{StreamRole, TableCacheKey};
 
 /// Minimum settled prefix byte length before splitting pays for a dedicated memo boundary.
@@ -564,14 +564,19 @@ pub(super) fn try_render_split<S: TimelineHost>(
     // Rune derives FenceId.offset from the start of the supplied document. Moving a
     // diagram from md-tail to md-prefix and then the full body would change both
     // that offset and its scroll parent. Let Rune memoize the original blocks instead.
-    if scan.is_some_and(|sc| sc.has(FLAG_MATH) || sc.has(super::row_height::FLAG_MERMAID))
+    // Bail upfront only on display math; when only `FLAG_MATH` is set (for example `$` or `\(`
+    // inside a fenced code block, or the word `math`/`latex` next to a plain fence), run the line
+    // scanner with `MathGuard::Any` so fenced code stays split while `$`/`\(` outside fences still
+    // fall back to single-pass and keep `rune_kit::math::collect` intact.
+    if scan.is_some_and(|sc| sc.has(FLAG_DISPLAY_MATH) || sc.has(super::row_height::FLAG_MERMAID))
         || (scan.is_none() && crate::style::may_have_mermaid_diagram(src))
         || S::rewrite_markdown(src).is_some()
     { return None; }
     let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
+    let math_guard = if scan.is_none_or(|sc| sc.has(FLAG_MATH)) { MathGuard::Any } else { MathGuard::None };
     let info = super::row_height::with_reply(epoch, src.len(), |reply| {
         if reply.single_line(src.len()) { return None; }
-        reply.split.find(src, if scan.is_none() { MathGuard::Any } else { MathGuard::None })
+        reply.split.find(src, math_guard)
     })?;
     if info.settled_hints.has_img && info.tail_hints.has_img { return None; }
     if info.settled_fences > 0 && (!S::code_block_actions(p, None, "").is_empty()
@@ -581,7 +586,8 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let copied = crate::copied::shared(s);
     let settled = &src[..info.split];
     let tail = &src[info.split..];
-    let heading_offset = reply_heading_offset_split(settled, tail);
+    let prefix_sk = prefix_stream_key(stream_key, src.len(), settled.len());
+    let heading_offset = reply_heading_offset_split_keyed(settled, tail, prefix_sk);
     let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key_for(s, Some(session))).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
@@ -612,7 +618,6 @@ pub(super) fn try_render_split<S: TimelineHost>(
         h.finish()
     };
 
-    let prefix_sk = prefix_stream_key(stream_key, src.len(), settled.len());
     let prefix_el = with_prefixed_key(row_key, "-md-prefix", |prefix_key| {
         rune::memo(prefix_key, prefix_ver, || {
             let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
