@@ -46,6 +46,9 @@ const patterns = [
   /range of input length should be/i,
   /too many tokens/i,
   /token limit exceeded/i,
+  // CommandCode's gateway reduces upstream rejections to this generic 400 on `messages`. Long tool-heavy
+  // requests hit it far below the advertised window, and compaction with shrinking recovers them.
+  /the provider rejected this request \(type: invalid_request_error, param: messages\)/i,
 ]
 
 const payloadPatterns = [
