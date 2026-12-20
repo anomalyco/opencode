@@ -194,7 +194,7 @@ pub(in crate::plugin_host::runtime) fn on_native_loading_ready(app: &mut App, id
     let can_start = !plugins.is_disabled(id)
         && !sync::has_pending_teardown(id)
         && p.trust.allows()
-        && (p.manifest.stores.is_empty() || stores::answers_for(id));
+        && (p.manifest.stores.is_empty() || stores::answers_for(&plugins.record_key(id)));
     if can_start {
         match precompile::arm_loading_wait(app, id, origin_key, rune::time::now()) {
             precompile::LoadingWaitAction::StartNow => {}

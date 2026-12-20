@@ -10,7 +10,7 @@ use opencode_plugin_spec::{Compat, ContractVersion, Manifest};
 use rune_sha::Sha256;
 
 mod memory;
-pub use memory::{from_files, record_key};
+pub use memory::{from_files, record_key, secret_owner};
 
 use crate::catalogs::Catalogs;
 

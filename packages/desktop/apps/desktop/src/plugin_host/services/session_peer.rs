@@ -44,7 +44,11 @@ pub(super) fn scoped_server_key(origin: Option<&str>, requested: Option<&str>) -
         return Some(requested.map(resolve_server_key));
     };
     let norm = origin.trim_end_matches('/');
-    if requested.is_some_and(|r| r.trim_end_matches('/') != norm) {
+    let is_own = crate::servers::runtime::own_server().is_some_and(|s| s.base.trim_end_matches('/') == norm);
+    if requested.is_some_and(|r| {
+        r.trim_end_matches('/') != norm
+            && !(is_own && matches!(r, opencode_kit::servers::ServerScope::LOCAL | ServerKey::SIDECAR))
+    }) {
         return None;
     }
     Some(Some(resolve_server_key(norm)))

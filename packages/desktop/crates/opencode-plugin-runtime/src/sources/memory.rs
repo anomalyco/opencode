@@ -22,6 +22,28 @@ pub fn record_key<'a>(id: &'a str, server: Option<&str>) -> Cow<'a, str> {
     }
 }
 
+/// Keyring-safe plugin owner for `Secrets` (restricted to `[A-Za-z0-9._-]`, <= 128 bytes).
+/// Local plugins keep bare `id`; remote plugins get `srv_<32-hex-sha256>_<id>`, which cannot
+/// collide with manifest IDs since those exclude `_` and are <= 64 bytes.
+pub fn secret_owner<'a>(id: &'a str, server: Option<&str>) -> Cow<'a, str> {
+    match server.filter(|s| !s.is_empty()) {
+        Some(srv) => {
+            let mut h = rune_sha::Sha256::new();
+            h.update(srv.as_bytes());
+            let mut out = String::with_capacity(5 + 32 + id.len());
+            out.push_str("srv_");
+            for b in &h.finalize()[..16] {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02x}");
+            }
+            out.push('_');
+            out.push_str(id);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(id),
+    }
+}
+
 /// Builds a [`Found`] descriptor from pre-fetched UTF-8 `files` (for web and remote servers),
 /// applying the same `kept` filter, path safety checks, and size caps as [`super::read`].
 pub fn from_files(

@@ -66,15 +66,22 @@ pub(super) fn enforce_server_scope(
     let Some(origin) = origin_server else {
         return Ok(explicit_server);
     };
-    if path.starts_with("local:") {
+    let norm = origin.trim_end_matches('/');
+    let is_own = (fs_net_env().own_server)().is_some_and(|s| s.base.trim_end_matches('/') == norm);
+    if path.starts_with("local:") && !is_own {
         return Err("Remote plugin cannot target the local server".to_owned());
     }
-    if let Some(ref target) = explicit_server
-        && target.trim_end_matches('/') != origin.trim_end_matches('/')
-    {
-        return Err(format!("Remote plugin cannot target server {target:?}"));
+    if let Some(ref target) = explicit_server {
+        let local_alias = is_own
+            && matches!(
+                target.as_str(),
+                opencode_kit::servers::ServerScope::LOCAL | opencode_kit::servers::ServerKey::SIDECAR
+            );
+        if !local_alias && target.trim_end_matches('/') != norm {
+            return Err(format!("Remote plugin cannot target server {target:?}"));
+        }
     }
-    Ok(Some(origin.trim_end_matches('/').to_owned()))
+    Ok(Some(norm.to_owned()))
 }
 
 /// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case
