@@ -124,7 +124,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         let _browser_surface_guard = crate::surfaces::browser::view::begin_surface_render();
         let perf_spans = crate::shell::perf::active_span_handle(app);
         let perf_label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(plugin.tier, &plugin.manifest.id));
-        let (store_gen, ep, scope_ep, sig_ep, console_ver) = (services::store::generation(), epoch(), surface_epoch_for_key(surface), crate::plugin_host::signal_epoch(), console::version());
+        let (store_gen, ep, scope_ep, sig_ep, console_ver, shaders_ver) = (services::store::generation(), epoch(), surface_epoch_for_key(surface), crate::plugin_host::signal_epoch(), console::version(), services::shaders::version(app));
         let (res, rec) = crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::VIEW_PLUGIN_SURFACE, perf_label,
             || cx::recording(|| cx::rendering_surface(&id, surface, &props, || super::tooltip::with_surface(surface, || {
@@ -151,7 +151,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         };
         if ran {
             executed = true;
-            mutated_mid_render = services::store::generation() != store_gen || epoch() != ep || surface_epoch_for_key(surface) != scope_ep || crate::plugin_host::signal_epoch() != sig_ep || (console::version() != console_ver && rec.contains(&cx::Dep::Console));
+            mutated_mid_render = services::store::generation() != store_gen || epoch() != ep || surface_epoch_for_key(surface) != scope_ep || crate::plugin_host::signal_epoch() != sig_ep || (console::version() != console_ver && rec.contains(&cx::Dep::Console)) || (services::shaders::version(app) != shaders_ver && rec.contains(&cx::Dep::Shaders));
             read = rec;
             if let (Some(t0), Some(args_str)) = (t0, trace_args) {
                 crate::files::trace::plugin(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);

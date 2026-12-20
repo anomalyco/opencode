@@ -35,7 +35,7 @@ struct Slot {
 }
 
 enum Lookup {
-    Fallback,
+    Fallback(u64),
     Hit(u64),
     Miss(u64),
 }
@@ -89,8 +89,8 @@ struct Entry {
     /// Set when `(owner, surface)` renders more than once in the same `MemoCache` pass, because
     /// all such instances share a single `half.reads` slot keyed solely by `surface`.
     multi_this_pass: bool,
-    /// Carries `multi_this_pass` into the next pass so repeated multi-instance surfaces remain on
-    /// direct fallback hashing and let `half.reads` settle for one pass after dropping back to one.
+    /// Carries `multi_this_pass` into the next pass so repeated multi-instance surfaces keep
+    /// fresh uncached versions and let `half.reads` settle for one pass after dropping back to one.
     multi_prev_pass: bool,
     base: u64,
     dep: DepStamp,
@@ -127,7 +127,7 @@ impl Cache {
             if entry.pass == slot.pass {
                 entry.multi_this_pass = true;
                 entry.version = 0;
-                return Lookup::Fallback;
+                return Lookup::Fallback(bump(&mut self.version));
             }
             entry.multi_prev_pass = entry.multi_this_pass;
             entry.multi_this_pass = false;
@@ -135,7 +135,7 @@ impl Cache {
             if entry.multi_prev_pass {
                 entry.scope = slot.scope;
                 entry.version = 0;
-                return Lookup::Fallback;
+                return Lookup::Fallback(bump(&mut self.version));
             }
             if entry.version != 0
                 && entry.scope == slot.scope
@@ -268,9 +268,11 @@ thread_local! {
 }
 
 /// Resolves a memo version for `(plugins_id, vm_id, surface)` in the active non-verifying
-/// `MemoCache` scope with zero heap allocation on hits. Falls back to hashing `dep` into `h`
-/// for `window:` surfaces, calls outside a memo build (including debug verification probes), or
-/// surfaces rendered more than once in the same `MemoCache` pass (which share `half.reads`).
+/// `MemoCache` scope with zero heap allocation on hits. Returns a fresh monotonic version
+/// (`slot: None`) for surfaces rendered more than once in this or the preceding `MemoCache` pass
+/// (so contended `half.reads` entries cannot cross-cache across instances), and falls back to
+/// hashing `dep` into `h` for `window:` surfaces and calls outside a memo build (including debug
+/// verification probes).
 pub(super) fn begin(
     is_window: bool,
     plugins_id: u64,
@@ -293,7 +295,7 @@ pub(super) fn begin(
         match CACHE.with_borrow_mut(|c| c.resolve(slot, surface, base, dep)) {
             Lookup::Hit(version) => return Lease { slot: Some(slot), base, version, matched: true },
             Lookup::Miss(version) => return Lease { slot: Some(slot), base, version, matched: false },
-            Lookup::Fallback => {}
+            Lookup::Fallback(version) => return Lease { slot: None, base, version, matched: false },
         }
     }
     dep.hash(h);
