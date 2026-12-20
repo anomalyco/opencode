@@ -1,4 +1,4 @@
-//! Server-checkout and UI-origin validation plus popup/overlay surface gating for the split
+//! Server-checkout and UI-origin validation plus popup/dock/overlay surface gating for the split
 //! `wasm32` `switcher` chunk (`all(target_arch = "wasm32", rune_wasm_split)`).
 
 #![deny(unsafe_code)]
@@ -7,6 +7,7 @@ use std::sync::Weak;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
+use rune::tracked::Paused;
 
 use crate::servers::runtime;
 use crate::surfaces::split::ActionOrigin;
@@ -37,17 +38,22 @@ fn active_draft_dir(s: &App, tracked: bool) -> Option<String> {
     Some(dir.to_owned())
 }
 
-/// Eligibility gate for deferred interactive project actions; temporary popups or overlays defer
-/// replay instead of invalidating queued items.
+/// Eligibility gate for deferred interactive project actions; temporary permission/question docks,
+/// popups, menus, or overlays defer replay instead of invalidating queued items.
 pub(super) fn surface_is_clear(s: &App, allow_settings: bool) -> bool {
-    !Tracked::untracked(&s.popup).is_open()
+    let dock_shown = {
+        let _paused = Paused::new();
+        s.dock_shown()
+    };
+    !dock_shown
+        && !Tracked::untracked(&s.popup).is_open()
         && s.kernel.slots.try_untracked(&crate::session_menu::MENUS).is_none_or(|m| m.on.is_none())
         && s.kernel.slots.try_untracked(&crate::pill_menu::PILL_MENU).is_none_or(|m| *m == crate::pill_menu::PillMenu::Closed)
         && s.kernel.overlays.entries().iter().all(|e| allow_settings && e.id == crate::settings::OVERLAY_ID)
 }
 
-/// Exact server checkout identity and connection generation (`token_alive() && same_peer_key`)
-/// without rewriting the requested `ServerKey` to an alias.
+/// Exact server checkout identity and connection generation (`token_alive() && Weak::ptr_eq &&
+/// same_peer_key`) without rewriting the requested `ServerKey` to an alias.
 #[derive(Clone)]
 pub(super) struct ServerOrigin {
     pub(super) requested: ServerKey,
@@ -65,12 +71,8 @@ impl ServerOrigin {
         Self { requested, resolved, base, token: s.server_jobs_token() }
     }
 
-    pub(super) fn capture_active(s: &App) -> Self {
-        let active = s.checkout.active_untracked().clone();
-        Self::capture_checked_out(s, active.clone(), active)
-    }
-
     pub(super) fn capture_for(s: &mut App, server: &ServerKey) -> Option<Self> {
+        // Check sign-out on the original requested key before resolving aliases.
         if server_signed_out(server) {
             return None;
         }
@@ -79,19 +81,25 @@ impl ServerOrigin {
             return None;
         }
         let requested = server.clone();
-        if *s.checkout.active_untracked() == resolved {
-            return Some(Self::capture_checked_out(s, requested, resolved));
-        }
-        let resolved_copy = resolved.clone();
-        runtime::with_server_no_snap(s, &resolved, move |app| Self::capture_checked_out(app, requested, resolved_copy))
+        let origin = if *s.checkout.active_untracked() == resolved {
+            Self::capture_checked_out(s, requested, resolved)
+        } else {
+            let resolved_copy = resolved.clone();
+            runtime::with_server_no_snap(s, &resolved, move |app| {
+                Self::capture_checked_out(app, requested, resolved_copy)
+            })?
+        };
+        origin.token_alive().then_some(origin)
     }
 
     fn token_alive(&self) -> bool {
         self.token.upgrade().is_some()
     }
 
-    pub(super) fn is_live_and_signed_in(&self) -> bool {
+    fn is_live_and_signed_in(&self) -> bool {
         self.token_alive()
+            && !runtime::signed_out(&self.requested)
+            && !runtime::signed_out(&self.resolved)
             && self.requested == self.resolved
             && runtime::same_peer_key(&self.requested, &self.resolved)
             && (self.base.is_none() || (!server_signed_out(&self.requested) && !server_signed_out(&self.resolved)))
@@ -99,7 +107,10 @@ impl ServerOrigin {
 
     pub(super) fn matches_active(&self, s: &App) -> bool {
         let active = s.checkout.active_untracked();
-        if !self.is_live_and_signed_in() || (self.base.is_some() && server_signed_out(active)) {
+        if !self.is_live_and_signed_in()
+            || runtime::signed_out(active)
+            || (self.base.is_some() && server_signed_out(active))
+        {
             return false;
         }
         let cur_base = match Tracked::untracked(&s.source) {
@@ -110,92 +121,57 @@ impl ServerOrigin {
             && *active == self.requested
             && *active == self.resolved
             && runtime::same_peer_key(&self.resolved, active)
+            && Weak::ptr_eq(&self.token, &s.server_jobs_token())
     }
 
-    pub(super) fn matches_server(&self, s: &mut App) -> bool {
+    pub(super) fn matches_shallow(&self, s: &App) -> bool {
         if !self.is_live_and_signed_in() {
             return false;
         }
         let Some(current) = s.checkout.resolve_server(&self.requested) else {
             return false;
         };
-        if (self.base.is_some() && server_signed_out(&current))
+        if runtime::signed_out(&current)
+            || (self.base.is_some() && server_signed_out(&current))
             || current != self.requested
             || current != self.resolved
             || !runtime::same_peer_key(&self.requested, &current)
         {
             return false;
         }
-        if *s.checkout.active_untracked() == current {
+        *s.checkout.active_untracked() != current || self.matches_active(s)
+    }
+
+    pub(super) fn matches_server(&self, s: &mut App) -> bool {
+        if !self.matches_shallow(s) {
+            return false;
+        }
+        if *s.checkout.active_untracked() == self.requested {
             self.matches_active(s)
         } else {
-            runtime::with_server_no_snap(s, &current, |app| self.matches_active(app)).unwrap_or(false)
+            runtime::with_server_no_snap(s, &self.requested, |app| self.matches_active(app)) == Some(true)
         }
-    }
-}
-
-/// Target-server guard for a pending remote folder pick (which may address a listed server whose
-/// half is not yet checked out).
-struct PickerTarget {
-    server: ServerKey,
-    token: Option<Weak<()>>,
-    listed: bool,
-    is_live: bool,
-}
-
-impl PickerTarget {
-    fn capture(s: &mut App, server: &ServerKey, is_live: bool) -> Option<Self> {
-        if is_live && server_signed_out(server) {
-            return None;
-        }
-        let resolved = s.checkout.resolve_server(server);
-        if let Some(res) = &resolved
-            && ((is_live && server_signed_out(res)) || !runtime::same_peer_key(server, res) || res != server)
-        {
-            return None;
-        }
-        let token = resolved.as_ref().and_then(|res| {
-            if *s.checkout.active_untracked() == *res {
-                Some(s.server_jobs_token())
-            } else {
-                runtime::with_server_no_snap(s, res, |app| app.server_jobs_token())
-            }
-        });
-        let listed = is_live && server_listed(server);
-        Some(Self { server: server.clone(), token, listed, is_live })
-    }
-
-    fn is_valid(&self, s: &App) -> bool {
-        if self.token.as_ref().is_some_and(|t| t.upgrade().is_none()) {
-            return false;
-        }
-        if self.is_live && server_signed_out(&self.server) {
-            return false;
-        }
-        if let Some(res) = s.checkout.resolve_server(&self.server)
-            && ((self.is_live && server_signed_out(&res)) || !runtime::same_peer_key(&self.server, &res) || res != self.server)
-        {
-            return false;
-        }
-        !self.listed || server_listed(&self.server)
     }
 }
 
 pub(super) struct UiOrigin {
     origin: ActionOrigin,
+    active_token: Weak<()>,
     require_active: bool,
     route: Route,
     nav_index: usize,
     pub(super) settings_open: bool,
     settings_server: Option<ServerKey>,
     draft_dir: Option<String>,
-    picker_target: Option<PickerTarget>,
+    target: Option<ServerOrigin>,
+    target_listed: bool,
 }
 
 impl UiOrigin {
     pub(super) fn capture(s: &mut App, require_active: bool) -> Self {
         s.sync_history();
         let origin = ActionOrigin::capture(s);
+        let active_token = s.server_jobs_token();
         let route = Tracked::untracked(&s.route).clone();
         let nav_index = Tracked::untracked(&s.nav).index();
         let settings_open = s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open());
@@ -203,12 +179,28 @@ impl UiOrigin {
             .then(|| s.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).map(|sp| sp.server.key.clone()))
             .flatten();
         let draft_dir = active_draft_dir(s, false);
-        Self { origin, require_active, route, nav_index, settings_open, settings_server, draft_dir, picker_target: None }
+        Self {
+            origin,
+            active_token,
+            require_active,
+            route,
+            nav_index,
+            settings_open,
+            settings_server,
+            draft_dir,
+            target: None,
+            target_listed: false,
+        }
     }
 
-    fn with_picker_target(mut self, target: PickerTarget) -> Self {
-        self.picker_target = Some(target);
-        self
+    pub(super) fn cloned_target(&self) -> Option<ServerOrigin> {
+        self.target.clone()
+    }
+
+    pub(super) fn matches_target(&self, s: &mut App) -> bool {
+        self.target.as_ref().is_none_or(|t| {
+            t.matches_server(s) && (!self.target_listed || server_listed(&t.requested))
+        })
     }
 
     pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
@@ -221,7 +213,10 @@ impl UiOrigin {
             return false;
         }
         if self.require_active {
-            if !self.origin.token_alive() || !self.origin.matches_server(s) {
+            if !self.origin.token_alive()
+                || !self.origin.matches_server(s)
+                || !Weak::ptr_eq(&self.active_token, &s.server_jobs_token())
+            {
                 return false;
             }
             if self.origin.server.as_ref().is_some_and(|k| !runtime::same_peer_key(k, runtime::active(s))) {
@@ -254,13 +249,16 @@ impl UiOrigin {
         if active_draft_dir(s, tracked) != self.draft_dir {
             return false;
         }
-        self.picker_target.as_ref().is_none_or(|t| t.is_valid(s))
+        self.target.as_ref().is_none_or(|t| {
+            t.matches_shallow(s) && (!self.target_listed || server_listed(&t.requested))
+        })
     }
 }
 
 pub(super) fn capture_picker_origin(s: &mut App, server: &ServerKey) -> Option<UiOrigin> {
-    let origin = UiOrigin::capture(s, true);
-    let is_live = origin.origin.server.is_some();
-    let target = PickerTarget::capture(s, server, is_live)?;
-    Some(origin.with_picker_target(target))
+    let mut ui = UiOrigin::capture(s, true);
+    let target = ServerOrigin::capture_for(s, server)?;
+    ui.target_listed = ui.origin.server.is_some() && server_listed(&target.requested);
+    ui.target = Some(target);
+    Some(ui)
 }

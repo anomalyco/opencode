@@ -1,22 +1,25 @@
 //! Desktop host adapter for `opencode-feature-projects` (`features/projects`).
 //!
 //! Frame-0 state slots (`HOME_STATE`, `REMOTE_PICKER`), `ProjectsState`, `SavedProjects`, project
-//! ordering/activity helpers, and Home state synchronization stay eager in `main.wasm`. The remote
-//! directory picker (`remote_picker` UI/key/pick entrypoints), project folder dialog, session JSON
-//! import, project hide/close/settings actions, Home filter toggles, `apply_project_opened`, and
-//! cold `ProjectsHost` hooks (`spawn_job`, `open_folder_dialog`, `open_file_dialog`,
+//! ordering/activity helpers, `apply_project_opened` (so `ensure_project_worktrees` sees newly
+//! opened roots synchronously), and Home state synchronization stay eager in `main.wasm`. The
+//! remote directory picker (`remote_picker` UI/key/pick entrypoints), project folder dialog,
+//! session JSON import, project hide/close/settings actions, Home filter toggles, and cold
+//! `ProjectsHost` hooks (`spawn_job`, `open_folder_dialog`, `open_file_dialog`,
 //! `before_open_project_dialog`, `open_settings_project`) dispatch behind
 //! `#[rune::split("switcher")]` via [`super::search::split`].
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use opencode_feature_projects::folder_name;
 pub use opencode_feature_projects::{
-    DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectSeed, ProjectsHost,
-    ProjectsInner, ProjectsJob, ProjectsReply, ProjectsState, REMOTE_PICKER_OVERLAY_ID,
-    RemoteRequest, SavedProjects, TabSummary, clean_dir, cmp_projects, cmp_projects_at,
-    folder_name, home, init_used_projects, is_project_closed, last_used_project,
-    load_closed_projects, on_server, open_project_dir, other_projects, preserve_project_activity,
-    project_at, project_for_session, project_for_session_in, registration_finished,
-    same_project_entry, save_used_projects, touch_project, try_open_project_dir, unique_projects,
-    used_projects,
+    ProjectSeed, ProjectsHost, ProjectsState, SavedProjects, clean_dir, cmp_projects_at, home,
+    on_server, open_project_dir, preserve_project_activity, registration_finished,
+    same_project_entry, unique_projects,
+};
+use opencode_feature_projects::{
+    DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsJob,
+    REMOTE_PICKER_OVERLAY_ID, TabSummary, init_used_projects, is_project_closed, last_used_project,
+    other_projects, project_at, project_for_session, touch_project, used_projects,
 };
 
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
@@ -30,9 +33,11 @@ use super::search::split::{self, Target};
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
 
-/// Session-import state types; `App::import_session` dispatches behind `#[rune::split("switcher")]`.
+/// Session-import state types for memory accounting; `App::import_session` dispatches behind
+/// `#[rune::split("switcher")]`.
+#[cfg(feature = "perf-monitor")]
 pub mod import {
-    pub use opencode_feature_projects::import::{Effect, Event, Import, State, Target};
+    pub use opencode_feature_projects::import::State;
 }
 
 /// Remote directory picker types and split-aware entrypoints behind `#[rune::split("switcher")]`.
@@ -40,19 +45,13 @@ pub mod remote_picker {
     use std::rc::Rc;
 
     use opencode_feature_projects::ProjectsHost;
-    pub use opencode_feature_projects::remote_picker::{
-        BrowsingTree, Dir, Node, OnCancel, OnPick, Open, Picker, PickerState, Suggest, Tree,
-        display, parent_of, root_of, shorten,
-    };
+    pub(super) use opencode_feature_projects::remote_picker::Picker;
+    pub use opencode_feature_projects::remote_picker::{OnCancel, OnPick};
     use opencode_kit::servers::ServerKey;
     use rune::Tx;
 
     use super::split;
     use crate::App;
-
-    pub fn pick(s: &mut App, server: &ServerKey, title: String, tx: &mut Tx, on_pick: OnPick) {
-        pick_settling(s, server, title, tx, on_pick, None);
-    }
 
     pub fn pick_settling(
         s: &mut App,
@@ -72,13 +71,8 @@ pub mod remote_picker {
         tx: &mut Tx,
         on_pick: impl Fn(&mut dyn ProjectsHost, String, &mut Tx) + 'static,
     ) {
-        pick(s, server, title, tx, Rc::new(on_pick));
+        pick_settling(s, server, title, tx, Rc::new(on_pick), None);
     }
-}
-
-/// Opens the project folder chooser, routing behind `#[rune::split("switcher")]`.
-pub fn open_project_dialog(s: &mut App, tx: &mut Tx) {
-    split::open_project_dialog(s, false, tx);
 }
 
 /// Opens the project folder chooser from Settings, routing behind `#[rune::split("switcher")]`.
@@ -464,7 +458,38 @@ impl App {
         session: Option<SessionInfo>,
         tx: &mut Tx,
     ) {
-        split::apply_project_opened(self, requested, location, projects, session, tx);
+        let opened_dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
+        let opened_root = clean_dir(if location.canonical.is_empty() { &opened_dir } else { &location.canonical });
+        let pid = location.project_id.clone();
+        let reply_server = crate::servers::runtime::active(self).clone();
+        opencode_feature_projects::apply_project_opened(self, requested, location, projects, session, tx);
+        let settings_matches = self.settings_open()
+            && self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key == reply_server;
+        if settings_matches
+            && let crate::settings::pages::Page::Project(cur_dir, tab) =
+                self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone()
+        {
+            // Non-Git folders report `project_id == "global"` (rooted at `/`): keep `opened_dir`
+            // instead of resolving `self.project("global")` to `/`.
+            let target = if !pid.is_empty() && pid != "global" {
+                self.project(&pid)
+                    .map(|p| p.directory.clone())
+                    .unwrap_or_else(|| if opened_root == "/" { opened_dir.clone() } else { opened_root.clone() })
+            } else {
+                opened_dir.clone()
+            };
+            if !target.is_empty()
+                && ((!requested.is_empty() && opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(requested)))
+                    || opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(&opened_dir))
+                    || opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(&target))
+                    || (pid != "global" && opencode_kit::path::contains(&target, &cur_dir)))
+            {
+                let project_st = &mut self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).project;
+                project_st.server = None;
+                project_st.dir.clear();
+                self.open_settings_page(crate::settings::pages::Page::Project(target, tab), tx);
+            }
+        }
     }
 
     pub fn home_selected(&self) -> Option<&Project> {
@@ -593,47 +618,6 @@ pub(crate) fn open_project_settings_impl(s: &mut App, server: &ServerKey, id: &s
     );
 }
 
-pub(crate) fn apply_project_opened_impl(
-    s: &mut App,
-    requested: &str,
-    location: LocationInfo,
-    projects: Vec<Project>,
-    session: Option<SessionInfo>,
-    tx: &mut Tx,
-) {
-    let opened_dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
-    let opened_root = clean_dir(if location.canonical.is_empty() { &opened_dir } else { &location.canonical });
-    let pid = location.project_id.clone();
-    let reply_server = crate::servers::runtime::active(s).clone();
-    opencode_feature_projects::apply_project_opened(s, requested, location, projects, session, tx);
-    let settings_matches = s.settings_open()
-        && s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key == reply_server;
-    if settings_matches
-        && let crate::settings::pages::Page::Project(cur_dir, tab) =
-            s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone()
-    {
-        // Non-Git folders report `project_id == "global"` (rooted at `/`): keep `opened_dir`
-        // instead of resolving `s.project("global")` to `/`.
-        let target = if !pid.is_empty() && pid != "global" {
-            s.project(&pid)
-                .map(|p| p.directory.clone())
-                .unwrap_or_else(|| if opened_root == "/" { opened_dir.clone() } else { opened_root.clone() })
-        } else {
-            opened_dir.clone()
-        };
-        if !target.is_empty()
-            && ((!requested.is_empty() && opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(requested)))
-                || opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(&opened_dir))
-                || opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(&target))
-                || (pid != "global" && opencode_kit::path::contains(&target, &cur_dir)))
-        {
-            let project_st = &mut s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).project;
-            project_st.server = None;
-            project_st.dir.clear();
-            s.open_settings_page(crate::settings::pages::Page::Project(target, tab), tx);
-        }
-    }
-}
 
 /// Kernel feature registration for project tracking, Home, import, and remote directory picker.
 pub struct ProjectsFeature;

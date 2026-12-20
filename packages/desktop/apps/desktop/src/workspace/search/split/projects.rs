@@ -10,7 +10,6 @@
 
 use opencode_feature_projects::remote_picker::{OnCancel, OnPick};
 use opencode_feature_projects::{FileDialogDone, FolderDialogDone, ProjectsJob};
-use opencode_kit::model::{LocationInfo, Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{FileDialogOptions, Tx};
 
@@ -22,7 +21,6 @@ use super::{lazy, pending};
 use crate::App;
 
 type PickRemoteFn = fn(&mut App, &ServerKey, String, &mut Tx, OnPick, Option<OnCancel>);
-type ApplyProjectOpenedFn = fn(&mut App, &str, LocationInfo, Vec<Project>, Option<SessionInfo>, &mut Tx);
 
 /// Plain-function-pointer sub-vtable returned inside `SwitcherModule` across `#[rune::split("switcher")]`.
 #[derive(Clone, Copy)]
@@ -35,7 +33,6 @@ pub(super) struct ProjectsVtable {
     pub(super) open_project_settings: fn(&mut App, &ServerKey, &str, &mut Tx),
     pub(super) toggle_home_project: fn(&mut App, &str, &mut Tx),
     pub(super) clear_home_project: fn(&mut App, &mut Tx),
-    pub(super) apply_project_opened: ApplyProjectOpenedFn,
     pub(super) spawn_job: fn(&mut App, ProjectsJob),
     pub(super) open_folder_dialog: fn(FileDialogOptions, &mut Tx, FolderDialogDone),
     pub(super) open_file_dialog: fn(FileDialogOptions, &mut Tx, FileDialogDone),
@@ -61,7 +58,6 @@ pub(super) fn build_vtable() -> ProjectsVtable {
         open_project_settings: crate::projects::open_project_settings_impl,
         toggle_home_project: |s, id, tx| opencode_feature_projects::toggle_home_project(s, id, tx),
         clear_home_project: |s, tx| opencode_feature_projects::clear_home_project(s, tx),
-        apply_project_opened: crate::projects::apply_project_opened_impl,
         spawn_job: crate::projects::spawn_job_impl,
         open_folder_dialog: crate::projects::open_folder_dialog_impl,
         open_file_dialog: crate::projects::open_file_dialog_impl,
@@ -165,24 +161,6 @@ pub(crate) fn clear_home_project(s: &mut App, tx: &mut Tx) {
         (m.projects.clear_home_project)(s, tx);
     } else {
         pending::enqueue_filter(s, pending::HomeFilterKind::Clear, tx);
-    }
-}
-
-pub(crate) fn apply_project_opened(
-    s: &mut App,
-    requested: &str,
-    location: LocationInfo,
-    projects: Vec<Project>,
-    session: Option<SessionInfo>,
-    tx: &mut Tx,
-) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    (eager_module().projects.apply_project_opened)(s, requested, location, projects, session, tx);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) {
-        (m.projects.apply_project_opened)(s, requested, location, projects, session, tx);
-    } else {
-        pending::enqueue_reply(s, requested, location, projects, session, tx);
     }
 }
 

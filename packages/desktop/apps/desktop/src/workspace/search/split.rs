@@ -35,11 +35,9 @@ use rune::{Cx, El, KeyEvent, Tx, Waker};
 use session_view::palette::Pal;
 
 pub(crate) use projects::{
-    apply_project_opened, before_open_project_dialog, clear_home_project, close_project,
-    hide_project, import_session, open_file_dialog, open_folder_dialog, open_project_dialog,
-    open_project_settings, open_settings_project, pick_remote_dir, poll_projects,
-    spawn_projects_job,
-    toggle_home_project,
+    before_open_project_dialog, clear_home_project, close_project, hide_project, import_session,
+    open_file_dialog, open_folder_dialog, open_project_dialog, open_project_settings,
+    open_settings_project, pick_remote_dir, poll_projects, spawn_projects_job, toggle_home_project,
 };
 
 use super::project_switcher::PROJECT_SWITCHER;
@@ -79,7 +77,7 @@ pub(crate) struct SwitcherModule {
     session_search_building: fn(&App) -> bool,
     #[cfg(target_arch = "wasm32")]
     blur: fn(&mut App, Target) -> bool,
-    pub(super) projects: projects::ProjectsVtable,
+    projects: projects::ProjectsVtable,
 }
 
 /// Per-window loader slot, deferred open request, and wake state stored in [`SWITCHER_SPLIT`].

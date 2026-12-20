@@ -15,7 +15,7 @@ use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker};
 use session_view::dialog::DialogSize;
 use super::modal::{self, WakeGate};
 use super::origin::UiOrigin;
-use super::pending::{self, PendingProjects, PendingRemotePicker, PendingReply};
+use super::pending::{self, PendingProjects, PendingRemotePicker};
 use super::{ProjectAction, SWITCHER, SWITCHER_SPLIT, SwitcherModule, Target, dismiss, open_mode, ready_module};
 use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
 use crate::widgets::{self, DialogKind, Fit};
@@ -95,7 +95,7 @@ struct TakenModal { target: Target, ctx: Box<ModalOrigin>, on_cancel: Option<OnC
 
 enum Outcome {
     Pending { dropped: Option<TakenModal>, loading: bool },
-    Failed { stale: bool, dropped: Option<TakenModal>, dropped_replies: Vec<PendingReply>, toast: Option<&'static str> },
+    Failed { stale: bool, dropped: Option<TakenModal>, toast: Option<&'static str> },
     Ready { became_ready: bool, pending: Option<PendingOpen>, dropped_stale: Option<(Target, Option<OnCancel>)> },
 }
 
@@ -315,7 +315,8 @@ pub(super) fn cancel_pending(s: &mut App, target: Target, restore: bool, mut tx:
     let removed = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) else { return };
         if st.lazy.pending_target() != Some(target) { return; }
-        if !st.lazy.projects.has_explicit() { st.lazy.explicit_request = false; }
+        if st.phase.is_failed() { let _cleared = st.lazy.projects.clear(); }
+        if !st.lazy.projects.has_pending() { st.lazy.explicit_request = false; }
         if st.phase.is_requested() && !st.slot.is_loading() && !st.lazy.projects.has_pending() {
             st.phase = LoadPhase::Idle;
         }
@@ -385,24 +386,39 @@ pub(super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
     active && poll(s, tx)
 }
 
+fn active_modal_invalid(s: &mut App) -> bool {
+    let check = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| {
+        let (_, ctx, _) = st.lazy.active_modal()?;
+        Some((ctx.origin.is_valid(s, false), ctx.origin.cloned_target()))
+    });
+    match check {
+        None | Some((true, None)) => false,
+        Some((false, _)) => true,
+        Some((true, Some(srv))) => !srv.matches_server(s),
+    }
+}
+
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let (needs_step, drop_modal, has_projects) = match s.kernel.slots.try_untracked(&SWITCHER_SPLIT) {
-        Some(st) => (
-            st.slot.is_loading() || st.phase.is_requested(),
-            st.lazy.active_modal().is_some_and(|(_, c, _)| !c.origin.is_valid(s, false)),
-            st.lazy.projects.has_pending(),
-        ),
-        None => (false, false, false),
+    let drop_modal = active_modal_invalid(s);
+    let (needs_step, has_projects) = match s.kernel.slots.try_untracked(&SWITCHER_SPLIT) {
+        Some(st) => (st.slot.is_loading() || st.phase.is_requested(), st.lazy.projects.has_pending()),
+        None => (false, false),
     };
     if !needs_step {
         let mut changed = false;
-        if drop_modal && let Some(removed) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT).and_then(|st| {
-            if !st.lazy.projects.has_explicit() { st.lazy.explicit_request = false; }
-            st.lazy.take_modal()
+        if drop_modal && let Some((removed, toast)) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT).and_then(|st| {
+            let removed = st.lazy.take_modal()?;
+            let stale = matches!(st.phase, LoadPhase::Failed { stale: true });
+            let cleared = st.phase.is_failed() && st.lazy.projects.clear();
+            let toast = (cleared && !st.lazy.failure_toast_shown).then_some(stale);
+            if toast.is_some() { st.lazy.failure_toast_shown = true; }
+            if !st.lazy.projects.has_pending() { st.lazy.explicit_request = false; }
+            Some((removed, toast))
         }) {
             s.kernel.slots.touch(&SWITCHER_SPLIT);
             AppOverlays::on_overlay_closed(s, overlay_id(removed.target));
             pending::run_cancel(s, removed.on_cancel, Some(tx));
+            if let Some(stale) = toast { toast_load_failure(s, "Projects", stale); }
             changed = true;
         }
         if has_projects {
@@ -438,10 +454,11 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
         } else if let Some(stale) = slot_failed_stale(&st.slot) {
             st.lazy.wake_gate.disarm();
-            let (dropped_replies, had_explicit) = st.lazy.projects.drain_on_failure(stale);
+            let has_visible_retry = !stale && st.lazy.pending_open.is_some() && !drop_modal;
+            let dropped_explicit = st.lazy.projects.drain_on_failure(stale, has_visible_retry);
             let surface = if drop_modal { "Projects" } else { st.lazy.pending_target().map_or("Projects", |t| meta(t).4) };
             let (dropped, moved_stale) = if drop_modal {
-                if !had_explicit { st.lazy.explicit_request = false; }
+                if !dropped_explicit { st.lazy.explicit_request = false; }
                 (st.lazy.take_modal(), false)
             } else if stale && let Some(p) = st.lazy.pending_open.take() {
                 let target = p.kind.target();
@@ -450,7 +467,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 (None, true)
             } else { (None, false) };
             let transitioned = st.phase != LoadPhase::Failed { stale };
-            let show_toast = (st.lazy.pending_target().is_some() && !drop_modal) || had_explicit;
+            let show_toast = (st.lazy.pending_target().is_some() && !drop_modal) || dropped_explicit;
             let toast = (transitioned && show_toast && st.lazy.explicit_request && !st.lazy.failure_toast_shown).then_some(surface);
             if transitioned {
                 st.phase = LoadPhase::Failed { stale };
@@ -458,13 +475,13 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 st.lazy.explicit_request = false;
             }
             PollStep {
-                changed: changed || dropped.is_some() || moved_stale || transitioned || had_explicit || !dropped_replies.is_empty(),
+                changed: changed || dropped.is_some() || moved_stale || transitioned || dropped_explicit,
                 module: None,
-                outcome: Outcome::Failed { stale, dropped, dropped_replies, toast },
+                outcome: Outcome::Failed { stale, dropped, toast },
             }
         } else {
             let dropped = drop_modal.then(|| {
-                if !st.lazy.projects.has_explicit() { st.lazy.explicit_request = false; }
+                if !st.lazy.projects.has_pending() { st.lazy.explicit_request = false; }
                 st.lazy.take_modal()
             }).flatten();
             PollStep {
@@ -485,12 +502,11 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             if loading { modal::sync_wake_timer(s, tx.clock()); }
             step.changed || pruned
         }
-        Outcome::Failed { stale, dropped, dropped_replies, toast } => {
+        Outcome::Failed { stale, dropped, toast } => {
             if let Some(d) = dropped {
                 AppOverlays::on_overlay_closed(s, overlay_id(d.target));
                 pending::run_cancel(s, d.on_cancel, Some(tx));
             }
-            pending::finish_dropped_replies(s, dropped_replies);
             if let Some(surface) = toast { toast_load_failure(s, surface, stale); }
             step.changed
         }
@@ -501,11 +517,11 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 AppOverlays::on_overlay_closed(s, overlay_id(t));
                 pending::run_cancel(s, on_cancel, Some(tx));
             }
-            let mut replayed = pending::drain_replies(s, module.projects, tx);
+            let mut replayed = false;
             if let Some(p) = pending {
                 AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
                 let ctx = *p.ctx;
-                if ctx.origin.is_valid(s, false) {
+                if ctx.origin.is_valid(s, false) && ctx.origin.matches_target(s) {
                     let keep_settings = matches!(
                         &p.kind,
                         PendingKind::RemotePicker(req) if matches!(**req, PendingRemotePicker::OpenDialog { stay_in_settings: true })
