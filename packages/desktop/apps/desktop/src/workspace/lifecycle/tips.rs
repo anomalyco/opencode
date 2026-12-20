@@ -1,8 +1,16 @@
 //! Desktop host adapter for `opencode-feature-tips` (`features/tips`).
 
+// `deny` instead of `forbid`: `table_split` expands `#[rune::split]` with `#[allow(unsafe_code)]`
+// under `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod table_split;
+
 pub use opencode_feature_tips::*;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
+use rune::Tx;
 
 use crate::App;
 
@@ -83,11 +91,23 @@ impl Feature<App> for TipsFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TIPS);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        table_split::register(builder);
         // Known: reads `reconnect::down` via `is_connected()`.
         builder
-            .schedule(crate::tick::stage::REACT_STATUS, "tips.poll", |s, _, tx| poll(s, tx))
+            .schedule(crate::tick::stage::REACT_STATUS, "tips.poll", |s, _, tx| poll_system(s, tx))
             .after("reconnect.poll");
     }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn poll_system(s: &mut App, tx: &mut Tx) -> bool {
+    poll(s, tx) | table_split::poll(s, tx)
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+fn poll_system(s: &mut App, tx: &mut Tx) -> bool {
+    poll(s, tx)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
