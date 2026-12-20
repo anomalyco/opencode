@@ -247,10 +247,90 @@ fn closable(host: &dyn SessionMenuHost, t: &Target) -> Vec<TabSummary> {
     if shown.iter().any(|x| t.matches_tab(x)) { shown } else { host.tabs() }
 }
 
+/// Plugin `session.row` items for `session_id`, ready to insert into a popup menu.
+/// Call while checked out on the target session's server.
+pub fn plugin_items(host: &dyn SessionMenuHost, session_id: &str) -> Vec<popup::Item> {
+    if session_id.is_empty() {
+        return Vec::new();
+    }
+    host.session_row_menu_items(session_id)
+        .into_iter()
+        .map(|(k, title, enabled, glyph)| {
+            let mut it = popup::Item::new(format!("plugin:{k}"), title).enabled(enabled);
+            if let Some(g) = glyph {
+                it = it.icon(g);
+            }
+            it
+        })
+        .collect()
+}
+
+/// Leading separator and [`plugin_items`] as [`Line::Extra`] rows, or empty when none exist.
+/// Call while checked out on the target session's server.
+pub fn plugin_lines(host: &dyn SessionMenuHost, session_id: &str) -> Vec<Line> {
+    let items = plugin_items(host, session_id);
+    if items.is_empty() {
+        Vec::new()
+    } else {
+        std::iter::once(Line::Sep).chain(items.into_iter().map(Line::Extra)).collect()
+    }
+}
+
+/// Mark read / Mark unread row for `t`, without evaluating plugin menu predicates.
+pub fn read_toggle_line(host: &dyn SessionMenuHost, t: &Target) -> Option<Line> {
+    if host.menus().unread_generation == 0 || t.spot == Spot::Header {
+        return None;
+    }
+    let here = t.server == host.active_server();
+    let known = here.then(|| host.session(&t.id)).flatten();
+    if t.spot == Spot::Row && known.is_none() {
+        return None;
+    }
+    let read = if let Some(info) = known {
+        let root = host.root_of(&info.id);
+        let marks = host.session_marks(root);
+        (!marks.busy && !marks.attention && (marks.unread || info.idle.is_some())).then_some(marks.unread)
+    } else {
+        host.checkout_read_menu(&t.server, &t.id)
+    }?;
+    Some(if read {
+        item("read", opencode_i18n::t!("session.markRead"), true)
+    } else {
+        item("unread", opencode_i18n::t!("session.markUnread"), true)
+    })
+}
+
+fn shows_plugins(host: &dyn SessionMenuHost, t: &Target) -> bool {
+    if t.id.is_empty() {
+        return false;
+    }
+    match t.spot {
+        Spot::Tab => !t.tab(host).is_some_and(|x| x.is_draft),
+        Spot::Row => t.server == host.active_server() && host.session(&t.id).is_some(),
+        Spot::Header => t.server == host.active_server() && host.session(&t.id).is_some_and(|i| i.parent.is_none()),
+    }
+}
+
 /// The menu for `t`, as Desktop lists it. A tab's Rename and Delete wait for its session to
 /// load, and its Close other tabs and Close tabs to the right for tabs to close; a subagent's
-/// header has no menu.
+/// header has no menu. Interactive menus should call [`open_lines`] so plugin predicates run
+/// under `t.server` when `t` targets a parked server.
 pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
+    lines_inner(host, t, (t.server != host.active_server()).then(Vec::new))
+}
+
+/// [`lines`] for opening an interactive menu, evaluating plugin `session.row` items once while
+/// checked out on `t.server` so plugin lookups (such as `Sessions.Get`) target that server.
+pub fn open_lines(host: &mut dyn SessionMenuHost, t: &Target) -> Vec<Line> {
+    let plugins = if shows_plugins(host, t) {
+        on_server(host, &t.server, |h| plugin_lines(h, &t.id)).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    lines_inner(host, t, Some(plugins))
+}
+
+fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>>) -> Vec<Line> {
     // The session is known once its own server has it: live on the server the window works
     // against, as of its last checkout on another (`props.session` from the tab's server).
     let tabs = if t.spot == Spot::Tab { host.tabs() } else { Vec::new() };
@@ -259,22 +339,6 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
     let known = here.then(|| host.session(&t.id)).flatten();
     let known_elsewhere = !here && host.checkout_known(&t.server, &t.id);
     let draft = tab.is_some_and(|x| x.is_draft);
-    let read_item = if host.menus().unread_generation == 0 || t.spot == Spot::Header {
-        None
-    } else if let Some(info) = known {
-        let root = host.root_of(&info.id);
-        let marks = host.session_marks(root);
-        (!marks.busy && !marks.attention && (marks.unread || info.idle.is_some())).then_some(marks.unread)
-    } else {
-        host.checkout_read_menu(&t.server, &t.id)
-    }
-    .map(|read| {
-        if read {
-            item("read", opencode_i18n::t!("session.markRead"), true)
-        } else {
-            item("unread", opencode_i18n::t!("session.markUnread"), true)
-        }
-    });
     match t.spot {
         Spot::Tab => {
             let uid = tab.map(|x| x.uid.as_str()).unwrap_or_default();
@@ -311,12 +375,13 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             ]
             .into_iter()
             .chain(extra)
-            .chain(read_item)
+            .chain(read_toggle_line(host, t))
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting(host, &t.server, &t.id))])
+            .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
             .chain([Line::Sep])
             .chain(close)
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), known)])
@@ -330,11 +395,9 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             ]
             .into_iter()
             .chain(host.pin_menu_extra(&t.server, &t.id))
-            .chain([
-                item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
-                Line::Sep,
-                item("delete", asks(opencode_i18n::t!("common.delete")), true),
-            ])
+            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
+            .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
+            .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
         Spot::Row => {
@@ -346,25 +409,13 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
                 item("rename", opencode_i18n::t!("common.rename"), !regenerating),
             ]
             .into_iter()
-            .chain(read_item)
+            .chain(read_toggle_line(host, t))
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
-            .chain({
-                let extras = (!t.id.is_empty()).then(|| host.session_row_menu_items(&t.id)).unwrap_or_default();
-                let mut rows = Vec::new();
-                if !extras.is_empty() {
-                    rows.push(Line::Sep);
-                    for (k, title, enabled, glyph) in extras {
-                        let mut it = popup::Item::new(format!("plugin:{k}"), title).enabled(enabled);
-                        if let Some(g) = glyph { it = it.icon(g); }
-                        rows.push(Line::Extra(it));
-                    }
-                }
-                rows
-            })
+            .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
@@ -419,7 +470,7 @@ fn open_with(host: &mut dyn SessionMenuHost, t: Target, at: PopupAnchor, dialog:
         return;
     }
     hydrate(host);
-    let mut items = lines(host, &t);
+    let mut items = open_lines(host, &t);
     if !items.is_empty() {
         items.splice(0..0, lead);
     }
@@ -474,7 +525,8 @@ pub fn on_dialog<H: SessionMenuHost + 'static>(e: El, t: Target) -> El {
 
 /// Runs the menu item `id` on `t`.
 pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
-    if let Some(item_key) = id.strip_prefix("plugin:") && host.run_session_row_menu_item(item_key, &t.id, tx) {
+    if let Some(item_key) = id.strip_prefix("plugin:") {
+        let _ = on_server(host, &t.server, |h| h.run_session_row_menu_item(item_key, &t.id, tx));
         return;
     }
     if copy::run(host, &t.server, &t.id, id, tx) {

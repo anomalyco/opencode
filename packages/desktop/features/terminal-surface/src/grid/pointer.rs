@@ -27,6 +27,7 @@ pub(super) struct ViewportInput {
     pub tab_id: String,
     pub cell_w: f32,
     pub cell_h: f32,
+    pub avail_h: f32,
     pub cw_px: u32,
     pub ch_px: u32,
     pub cols_cap: u16,
@@ -46,6 +47,12 @@ pub(super) struct ViewportInput {
 impl ViewportInput {
     fn cell(&self, x: f32, y: f32) -> (f32, f32, u16, u16) {
         super::cell::cell_at(x, y, self.origin, (self.cell_w, self.cell_h), (self.cols_cap, self.rows_cap))
+    }
+
+    fn cell_with_offset(&self, x: f32, y: f32, row_offset: u16) -> (f32, f32, u16, u16) {
+        let (lx, ly, col, row) = self.cell(x, y);
+        let row = row.saturating_add(row_offset).min(self.rows_cap.saturating_sub(1));
+        (lx, ly + f32::from(row_offset) * self.cell_h, col, row)
     }
 
     /// Maps logical text-origin `(lx, ly)` and clamped `(col, row)` into the physical cell-pixel
@@ -153,13 +160,13 @@ enum DragOutcome {
 
 fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mut Drag, tx: &mut Tx) {
     tx.instant();
-    let already_focused = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
-        .is_some_and(|t| tab_is_already_focused(host, input, t, tx));
+    let (already_focused, row_offset) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
+        .map_or((false, 0), |t| (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get()));
     let mut needs_outer = !already_focused;
     if needs_outer {
         ops::focus_terminal_surface(host);
     }
-    let (lx, ly, col, row) = input.cell(d.x, d.y);
+    let (lx, ly, col, row) = input.cell_with_offset(d.x, d.y, row_offset);
     let mods = tx.mods();
     let primary_mod = links::primary_link_mod(mods, tx.key_platform());
     let button = tx.button();
@@ -314,7 +321,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
             // A drag held at or past the text's top or bottom edge scrolls the terminal
             // ([`poll_edge_scroll`]) until it moves back inside or lets go.
             if held {
-                let dir = edge::edge_dir(d.y - input.origin.1, f32::from(input.rows_cap) * input.cell_h);
+                let dir = edge::edge_dir(d.y - input.origin.1, input.avail_h);
                 let next_edge = match t.edge_scroll.get() {
                     _ if dir == 0 => None,
                     Some(e) if e.dir == dir => Some(e),
@@ -367,10 +374,15 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
             }
             if now >= e.due {
                 let snap = t.session.peek();
+                let last_row = snap.rows.saturating_sub(1);
+                let row_off = t.retained.row_offset.get();
+                let vis = crate::retained::effective_vis_rows(&snap, t.retained.vis_rows.get());
+                let top_row = row_off.min(last_row);
+                let bot_row = row_off.saturating_add(vis.saturating_sub(1)).min(last_row);
                 let end = if e.dir < 0 {
-                    GridPoint::Viewport { col: 0, row: 0 }
+                    GridPoint::Viewport { col: 0, row: top_row }
                 } else {
-                    GridPoint::Viewport { col: snap.cols.saturating_sub(1), row: snap.rows.saturating_sub(1) }
+                    GridPoint::Viewport { col: snap.cols.saturating_sub(1), row: bot_row }
                 };
                 t.session.scroll(ScrollOp::Delta(isize::from(e.dir) * edge::LINES));
                 match drag {
@@ -400,7 +412,7 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
     if snap.mouse_tracking && !ev.mods.shift {
         if ev.dy.abs() >= 0.5 {
             let btn = if ev.dy > 0.0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
-            let (lx, ly, col, row) = input.cell(ev.x, ev.y);
+            let (lx, ly, col, row) = input.cell_with_offset(ev.x, ev.y, t.retained.row_offset.get());
             let (x_px, y_px) = input.mouse_px(lx, ly, col, row);
             t.session.send_mouse(MouseInput {
                 kind: MouseKind::Press,
@@ -457,7 +469,6 @@ fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportIn
 }
 
 fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
-    let (lx, ly, col, row) = input.cell(p.x, p.y);
     let mods = tx.mods();
     {
         let pane = host.terminal_untracked();
@@ -468,6 +479,7 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
             tx.live_only();
             return;
         }
+        let (lx, ly, col, row) = input.cell_with_offset(p.x, p.y, t.retained.row_offset.get());
         if input.reports && !mods.shift {
             if !input.motion {
                 tx.live_only();
@@ -699,8 +711,7 @@ fn scrollbar_shell(p: &Pal, track_h: f32, thumb_y: f32, thumb_h: f32) -> El {
                 .size(4.0, thumb_h)
                 .radius(2.0)
                 .fill(p.icon_muted.alpha(0.55))
-                .hover(p.icon.alpha(0.8))
-                .hover_motion(INSTANT, INSTANT),
+                .hover(p.icon.alpha(0.8)),
         )
 }
 

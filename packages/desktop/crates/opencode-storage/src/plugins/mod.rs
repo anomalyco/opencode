@@ -151,7 +151,7 @@ impl BootPacket {
     }
 
     /// The plugin values the record holds, by namespace and key.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn plugin_values(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.of(Kind::PluginValue).map(|e| (self.str_of(&e.a), self.str_of(&e.b), self.str_of(&e.value)))
     }

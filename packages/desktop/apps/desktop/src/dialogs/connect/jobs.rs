@@ -9,7 +9,7 @@ use opencode_feature_connect::execute_request as connect_execute_request;
 use opencode_feature_connect::{ConnectJob, ConnectReply, ConnectRequest, run};
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_feature_mcp::execute_request as mcp_execute_request;
-use opencode_feature_mcp::{McpJob, McpReply, McpRequest, apply_list_reply_on, execute_list_request};
+use opencode_feature_mcp::{McpJob, McpReply, McpRequest, execute_list_request};
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
@@ -117,7 +117,24 @@ async fn execute_mcp_request_split(srv: &Server, request: McpRequest) -> McpRepl
 }
 
 fn apply_mcp_reply_split(s: &mut App, target: &ServerKey, reply: McpReply, tx: &mut Tx) {
-    let Some(remaining) = apply_list_reply_on(s, target, reply, tx) else { return };
+    let remaining = match reply {
+        McpReply::ServersListed { dir, result } => {
+            let Ok(list) = result else { return };
+            let open_detail = s
+                .kernel
+                .slots
+                .try_untracked(&crate::mcp::MCP)
+                .is_some_and(|m| m.has_open_detail(target, &dir));
+            if open_detail {
+                McpReply::ServersListed { dir, result: Ok(list) }
+            } else {
+                s.kernel.slots.get_mut(&crate::mcp::MCP).insert_list(target, dir, list, tx);
+                return;
+            }
+        }
+        McpReply::None => return,
+        other => other,
+    };
     if let Some(m) = split::ready_or_loaded(s) {
         (m.apply_mcp_reply_on)(s, target, remaining, tx);
     } else {

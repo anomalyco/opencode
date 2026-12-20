@@ -9,7 +9,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::panel_chrome::{BAR_H, TOGGLE_INSET};
 use opencode_ui::style::{UI, UI_MED, UI_SMALL};
 use rune::present::RetainedLayerId;
-use rune::{Anim, El, Icon, TextEdit, TextStyle, col, el, icon, row, text};
+use rune::{El, Icon, TextEdit, TextStyle, col, el, icon, row, text};
 
 use super::toolbar::{META_MIN_W, picture_meta};
 use crate::markdown;
@@ -17,7 +17,6 @@ use crate::{
     FilesHost, SessionFiles, delimited, html, image, label_find, links, mermaid, pdf, video,
 };
 
-const INSTANT: Anim = Anim::INSTANT;
 const MONO_TINY: TextStyle = TextStyle::new(11.0, 450.0)
     .mono()
     .lh(15.0)
@@ -200,7 +199,6 @@ pub(super) fn files_main_frame(
         .center_y()
         .fill(p.bg_base)
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(crumb)
         .children(meta.map(|items| picture_meta(p, items)))
         .children(actions);

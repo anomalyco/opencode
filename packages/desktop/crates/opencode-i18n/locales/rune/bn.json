@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "এখানে দেখানোর জন্য খুব বড় ({{size}})",
   "rune.search.draft": "খসড়া",
   "rune.search.partial": "ইতিহাস সূচিবদ্ধ হচ্ছে; ফলাফল আংশিক",
+  "rune.search.type": "ধরন",
   "rune.send.disconnected": "কোনো OpenCode সার্ভারে সংযুক্ত নয়",
   "rune.send.failed": "পাঠানো যায়নি",
   "rune.send.nothingSent": "কিছুই পাঠানো হয়নি",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "অটোমেশন সম্পাদনা করুন",
   "rune.automations.edit.tooOften": "মিনিটে সর্বোচ্চ একবার চালান",
   "rune.automations.edit.tooOftenCode": "সর্বোচ্চ প্রতি 15 সেকেন্ডে একবার চালান",
-  "rune.automations.edit.yourZone": "আপনার টাইম জোন ({{zone}})"
+  "rune.automations.edit.yourZone": "আপনার টাইম জোন ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ট্যাবসহ একটি ডায়ালগ থেকেই সেশন, প্রজেক্ট ও কমান্ড খুঁজুন এবং সেশনগুলো নির্দিষ্ট প্রজেক্টে সীমিত করুন।",
+  "rune.settings.experimental.row.unifiedSearch.title": "একীভূত অনুসন্ধান"
 }

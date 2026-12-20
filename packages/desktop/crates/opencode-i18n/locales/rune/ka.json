@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "აქ საჩვენებლად ზედმეტად დიდია ({{size}})",
   "rune.search.draft": "მონახაზი",
   "rune.search.partial": "ისტორიის ინდექსირებისას ნაჩვენებია ნაწილობრივი შედეგები",
+  "rune.search.type": "ტიპი",
   "rune.send.disconnected": "OpenCode სერვერთან კავშირი არ არის",
   "rune.send.failed": "გაგზავნა ვერ მოხერხდა",
   "rune.send.nothingSent": "არაფერი გაიგზავნა",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "ავტომატიზაციის რედაქტირება",
   "rune.automations.edit.tooOften": "გაუშვით მაქსიმუმ წუთში ერთხელ",
   "rune.automations.edit.tooOftenCode": "გაუშვით მაქსიმუმ ყოველ 15 წამში ერთხელ",
-  "rune.automations.edit.yourZone": "თქვენი სასაათო სარტყელი ({{zone}})"
+  "rune.automations.edit.yourZone": "თქვენი სასაათო სარტყელი ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "მოძებნეთ სესიები, პროექტები და ბრძანებები ჩანართებიან ერთ ფანჯარაში და გაფილტრეთ სესიები პროექტის მიხედვით.",
+  "rune.settings.experimental.row.unifiedSearch.title": "ერთიანი ძიება"
 }

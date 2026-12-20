@@ -128,13 +128,20 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     else {
         return false;
     };
+    if query.is_composing() {
+        return false;
+    }
     let no_mod = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
-    let nav = match &ev.key {
-        Key::Down if no_mod => Some(NavDir::Next),
-        Key::Up if no_mod => Some(NavDir::Prev),
-        Key::Home if no_mod && query.text.is_empty() => Some(NavDir::First),
-        Key::End if no_mod && query.text.is_empty() => Some(NavDir::Last),
-        _ => None,
+    let nav = if let Some(step) = popover::nav_step_tx(ev, false, tx) {
+        Some(if step > 0 { NavDir::Next } else { NavDir::Prev })
+    } else if no_mod && query.text.is_empty() {
+        match &ev.key {
+            Key::Home => Some(NavDir::First),
+            Key::End => Some(NavDir::Last),
+            _ => None,
+        }
+    } else {
+        None
     };
     if let Some(direction) = nav {
         let filtered_ids = filtered_theme_ids(&query.text);
@@ -417,65 +424,62 @@ fn popover_portals_inner(
     Some((scrim, placed))
 }
 
+#[inline(never)]
+fn on_query_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    tx.instant();
+    let filtered_ids = match &s.settings_pages().theme_picker {
+        State::Open { query, .. } => filtered_theme_ids(&query.text),
+        State::Closed => return,
+    };
+    dispatch(s, Event::QueryChanged { filtered_ids }, tx);
+}
+
+#[inline(never)]
+fn on_clear_query(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    tx.instant();
+    if let State::Open { query, .. } = &mut s.settings_pages_mut().theme_picker {
+        *query = TextEdit::new("");
+        query.focused = true;
+    }
+    dispatch(s, Event::QueryChanged { filtered_ids: filtered_theme_ids("") }, tx);
+    tx.focus(INPUT_KEY, false);
+}
+
+#[inline(never)]
+fn on_option_hover(s: &mut dyn SettingsHost, id: &str, inside: bool, tx: &mut Tx) {
+    if inside {
+        let now = s.clock();
+        dispatch(s, Event::PointerMoved { id: id.to_owned(), now }, tx);
+    } else {
+        tx.live_only();
+    }
+}
+
+#[inline(never)]
+fn on_option_commit(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
+    tx.instant();
+    dispatch(s, Event::Committed { id: id.to_owned() }, tx);
+}
+
+#[inline(never)]
+fn on_close_popover(s: &mut dyn SettingsHost, restore_focus: bool, tx: &mut Tx) {
+    tx.instant();
+    dispatch(s, Event::Closed { restore_focus }, tx);
+}
+
 /// Dismiss scrim and anchored theme picker listbox portaled into `opencode_ui::portal::POPOVERS`.
 fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)> {
     let wire_input = |input: El| {
         input
             .on_edit_opt(|s: &mut H| s.settings_pages_mut().theme_picker.query_mut())
-            .on_input_change(|s: &mut H, tx: &mut Tx| {
-                tx.instant();
-                let filtered_ids = match &s.settings_pages().theme_picker {
-                    State::Open { query, .. } => filtered_theme_ids(&query.text),
-                    State::Closed => return,
-                };
-                dispatch(s, Event::QueryChanged { filtered_ids }, tx);
-            })
+            .on_input_change(|s: &mut H, tx: &mut Tx| on_query_changed(s, tx))
             .on_input_key(|s: &mut H, ev, tx: &mut Tx| key(s, ev, tx))
     };
-    let wire_clear = |btn: El| {
-        btn.on_press(|s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            if let State::Open { query, .. } = &mut s.settings_pages_mut().theme_picker {
-                *query = TextEdit::new("");
-                query.focused = true;
-            }
-            dispatch(
-                s,
-                Event::QueryChanged {
-                    filtered_ids: filtered_theme_ids(""),
-                },
-                tx,
-            );
-            tx.focus(INPUT_KEY, false);
-        })
-    };
+    let wire_clear = |btn: El| btn.on_press(|s: &mut H, tx: &mut Tx| on_clear_query(s, tx));
     let wire_option = |opt: El, id: String| {
         let commit_id = id.clone();
-        opt.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
-            if inside {
-                let now = s.clock();
-                dispatch(
-                    s,
-                    Event::PointerMoved {
-                        id: id.clone(),
-                        now,
-                    },
-                    tx,
-                );
-            } else {
-                tx.live_only();
-            }
-        })
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            dispatch(
-                s,
-                Event::Committed {
-                    id: commit_id.clone(),
-                },
-                tx,
-            );
-        })
+        opt.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_option_hover(s, &id, inside, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| on_option_commit(s, &commit_id, tx))
     };
     let wrap_scroll = |outer: El, list: El| {
         opencode_ui::scroller::scroller("settings-theme-picker-scroll")
@@ -485,27 +489,11 @@ fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)
     let wire_surface = |surface: El| {
         surface
             .on_press(|_: &mut H| {})
-            .on_escape(|s: &mut H, tx: &mut Tx| {
-                tx.instant();
-                dispatch(
-                    s,
-                    Event::Closed {
-                        restore_focus: true,
-                    },
-                    tx,
-                );
-            })
+            .on_escape(|s: &mut H, tx: &mut Tx| on_close_popover(s, true, tx))
     };
     let make_scrim = || {
         crate::dismiss_scrim::<H>("settings-theme-picker-scrim", |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            dispatch(
-                s,
-                Event::Closed {
-                    restore_focus: false,
-                },
-                tx,
-            );
+            on_close_popover(s, false, tx);
         })
     };
     popover_portals_inner(

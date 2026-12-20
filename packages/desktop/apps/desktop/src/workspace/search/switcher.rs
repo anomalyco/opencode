@@ -1,10 +1,27 @@
 //! Desktop host adapter for `opencode-feature-switcher` (`features/switcher`).
+//!
+//! The `SwitcherHost` adapter, palette UI, polling, and `SessionSearch` index builder sit behind
+//! `#[rune::split("switcher")]` in [`super::split`]. `SWITCHER` and `PROJECT_SWITCHER` remain
+//! registered in `StateSlots` for existing direct `StateSlots::get` readers across `apps/desktop`,
+//! while `PALETTE_COMMANDS_CACHE` and `REMOTE_SEEDS_CACHE` are inserted lazily when the chunk loads.
 
 mod remote_seeds;
 
-pub use opencode_feature_switcher::*;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub use opencode_feature_switcher::{RemoteSeed, dialog, servers};
+pub use opencode_feature_switcher::{
+    ARCHIVED_SEARCH_ID, OVERLAY_ID, PROJECT_OVERLAY_ID, SwitcherMode, SwitcherPhase, encode,
+    parse_session_id, search_index, snippet_line_parts,
+};
 
 use std::cell::RefCell;
+#[cfg(not(all(not(target_arch = "wasm32"), feature = "stories")))]
+use opencode_feature_switcher::RemoteSeed;
+use opencode_feature_switcher::{
+    FullTextRow, PaletteCommand, PaletteSetting, ProjectSwitcherHost, Scope, SessionMarks,
+    SessionSearch, SharedRemoteSeed, Switcher, SwitcherHost, SwitcherPalette, merge_restore_origin,
+};
+use rustc_hash::FxHashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -16,9 +33,19 @@ use session_view::palette::Pal;
 
 use crate::keymap::Bind;
 use crate::pickers::PickerHost as _;
+use super::split::{self, SWITCHER_SPLIT, Target};
 use crate::{App, Route};
 
 pub(crate) static SWITCHER: Slot<Switcher> = Slot::new();
+
+pub(super) fn init_caches(s: &mut App) {
+    if s.kernel.slots.try_untracked(&PALETTE_COMMANDS_CACHE).is_none() {
+        s.kernel.slots.insert(&PALETTE_COMMANDS_CACHE, PaletteCommandsCache::default());
+    }
+    if s.kernel.slots.try_untracked(&remote_seeds::REMOTE_SEEDS_CACHE).is_none() {
+        s.kernel.slots.insert(&remote_seeds::REMOTE_SEEDS_CACHE, remote_seeds::RemoteSeedsCache::default());
+    }
+}
 static PALETTE_COMMANDS_CACHE: Slot<PaletteCommandsCache> = Slot::new();
 
 /// Exact O(1) stamp covering every host state input read by [`App::palette_commands`].
@@ -229,6 +256,10 @@ impl SwitcherHost for App {
             Some(key) => self.tabs.iter().any(|t| t.is(key, id)),
             None => self.tabs.iter().any(|t| t.id == id),
         }
+    }
+
+    fn unified_search(&self) -> bool {
+        self.settings.unified_search()
     }
 
     fn home_search_active(&self) -> bool {
@@ -509,11 +540,17 @@ impl SwitcherHost for App {
 }
 
 impl App {
-    pub fn open_switcher(&mut self) { open(self); }
+    pub fn open_switcher(&mut self) { split::open_now(self, Target::Switcher); }
 
-    pub fn open_session_search(&mut self, tx: &mut Tx) { open_session_search(self, tx); }
+    pub fn open_session_search(&mut self, tx: &mut Tx) { split::open_mode(self, SwitcherMode::Sessions, tx); }
 
-    pub fn open_command_search(&mut self, tx: &mut Tx) { open_command_search(self, tx); }
+    /// What the sidebar's and titlebar's search entry says: "Search" when it opens the unified
+    /// Search dialog (Experimental › Unified search), "Search sessions" otherwise.
+    pub fn search_label(&self) -> &'static str {
+        if self.settings.unified_search() { opencode_i18n::t!("common.search.placeholder") } else { opencode_i18n::t!("command.session.search") }
+    }
+
+    pub fn open_command_search(&mut self, tx: &mut Tx) { split::open_mode(self, SwitcherMode::Commands, tx); }
 
     /// ⌘O: Quick Open, except in the draft's project picker, whose Add project row keeps it
     /// (the window's shortcuts run before the picker's keys).
@@ -521,22 +558,41 @@ impl App {
         if self.pickers().open() == Some(crate::pickers::Kind::Project) {
             return self.picker_choose_project(crate::pickers::ADD_PROJECT_KEY, tx);
         }
-        open_quick_open(self, tx);
+        split::open_mode(self, SwitcherMode::QuickOpen, tx);
     }
 
-    pub fn open_file_search(&mut self, tx: &mut Tx) { open_file_search(self, tx); }
-    pub fn open_archived_search(&mut self, tx: &mut Tx) { open_archived_search(self, tx); }
-    pub fn close_switcher(&mut self, restore: bool) { close(self, restore); }
-    pub fn switcher_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { key(self, ev, tx) }
-    pub(crate) fn switcher_restore_replied(&mut self, id: String, ok: bool, why: &str, tx: &mut Tx) { restore_replied(self, id, ok, why, tx); }
-    pub fn poll_switcher(&mut self, tx: &mut Tx, local_answers: bool) -> bool { poll(self, tx, local_answers) }
-    pub(crate) fn poll_session_search(&mut self, now: f64, tx: &mut Tx) -> bool { poll_session_search(self, now, tx) }
-    pub(crate) fn rest_session_search(&mut self) { rest_session_search(self); }
-    pub(crate) fn find_sessions(&self, scope: Scope, q: &str, limit: usize) -> Vec<(i32, i64, Box<str>)> { find_sessions(self, scope, q, limit) }
-    pub(crate) fn search_session(&self, id: &str) -> Option<&SessionInfo> { search_session(self, id) }
-    pub(crate) fn session_search_building(&self) -> bool { session_search_building(self) }
-    pub(crate) fn merged_roots<'a>(&'a self, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> { merged_roots_for(self, extra) }
-    pub(crate) fn project_label(&self, s: &SessionInfo) -> String { project_label(self, s) }
+    pub fn open_file_search(&mut self, tx: &mut Tx) { split::open_mode(self, SwitcherMode::All, tx); }
+    pub fn open_archived_search(&mut self, tx: &mut Tx) { split::open_mode(self, SwitcherMode::Archived, tx); }
+    pub fn close_switcher(&mut self, restore: bool) { split::close(self, restore, Target::Switcher); }
+    pub fn switcher_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { split::key(self, ev, tx, Target::Switcher) }
+    pub(crate) fn switcher_restore_replied(&mut self, id: String, ok: bool, why: &str, tx: &mut Tx) { split::switcher_restore_replied(self, id, ok, why, tx); }
+    pub fn poll_switcher(&mut self, tx: &mut Tx, local_answers: bool) -> bool { split::poll_switcher(self, tx, local_answers) }
+    pub(crate) fn poll_session_search(&mut self, now: f64, tx: &mut Tx) -> bool { split::poll_session_search(self, now, tx) }
+    pub(crate) fn rest_session_search(&mut self) { split::rest_session_search(self); }
+    pub(crate) fn find_sessions(&self, scope: Scope, q: &str, limit: usize) -> Vec<(i32, i64, Box<str>)> { split::find_sessions(self, scope, q, limit) }
+    pub(crate) fn search_session(&self, id: &str) -> Option<&SessionInfo> { App::session(self, id).filter(|s| s.parent.is_none()) }
+    pub(crate) fn session_search_building(&self) -> bool { split::session_search_building(self) }
+
+    /// Inlined from `opencode_feature_switcher::entries::merged_roots_by` so Home's Frame-0 root
+    /// list stays synchronous without referencing `<App as SwitcherHost>`'s vtable in `main.wasm`.
+    pub(crate) fn merged_roots<'a>(&'a self, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
+        let sessions = &*self.sessions;
+        let cap = sessions.iter().filter(|s| s.parent.is_none()).count().saturating_add(extra.len());
+        let mut by_id: FxHashMap<&'a str, &'a SessionInfo> = FxHashMap::with_capacity_and_hasher(cap, Default::default());
+        for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
+            if by_id.get(s.id.as_str()).is_none_or(|old| s.updated > old.updated) {
+                by_id.insert(s.id.as_str(), s);
+            }
+        }
+        let recent = &*self.recent_page;
+        let mut all: Vec<(i64, &'a SessionInfo)> = by_id.into_values().map(|s| (recent.active_ms(s), s)).collect();
+        all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.encode_utf16().cmp(b.1.id.encode_utf16())));
+        all.into_iter().map(|(_, s)| s).collect()
+    }
+
+    pub(crate) fn project_label(&self, s: &SessionInfo) -> String {
+        App::project_for_session(self, s).map_or_else(|| opencode_kit::path::basename(&s.directory).to_owned(), |p| p.name.clone())
+    }
 }
 
 /// Kernel feature registration for the command/file/session palette and project switcher.
@@ -609,53 +665,39 @@ impl Feature<App> for SwitcherFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
-                .with_render(crate::overlays::layer::SWITCHER, |s, cx| {
-                    if s.kernel.slots.get(&SWITCHER).is_open() {
-                        let p = &crate::palette::pal(s.dark(cx));
-                        view(s, p, cx).into()
-                    } else {
-                        Vec::new()
-                    }
-                })
+                .with_is_open(|s| split::is_open(s, Target::Switcher))
+                .with_render(crate::overlays::layer::SWITCHER, |s, cx| split::render(s, cx, Target::Switcher))
                 .with_key(|s, ev, tx| s.switcher_key(ev, tx))
-                .with_dismiss(|s, tx| {
-                    tx.instant();
-                    close_with_tx(s, true, tx);
-                }),
+                .with_dismiss(|s, tx| split::dismiss(s, tx, Target::Switcher)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(PROJECT_OVERLAY_ID)
-                .with_render(crate::overlays::layer::SWITCHER, |s, cx| {
-                    if s.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open() {
-                        let p = &crate::palette::pal(s.dark(cx));
-                        project::view(s, p, cx).into()
-                    } else {
-                        Vec::new()
-                    }
-                })
+                .with_is_open(|s| split::is_open(s, Target::Project))
+                .with_render(crate::overlays::layer::SWITCHER, |s, cx| split::render(s, cx, Target::Project))
                 .above(OVERLAY_ID)
                 .with_key(|s, ev, tx| s.project_switcher_key(ev, tx))
                 // Visually above `switcher`, runs after `switcher` so global palette/search chords
                 // (`Cmd+K`, `Cmd+P`, `Cmd+Shift+F`) still switch out of the project switcher.
                 .after_key(OVERLAY_ID)
-                .with_dismiss(|s, tx| {
-                    tx.instant();
-                    project::close_with_tx(s, true, tx);
-                }),
+                .with_dismiss(|s, tx| split::dismiss(s, tx, Target::Project)),
         );
         builder.add_setup("switcher.waker", |s, w| {
-            s.kernel.slots.get_mut(&SWITCHER).set_waker(w.clone());
+            split::setup_waker(s, w.clone());
             s.session_search.set_waker(w);
         });
         builder.add_rest("switcher.rest_search", |s, _| s.rest_session_search());
+        builder.register_slot(&SWITCHER_SPLIT);
         builder.register_slot(&SWITCHER);
-        builder.register_slot(&PALETTE_COMMANDS_CACHE);
-        builder.register_slot(&remote_seeds::REMOTE_SEEDS_CACHE);
         builder.register_slot(&crate::project_switcher::PROJECT_SWITCHER);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            builder.register_slot(&PALETTE_COMMANDS_CACHE);
+            builder.register_slot(&remote_seeds::REMOTE_SEEDS_CACHE);
+        }
         // Precaution: reads listed server projects/worktrees; `projects.home` can open a project dir.
         builder
             .schedule(crate::tick::stage::INGEST_SERVERS, "project_switcher.poll", |s, _, _| {
-                crate::project_switcher::poll(s)
+                split::poll_project_switcher(s)
             })
             .after("projects.home");
         // Ingest local answers before settling the list: its rows, highlight and empty state must

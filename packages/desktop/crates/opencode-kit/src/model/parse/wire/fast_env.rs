@@ -30,23 +30,26 @@ const MAX_RAW_TOOL_FIELD_BYTES: usize = 16 * 1024;
 const MAX_TIME_BYTES: usize = 1024;
 const MAX_SCAN_DEPTH: usize = 128;
 
+#[cfg(not(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")))]
 #[inline(always)]
 fn has_zero(x: u64) -> u64 {
     x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
 }
 
+#[cfg(not(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")))]
 #[inline(always)]
 fn has_lt_0x20(x: u64) -> u64 {
     x.wrapping_sub(0x2020_2020_2020_2020) & !x & 0x8080_8080_8080_8080
 }
 
+#[cfg(not(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")))]
 #[inline(always)]
 fn special_mask(w: u64) -> u64 {
     has_zero(w ^ 0x5c5c_5c5c_5c5c_5c5c) | has_zero(w ^ 0x2222_2222_2222_2222) | has_lt_0x20(w)
 }
 
 #[inline(always)]
-fn decode_escape(esc: u8) -> Option<u8> {
+pub(super) fn decode_escape(esc: u8) -> Option<u8> {
     match esc {
         b'n' => Some(b'\n'),
         b'"' => Some(b'"'),
@@ -61,7 +64,7 @@ fn decode_escape(esc: u8) -> Option<u8> {
 }
 
 #[inline(always)]
-fn skip_ws(bytes: &[u8], pos: &mut usize) {
+pub(super) fn skip_ws(bytes: &[u8], pos: &mut usize) {
     while let Some(&b) = bytes.get(*pos) {
         if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
             *pos += 1;
@@ -138,6 +141,7 @@ fn sanitize_and_validate_raw(raw: &[u8]) -> Option<Cow<'_, str>> {
 /// `>= 0x80` and no `\r` escape was seen (and thus no `0x1b` ESC or `U+009B` C1 CSI, since `< 0x20`
 /// and `\uXXXX` are rejected; non-ASCII bytes after the closing `"` in the final 8-byte word only
 /// yield a conservative `None`).
+#[cfg(not(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")))]
 fn unescape_swar_into<const TRACK_FACTS: bool>(
     bytes: &[u8],
     pos: &mut usize,
@@ -225,13 +229,31 @@ fn unescape_swar_into<const TRACK_FACTS: bool>(
     None
 }
 
+#[inline(always)]
+fn unescape_str_into<'s, const TRACK_FACTS: bool>(
+    bytes: &[u8],
+    pos: &mut usize,
+    scratch: &'s mut Vec<u8>,
+) -> Option<(&'s str, Option<PlainAsciiScan>)> {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+    {
+        super::fast_env_neon::unescape_str_into::<TRACK_FACTS>(bytes, pos, scratch)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")))]
+    {
+        let (len, pre) = unescape_swar_into::<TRACK_FACTS>(bytes, pos, scratch)?;
+        Some((std::str::from_utf8(&scratch[..len]).ok()?, pre))
+    }
+}
+
 fn read_text_part(
     bytes: &[u8],
     pos: &mut usize,
     scratch: &mut Vec<u8>,
     completed_known_some: bool,
 ) -> Option<Part> {
-    let mut text_len: Option<usize> = None;
+    let mut scratch = Some(scratch);
+    let mut text_str: Option<&str> = None;
     loop {
         skip_ws(bytes, pos);
         match *bytes.get(*pos)? {
@@ -243,17 +265,17 @@ fn read_text_part(
                 *pos += 1;
                 let (_, key) = read_plain_ascii(bytes, pos)?;
                 take_byte(bytes, pos, b':')?;
-                if key != "text" || text_len.is_some() {
+                if key != "text" {
                     return None;
                 }
-                text_len = Some(unescape_swar_into::<false>(bytes, pos, scratch)?.0);
+                let buf = scratch.take()?;
+                text_str = Some(unescape_str_into::<false>(bytes, pos, buf)?.0);
             }
             _ => return None,
         }
     }
-    let text = match text_len {
-        Some(len) => {
-            let s = std::str::from_utf8(&scratch[..len]).ok()?;
+    let text = match text_str {
+        Some(s) => {
             if completed_known_some { ProseText::settled(s) } else { ProseText::live(s.to_owned()) }
         }
         None if completed_known_some => ProseText::settled(""),
@@ -262,11 +284,11 @@ fn read_text_part(
     Some(Part::Text { text })
 }
 
-fn read_tool_state_content(
+fn read_tool_state_content<'s>(
     bytes: &[u8],
     pos: &mut usize,
-    scratch: &mut Vec<u8>,
-) -> Option<Option<(usize, Option<PlainAsciiScan>)>> {
+    scratch: &'s mut Vec<u8>,
+) -> Option<Option<(&'s str, Option<PlainAsciiScan>)>> {
     take_byte(bytes, pos, b'[')?;
     skip_ws(bytes, pos);
     if *bytes.get(*pos)? == b']' {
@@ -276,7 +298,8 @@ fn read_tool_state_content(
     // Only fast-path a single `{"type":"text","text":"..."}` item (fall back on attachments/multi).
     take_byte(bytes, pos, b'{')?;
     let mut seen_type = false;
-    let mut text_len: Option<(usize, Option<PlainAsciiScan>)> = None;
+    let mut scratch = Some(scratch);
+    let mut text_val: Option<(&'s str, Option<PlainAsciiScan>)> = None;
     let mut first = true;
     loop {
         skip_ws(bytes, pos);
@@ -298,8 +321,9 @@ fn read_tool_state_content(
                 }
                 seen_type = true;
             }
-            "text" if text_len.is_none() => {
-                text_len = Some(unescape_swar_into::<true>(bytes, pos, scratch)?);
+            "text" => {
+                let buf = scratch.take()?;
+                text_val = Some(unescape_str_into::<true>(bytes, pos, buf)?);
             }
             _ => return None,
         }
@@ -308,7 +332,7 @@ fn read_tool_state_content(
         return None;
     }
     take_byte(bytes, pos, b']')?;
-    Some(text_len)
+    Some(text_val)
 }
 
 fn read_tool_part(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> Option<Part> {
@@ -320,7 +344,8 @@ fn read_tool_part(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> Optio
     let mut status: Option<ToolStatus> = None;
     let mut input_raw: Option<&[u8]> = None;
     let mut meta_raw: Option<&[u8]> = None;
-    let mut content_len: Option<Option<(usize, Option<PlainAsciiScan>)>> = None;
+    let mut scratch = Some(scratch);
+    let mut content_val: Option<Option<(&str, Option<PlainAsciiScan>)>> = None;
 
     loop {
         skip_ws(bytes, pos);
@@ -377,8 +402,8 @@ fn read_tool_part(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> Optio
                                 "metadata" if meta_raw.is_none() => {
                                     meta_raw = Some(take_raw_value(bytes, pos, MAX_RAW_TOOL_FIELD_BYTES)?);
                                 }
-                                "content" if content_len.is_none() => {
-                                    content_len = Some(read_tool_state_content(bytes, pos, scratch)?);
+                                "content" if content_val.is_none() => {
+                                    content_val = Some(read_tool_state_content(bytes, pos, scratch.take()?)?);
                                 }
                                 _ => return None,
                             }
@@ -403,8 +428,8 @@ fn read_tool_part(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> Optio
         Some(raw) => sanitize_and_validate_raw(raw)?,
         None => Cow::Borrowed("null"),
     };
-    let (content_out, content_pre) = match content_len.flatten() {
-        Some((len, pre)) => (Some(std::str::from_utf8(&scratch[..len]).ok()?), pre),
+    let (content_out, content_pre) = match content_val.flatten() {
+        Some((s, pre)) => (Some(s), pre),
         None => (None, None),
     };
     let id = id.unwrap_or_default().to_owned();

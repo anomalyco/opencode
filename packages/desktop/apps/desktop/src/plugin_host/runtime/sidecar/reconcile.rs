@@ -14,6 +14,7 @@ use crate::plugin_host::Tier;
 pub(super) fn reconcile_window_packages(
     host: &mut dyn PluginSourcesHost,
     desired: Vec<(String, PackageSnapshot, u64)>,
+    stop_stale_app_half: bool,
 ) -> bool {
     let desired_ids: BTreeSet<&str> = desired.iter().map(|(id, _, _)| id.as_str()).collect();
     let mut changed = false;
@@ -27,6 +28,9 @@ pub(super) fn reconcile_window_packages(
     });
     for id in stale {
         changed |= host.remove_package_plugin(&id);
+        if stop_stale_app_half {
+            host.stop_package_app_half(&id);
+        }
         host.sidecar_sync_untracked()
             .applied_versions
             .borrow_mut()
@@ -81,8 +85,10 @@ pub(super) fn reconcile_window_packages(
                         continue;
                     }
                     PackageUpdateKind::Swap => {
-                        // Barrier already drained any previous running generation; swap cleanly.
                         let _ = host.remove_package_plugin(&id);
+                        if stop_stale_app_half {
+                            host.stop_package_app_half(&id);
+                        }
                         host.adopt_package(snap.into_found());
                         changed = true;
                     }

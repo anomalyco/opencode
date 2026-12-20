@@ -76,6 +76,10 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
         start,
     };
     let _guard = runtime.enter();
+    // A signal's teardown exits before mini's loop ends: OSC 7501's root clear goes from here, as TS's `finally` sends it.
+    let _status = crate::signals::on_shutdown("clear the program status", || {
+        opencode_mini::shell::release_program_status();
+    });
     let result = opencode_mini::run(input);
     drop(server);
     match result {

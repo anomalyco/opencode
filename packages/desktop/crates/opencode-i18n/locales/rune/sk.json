@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Príliš veľké na zobrazenie na tomto mieste ({{size}})",
   "rune.search.draft": "Koncept",
   "rune.search.partial": "Čiastkové výsledky počas indexovania histórie",
+  "rune.search.type": "Typ",
   "rune.send.disconnected": "Bez pripojenia k serveru OpenCode",
   "rune.send.failed": "Odoslanie zlyhalo",
   "rune.send.nothingSent": "Nič sa neodoslalo",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Upraviť automatizáciu",
   "rune.automations.edit.tooOften": "Nastavte spúšťanie najviac raz za minútu",
   "rune.automations.edit.tooOftenCode": "Nastavte spúšťanie najviac raz za 15 sekúnd",
-  "rune.automations.edit.yourZone": "vaše časové pásmo ({{zone}})"
+  "rune.automations.edit.yourZone": "vaše časové pásmo ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Vyhľadávajte relácie, projekty a príkazy v jednom dialógovom okne s kartami a zúžte relácie na konkrétny projekt.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Jednotné vyhľadávanie"
 }

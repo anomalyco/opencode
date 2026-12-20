@@ -58,6 +58,8 @@ pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays
     fn timeline_at_end(&self, _session: &str) -> bool {
         false
     }
+    /// Returns `session`'s timeline to following its end and hides Jump to latest.
+    fn return_timeline_to_end(&mut self, _session: &str) {}
     /// Current vertical scroll offset of `session`'s timeline, read from quiet drawn rects.
     fn timeline_scroll_offset(&self, _session: &str) -> f32 {
         0.0
@@ -312,6 +314,7 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     let focus_timeline = focuses_timeline(tx);
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
+        host.return_timeline_to_end(sid);
         tx.scroll_to_y(scroll, f32::MAX);
         if focus_timeline {
             tx.clear_text_selection();

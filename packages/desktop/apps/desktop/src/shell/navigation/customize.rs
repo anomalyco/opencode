@@ -198,9 +198,15 @@ fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
     if projects.is_empty() { menu } else { menu.separator().submenu("navv:open", t!("command.project.open"), projects) }
 }
 
-/// Sliders icon button opening the List options menu (`NavigationViewMenu`), on the list's
-/// Sessions header (`section_head::list_header`).
+/// Sliders icon button opening the List options menu (`NavigationViewMenu`). On a section
+/// header the header doesn't light up too.
 pub fn button(s: &App, p: &Pal) -> El {
+    revealed_button(s, p).hover_alone()
+}
+
+/// [`button`] for a header that shows it only while hovered (`group_opacity`): the header stays
+/// hovered under it, so the button doesn't vanish when the pointer reaches it.
+pub fn revealed_button(s: &App, p: &Pal) -> El {
     let open = s.popup.open_at(ANCHOR);
     el()
         .key(ANCHOR)
@@ -238,5 +244,4 @@ pub fn button(s: &App, p: &Pal) -> El {
         })
         // 15 pt: the sliders glyph then spans the same width as the rows' 14 pt activity ring.
         .child(icon(&ic::SLIDERS, 15.0).color(if open { p.icon } else { p.icon_muted }))
-        .hover_alone()
 }

@@ -48,8 +48,6 @@ export type Files = Readonly<Record<string, string | Uint8Array>>
 
 /** Where a publish goes, for the caller to approve before the provider uploads anything. */
 export interface Target {
-  readonly title: string
-  readonly display: { readonly source: string; readonly destination: string }
   readonly provider: ProviderID
   readonly destination: string
   readonly visibility: Visibility
@@ -354,28 +352,14 @@ const layer = Layer.effect(
       )
     }
 
-    const approval = (
-      provider: ProviderImplementation,
-      destination: { readonly id: string; readonly label: string },
-      title: string,
-      visibility: Visibility,
-    ): Target => ({
-      provider: provider.id,
-      destination: destination.id,
-      visibility,
-      title,
-      display: { source: provider.name, destination: destination.label },
-    })
-
     // Saved approvals match destinations as rules, so one with a wildcard would approve more than itself.
     const destinationOf = (provider: ProviderImplementation, target: ArtifactTarget) =>
       call(
         provider,
         provider.destination(target).pipe(
-          Effect.map((value) => (typeof value === "string" ? { id: value, label: value } : value)),
           Effect.filterOrFail(
-            (destination) => !/[*?]/.test(destination.id),
-            (destination) => new Error(`Destination ${destination.id} must not contain * or ?`),
+            (destination) => !/[*?]/.test(destination),
+            (destination) => new Error(`Destination ${destination} must not contain * or ?`),
           ),
         ),
       )
@@ -393,7 +377,7 @@ const layer = Layer.effect(
       row: typeof ArtifactTable.$inferSelect,
     ) {
       const destination = yield* destinationOf(provider, rowTarget(row))
-      if (row.destination === destination.id) return destination
+      if (row.destination === destination) return destination
       const confirmed =
         row.destination === null && provider.read
           ? yield* provider.read(row.id, row.receipt ?? undefined).pipe(
@@ -405,8 +389,8 @@ const layer = Layer.effect(
       return yield* new InvalidError({
         reason:
           row.destination === null
-            ? `Provider ${provider.id} couldn't confirm artifact ${row.id} at ${destination.id}, so it isn't changed or deleted there.`
-            : `Artifact ${row.id} was published to ${row.destination}, but provider ${provider.id} now publishes to ${destination.id}. Switch back to change or delete it.`,
+            ? `Provider ${provider.id} couldn't confirm artifact ${row.id} at ${destination}, so it isn't changed or deleted there.`
+            : `Artifact ${row.id} was published to ${row.destination}, but provider ${provider.id} now publishes to ${destination}. Switch back to change or delete it.`,
         field: "provider",
       })
     })
@@ -473,20 +457,13 @@ const layer = Layer.effect(
           const visibility = input.visibility ?? provider.defaultAudience
           yield* requireSupport(provider, bundle.needs, visibility, input.visibility)
           const id = ID.create()
-          const target = yield* destinationOf(provider, { id, title })
+          const destination = yield* destinationOf(provider, { id, title })
           if (provider.id !== LocalProviderID && options?.authorize)
-            yield* options.authorize(approval(provider, target, title, visibility))
+            yield* options.authorize({ provider: provider.id, destination, visibility })
           const now = yield* Clock.currentTimeMillis
           const created = yield* call(
             provider,
-            provider.create({
-              ...bundle.input,
-              id,
-              title,
-              visibility,
-              destination: target.id,
-              sessionID: input.sessionID,
-            }),
+            provider.create({ ...bundle.input, id, title, visibility, destination, sessionID: input.sessionID }),
           )
           yield* saveSnapshot(id, bundle.published)
           const row = {
@@ -499,7 +476,7 @@ const layer = Layer.effect(
             entry: bundle.input.entry,
             url: created.url ?? viewURL(id),
             visibility,
-            destination: target.id,
+            destination,
             manifest: bundle.input.manifest,
             receipt: created.receipt ?? null,
             time_created: now,
@@ -520,7 +497,7 @@ const layer = Layer.effect(
         const read =
           provider?.read &&
           (existing.destination === null ||
-            existing.destination === (yield* destinationOf(provider, rowTarget(existing))).id)
+            existing.destination === (yield* destinationOf(provider, rowTarget(existing))))
             ? provider.read
             : undefined
         // An artifact migrated from KV has no snapshot unless its provider was local.
@@ -587,9 +564,9 @@ const layer = Layer.effect(
           // Only a create picks the audience, so an update never publishes wider than the artifact was.
           const visibility = existing.visibility ?? provider.defaultAudience
           yield* requireSupport(provider, bundle.needs, visibility, visibility)
-          const target = yield* requireDestination(provider, existing)
+          const destination = yield* requireDestination(provider, existing)
           if (provider.id !== LocalProviderID && options?.authorize)
-            yield* options.authorize(approval(provider, target, title, visibility))
+            yield* options.authorize({ provider: provider.id, destination, visibility })
           const now = yield* Clock.currentTimeMillis
           const sessionID = input.sessionID ?? existing.session_id ?? undefined
           const updated = yield* call(
@@ -599,7 +576,7 @@ const layer = Layer.effect(
               id,
               title,
               visibility,
-              destination: target.id,
+              destination,
               receipt: existing.receipt ?? undefined,
               sessionID,
             }),
@@ -611,7 +588,7 @@ const layer = Layer.effect(
             entry: bundle.input.entry,
             url: updated.url ?? existing.url,
             visibility,
-            destination: target.id,
+            destination,
             manifest: bundle.input.manifest,
             receipt: updated.receipt ?? existing.receipt,
             time_updated: now,

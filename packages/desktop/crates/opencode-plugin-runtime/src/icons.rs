@@ -501,8 +501,13 @@ pub fn intern_icon(plugin: &str, name: &str, body: &str, view: f32) -> Option<Dy
 pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut rejected = Vec::new();
     let mut sanitized: Vec<(&str, crate::svg::SanitizedIcon)> = Vec::new();
+    let mut by_name: Option<HashMap<&str, usize>> = (entries.len() > 16)
+        .then(|| HashMap::with_capacity(entries.len().min(MAX_ICONS_PER_PLUGIN)));
     for &(name, svg) in entries {
-        let existing = sanitized.iter().position(|(n, _)| *n == name);
+        let existing = by_name.as_ref().map_or_else(
+            || sanitized.iter().position(|(n, _)| *n == name),
+            |map| map.get(name).copied(),
+        );
         if existing.is_none() && sanitized.len() >= MAX_ICONS_PER_PLUGIN {
             let why = format!("plugin exceeds {MAX_ICONS_PER_PLUGIN} icon limit");
             log_rejected(plugin, name, &why);
@@ -523,6 +528,9 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
                     if let Some(idx) = existing {
                         sanitized[idx].1 = clean;
                     } else {
+                        if let Some(map) = by_name.as_mut() {
+                            map.insert(name, sanitized.len());
+                        }
                         sanitized.push((name, clean));
                     }
                 }

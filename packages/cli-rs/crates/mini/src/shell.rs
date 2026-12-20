@@ -8,10 +8,11 @@ use opencode_local::cli_config::{CliConfig, MiniWorkSpinner, NewLocation, ThemeM
 use opencode_local::model_pref::ModelPreferences;
 use opencode_store::target::{self, Prepared, SessionTarget, TargetError};
 use opencode_tui_ui::motion::{Spinner, SpinnerColor};
+use opencode_tui_ui::program_status::{self, Pending, PendingState, Sent};
 use opencode_tui_ui::theme::ThemeMode;
 use opencode_util::error::{self, Context as _};
 use opencode_util::path::Flavor;
-use opentui::native::{Control, KittyKeyboard, MouseTracking};
+use opentui::native::{Control, KittyKeyboard, MouseTracking, ProgramKind};
 use opentui::split::{Scrollback, SplitFooter};
 
 use crate::footers::Footers;
@@ -137,11 +138,14 @@ pub fn run(input: Input) -> error::Result<()> {
         size: Cell::new(SplitFooter::of(app.session()).map_or((0, 0), |footer| footer.terminal_size())),
         exit_splash: Cell::new(false),
         failure: RefCell::new(None),
+        program: RefCell::default(),
     });
     mini.set_title(None);
     mini.paint_status();
     mini.apply_height();
     mini.wire();
+    // The root's first report, once the loop runs and the terminal takes it.
+    mini.app.defer(bind!(mini, |mini, _| mini.report_status()));
     // The entry header, before the session resolves (`queueSplash("entry")`).
     if settings.splash == Visibility::Show
         && let Err(error) = mini.write_entry()
@@ -167,6 +171,8 @@ pub fn run(input: Input) -> error::Result<()> {
         .inspect_err(|error| log::warn!("mini could not capture stderr: {error}"))
         .ok();
     let result = app.run();
+    // A loop that ended without `close` (a signal, the input's end) leaves records the app no longer reaches.
+    program_status::clear(&mut mini.program.borrow_mut(), |_| release_program_status());
     if let Some(stderr) = stderr {
         stderr.stop();
     }
@@ -293,6 +299,8 @@ struct Mini {
     size: Cell<(u16, u16)>,
     exit_splash: Cell<bool>,
     failure: RefCell<Option<error::Error>>,
+    /// The OSC 7501 records the terminal took.
+    program: RefCell<Sent>,
 }
 
 /// The running work spinner and what it was built for: the color, the motion, and mono, and when the work started.
@@ -438,6 +446,7 @@ impl Mini {
             &session.directory,
             self.settings.get().thinking == Visibility::Show,
         );
+        self.report_status();
         if target.resume {
             self.reset_for_replay(cx);
         }
@@ -726,7 +735,7 @@ impl Mini {
             })
         };
         if let Err(error) = result.and_then(|()| self.write_entry()) {
-            cx.fail(error);
+            self.abort(cx, error);
         }
     }
 
@@ -944,6 +953,7 @@ impl Mini {
                 session.title = Some(title.clone());
             }
             self.set_title(Some(title));
+            self.report_status();
         }
         for commit in output.commits {
             self.write(cx, commit);
@@ -994,7 +1004,7 @@ impl Mini {
         if let Err(error) = self.writer.borrow_mut().append(commit) {
             log::warn!("mini scrollback write failed: {error}");
             if self.footer.is_split() {
-                cx.fail(error);
+                self.abort(cx, error);
             }
         }
     }
@@ -1009,7 +1019,7 @@ impl Mini {
 
     fn complete(&self, cx: &mut Cx<'_>) {
         if let Err(error) = self.writer.borrow_mut().complete(false) {
-            cx.fail(error);
+            self.abort(cx, error);
         }
     }
 
@@ -1620,6 +1630,7 @@ impl Mini {
                 self.exit_splash.set(true);
             }
         }
+        self.clear_status();
         if cfg!(target_os = "linux") {
             self.app.set_title("");
         }
@@ -1825,6 +1836,37 @@ impl Mini {
             previous = Some(group.id);
         }
         self.status.set_text(spans);
+        self.report_status();
+    }
+
+    /// The root's clear, which TS's runtime `finally` sends however mini ends; nothing once it went.
+    fn clear_status(&self) {
+        program_status::clear(&mut self.program.borrow_mut(), |record| self.app.set_program_status(record.status()));
+    }
+
+    /// Ends the loop with `error`, clearing OSC 7501 while the terminal still takes it.
+    fn abort(&self, cx: &mut Cx<'_>, error: impl Into<opentui::Error>) {
+        self.clear_status();
+        cx.fail(error);
+    }
+
+    /// OSC 7501 (`createProgramStatus`): the session's record and the root summary, until the footer closes.
+    fn report_status(&self) {
+        let session = {
+            let state = self.state.borrow();
+            if state.closed {
+                return;
+            }
+            let working =
+                state.running || state.turn || !self.prompt.queued().is_empty() || self.footers.running_subagents() > 0;
+            let session = self.session.borrow();
+            session
+                .as_ref()
+                .and_then(|session| pending(&session.id, session.title.as_deref(), self.footers.blocker(), working))
+        };
+        program_status::sync(&mut self.program.borrow_mut(), session.as_slice(), |record| {
+            self.app.set_program_status(record.status())
+        });
     }
 
     fn status_groups(&self, state: &State) -> Vec<status::Group> {
@@ -2096,6 +2138,31 @@ fn usage_cache_label(usage: &replay::Usage) -> Option<String> {
         .map(|percent| format!("{} cache", opencode_tui_ui::locale::format_percent(percent)))
 }
 
+/// OSC 7501's root clear straight to the terminal, for an exit the app no longer reaches it on: after its loop, or from
+/// the CLI's signal teardown. A terminal without the protocol ignores it; a restored Windows console might print it.
+pub fn release_program_status() -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    out.write_all(b"\x1b]7501;state=clear\x1b\\").and_then(|()| out.flush()).is_ok()
+}
+
+/// The session waits for input while a permission or form shows, and works while a turn, a queued prompt or a subagent
+/// runs.
+fn pending(id: &str, title: Option<&str>, blocker: Option<ProgramKind>, working: bool) -> Option<Pending> {
+    let state = match blocker {
+        Some(ProgramKind::Permission) => {
+            PendingState::Blocked { kind: ProgramKind::Permission, message: "Permission needs input".to_owned() }
+        }
+        Some(kind) => PendingState::Blocked { kind, message: "Input needs response".to_owned() },
+        None if working => PendingState::Working,
+        None => return None,
+    };
+    Some(Pending { id: id.to_owned(), title: title.map(str::to_owned), state })
+}
+
 fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
@@ -2107,6 +2174,53 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reports of TS's footer test (`footer.test.ts`): idle, a turn, a form, a permission, the turn again, idle, and
+    /// the root's clear at exit. An unchanged state sends nothing.
+    #[test]
+    fn program_status_follows_the_footer() {
+        let mut sent = Sent::default();
+        let mut reports: Vec<String> = Vec::new();
+        let mut deliver = |record: &program_status::Record| {
+            reports.push(format!("{:?}:{}", record.state, record.id));
+            true
+        };
+        let steps = [
+            (None, false),
+            (None, true),
+            (None, true),
+            (Some(ProgramKind::Question), true),
+            (Some(ProgramKind::Permission), true),
+            (None, true),
+            (None, false),
+        ];
+        for (blocker, working) in steps {
+            let session = pending("ses_mini", None, blocker, working);
+            program_status::sync(&mut sent, session.as_slice(), &mut deliver);
+        }
+        program_status::clear(&mut sent, &mut deliver);
+        // `close` cleared it, so the clear after the loop sends nothing.
+        program_status::clear(&mut sent, &mut deliver);
+        let blocked = |kind| format!("{:?}", opentui::native::ProgramState::Blocked(Some(kind)));
+        let (question, permission) = (blocked(ProgramKind::Question), blocked(ProgramKind::Permission));
+        assert_eq!(
+            reports,
+            [
+                "Idle:".to_owned(),
+                "Working:".to_owned(),
+                "Working:ses_mini".to_owned(),
+                format!("{question}:"),
+                format!("{question}:ses_mini"),
+                format!("{permission}:"),
+                format!("{permission}:ses_mini"),
+                "Working:".to_owned(),
+                "Working:ses_mini".to_owned(),
+                "Clear:ses_mini".to_owned(),
+                "Idle:".to_owned(),
+                "Clear:".to_owned(),
+            ]
+        );
+    }
 
     /// `-m provider/model` on a session of that model keeps the session's variant (`pickVariant`).
     #[test]

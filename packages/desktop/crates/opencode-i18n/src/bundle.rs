@@ -1,7 +1,8 @@
 //! A language's messages loaded on demand from external files beside the binary
-//! (`Contents/Resources/i18n/<id>.{txt,spans}` in packaged macOS `.app` bundles, or
-//! `i18n/<id>.{txt,spans}` beside the executable on Windows, Linux, and non-bundled macOS
-//! builds such as `dev-fast`), whose binary embeds English only (`build.rs`).
+//! (`Contents/Resources/i18n/<id>.{txt,spans}` in packaged macOS `.app` bundles,
+//! `<prefix>/share/<slug>/i18n/<id>.{txt,spans}` in packaged Linux installs, or
+//! `i18n/<id>.{txt,spans}` beside the executable on Windows and non-packaged builds such as
+//! `dev-fast`), whose binary embeds English only (`build.rs`).
 //!
 //! Files are the build's own blobs, verified against the build's compiled-in length and 128-bit
 //! FNV-1a manifest before leaking into the catalog. Each chosen locale is read once with bounded
@@ -47,12 +48,21 @@ fn find_i18n_dir() -> Option<PathBuf> {
         {
             return Some(bundle_dir);
         }
-        // Holds for `target/[<triple>/]<profile>/i18n` (`dev-fast`, `cargo run`), thin exe +
-        // `opencode-desktop.dll`, one-file exe, portable zips, and Linux installs: `current_exe()`
-        // returns the host executable's path beside `i18n/`.
+        // Holds for `target/[<triple>/]<profile>/i18n` (`dev-fast`, `cargo run`, and build-tree
+        // packaging checks), thin exe + `opencode-desktop.dll`, one-file exe, portable zips, and
+        // flat Linux installs: `current_exe()` returns the host executable's path beside `i18n/`.
         let beside = exe_dir.join("i18n");
         if beside.is_dir() {
             return Some(beside);
+        }
+        // Packaged Linux installs (`.deb`, `.rpm`, `.tar.zst`, AppImage) place the executable at
+        // `<prefix>/bin/<slug>` and externalized locales at `<prefix>/share/<slug>/i18n`.
+        #[cfg(target_os = "linux")]
+        if let Some(exe_name) = exe.file_name()
+            && let Some(share_dir) = exe_dir.parent().map(|p| p.join("share").join(exe_name).join("i18n"))
+            && share_dir.is_dir()
+        {
+            return Some(share_dir);
         }
         // Standalone examples and `deps/` binaries live one directory below
         // `target/[<triple>/]<profile>/i18n`.
@@ -66,7 +76,7 @@ fn find_i18n_dir() -> Option<PathBuf> {
         }
     }
     // Fallback for `OPENCODE_RUNE_BUNDLE_I18N=1` dev builds using split Cargo
-    // `build.build-dir` (unset in `OPENCODE_RUNE_BUNDLE_ASSETS=1` packaged builds).
+    // `build.build-dir` (unset in `OPENCODE_RUNE_BUNDLE_ASSETS=1` and packaged builds).
     option_env!("OPENCODE_I18N_DEV_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())

@@ -344,10 +344,21 @@ pub trait PickerHost: Sized + 'static {
             Some(cur) => (picked.agent != cur && !picked.agent.is_empty()).then(|| picked.agent.clone()),
             None => (!picked.agent.is_empty() && (has_override || !pk.catalog.agents.is_empty())).then(|| picked.agent.clone()),
         };
-        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &picked.model));
-        let lag = pk.last_switched.get(&scope).is_some_and(|last| !super::same_model(last, &picked.model));
+        // Nothing picked here: the session goes on with its own model and effort. The Model
+        // favorites composer shows a session on its model's default effort at the model's
+        // starting effort (`with_inherited`), which is only a label and never switches it.
+        // A switch awaiting its `session.model.selected` echo (`last_switched`) is preserved when
+        // nothing new is picked, while `model_matches` still compares against `running_model` so a
+        // failed switch (where `last_switched` was recorded before acceptance) is retried.
+        let switched = pk.last_switched.get(&scope);
+        let wanted = match switched.or(running_model) {
+            Some(cur) if !has_override => cur.clone(),
+            _ => picked.model,
+        };
+        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &wanted));
+        let lag = switched.is_some_and(|last| !super::same_model(last, &wanted));
         let model = (agent.is_some() || self.picker_reverted() || !model_matches || lag)
-            .then(|| picked.model.clone())
+            .then_some(wanted)
             .filter(|m| !m.id.is_empty());
         (agent, model)
     }
@@ -365,7 +376,7 @@ pub trait PickerHost: Sized + 'static {
                 pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
             ),
             Kind::Effort => {
-                let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);
+                let variants = pk.catalog.models.find_first_ref(&selection.model.provider, &selection.model.id);
                 if self.picker_uses_presets() {
                     let levels = variants.into_iter().flat_map(|m| m.effort_levels());
                     return PickerItems::from_vec(levels.map(|v| Item::new(v.to_owned(), effort_label(v))).collect());
@@ -397,7 +408,7 @@ pub trait PickerHost: Sized + 'static {
     /// when it has no efforts to choose.
     fn model_effort(&self, key: &str) -> Option<String> {
         let pk = self.pickers();
-        let m = pk.catalog.models.iter().find(|m| m.key.as_ref() == key).filter(|m| !m.variants.is_empty())?;
+        let m = pk.catalog.models.find_first_key(key).filter(|m| !m.variants.is_empty())?;
         let s = self.selection();
         let current = s.model.id == m.id() && s.model.provider == m.provider();
         let effort = pk.staged.get(key).cloned()
@@ -412,7 +423,7 @@ pub trait PickerHost: Sized + 'static {
     /// has none.
     fn step_effort(&mut self, key: &str, step: i64) -> bool {
         let Some(now) = self.model_effort(key) else { return false };
-        let Some(m) = self.pickers().catalog.models.iter().find(|m| m.key.as_ref() == key) else { return false };
+        let Some(m) = self.pickers().catalog.models.find_first_key(key) else { return false };
         let options: Vec<String> = std::iter::once(String::new()).chain(m.variants.iter().cloned()).collect();
         let at = options.iter().position(|v| *v == now);
         let next = options[cycle(options.len(), at, step)].clone();
@@ -437,7 +448,7 @@ pub trait PickerHost: Sized + 'static {
     /// "Default" for no choice) for any model that has variants.
     fn has_effort(&self) -> bool {
         let m = self.selection().model;
-        self.pickers().catalog.models.iter().find(|x| x.id() == m.id && x.provider() == m.provider).is_some_and(|x| !x.variants.is_empty())
+        self.pickers().catalog.models.find_first_ref(&m.provider, &m.id).is_some_and(|x| !x.variants.is_empty())
     }
 
     fn has_speeds(&self) -> bool { !self.pickers().speeds_for(&self.selection().model.key()).is_empty() }

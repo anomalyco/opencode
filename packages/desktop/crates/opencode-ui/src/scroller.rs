@@ -245,9 +245,15 @@ pub struct Scroller {
 
 /// A vertical scroll container keyed `key`, with `scrollbar.css`'s bar unless [`Scroller::bar`]
 /// says otherwise.
+#[inline]
 pub fn scroller(key: impl Into<String>) -> Scroller {
+    scroller_from_string(key.into())
+}
+
+#[inline(never)]
+fn scroller_from_string(key: String) -> Scroller {
     Scroller {
-        key: Rc::from(key.into()),
+        key: Rc::from(key),
         spec: ScrollSpec { stick_bottom: false },
         bar: Bar::Native,
         stable: false,
@@ -412,4 +418,25 @@ pub struct Place {
     pub row: String,
     pub at: f32,
     pub far: bool,
+}
+
+/// Whether legacy explicit `El::retained_layer` (`PoseOnly`) scroll layers should be attached.
+///
+/// Matches Rune's `RUNE_SPATIAL_NODES` gate: returns `false` on native targets by default so
+/// scrollports run on `SpatialNode` (with instant `RUNE_SPATIAL_NODES=0` rollback), and `true`
+/// on `wasm32` where `SpatialNode` remains opt-in during soak.
+#[inline]
+pub fn use_legacy_retained_layer() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *LEGACY.get_or_init(|| {
+            std::env::var_os("RUNE_SPATIAL_NODES")
+                .is_some_and(|v| matches!(v.to_str(), Some("0" | "false" | "FALSE" | "no" | "NO")))
+        })
+    }
 }

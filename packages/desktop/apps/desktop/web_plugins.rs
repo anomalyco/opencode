@@ -1,7 +1,8 @@
-// Build-time packing of `wasm32` built-in plugin `.psbc` modules into external
-// `OUT_DIR/web-plugins/<id>.psbcpack` bundles (plus `index.json` and `PSBC_PACKS`),
-// keeping `app_bg.wasm` free of idle plugin bytecode while leaving `plugin.manifest.json`,
-// `icons/*.svg`, English `catalog-*.bin`, and `HOST_CHUNKS` embedded for Frame-0 chrome.
+// Build-time packing of built-in plugin `.psbc` modules into external `<id>.psbcpack` bundles
+// (plus `index.json` and `PSBC_PACKS`), shared by `wasm32` (`OUT_DIR/web-plugins/`) and packaged
+// macOS (`cfg(bundle_assets)`, `target/[<triple>/]<profile>/plugin-packs/`). Keeps idle plugin
+// bytecode out of the compiled binary while leaving `plugin.manifest.json`, `icons/*.svg`,
+// English `catalog-*.bin`, and (on `wasm32`) `HOST_CHUNKS` embedded for Frame-0 chrome.
 //
 // Binary layout (`PSBP` v1):
 //   magic:   b"PSBP" (4 bytes)
@@ -15,11 +16,12 @@
 
 const PSBP_MAGIC: &[u8; 4] = b"PSBP";
 const PSBP_VERSION: u32 = 1;
-/// Must stay in sync with `psbc_web::MAX_PACK_BYTES` (4 MiB) and `MAX_PACK_MODULES` (1,024).
+/// Must stay in sync with `psbc_web::{MAX_PACK_BYTES, MAX_PACK_MODULES}` and
+/// `sources::psbc_pack::{MAX_PLUGIN_PACK_BYTES, MAX_PACK_ENTRIES}` (4 MiB / 1,024 modules).
 const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PACK_MODULES: usize = 1024;
 
-fn pack_wasm_plugin_psbc(id: &str, psbc_files: &[(&str, std::path::PathBuf)]) -> (Vec<u8>, String) {
+fn pack_plugin_psbc(id: &str, psbc_files: &[(&str, std::path::PathBuf)]) -> (Vec<u8>, String) {
     let mut sorted: Vec<(&str, &std::path::Path)> =
         psbc_files.iter().map(|(rel, path)| (*rel, path.as_path())).collect();
     sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
@@ -58,19 +60,18 @@ fn pack_wasm_plugin_psbc(id: &str, psbc_files: &[(&str, std::path::PathBuf)]) ->
     (pack, hash)
 }
 
-fn write_wasm_psbc_packs(
-    out: &std::path::Path,
+fn write_psbc_packs(
+    packs_dir: &std::path::Path,
     entries: &[(&str, &[(&str, std::path::PathBuf)])],
     code: &mut String,
 ) {
     use std::fmt::Write as _;
-    let packs_dir = out.join("web-plugins");
-    std::fs::create_dir_all(&packs_dir)
+    std::fs::create_dir_all(packs_dir)
         .unwrap_or_else(|e| panic!("create {}: {e}", packs_dir.display()));
 
-    let mut expected_files: std::collections::HashSet<String> =
+    let mut expected_files: std::collections::HashSet<std::ffi::OsString> =
         std::collections::HashSet::with_capacity(entries.len() + 1);
-    expected_files.insert("index.json".to_owned());
+    expected_files.insert(std::ffi::OsString::from("index.json"));
 
     let mut index: Vec<serde_json::Value> = Vec::with_capacity(entries.len());
     code.push_str("#[allow(dead_code)]\npub static PSBC_PACKS: &[(&str, &str)] = &[\n");
@@ -79,10 +80,10 @@ fn write_wasm_psbc_packs(
         if psbc_files.is_empty() {
             continue;
         }
-        let (pack, hash) = pack_wasm_plugin_psbc(id, psbc_files);
+        let (pack, hash) = pack_plugin_psbc(id, psbc_files);
         let file = format!("{id}.psbcpack");
         write_if_changed(&packs_dir.join(&file), &pack);
-        expected_files.insert(file.clone());
+        expected_files.insert(std::ffi::OsString::from(file.as_str()));
         writeln!(code, "    ({id:?}, {hash:?}),").ok();
         index.push(serde_json::json!({
             "id": id,
@@ -92,16 +93,17 @@ fn write_wasm_psbc_packs(
     }
     code.push_str("];\n");
 
-    let index_bytes = serde_json::to_vec_pretty(&index)
-        .unwrap_or_else(|e| panic!("serialize web-plugins/index.json: {e}"));
-    write_if_changed(&packs_dir.join("index.json"), &index_bytes);
+    let index_path = packs_dir.join("index.json");
+    let index_bytes = serde_json::to_vec(&index)
+        .unwrap_or_else(|e| panic!("serialize {}: {e}", index_path.display()));
+    write_if_changed(&index_path, &index_bytes);
 
-    // Prune stale `.psbcpack` files left behind by removed or newly excluded plugins.
-    for entry in std::fs::read_dir(&packs_dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !expected_files.contains(&name) {
+    // Prune stale `.psbcpack` files left behind by removed or newly excluded plugins. Only called
+    // on builds that externalize packs, so unbundled builds leave shared `plugin-packs/` intact.
+    for entry in std::fs::read_dir(packs_dir).into_iter().flatten().flatten() {
+        if !expected_files.contains(&entry.file_name()) {
             let path = entry.path();
-            if path.is_dir() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 std::fs::remove_dir_all(&path).ok();
             } else {
                 std::fs::remove_file(&path).ok();

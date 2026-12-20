@@ -277,15 +277,67 @@ fn highlight_prefix(raw: &str, lang: &'static str, limit: usize) -> Side {
     Side(rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix))
 }
 
-pub(super) fn build_lines<S: TimelineHost>(
-    p: &Pal,
-    raw: &str,
+struct BuildLinesArgs<'a> {
+    raw: &'a str,
     lang: Option<(&'static str, usize)>,
     ink: Option<Color>,
     layout: LineLayout,
-    cached: Option<&PreparedLines>,
+    cached: Option<&'a PreparedLines>,
     assistive: bool,
-) -> (El, f32) {
+}
+
+struct VirtualLinesSpec {
+    count: usize,
+    pal: Pal,
+    raw: Rc<str>,
+    vrows: Rc<[VisualRow]>,
+    paint: Option<(Side, usize)>,
+    theme: Option<rune_kit::syntax::SyntaxTheme>,
+    ink: Option<Color>,
+    layout: LineLayout,
+}
+
+#[inline(never)]
+fn render_virtual_row(v: &VirtualLinesSpec, idx: usize) -> El {
+    let paint_ref = v.paint.as_ref().zip(v.theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
+    shape_visual_row(&v.pal, &v.raw, v.vrows[idx], paint_ref, v.ink, v.layout)
+}
+
+mod ops {
+    use std::marker::PhantomData;
+
+    use rune::El;
+
+    use super::{LINE_H, VirtualLinesSpec, render_virtual_row};
+    use crate::TimelineHost;
+
+    pub(super) struct Wire<S>(PhantomData<fn(&S)>);
+
+    pub(super) const fn wire<S: TimelineHost>() -> Wire<S> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait LinesOps: 'static {
+        fn attach_virtual_rows(&self, list: El, spec: VirtualLinesSpec) -> El;
+    }
+
+    const _: Option<&dyn LinesOps> = None;
+
+    impl<S: TimelineHost> LinesOps for Wire<S> {
+        fn attach_virtual_rows(&self, list: El, spec: VirtualLinesSpec) -> El {
+            list.virtual_rows_key_with(
+                spec.count,
+                LINE_H,
+                |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
+                move |_: &S, idx| render_virtual_row(&spec, idx),
+            )
+        }
+    }
+}
+
+#[inline(never)]
+fn build_lines_inner(wire: &dyn ops::LinesOps, p: &Pal, a: BuildLinesArgs<'_>) -> (El, f32) {
+    let BuildLinesArgs { raw, lang, ink, layout, cached, assistive } = a;
     let cached = cached.filter(|c| c.wrap == layout.wrap_cols);
     let theme = lang.is_some().then(|| syntax(p));
     let paint = lang.map(|(l, limit)| match cached {
@@ -322,22 +374,23 @@ pub(super) fn build_lines<S: TimelineHost>(
         (None, Cow::Owned(v)) => Rc::from(v),
         (None, Cow::Borrowed(s)) => Rc::from(s),
     };
-    let pal = *p;
-    let el = list
-        .growth(GrowthSpec::default())
-        .virtual_rows_key_with(
-            count,
-            LINE_H,
-            |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
-            move |_: &S, idx| {
-                let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
-                shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout)
-            },
+    let el = wire
+        .attach_virtual_rows(
+            list.growth(GrowthSpec::default()),
+            VirtualLinesSpec { count, pal: *p, raw: raw_rc, vrows, paint, theme, ink, layout },
         )
         .virtual_rows_version(())
         .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25);
     (el, min_w)
+}
+
+#[inline]
+pub(super) fn build_lines<S: TimelineHost>(
+    p: &Pal, raw: &str, lang: Option<(&'static str, usize)>, ink: Option<Color>,
+    layout: LineLayout, cached: Option<&PreparedLines>, assistive: bool,
+) -> (El, f32) {
+    build_lines_inner(&ops::wire::<S>(), p, BuildLinesArgs { raw, lang, ink, layout, cached, assistive })
 }
 
 #[inline(never)]

@@ -185,6 +185,7 @@
   "rune.scale.tooLarge": "ایتھے وکھان لئی بہت وڈا اے ({{size}})",
   "rune.search.draft": "ڈرافٹ",
   "rune.search.partial": "ہسٹری انڈیکس ہون دوران جزوی نتیجے",
+  "rune.search.type": "قسم",
   "rune.send.disconnected": "OpenCode سرور نال جڑیا نئیں",
   "rune.send.failed": "بھیجنا ناکام ہویا",
   "rune.send.nothingSent": "کجھ نئیں بھیجیا گیا",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "آٹومیشن ترمیم کرو",
   "rune.automations.edit.tooOften": "اینوں اک منٹ وچ اک واری توں ودھ نہ چلاؤ",
   "rune.automations.edit.tooOftenCode": "اینوں گھٹ توں گھٹ 15 سیکنڈ دے وقفے نال چلاؤ",
-  "rune.automations.edit.yourZone": "تہاڈا ٹائم زون ({{zone}})"
+  "rune.automations.edit.yourZone": "تہاڈا ٹائم زون ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "ٹیباں والے اکو ڈائیلاگ توں سیشن، پراجیکٹ تے کمانڈاں لبھو، تے سیشناں نوں کسے اک پراجیکٹ تک محدود کرو۔",
+  "rune.settings.experimental.row.unifiedSearch.title": "اکٹھی تلاش"
 }

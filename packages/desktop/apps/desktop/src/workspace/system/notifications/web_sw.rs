@@ -3,6 +3,8 @@
 //! PWAs), plus a listener forwarding `NOTIFICATION_CLICK` messages from `sw.js` into
 //! `opencode-feature-notifications`.
 
+#[cfg(rune_wasm_split)]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Once;
@@ -80,8 +82,18 @@ impl PendingPosts {
     }
 }
 
+#[cfg(rune_wasm_split)]
+type ClickHandler = fn(String, Vec<(String, String)>);
+
 thread_local! {
     static PENDING: RefCell<PendingPosts> = RefCell::new(PendingPosts::default());
+    #[cfg(rune_wasm_split)]
+    static CLICK_HANDLER: Cell<Option<ClickHandler>> = const { Cell::new(None) };
+}
+
+#[cfg(rune_wasm_split)]
+pub(super) fn set_click_handler(handler: Option<ClickHandler>) {
+    CLICK_HANDLER.set(handler);
 }
 
 struct PendingGuard {
@@ -119,18 +131,26 @@ fn service_worker_container() -> Option<JsValue> {
     is_non_null_object(&sw).then_some(sw)
 }
 
-fn is_granted() -> bool {
+fn notification_ctor() -> Option<Function> {
     let global = js_sys::global();
+    let win = Reflect::get(&global, &JsValue::from_str("window")).ok()?;
+    if !is_non_null_object(&win) {
+        return None;
+    }
     let secure = Reflect::get(&global, &JsValue::from_str("isSecureContext"))
         .ok()
         .and_then(|v| v.as_bool())
         == Some(true);
     if !secure {
-        return false;
+        return None;
     }
-    let Ok(ctor) = Reflect::get(&global, &JsValue::from_str("Notification"))
-        .and_then(JsCast::dyn_into::<Function>)
-    else {
+    Reflect::get(&global, &JsValue::from_str("Notification"))
+        .ok()
+        .and_then(|v| v.dyn_into::<Function>().ok())
+}
+
+pub(super) fn is_granted() -> bool {
+    let Some(ctor) = notification_ctor() else {
         return false;
     };
     Reflect::get(ctor.as_ref(), &JsValue::from_str("permission"))
@@ -138,6 +158,95 @@ fn is_granted() -> bool {
         .and_then(|v| v.as_string())
         .as_deref()
         == Some("granted")
+}
+
+#[cfg(rune_wasm_split)]
+pub(super) fn request_permission_if_default() {
+    let Some(ctor) = notification_ctor() else {
+        return;
+    };
+    let is_default = Reflect::get(ctor.as_ref(), &JsValue::from_str("permission"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .as_deref()
+        == Some("default");
+    if !is_default {
+        return;
+    }
+    let Ok(req_fn) = Reflect::get(ctor.as_ref(), &JsValue::from_str("requestPermission"))
+        .and_then(JsCast::dyn_into::<Function>)
+    else {
+        return;
+    };
+    if let Ok(result) = req_fn.call0(ctor.as_ref())
+        && let Ok(promise) = result.dyn_into::<Promise>()
+    {
+        spawn_local(async move {
+            let _outcome = JsFuture::from(promise).await;
+        });
+    }
+}
+
+/// Closes delivered Service Worker notifications matching `tag` without referencing `rune_notify`
+/// while the `notifications` split chunk is unloaded.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn close_tag(tag: &str) {
+    if tag.is_empty() || !is_granted() {
+        return;
+    }
+    let Some(sw) = service_worker_container() else {
+        return;
+    };
+    let Ok(get_reg) = Reflect::get(&sw, &JsValue::from_str("getRegistration"))
+        .and_then(JsCast::dyn_into::<Function>)
+    else {
+        return;
+    };
+    let Ok(reg_promise) = get_reg.call0(&sw).and_then(JsCast::dyn_into::<Promise>) else {
+        return;
+    };
+    let tag = tag.to_owned();
+    spawn_local(async move {
+        let Ok(reg) = JsFuture::from(reg_promise).await else {
+            return;
+        };
+        if !is_non_null_object(&reg) {
+            return;
+        }
+        let Ok(get_notes) = Reflect::get(&reg, &JsValue::from_str("getNotifications"))
+            .and_then(JsCast::dyn_into::<Function>)
+        else {
+            return;
+        };
+        let filter = Object::new();
+        if Reflect::set(&filter, &JsValue::from_str("tag"), &JsValue::from_str(&tag)).ok()
+            != Some(true)
+        {
+            return;
+        }
+        let Ok(list_promise) = get_notes
+            .call1(&reg, &filter)
+            .and_then(JsCast::dyn_into::<Promise>)
+        else {
+            return;
+        };
+        let Ok(list_val) = JsFuture::from(list_promise).await else {
+            return;
+        };
+        let Ok(list) = list_val.dyn_into::<Array>() else {
+            return;
+        };
+        let close_key = JsValue::from_str("close");
+        for i in 0..list.length() {
+            let note = list.get(i);
+            if is_non_null_object(&note)
+                && let Ok(close_fn) =
+                    Reflect::get(&note, &close_key).and_then(JsCast::dyn_into::<Function>)
+            {
+                let _closed = close_fn.call0(&note);
+            }
+        }
+    });
 }
 
 fn normalize_http_base(raw: &str) -> Option<String> {
@@ -368,11 +477,21 @@ fn handle_sw_message(event: &JsValue) {
             }
         }
     }
+    #[cfg(not(rune_wasm_split))]
     opencode_feature_notifications::clicked(&rune_notify::Click { id, info });
+    #[cfg(rune_wasm_split)]
+    if let Some(handler) = CLICK_HANDLER.get() {
+        handler(id, info);
+    } else {
+        super::split::enqueue_sw_click(id, info);
+    }
 }
 
-pub(super) fn install() {
+pub(super) fn install_fallback() {
     opencode_feature_notifications::set_web_fallback(post, remove);
+}
+
+pub(super) fn install_listener() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {
         let Some(sw) = service_worker_container() else {
@@ -391,4 +510,10 @@ pub(super) fn install() {
             cb.forget();
         }
     });
+}
+
+#[cfg(not(rune_wasm_split))]
+pub(super) fn install() {
+    install_fallback();
+    install_listener();
 }

@@ -201,6 +201,9 @@ fn reload_plugin_host(host: &mut dyn PluginLifecycleHost, i: usize) {
         if host.query(Q::EngineStale) && host.run_bool_ro(RB::ReloadBrowserPage) {
             return;
         }
+        if summary.tier == Tier::Package && host.query(Q::EngineReady) {
+            return host.run(A::RequestPackageReloadAt(i));
+        }
         host.run(A::MarkEngineExplicit);
         return drive_host(host, i, LifeEvent::Reload);
     }

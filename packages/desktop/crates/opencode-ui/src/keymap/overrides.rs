@@ -4,7 +4,9 @@
 //! overrides for `Bind::keybind` / `keymap::base` / [`command`], and publishes multi-stroke chords
 //! in an authoritative `Arc<rune::Keymap>` reclaimed on replacement.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -77,11 +79,6 @@ pub fn legacy_id_for(id: &str) -> Option<&'static str> {
 /// Whether Settings installed any parsed shortcut override (table row, extra command, or chord).
 pub fn has_any() -> bool {
     FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS | HAS_CHORDS) != 0
-}
-
-/// Whether Settings overrode any row in the static [`Bind`] table.
-pub(super) fn has_table() -> bool {
-    FLAGS.load(Ordering::Acquire) & HAS_TABLE != 0
 }
 
 /// Whether Settings installed an override for table row `b` (including `"none"` or a chord).
@@ -254,6 +251,55 @@ pub fn command(id: &str) -> Option<Arc<Keybind>> {
     state.commands.as_deref()?.iter().find(|(c, _)| c == id).map(|(_, k)| Arc::clone(k))
 }
 
+/// Runs `f` with the single-stroke keybind Settings gave non-table command `id`, if any,
+/// borrowing it without cloning the `Arc<Keybind>` or underlying chord lists.
+///
+/// Releases the `STATE` read lock before calling `f(None)` when `id` has no override.
+/// Callers must not invoke [`apply`] from `f` when `Some` is passed.
+pub(super) fn with_command<R>(id: &str, f: impl FnOnce(Option<&Keybind>) -> R) -> R {
+    if FLAGS.load(Ordering::Acquire) & HAS_COMMANDS != 0 {
+        let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, kb)) = state.commands.as_deref().and_then(|cmds| cmds.iter().find(|(c, _)| c == id)) {
+            return f(Some(kb.as_ref()));
+        }
+    }
+    f(None)
+}
+
+fn cached_default_keybind(spec: &'static str) -> Option<Rc<Keybind>> {
+    const CAP: usize = 512;
+    thread_local! {
+        static CACHE: RefCell<HashMap<&'static str, Rc<Keybind>>> = RefCell::new(HashMap::new());
+    }
+    CACHE
+        .try_with(|cell| {
+            {
+                let map = cell.borrow();
+                if let Some(kb) = map.get(spec) {
+                    return Some(Rc::clone(kb));
+                }
+                if map.len() >= CAP {
+                    return None;
+                }
+            }
+            let kb = Rc::new(Keybind::new(spec));
+            cell.borrow_mut().insert(spec, Rc::clone(&kb));
+            Some(kb)
+        })
+        .ok()
+        .flatten()
+}
+
+/// Runs `f` with the parsed default [`Keybind`] for `spec`, reusing a bounded per-thread
+/// SipHash cache (512 entries) without holding the `RefCell` borrow across `f`.
+/// Specs beyond the cap fall back to uncached [`Keybind::new`].
+pub(super) fn with_default_keybind<R>(spec: &'static str, f: impl FnOnce(&Keybind) -> R) -> R {
+    match cached_default_keybind(spec) {
+        Some(kb) => f(&kb),
+        None => f(&Keybind::new(spec)),
+    }
+}
+
 /// Every command Settings bound that has no row in the table, with its single-stroke keybind.
 pub fn commands() -> Vec<(String, Arc<Keybind>)> {
     if FLAGS.load(Ordering::Acquire) & HAS_COMMANDS == 0 {
@@ -273,6 +319,32 @@ pub fn bindings(id: &str) -> Option<KeyBindings> {
     }
     let state = STATE.read().unwrap_or_else(|e| e.into_inner());
     state.bindings.iter().find(|(c, _)| c == id).map(|(_, kb)| kb.clone())
+}
+
+fn with_bindings_first<R>(id: &str, mask: u8, f: impl FnOnce(Option<&[Chord]>) -> R) -> R {
+    if FLAGS.load(Ordering::Acquire) & mask != 0 {
+        let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, kb)) = state.bindings.iter().find(|(c, _)| c == id) {
+            let strokes = match kb.first() {
+                Some(seq) => seq.chords(),
+                None => &[],
+            };
+            return f(Some(strokes));
+        }
+    }
+    f(None)
+}
+
+/// Runs `f` with the first saved stroke slice for table row `id`, if overridden, without cloning
+/// [`KeyBindings`].
+pub(super) fn with_table_first_strokes<R>(id: &str, f: impl FnOnce(Option<&[Chord]>) -> R) -> R {
+    with_bindings_first(id, HAS_TABLE, f)
+}
+
+/// Runs `f` with the first saved stroke slice for command `id`, if overridden, without cloning
+/// [`KeyBindings`].
+pub(super) fn with_first_strokes<R>(id: &str, f: impl FnOnce(Option<&[Chord]>) -> R) -> R {
+    with_bindings_first(id, HAS_TABLE | HAS_COMMANDS | HAS_CHORDS, f)
 }
 
 /// Shared authoritative [`Keymap`] of all multi-stroke (`len >= 2`) chord overrides, if any.

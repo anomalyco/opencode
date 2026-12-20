@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Massa gran per mostrar-ho aquí ({{size}})",
   "rune.search.draft": "Esborrany",
   "rune.search.partial": "Resultats parcials mentre s’indexa l’historial",
+  "rune.search.type": "Tipus",
   "rune.send.disconnected": "No hi ha connexió amb cap servidor d'OpenCode",
   "rune.send.failed": "No s'ha pogut enviar",
   "rune.send.nothingSent": "No s'ha enviat res",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Edita l'automatització",
   "rune.automations.edit.tooOften": "Executeu-la com a màxim un cop per minut",
   "rune.automations.edit.tooOftenCode": "Executeu-la com a màxim cada 15 segons",
-  "rune.automations.edit.yourZone": "el vostre fus horari ({{zone}})"
+  "rune.automations.edit.yourZone": "el vostre fus horari ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Cerca sessions, projectes i ordres des d'un sol diàleg amb pestanyes, i filtra les sessions per projecte.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Cerca unificada"
 }

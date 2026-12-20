@@ -408,7 +408,7 @@ if (-not $NoBuild) {
     }
 
     # 2. Run `wasm-bindgen` on `main.wasm` only so JS glue and snippets stay once in `app.js`.
-    $bindgen = @('--target', 'web', '--keep-lld-exports', '--out-dir', $next, '--out-name', 'app')
+    $bindgen = @('--target', 'web', '--keep-lld-exports', '--no-typescript', '--out-dir', $next, '--out-name', 'app')
     & wasm-bindgen @bindgen $mainStagePath
     if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
 
@@ -551,7 +551,7 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
     Copy-Item -Force -LiteralPath $chunkLoaderSrc -Destination (Join-Path $next 'chunk-loader.js')
     Remove-Item -Recurse -Force $splitStage -ErrorAction SilentlyContinue
   } else {
-    $bindgen = @('--target', 'web', '--out-dir', $next, '--out-name', 'app')
+    $bindgen = @('--target', 'web', '--no-typescript', '--out-dir', $next, '--out-name', 'app')
     & wasm-bindgen @bindgen $wasm
     if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
     if ($wasmOpt) {

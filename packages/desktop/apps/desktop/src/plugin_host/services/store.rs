@@ -127,6 +127,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         _ => {
             struct ConsoleHost {
                 own: Rc<str>,
+                privileged: bool,
             }
             impl ConsoleHost {
                 fn push(&self, ctx: &mut HostCtx<'_>, level: LogLevel, args: Vec<Val>) -> JsResult<()> {
@@ -146,10 +147,16 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     self.push(ctx, LogLevel::Error, arg0)
                 }
                 fn lines(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::ConsoleLine>>> {
+                    if !self.privileged {
+                        return Ok(Vec::new().into());
+                    }
                     cx::read(Dep::Console);
                     with_app("Console.Lines", |app| Ok(console::lines(app).into()))
                 }
                 fn clear(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+                    if !self.privileged {
+                        return Ok(());
+                    }
                     console::clear();
                     crate::plugin_host::bump();
                     Ok(())
@@ -160,6 +167,14 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     plugin_id: String,
                     source: String,
                 ) -> JsResult<Encoded<spec::ConsoleEvalResult>> {
+                    if !self.privileged {
+                        return Ok(spec::ConsoleEvalResult {
+                            ok: false,
+                            value: None,
+                            error: Some("Console.Eval requires a privileged or dev plugin tier".into()),
+                        }
+                        .into());
+                    }
                     let result = with_app("Console.Eval", |app| {
                         Ok(if !super::diag::debug_build() {
                             Err("The console's command bar runs in local and beta builds only".to_owned())
@@ -176,7 +191,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     Ok(spec::ConsoleEvalResult { ok, value, error }.into())
                 }
             }
-            let host = Rc::new(ConsoleHost { own: vmx.half.id.clone() });
+            let privileged = vmx.half.kind == Kind::Window
+                && opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
+            let host = Rc::new(ConsoleHost { own: vmx.half.id.clone(), privileged });
             console_binding::register(ctx, obj, spec_half(vmx.half.kind), host)
         }
     }
@@ -249,8 +266,15 @@ impl store_binding::Service for StoreHost {
     }
 }
 
+fn store_owner(vmx: &Rc<Vmx>) -> Rc<str> {
+    match opencode_plugin_runtime::sources::secret_owner(&vmx.half.id, vmx.half.server.as_deref()) {
+        std::borrow::Cow::Borrowed(_) => vmx.half.id.clone(),
+        std::borrow::Cow::Owned(k) => Rc::from(k),
+    }
+}
+
 fn memory_store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, initial: Val) -> JsResult<Val> {
-    let plugin = vmx.half.id.clone();
+    let plugin = store_owner(vmx);
     let default = Data::from_val(ctx, initial);
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();
@@ -318,7 +342,7 @@ fn finish_value(
 
 fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_session: bool) -> JsResult<Val> {
     use crate::plugin_host::stores;
-    let plugin = vmx.half.id.clone();
+    let plugin = store_owner(vmx);
     let default = Data::from_val(ctx, default);
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();
@@ -564,14 +588,21 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     // Reserve `"browser"` for the host-provided narrow contract (`UP-095-3P-CONTRACT`, official
     // `packages/plugin/src/gui/browser.ts`): third-party plugins cannot squat it and each consumer
     // gets isolated per-VM `ExperimentalBrowserTab` handles.
+    let is_privileged_contract = |id: &str| {
+        let ns = id.split('.').next().unwrap_or(id);
+        ns == "opencode" || crate::plugin_host::runtime::sources::builtin_ids().any(|b| b == ns)
+    };
     let base_provide = pin_base(ctx, obj, contracts_binding::KEY_PROVIDE, "Contracts.Provide missing")?;
-    let is_builtin_browser = vmx.half.is_builtin("browser");
+    let v_prov = vmx.clone();
     method(ctx, obj, contracts_binding::KEY_PROVIDE.as_str(), move |ctx, args| {
         let id = arg_str(ctx, args, 0)?;
-        if id == "browser" && !is_builtin_browser {
+        if id == "browser" && !v_prov.half.is_builtin("browser") {
             return Err(JsError::runtime(
                 "The built-in 'browser' contract is provided by the host and cannot be overridden.",
             ));
+        }
+        if is_privileged_contract(&id) {
+            v_prov.half.require_builtin_tier("Contracts.Provide")?;
         }
         let target = base_provide.val(ctx);
         call_fn_val(ctx, target, args.this(), &[arg_val(args, 0), arg_val(args, 1)])
@@ -586,6 +617,9 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             return super::browser_contract::use_handle(ctx, &v_use, move |ctx, name| {
                 make_signal(ctx, &v_s, name)
             });
+        }
+        if is_privileged_contract(&id) {
+            v_use.half.require_builtin_tier("Contracts.Use")?;
         }
         let target = base_use.val(ctx);
         call_fn_val(ctx, target, args.this(), &[arg_val(args, 0)])

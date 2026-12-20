@@ -84,6 +84,7 @@ impl Drop for ReadReply {
 pub(crate) struct Load {
     pub(super) reads: Vec<PendingRead>,
     cancelled: HashSet<Box<str>>,
+    cancelled_sessions: HashSet<Box<str>>,
 }
 
 /// Where the outbox's prompts are kept.
@@ -101,14 +102,22 @@ pub(crate) enum Store {
 
 impl Store {
     pub(super) fn start_read(&mut self, server: String, adopt_urls: &[String], adopt_default_hash: bool, window: &str) -> StorageOp {
+        let cancelled_sessions = match self {
+            Self::Reading { server: prev, load } if *prev == server => std::mem::take(&mut load.cancelled_sessions),
+            _ => HashSet::new(),
+        };
         let (pending, op) = read_op(&server, adopt_urls, adopt_default_hash, window);
-        let load = Box::new(Load { reads: vec![pending], cancelled: HashSet::new() });
+        let load = Box::new(Load { reads: vec![pending], cancelled: HashSet::new(), cancelled_sessions });
         *self = Self::Reading { server, load };
         op
     }
 
     pub(super) fn cancelled(&self, id: &str) -> bool {
         matches!(self, Self::Reading { load, .. } if load.cancelled.contains(id))
+    }
+
+    pub(super) fn cancelled_session(&self, session: &str) -> bool {
+        matches!(self, Self::Reading { load, .. } if load.cancelled_sessions.contains(session))
     }
 
     pub(super) fn absorb(&mut self, from: Self) {
@@ -120,6 +129,7 @@ impl Store {
             (Self::Reading { server, load }, Self::Reading { server: other, load: more }) if *server == other => {
                 load.reads.extend(more.reads);
                 load.cancelled.extend(more.cancelled);
+                load.cancelled_sessions.extend(more.cancelled_sessions);
             }
             _ => {}
         }
@@ -143,24 +153,34 @@ impl Store {
         }
     }
 
-    pub(super) fn take_ready_reads(&mut self) -> Vec<Result<Vec<Sent>, String>> {
-        let Store::Reading { load, .. } = self else { return Vec::new() };
-        let Load { reads, cancelled } = &mut **load;
+    pub(super) fn take_ready_reads(&mut self) -> (Vec<Result<Vec<Sent>, String>>, Vec<StorageOp>) {
+        let Store::Reading { server, load } = self else { return (Vec::new(), Vec::new()) };
+        let Load { reads, cancelled, cancelled_sessions } = &mut **load;
         let mut ready = Vec::new();
+        let mut deletes = Vec::new();
         let mut i = 0;
         while i < reads.len() {
             if reads[i].is_ready() {
                 // Filter every peer's snapshot before the first success switches us to Open.
                 let mut result = reads.swap_remove(i).take();
                 if let Ok(rows) = &mut result {
-                    rows.retain(|s| !cancelled.contains(s.id.as_str()));
+                    rows.retain(|s| {
+                        if cancelled.contains(s.id.as_str()) { return false; }
+                        if cancelled_sessions.contains(s.session.as_str()) {
+                            if cancelled.insert(s.id.as_str().into()) {
+                                deletes.push(delete_op(server.clone(), s.id.clone()));
+                            }
+                            return false;
+                        }
+                        true
+                    });
                 }
                 ready.push(result);
             } else {
                 i += 1;
             }
         }
-        ready
+        (ready, deletes)
     }
 }
 
@@ -183,6 +203,14 @@ pub(super) fn cancel_loading(host: &mut dyn super::SendFailedHost, id: &str, del
         let op = host.unsent_mut().store.start_read(server, &adopt_urls, adopt_default_hash, &window);
         host.with_storage(op);
     }
+}
+
+/// Fence `session` while `Store::Reading` is in flight so unread rows belonging to a deleted
+/// session are dropped and deleted from storage when the snapshot drains.
+pub(crate) fn cancel_loading_session(host: &mut dyn super::SendFailedHost, session: &str) {
+    if session.is_empty() { return; }
+    let Store::Reading { load, .. } = &mut host.unsent_mut().store else { return };
+    load.cancelled_sessions.insert(session.into());
 }
 
 /// Default fallback for [`super::SendFailedHost::remove_transcript_echo`]: drops message `id`
@@ -400,7 +428,7 @@ fn read_op(server: &str, adopt_urls: &[String], adopt_default_hash: bool, window
 
 /// Orders a server's prompts across launches: later than any stored before, with headroom for
 /// queue-first prompts inserted ahead of waiting entries.
-pub(super) fn next_seq() -> i64 {
+pub fn next_seq() -> i64 {
     static LAST: AtomicI64 = AtomicI64::new(0);
     let now = opencode_platform::wall_ms().saturating_mul(1000);
     let mut last = LAST.load(Ordering::Relaxed);

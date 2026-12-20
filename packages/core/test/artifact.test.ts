@@ -53,7 +53,7 @@ const buildLayer = (
         new Document({
           type: "document",
           info: new Info({
-            experimental: new ConfigExperimental.Info({ artifacts: true, permission_details: true }),
+            experimental: new ConfigExperimental.Info({ artifacts: true }),
           }),
         }),
       ]
@@ -766,10 +766,6 @@ describe("experimental.artifacts service and tools", () => {
         yield* callCodeMode(registry, session.id, "artifact_update", { id: shared.id, directory: "site" })
         expect(Object.keys(inputs[1]?.assets ?? {}).toSorted()).toEqual(["index.html", "sub/app.js"])
         expect(publishes()).toHaveLength(2)
-        expect(publishes()[1]?.metadata).toMatchObject({
-          title: "Folder",
-          display: { source: "Cloud", destination: "cloud:acct_1" },
-        })
 
         expect(
           yield* failCodeMode(registry, session.id, "artifact_create", {

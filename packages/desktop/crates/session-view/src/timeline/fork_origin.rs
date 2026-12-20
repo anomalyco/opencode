@@ -8,7 +8,7 @@ use crate::TimelineHost;
 use crate::compaction::Run;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, UI};
+use crate::style::UI;
 
 /// Stable virtual-row key for a forked session's divergence breadcrumb.
 pub const ROW_KEY: &str = "fork-origin";
@@ -93,7 +93,7 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
             .label(opencode_i18n::t!("rune.session.header.openParent", title = display.as_ref()))
             .help(display.into_owned())
             .px(4.0).py(2.0).radius(4.0).shrink().min_w(0.0).center_y()
-            .hover(p.hover).focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT)
+            .hover(p.hover).focus_default(p).hover_group_focus()
             .on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_session(&target, tx); })
             .child(title_el)
     } else {

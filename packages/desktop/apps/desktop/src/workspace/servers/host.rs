@@ -168,6 +168,7 @@ pub(super) struct ServerEnv {
     pub(super) save_server_list: fn(Vec<Value>),
     pub(super) server_sources_version: fn() -> u64,
     pub(super) hidden_servers: fn() -> BTreeSet<ServerKey>,
+    pub(super) hidden_servers_version: fn() -> u64,
     pub(super) sessions_structural: fn(u64, u64) -> CellVer,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) probe_sidecar: fn(ClientServer, &ServerConn, bool) -> NativeProbeOutcome,
@@ -202,6 +203,12 @@ pub(crate) trait ServerRuntimeHost {
     fn is_live_untracked(&self) -> bool;
     fn allow_send_untracked(&self) -> bool;
     fn source_version(&self) -> u64;
+    /// Returns `source`'s untracked `(id, version)` when `contributed_plugin_servers` is backed
+    /// solely by the shared `server_sources` registry, allowing `registry` snapshot caching;
+    /// returns `None` to bypass caching.
+    fn registry_source_cell_untracked(&self) -> Option<CellVer> {
+        None
+    }
     fn active_source_summary_untracked(&self) -> SourceSummary<'_>;
     fn server_base(&self) -> &str;
     fn has_no_story_stage(&self) -> bool;
@@ -212,6 +219,11 @@ pub(crate) trait ServerRuntimeHost {
     fn clock(&self) -> f64;
     fn now_ms(&self) -> i64;
     fn health_wake_slot(&self) -> Option<&Cell<HealthWake>>;
+    fn multi_server_health_visible(&self) -> bool;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn window_id_untracked(&self) -> &str;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wake_window_by_id(&self, id: &str);
     fn inbox_or_window_waker(&self) -> Option<Waker>;
     fn poll_dialog(&mut self, tx: &mut Tx) -> bool;
     fn observe_sidecar_healthy(&mut self, pid: Option<u32>, version: &str, notice_gen: u64);
@@ -270,7 +282,6 @@ pub(crate) trait ServerRuntimeHost {
     fn sync_shown(&self);
     fn prepare_server_switch(&self);
     fn finish_server_switch(&mut self);
-    #[cfg(not(target_arch = "wasm32"))]
     fn retry_sidecar_plugins_if_failed(&mut self, key: &ServerKey);
     fn leave_server_peer(&mut self, key: &ServerKey);
     fn forget_parked_server(&mut self, key: &ServerKey, old_base: &str);

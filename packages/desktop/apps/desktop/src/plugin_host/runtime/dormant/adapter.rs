@@ -373,7 +373,7 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::HasVisibleComposerPill { index, id, session, record } => event_wakes::has_visible_composer_pill(app, index, id, session, record),
         Q::IsDeferred(id) => plugins_untracked(app).is_deferred(id),
         Q::IsDisabled(id) => plugins_untracked(app).is_disabled(id),
-        Q::IsBackground(id) => boot::background(id),
+        Q::IsBackground(id) => !plugins_untracked(app).is_disabled(id) && boot::background(id),
         Q::EventsPendingUntracked => !plugins_untracked(app).events.borrow().is_empty(),
         Q::SwitcherOpen => app.kernel.slots.try_untracked(&crate::switcher::SWITCHER).is_some_and(|s| s.is_open()),
         Q::SuggestOpen => app.kernel.slots.try_untracked(&crate::suggestions::SUGGEST).is_some_and(|s| s.state.is_open()),

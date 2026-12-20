@@ -361,6 +361,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn files_tree_shown_session(&self) -> Option<String> {
         None
     }
+    /// Returns whether `sid`'s workspace file tree is currently visible on screen (built-in Files
+    /// panel or any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_for(&self, sid: &str) -> bool {
+        self.files_tree_shown_session().as_deref() == Some(sid)
+    }
+    /// Appends every distinct session ID whose workspace file tree is currently visible on screen
+    /// (built-in Files panel and any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_sessions(&self, out: &mut Vec<String>) {
+        if let Some(sid) = self.files_tree_shown_session() {
+            out.push(sid);
+        }
+    }
     /// Returns `(opened_tab_ids, active_tab_id)` of concrete `file:` tabs (excluding `file:open`)
     /// in session `sid`'s side panel strip, for the narrow Files view.
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {

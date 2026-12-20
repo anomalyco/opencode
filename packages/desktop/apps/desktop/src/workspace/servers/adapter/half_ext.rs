@@ -77,24 +77,53 @@ pub(super) fn desktop_mut(data: &mut dyn HalfWindowData) -> &mut DesktopHalfFiel
     fields
 }
 
+type BrowserRpcVisit<'a> = dyn FnMut(
+        bool,
+        &HashSet<String>,
+        &HashMap<String, Inbox>,
+        &[Pending],
+        &HashSet<(String, String)>,
+    ) + 'a;
+
+type ParkedNavVisit<'a> = dyn FnMut(
+        &peer::Link,
+        &[String],
+        &crate::inbox_model::Branches,
+        &crate::new_worktree::NewWorktree,
+        (u64, u64),
+    ) + 'a;
+
 /// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
+#[inline]
 pub(crate) fn with_parked_session_data<R>(
     host: &dyn ServerRuntimeHost,
     key: &ServerKey,
     f: impl FnOnce(&[SessionInfo], &HashSet<String>) -> R,
 ) -> Option<R> {
-    host.checkout()
-        .slot
-        .parked
-        .iter()
-        .find(|(k, ..)| k == key)
-        .and_then(|(_, _, half)| {
-            Tracked::untracked(&desktop(half.data.as_ref()).store).with_server_data(f)
-        })
+    let mut f = Some(f);
+    let mut out = None;
+    with_parked_session_data_dyn(host, key, &mut |sessions, running| {
+        if let Some(cb) = f.take() {
+            out = Some(cb(sessions, running));
+        }
+    });
+    out
+}
+
+#[inline(never)]
+fn with_parked_session_data_dyn(
+    host: &dyn ServerRuntimeHost,
+    key: &ServerKey,
+    f: &mut dyn FnMut(&[SessionInfo], &HashSet<String>),
+) {
+    if let Some((_, _, half)) = host.checkout().slot.parked.iter().find(|(k, ..)| k == key) {
+        Tracked::untracked(&desktop(half.data.as_ref()).store).with_server_data(f);
+    }
 }
 
 /// Reads a parked server's browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
 /// `requests`) without swapping checkouts or subscribing.
+#[inline]
 pub(crate) fn with_parked_browser_rpc_data<R>(
     host: &dyn ServerRuntimeHost,
     key: &ServerKey,
@@ -106,14 +135,29 @@ pub(crate) fn with_parked_browser_rpc_data<R>(
         &HashSet<(String, String)>,
     ) -> R,
 ) -> Option<R> {
-    host.checkout()
-        .slot
-        .parked
-        .iter()
-        .find(|(k, ..)| k == key)
-        .and_then(|(_, _, half)| {
-            Tracked::untracked(&desktop(half.data.as_ref()).store).with_browser_rpc_data(f)
-        })
+    let mut f = Some(f);
+    let mut out = None;
+    with_parked_browser_rpc_data_dyn(
+        host,
+        key,
+        &mut |synced, running, inboxes, pending, requests| {
+            if let Some(cb) = f.take() {
+                out = Some(cb(synced, running, inboxes, pending, requests));
+            }
+        },
+    );
+    out
+}
+
+#[inline(never)]
+fn with_parked_browser_rpc_data_dyn(
+    host: &dyn ServerRuntimeHost,
+    key: &ServerKey,
+    f: &mut BrowserRpcVisit<'_>,
+) {
+    if let Some((_, _, half)) = host.checkout().slot.parked.iter().find(|(k, ..)| k == key) {
+        Tracked::untracked(&desktop(half.data.as_ref()).store).with_browser_rpc_data(f);
+    }
 }
 
 impl Checkout {
@@ -128,6 +172,7 @@ impl Checkout {
     }
 
     /// Visits project `id` on a parked `server` by reference without cloning or swapping checkouts.
+    #[inline]
     pub(crate) fn with_parked_project<R>(
         &self,
         server: &ServerKey,
@@ -136,17 +181,34 @@ impl Checkout {
     ) -> R {
         let _ = &*self.state;
         let mut f = Some(f);
-        if let Some((_, _, half)) = self.slot.parked.iter().find(|(k, ..)| k == server)
-            && let Some(Some(out)) = Tracked::untracked(&desktop(half.data.as_ref()).store)
-                .with_home_data(|projects, _, _, _, _| {
-                    f.take().map(|cb| cb(projects.iter().find(|p| p.id == id)))
-                })
-        {
+        let mut out = None;
+        self.with_parked_project_dyn(server, id, &mut |project| {
+            if let Some(cb) = f.take() {
+                out = Some(cb(project));
+            }
+        });
+        if let Some(out) = out {
             return out;
         }
         match f {
             Some(cb) => cb(None),
             None => unreachable!("with_home_data dropped closure result after invoking it"),
+        }
+    }
+
+    #[inline(never)]
+    fn with_parked_project_dyn(
+        &self,
+        server: &ServerKey,
+        id: &str,
+        f: &mut dyn FnMut(Option<&Project>),
+    ) {
+        if let Some((_, _, half)) = self.slot.parked.iter().find(|(k, ..)| k == server) {
+            Tracked::untracked(&desktop(half.data.as_ref()).store).with_home_data(
+                |projects, _, _, _, _| {
+                    f(projects.iter().find(|p| p.id == id));
+                },
+            );
         }
     }
 
@@ -205,6 +267,7 @@ impl Checkout {
     }
 
     /// Visits parked server `key`'s navigation data inputs without swapping or subscribing.
+    #[inline]
     pub(crate) fn with_parked_nav<R>(
         &self,
         key: &ServerKey,
@@ -216,9 +279,23 @@ impl Checkout {
             (u64, u64),
         ) -> R,
     ) -> Option<R> {
-        let (_, _, half) = self.slot.parked.iter().find(|(k, ..)| k == key)?;
+        let mut f = Some(f);
+        let mut out = None;
+        self.with_parked_nav_dyn(key, &mut |link, closed, branches, new_worktree, nw_ver| {
+            if let Some(cb) = f.take() {
+                out = Some(cb(link, closed, branches, new_worktree, nw_ver));
+            }
+        });
+        out
+    }
+
+    #[inline(never)]
+    fn with_parked_nav_dyn(&self, key: &ServerKey, f: &mut ParkedNavVisit<'_>) {
+        let Some((_, _, half)) = self.slot.parked.iter().find(|(k, ..)| k == key) else {
+            return;
+        };
         let data = desktop(half.data.as_ref());
-        Some(f(
+        f(
             Tracked::untracked(&data.store).as_ref(),
             Tracked::untracked(&half.closed),
             Tracked::untracked(&half.branches),
@@ -227,7 +304,7 @@ impl Checkout {
                 Tracked::id(&data.new_worktree),
                 Tracked::version(&data.new_worktree),
             ),
-        ))
+        );
     }
 
     /// Order-independent untracked stamp of every parked server's navigation-visible inputs

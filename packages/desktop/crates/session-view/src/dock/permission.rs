@@ -8,7 +8,7 @@
 //! (`permission-machine.ts`).
 
 use opencode_i18n::t;
-use opencode_kit::model::Pending;
+use opencode_kit::model::{Pending, PermissionAutomation, PermissionInput, capitalize};
 use opencode_ui::focus::split_half;
 use rune::{Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -284,7 +284,7 @@ fn permission_patterns_list(p: &Pal, action: &str, lines: Vec<(String, Detail)>,
 #[inline(never)]
 fn permission_card_frame(
     p: &Pal,
-    title: String,
+    title: El,
     total: usize,
     said: String,
     mut details: Option<El>,
@@ -294,7 +294,7 @@ fn permission_card_frame(
 ) -> El {
     let queue_counter = (total > 1)
         .then(|| opencode_i18n::t!("rune.permission.queue", current = 1, total = total));
-    let heading = text(title).key("permission-title").shrink().min_w(0.0).wrap_anywhere();
+    let heading = title.key("permission-title").shrink().min_w(0.0).wrap_anywhere();
     let mut prompt = row()
         .key("permission-prompt")
         .grow(1.0)
@@ -308,7 +308,7 @@ fn permission_card_frame(
                 .child(icon(&ic::WARNING, 16.0).color(p.warning)),
         )
         .child(if source.is_some() {
-            heading.font(TextStyle::new(13.0, 560.0).lh(20.0)).color(p.text).max_lines(3)
+            heading.font(TextStyle::new(13.0, 560.0).lh(20.0)).color(p.text)
         } else {
             heading.font(HINT).color(p.muted)
         });
@@ -444,53 +444,38 @@ fn push_resources(lines: &mut Vec<(String, Detail)>, is_shell: bool, resources: 
     }
 }
 
-/// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
-/// Rune groups the approvals into a split button under the scrolling details so a long script
-/// never pushes the controls away from the composer's bottom edge.
-pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let (
-        Pending::Permission {
-            id,
-            session,
-            action,
-            resources,
-            message,
-            input,
-            display,
-            can_save,
-            automation,
-            ..
-        },
-        total,
-    ) = ops::perm_active(s)?
-    else {
-        return None;
+#[inline(never)]
+fn build_permission_details(
+    action: &str,
+    who: Option<String>,
+    message: String,
+    input: Option<&PermissionInput>,
+    expanded: bool,
+    resources: Vec<String>,
+    automation: Option<&PermissionAutomation>,
+    schedule: Option<String>,
+) -> (String, Vec<(String, Detail)>, String) {
+    let title = match input {
+        _ if automation.is_some() => automation_question(action),
+        Some(PermissionInput::Publish { title, .. }) =>
+            t!("rune.permission.publish", title = crate::tools::plain::one_line(title)),
+        _ => question(action, resources.len()),
     };
-    let display = display.filter(|_| automation.is_none());
-    let expanded = s.dock().permission.expanded();
-    let title = if automation.is_some() {
-        automation_question(&action)
-    } else if let Some(info) = &display {
-        let heading = crate::tools::plain::one_line(&info.title);
-        if action == "artifact_publish" {
-            t!("rune.permission.publish", title = heading)
-        } else {
-            t!("rune.permission.title", title = heading.trim_end_matches('?'))
-        }
-    } else {
-        question(&action, resources.len())
+    let args = match input {
+        Some(PermissionInput::Arguments(args)) => args.as_slice(),
+        _ => &[],
     };
+    let raw_args = args.iter().map(|(key, value)| (format!("{key}: {value}"), Detail::Argument));
     let mut lines = Vec::new();
-    if let Some(who) = origin(s, &session) {
+    if let Some(who) = who {
         lines.push((who, Detail::Text));
     }
     if !message.is_empty() {
         lines.push((message, Detail::Text));
     }
-    let is_shell = matches!(action.as_str(), "shell" | "bash");
+    let is_shell = matches!(action, "shell" | "bash");
     let wildcard_is_scope = is_shell || action == "external_directory";
-    if let Some(job) = &automation {
-        let schedule = job.trigger.as_ref().map(|trigger| s.dock_automation_schedule(trigger));
+    if let Some(job) = automation {
         let name = match (job.name.is_empty(), schedule) {
             (false, Some(when)) => format!("{} · {when}", job.name),
             (false, None) => job.name.clone(),
@@ -512,8 +497,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         if has_prompt {
             lines.push((job.prompt.clone(), Detail::Text));
         }
-        let has_input = !input.is_empty();
-        lines.extend(input.into_iter().map(|(key, value)| (format!("{key}: {value}"), Detail::Argument)));
+        let has_input = !args.is_empty();
+        lines.extend(raw_args);
         // Fail closed: keep `resources` visible unless already shown verbatim inside the command
         // or code block (never matching a bare `*` as a substring, and never suppressing `*` for
         // `shell`, `bash`, or `external_directory`).
@@ -531,78 +516,163 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 .collect();
             push_resources(&mut lines, is_shell, remaining);
         }
-    } else if let Some(info) = display.as_ref().filter(|_| !expanded) {
-        if action == "artifact_publish" {
-            let destination = info.destination.as_str();
-            match info.visibility.as_str() {
-                "private" => lines.push((t!("rune.permission.private", destination = destination), Detail::Summary)),
-                "public" => lines.push((t!("rune.permission.public", destination = destination), Detail::Summary)),
-                _ => push_resources(&mut lines, false, resources),
-            }
+    } else if let Some(PermissionInput::Publish { title, provider, destination, visibility }) = input {
+        if expanded {
+            lines.push((action.to_owned(), Detail::Argument));
+            lines.push((title.clone(), Detail::Text));
+            push_resources(&mut lines, false, resources);
         } else {
-            let mut args = Vec::new();
-            for (key, value) in input {
-                // MCP schema titles are server-provided. Keep the actual key when the wording differs.
-                let label = info.labels.iter().find(|(k, _)| *k == key);
-                match label {
-                    Some((_, label)) if label.eq_ignore_ascii_case(&key.replace('_', " ")) => {
-                        args.push(format!("{label}: {value}"));
-                    }
-                    Some((_, label)) => args.push(format!("{key} ({label}): {value}")),
-                    None => args.push(format!("{key}: {value}")),
-                }
-            }
-            if !args.is_empty() {
-                lines.push((args.join("  ·  "), Detail::Summary));
-            }
-            if resources != ["*"] {
-                push_resources(&mut lines, is_shell, resources);
+            let target = destination.strip_prefix(provider).and_then(|s| s.strip_prefix(':')).unwrap_or(destination);
+            let target = crate::media::parse::middle_truncate(target, 22);
+            match visibility.as_str() {
+                "private" => lines.push((t!("rune.permission.private", destination = target), Detail::Summary)),
+                "public" => lines.push((t!("rune.permission.public", destination = target), Detail::Summary)),
+                _ => push_resources(&mut lines, false, resources),
             }
         }
     } else {
-        if let Some(info) = &display {
-            lines.push((action.clone(), Detail::Argument));
-            if action == "artifact_publish" {
-                lines.push((info.title.clone(), Detail::Text));
-            }
+        if expanded {
+            lines.push((action.to_owned(), Detail::Argument));
+            lines.extend(raw_args);
+        } else if !args.is_empty() {
+            let summary = args.iter().map(|(key, value)| {
+                let label = capitalize(&key.replace('_', " "));
+                match label.strip_suffix(" id") {
+                    Some(name) => format!("{name} ID: {value}"),
+                    None if key == "id" => format!("ID: {value}"),
+                    None => format!("{label}: {value}"),
+                }
+            }).collect::<Vec<_>>().join("  ·  ");
+            lines.push((summary, Detail::Summary));
         }
         // Tool-wide requests (questions, todos, MCP calls) use "*" in place of a target.
         // Keep actual patterns such as a glob of "*" and shell/external_directory "*" visible.
         let placeholder = !wildcard_is_scope
             && resources == ["*"]
-            && (display.is_some() || !input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
-        lines.extend(input.into_iter().map(|(key, value)| (format!("{key}: {value}"), Detail::Argument)));
+            && (input.is_some() || matches!(action, "question" | "todowrite"));
         if !placeholder {
             push_resources(&mut lines, is_shell, resources);
         }
     }
     let said = lines.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>().join(". ");
-    let details = (!lines.is_empty()).then(|| {
-        let limit = s.dock_pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
-        let (vp, list) = permission_patterns_list(p, &action, lines, limit);
-        let scroll = crate::scroller::scroller("permission-patterns")
-            .always_visible()
-            .build::<S>(p, vp, list);
-        col().key(format!("permission-{id}")).w_full().transition(face_transition(s.knobs())).child(scroll)
-    });
-    let live = !s.dock_busy(&id);
-    let bound = super::BoundRequest::capture(s, &id, &session);
-    s.dock().set_rendered(Some(super::RenderedDock {
-        kind: super::DockKind::Permission,
-        bound: std::rc::Rc::clone(&bound),
-    }));
-    let answer = |key: &str, label: &str, variant: Variant, decision: &'static str| {
-        let bound = std::rc::Rc::clone(&bound);
-        let b = button(p, key, label, variant, None, live);
-        if live {
+    (title, lines, said)
+}
+
+mod face_ops {
+    use std::rc::Rc;
+
+    use opencode_kit::model::{AutomationTrigger, Pending};
+    use rune::{El, Tx};
+    use rune_knobs::Knobs;
+
+    use super::decide;
+    use crate::TimelineHost;
+    use crate::dock::{BoundRequest, Dock, DockHost, ops};
+    use crate::palette::Pal;
+
+    pub(super) trait PermFaceOps: 'static {
+        fn active(&self) -> Option<(Pending, usize)>;
+        fn origin(&self, session: &str) -> Option<String>;
+        fn schedule(&self, trigger: &AutomationTrigger) -> String;
+        fn pane_h(&self) -> Option<f32>;
+        fn build_scroller(&self, p: &Pal, vp: El, list: El) -> El;
+        fn knobs(&self) -> &Knobs;
+        fn busy(&self, id: &str) -> bool;
+        fn capture_bound(&self, id: &str, session: &str) -> Rc<BoundRequest>;
+        fn dock(&self) -> &Dock;
+        fn wire_answer(&self, b: El, bound: Rc<BoundRequest>, decision: &'static str) -> El;
+        fn wire_details(&self, b: El, bound: Rc<BoundRequest>) -> El;
+        fn permission_menu(&self, id: &str, arrow: El) -> El;
+    }
+
+    const _: Option<&dyn PermFaceOps> = None;
+
+    impl<S: DockHost> PermFaceOps for S {
+        fn active(&self) -> Option<(Pending, usize)> { ops::perm_active(self) }
+        fn origin(&self, session: &str) -> Option<String> { ops::perm_origin(self, session) }
+        fn schedule(&self, trigger: &AutomationTrigger) -> String {
+            <S as DockHost>::dock_automation_schedule(self, trigger)
+        }
+        fn pane_h(&self) -> Option<f32> { <S as DockHost>::dock_pane_h(self) }
+        fn build_scroller(&self, p: &Pal, vp: El, list: El) -> El {
+            crate::scroller::scroller("permission-patterns").always_visible().build::<S>(p, vp, list)
+        }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn busy(&self, id: &str) -> bool { <S as DockHost>::dock_busy(self, id) }
+        fn capture_bound(&self, id: &str, session: &str) -> Rc<BoundRequest> {
+            ops::bound_capture(self, id, session)
+        }
+        fn dock(&self) -> &Dock { <S as DockHost>::dock(self) }
+        fn wire_answer(&self, b: El, bound: Rc<BoundRequest>, decision: &'static str) -> El {
             b.on_press(move |s: &mut S, tx: &mut Tx| {
                 if ops::perm_matches_bound(s, &bound) {
                     decide(s, &bound.id, decision, tx);
                 }
             })
-        } else {
-            b
         }
+        fn wire_details(&self, b: El, bound: Rc<BoundRequest>) -> El {
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
+                if ops::perm_matches_bound(s, &bound) {
+                    super::step(&mut s.dock_mut().permission, super::QueueEvent::ToggleDetails);
+                    tx.animated();
+                }
+            })
+        }
+        fn permission_menu(&self, id: &str, arrow: El) -> El {
+            <S as DockHost>::dock_permission_menu(self, id, arrow)
+        }
+    }
+}
+
+#[inline(never)]
+fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
+    let (
+        Pending::Permission {
+            id,
+            session,
+            action,
+            resources,
+            message,
+            input,
+            can_save,
+            automation,
+            ..
+        },
+        total,
+    ) = s.active()?
+    else {
+        return None;
+    };
+    let who = s.origin(&session);
+    let schedule = automation
+        .as_ref()
+        .and_then(|job| job.trigger.as_ref())
+        .map(|trigger| s.schedule(trigger));
+    let source = match input.as_deref() {
+        _ if automation.is_some() => None,
+        Some(PermissionInput::Publish { provider, .. }) if !provider.is_empty() => Some(capitalize(provider)),
+        Some(_) => Some(t!("rune.permission.details").to_owned()),
+        None => None,
+    };
+    let expanded = source.is_some() && s.dock().permission.expanded();
+    let (title, lines, said) = build_permission_details(
+        &action, who, message, input.as_deref(), expanded, resources, automation.as_deref(), schedule,
+    );
+    let details = (!lines.is_empty()).then(|| {
+        let limit = s.pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
+        let (vp, list) = permission_patterns_list(p, &action, lines, limit);
+        let scroll = s.build_scroller(p, vp, list);
+        col().key(format!("permission-{id}")).w_full().transition(face_transition(s.knobs())).child(scroll)
+    });
+    let live = !s.busy(&id);
+    let bound = s.capture_bound(&id, &session);
+    s.dock().set_rendered(Some(super::RenderedDock {
+        kind: super::DockKind::Permission,
+        bound: std::rc::Rc::clone(&bound),
+    }));
+    let answer = |key: &str, label: &str, variant: Variant, decision: &'static str| {
+        let b = button(p, key, label, variant, None, live);
+        if live { s.wire_answer(b, std::rc::Rc::clone(&bound), decision) } else { b }
     };
     let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject");
     let approve = if !can_save {
@@ -612,30 +682,30 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         let main = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Submit, "always");
         let mut arrow = permission_split_arrow(p, live);
         if live {
-            arrow = s.dock_permission_menu(&id, arrow);
+            arrow = s.permission_menu(&id, arrow);
         }
         permission_split_row(p, main, arrow)
     };
-    let source = display.map(|info| {
+    let source = source.map(|label| {
         let button = row().key("perm-details").role("button")
-            .label(t!("rune.permission.details", source = info.source.as_str()))
+            .label(t!("rune.permission.detailsFor", action = action.as_str()))
             .expanded(expanded).gap(4.0).center_y().max_w(176.0).shrink().min_w(0.0).radius(4.0)
-            .child(text(info.source.clone()).font(HINT).color(p.muted).wrap_anywhere().shrink().min_w(0.0).dir(Direction::Ltr))
+            .child(text(label).font(HINT).color(p.muted).wrap_anywhere().shrink().min_w(0.0).dir(Direction::Ltr))
             .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
                 .icon_rotation(if expanded { std::f32::consts::PI } else { 0.0 }));
         if !live {
             return button.disabled(true).focusable(false);
         }
-        button.focus_default(p).hover(p.hover).press(p.pressed).on_press(move |s: &mut S, tx: &mut Tx| {
-            if ops::perm_matches_bound(s, &bound) {
-                step(&mut s.dock_mut().permission, QueueEvent::ToggleDetails);
-                tx.animated();
-            }
-        })
+        s.wire_details(button.focus_default(p).hover(p.hover).press(p.pressed), bound)
     });
+    // Keep the entire permission identifier visible, even in a narrow pane.
+    let heading = match input.as_deref() {
+        Some(PermissionInput::Publish { .. }) => text(title).max_lines(3),
+        _ => text(title),
+    };
     let card = permission_card_frame(
         p,
-        title,
+        heading,
         total,
         said,
         details,
@@ -644,4 +714,12 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         face_transition(s.knobs()),
     );
     Some(vec![card])
+}
+
+/// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
+/// Rune groups the approvals into a split button under the scrolling details so a long script
+/// never pushes the controls away from the composer's bottom edge.
+#[inline]
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    face_inner(s, p)
 }

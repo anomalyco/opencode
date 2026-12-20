@@ -174,10 +174,9 @@ function workspaceOf(credential: Credential.Value | undefined) {
           : undefined
   if (workspace === undefined) return Effect.fail(new Error("OpenCode Console's sign-in names no workspace"))
   const server = ConsoleAccess.server(credential)
-  const host = server === ConsoleAccess.defaultServer ? "" : new URL(server).host
-  const id = host ? `console:${host}:${workspace}` : `console:${workspace}`
-  const name = typeof metadata?.orgID === "string" && typeof metadata.orgName === "string" && metadata.orgName.trim()
-  return Effect.succeed(name ? { id, label: host ? `${name} (${host})` : name } : id)
+  return Effect.succeed(
+    server === ConsoleAccess.defaultServer ? `console:${workspace}` : `console:${new URL(server).host}:${workspace}`,
+  )
 }
 
 /** Console's slug rules: lowercase letters, digits and single dashes, at most 54 characters. */

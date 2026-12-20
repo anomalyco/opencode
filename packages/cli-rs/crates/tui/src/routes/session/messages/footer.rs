@@ -43,6 +43,16 @@ impl Footer {
         let muted = Style::new().fg(theme.text.muted);
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         self.error.update(cx, message);
+        if cx.groups.quiet() && !cx.groups.revealed.get() {
+            // In Quiet only an error, a retry or an interruption keeps the footer's row, which says no more than that;
+            // with the work revealed it shows in full.
+            let text = if interrupted { "Interrupted" } else { "" };
+            if self.rendered.replace(text.to_owned()) != text {
+                self.line.set_text(vec![Span::styled(text, muted)]);
+            }
+            self.line_box.margin_edge(Edge::Top, 0).visible(interrupted);
+            return;
+        }
         let index = cx.lookup.key(message.id.as_str()).and_then(|key| cx.lookup.position(key));
         let front = cx.state.transcript(cx.session).and_then(Transcript::front_start);
         let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy, front);
@@ -81,7 +91,7 @@ impl Footer {
             .is_some_and(|visible| visible.id() == message.id.as_str());
         let waiting = last && {
             let family = crate::subagents::Family::read(cx.state, cx.session);
-            family.active_children(cx.state, cx.session.as_str()) > 0
+            family.agents_below(cx.state, cx.session.as_str()) > 0
         };
         self.line_box.visible(!waiting);
     }

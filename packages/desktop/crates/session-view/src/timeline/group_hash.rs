@@ -275,8 +275,8 @@ pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut i
         NoticeKind::Moved { directory, previous } => (directory, previous).hash(h),
         NoticeKind::Instructions { sources } => sources.hash(h),
         NoticeKind::Restart | NoticeKind::Idle(_) => {}
-        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
-            (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child).hash(h);
+        NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child, shell_result }) => {
+            (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child, shell_result).hash(h);
         }
         NoticeKind::Job { id, description, script, required, body } => {
             (id, description, script.map(|o| std::mem::discriminant(&o)), required, body).hash(h);
@@ -441,8 +441,8 @@ pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) 
 }
 
 #[inline]
-pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64 {
-    inner::calls_aux_stamp(s, steps)
+pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, session: &str, steps: &[Step<'_>]) -> u64 {
+    inner::calls_aux_stamp(s, session, steps)
 }
 
 pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [bool; 5], u64, [u64; 2]);
@@ -530,19 +530,36 @@ impl<'a> RowMemoContext<'a> {
             s.session_directory(self.base.0),
             steps_disclosure_stamp(s.expanded(), self.base.0, steps),
             crate::copied::stamp(s),
-            calls_aux_stamp(s, steps),
+            calls_aux_stamp(s, self.base.0, steps),
         )
     }
 }
 
+/// Whether any step in `locs` is a `Verb::Started` shell event (or fails to resolve).
+pub(super) fn has_started_shell(messages: &[Message], locs: &[turns::Loc], script_diffs: bool) -> bool {
+    locs.iter().any(|loc| {
+        let hi = (loc.entry as usize + 1).min(messages.len());
+        let Some(step) = messages.get(..hi).and_then(|slice| loc.step(slice, script_diffs)) else {
+            return true;
+        };
+        crate::activity::label::step_event(&step).is_some_and(|e| {
+            e.kind == crate::activity::events::Kind::Shell && e.verb == crate::activity::events::Verb::Started
+        })
+    })
+}
+
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn events_tile_stamp<S: TimelineHost>(
     s: &S,
+    session: &str,
+    row_key: &str,
+    open: bool,
     locs: &[turns::Loc],
     messages: &[Message],
     script_diffs: bool,
 ) -> Option<u64> {
-    inner::events_tile_stamp(s, locs, messages, script_diffs)
+    inner::events_tile_stamp(s, session, row_key, open, locs, messages, script_diffs)
 }
 
 #[inline]

@@ -30,7 +30,6 @@ const setup = Effect.gen(function* () {
     assert: (input) => Effect.suspend(() => (asked.push(input), decision.current)),
   })
   const place = yield* places.open({
-    flags: "permission_details",
     servers: { fixture: remote(server.url), direct: remote(server.url, { codemode: false }) },
     permission,
   })
@@ -172,10 +171,7 @@ describe("MCP tools", () => {
       expect(asked[0]).toMatchObject({
         action: "fixture_echo",
         resources: ["*"],
-        metadata: {
-          input: { text: "open issues" },
-          display: { source: "fixture / echo", title: "Echo", labels: { text: "Message" } },
-        },
+        metadata: { input: { text: "open issues" } },
         sessionID: SESSION,
       })
       expect(server.seen.calls).toEqual([])

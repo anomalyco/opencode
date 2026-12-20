@@ -25,9 +25,9 @@ use crate::{
 };
 
 // A static, not a const: a const's bytes are copied into every codegen unit that names it.
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(all(not(bundle_assets), any(not(target_arch = "wasm32"), feature = "web-preview")))]
 pub(crate) static FIXTURE: &str = include_str!("../assets/fixture.json");
-#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+#[cfg(any(bundle_assets, all(target_arch = "wasm32", not(feature = "web-preview"))))]
 pub(crate) static FIXTURE: &str = "";
 
 pub use opencode_runtime::TabStatus;
@@ -355,6 +355,8 @@ impl App {
 
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn load_fixture(&mut self, src: &str) {
+        #[cfg(bundle_assets)]
+        let src = if src.is_empty() { static MAPPED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new(); *MAPPED.get_or_init(|| crate::bundle::map("fixture.json").and_then(|b| std::str::from_utf8(b).ok()).unwrap_or_else(|| { eprintln!("fixture.json: missing or invalid UTF-8 in bundle"); "{}" })) } else { src };
         self.load_fixture_parsed(opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}")));
     }
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]

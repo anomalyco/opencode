@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Per didelis rodyti čia ({{size}})",
   "rune.search.draft": "Juodraštis",
   "rune.search.partial": "Kol indeksuojama istorija, rodomi daliniai rezultatai",
+  "rune.search.type": "Tipas",
   "rune.send.disconnected": "Neprisijungta prie OpenCode serverio",
   "rune.send.failed": "Nepavyko išsiųsti",
   "rune.send.nothingSent": "Nieko neišsiųsta",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Redaguoti automatizavimą",
   "rune.automations.edit.tooOften": "Leidžiama vykdyti ne dažniau kaip kartą per minutę",
   "rune.automations.edit.tooOftenCode": "Leidžiama vykdyti ne dažniau kaip kas 15 sekundžių",
-  "rune.automations.edit.yourZone": "jūsų laiko juosta ({{zone}})"
+  "rune.automations.edit.yourZone": "jūsų laiko juosta ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Ieškokite seansų, projektų ir komandų viename dialogo lange su skirtukais ir filtruokite seansus pagal projektą.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Vieninga paieška"
 }

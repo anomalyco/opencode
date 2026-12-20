@@ -123,7 +123,7 @@ describe("MCP Apps", () => {
 
   it.live("call the server's tools for its view, asking as the model's calls do", () =>
     Effect.gen(function* () {
-      const { server, place, asked, decision } = yield* setup("mcp_apps,permission_details")
+      const { server, place, asked, decision } = yield* setup()
       const appCall = (name: string) =>
         place.mcpTool.appCall({ sessionID: SESSION, server: "charts", name, args: { range: "week" } })
 
@@ -154,7 +154,7 @@ describe("MCP Apps", () => {
       yield* appCall("refresh")
       expect(asked.at(-1)).toMatchObject({
         action: "charts_refresh",
-        metadata: { input: { range: "week" }, app: true, display: { source: "charts / refresh", title: "Refresh" } },
+        metadata: { input: { range: "week" }, app: true },
         sessionID: SESSION,
       })
 

@@ -187,11 +187,17 @@ fn tile_opts(s: &impl TimelineHost) -> TileOpts {
     TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced())
 }
 
+#[inline]
 pub(crate) fn tile<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
     let opts = tile_opts(s);
     if let NoticeKind::Job { id, script: Some(outcome), body, .. } = &n.kind {
         return script_notice::tile(s, p, opts, session, row_key, n, id, *outcome, body.as_deref());
     }
+    tile_plain(p, opts, n)
+}
+
+#[inline(never)]
+fn tile_plain(p: &Pal, opts: TileOpts, n: &Notice) -> El {
     let kind = NoticeGlyph::of(n).tile();
     let notice_row = |st: TileState, left: El, right: Option<El>, said: String| {
         let slot_el = tiles::slot(p, opts, kind, st);
@@ -235,6 +241,7 @@ pub(crate) fn tile<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, r
     }
 }
 
+#[inline]
 pub(crate) fn classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
     // Finished background Code Mode script (`timeline-next/row.tsx`, anomalyco/opencode#64741):
     // "Script finished" (or failed / cancelled) in its outcome's ink (`p.cancelled` maps to
@@ -244,6 +251,11 @@ pub(crate) fn classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice
     if let NoticeKind::Job { id, script: Some(outcome), body, .. } = &n.kind {
         return script_notice::classic(s, p, session, row_key, n, id, *outcome, body.as_deref());
     }
+    classic_plain(p, n)
+}
+
+#[inline(never)]
+fn classic_plain(p: &Pal, n: &Notice) -> El {
     let faint_med = |key: &'static str, words: String| text(words).key(key).font(UI_MED).color(p.faint).truncate_fade().shrink().min_w(0.0);
     let faint = |key: &'static str, words: String| text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
     // A notice that only tells leads with a faint bare mark, as the timeline's events do (t1582);

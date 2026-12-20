@@ -242,11 +242,16 @@ thread_local! {
     static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
+fn bump_version() {
+    VERSION.set(VERSION.get().wrapping_add(1));
+}
+
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     REGISTRY.with_borrow_mut(|r| {
         if !r.loaded {
             r.loaded = true;
             r.list = load();
+            bump_version();
         }
         f(r)
     })
@@ -254,11 +259,11 @@ fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
 
 /// Something in the registry changed: every window and plugin reading it draws again.
 fn changed() {
-    VERSION.set(VERSION.get().wrapping_add(1));
+    bump_version();
     (adapter::server_env().bump_plugins)();
 }
 
-/// Changes with every change to the list or a server's health.
+/// Changes when the saved list loads or changes, or local-server availability changes.
 pub fn version() -> u64 {
     VERSION.get()
 }
@@ -356,6 +361,7 @@ pub(super) fn add_saved(server: machine::Saved) {
             }
             None => r.list.push(entry),
         }
+        bump_version();
         save(&r.list);
     });
     changed();
@@ -366,6 +372,7 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
     let gone = with(|r| {
         let at = r.list.iter().position(|x| x.url == url)?;
         let server = r.list.remove(at);
+        bump_version();
         save(&r.list);
         Some((server, at))
     });
@@ -379,6 +386,7 @@ pub fn put_back(server: Server, index: usize) {
         r.list.retain(|x| x.url != server.url);
         let at = index.min(r.list.len());
         r.list.insert(at, server);
+        bump_version();
         save(&r.list);
     });
     changed();

@@ -1,13 +1,14 @@
 //! Optimistic tab teardown, stash/restore, bulk delete, and permanent cleanup for session deletion.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kernel::Slot;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use super::{SessionMenuHost, send_delete, send_deletes, undelete};
+use opencode_feature_session_menu::{send_delete, send_deletes, undelete};
 use crate::archive_trail::TabWas;
 use crate::pickers::PickerHost as _;
 use crate::tabs::{ClosedGroup, ClosedTab, Tab, TabKind};
@@ -60,6 +61,8 @@ pub(crate) struct DeletedTabs {
 }
 
 pub(crate) static DELETED_TABS: Slot<DeletedTabs> = Slot::new();
+
+const INDEX_THRESHOLD: usize = 8;
 
 /// Pre-batch tab strip and section membership snapshot captured before any tab in a delete batch
 /// is removed so every detached tab records its true original index, section membership, and
@@ -117,8 +120,12 @@ fn anchored_uid_index(members: &[String], after_uids: &[String], orig_member_ind
 /// surviving tabs across crashes/restarts. Already-committed `in_flight` deletes are excluded so
 /// clean close/quit (which commits pending undos before flushing tabs) never writes deleted tabs
 /// back to disk.
-pub(crate) fn tabs_with_pending_deletes<'a>(s: &'a App) -> Cow<'a, [Tab]> {
-    let mut pending: Vec<(&'a ClosedTab, &'a [String])> = Vec::new();
+pub(crate) fn tabs_with_pending_deletes(s: &App) -> Cow<'_, [Tab]> {
+    super::split::tabs_with_pending_deletes(s)
+}
+
+pub(super) fn tabs_with_pending_deletes_impl(s: &App) -> Cow<'_, [Tab]> {
+    let mut pending: Vec<(&ClosedTab, &[String])> = Vec::new();
     crate::undo::visit_pending_deleted_tabs(s, |item| {
         if let DeletedTab::Tab { entry, after_uids, .. } = item {
             pending.push((entry, after_uids.as_slice()));
@@ -242,15 +249,7 @@ impl App {
             pending_changed |= slot.in_flight.len() != before_in_flight;
         }
         pending_changed |= crate::undo::prune_pending_deleted(self, server, gone, |item| item.matches(server, gone));
-        if self
-            .kernel
-            .slots
-            .try_untracked(&super::MENUS)
-            .is_some_and(|m| m.has_sent_delete(server, gone))
-        {
-            self.kernel.slots.get_mut(&super::MENUS).prune_sent_deletes(server, gone);
-            pending_changed = true;
-        }
+        pending_changed |= super::split::prune_sent_deletes(self, server, gone);
 
         let shown_uid = self.current_tab().and_then(|uid| {
             self.tab(&uid)
@@ -374,6 +373,10 @@ impl App {
     }
 
     pub(crate) fn send_delete(&mut self, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
+        super::split::send_delete(self, server, session, hidden, tabs, tx);
+    }
+
+    pub(super) fn send_delete_impl(&mut self, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
         let had_tabs = !tabs.is_empty();
         if had_tabs {
             let in_flight = &mut self.kernel.slots.get_mut(&DELETED_TABS).in_flight;
@@ -385,26 +388,48 @@ impl App {
     }
 
     pub(crate) fn send_deletes_bulk(&mut self, all: Vec<DeletedEntry>, tx: &mut Tx) {
+        super::split::send_deletes_bulk(self, all, tx);
+    }
+
+    pub(super) fn send_deletes_bulk_impl(&mut self, all: Vec<DeletedEntry>, tx: &mut Tx) {
         let mut batch = Vec::with_capacity(all.len());
-        let mut had_tabs = false;
+        let tab_entries = all.iter().filter(|e| !e.tabs.is_empty()).count();
+        let had_tabs = tab_entries > 0;
         {
             let in_flight = &mut self.kernel.slots.get_mut(&DELETED_TABS).in_flight;
-            for entry in all {
-                if !entry.tabs.is_empty() {
-                    had_tabs = true;
-                    in_flight.retain(|(srv, sid, _)| !(*srv == entry.server && *sid == entry.session));
-                    in_flight.push((entry.server.clone(), entry.session.clone(), entry.tabs));
+            if tab_entries > INDEX_THRESHOLD {
+                let keep: HashSet<usize> = {
+                    let mut last: HashMap<(&ServerKey, &str), usize> = HashMap::with_capacity(tab_entries);
+                    for (i, entry) in all.iter().enumerate().filter(|(_, e)| !e.tabs.is_empty()) {
+                        last.insert((&entry.server, entry.session.as_str()), i);
+                    }
+                    in_flight.retain(|(srv, sid, _)| !last.contains_key(&(srv, sid.as_str())));
+                    last.into_values().collect()
+                };
+                in_flight.reserve(keep.len());
+                for (i, entry) in all.into_iter().enumerate() {
+                    if keep.contains(&i) { in_flight.push((entry.server.clone(), entry.session.clone(), entry.tabs)); }
+                    batch.push((entry.server, entry.session, entry.hidden));
                 }
-                batch.push((entry.server, entry.session, entry.hidden));
+            } else {
+                for entry in all {
+                    if !entry.tabs.is_empty() {
+                        in_flight.retain(|(srv, sid, _)| !(*srv == entry.server && *sid == entry.session));
+                        in_flight.push((entry.server.clone(), entry.session.clone(), entry.tabs));
+                    }
+                    batch.push((entry.server, entry.session, entry.hidden));
+                }
             }
         }
-        if had_tabs {
-            App::save_tabs(self);
-        }
+        if had_tabs { App::save_tabs(self); }
         send_deletes(self, batch, tx);
     }
 
     pub(crate) fn undelete(&mut self, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
+        super::split::undelete(self, server, session, hidden, tabs, tx);
+    }
+
+    pub(super) fn undelete_impl(&mut self, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tabs: Vec<DeletedTab>, tx: &mut Tx) {
         undelete(self, server, session, hidden, tx);
         self.restore_deleted_session_tabs(tabs, true, tx);
     }
@@ -511,12 +536,26 @@ impl App {
         };
         let delete_current = open_route_id.is_some();
         let mut matching: Vec<(String, String, TabWas)> = Vec::new();
-        for sid in ids {
-            if let Some(uid) = self.tabs.iter().find(|t| !t.is_draft() && t.is(server, sid)).map(Tab::uid)
-                && !matching.iter().any(|(u, _, _)| u == &uid)
-            {
-                let was = if current_uid.as_deref() == Some(uid.as_str()) { TabWas::Shown } else { TabWas::Behind };
-                matching.push((uid, sid.clone(), was));
+        {
+            let tab_by_id: Option<HashMap<&str, &str>> = (ids.len() > INDEX_THRESHOLD && self.tabs.len() > INDEX_THRESHOLD).then(|| {
+                let mut map: HashMap<&str, &str> = HashMap::new();
+                for t in self.tabs.iter().filter(|t| !t.is_draft() && t.server == *server) {
+                    map.entry(t.id.as_str()).or_insert_with(|| t.uid_str());
+                }
+                map
+            });
+            let mut seen_uids: HashSet<&str> = HashSet::new();
+            for sid in ids {
+                let found = match &tab_by_id {
+                    Some(map) => map.get(sid.as_str()).copied(),
+                    None => self.tabs.iter().find(|t| !t.is_draft() && t.is(server, sid)).map(Tab::uid_str),
+                };
+                let Some(uid) = found else { continue };
+                let is_new = if tab_by_id.is_some() { seen_uids.insert(uid) } else { !matching.iter().any(|(u, _, _)| u.as_str() == uid) };
+                if is_new {
+                    let was = if current_uid.as_deref() == Some(uid) { TabWas::Shown } else { TabWas::Behind };
+                    matching.push((uid.to_owned(), sid.clone(), was));
+                }
             }
         }
         matching.sort_by_key(|(_, _, was)| *was == TabWas::Shown);
@@ -524,17 +563,19 @@ impl App {
         let mut detached = Vec::new();
         let mut open_ids: Vec<String> = Vec::with_capacity(matching.len());
         for (uid, sid, was) in matching {
-            open_ids.push(sid.clone());
             if let Some((entry, after_uids, group_after_uids)) = self.detach_open_session_tab(&uid, snapshot, tx) {
                 detached.push(DeletedTab::Tab { entry, was, after_uids, group_after_uids });
             }
-            // Drop any stale closed duplicate for the same session so `⇧⌘T` cannot reopen it.
-            self.gestures.closed.remove_on(server, |cid| cid == sid.as_str());
+            open_ids.push(sid);
         }
+        let open_id_set: Option<HashSet<&str>> = (open_ids.len() > INDEX_THRESHOLD).then(|| open_ids.iter().map(String::as_str).collect());
+        let is_open_id = |sid: &str| open_id_set.as_ref().map_or_else(|| open_ids.iter().any(|o| o.as_str() == sid), |s| s.contains(sid));
+        // Drop any stale closed duplicate for the same sessions so `⇧⌘T` cannot reopen them.
+        if !open_ids.is_empty() { self.gestures.closed.remove_on(server, is_open_id); }
         // Also detach already-closed entries so pending-delete sessions cannot reopen via `⇧⌘T`
         // during the 8 s undo window, and come back to "Recently closed" on Undo/failure.
         for sid in ids {
-            if !open_ids.iter().any(|o| o == sid)
+            if !is_open_id(sid.as_str())
                 && let Some(entry) = self.gestures.closed.take_on(&self.tabs, server, sid)
             {
                 detached.push(DeletedTab::ClosedOnly { entry });
@@ -621,18 +662,24 @@ impl App {
     /// Bulk-deletes `targets` (sidebar selection and sections multi-select) through the shared
     /// optimistic tab-close and undoable delete pipeline.
     pub(crate) fn delete_sessions_bulk(&mut self, targets: Vec<(ServerKey, String)>, tx: &mut Tx) {
-        let mut deduped: Vec<(ServerKey, String)> = Vec::new();
-        for target in targets {
-            if !deduped.contains(&target) {
-                deduped.push(target);
-            }
-        }
-        if deduped.is_empty() {
-            return;
-        }
+        super::split::delete_sessions_bulk(self, targets, tx);
+    }
+
+    pub(super) fn delete_sessions_bulk_impl(&mut self, targets: Vec<(ServerKey, String)>, tx: &mut Tx) {
+        if targets.is_empty() { return; }
+        let mut deduped: Vec<(ServerKey, String)> = if targets.len() > INDEX_THRESHOLD {
+            let keep: Vec<bool> = {
+                let mut seen: HashSet<(&ServerKey, &str)> = HashSet::with_capacity(targets.len());
+                targets.iter().map(|(srv, sid)| seen.insert((srv, sid.as_str()))).collect()
+            };
+            targets.into_iter().zip(keep).filter_map(|(t, k)| k.then_some(t)).collect()
+        } else {
+            let mut out = Vec::new();
+            for target in targets { if !out.contains(&target) { out.push(target); } }
+            out
+        };
         // Snapshot the full pre-batch tab strip once before any removal so every detached tab
-        // captures its true original index and right-hand
-        // neighbor UIDs for arrival-order-independent restoration on Undo or async failures.
+        // captures its true original index and right-hand neighbor UIDs for restoration.
         let snapshot = BatchSnapshot::capture(self);
         let active_target = match &*self.route {
             Route::Session { id, server } => Some((server.clone(), crate::session_state::tab_root_of(self, server, id).into_owned())),
@@ -641,43 +688,100 @@ impl App {
         // Process non-active targets before the currently shown session so closing background
         // tabs never triggers transient navigation into another tab being deleted in this batch.
         deduped.sort_by_key(|(srv, sid)| active_target.as_ref().is_some_and(|(asrv, aid)| asrv == srv && aid == sid));
-        let mut gone = Vec::new();
-        for (server, id) in deduped {
-            let hidden_tree = crate::servers::runtime::with_server(self, &server, |s| {
-                let mut tree = vec![id.clone()];
-                let mut at = 0;
-                while at < tree.len() {
-                    let parent = tree[at].clone();
-                    tree.extend(
-                        s.sessions
-                            .iter()
-                            .filter(|x| x.parent.as_deref() == Some(parent.as_str()))
-                            .map(|x| x.id.to_string()),
-                    );
-                    at += 1;
-                }
-                let hidden: Vec<SessionInfo> = tree.iter().filter_map(|g| SessionMenuHost::session(s, g).cloned()).collect();
-                s.sessions.retain(|x| !tree.iter().any(|tid| tid.as_str() == x.id.as_str()));
-                if let Some(arch) = s.sidebar_inbox.archives.get_mut(&server) {
-                    arch.list.retain(|a| !tree.iter().any(|tid| tid.as_str() == a.id.as_str()));
-                }
-                s.hide_home_project_sessions(&server, &tree);
-                s.session_search.invalidate();
-                (tree, hidden)
-            });
-            let (tree, hidden) = hidden_tree.unwrap_or_else(|| (vec![id.clone()], Vec::new()));
+        let mut groups: Vec<(ServerKey, Vec<usize>)> = Vec::new();
+        if deduped.len() > INDEX_THRESHOLD {
+            let mut by_server: HashMap<&ServerKey, usize> = HashMap::new();
+            for (idx, (srv, _)) in deduped.iter().enumerate() {
+                let slot = *by_server.entry(srv).or_insert_with(|| { groups.push((srv.clone(), Vec::new())); groups.len() - 1 });
+                groups[slot].1.push(idx);
+            }
+        } else {
+            for (idx, (srv, _)) in deduped.iter().enumerate() {
+                if let Some((_, list)) = groups.iter_mut().find(|(k, _)| k == srv) { list.push(idx); } else { groups.push((srv.clone(), vec![idx])); }
+            }
+        }
+        let mut resolved: Vec<Option<(Vec<String>, Vec<SessionInfo>)>> = vec![None; deduped.len()];
+        for (server, indices) in groups {
+            let ids: Vec<&str> = indices.iter().map(|&i| deduped[i].1.as_str()).collect();
+            if let Some(entries) = crate::servers::runtime::with_server(self, &server, |s| take_server_delete_trees(s, &server, &ids)) {
+                for (idx, entry) in indices.into_iter().zip(entries) { resolved[idx] = Some(entry); }
+            }
+        }
+        let mut gone = Vec::with_capacity(deduped.len());
+        for ((server, id), entry) in deduped.into_iter().zip(resolved) {
+            let (tree, hidden) = entry.unwrap_or_else(|| (vec![id.clone()], Vec::new()));
             let tabs = self.hide_deleted_session_tabs_with(&server, &tree, &snapshot, tx);
             gone.push(DeletedEntry { server, session: id, hidden, tabs });
         }
-        if gone.is_empty() {
-            return;
-        }
         let n = gone.len();
-        let label = if n == 1 {
-            opencode_i18n::t!("rune.undo.sessionDeleted").to_owned()
-        } else {
-            opencode_i18n::t!("rune.undo.sessionsDeleted", count = n)
-        };
+        let label = if n == 1 { opencode_i18n::t!("rune.undo.sessionDeleted").to_owned() } else { opencode_i18n::t!("rune.undo.sessionsDeleted", count = n) };
         crate::undo::offer(self, &label, crate::undo::Undoable::DeletedMany(gone));
     }
+}
+
+fn take_server_delete_trees(s: &mut App, server: &ServerKey, ids: &[&str]) -> Vec<(Vec<String>, Vec<SessionInfo>)> {
+    let results: Vec<(Vec<String>, Vec<SessionInfo>)> = {
+        let (sessions, archived) = (&*s.sessions, s.inbox_archived());
+        let use_index = ids.len() > INDEX_THRESHOLD || sessions.len() > INDEX_THRESHOLD;
+        let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut session_by_id: HashMap<&str, usize> = HashMap::new();
+        if use_index {
+            session_by_id.reserve(sessions.len());
+            for (i, x) in sessions.iter().enumerate() {
+                session_by_id.entry(x.id.as_str()).or_insert(i);
+                if let Some(parent) = x.parent.as_deref() { by_parent.entry(parent).or_default().push(x.id.as_str()); }
+            }
+        }
+        let archive_by_id: Option<HashMap<&str, usize>> = (ids.len() > INDEX_THRESHOLD && archived.len() > INDEX_THRESHOLD).then(|| {
+            let mut map = HashMap::with_capacity(archived.len());
+            for (i, a) in archived.iter().enumerate() { map.entry(a.id.as_str()).or_insert(i); }
+            map
+        });
+        let mut claimed: HashSet<&str> = HashSet::new();
+        let mut out: Vec<(Vec<String>, Vec<SessionInfo>)> = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let claimed_root = if use_index { claimed.insert(id) } else { !out.iter().any(|(p, _)| p.iter().any(|c| c.as_str() == id)) };
+            let (mut tree, mut hidden) = (vec![id], Vec::new());
+            if claimed_root {
+                let mut at = 0;
+                while at < tree.len() {
+                    let parent = tree[at];
+                    if use_index {
+                        for &child in by_parent.get(parent).into_iter().flatten() { if claimed.insert(child) { tree.push(child); } }
+                    } else {
+                        for child in sessions.iter().filter(|x| x.parent.as_deref() == Some(parent)).map(|x| x.id.as_str()) {
+                            if !tree.contains(&child) && !out.iter().any(|(p, _)| p.iter().any(|c| c.as_str() == child)) { tree.push(child); }
+                        }
+                    }
+                    at += 1;
+                }
+                for &g in &tree {
+                    let info = if use_index { session_by_id.get(g).map(|&i| &sessions[i]) } else { sessions.iter().find(|x| x.id.as_str() == g) }
+                        .or_else(|| archive_by_id.as_ref().map_or_else(|| archived.iter().find(|a| a.id.as_str() == g), |m| m.get(g).map(|&i| &archived[i])))
+                        .or_else(|| s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.session(g));
+                    if let Some(info) = info { hidden.push(info.clone()); }
+                }
+            }
+            out.push((tree.into_iter().map(str::to_owned).collect(), hidden));
+        }
+        out
+    };
+    {
+        let total: usize = results.iter().map(|(t, _)| t.len()).sum();
+        let tree_set: Option<HashSet<&str>> = (total > INDEX_THRESHOLD).then(|| results.iter().flat_map(|(t, _)| t.iter().map(String::as_str)).collect());
+        let is_removed = |id: &str| tree_set.as_ref().map_or_else(|| results.iter().any(|(t, _)| t.iter().any(|tid| tid.as_str() == id)), |set| set.contains(id));
+        s.sessions.retain(|x| !is_removed(x.id.as_str()));
+        if let Some(arch) = s.sidebar_inbox.archives.get_mut(server) { arch.list.retain(|a| !is_removed(a.id.as_str())); }
+        if let [(only, _)] = results.as_slice() {
+            s.hide_home_project_sessions(server, only);
+        } else {
+            let all_ids: Vec<String> = tree_set.as_ref().map_or_else(
+                || results.iter().flat_map(|(t, _)| t.iter().cloned()).collect(),
+                |set| set.iter().copied().map(str::to_owned).collect(),
+            );
+            s.hide_home_project_sessions(server, &all_ids);
+        }
+    }
+    s.session_search.invalidate();
+    results
 }

@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Πολύ μεγάλο για εμφάνιση εδώ ({{size}})",
   "rune.search.draft": "Πρόχειρο",
   "rune.search.partial": "Μερικά αποτελέσματα όσο δημιουργείται το ευρετήριο ιστορικού",
+  "rune.search.type": "Τύπος",
   "rune.send.disconnected": "Δεν υπάρχει σύνδεση με διακομιστή OpenCode",
   "rune.send.failed": "Η αποστολή απέτυχε",
   "rune.send.nothingSent": "Δεν στάλθηκε τίποτα",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Επεξεργασία αυτοματισμού",
   "rune.automations.edit.tooOften": "Ορίστε εκτέλεση το πολύ μία φορά ανά λεπτό",
   "rune.automations.edit.tooOftenCode": "Ορίστε εκτέλεση το πολύ κάθε 15 δευτερόλεπτα",
-  "rune.automations.edit.yourZone": "η ζώνη ώρας σας ({{zone}})"
+  "rune.automations.edit.yourZone": "η ζώνη ώρας σας ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Αναζητήστε συνεδρίες, έργα και εντολές από ένα ενιαίο παράθυρο διαλόγου με καρτέλες και περιορίστε τις συνεδρίες σε ένα έργο.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Ενοποιημένη αναζήτηση"
 }

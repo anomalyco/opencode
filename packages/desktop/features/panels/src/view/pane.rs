@@ -144,6 +144,61 @@ pub(super) fn hash_side_region_stamp(
     h.finish()
 }
 
+struct PaneBoxArgs<'a> {
+    reg: &'a ResolvedRegion,
+    pane: SessionPane,
+    pane_size: (f32, f32),
+    env_scale: f32,
+    pose_owner: Option<SessionPane>,
+    held: Option<&'a ResolvedEntry>,
+    compact_key: Option<&'a str>,
+    flags: (bool, bool, bool, bool),
+}
+
+struct TabBarRender<'a> {
+    pane: SessionPane,
+    session_id: &'a str,
+    bar_w: f32,
+    entries: &'a [&'a ResolvedEntry],
+    active: Option<&'a str>,
+    preview_key: Option<&'a str>,
+    new_id: Option<&'a str>,
+    live_new: &'a [&'a NewTabEntry],
+    reserve_toggle: bool,
+    compact_bar: bool,
+    in_strip: bool,
+    focused: bool,
+    compact_side: bool,
+}
+
+trait PaneBoxOps {
+    fn render_bar(&self, p: &Pal, bar: &TabBarRender<'_>) -> El;
+    fn new_tab_view(&self, p: &Pal, reg: &ResolvedRegion, pane: SessionPane, pane_w: f32, pose: LauncherPoseInput) -> El;
+    fn wire_background_press(&self, frame: El, pane: SessionPane) -> El;
+}
+
+impl<H: PanelsHost + 'static> PaneBoxOps for H {
+    fn render_bar(&self, p: &Pal, bar: &TabBarRender<'_>) -> El {
+        if bar.compact_side {
+            super::strip::compact_side_bar(self, p, bar.pane, bar.entries, bar.active, bar.new_id, bar.focused)
+        } else {
+            tab_bar(
+                self, p, bar.pane, (bar.session_id, bar.bar_w), bar.entries, bar.active,
+                bar.preview_key, bar.new_id, bar.live_new, bar.reserve_toggle,
+                bar.compact_bar, bar.in_strip, bar.focused,
+            )
+        }
+    }
+
+    fn new_tab_view(&self, p: &Pal, reg: &ResolvedRegion, pane: SessionPane, pane_w: f32, pose: LauncherPoseInput) -> El {
+        new_tab_view_in_pane(self, p, reg, pane, pane_w, pose)
+    }
+
+    fn wire_background_press(&self, frame: El, pane: SessionPane) -> El {
+        frame.on_background_press(move |s: &mut H| focus_pane_background(s, pane))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pane_box<H: PanelsHost + 'static>(
     host: &H,
@@ -157,6 +212,17 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     compact_key: Option<&str>,
     flags: (bool, bool, bool, bool),
 ) -> El {
+    pane_box_inner(
+        host,
+        host,
+        p,
+        PaneBoxArgs { reg, pane, pane_size, env_scale, pose_owner, held, compact_key, flags },
+    )
+}
+
+#[inline(never)]
+fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: PaneBoxArgs<'_>) -> El {
+    let PaneBoxArgs { reg, pane, pane_size, env_scale, pose_owner, held, compact_key, flags } = args;
     let (reserve_toggle, pane_visible, in_strip, unlisted) = flags;
     let side = host.side_untracked();
     let stored_state = side.sessions.get(&reg.session_id);
@@ -214,16 +280,21 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         };
         with_prefixed_key(prefix, &reg.session_id, |bar_key| {
             rune::memo(bar_key, bar_hash, || {
-                let new_id = shown_new.map(|n| n.id.as_str());
-                let inner = if side_pane && compact_bar {
-                    super::strip::compact_side_bar(host, p, pane, &entries, active, new_id, focused)
-                } else {
-                    let size = (reg.session_id.as_str(), bar_w);
-                    tab_bar(
-                        host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
-                        reserve_toggle, compact_bar, in_strip, focused,
-                    )
-                };
+                let inner = ops.render_bar(p, &TabBarRender {
+                    pane,
+                    session_id: reg.session_id.as_str(),
+                    bar_w,
+                    entries: &entries,
+                    active,
+                    preview_key,
+                    new_id: shown_new.map(|n| n.id.as_str()),
+                    live_new: &live_new,
+                    reserve_toggle,
+                    compact_bar,
+                    in_strip,
+                    focused,
+                    compact_side: side_pane && compact_bar,
+                });
                 col().w_full().child(inner.key(inner_key))
             })
         })
@@ -235,7 +306,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         env_scale,
     };
     let content = if shown_new.is_some() {
-        new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
+        ops.new_tab_view(p, reg, pane, pane_size.0, pose_input)
     } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
         render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active, pane_visible)
     } else if unlisted && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
@@ -243,17 +314,16 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
         col().key("side-pending").w_full().grow(1.0).min_h(0.0)
     } else if launchers_fill(reg, pane) {
-        new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
+        ops.new_tab_view(p, reg, pane, pane_size.0, pose_input)
     } else {
         empty_pane_view(p)
     };
 
     let slug = pane_slug(pane);
-    let frame = with_prefixed_key("pane-", slug, |k| col().key(k))
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .on_background_press(move |s: &mut H| focus_pane_background(s, pane));
+    let frame = ops.wire_background_press(
+        with_prefixed_key("pane-", slug, |k| col().key(k)).w_full().min_w(0.0).min_h(0.0),
+        pane,
+    );
     // Keep `pane-panel-{slug}` mounted unconditionally so showing or hiding the tab bar, opening a
     // launcher, or emptying the pane does not shift descendant key paths and drop focus or scroll.
     let mut panel = with_prefixed_key("pane-panel-", slug, |k| col().key(k))

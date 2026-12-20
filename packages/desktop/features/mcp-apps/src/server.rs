@@ -15,11 +15,11 @@
 //!   does not override/block the `srcdoc` iframe's own `<meta>` CSP policy).
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -32,7 +32,7 @@ const MAX_OUTBOUND_QUEUE: usize = 256;
 const MAX_INBOUND_QUEUE: usize = 512;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
-const SSE_HEARTBEAT: Duration = Duration::from_secs(15);
+const SSE_REAP_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Static wrapper shell hosting the untrusted MCP App inside an opaque-origin `srcdoc` iframe.
 const HOST_HTML: &[u8] = br#"<!doctype html>
@@ -100,9 +100,46 @@ pub struct InboundPacket {
     pub time_zone: String,
 }
 
+struct SseProbe { pending: Mutex<usize>, done: Condvar }
+
+struct ProbeTicket(Arc<SseProbe>);
+
+impl Drop for ProbeTicket {
+    fn drop(&mut self) {
+        let mut pending = self.0.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        *pending = pending.saturating_sub(1);
+        if *pending == 0 { self.0.done.notify_all(); }
+    }
+}
+
+struct ActiveReapGuard<'a> { slot: &'a Mutex<Option<Arc<SseProbe>>>, probe: Arc<SseProbe> }
+
+impl Drop for ActiveReapGuard<'_> {
+    fn drop(&mut self) {
+        let mut active = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if active.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.probe)) {
+            *active = None;
+        }
+    }
+}
+
+fn wait_probe(probe: &SseProbe, deadline: Instant) {
+    let mut pending = probe.pending.lock().unwrap_or_else(PoisonError::into_inner);
+    while *pending > 0 {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() { break; }
+        let (next, wait) = probe.done.wait_timeout(pending, rem)
+            .unwrap_or_else(PoisonError::into_inner);
+        pending = next;
+        if wait.timed_out() { break; }
+    }
+}
+
 struct OutboundState {
     revoked: bool,
+    sse_active: bool,
     sse_gen: u64,
+    probe: Option<ProbeTicket>,
     queue: VecDeque<String>,
 }
 
@@ -119,6 +156,7 @@ struct Shared {
     inbound_count: AtomicUsize,
     short_conns: AtomicUsize,
     sse_conns: AtomicUsize,
+    active_reap: Mutex<Option<Arc<SseProbe>>>,
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -142,6 +180,65 @@ impl Shared {
         }
         None
     }
+
+    fn acquire_sse_slot(&self) -> Option<CounterGuard<'_>> {
+        if let Some(guard) = self.try_acquire_sse_slot() {
+            return Some(guard);
+        }
+        let deadline = Instant::now() + SSE_REAP_TIMEOUT;
+        self.reap_closed_sse(deadline);
+        self.try_acquire_sse_slot()
+    }
+
+    fn try_acquire_sse_slot(&self) -> Option<CounterGuard<'_>> {
+        if self.sse_conns.fetch_add(1, Ordering::AcqRel) < MAX_SSE_CONNS {
+            return Some(CounterGuard(&self.sse_conns));
+        }
+        self.sse_conns.fetch_sub(1, Ordering::AcqRel);
+        None
+    }
+
+    /// Coalesces one active-SSE probe pass when the pool is full so detached or crashed peers stuck
+    /// in `CLOSE_WAIT` (such as after `evict_hidden_tabs` or `on_engine_tab_closed`, which keep
+    /// tokens unrevoked) exit without periodic keepalive pings or stacking multiple waits.
+    fn reap_closed_sse(&self, deadline: Instant) {
+        let (probe, is_leader) = {
+            let mut active = self.active_reap.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.sse_conns.load(Ordering::Acquire) < MAX_SSE_CONNS { return; }
+            if let Some(existing) = active.as_ref() {
+                (Arc::clone(existing), false)
+            } else {
+                // Hold 1 ticket while arming so followers cannot see `pending == 0` early.
+                let fresh = Arc::new(SseProbe { pending: Mutex::new(1), done: Condvar::new() });
+                *active = Some(Arc::clone(&fresh));
+                (fresh, true)
+            }
+        };
+        if !is_leader {
+            wait_probe(&probe, deadline);
+            return;
+        }
+        let _active_guard =
+            ActiveReapGuard { slot: &self.active_reap, probe: Arc::clone(&probe) };
+        let arming = ProbeTicket(Arc::clone(&probe));
+        let channels: Vec<Arc<ViewChannel>> = self.entries.read()
+            .unwrap_or_else(PoisonError::into_inner).values().cloned().collect();
+        for ch in channels {
+            let prev = {
+                let mut st = ch.outbound.lock().unwrap_or_else(PoisonError::into_inner);
+                if st.revoked || !st.sse_active {
+                    continue;
+                }
+                *probe.pending.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                let prev = st.probe.replace(ProbeTicket(Arc::clone(&probe)));
+                ch.notify.notify_all();
+                prev
+            };
+            drop(prev);
+        }
+        drop(arming);
+        wait_probe(&probe, deadline);
+    }
 }
 
 pub struct McpAppHttpServer {
@@ -153,6 +250,21 @@ struct CounterGuard<'a>(&'a AtomicUsize);
 impl Drop for CounterGuard<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct SseSlot<'a> { guard: Option<CounterGuard<'a>>, ch: &'a ViewChannel, generation: u64 }
+
+impl Drop for SseSlot<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let prev = {
+            let mut st = self.ch.outbound.lock().unwrap_or_else(PoisonError::into_inner);
+            if st.sse_gen != self.generation { return; }
+            st.sse_active = false;
+            st.probe.take()
+        };
+        drop(prev);
     }
 }
 
@@ -206,6 +318,7 @@ impl McpAppHttpServer {
             inbound_count: AtomicUsize::new(0),
             short_conns: AtomicUsize::new(0),
             sse_conns: AtomicUsize::new(0),
+            active_reap: Mutex::new(None),
             waker: Mutex::new(None),
         });
         let accept_shared = Arc::clone(&shared);
@@ -229,7 +342,9 @@ impl McpAppHttpServer {
             doc_html: Arc::from(doc_html),
             outbound: Mutex::new(OutboundState {
                 revoked: false,
+                sse_active: false,
                 sse_gen: 0,
+                probe: None,
                 queue,
             }),
             notify: Condvar::new(),
@@ -504,21 +619,18 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared) {
             }
             // Transfer the connection slot from short-lived requests to the SSE pool so long-lived
             // streams cannot starve `POST /msg`.
-            let prev_sse = shared.sse_conns.fetch_add(1, Ordering::AcqRel);
-            if prev_sse >= MAX_SSE_CONNS {
-                shared.sse_conns.fetch_sub(1, Ordering::AcqRel);
+            let Some(sse_guard) = shared.acquire_sse_slot() else {
                 write_status(&mut stream, "503 Service Unavailable");
                 return;
-            }
-            let _sse_guard = CounterGuard(&shared.sse_conns);
+            };
             drop(short_guard);
-            serve_sse(stream, ch);
+            serve_sse(stream, ch, sse_guard);
         }
         _ => write_status(&mut stream, "404 Not Found"),
     }
 }
 
-fn serve_sse(mut stream: TcpStream, ch: Arc<ViewChannel>) {
+fn serve_sse(mut stream: TcpStream, ch: Arc<ViewChannel>, sse_guard: CounterGuard<'_>) {
     let hdr = b"HTTP/1.1 200 OK\r\n\
                 Content-Type: text/event-stream; charset=utf-8\r\n\
                 Cache-Control: no-store\r\n\
@@ -535,32 +647,31 @@ fn serve_sse(mut stream: TcpStream, ch: Arc<ViewChannel>) {
             return;
         }
         st.sse_gen = st.sse_gen.wrapping_add(1);
+        st.sse_active = true;
         let generation = st.sse_gen;
         ch.notify.notify_all();
         generation
     };
+    let slot = SseSlot { guard: Some(sse_guard), ch: &ch, generation: my_gen };
+    // Loopback `127.0.0.1` has no proxy/NAT idle timeout, so sleep until an outbound packet,
+    // supersession, revocation, or on-demand slot-reap probe wakes this thread.
     loop {
-        let batch: Vec<String> = {
-            let mut st = ch.outbound.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (batch, probe) = {
+            let mut st = ch.outbound.lock().unwrap_or_else(PoisonError::into_inner);
+            while !st.revoked && st.sse_gen == my_gen && st.queue.is_empty() && st.probe.is_none() {
+                st = ch.notify.wait(st).unwrap_or_else(PoisonError::into_inner);
+            }
             if st.revoked || st.sse_gen != my_gen {
                 return;
             }
-            if st.queue.is_empty() {
-                let (next, _) = ch
-                    .notify
-                    .wait_timeout(st, SSE_HEARTBEAT)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                st = next;
-                if st.revoked || st.sse_gen != my_gen {
-                    return;
-                }
-            }
-            st.queue.drain(..).collect()
+            (st.queue.drain(..).collect::<Vec<String>>(), st.probe.take())
         };
+        if probe.is_some() && peer_disconnected(&stream) {
+            drop(slot);
+            return;
+        }
+        drop(probe);
         if batch.is_empty() {
-            if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
-                return;
-            }
             continue;
         }
         for line in batch {
@@ -574,6 +685,24 @@ fn serve_sse(mut stream: TcpStream, ch: Arc<ViewChannel>) {
         if stream.flush().is_err() {
             return;
         }
+    }
+}
+
+/// Non-blocking check for whether the loopback SSE peer closed or reset its socket.
+fn peer_disconnected(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() { return false; }
+    let mut buf = [0u8; 1];
+    let res = loop {
+        match stream.peek(&mut buf) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            other => break other,
+        }
+    };
+    if stream.set_nonblocking(false).is_err() { return true; }
+    match res {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => e.kind() != ErrorKind::WouldBlock,
     }
 }
 

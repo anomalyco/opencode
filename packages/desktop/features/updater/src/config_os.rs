@@ -276,6 +276,11 @@ pub(crate) fn build_linux_config(
         format!("{pkg}/opencode-cli.version"),
         format!("{pkg}/apparmor-profile"),
     ];
+    linux.extra_share_files.extend(
+        opencode_i18n::BUNDLED_SHARE_FILES
+            .iter()
+            .map(|rel| format!("{pkg}/{rel}")),
+    );
     linux
 }
 

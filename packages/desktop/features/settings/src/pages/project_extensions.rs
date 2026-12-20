@@ -16,7 +16,7 @@ use rune::{El, Icon, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 
-use super::console_link::{ConsoleSources, console_signed_in, load_failed, mcp_row_parts, skill_name, skills_link};
+use super::console_link::{ConsoleSources, console_signed_in, load_failed, mcp_row_parts, skill_name};
 use super::{Page, catalog, header, page};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
@@ -170,7 +170,64 @@ fn retry_project(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     load(s, &dir);
 }
 
-pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
+struct SectionArgs<'a> {
+    kind: &'a str,
+    action: El,
+    empty: bool,
+    status: Option<El>,
+    cards: Cards,
+    sources_failed: bool,
+}
+
+mod view_ops {
+    use opencode_i18n::t;
+    use opencode_kit::model::SkillInfo;
+    use opencode_ui::palette::Pal;
+    use rune::El;
+
+    use super::super::console_link::{ConsoleSources, load_failed, skills_link};
+    use super::{BODY, Lsp, SectionArgs, Tab, lsps, mcp_row, retry_project, section_with, skill_row, tabs};
+    use crate::host::SettingsHost;
+
+    pub(super) trait ProjectExtensionsOps: 'static {
+        fn mcp_row(&self, p: &Pal, dir: &str, sources: &ConsoleSources, prefix: &str, name: &str) -> El;
+        fn skill_row(&self, p: &Pal, sources: &ConsoleSources, signed_in: bool, key: &str, skill: &SkillInfo) -> El;
+        fn section(&self, p: &Pal, a: SectionArgs<'_>) -> El;
+        fn plugins_failed(&self, p: &Pal) -> El;
+        fn skills_link(&self, p: &Pal) -> El;
+        fn lsps(&self, p: &Pal, read: Option<&Result<(bool, Vec<Lsp>), ()>>) -> El;
+        fn tabs(&self, p: &Pal, on: Tab) -> El;
+    }
+
+    const _: Option<&dyn ProjectExtensionsOps> = None;
+
+    impl<H: SettingsHost + 'static> ProjectExtensionsOps for H {
+        fn mcp_row(&self, p: &Pal, dir: &str, sources: &ConsoleSources, prefix: &str, name: &str) -> El {
+            mcp_row::<H>(self, p, dir, sources, prefix, name)
+        }
+        fn skill_row(&self, p: &Pal, sources: &ConsoleSources, signed_in: bool, key: &str, skill: &SkillInfo) -> El {
+            skill_row::<H>(p, sources, signed_in, key, skill)
+        }
+        fn section(&self, p: &Pal, a: SectionArgs<'_>) -> El {
+            section_with::<H>(self, p, a.kind, a.action, a.empty, a.status, a.cards, a.sources_failed)
+        }
+        fn plugins_failed(&self, p: &Pal) -> El {
+            load_failed::<H>(p, "project-plugins-failed", t!("settings.extensions.plugins.loadFailed"), t!("common.retry"), retry_project)
+        }
+        fn skills_link(&self, p: &Pal) -> El {
+            skills_link::<H>(p, BODY)
+        }
+        fn lsps(&self, p: &Pal, read: Option<&Result<(bool, Vec<Lsp>), ()>>) -> El {
+            lsps::<H>(p, read)
+        }
+        fn tabs(&self, p: &Pal, on: Tab) -> El {
+            tabs::<H>(p, on)
+        }
+    }
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn SettingsHost, ops: &dyn view_ops::ProjectExtensionsOps, p: &Pal, x: &Project) -> El {
     let st = &s.settings_pages().project.extensions;
     let signed_in = console_signed_in(s, Some(&x.directory));
     let body = match st.tab {
@@ -178,8 +235,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
             let shared = names(s.mcp_servers("").unwrap_or_default().iter().map(|m| m.name.clone()).collect());
             // `shared` is sorted and deduplicated by `names`, so membership is a binary search.
             let own = names(s.mcp_servers(&x.directory).unwrap_or_default().iter().filter(|m| shared.binary_search(&m.name).is_err()).map(|m| m.name.clone()).collect());
-            let make_rows = |list: &[String], key: &str| catalog(p, key, list.iter().map(|name| mcp_row::<H>(s, p, &x.directory, &st.sources, key, name)).collect());
-            section_with::<H>(s, p, "mcps", manage(p), own.is_empty(), None, split("mcps", &own, &shared, make_rows), st.sources.failed())
+            let make_rows = |list: &[String], key: &str| catalog(p, key, list.iter().map(|name| ops.mcp_row(p, &x.directory, &st.sources, key, name)).collect());
+            ops.section(p, SectionArgs { kind: "mcps", action: manage(p), empty: own.is_empty(), status: None, cards: split("mcps", &own, &shared, make_rows), sources_failed: st.sources.failed() })
         }
         Tab::Plugins => {
             let loaded = st.plugins.as_ref().and_then(|r| r.as_ref().ok());
@@ -188,20 +245,20 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
             let make_rows = |list: &[String], key: &str| catalog(p, key, list.iter().map(|n| plain_row(p, &format!("{key}-{n}"), &ic::CUBE, n)).collect());
             let status = match &st.plugins {
                 None => Some(text(t!("common.loading")).font(BODY).color(p.muted)),
-                Some(Err(())) => Some(load_failed::<H>(p, "project-plugins-failed", t!("settings.extensions.plugins.loadFailed"), t!("common.retry"), retry_project)),
+                Some(Err(())) => Some(ops.plugins_failed(p)),
                 Some(Ok(_)) => None,
             };
-            section_with::<H>(s, p, "plugins", manage(p), loaded.is_some() && own.is_empty(), status, split("plugins", &own, &shared, make_rows), false)
+            ops.section(p, SectionArgs { kind: "plugins", action: manage(p), empty: loaded.is_some() && own.is_empty(), status, cards: split("plugins", &own, &shared, make_rows), sources_failed: false })
         }
         Tab::Skills => {
             let (shared, mut own) = st.skills.clone().unwrap_or_default();
             own.retain(|sk| !shared.iter().any(|sh| sh.name == sk.name && sh.path == sk.path));
             let make_rows = |list: &[SkillInfo], key: &str| {
-                catalog(p, key, list.iter().map(|sk| skill_row::<H>(p, &st.sources, signed_in, &format!("{key}-{}", sk.name), sk)).collect())
+                catalog(p, key, list.iter().map(|sk| ops.skill_row(p, &st.sources, signed_in, &format!("{key}-{}", sk.name), sk)).collect())
             };
-            section_with::<H>(s, p, "skills", skills_link::<H>(p, BODY), own.is_empty(), None, split("skills", &own, &shared, make_rows), st.sources.failed())
+            ops.section(p, SectionArgs { kind: "skills", action: ops.skills_link(p), empty: own.is_empty(), status: None, cards: split("skills", &own, &shared, make_rows), sources_failed: st.sources.failed() })
         }
-        Tab::Lsps => lsps::<H>(p, st.lsps.as_ref()),
+        Tab::Lsps => ops.lsps(p, st.lsps.as_ref()),
     };
     let content = col()
         .key("settings-project-extensions")
@@ -209,7 +266,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
         .gap(16.0)
         .children(s.settings_pages().project.missing.then(|| super::project::folder_missing(p, &x.directory)))
         .child(
-            col().w_full().child(tabs::<H>(p, st.tab)).child(
+            col().w_full().child(ops.tabs(p, st.tab)).child(
                 col()
                     .key("settings-project-extensions-panel")
                     .role("tabpanel")
@@ -233,6 +290,11 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
         header(p, t!("settings.tab.extensions"), t!("project.settings.extensions.description")),
         content,
     )
+}
+
+#[inline]
+pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
+    view_inner(s, s, p, x)
 }
 
 fn mcp_row<H: SettingsHost + 'static>(s: &H, p: &Pal, dir: &str, sources: &ConsoleSources, prefix: &str, name: &str) -> El {

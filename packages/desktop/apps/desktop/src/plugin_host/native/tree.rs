@@ -458,7 +458,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let narrow = a.flag("narrow");
         let width = a.number("width").unwrap_or(0.0) as f32;
         if is_workspace {
-            if narrow { cx::read(Dep::Files(sid.clone())); } else { cx::read(Dep::FilesTree(sid.clone())); }
+            if narrow { cx::read(Dep::Files(sid.clone())); }
+            cx::read(Dep::FilesTreeView(sid.clone()));
         }
         let pick = a.press_later("onSelect").map(|press| {
             Rc::new(move |r: El, path: String| press.attach(r, vec![("path", Data::String(path))]))
@@ -484,7 +485,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 
 pub(crate) fn expand_workspace_impl(s: &mut App, sid: &str, path: &str, open: bool) {
     if s.kernel.slots.get(&crate::files::FILES).sessions.get(sid).is_some_and(|w| w.expanded_dirs.contains(path)) != open {
-        s.toggle_workspace_dir(path);
+        crate::files::ops::toggle_workspace_dir_in(s, sid, path);
     }
 }
 
@@ -531,6 +532,7 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
     let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
+    super::files::queue_tree_load_if_needed(app, sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);
     }
@@ -751,7 +753,6 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .radius(5.0)
                 .fill(if on { pal.row_active } else { Color::TRANSPARENT })
                 .hover(pal.hover)
-                .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
                 .role("option")
                 .checked(is_highlighted)
                 .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))

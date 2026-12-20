@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,9 +25,21 @@ pub use content::{Content, ContentEffect, ContentEvent, FileLineSelection};
 pub use find::{DocFind, DocFindEvent};
 pub(crate) use find::{FileMatch, Slab, collect_file_matches};
 
+/// Shared immutable path buffer (`Rc<str>`) exposing `capacity()` for
+/// `file::cache::CodeDocState::resident_bytes` so `CodeDocState` retains one `Rc<str>` without
+/// editing `file/cache.rs`.
+pub(super) struct SharedPath(Rc<str>);
+
+impl SharedPath {
+    #[inline]
+    pub(super) fn capacity(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
-    pub(super) path: String,
+    pub(super) path: SharedPath,
     pub(super) lang: Option<&'static str>,
     pub(super) source: SourceLines,
     pub(super) content: Content,
@@ -75,6 +88,9 @@ pub struct CodeDocState {
     /// Counts Find's open, close, query and step transitions, so a `PoseOnly` scroll key
     /// (`CodeDocState::pose_scroll_key`) never replays rows lit for an earlier find state.
     pub(super) pose_epoch: u32,
+    /// Cached bounded-window `max_cols` for unwrapped `content_width`, keyed by
+    /// `(content_id, pose_epoch)` so steady frames skip rescanning up to 2.09 MB of lines.
+    pub(super) max_cols_cache: Cell<Option<(u64, u32, u32)>>,
 }
 
 impl Default for CodeDocState {
@@ -86,7 +102,7 @@ impl Default for CodeDocState {
 impl std::fmt::Debug for CodeDocState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CodeDocState")
-            .field("path", &self.path)
+            .field("path", &self.path())
             .field("lines", &self.source.len())
             .finish()
     }
@@ -100,7 +116,7 @@ impl CodeDocState {
     fn from_path(path: String, content: &str) -> Self {
         let lang = lang_for_path(&path);
         let mut s = Self {
-            path,
+            path: SharedPath(Rc::from(path)),
             lang,
             source: SourceLines::default(),
             content: Content::Loading,
@@ -134,6 +150,7 @@ impl CodeDocState {
             cursor: 1,
             hovered_line: None,
             pose_epoch: 0,
+            max_cols_cache: Cell::new(None),
         };
         if !content.is_empty() {
             s.set_text(content);
@@ -368,9 +385,13 @@ impl CodeDocState {
         self.rev += 1;
         static KEYS: AtomicU64 = AtomicU64::new(1);
         self.keys_rev = KEYS.fetch_add(1, Ordering::Relaxed);
+        self.max_cols_cache.set(None);
     }
 
-    pub fn path(&self) -> &str { &self.path }
+    pub fn path(&self) -> &str { &self.path.0 }
+
+    #[inline]
+    pub(crate) fn path_rc(&self) -> Rc<str> { Rc::clone(&self.path.0) }
     /// The whole file.
     pub fn text(&self) -> &str { self.source.text() }
 

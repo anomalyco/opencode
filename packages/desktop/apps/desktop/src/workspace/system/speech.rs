@@ -10,24 +10,34 @@
 //! takes focus; a failure interrupts; another tab's session finishing or asking is said too.
 //!
 //! None of it runs while no assistive technology reads the window (`Tx::assistive_technology`).
+//!
+//! On split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), active-listening
+//! event, poll, and terminal-output handling sit behind the shared
+//! `#[rune::split("shell_assist")]` boundary in [`split::lazy`] alongside `shell/tabs/snooze`.
+
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+pub(crate) mod split;
 
 use std::{cell::Cell, collections::VecDeque};
 
-use rune::{LiveRegion, Tracked, Tx};
+use rune::{LiveRegion, Tx};
 use serde_json::Value;
 
 use crate::App;
-use opencode_kit::model::{Message, Part, Pending};
 
 /// The least time between two tools said for one run, in seconds.
 const TOOL_GAP: f64 = 4.0;
-/// A finished reply's summary is cut here, in characters (trimmed to a word boundary).
-const REPLY_MAX: usize = 1000;
 /// How long late text deltas must pause after `session.execution.succeeded` before announcing once.
 const REPLY_QUIET: f64 = 0.25;
 /// Early announcements buffered while `Mode::Silent` waits for lazy assistive-tech activation.
 const EARLY_CAP: usize = 4;
 const EARLY_TTL: f64 = 3.0;
+/// Live-region events buffered while assistive tech is already active and `shell_assist` loads.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+const LOADING_CAP: usize = 32;
 
 /// The open session's run, as speech follows it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -81,7 +91,17 @@ pub struct Speech {
     focus_dock: Option<String>,
     /// Whether an assistive client reads the window, and the speech state kept while it does.
     mode: Mode,
+    /// Pre-activation silent-mode events (`EARLY_CAP` / `EARLY_TTL`) on split `wasm32`.
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] early_events: VecDeque<EarlyEvent>,
+    /// Events captured while assistive tech is active and `shell_assist` loads (no TTL).
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] loading_events: VecDeque<EarlyEvent>,
+    /// Clock instant when assistive tech first observed `shell_assist` loading.
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] assistive_since: Option<f64>,
 }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[derive(Debug)]
+struct EarlyEvent { ty: &'static str, data: Value, sid: String, at: f64, server: split::lazy::ServerStamp }
 
 pub(crate) static SPEECH: opencode_kernel::Slot<Speech> = opencode_kernel::Slot::new();
 
@@ -105,35 +125,6 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DockStamp {
-    route: (u64, u64),
-    pending: (u64, u64),
-    sessions_lineage: (u64, u64),
-    checkout: (u64, u64),
-    settings: (u64, u64),
-    question: (u64, u64),
-    language: (u64, u64),
-}
-
-#[inline]
-fn cell_tv<T>(t: &Tracked<T>) -> (u64, u64) {
-    (Tracked::id(t), Tracked::version(t))
-}
-
-fn current_dock_stamp(app: &App) -> DockStamp {
-    let slots = &app.kernel.slots;
-    DockStamp {
-        route: cell_tv(&app.route),
-        pending: cell_tv(&app.pending),
-        sessions_lineage: crate::session_cost::sessions_lineage_version(app),
-        checkout: cell_tv(app.checkout.tracked()),
-        settings: cell_tv(&app.settings),
-        question: slots.try_tracked(&crate::question::QUESTION).map_or((0, 0), cell_tv),
-        language: cell_tv(&app.appearance_state.language),
-    }
-}
-
 #[derive(Debug, Default)]
 struct Listening {
     turn: Turn,
@@ -145,7 +136,7 @@ struct Listening {
     /// The request the open page's dock showed at the last poll.
     dock: Option<String>,
     /// Last untracked stamp for which `dock_request` was evaluated.
-    dock_stamp: Cell<Option<DockStamp>>,
+    dock_stamp: Cell<Option<split::DockStamp>>,
     /// The focused terminal's output, as speech follows it.
     terminal: Output,
     /// Last `TerminalSession::generation()` observed for the focused terminal.
@@ -326,6 +317,21 @@ impl Speech {
     fn tool_name(&self, session: &str, id: &str) -> Option<&str> {
         match &self.mode { Mode::Listening(l) => l.turn.tool_name(session, id), Mode::Silent(_) => None }
     }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    fn push_deferred_event(&mut self, ev: EarlyEvent, loading: bool) {
+        if !matches!(self.mode, Mode::Silent(_)) { return; }
+        if loading {
+            if self.loading_events.len() >= LOADING_CAP { self.loading_events.pop_front(); }
+            self.loading_events.push_back(ev);
+            return;
+        }
+        while self.early_events.front().is_some_and(|old| !(0.0..=EARLY_TTL).contains(&(ev.at - old.at))) {
+            self.early_events.pop_front();
+        }
+        if self.early_events.len() >= EARLY_CAP { self.early_events.pop_front(); }
+        self.early_events.push_back(ev);
+    }
 }
 
 /// One step of the machine: the next state and what to say, if anything.
@@ -387,6 +393,36 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
             app.kernel.slots.get_mut(&SPEECH).focus_dock = Some(key);
         }
     }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { event_body(app, ty, data, sid); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::lazy::ready_module(app) { (m.speech_event)(app, ty, data, sid); return; }
+        let loading = split::lazy::is_speech_loading(app);
+        let static_ty = match ty {
+            "session.execution.failed" => "session.execution.failed",
+            "permission.asked" => "permission.asked",
+            "form.created" => "form.created",
+            "session.execution.started" if loading => "session.execution.started",
+            "session.tool.input.started" if loading => "session.tool.input.started",
+            "session.tool.called" if loading => "session.tool.called",
+            "session.execution.succeeded" if loading => "session.execution.succeeded",
+            "session.execution.interrupted" if loading => "session.execution.interrupted",
+            "session.text.ended" if loading => "session.text.ended",
+            _ => return,
+        };
+        if matches!(static_ty, "permission.asked" | "form.created") && open_root(app).as_deref() == Some(app.root_of(sid)) {
+            return;
+        }
+        let ev = EarlyEvent {
+            ty: static_ty, data: data.clone(), sid: sid.to_owned(), at: *app.clock,
+            server: split::lazy::ServerStamp::capture_active(app),
+        };
+        app.kernel.slots.get_mut(&SPEECH).push_deferred_event(ev, loading);
+    }
+}
+
+fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
     if !listening_untracked(app) {
         if matches!(ty, "session.execution.failed" | "permission.asked" | "form.created")
             && let Some(heard) = hear(app, ty, data, sid)
@@ -401,7 +437,7 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
         && matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.awaiting_reply.as_ref().is_some_and(|p| p.session == sid))
     {
         if ty == "session.text.ended" {
-            let reply = reply_summary(app, sid);
+            let reply = split::reply_summary(app, sid);
             if let Some(reply) = reply && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
                 let done = opencode_i18n::t!("rune.a11y.done");
                 l.queued.retain(|s| s.words != done);
@@ -474,23 +510,90 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
         tx.focus_when_shown(key, tx.focus_visible());
     }
     let (is_listening, now) = (tx.assistive_technology(), *app.clock);
-    if !is_listening {
-        if listening_untracked(app) { app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(false), now); }
-        return;
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        if !is_listening { if listening_untracked(app) { app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(false), now); } return; }
+        poll_active(app, tx, now);
     }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if !is_listening {
+            if listening_untracked(app) {
+                let speech = app.kernel.slots.get_mut(&SPEECH);
+                speech.mode = Mode::default();
+                speech.early_events.clear();
+            }
+            clear_loading_events(app);
+            split::lazy::on_speech_inactive(app, tx);
+            return;
+        }
+        if let Some(m) = split::lazy::ready_module(app) { (m.speech_poll_active)(app, tx, now); return; }
+        split::lazy::drive_speech(app, tx);
+        if split::lazy::is_speech_loading(app) && app.kernel.slots.untracked(&SPEECH).assistive_since.is_none() {
+            app.kernel.slots.get_mut(&SPEECH).assistive_since = Some(now);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn clear_loading_events(app: &mut App) {
+    let dirty = app.kernel.slots.try_untracked(&SPEECH).is_some_and(|st| st.assistive_since.is_some() || !st.loading_events.is_empty());
+    if !dirty { return; }
+    let st = app.kernel.slots.get_mut(&SPEECH);
+    st.assistive_since = None;
+    st.loading_events.clear();
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn prepare_early_replay(app: &mut App, now: f64) {
+    let since = app.kernel.slots.untracked(&SPEECH).assistive_since.and_then(|_| app.kernel.slots.get_mut(&SPEECH).assistive_since.take());
+    let cutoff = since.unwrap_or(now);
+    if !app.kernel.slots.untracked(&SPEECH).early_events.is_empty() {
+        for EarlyEvent { ty, data, sid, at, server } in std::mem::take(&mut app.kernel.slots.get_mut(&SPEECH).early_events) {
+            if !(0.0..=EARLY_TTL).contains(&(cutoff - at)) { continue; }
+            let say = server.with_live(app, |scoped| {
+                step(Turn::Working { session: sid.clone(), said: None, tools: Vec::new() }, hear(scoped, ty, &data, &sid)?).1
+            }).flatten();
+            if let Some(say) = say { app.kernel.slots.get_mut(&SPEECH).say(say.words, say.how, at); }
+        }
+    }
+    if let Some(t0) = since && let Mode::Silent(early) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
+        for (_, at) in early.iter_mut() { if *at >= t0 - EARLY_TTL && *at <= now { *at = now; } }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn replay_loading_events(app: &mut App) {
+    if app.kernel.slots.untracked(&SPEECH).loading_events.is_empty() { return; }
+    let loading = std::mem::take(&mut app.kernel.slots.get_mut(&SPEECH).loading_events);
+    if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode
+        && matches!(l.turn, Turn::Idle)
+        && let Some(viewed) = l.viewed.as_deref()
+        && loading.iter().find(|e| e.sid == viewed && e.ty != "session.text.ended").is_some_and(|e| e.ty != "session.execution.started")
+    {
+        l.turn = Turn::Working { session: viewed.to_owned(), said: None, tools: Vec::new() };
+    }
+    for EarlyEvent { ty, data, sid, server, .. } in loading {
+        let _done = server.with_live(app, |scoped| event_body(scoped, ty, &data, &sid));
+    }
+}
+
+fn poll_active(app: &mut App, tx: &mut Tx, now: f64) {
     let was_listening = listening_untracked(app);
     let route_changed = !was_listening || matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.viewed.as_deref() != open_session(app));
     if route_changed {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { if !was_listening { prepare_early_replay(app, now); } }
         let viewed = open_session(app).map(str::to_owned);
         let busy = viewed.as_deref().is_some_and(|s| app.busy(s));
         let speech = app.kernel.slots.get_mut(&SPEECH);
         if !was_listening { speech.mode.step(ModeEvent::Assistive(true), now); }
         if let Mode::Listening(l) = &mut speech.mode { sync_viewed(l, viewed, busy); }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { if !was_listening { replay_loading_events(app); } }
     }
-    let dock_stamp = current_dock_stamp(app);
+    let dock_stamp = split::current_dock_stamp(app);
     let check_dock = matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if l.dock_stamp.get() != Some(dock_stamp));
     if check_dock {
-        let shown = dock_request(app);
+        let shown = split::dock_request(app);
         let dock_changed = match &app.kernel.slots.untracked(&SPEECH).mode {
             Mode::Listening(l) => { l.dock_stamp.set(Some(dock_stamp)); shown.as_ref().map(|(id, _, _)| id) != l.dock.as_ref() }
             Mode::Silent(_) => false,
@@ -519,7 +622,7 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
     };
     if !queued.is_empty() {
         let how = if queued.iter().any(|s| s.how == LiveRegion::Assertive) { LiveRegion::Assertive } else { LiveRegion::Polite };
-        let words = join_queued(queued);
+        let words = split::join_queued(queued);
         if crate::flag("--log-speech") {
             eprintln!("speech: say {how:?} {words:?}");
         }
@@ -588,9 +691,12 @@ fn terminal_output(app: &mut App, tx: &mut Tx) {
 /// A key went to the focused terminal (from `terminal::key_terminal`): the row the cursor is on
 /// is the user's command, and output from here on is said.
 pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
-    if !listening_untracked(app) {
-        return;
-    }
+    if !listening_untracked(app) { return; }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { terminal_key_impl(app, wk, id); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { if let Some(m) = split::lazy::ready_module(app) { (m.speech_terminal_key)(app, wk, id); } }
+}
+
+fn terminal_key_impl(app: &mut App, wk: &str, id: &str) {
     let Some(cursor_row) = crate::terminal::split::speech_cursor_row(app, wk, id) else {
         return;
     };
@@ -599,77 +705,6 @@ pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
         l.terminal_gen.set(None);
         l.terminal.step(OutputEvent::Key { wk, id, cursor_row });
     }
-}
-
-/// The request the open page's dock shows: its id, what a reader hears, and the key of what
-/// takes focus.
-fn dock_request(app: &App) -> Option<(String, String, String)> {
-    if let Some(Pending::Permission { id, session, action, resources, automation, .. }) = session_view::dock::permission::asked(app) {
-        let base = match automation {
-            Some(job) => {
-                let target = [job.command.as_str(), job.code.as_str(), job.prompt.as_str()]
-                    .into_iter()
-                    .find(|s| !s.trim().is_empty())
-                    .or_else(|| resources.first().map(String::as_str).filter(|s| !s.trim().is_empty()));
-                let q = session_view::dock::permission::automation_question(&action);
-                match target {
-                    Some(t) => format!("{}: {q}. {t}", job.name),
-                    None => format!("{}: {q}", job.name),
-                }
-            }
-            None => permission_words(&action, resources.first().map(String::as_str)),
-        };
-        let words = match session_view::dock::permission::origin(app, &session) {
-            Some(who) => format!("{who}: {base}"),
-            None => base,
-        };
-        return Some((id, words, session_view::dock::permission::PERMISSION_FOCUS.to_owned()));
-    }
-    let form = session_view::dock::question::asking(app)?;
-    let field = form.fields.first();
-    let ask = field.map(|f| if f.description.is_empty() { f.title.as_str() } else { f.description.as_str() }).unwrap_or("");
-    Some((form.id.clone(), format!("{}. {ask}", opencode_i18n::t!("notification.question.title")), session_view::dock::question::initial_focus(app)))
-}
-
-fn join_queued(mut queued: Vec<Say>) -> String {
-    queued.retain(|s| !s.words.trim().is_empty());
-    if queued.len() <= 1 {
-        return queued.pop().map_or_else(String::new, |s| s.words);
-    }
-    let cap: usize = queued.iter().map(|s| s.words.len()).sum::<usize>() + (queued.len() - 1) * 2;
-    let mut out = String::with_capacity(cap);
-    for (i, s) in queued.into_iter().enumerate() {
-        if i > 0 {
-            out.push_str(". ");
-        }
-        out.push_str(&s.words);
-    }
-    out
-}
-
-/// "Permission required. Run shell commands. git push origin main".
-fn permission_words(action: &str, target: Option<&str>) -> String {
-    let title = opencode_i18n::t!("notification.permission.title");
-    let what = session_view::dock::permission::description(action).unwrap_or_else(|| crate::turns::tool_title(action));
-    let parts = [title, what, target.unwrap_or("")];
-    let mut cap = 0usize;
-    let mut count = 0usize;
-    for p in parts {
-        if !p.is_empty() {
-            cap += p.len();
-            count += 1;
-        }
-    }
-    let mut out = String::with_capacity(cap + count.saturating_sub(1) * 2);
-    for p in parts {
-        if !p.is_empty() {
-            if !out.is_empty() {
-                out.push_str(". ");
-            }
-            out.push_str(p);
-        }
-    }
-    out
 }
 
 fn open_session(app: &App) -> Option<&str> {
@@ -697,7 +732,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
             let name = data["name"].as_str().or_else(|| app.kernel.slots.untracked(&SPEECH).tool_name(sid, id))?;
             Heard::Tool { session, step: crate::agent_rows::step_of(name, &data["input"]), now: *app.clock }
         }
-        "session.execution.succeeded" if open => Heard::Succeeded { session, reply: reply_summary(app, sid) },
+        "session.execution.succeeded" if open => Heard::Succeeded { session, reply: split::reply_summary(app, sid) },
         "session.execution.failed" if open => Heard::Failed { session, error: data["error"]["message"].as_str().or(data["error"].as_str()).map(str::to_owned) },
         "session.execution.interrupted" if open => Heard::Interrupted { session },
         "session.execution.succeeded" | "session.execution.failed" if eligible() => {
@@ -716,7 +751,7 @@ fn hear(app: &App, ty: &str, data: &Value, sid: &str) -> Option<Heard> {
                 .flatten()
                 .or_else(|| data["resources"].as_array().and_then(|r| r.first()).and_then(Value::as_str));
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
-            Heard::AskedElsewhere { words: format!("{title}: {}", permission_words(data["action"].as_str().unwrap_or(""), target)) }
+            Heard::AskedElsewhere { words: format!("{title}: {}", split::permission_words(data["action"].as_str().unwrap_or(""), target)) }
         }
         "form.created" if !open_family && family_eligible() => {
             let title = app.session(sid).map(|s| s.title.clone()).unwrap_or_default();
@@ -741,7 +776,7 @@ fn pending_reply(app: &mut App, tx: &mut Tx) {
         tx.wake_at(at + REPLY_QUIET);
         return;
     }
-    let reply = reply_summary(app, &session);
+    let reply = split::reply_summary(app, &session);
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
         if let Some(reply) = reply {
             let done = opencode_i18n::t!("rune.a11y.done");
@@ -752,42 +787,4 @@ fn pending_reply(app: &mut App, tx: &mut Tx) {
             p.saw_delta_at = None;
         }
     }
-}
-
-/// Summary of the current turn's last assistant reply: joins its non-blank text parts without
-/// Markdown emphasis marks and trims to a word boundary at [`REPLY_MAX`] characters.
-fn reply_summary(app: &App, sid: &str) -> Option<String> {
-    let assistant = app.transcripts.get(sid)?.messages.iter().rev().take_while(|m| !matches!(m, Message::User { .. })).find_map(|m| match m {
-        Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.is_blank())) => Some(a),
-        _ => None,
-    })?;
-    let (mut out, mut chars, mut truncated) = (String::new(), 0usize, false);
-    'parts: for part in assistant.parts.iter() {
-        let Part::Text { text } = part else { continue };
-        if text.is_blank() { continue; }
-        let (raw, mut in_fence) = (text.as_cow(), false);
-        for line in raw.lines().map(str::trim) {
-            if line.starts_with("```") || line.starts_with("~~~") { in_fence = !in_fence; continue; }
-            let cleaned = if in_fence { line } else { line.trim_start_matches(['#', '*', '-', '>', ' ']) };
-            let mut wrote = false;
-            for c in cleaned.chars() {
-                if !in_fence && matches!(c, '*' | '`' | '_') { continue; }
-                let need = usize::from(!wrote && !out.is_empty()) + 1;
-                if chars + need > REPLY_MAX { truncated = true; break 'parts; }
-                if !wrote && !out.is_empty() { out.push(' '); }
-                out.push(c);
-                chars += need;
-                wrote = true;
-            }
-        }
-    }
-    if truncated {
-        if let Some(cut) = out.rfind(char::is_whitespace) && out[..cut].chars().count() >= REPLY_MAX / 2 {
-            out.truncate(cut);
-        }
-        let end = out.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':')).len();
-        out.truncate(end);
-        out.push('\u{2026}');
-    }
-    (!out.is_empty()).then_some(out)
 }

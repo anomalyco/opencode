@@ -15,7 +15,6 @@ use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::session::{UsageLookup, usage_lookup_for};
 use crate::plugin_host::{Overlay, dormant, requests};
-use crate::view::INSTANT;
 
 use super::{native_enabled, plugin_message, scoped, with_colon_key};
 
@@ -128,10 +127,8 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
         false
     } else if let Some(model_id) = model.filter(|m| !m.is_empty()) {
         let prov = provider.unwrap_or("");
-        with_colon_key(prov, model_id, |key| {
-            let listed = catalog.models.find_key(key).is_some_and(|m| m.provider() == prov && m.id() == model_id);
-            !listed || catalog.paid.contains(key)
-        })
+        catalog.models.find_first_ref(prov, model_id).is_none()
+            || with_colon_key(prov, model_id, |key| catalog.paid.contains(key))
     } else {
         true
     };
@@ -194,7 +191,6 @@ pub(super) fn context_button(
                     .radius(6.0)
                     .hover(p.hover)
                     .press(p.pressed)
-                    .hover_motion(INSTANT, INSTANT)
                     .label(label.as_ref())
                     .help(label.as_ref())
                     .on_press(move |s: &mut App, tx: &mut Tx| toggle_context_popover(s, &anchor_key, tx))
@@ -226,7 +222,6 @@ pub(super) fn context_button(
                 .radius(6.0)
                 .hover(p.hover)
                 .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .label(label.as_ref())
                 .help(label.as_ref())
                 .on_press(toggle_context_panel)

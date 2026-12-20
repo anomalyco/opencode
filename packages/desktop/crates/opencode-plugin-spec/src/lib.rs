@@ -31,6 +31,7 @@ pub use version::{Compat, ContractVersion};
 
 /// The files an author's editor needs, by path relative to a plugins folder, for
 /// `opencode-desktop --write-plugin-types <dir>`.
+#[cfg(not(target_arch = "wasm32"))]
 pub const AUTHOR_FILES: &[(&str, &str)] = &[
     ("tsconfig.json", include_str!("../../../plugins/tsconfig.json")),
     ("opencode.d.ts", include_str!("../../../plugins/opencode.d.ts")),

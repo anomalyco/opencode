@@ -251,7 +251,6 @@ pub(crate) fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon,
         .size(20.0, 20.0)
         .radius(4.0)
         .center()
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if expanded { p.icon } else { p.icon_muted }));
     if expanded { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
 }

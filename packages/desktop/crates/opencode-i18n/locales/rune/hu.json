@@ -158,6 +158,7 @@
   "rune.scale.tooLarge": "Túl nagy az itteni megjelenítéshez ({{size}})",
   "rune.search.draft": "Piszkozat",
   "rune.search.partial": "Részleges találatok az előzmények indexelése közben",
+  "rune.search.type": "Típus",
   "rune.send.disconnected": "Nincs kapcsolat OpenCode-kiszolgálóval",
   "rune.send.failed": "A küldés nem sikerült",
   "rune.send.nothingSent": "Semmi sem lett elküldve",
@@ -349,5 +350,7 @@
   "rune.automations.edit.title": "Automatizálás szerkesztése",
   "rune.automations.edit.tooOften": "Legfeljebb percenként egyszer futhat",
   "rune.automations.edit.tooOftenCode": "Legfeljebb 15 másodpercenként futhat",
-  "rune.automations.edit.yourZone": "az Ön időzónája ({{zone}})"
+  "rune.automations.edit.yourZone": "az Ön időzónája ({{zone}})",
+  "rune.settings.experimental.row.unifiedSearch.description": "Munkamenetek, projektek és parancsok keresése egyetlen, lapokra osztott párbeszédablakban, valamint a munkamenetek szűkítése egy adott projektre.",
+  "rune.settings.experimental.row.unifiedSearch.title": "Egységes keresés"
 }

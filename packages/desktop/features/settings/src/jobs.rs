@@ -39,12 +39,8 @@ pub enum SettingsRequest {
         active_dir: Option<String>,
         default_dir: Option<String>,
     },
-    ReloadPlugins {
-        server: ServerKey,
-    },
-    ReloadSkills {
-        server: ServerKey,
-    },
+    ReloadPlugins { server: ServerKey },
+    ReloadSkills { server: ServerKey },
     ReloadConsoleSources {
         server: ServerKey,
         active_dir: Option<String>,
@@ -74,6 +70,7 @@ pub enum SettingsRequest {
         field: ProjectField,
         body: Value,
     },
+    PatchProjectIcon { server: ServerKey, id: String, color: String, mime: &'static str, handle: rune::FileHandle },
     RenameProject {
         server: ServerKey,
         id: String,
@@ -102,9 +99,7 @@ pub enum SettingsRequest {
         credential: String,
         label: String,
     },
-    LoadServerShells {
-        key: ServerKey,
-    },
+    LoadServerShells { key: ServerKey },
     SetServerShell {
         key: ServerKey,
         value: String,
@@ -119,18 +114,14 @@ pub enum SettingsRequest {
         active_dir: Option<String>,
         generation: u64,
     },
-    LoadAgentModels {
-        key: ServerKey,
-    },
+    LoadAgentModels { key: ServerKey },
     SetAgentModel {
         key: ServerKey,
         agent_id: String,
         value: String,
         previous: String,
     },
-    LoadSecrets {
-        server: ServerKey,
-    },
+    LoadSecrets { server: ServerKey },
     SaveSecret {
         server: ServerKey,
         rotate: bool,
@@ -422,6 +413,13 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
         SettingsRequest::PatchProject { server, id, field, body } => {
             let updated = patch_project(srv, &id, body).await.ok().flatten();
             SettingsReply::ProjectPatched { server, id, field, updated }
+        }
+        SettingsRequest::PatchProjectIcon { server, id, color, mime, handle } => {
+            let updated = match crate::pages::project::read_icon_patch(&color, mime, &handle).await {
+                Some(body) => patch_project(srv, &id, body).await.ok().flatten(),
+                None => None,
+            };
+            SettingsReply::ProjectPatched { server, id, field: ProjectField::Icon, updated }
         }
         SettingsRequest::RenameProject { server: _, id, name } => {
             SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })).await }

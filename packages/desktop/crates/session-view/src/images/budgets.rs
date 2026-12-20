@@ -1,22 +1,57 @@
 //! Prefetch helpers and `MediaStore` lifecycle / budget-trimming entrypoints.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, hash_map::Entry};
 use std::hash::BuildHasher;
+use std::sync::Arc;
 
-use opencode_kit::model::{Attachment, Message};
+use opencode_kit::model::{Attachment, Message, Part};
 use rune::ImageCache;
+use rustc_hash::FxHashMap;
 
 use super::budget::{
     GLOBAL_PIXEL_BUDGET, GLOBAL_REF_BYTES_BUDGET, PeerScope, Pin, Residency,
 };
 use super::cache::{
-    self, Retention, assistant_max_pt, dimensions, display_scale, scaled_weight, slice_max_pt,
-    target_px,
+    self, Retention, SINGLE_THUMB_MAX_PT, THUMB_MAX_PT, cap_map, dimensions, display_scale,
+    scaled_weight, target_px,
 };
-use super::{MediaGarbage, MediaStore, PreparedImage, decodable, drop_media_garbage};
+use super::{InlineEntry, MediaGarbage, MediaStore, PreparedImage, decodable, drop_media_garbage, shows};
+
+/// Looks up an inline entry whose SHA-256 matches `hash`, removing it on transfer when no
+/// external `Attachment` still owns its bytes so `images` and `refs` do not pin each other.
+pub(super) fn take_inline_copy(
+    images: &mut FxHashMap<(usize, usize), InlineEntry>, shas: &mut FxHashMap<rune::ImageId, String>, hash: &str,
+) -> Option<PreparedImage> {
+    use rune_sha::Sha256;
+    cap_map(shas);
+    let key = images.iter().find_map(|(&k, e)| {
+        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| rune_sha::hex_lower(&Sha256::digest(&e.prepared.bytes)));
+        (digest == hash).then_some(k)
+    })?;
+    let Entry::Occupied(occ) = images.entry(key) else { return None };
+    if Arc::strong_count(&occ.get().prepared.bytes) > occ.get().prepared.self_byte_refs() { return Some(occ.get().prepared.clone()); }
+    let e = occ.remove();
+    shas.remove(&e.prepared.image.id());
+    Some(e.prepared)
+}
+
+fn shown_in_slice(files: &[Attachment]) -> usize {
+    files.iter().filter(|f| shows(std::slice::from_ref(f))).count()
+}
+
+/// Thumbnail target logical size for a slice of attachments (320 pt for a lone image tile,
+/// matching `thumbnail_size`; 480 pt for multi-image bento grids).
+fn slice_max_pt(files: &[Attachment]) -> f32 { if shown_in_slice(files) == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT } }
+
+/// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
+/// whole message holds 1 shown image, since sibling tool calls merge into one bento gallery).
+fn assistant_max_pt(parts: &[Part]) -> f32 {
+    let count: usize = parts.iter().filter_map(|p| match p { Part::Tool(t) => Some(shown_in_slice(t.files())), _ => None }).sum();
+    if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
+}
 
 pub(super) fn each_attachment_slice_rev(messages: &[Message], mut visit: impl FnMut(&[Attachment], f32)) {
-    use opencode_kit::model::{Part, user_files};
+    use opencode_kit::model::user_files;
     for m in messages.iter().rev() {
         match m {
             Message::User { id, .. } => {
@@ -157,13 +192,13 @@ impl MediaStore {
 
     pub(super) fn evict_pixels(&self, budget: usize, pin: Pin<'_>) {
         let mut garbage = MediaGarbage::default();
-        self.slot.evict_local_and_global_pixels(budget, GLOBAL_PIXEL_BUDGET, pin, true, PeerScope::ParkedThenActive, &mut garbage);
+        self.slot.evict_local_and_global_pixels(budget, GLOBAL_PIXEL_BUDGET, pin, true, true, PeerScope::ParkedThenActive, &mut garbage);
         drop_media_garbage(garbage);
     }
 
     pub(super) fn evict_ref_bytes(&self, local_budget: usize, pin: Pin<'_>, protect_frame: bool) {
         let mut garbage = MediaGarbage::default();
-        self.slot.evict_local_and_global_ref_bytes(local_budget, GLOBAL_REF_BYTES_BUDGET, pin, protect_frame, &mut garbage);
+        self.slot.evict_local_and_global_ref_bytes(local_budget, GLOBAL_REF_BYTES_BUDGET, pin, protect_frame, true, &mut garbage);
         drop_media_garbage(garbage);
     }
 }
