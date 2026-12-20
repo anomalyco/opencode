@@ -702,13 +702,27 @@ function applyAgentSubagentModelPatch(text: string, id: string, model: string | 
   }
 
   if (model !== null) return editConfigJson(text, ["agents", id, "experimental", "subagent_model"], model)
+  if (!nativeAgent) return text
+  const experimental = ownRecord(nativeAgent, "experimental")
+  if (!experimental || !Object.hasOwn(experimental, "subagent_model")) return text
   const withoutModel = editConfigJson(text, ["agents", id, "experimental", "subagent_model"], undefined)
-  const pruned = pruneEmptyObjectPath(withoutModel, ["agents", id, "experimental"])
-  if (id !== "title" || typeof parsed.small_model !== "string") return pruned
-  const title = ownRecord(ownRecord(parse(pruned, [], { allowTrailingComma: true }), "agents"), "title")
-  if (title && Object.keys(title).length === 1 && title.model === parsed.small_model)
-    return pruneEmptyObjectPath(editConfigJson(pruned, ["agents", "title", "model"], undefined), ["agents", "title"])
-  return pruned
+  const withoutExperimental =
+    Object.keys(experimental).length === 1
+      ? editConfigJson(withoutModel, ["agents", id, "experimental"], undefined)
+      : withoutModel
+  // Keep an explicit native `agents.<id>` when legacy V1 keys still supply a model (such as `small_model`
+  // for `title`, or a legacy block alongside a native one), so clearing never unshadows them.
+  if (!hasLegacyAgentModel(parsed, id) && legacyRoots.length === 0)
+    return pruneEmptyObjectPath(withoutExperimental, ["agents", id])
+  if (id === "title" && typeof parsed.small_model === "string") {
+    const title = ownRecord(ownRecord(parse(withoutExperimental, [], { allowTrailingComma: true }), "agents"), "title")
+    if (title && Object.keys(title).length === 1 && title.model === parsed.small_model)
+      return pruneEmptyObjectPath(
+        editConfigJson(withoutExperimental, ["agents", "title", "model"], undefined),
+        ["agents", "title"],
+      )
+  }
+  return withoutExperimental
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {
