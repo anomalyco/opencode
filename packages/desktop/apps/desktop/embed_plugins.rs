@@ -165,6 +165,7 @@ fn embed_js_plugins(
     out: &std::path::Path,
     wasm: bool,
     office: bool,
+    bundle_assets: bool,
     rune_pin: Option<&str>,
 ) {
     use std::fmt::Write as _;
@@ -176,6 +177,24 @@ fn embed_js_plugins(
     let psbc_root = out.join("plugins_psbc");
     std::fs::create_dir_all(&cache_dir)
         .unwrap_or_else(|e| panic!("create {}: {e}", cache_dir.display()));
+    // Packaged macOS builds (`cfg(bundle_assets)`) stage full multi-language plugin catalogs beside
+    // the exe (`target/[<triple>/]<profile>/plugin-catalogs/<id>.bin`, matching `opencode-i18n`'s
+    // `i18n/` directory) so `build-app.sh` copies them into `Contents/Resources/plugin-catalogs/`.
+    let catalog_beside = (bundle_assets && !wasm).then(|| {
+        let dir = out
+            .ancestors()
+            .nth(3)
+            .unwrap_or_else(|| {
+                panic!("could not derive target profile directory from OUT_DIR={}", out.display())
+            })
+            .join("plugin-catalogs");
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
+        dir
+    });
+    let mut written_catalogs: std::collections::HashSet<std::ffi::OsString> =
+        std::collections::HashSet::new();
+    let mut catalog_sizes: Vec<(String, usize)> = Vec::new();
     let compiler_fp = psbc_compiler_fingerprint(rune_pin, wasm);
     let mut consts = String::new();
     let mut code = String::from(
@@ -280,10 +299,39 @@ fn embed_js_plugins(
         // Its `locales/*.json` become one table (`plugin_host::catalogs`), read in place: a start parses
         // no JSON, and only the interface language's and English's strings are ever touched.
         let catalog_key = catalog_cache_key(&id, &locales);
-        let catalog = cache_dir.join(format!("catalog-{id}-{catalog_key:032x}.bin"));
-        if !cache_hit(&catalog) {
-            write_cache_atomic(&catalog, &catalog_table(&locales), bundles.len());
-        }
+        let full_catalog = cache_dir.join(format!("catalog-{id}-{catalog_key:032x}.bin"));
+        let catalog = if let Some(beside) = catalog_beside.as_deref()
+            && locales.iter().any(|(name, _)| name != "en" && name != "fill/en")
+        {
+            let full_bytes = if cache_hit(&full_catalog) {
+                std::fs::read(&full_catalog)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", full_catalog.display()))
+            } else {
+                let bytes = catalog_table(&locales);
+                write_cache_atomic(&full_catalog, &bytes, bundles.len());
+                bytes
+            };
+            let file_name = format!("{id}.bin");
+            write_if_changed(&beside.join(&file_name), &full_bytes);
+            written_catalogs.insert(std::ffi::OsString::from(file_name));
+            catalog_sizes.push((id.clone(), full_bytes.len()));
+            // Keep English embedded in `BUILTINS` as fallback when the bundle directory is absent.
+            let en_locales: Vec<(String, Vec<u8>)> = locales
+                .into_iter()
+                .filter(|(name, _)| name == "en" || name == "fill/en")
+                .collect();
+            let en_key = catalog_cache_key(&id, &en_locales);
+            let en_catalog = cache_dir.join(format!("catalog-{id}-{en_key:032x}.bin"));
+            if !cache_hit(&en_catalog) {
+                write_cache_atomic(&en_catalog, &catalog_table(&en_locales), bundles.len());
+            }
+            en_catalog
+        } else {
+            if !cache_hit(&full_catalog) {
+                write_cache_atomic(&full_catalog, &catalog_table(&locales), bundles.len());
+            }
+            full_catalog
+        };
         let js_sources: Vec<&str> = scripts.iter().map(|(_, src)| src.as_str()).collect();
         let mut kinds: Vec<String> = js_sources
             .iter()
@@ -301,6 +349,30 @@ fn embed_js_plugins(
             writeln!(languages, "    ({id:?}, &{langs:?}),").ok();
         }
         bundles.push(PluginBundle { id, files: non_locale_files, manifest_json, scripts, catalog });
+    }
+
+    // Prune stale entries only during bundled builds (matching `crates/opencode-i18n/build.rs`):
+    // unbundled builds leave the shared profile-level `plugin-catalogs/` directory untouched so a
+    // sibling feature set's cached bundled build never loses its staged files.
+    if let Some(beside) = catalog_beside.as_deref() {
+        for entry in std::fs::read_dir(beside)
+            .unwrap_or_else(|e| panic!("read {}: {e}", beside.display()))
+        {
+            let entry = entry.unwrap_or_else(|e| panic!("read {}: {e}", beside.display()));
+            if !written_catalogs.contains(&entry.file_name()) {
+                let path = entry.path();
+                let file_type = entry
+                    .file_type()
+                    .unwrap_or_else(|e| panic!("stat {}: {e}", path.display()));
+                if file_type.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                        .unwrap_or_else(|e| panic!("remove {}: {e}", path.display()));
+                } else {
+                    std::fs::remove_file(&path)
+                        .unwrap_or_else(|e| panic!("remove {}: {e}", path.display()));
+                }
+            }
+        }
     }
 
     // Precompile only uncached built-in script modules in parallel across host cores into `.psbc`
@@ -396,6 +468,11 @@ fn embed_js_plugins(
     languages.push_str("];\n");
     hashes.push_str("];\n");
     code = consts + &code + &contributions + &signals + &languages + &hashes;
+    code.push_str("#[allow(dead_code)]\npub static CATALOG_SIZES: &[(&str, usize)] = &[\n");
+    for (id, len) in &catalog_sizes {
+        writeln!(code, "    ({id:?}, {len}),").ok();
+    }
+    code.push_str("];\n");
     if wasm {
         emit_wasm_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), &mut code);
         let pack_entries: Vec<(&str, &[(&str, std::path::PathBuf)])> = bundles

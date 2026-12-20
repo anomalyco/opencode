@@ -116,10 +116,11 @@ PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
 # (release-thin), so a change can be sized and timed as that channel ships it.
 case "${GITHUB_HEAD_REF:-}" in *thin-build*) PROFILE=release-thin ;; esac
-# The fonts and sounds are files in the bundle, not bytes in the exe (apps/desktop/build.rs:
+# The fonts, sounds, and plugin catalogs are files in the bundle, not bytes in the exe (apps/desktop/build.rs:
 # cfg(bundle_assets); src/workspace/system/bundle.rs): macOS reads a new exe whole before its
 # first run, and a file in Resources only when the app opens it.
-export OPENCODE_RUNE_BUNDLE_ASSETS=1
+: "${OPENCODE_RUNE_BUNDLE_ASSETS:=1}"
+export OPENCODE_RUNE_BUNDLE_ASSETS
 
 case "$OPENCODE_RUNE_VERSION" in
   0.0.0-dev-[0-9]*) BUILD=${OPENCODE_RUNE_VERSION#0.0.0-dev-} ;;
@@ -704,10 +705,22 @@ if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
     --target "$cli_target" --dest "$APP/Contents/Resources" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
 fi
 cp -R "$ROOT/apps/desktop/assets/fonts" "$ROOT/apps/desktop/assets/sounds" "$APP/Contents/Resources/"
-# Every language but English: the i18n crate's build wrote them beside the exe (crates/opencode-i18n/build.rs).
-rm -rf "$APP/Contents/Resources/i18n"
-cp -R "$(dirname "$BIN")/i18n" "$APP/Contents/Resources/i18n"
-ls "$APP/Contents/Resources/i18n"/*.spans > /dev/null || { echo "no language files in $(dirname "$BIN")/i18n" >&2; exit 1; }
+if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ] || [ "${OPENCODE_RUNE_BUNDLE_I18N:-0}" = 1 ]; then
+  # Every language but English: the i18n crate's build wrote them beside the exe (crates/opencode-i18n/build.rs).
+  rm -rf "$APP/Contents/Resources/i18n"
+  cp -R "$(dirname "$BIN")/i18n" "$APP/Contents/Resources/i18n"
+  ls "$APP/Contents/Resources/i18n"/*.spans > /dev/null || { echo "no language files in $(dirname "$BIN")/i18n" >&2; exit 1; }
+fi
+if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ]; then
+  # Built-in plugin message catalogs (apps/desktop/embed_plugins.rs; English stays embedded as fallback).
+  rm -rf "$APP/Contents/Resources/plugin-catalogs"
+  cp -R "$(dirname "$BIN")/plugin-catalogs" "$APP/Contents/Resources/plugin-catalogs"
+  found=0
+  for f in "$APP/Contents/Resources/plugin-catalogs"/*.bin; do
+    [ -f "$f" ] && { found=1; break; }
+  done
+  [ "$found" -eq 1 ] || { echo "no plugin catalogs in $(dirname "$BIN")/plugin-catalogs" >&2; exit 1; }
+fi
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
