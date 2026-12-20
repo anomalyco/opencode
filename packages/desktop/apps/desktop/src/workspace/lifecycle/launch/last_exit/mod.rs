@@ -419,14 +419,8 @@ mod imp {
     /// Whether this process holds the profile, once the storage has decided (at most 60 s: then
     /// as if it does, as before the lease).
     fn holds_profile_wait() -> bool {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        loop {
-            match opencode_storage::holds_profile() {
-                Some(holds) => return holds,
-                None if std::time::Instant::now() >= until => return true,
-                None => std::thread::sleep(std::time::Duration::from_millis(20)),
-            }
-        }
+        const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+        opencode_storage::wait_holds_profile(WAIT_LIMIT).unwrap_or(true)
     }
 
     pub fn presented() {
