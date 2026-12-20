@@ -427,8 +427,24 @@ fn run(s: &mut App, effects: Effects<ResolutionEffect>, tx: &mut Tx) -> bool {
 
 /// The tab of `id` opened.
 pub fn opened(s: &mut App, id: &str, tx: &mut Tx) {
+    let (existing, parent) = {
+        let srv = crate::servers::runtime::active(s).as_str();
+        let parent = direct_parent(s, srv, id);
+        let states = rune::Tracked::untracked(&s.services.session_states);
+        let unchanged = states.get(srv, id).filter(|_| {
+            parent
+                .as_deref()
+                .is_none_or(|p| states.parent(srv, id) == Some(p))
+        });
+        (unchanged, parent)
+    };
+    if let Some(current) = existing {
+        if current == Resolution::NotFound {
+            prune_stub(s, id);
+        }
+        return;
+    }
     let srv = server(s);
-    let parent = direct_parent(s, &srv, id);
     let known = s.session(id).is_some() && !is_unconfirmed_stub(s, id);
     let now = *s.clock;
     let effects = s.services.session_states.apply(&srv, id, parent.as_deref(), ResolutionEvent::Opened { known, now });

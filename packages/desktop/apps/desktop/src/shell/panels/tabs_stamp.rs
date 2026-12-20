@@ -325,7 +325,7 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
             #[cfg(target_arch = "wasm32")]
             { (Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)) }
         },
-        (Tracked::id(&app.projects), Tracked::version(&app.projects)),
+        crate::session_cost::projects_structural_version(app),
         (Tracked::id(&app.running), Tracked::version(&app.running)),
         (Tracked::id(&app.inboxes), Tracked::version(&app.inboxes)),
         (Tracked::id(&app.settings), Tracked::version(&app.settings)),
