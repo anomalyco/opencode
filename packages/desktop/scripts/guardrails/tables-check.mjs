@@ -3,6 +3,7 @@
 //   2. apps/desktop/src/shell/commands/order.rs <-> built-in CommandEntry registrations
 //   3. crates/opencode-i18n/locales/rune/*.json coverage + unknown keys vs rune/en.json
 //   3b. plugins/*/locales/{,fill/}*.json schema, keys, placeholders + context/updater 100% coverage
+//   3c. prebaked dormant plugin records <-> dormant::VERSION
 //   4. crates/opencode-plugin-spec generated files <-> contract.json (`--check`)
 // Runs on Bun or Node >= 18. Usage: scripts/tables-check.sh
 import { execFileSync, spawnSync } from "node:child_process";
@@ -472,6 +473,50 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
 
   const completeSuffix = completeSummaries.length > 0 ? `, ${completeSummaries.join(", ")}` : "";
   summaries.push(`plugin i18n: ${pluginNames.length} plugins, ${catalogFiles} catalog files${completeSuffix}`);
+}
+
+// ── 3c. Prebaked dormant plugin records <-> dormant::VERSION ──────────────────
+
+{
+  const dormantPath = "crates/opencode-plugin-runtime/src/dormant.rs";
+  const dormantClean = stripRust(readText(dormantPath));
+  const verM = dormantClean.match(/\bconst\s+VERSION\s*:\s*u32\s*=\s*(\d+)\s*;/);
+  if (!verM) {
+    errors.push(`${dormantPath}: failed to parse \`const VERSION: u32\``);
+  } else {
+    const expectedVersion = Number.parseInt(verM[1], 10);
+    const recordFiles = [
+      "apps/desktop/src/plugin_host/runtime/prebaked_en.json",
+      "apps/desktop/assets/web-plugin-records-en.json",
+    ];
+    let checked = 0;
+    for (const rel of recordFiles) {
+      const raw = readOptionalText(rel);
+      if (raw === null) {
+        errors.push(`${rel}: missing prebaked records file`);
+        continue;
+      }
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch (err) {
+        errors.push(`${rel}: invalid JSON (${err.message})`);
+        continue;
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        errors.push(`${rel}: expected a JSON object`);
+        continue;
+      }
+      if (data.version !== expectedVersion) {
+        errors.push(
+          `${rel}: version is ${JSON.stringify(data.version)}, expected ${expectedVersion} (${dormantPath} VERSION)`,
+        );
+        continue;
+      }
+      checked++;
+    }
+    summaries.push(`prebaked records: ${checked}/${recordFiles.length} match dormant::VERSION (${expectedVersion})`);
+  }
 }
 
 // ── 4. Plugin contract bindings: opencode-plugin-spec -- --check ──────────────
