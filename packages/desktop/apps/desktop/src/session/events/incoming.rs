@@ -11,6 +11,7 @@ use rune::{Tracked, Tx};
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop};
 
 mod batch;
+mod deleted;
 mod resync;
 
 #[cfg(feature = "perf-monitor")]
@@ -27,41 +28,6 @@ fn has_session_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str)
 
 fn borrow_in<'a>(slice: &'a [String], set: Option<&HashSet<&'a str>>, key: &str) -> Option<&'a str> {
     set.map_or_else(|| slice.iter().find(|d| d.as_str() == key).map(String::as_str), |m| m.get(key).copied())
-}
-
-fn deleted_ids(s: &App, server: &opencode_kit::servers::ServerKey, id: &str, deleted: &[String]) -> (Vec<String>, bool) {
-    let mut ids = Vec::with_capacity(deleted.len().max(1));
-    ids.push(id.to_owned());
-    for del in deleted {
-        if !ids.iter().any(|x| x == del) {
-            ids.push(del.clone());
-        }
-    }
-    Tracked::untracked(&s.services.session_states).extend_descendants(server.as_str(), &mut ids);
-    let mut open_deleted = false;
-    if let Route::Session { id: open, server: on } = &*s.route && on == server {
-        let chain: Vec<&str> = s.ancestors(open).collect();
-        let open_root = crate::launch::saved::page_tab::root_of(s, open);
-        let below = if ids.iter().any(|d| d == open_root) {
-            open_deleted = true;
-            &chain[..]
-        } else if let Some(hit) = chain.iter().rposition(|a| ids.iter().any(|d| d == a)) {
-            open_deleted = true;
-            &chain[..hit]
-        } else {
-            &[][..]
-        };
-        let before = ids.len();
-        for anc in below.iter().rev() {
-            if !ids.iter().any(|d| d == anc) {
-                ids.push((*anc).to_owned());
-            }
-        }
-        if ids.len() != before {
-            Tracked::untracked(&s.services.session_states).extend_descendants(server.as_str(), &mut ids);
-        }
-    }
-    (ids, open_deleted)
 }
 
 fn surviving_parent_for(s: &App, id: &str, ids: &[String], snap: Option<&str>, open_deleted: Option<&str>) -> Option<String> {
@@ -97,7 +63,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 .flatten()
                 .map(|id| {
                     let server = crate::servers::runtime::active(s).clone();
-                    let (ids, gone) = deleted_ids(s, &server, id, &e.done.deleted);
+                    let (ids, gone) = deleted::deleted_ids(s, &server, id, &e.done.deleted);
                     (id, server, ids, gone)
                 });
             let gone = deleted.as_ref().is_some_and(|(_, _, _, gone)| *gone);
@@ -138,21 +104,35 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     Tracked::untracked(&s.sessions).iter().filter_map(SessionInfo::fork_source).filter_map(|src| borrow_in(&ids, id_set.as_ref(), src)).collect()
                 });
                 let chain_set: Option<HashSet<&str>> = (mark_missing && ids.len() > 2 && open_chain.len() > 16).then(|| open_chain.iter().copied().collect());
+                let mut parent_counts = mark_missing
+                    .then(|| Tracked::untracked(&s.services.session_states).parent_counts_in(server.as_str(), &ids, id_set.as_ref()))
+                    .flatten();
                 let mark_root = mark_missing && (open_deleted || ids.iter().any(|d| {
                     tab_hits.as_ref().map_or_else(|| has_session_tab(s, &server, d), |m| m.contains(d.as_str()))
-                        || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), d)
+                        || deleted::has_state_hit(Tracked::untracked(&s.services.session_states), server.as_str(), parent_counts.as_ref(), d)
                 }));
                 for del in &ids {
                     let is_fork = fork_sources.as_ref().map_or_else(|| Tracked::untracked(&s.sessions).iter().any(|x| x.fork_source() == Some(del.as_str())), |m| m.contains(del.as_str()));
                     let should_mark = is_fork || (mark_missing && ((del == id && mark_root)
                         || chain_set.as_ref().map_or_else(|| open_chain.contains(&del.as_str()), |m| m.contains(del.as_str()))
                         || tab_hits.as_ref().map_or_else(|| has_session_tab(s, &server, del), |m| m.contains(del.as_str()))
-                        || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del)));
+                        || deleted::has_state_hit(Tracked::untracked(&s.services.session_states), server.as_str(), parent_counts.as_ref(), del)));
                     if should_mark {
                         let parent_hint = if del == id { surviving_parent.as_deref() } else { surviving_parent.as_deref().or(Some(id)) };
+                        let prev_parent = parent_counts.as_ref().and_then(|_| {
+                            Tracked::untracked(&s.services.session_states)
+                                .parent(server.as_str(), del)
+                                .and_then(|p| borrow_in(&ids, id_set.as_ref(), p))
+                        });
                         let before = Tracked::untracked(&s.sessions).len();
                         marked_missing |= crate::session_state::missing_on_server(s, &server, del, parent_hint, gone.then_some(&mut *tx));
                         if Tracked::untracked(&s.sessions).len() != before { fork_sources = None; }
+                        if let Some(counts) = &mut parent_counts {
+                            let next_parent = Tracked::untracked(&s.services.session_states)
+                                .parent(server.as_str(), del)
+                                .and_then(|p| borrow_in(&ids, id_set.as_ref(), p));
+                            deleted::update_parent_counts(counts, prev_parent, next_parent);
+                        }
                     }
                 }
             } else if e.ty == "session.archived" && let Some(id) = e.data["sessionID"].as_str() {
@@ -745,51 +725,4 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
     }
     true
-}
-
-impl App {
-    /// Removes `sid` and any descendant subagents from the server's shared session data when
-    /// `session.deleted` arrives over SSE. Returns `(removed_any, deleted_ids, surviving_parent)`
-    /// where `deleted_ids` always begins with `sid` plus any descendants found in `self.sessions`,
-    /// and `surviving_parent` is the first surviving ancestor of `sid` snapshotted before removal.
-    pub(super) fn apply_deleted(&mut self, sid: &str) -> (bool, Vec<String>, Option<String>) {
-        let mut gone = vec![sid.to_owned()];
-        let mut at = 0;
-        {
-            let sessions = Tracked::untracked(&self.sessions);
-            while at < gone.len() {
-                let children: Vec<String> = sessions
-                    .iter()
-                    .filter(|s| {
-                        s.parent.as_deref() == Some(gone[at].as_str())
-                            && !gone.iter().any(|g| g == s.id.as_ref())
-                    })
-                    .map(|s| s.id.to_string())
-                    .collect();
-                gone.extend(children);
-                at += 1;
-            }
-        }
-        let surviving_parent = self
-            .ancestors(sid)
-            .skip(1)
-            .find(|anc| {
-                !gone.iter().any(|g| g == anc)
-                    && (self.session_untracked(anc).is_some()
-                        || !crate::session_state::is_missing(self, anc))
-            })
-            .map(str::to_owned);
-        let mut removed = if Tracked::untracked(&self.sessions).iter().any(|s| gone.iter().any(|id| id == s.id)) {
-            let before = Tracked::untracked(&self.sessions).len();
-            self.sessions.retain(|s| !gone.iter().any(|id| id == s.id));
-            Tracked::untracked(&self.sessions).len() != before
-        } else {
-            false
-        };
-        for id in &gone {
-            if Tracked::untracked(&self.running).contains(id) { removed |= self.running.remove(id); }
-            if Tracked::untracked(&self.inboxes).contains_key(id) { removed |= self.inboxes.remove(id).is_some(); }
-        }
-        (removed, gone, surviving_parent)
-    }
 }
