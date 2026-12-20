@@ -131,8 +131,9 @@ impl State {
 
 #[derive(Clone, Debug)]
 pub enum Request {
-    /// Reads the config, and `/api/agent` too when `agent` (for the resolved worker).
-    Load { key: ServerKey, agent: bool },
+    /// Reads the config, and `/api/agent` at `dir` (the server's default location when `None`)
+    /// too when `agent`, for the resolved worker.
+    Load { key: ServerKey, agent: bool, dir: Option<String> },
     SetEnabled { key: ServerKey, on: bool, attempt: u64 },
     SetWorker { key: ServerKey, value: Worker, attempt: u64 },
 }
@@ -155,22 +156,23 @@ pub enum Reply {
     WorkerSaved { key: ServerKey, attempt: u64, failed: Option<WireError> },
 }
 
-/// Reads `server`'s Orchestrator: its config, and its agent too when `agent`.
-pub fn load(s: &mut dyn SettingsHost, key: ServerKey, agent: bool) {
-    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::Load { key, agent }) });
+/// Reads `server`'s Orchestrator: its config, and its agent at `dir` too when `agent`. Settings
+/// reads the default location, as the composer's agent list does while Settings is open.
+pub fn load(s: &mut dyn SettingsHost, key: ServerKey, agent: bool, dir: Option<String>) {
+    s.spawn_job(SettingsJob::ForServer { server: key.clone(), request: SettingsRequest::Orchestrator(Request::Load { key, agent, dir }) });
 }
 
 /// Reads the active server's config, for the Experimental page's row.
 pub fn load_active(s: &mut dyn SettingsHost) {
     let key = s.active_server_key();
-    load(s, key, false);
+    load(s, key, false, None);
 }
 
 /// Shows Settings › Orchestrator: the worker menu lists the server's models.
 pub fn show(s: &mut dyn SettingsHost) {
     s.sync_catalogs(None);
     let key = s.settings_pages().server.key.clone();
-    load(s, key, true);
+    load(s, key, true, None);
 }
 
 /// Whether Settings shows `server`'s Experimental or Orchestrator page now.
@@ -202,7 +204,7 @@ pub fn on_agents_changed(s: &mut dyn SettingsHost, listed: bool, model: Option<S
 
 fn reload_shown(s: &mut dyn SettingsHost, key: ServerKey) {
     if let Some(page) = shown(s, &key) {
-        load(s, key, page == Page::Orchestrator);
+        load(s, key, page == Page::Orchestrator, None);
     }
 }
 
@@ -215,9 +217,9 @@ pub fn on_config_updated(s: &mut dyn SettingsHost) {
 
 pub async fn execute(srv: &Server, request: Request) -> Reply {
     match request {
-        Request::Load { key, agent } => {
+        Request::Load { key, agent, dir } => {
             let config = read_config(srv).await;
-            let agent = if agent { read_agent(srv).await } else { None };
+            let agent = if agent { read_agent(srv, dir.as_deref()).await } else { None };
             Reply::Loaded { key, config, agent }
         }
         Request::SetEnabled { key, on, attempt } => {
@@ -241,14 +243,14 @@ pub async fn execute(srv: &Server, request: Request) -> Reply {
 /// the agent on `config.updated`, so nothing is reloaded.
 async fn set_enabled(srv: &Server, on: bool) -> (Result<(), SaveError>, Option<Option<Agent>>) {
     if let Err(e) = srv.write("PATCH", "/api/experimental/config", Some(json!({ "experimental": { "orchestrator": on } }))).await {
-        return (Err(SaveError::Wire(e)), read_agent(srv).await);
+        return (Err(SaveError::Wire(e)), read_agent(srv, None).await);
     }
     let mut agent = None;
     for step in 0..SETTLE_STEPS {
         if step > 0 {
             opencode_kit::async_task::sleep_async(SETTLE_STEP).await;
         }
-        agent = read_agent(srv).await;
+        agent = read_agent(srv, None).await;
         if agent.as_ref().is_some_and(|a| a.is_some() == on) {
             return (Ok(()), agent);
         }
@@ -264,8 +266,8 @@ async fn read_config(srv: &Server) -> Option<Snapshot> {
     srv.get_json_with("/api/config", wire::parse_config_bytes).await.ok().flatten()
 }
 
-async fn read_agent(srv: &Server) -> Option<Option<Agent>> {
-    srv.get_json_with("/api/agent", |b| wire::parse_agent_bytes(b).map(Some)).await.ok().flatten()
+async fn read_agent(srv: &Server, dir: Option<&str>) -> Option<Option<Agent>> {
+    srv.get_json_with(&opencode_kit::integration::with_location_query("/api/agent", dir), |b| wire::parse_agent_bytes(b).map(Some)).await.ok().flatten()
 }
 
 /// Puts a read into `key`'s snapshot. A worker write in flight keeps the worker it shows.

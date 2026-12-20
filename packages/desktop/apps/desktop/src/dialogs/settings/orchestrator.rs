@@ -48,8 +48,21 @@ pub(crate) fn agents_changed(s: &mut App) {
     // Only a Go user's server adds it by itself; reading its worker and config once tells.
     if listed && go && may_introduce(s) {
         let key = s.active_server_key();
-        orchestrator::load(s, key, true);
+        let dir = crate::connect::ConnectHost::agent_directory(s);
+        read_for_notice(s, key, dir);
     }
+}
+
+/// Reads the server's Orchestrator where the composer's agent list came from. It runs here, not
+/// through Settings' jobs, which wait for the Settings chunk.
+fn read_for_notice(s: &mut App, key: ServerKey, dir: Option<String>) {
+    let request = orchestrator::Request::Load { key: key.clone(), agent: true, dir };
+    crate::servers::runtime::with_server(s, &key, |s| {
+        s.job_async(move |srv| async move {
+            let reply = orchestrator::execute(&srv, request).await;
+            Box::new(move |s: &mut App, tx: &mut Tx| orchestrator::apply(s, reply, tx)) as crate::jobs::Apply
+        });
+    });
 }
 
 /// Once, when the active server added Orchestrator by itself (nothing set, OpenCode Go's
@@ -59,6 +72,7 @@ pub(crate) fn loaded(s: &mut App, server: &ServerKey) {
         return;
     }
     let Some(snap) = s.settings_pages().orchestrator.by_server.get(server) else { return };
+
     let (Some(agent), true) = (&snap.agent, snap.read) else { return };
     if snap.explicit.is_some() || snap.configured || snap.worker != Worker::Automatic {
         // Set up by hand: there's nothing to introduce.
