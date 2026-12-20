@@ -28,9 +28,10 @@
 //!    pipe, or timeout, the helper terminates the child before exiting non-zero so no untracked
 //!    duplicate server is ever left behind.
 //!
-//! This module uses only `std` + three `kernel32` calls (`GetStdHandle`, `SetHandleInformation`,
-//! `WaitForSingleObject`) so `apps/desktop-thin` mounts it directly with zero crate dependencies
-//! and exits before calling `LoadLibraryW("opencode-desktop.dll")`.
+//! This module uses only `std` plus raw `kernel32` calls (`GetStdHandle`, `GetFileType`,
+//! `SetHandleInformation`, `CreateEventW`, `CreateThread`, `ReadFile`, `WaitForSingleObject`,
+//! `SetEvent`, `CloseHandle`) so `apps/desktop-thin` mounts it directly with zero crate
+//! dependencies and exits before calling `LoadLibraryW("opencode-desktop.dll")`.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -87,7 +88,7 @@ pub(crate) fn run_if_asked() {
 }
 
 fn run_trampoline(mut args: impl Iterator<Item = OsString>) -> i32 {
-    let Some(control) = win_pipe::ControlReader::spawn() else {
+    let Some(mut control) = win_pipe::ControlReader::spawn() else {
         return 2;
     };
     if control.read_byte(HANDSHAKE_TIMEOUT) != Some(START_TOKEN) {
@@ -181,28 +182,60 @@ fn sanitize_single_line(text: &str, max_bytes: usize) -> String {
 #[allow(unsafe_code)]
 mod win_pipe {
     use std::ffi::c_void;
-    use std::io::{self, IsTerminal, Read};
+    use std::io;
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
-    use std::sync::mpsc;
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering, fence};
     use std::time::Duration;
+
+    type Handle = *mut c_void;
 
     const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
     const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    const FILE_TYPE_PIPE: u32 = 3;
     const WAIT_OBJECT_0: u32 = 0;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const RESULT_EOF: u16 = u16::MAX;
 
+    // SAFETY: standard Win32 `kernel32` entry points with documented ABI signatures on both
+    // `x86_64` and `aarch64` Windows MSVC.
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetStdHandle(which: u32) -> *mut c_void;
-        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
-        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn GetStdHandle(which: u32) -> Handle;
+        fn GetFileType(file: Handle) -> u32;
+        fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
+        fn CreateEventW(
+            security: *const c_void,
+            manual_reset: i32,
+            initial_state: i32,
+            name: *const u16,
+        ) -> Handle;
+        fn SetEvent(event: Handle) -> i32;
+        fn WaitForSingleObject(handle: Handle, millis: u32) -> u32;
+        fn CreateThread(
+            security: *const c_void,
+            stack_size: usize,
+            start: unsafe extern "system" fn(*mut c_void) -> u32,
+            parameter: *mut c_void,
+            flags: u32,
+            thread_id: *mut u32,
+        ) -> Handle;
+        fn ReadFile(
+            file: Handle,
+            buffer: *mut u8,
+            to_read: u32,
+            read: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+        fn CloseHandle(object: Handle) -> i32;
     }
 
-    fn std_handle(which: u32) -> Option<*mut c_void> {
+    fn std_handle(which: u32) -> Option<Handle> {
         // SAFETY: `GetStdHandle` reads this process's own standard handle table.
         let handle = unsafe { GetStdHandle(which) };
-        if handle.is_null() || handle == std::ptr::without_provenance_mut(usize::MAX) {
+        if handle.is_null() || handle == ptr::without_provenance_mut(usize::MAX) {
             None
         } else {
             Some(handle)
@@ -228,46 +261,228 @@ mod win_pipe {
         Ok(())
     }
 
-    /// Reads the two handshake control bytes (`START_TOKEN`, then `ACK_TOKEN` / `ABORT_TOKEN`)
-    /// from `STD_INPUT_HANDLE` on a single blocking reader thread so callers wait via
-    /// `mpsc::Receiver::recv_timeout` without polling `PeekNamedPipe`.
+    /// Heap state shared between [`ControlReader`] and its detached `ReadFile` worker thread.
+    ///
+    /// The handle fields stay immutable until the final reference drops `refs` from `1` to `0`
+    /// in [`release`]. `stdin` is borrowed from the process and never closed here; `want_next`
+    /// and `byte_ready` are auto-reset, initially nonsignaled events closed by the last owner.
+    struct Shared {
+        refs: AtomicU32,
+        /// `0..=255` holds the latest byte read; `RESULT_EOF` marks EOF or a read error.
+        result: AtomicU16,
+        stop: AtomicBool,
+        stdin: Handle,
+        want_next: Handle,
+        byte_ready: Handle,
+    }
+
+    /// Reads handshake control bytes (`START_TOKEN`, then `ACK_TOKEN` / `ABORT_TOKEN`) from a
+    /// piped `STD_INPUT_HANDLE` on a single blocking `ReadFile` worker thread so callers perform
+    /// 0 Hz bounded waits via `WaitForSingleObject` without `mpsc`, `std::thread`, or
+    /// `PeekNamedPipe` polling.
     pub(super) struct ControlReader {
-        rx: mpsc::Receiver<u8>,
+        shared: *mut Shared,
+        /// Set on EOF or any signal/wait/timeout failure so a later call never re-signals
+        /// `want_next` while a previous `ReadFile` may still be in flight.
+        closed: bool,
     }
 
     impl ControlReader {
         /// Spawns the blocking reader thread, or returns `None` when `stdin` is missing/invalid,
-        /// attached to a console, or the reader thread cannot be created.
+        /// not a pipe (`FILE_TYPE_PIPE`), or the Win32 events/thread cannot be created.
         pub(super) fn spawn() -> Option<Self> {
-            if std_handle(STD_INPUT_HANDLE).is_none() || io::stdin().is_terminal() {
+            let stdin = std_handle(STD_INPUT_HANDLE)?;
+            // SAFETY: `stdin` is a valid non-null, non-invalid handle owned by this process.
+            if unsafe { GetFileType(stdin) } != FILE_TYPE_PIPE {
                 return None;
             }
-            let (tx, rx) = mpsc::channel();
-            if std::thread::Builder::new()
-                .name("opencode-trampoline-stdin".into())
-                .spawn(move || {
-                    let mut stdin = io::stdin().lock();
-                    for _ in 0..2 {
-                        let mut byte = [0u8; 1];
-                        let Ok(1) = stdin.read(&mut byte) else {
-                            break;
-                        };
-                        if tx.send(byte[0]).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .is_err()
-            {
+            // SAFETY: null security and name create a private, non-inheritable, unnamed,
+            // auto-reset, initially nonsignaled event.
+            let want_next = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+            if want_next.is_null() {
                 return None;
             }
-            Some(Self { rx })
+            // SAFETY: null security and name create a private, non-inheritable, unnamed,
+            // auto-reset, initially nonsignaled event.
+            let byte_ready = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+            if byte_ready.is_null() {
+                // SAFETY: `want_next` is a valid owned event handle created above.
+                unsafe {
+                    CloseHandle(want_next);
+                }
+                return None;
+            }
+            let shared = Box::into_raw(Box::new(Shared {
+                refs: AtomicU32::new(2),
+                result: AtomicU16::new(RESULT_EOF),
+                stop: AtomicBool::new(false),
+                stdin,
+                want_next,
+                byte_ready,
+            }));
+            // SAFETY: `shared` came from `Box::into_raw` with `refs == 2`; this transfers one
+            // reference to `read_worker`, which calls `release` on every exit path.
+            // `read_worker` matches `LPTHREAD_START_ROUTINE`.
+            let thread = unsafe {
+                CreateThread(
+                    ptr::null(),
+                    0,
+                    read_worker,
+                    shared.cast(),
+                    0,
+                    ptr::null_mut(),
+                )
+            };
+            if thread.is_null() {
+                // SAFETY: `CreateThread` failed, so no worker exists and this scope owns the
+                // sole allocation and both event handles created above.
+                unsafe {
+                    let owned = Box::from_raw(shared);
+                    CloseHandle(owned.want_next);
+                    CloseHandle(owned.byte_ready);
+                }
+                return None;
+            }
+            // SAFETY: `thread` is a valid handle returned by `CreateThread`; closing it detaches
+            // the kernel thread handle without terminating the running worker.
+            unsafe {
+                CloseHandle(thread);
+            }
+            Some(Self {
+                shared,
+                closed: false,
+            })
         }
 
         /// Waits up to `timeout` for the next control byte, returning `None` on EOF, read error,
-        /// or timeout.
-        pub(super) fn read_byte(&self, timeout: Duration) -> Option<u8> {
-            self.rx.recv_timeout(timeout).ok()
+        /// wait failure, or timeout.
+        pub(super) fn read_byte(&mut self, timeout: Duration) -> Option<u8> {
+            if self.closed {
+                return None;
+            }
+            // SAFETY: `self` owns a live reference to `self.shared` until `Drop`, so `Shared`
+            // and its immutable event handles stay valid for this entire call.
+            let shared = unsafe { &*self.shared };
+            // SAFETY: `shared.want_next` is a valid owned auto-reset event handle.
+            if unsafe { SetEvent(shared.want_next) } == 0 {
+                shared.stop.store(true, Ordering::Release);
+                self.closed = true;
+                return None;
+            }
+            // Clamp below `INFINITE` (`u32::MAX`) so a large `Duration` stays bounded.
+            let millis = match u32::try_from(timeout.as_millis()) {
+                Ok(ms) if ms < INFINITE => ms,
+                Ok(_) | Err(_) => INFINITE - 1,
+            };
+            // SAFETY: `shared.byte_ready` is a valid owned auto-reset event handle.
+            if unsafe { WaitForSingleObject(shared.byte_ready, millis) } != WAIT_OBJECT_0 {
+                // Do not block on a pending `ReadFile`; the worker exits once it returns.
+                shared.stop.store(true, Ordering::Release);
+                self.closed = true;
+                return None;
+            }
+            let value = shared.result.load(Ordering::Acquire);
+            if let Ok(byte) = u8::try_from(value) {
+                return Some(byte);
+            }
+            self.closed = true;
+            None
+        }
+    }
+
+    impl Drop for ControlReader {
+        fn drop(&mut self) {
+            {
+                // SAFETY: `self` owns a live reference to `self.shared`; this borrow ends before
+                // `release` decrements `refs` below.
+                let shared = unsafe { &*self.shared };
+                shared.stop.store(true, Ordering::Release);
+                // SAFETY: `shared.want_next` stays open until `release` drops the final
+                // reference; signaling it wakes an idle worker to exit immediately.
+                unsafe {
+                    SetEvent(shared.want_next);
+                }
+            }
+            // SAFETY: transfers the owner's single reference to `release`.
+            unsafe {
+                release(self.shared);
+            }
+        }
+    }
+
+    /// Blocking `stdin` reader thread entry point.
+    ///
+    /// # Safety
+    ///
+    /// `param` must be a non-null `*mut Shared` from `Box::into_raw` transferring one
+    /// `Shared::refs` count from [`ControlReader::spawn`].
+    unsafe extern "system" fn read_worker(param: *mut c_void) -> u32 {
+        let raw = param.cast::<Shared>();
+        {
+            // SAFETY: caller transferred one live reference to `raw`; this borrow ends before
+            // `release` decrements `refs` below.
+            let shared = unsafe { &*raw };
+            loop {
+                // SAFETY: `shared.want_next` is a valid owned event handle.
+                let wait = unsafe { WaitForSingleObject(shared.want_next, INFINITE) };
+                if wait != WAIT_OBJECT_0 || shared.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut byte: u8 = 0;
+                let mut read: u32 = 0;
+                // SAFETY: `shared.stdin` is the validated pipe `STD_INPUT_HANDLE`; `byte` and
+                // `read` are writable stack locals matching the 1-byte read length.
+                let ok = unsafe {
+                    ReadFile(
+                        shared.stdin,
+                        &raw mut byte,
+                        1,
+                        &raw mut read,
+                        ptr::null_mut(),
+                    )
+                };
+                let eof = ok == 0 || read != 1;
+                let value = if eof { RESULT_EOF } else { u16::from(byte) };
+                shared.result.store(value, Ordering::Release);
+                // SAFETY: `shared.byte_ready` is a valid owned event handle.
+                let signaled = unsafe { SetEvent(shared.byte_ready) };
+                if eof || signaled == 0 || shared.stop.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        }
+        // SAFETY: transfers the worker's single reference to `release`.
+        unsafe {
+            release(raw);
+        }
+        0
+    }
+
+    /// Drops one reference to `raw`, reclaiming the allocation and event handles on `1 -> 0`.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must originate from `Box::into_raw` with an active `Shared::refs` count owned by
+    /// the caller, and the caller must not access `raw` (or its handles) after this returns.
+    unsafe fn release(raw: *mut Shared) {
+        let prev = {
+            // SAFETY: caller holds one live reference; this borrow ends before `Box::from_raw`.
+            let shared = unsafe { &*raw };
+            shared.refs.fetch_sub(1, Ordering::AcqRel)
+        };
+        if prev != 1 {
+            return;
+        }
+        fence(Ordering::Acquire);
+        // SAFETY: `prev == 1` plus the acquire fence establishes exclusive ownership after all
+        // accesses by the peer thread have happened-before this point.
+        let owned = unsafe { Box::from_raw(raw) };
+        // SAFETY: `want_next` and `byte_ready` are owned event handles initialized in `spawn`
+        // and never closed elsewhere once `CreateThread` succeeds. `stdin` belongs to the
+        // process and is intentionally left open.
+        unsafe {
+            CloseHandle(owned.want_next);
+            CloseHandle(owned.byte_ready);
         }
     }
 
