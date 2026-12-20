@@ -276,26 +276,27 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
         }
         for (id, ev) in snapshots {
-            let (effects, loading_tab) = match app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&id) {
+            let (effects, cancel_tab) = match app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&id) {
                 Some(entry) => {
                     let prev_url = entry.phase.url().to_owned();
                     let eff = machine::step(&mut entry.phase, ev);
-                    let loading_tab = match &entry.phase {
-                        EmbedPhase::Loading { tab_id, .. } => Some(*tab_id),
-                        _ => None,
-                    };
-                    if loading_tab.is_some() || entry.phase.url() != prev_url {
+                    let url_changed = entry.phase.url() != prev_url;
+                    let is_loading = matches!(entry.phase, EmbedPhase::Loading { .. });
+                    let is_error = matches!(entry.phase, EmbedPhase::Error { .. });
+                    let invalidate = is_loading || url_changed || is_error;
+                    if is_loading || url_changed {
                         entry.synced_ready = false;
-                        entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
                     }
-                    if loading_tab.is_some() || matches!(entry.phase, EmbedPhase::Error { .. }) {
+                    if invalidate {
+                        entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
                         entry.pending_inbound.clear();
                     }
-                    (eff, loading_tab)
+                    let cancel_tab = if invalidate { entry.phase.tab_id() } else { None };
+                    (eff, cancel_tab)
                 }
                 None => (Vec::new(), None),
             };
-            if let Some(tab_id) = loading_tab {
+            if let Some(tab_id) = cancel_tab {
                 cancel_drain_for_tab(app, tab_id);
             }
             if !effects.is_empty() {
@@ -316,16 +317,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 .pending_cdp
                 .get(&req_id)
                 .is_some_and(|p| p.deadline.is_some_and(|d| d <= now));
-            let reply = match app.workspace_panes.browser.host.take_cdp_response(req_id) {
-                Some(r) => Some(r),
-                None if !sidecar_live => Some(Err(serde_json::json!({ "message": "Embedded web engine disconnected." }))),
+            let (reply, timed_out) = match app.workspace_panes.browser.host.take_cdp_response(req_id) {
+                Some(r) => (r, false),
+                None if !sidecar_live => {
+                    (Err(serde_json::json!({ "message": "Embedded web engine disconnected." })), false)
+                }
                 None if expired => {
                     app.workspace_panes.browser.host.cancel_cdp(req_id);
-                    Some(Err(serde_json::json!({ "message": "Embed script evaluation timed out." })))
+                    (Err(serde_json::json!({ "message": "Embed script evaluation timed out." })), true)
                 }
-                None => None,
+                None => continue,
             };
-            let Some(reply) = reply else { continue };
             let Some(pending) = app.kernel.slots.get_mut(&EMBEDS).pending_cdp.remove(&req_id) else {
                 continue;
             };
@@ -356,19 +358,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }
                 PendingEmbedCdpKind::DrainMessages(mode) => match super::bridge::decode_drained_messages(reply) {
                     BridgeReply::Messages(msgs) => {
-                        changed |= super::bridge::deliver_or_buffer_messages(app, &pending.embed_id, msgs);
+                        changed |= super::bridge::deliver_or_buffer_messages(
+                            app,
+                            &pending.embed_id,
+                            pending.tab_id,
+                            msgs,
+                        );
                     }
                     BridgeReply::Empty if mode == DrainMode::Cancelling => {
-                        if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
-                            let still_ready = sidecar_live
-                                && matches!(entry.phase, EmbedPhase::Ready { .. })
-                                && entry.synced_ready;
-                            entry.bridge_wait.step(if still_ready {
-                                BridgeWaitEvent::Synced
-                            } else {
-                                BridgeWaitEvent::Unsynced
-                            });
-                        }
+                        finish_cancelled_drain(app, &pending.embed_id, sidecar_live);
+                    }
+                    BridgeReply::Error
+                        if mode == DrainMode::Cancelling
+                            && (timed_out || !super::bridge::has_listener_for_embed(app, &pending.embed_id)) =>
+                    {
+                        finish_cancelled_drain(app, &pending.embed_id, sidecar_live);
                     }
                     BridgeReply::Empty | BridgeReply::Missing | BridgeReply::Error => {
                         if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(&pending.embed_id) {
@@ -410,6 +414,20 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
         }
         changed
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_cancelled_drain(app: &mut App, embed_id: &str, sidecar_live: bool) {
+    if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(embed_id) {
+        let still_ready = sidecar_live
+            && matches!(entry.phase, EmbedPhase::Ready { .. })
+            && entry.synced_ready;
+        entry.bridge_wait.step(if still_ready {
+            BridgeWaitEvent::Synced
+        } else {
+            BridgeWaitEvent::Unsynced
+        });
     }
 }
 

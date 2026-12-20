@@ -384,29 +384,44 @@ fn push_inbound(
     inbound.push((plugin_id.clone(), vm_id, embed_id.to_owned(), payload));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn has_listener_for_embed(host: &dyn EmbedsHost, embed_id: &str) -> bool {
+    let embeds = host.embeds();
+    embeds
+        .entries
+        .get(embed_id)
+        .is_some_and(|e| has_message_listener(host, embeds, &e.plugin_id, e.vm_id))
+}
+
 /// Queues decoded inbound messages for VM delivery when the owning plugin VM has an active
 /// `Embeds.Message` listener (flushing any previously buffered items first in FIFO order), or
 /// buffers them on the embed while unsubscribed so a reconnect does not lose in-flight messages.
+/// Drops stale replies whenever the embed is no longer synced `Ready` on the matching live tab.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn deliver_or_buffer_messages(
     host: &mut dyn EmbedsHost,
     embed_id: &str,
+    tab_id: u64,
     msgs: Vec<(usize, Data)>,
 ) -> bool {
     let subscribed = {
         let host_ref: &dyn EmbedsHost = host;
         let embeds = host_ref.embeds();
         let Some(entry) = embeds.entries.get(embed_id) else { return false };
+        if !matches!(entry.phase, EmbedPhase::Ready { tab_id: cur, .. } if cur == tab_id)
+            || !entry.synced_ready
+            || !host_ref.has_tab(tab_id)
+        {
+            return false;
+        }
         has_message_listener(host_ref, embeds, &entry.plugin_id, entry.vm_id)
     };
     let embeds = host.embeds_mut();
     let Some(entry) = embeds.entries.get_mut(embed_id) else { return false };
     entry.bridge_wait.step(BridgeWaitEvent::Messages);
     if !subscribed {
-        if matches!(entry.phase, EmbedPhase::Ready { .. }) {
-            for (len, payload) in msgs {
-                entry.pending_inbound.push(len, payload);
-            }
+        for (len, payload) in msgs {
+            entry.pending_inbound.push(len, payload);
         }
         return false;
     }

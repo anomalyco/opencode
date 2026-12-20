@@ -171,6 +171,7 @@ fn step_embed(
             Some(*tab_id)
         } else {
             if matches!(entry.phase, EmbedPhase::Error { .. }) {
+                entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
                 entry.pending_inbound.clear();
             }
             None
