@@ -60,20 +60,111 @@ impl ScriptOutputMeta<&str> {
 /// The non-empty script `Output` metadata placed after change `(msg, script, index)`. Builds the
 /// [`change_id`] lookup key into the reused `key_buf` (no per-change `format!`) and skips it
 /// entirely when no script places an `Output` row (`output_after` empty, the common case).
-fn output_at<'m, Id>(
-    output_after: &'m std::collections::HashMap<String, ScriptOutputMeta<Id>>,
+type ScriptChange<'a> = (&'a str, &'a str, usize, &'a ToolFileSummary, &'a ToolPayload);
+type OutputLookup<'a> = (&'a str, &'a ToolStatus, Option<usize>);
+
+struct StackedArgs<'a> {
+    probes: &'a [Call<'a>],
+    tag: (u8, u64),
+    last_in_card: bool,
+    diffs: &'a [usize],
+    list: &'a [ScriptChange<'a>],
+    deleted: &'a std::collections::BTreeSet<&'a str>,
+}
+
+mod ops {
+    use opencode_kit::model::ToolFileSummary;
+    use rune::El;
+
+    use super::{Call, Ctx, StackedArgs};
+    use crate::TimelineHost;
+    use crate::disclosure::Disclosures;
+    use crate::palette::Pal;
+
+    pub(super) trait ScriptOps: 'static {
+        fn is_expandable(&self, session: &str, msg: &str, file: &ToolFileSummary) -> bool;
+        fn expanded(&self) -> &Disclosures;
+        fn edit_default_open(&self) -> bool;
+        fn session_directory(&self, session: &str) -> Option<&str>;
+        fn script_file_version(&self, session: &str) -> u64;
+        fn is_shutting(&self, key: &str) -> bool;
+        fn cached_stacked_changes(&self, p: &Pal, cx: Ctx<'_>, args: &StackedArgs<'_>) -> El;
+        fn counts_row_summary(
+            &self,
+            p: &Pal,
+            cx: Ctx<'_>,
+            key: String,
+            file: &ToolFileSummary,
+            shape: super::super::files::RowShape,
+        ) -> El;
+        fn output_row_header(&self, p: &Pal, id: &str, lines: usize) -> El;
+        fn output_row_for_call(&self, p: &Pal, session: &str, c: &Call<'_>) -> El;
+    }
+
+    const _: Option<&dyn ScriptOps> = None;
+
+    impl<S: TimelineHost> ScriptOps for S {
+        fn is_expandable(&self, session: &str, msg: &str, file: &ToolFileSummary) -> bool {
+            super::is_expandable(self, session, msg, file)
+        }
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn edit_default_open(&self) -> bool {
+            <S as TimelineHost>::timeline_detail(self).expanded(crate::detail::Category::Edit)
+        }
+        fn session_directory(&self, session: &str) -> Option<&str> {
+            <S as TimelineHost>::session_directory(self, session)
+        }
+        fn script_file_version(&self, session: &str) -> u64 {
+            <S as TimelineHost>::script_file_version(self, session)
+        }
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn cached_stacked_changes(&self, p: &Pal, cx: Ctx<'_>, args: &StackedArgs<'_>) -> El {
+            super::super::cached_tag(self, p, cx, args.probes, args.tag, || {
+                let items: Vec<(Call, &str, &ToolFileSummary)> = args
+                    .diffs
+                    .iter()
+                    .zip(args.probes)
+                    .map(|(&i, probe)| (*probe, args.list[i].0, args.list[i].3))
+                    .collect();
+                super::super::files::stacked_script_changes(
+                    self, p, cx, &items, (true, args.last_in_card), args.deleted,
+                )
+            })
+        }
+        fn counts_row_summary(
+            &self,
+            p: &Pal,
+            cx: Ctx<'_>,
+            key: String,
+            file: &ToolFileSummary,
+            shape: super::super::files::RowShape,
+        ) -> El {
+            super::super::files::counts_row_summary(self, p, cx, key, file, shape)
+        }
+        fn output_row_header(&self, p: &Pal, id: &str, lines: usize) -> El {
+            super::super::execute::output_row_header::<S>(p, id, lines, false, true)
+        }
+        fn output_row_for_call(&self, p: &Pal, session: &str, c: &Call<'_>) -> El {
+            super::super::execute::output_row_for_call(self, p, session, c, true)
+        }
+    }
+}
+
+fn output_at<'m>(
+    has_outputs: bool,
+    output_for: &dyn Fn(&str) -> Option<OutputLookup<'m>>,
     key_buf: &mut String,
     msg: &str,
     script: &str,
     index: usize,
-) -> Option<&'m ScriptOutputMeta<Id>> {
-    if output_after.is_empty() {
+) -> Option<OutputLookup<'m>> {
+    if !has_outputs {
         return None;
     }
     key_buf.clear();
     // Writing into a `String` cannot fail.
     write!(key_buf, "{}", ChangeId(msg, script, index)).ok();
-    output_after.get(key_buf.as_str())
+    output_for(key_buf.as_str())
 }
 
 /// Between a patch group and whatever is beside it (`--timeline-gap-s`, `timeline-next.css`).
@@ -88,15 +179,16 @@ pub struct OutputPlacement<'a> {
 
 /// Splits `list` into stacked card blocks, breaking only after a change that places a non-empty
 /// script `Output` row below it.
-fn blocks<Id>(
-    list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
+fn blocks<'m>(
+    list: &[ScriptChange<'_>],
+    has_outputs: bool,
+    output_for: &dyn Fn(&str) -> Option<OutputLookup<'m>>,
 ) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let mut start = 0;
     let mut key_buf = String::new();
     for (i, &(msg, script, index, _, _)) in list.iter().enumerate() {
-        if output_at(output_after, &mut key_buf, msg, script, index).is_some() {
+        if output_at(has_outputs, output_for, &mut key_buf, msg, script, index).is_some() {
             out.push(start..i + 1);
             start = i + 1;
         }
@@ -113,12 +205,29 @@ fn blocks<Id>(
 /// and extracting `script_payload.file_patch(raw_index)` only when a file row opens or chains) and non-diff
 /// counts rows sorted to the bottom directly from [`ToolFileSummary`]; a non-empty script `Output`
 /// row splits blocks and sits `M - 2` below its block.
+#[inline]
 pub fn changes<S: TimelineHost, Id: AsRef<str>>(
     s: &S,
     p: &Pal,
     cx: Ctx,
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
     output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
+) -> El {
+    changes_inner(s, p, cx, list, !output_after.is_empty(), &|k| {
+        output_after
+            .get(k)
+            .map(|m| (m.script_id.as_ref(), &m.status, m.clean_lines))
+    })
+}
+
+#[inline(never)]
+fn changes_inner<'m>(
+    s: &dyn ops::ScriptOps,
+    p: &Pal,
+    cx: Ctx<'_>,
+    list: &[ScriptChange<'_>],
+    has_outputs: bool,
+    output_for: &dyn Fn(&str) -> Option<OutputLookup<'m>>,
 ) -> El {
     // A patchless deletion may render separately as a counts row. Use the final status
     // across the script, including changes after an Output row, for the file menu.
@@ -133,12 +242,12 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
     let mut key_buf = String::new();
-    for block in blocks(list, output_after) {
+    for block in blocks(list, has_outputs, output_for) {
         let first_change = list[block.start];
         let (last_msg, last_script, last_index, _, last_payload) = list[block.end - 1];
         let block_key = change_id(first_change.0, first_change.1, first_change.2);
         let (diffs, counts): (Vec<usize>, Vec<usize>) =
-            block.partition(|&i| is_expandable(s, cx.session, list[i].0, list[i].3));
+            block.partition(|&i| s.is_expandable(cx.session, list[i].0, list[i].3));
         let has_diffs = !diffs.is_empty();
         let mut card = with_prefixed_key("change-", &block_key, |k| col().key(k)).w_full();
         if has_diffs {
@@ -157,7 +266,7 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
             let last_in_card = counts.is_empty();
             let file_ver = if block_has_open_fallback_in(
                 s.expanded(),
-                s.timeline_detail().expanded(crate::detail::Category::Edit),
+                s.edit_default_open(),
                 s.session_directory(cx.session),
                 list,
                 &diffs,
@@ -169,14 +278,11 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
             let mut hash = rustc_hash::FxHasher::default();
             (file_ver, &deleted).hash(&mut hash);
             let tag = (u8::from(last_in_card), hash.finish());
-            let drawn = super::cached_tag(s, p, cx, &probes, tag, || {
-                let items: Vec<(Call, &str, &ToolFileSummary)> = diffs
-                    .iter()
-                    .zip(&probes)
-                    .map(|(&i, probe)| (*probe, list[i].0, list[i].3))
-                    .collect();
-                super::files::stacked_script_changes(s, p, cx, &items, (true, last_in_card), &deleted)
-            });
+            let drawn = s.cached_stacked_changes(
+                p,
+                cx,
+                &StackedArgs { probes: &probes, tag, last_in_card, diffs: &diffs, list, deleted: &deleted },
+            );
             card = card.child(with_prefixed_key("patch-", &ids[0], |k| col().key(k)).w_full().child(drawn));
         }
         let count_len = counts.len();
@@ -188,33 +294,21 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
                 last: ci + 1 == count_len,
                 overlap: has_diffs || ci > 0,
             };
-            card = card.child(super::files::counts_row_summary(
-                s,
-                p,
-                cx,
-                format!("change-{id}"),
-                file,
-                shape,
-            ));
+            card = card.child(s.counts_row_summary(p, cx, format!("change-{id}"), file, shape));
         }
         out = out.child(if has_above { card.mt(CARD_GAP) } else { card });
         has_above = true;
-        if let Some(meta) = output_at(
-            output_after,
-            &mut key_buf,
-            last_msg,
-            last_script,
-            last_index,
-        ) {
-            let script_id = meta.script_id.as_ref();
+        if let Some((script_id, status, clean_lines)) =
+            output_at(has_outputs, output_for, &mut key_buf, last_msg, last_script, last_index)
+        {
             let k = sub_key(script_id, "output");
             let open = s.expanded().contains(&k);
-            let shutting = crate::disclosure::is_shutting(s, &k);
-            let output_el = if !open && !shutting && let Some(lines) = meta.clean_lines {
-                super::execute::output_row_header::<S>(p, script_id, lines, false, true)
+            let shutting = s.is_shutting(&k);
+            let output_el = if !open && !shutting && let Some(lines) = clean_lines {
+                s.output_row_header(p, script_id, lines)
             } else {
-                let call = Call::from_payload(script_id, "execute", &meta.status, last_payload);
-                super::execute::output_row_for_call(s, p, cx.session, &call, true)
+                let call = Call::from_payload(script_id, "execute", status, last_payload);
+                s.output_row_for_call(p, cx.session, &call)
             };
             // `margin-top: calc(var(--timeline-gap-m) - var(--execute-line-trim))` (20 - 2 = 18 pt, `timeline-next.css:80`, `opencode#67434`).
             out = out.child(output_el.mt(crate::timeline::rhythm::M - 2.0));

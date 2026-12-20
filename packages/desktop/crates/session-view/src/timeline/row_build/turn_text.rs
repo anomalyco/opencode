@@ -65,57 +65,42 @@ impl RowSpec {
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
         let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
         let room = if streaming { self.stream_room(proj) } else { 0.0 };
-        self.text_row_shown(s, p, t, mi, part, shown_body, full_len, reveal, live, streaming, pt, footer_text(t, mi, part), room, body_scan, proof, None)
+        self.text_row_shown(s, p, t, TextRowShownArgs {
+            mi, part, shown_body, full_len, reveal, live, streaming, pt,
+            footer: footer_text(t, mi, part), room, body_scan, proof, resolved_chips: None,
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn text_row_shown<S: TimelineHost>(
-        &self,
-        s: &S,
-        p: &Pal,
-        t: &Transcript,
-        mi: usize,
-        part: usize,
-        shown_body: &str,
-        full_len: usize,
-        reveal: f32,
-        live: bool,
-        streaming: bool,
-        pt: f32,
-        footer: bool,
-        room: f32,
-        body_scan: Option<TextScan>,
-        proof: Option<model::TextAppendProof>,
-        resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
-    ) -> El {
+    #[inline(never)]
+    fn text_row_shown(&self, s: &dyn ops::TurnTextOps, p: &Pal, t: &Transcript, a: TextRowShownArgs<'_>) -> El {
+        let TextRowShownArgs { mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, room, body_scan, proof, resolved_chips } = a;
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
-        let stream_key = super::stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
+        let stream_key = s.for_text_part(StreamKeyArgs {
+            session: &t.session, message, part, row_key: &self.key,
+            displayed_len: shown_body.len(), full_len, streaming, proof,
+        });
         let facts = reply_facts(shown_body, stream_key.map(|k| k.epoch));
-        let media_skip = if !streaming && s.transcript_media() && ((body_scan.is_none_or(|sc| sc.has(FLAG_TICK)) && opencode_kit::path::mentions_inline_media(shown_body)) || s.reply_index(&t.session).is_some_and(|i| i.contains(message)))
+        let media_skip = if !streaming && s.transcript_media() && ((body_scan.is_none_or(|sc| sc.has(FLAG_TICK)) && opencode_kit::path::mentions_inline_media(shown_body)) || s.reply_index_contains(&t.session, message))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
-        let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, (message, part), prompt, body_scan, &media_skip, stream_key, resolved_chips);
-        // A late delimiter (or EOF) can replace prefix + tail with one document.
-        // Keep its parent stable and retire the old blocks in the same paint.
+        let (md_el, max_w, pl) = s.markdown_view_top(p, MarkdownTopArgs {
+            session: &t.session, row_key: &self.key, src: shown_body, reveal, streaming,
+            part: (message, part), prompt, scan: body_scan, media_skip: &media_skip,
+            stream_key, resolved_chips,
+        });
         let md_el = opencode_ui::virtual_key::with_prefixed_key(&self.key, "-markdown", |k| md_el.key(k))
             .child_exit(rune::Transition::none());
         let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
-            .or_else(|| streaming.then(|| crate::working::row_owner(s, &t.session, &self.key, message, part)).flatten());
-        // An open drawing grows, but the canonical layout may shrink. Release Rune's
-        // streaming height floor at the close, even before text.ended. The same live
-        // tail GrowTrack keeps its velocity and the row's landing callback.
-        let row = self.wrap_text(s, max_w, pl, streaming, landing, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
-        // Cards and diagrams keep their own edge.
+            .or_else(|| streaming.then(|| s.row_owner(&t.session, &self.key, message, part)).flatten());
+        let body_el = col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el);
+        let row = s.wrap_text(self, WrapTextArgs { max_w, pl, streaming, landing, el: body_el });
         let row = if streaming && facts.trim > 0.0 && !facts.release_floor
             && !s.reduced_motion() && !s.software_decorative_reduced()
         {
             row.adaptive_stream(room)
         } else { row };
-        // Keep md-tail and its reveal while the last ink lands, but tell the
-        // growth track it has the final target. Otherwise it still paces the
-        // last fraction of a line as if more text were coming.
         let final_target = !live && shown_body.len() == full_len;
         let row = if facts.release_floor || final_target { row.streaming(false) } else { row };
         match reply_hover(t, mi, part, live, footer) {
@@ -124,25 +109,21 @@ impl RowSpec {
         }
     }
 
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn memo_turn_text_row<S: TimelineHost>(
-        &self,
-        s: &S,
-        p: &Pal,
-        t: &Transcript,
-        proj: &Projection,
-        ctx: &TimelineRowCtx,
-        cx: &RowMemoContext<'_>,
-        shell: Option<RowShell<'_>>,
-        cache: Option<CacheWrite>,
+        &self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, ctx: &TimelineRowCtx,
+        cx: &RowMemoContext<'_>, shell: Option<RowShell<'_>>, cache: Option<CacheWrite>,
         (message, part, live, pt): (usize, usize, bool, f32),
     ) -> Option<El> {
-        let Message::Assistant(a) = &t.messages[message] else {
-            return None;
-        };
-        let Some(Part::Text { text: body }) = a.parts.get(part) else {
-            return None;
-        };
+        self.memo_turn_text_row_inner(s, p, t, MemoTextArgs { proj, ctx, cx, shell, cache, message, part, live, pt })
+    }
+
+    #[inline(never)]
+    fn memo_turn_text_row_inner(&self, s: &dyn ops::TurnTextOps, p: &Pal, t: &Transcript, a: MemoTextArgs<'_>) -> Option<El> {
+        let MemoTextArgs { proj, ctx, cx, shell, cache, message, part, live, pt } = a;
+        let Message::Assistant(a) = &t.messages[message] else { return None };
+        let Some(Part::Text { text: body }) = a.parts.get(part) else { return None };
         let fade = ctx.fade;
         let (paced, reveal) = s.line_hold().presentation(&t.session, &a.id, part, fade);
         let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, part);
@@ -166,13 +147,13 @@ impl RowSpec {
                 && body_scan.has(FLAG_FENCE)
                 && body.with_str(|b| scan_may_have_ui(body_scan, true, paced_slice.map_or(b, |n| &b[..n])))))
             && s.code_block_lang("ui");
-        let dw = if ui_on { crate::genui::width_for(s, Some(&t.session)).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width_for(s, Some(&t.session)).to_bits() } else { 0 };
+        let dw = if ui_on { s.genui_width(&t.session).to_bits() } else if body_scan.has(FLAG_MERMAID) { s.genui_diagram_width(&t.session).to_bits() } else { 0 };
         let line = (ctx.experiments_ver, paced);
         let has_fence = body_scan.has(FLAG_FENCE);
-        let copied = has_fence.then(|| crate::copied::stamp(s));
-        let wrap = has_fence.then(|| (ctx.wrap_code, s.code_wrap_row_info(&self.key).0));
+        let copied = has_fence.then(|| s.copied_stamp());
+        let wrap = has_fence.then(|| (ctx.wrap_code, s.code_wrap_row_stamp(&self.key)));
         let has_math = body_scan.has(FLAG_MATH);
-        super::hold_math_if(s, has_math);
+        s.hold_math_if(has_math);
         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
         let footer = ctx.last_text_part == Some((message, part));
         let room = if streaming { self.stream_room(proj) } else { 0.0 };
@@ -183,9 +164,7 @@ impl RowSpec {
         });
         let own = parts::has_reply_hover(t, message, part, live, footer).then(|| t.messages[message].id());
         let (chips, resolved_chips) = if body_scan.has(FLAG_SES) {
-            let (ver, resolved) = body.with_str(|b| {
-                crate::session_chips::resolve_with_version(s, paced_slice.map_or(b, |n| &b[..n]))
-            });
+            let (ver, resolved) = body.with_str(|b| s.resolve_chips(paced_slice.map_or(b, |n| &b[..n])));
             (Some(ver), Some(resolved))
         } else {
             (None, None)
@@ -193,8 +172,8 @@ impl RowSpec {
         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
         let videos = (!streaming && body_scan.has(FLAG_VIDEO))
             .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
-        let inline_media = (!streaming && s.transcript_media() && (body.may_have_inline_media() || s.reply_index(&t.session).is_some_and(|i| i.contains(t.messages[message].id()))))
-            .then(|| crate::media::turn::text_media_stamp(s, t, message, ctx.media_cfg, ctx.detail));
+        let inline_media = (!streaming && s.transcript_media() && (body.may_have_inline_media() || s.reply_index_contains(&t.session, t.messages[message].id())))
+            .then(|| s.text_media_stamp(t, message, ctx.media_cfg, ctx.detail));
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
@@ -213,22 +192,20 @@ impl RowSpec {
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
         if let Some(w) = cache && !streaming && !claiming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
             let turn_end = stamp_cache::turn_dep_end(t, message);
-            let dep_end = if turn_end != usize::MAX || inline_media.is_some() {
-                turn_end
-            } else {
-                message + 1
-            };
-            stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, dep_end, has_math, has_math, None, Box::new([]));
+            let dep_end = if turn_end != usize::MAX || inline_media.is_some() { turn_end } else { message + 1 };
+            s.store_cache(StoreTextArgs { t, r: self, proj, ctx, write: w, ver_hash, dep_end, has_math });
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
             let full = cached_full.unwrap_or_else(|| body.as_cow());
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
+            let shown_args = TextRowShownArgs {
+                mi: message, part, shown_body, full_len: body.len(), reveal, live, streaming, pt,
+                footer, room, body_scan: Some(body_scan), proof, resolved_chips,
+            };
             if has_math {
-                rune_kit::math::collect(&self.key, || {
-                    self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, room, Some(body_scan), proof, resolved_chips)
-                })
+                rune_kit::math::collect(&self.key, || self.text_row_shown(s, p, t, shown_args))
             } else {
-                self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, room, Some(body_scan), proof, resolved_chips)
+                self.text_row_shown(s, p, t, shown_args)
             }
         }))
     }
@@ -251,6 +228,124 @@ impl RowSpec {
                 _ => unreachable!(),
             },
             _ => unreachable!(),
+        }
+    }
+}
+
+struct TextRowShownArgs<'a> {
+    mi: usize, part: usize, shown_body: &'a str, full_len: usize, reveal: f32, live: bool,
+    streaming: bool, pt: f32, footer: bool, room: f32, body_scan: Option<TextScan>,
+    proof: Option<model::TextAppendProof>, resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
+}
+
+struct MemoTextArgs<'a> {
+    proj: &'a Projection, ctx: &'a TimelineRowCtx, cx: &'a RowMemoContext<'a>,
+    shell: Option<RowShell<'a>>, cache: Option<CacheWrite>,
+    message: usize, part: usize, live: bool, pt: f32,
+}
+
+struct StreamKeyArgs<'a> {
+    session: &'a str, message: &'a str, part: usize, row_key: &'a str,
+    displayed_len: usize, full_len: usize, streaming: bool, proof: Option<model::TextAppendProof>,
+}
+
+struct MarkdownTopArgs<'a> {
+    session: &'a str, row_key: &'a str, src: &'a str, reveal: f32, streaming: bool,
+    part: (&'a str, usize), prompt: Option<rune::Direction>, scan: Option<TextScan>,
+    media_skip: &'a [String], stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
+}
+
+struct WrapTextArgs {
+    max_w: f32, pl: f32, streaming: bool, landing: Option<crate::working::LandingOwner>, el: El,
+}
+
+struct StoreTextArgs<'a> {
+    t: &'a Transcript, r: &'a RowSpec, proj: &'a Projection, ctx: &'a TimelineRowCtx,
+    write: CacheWrite, ver_hash: u64, dep_end: usize, has_math: bool,
+}
+
+mod ops {
+    use opencode_kit::model::Transcript;
+    use rune::El;
+    use rune_kit::markdown::StreamSourceKey;
+    use super::{MarkdownTopArgs, RowSpec, StoreTextArgs, StreamKeyArgs, WrapTextArgs, markdown_view_top};
+    use crate::TimelineHost;
+    use crate::detail::Detail;
+    use crate::diagram::Diagrams;
+    use crate::images::MediaStore;
+    use crate::line_reveal::Hold;
+    use crate::palette::Pal;
+    use crate::session_chips::ResolvedChip;
+    use crate::working::{LandingOwner, Working};
+
+    pub(super) trait TurnTextOps: 'static {
+        fn for_text_part(&self, a: StreamKeyArgs<'_>) -> Option<StreamSourceKey>;
+        fn transcript_media(&self) -> bool;
+        fn reply_index_contains(&self, session: &str, msg: &str) -> bool;
+        fn knobs(&self) -> &rune_knobs::Knobs;
+        fn timeline_detail(&self) -> Detail;
+        fn markdown_view_top(&self, p: &Pal, a: MarkdownTopArgs<'_>) -> (El, f32, f32);
+        fn working_state(&self) -> &Working;
+        fn row_owner(&self, session: &str, row_key: &str, message: &str, part: usize) -> Option<LandingOwner>;
+        fn wrap_text(&self, spec: &RowSpec, a: WrapTextArgs) -> El;
+        fn reduced_motion(&self) -> bool;
+        fn software_decorative_reduced(&self) -> bool;
+        fn line_hold(&self) -> &Hold;
+        fn code_block_lang(&self, lang: &str) -> bool;
+        fn genui_width(&self, session: &str) -> f32;
+        fn genui_diagram_width(&self, session: &str) -> f32;
+        fn copied_stamp(&self) -> u64;
+        fn code_wrap_row_stamp(&self, row_key: &str) -> u64;
+        fn hold_math_if(&self, has_math: bool);
+        fn media_store(&self) -> &MediaStore;
+        fn session_directory(&self, session: &str) -> Option<&str>;
+        fn resolve_chips(&self, src: &str) -> (u64, Vec<ResolvedChip>);
+        fn code_links_version(&self, session: &str) -> u64;
+        fn text_media_stamp(&self, t: &Transcript, message: usize, media_cfg: u64, detail: Detail) -> u64;
+        fn diagrams(&self) -> &Diagrams;
+        fn store_cache(&self, a: StoreTextArgs<'_>);
+    }
+
+    const _: Option<&dyn TurnTextOps> = None;
+
+    impl<S: TimelineHost> TurnTextOps for S {
+        fn for_text_part(&self, a: StreamKeyArgs<'_>) -> Option<StreamSourceKey> {
+            super::super::stream_key::for_text_part(self, a.session, a.message, a.part, a.row_key, a.displayed_len, a.full_len, a.streaming, a.proof)
+        }
+        fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
+        fn reply_index_contains(&self, session: &str, msg: &str) -> bool {
+            <S as TimelineHost>::reply_index(self, session).is_some_and(|i| i.contains(msg))
+        }
+        fn knobs(&self) -> &rune_knobs::Knobs { <S as TimelineHost>::knobs(self) }
+        fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
+        fn markdown_view_top(&self, p: &Pal, a: MarkdownTopArgs<'_>) -> (El, f32, f32) {
+            markdown_view_top(self, p, a.session, a.row_key, a.src, a.reveal, a.streaming, a.part, a.prompt, a.scan, a.media_skip, a.stream_key, a.resolved_chips)
+        }
+        fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
+        fn row_owner(&self, session: &str, row_key: &str, message: &str, part: usize) -> Option<LandingOwner> {
+            crate::working::row_owner(self, session, row_key, message, part)
+        }
+        fn wrap_text(&self, spec: &RowSpec, a: WrapTextArgs) -> El { spec.wrap_text(self, a.max_w, a.pl, a.streaming, a.landing, a.el) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
+        fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
+        fn code_block_lang(&self, lang: &str) -> bool { <S as TimelineHost>::code_block_lang(self, lang) }
+        fn genui_width(&self, session: &str) -> f32 { crate::genui::width_for(self, Some(session)) }
+        fn genui_diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
+        fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn code_wrap_row_stamp(&self, row_key: &str) -> u64 { <S as TimelineHost>::code_wrap_row_info(self, row_key).0 }
+        fn hold_math_if(&self, has_math: bool) { super::super::hold_math_if(self, has_math); }
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn session_directory(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_directory(self, session) }
+        fn resolve_chips(&self, src: &str) -> (u64, Vec<ResolvedChip>) { crate::session_chips::resolve_with_version(self, src) }
+        fn code_links_version(&self, session: &str) -> u64 { <S as TimelineHost>::code_links_version(self, session) }
+        fn text_media_stamp(&self, t: &Transcript, message: usize, media_cfg: u64, detail: Detail) -> u64 {
+            crate::media::turn::text_media_stamp(self, t, message, media_cfg, detail)
+        }
+        fn diagrams(&self) -> &Diagrams { <S as TimelineHost>::diagrams(self) }
+        fn store_cache(&self, a: StoreTextArgs<'_>) {
+            super::super::super::stamp_cache::store(self, a.t, a.r, a.proj, a.ctx, a.write, a.ver_hash, a.dep_end, a.has_math, a.has_math, None, Box::new([]));
         }
     }
 }

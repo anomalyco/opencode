@@ -616,6 +616,71 @@ pub(crate) fn find_split(src: &str, stream_key: Option<StreamSourceKey>) -> Opti
 
 /// Attempts to render a streaming Markdown reply as a memoized settled prefix plus an active
 /// trailing block. Returns `None` whenever single-pass rendering is required.
+type MdMedia = crate::images::markdown::MdMedia;
+
+struct TrySplitArgs<'a> {
+    session: &'a str, row_key: &'a str, src: &'a str, fade: f32, animate: bool,
+    message: Option<&'a str>, prompt: Option<rune::Direction>, scan: Option<TextScan>,
+    tips: &'a [(String, String)], stream_key: Option<StreamSourceKey>,
+    style: &'a rune_kit::MarkdownStyle, bool_code_ov: bool, row_max_w: f32, row_pl: f32,
+    get_msg_rc: &'a dyn Fn() -> Option<Rc<str>>, make_media: &'a dyn Fn() -> Option<MdMedia>,
+}
+
+struct SplitRenderArgs<'a> {
+    src: &'a str, fade: f32, streaming: bool, animate: bool, style: rune_kit::MarkdownStyle,
+    copied: Rc<[String]>, get_msg_rc: &'a dyn Fn() -> Option<Rc<str>>,
+    make_media: &'a dyn Fn() -> Option<MdMedia>, tips: &'a [(String, String)],
+    dir: Option<rune::Direction>, wrap: CodeWrap, hints: Option<MarkdownHints>,
+    stream_key: Option<StreamSourceKey>, split_opts: SplitMarkdownOpts,
+}
+
+mod ops {
+    use std::rc::Rc;
+    use rune::El;
+    use super::{CodeWrap, SplitRenderArgs};
+    use crate::TimelineHost;
+    use crate::images::MediaStore;
+    use crate::palette::Pal;
+
+    pub(super) trait SplitOps: 'static {
+        fn has_rewrite_markdown(&self, src: &str) -> bool;
+        fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool;
+        fn copied_shared(&self) -> Rc<[String]>;
+        fn copied_stamp(&self) -> u64;
+        fn column_frame_key(&self, session: &str) -> Option<Rc<str>>;
+        fn media_store(&self) -> &MediaStore;
+        fn reply_link_help_version(&self) -> Option<u64>;
+        fn wrap_code_blocks(&self) -> bool;
+        fn code_wrap_row_stamp(&self, row_key: &str) -> u64;
+        fn session_directory(&self, session: &str) -> Option<&str>;
+        fn code_wrap(&self, row_key: &str) -> CodeWrap;
+        fn render_split(&self, p: &Pal, a: SplitRenderArgs<'_>) -> El;
+    }
+
+    const _: Option<&dyn SplitOps> = None;
+
+    impl<S: TimelineHost> SplitOps for S {
+        fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
+        fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool { !S::code_block_actions(p, lang, "").is_empty() }
+        fn copied_shared(&self) -> Rc<[String]> { crate::copied::shared(self) }
+        fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn column_frame_key(&self, session: &str) -> Option<Rc<str>> { crate::genui::column_frame_key_for(self, Some(session)) }
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
+        fn wrap_code_blocks(&self) -> bool { <S as TimelineHost>::wrap_code_blocks(self) }
+        fn code_wrap_row_stamp(&self, row_key: &str) -> u64 { <S as TimelineHost>::code_wrap_row_info(self, row_key).0 }
+        fn session_directory(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_directory(self, session) }
+        fn code_wrap(&self, row_key: &str) -> CodeWrap { CodeWrap::of(self, row_key) }
+        fn render_split(&self, p: &Pal, a: SplitRenderArgs<'_>) -> El {
+            crate::style::markdown_styled_wrap_split::<S>(
+                p, a.src, a.fade, a.streaming, a.animate, a.style, &[], a.copied, a.get_msg_rc,
+                a.make_media, a.tips, a.dir, None, a.wrap, a.hints, a.stream_key, a.split_opts,
+            )
+        }
+    }
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_render_split<S: TimelineHost>(
     s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32,
@@ -623,18 +688,23 @@ pub(super) fn try_render_split<S: TimelineHost>(
     prompt: Option<rune::Direction>, scan: Option<TextScan>, tips: &[(String, String)],
     stream_key: Option<StreamSourceKey>, style: &rune_kit::MarkdownStyle, bool_code_ov: bool,
     row_max_w: f32, row_pl: f32, get_msg_rc: &impl Fn() -> Option<Rc<str>>,
-    make_media: &impl Fn() -> Option<crate::images::markdown::MdMedia>,
+    make_media: &impl Fn() -> Option<MdMedia>,
 ) -> Option<El> {
-    // Rune derives FenceId.offset from the start of the supplied document. Moving a
-    // diagram from md-tail to md-prefix and then the full body would change both
-    // that offset and its scroll parent. Let Rune memoize the original blocks instead.
-    // Bail upfront only on display math; when only `FLAG_MATH` is set (for example `$` or `\(`
-    // inside a fenced code block, or the word `math`/`latex` next to a plain fence), run the line
-    // scanner with `MathGuard::Any` so fenced code stays split while `$`/`\(` outside fences still
-    // fall back to single-pass and keep `rune_kit::math::collect` intact.
+    try_render_split_inner(s, p, TrySplitArgs {
+        session, row_key, src, fade, animate, message, prompt, scan, tips, stream_key, style,
+        bool_code_ov, row_max_w, row_pl, get_msg_rc, make_media,
+    })
+}
+
+#[inline(never)]
+fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -> Option<El> {
+    let TrySplitArgs {
+        session, row_key, src, fade, animate, message, prompt, scan, tips, stream_key, style,
+        bool_code_ov, row_max_w, row_pl, get_msg_rc, make_media,
+    } = a;
     if scan.is_some_and(|sc| sc.has(FLAG_DISPLAY_MATH) || sc.has(super::row_height::FLAG_MERMAID))
         || (scan.is_none() && crate::style::may_have_mermaid_diagram(src))
-        || S::rewrite_markdown(src).is_some()
+        || s.has_rewrite_markdown(src)
     { return None; }
     let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
     let math_guard = if scan.is_none_or(|sc| sc.has(FLAG_MATH)) { MathGuard::Any } else { MathGuard::None };
@@ -643,16 +713,16 @@ pub(super) fn try_render_split<S: TimelineHost>(
         reply.split.find(src, math_guard)
     })?;
     if info.settled_hints.has_img && info.tail_hints.has_img { return None; }
-    if info.settled_fences > 0 && (!S::code_block_actions(p, None, "").is_empty()
-        || info.settled_langs().any(|lang| !S::code_block_actions(p, lang, "").is_empty()))
+    if info.settled_fences > 0 && (s.has_code_block_actions(p, None)
+        || info.settled_langs().any(|lang| s.has_code_block_actions(p, lang)))
     { return None; }
 
-    let copied = crate::copied::shared(s);
+    let copied = s.copied_shared();
     let settled = &src[..info.split];
     let tail = &src[info.split..];
     let prefix_sk = prefix_stream_key(stream_key, src.len(), settled.len());
     let heading_offset = reply_heading_offset_split_keyed(settled, tail, prefix_sk);
-    let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key_for(s, Some(session))).flatten();
+    let overflow_frame = bool_code_ov.then(|| s.column_frame_key(session)).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
         (Rc::as_ptr(&s.media_store().markdown).addr(), row_key).hash(&mut h);
@@ -665,14 +735,14 @@ pub(super) fn try_render_split<S: TimelineHost>(
             opencode_i18n::locale().id(), crate::scroller::device_scale().to_bits(),
             (crate::style::hover_none(), animate),
             (row_max_w.to_bits(), row_pl.to_bits(), bool_code_ov, crate::style::content_w().to_bits(), overflow_frame.as_deref()),
-            (prompt, message, session, row_key, tips, S::reply_link_help_version(), heading_offset),
+            (prompt, message, session, row_key, tips, s.reply_link_help_version(), heading_offset),
         ).hash(&mut h);
         match stream_key {
             Some(k) if k.len == src.len() => (1u8, k.source_id, k.epoch, info.split).hash(&mut h),
             _ => (0u8, settled).hash(&mut h),
         }
         if info.settled_fences > 0 {
-            (crate::copied::stamp(s), s.wrap_code_blocks(), s.code_wrap_row_info(row_key).0,
+            (s.copied_stamp(), s.wrap_code_blocks(), s.code_wrap_row_stamp(row_key),
                 rune_kit::syntax::web_ready_generation(), (!bool_code_ov).then_some(style)).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
@@ -684,27 +754,27 @@ pub(super) fn try_render_split<S: TimelineHost>(
 
     let prefix_el = with_prefixed_key(row_key, "-md-prefix", |prefix_key| {
         rune::memo(prefix_key, prefix_ver, || {
-            let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
-            crate::style::markdown_styled_wrap_split::<S>(
-                p, settled, 0.0, false, animate, style.clone(), &[], Rc::clone(&copied), get_msg_rc,
-                make_media, tips, prompt, None, wrap, Some(info.settled_hints), prefix_sk,
-                SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset, windowed: false },
-            ).key(prefix_key)
+            let wrap = s.code_wrap(row_key).with_overflow_frame(overflow_frame.clone());
+            s.render_split(p, SplitRenderArgs {
+                src: settled, fade: 0.0, streaming: false, animate, style: style.clone(),
+                copied: Rc::clone(&copied), get_msg_rc, make_media, tips, dir: prompt, wrap,
+                hints: Some(info.settled_hints), stream_key: prefix_sk,
+                split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset, windowed: false },
+            }).key(prefix_key)
         })
     });
 
-    // Derive a tail-scoped verified `StreamSourceKey` sharing `source_id` so `VerifiedCache`
-    // reuses a single slot per streaming row and resets cleanly via `EpochMismatch` when `split` advances.
     let tail_stream_key = stream_key.filter(|k| k.len == src.len()).map(|k| {
         let mixed_epoch = k.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (info.split as u64);
         StreamSourceKey::new(k.source_id, mixed_epoch, tail.len())
     });
-    let tail_wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame);
-    let tail_el = crate::style::markdown_styled_wrap_split::<S>(
-        p, tail, fade, true, animate, style.clone(), &[], copied, get_msg_rc, make_media, tips,
-        info.tail_dir.or(prompt), None, tail_wrap, Some(info.tail_hints), tail_stream_key,
-        SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, heading_level_offset: heading_offset, windowed: false },
-    ).key("md-tail");
+    let tail_wrap = s.code_wrap(row_key).with_overflow_frame(overflow_frame);
+    let tail_el = s.render_split(p, SplitRenderArgs {
+        src: tail, fade, streaming: true, animate, style: style.clone(), copied, get_msg_rc,
+        make_media, tips, dir: info.tail_dir.or(prompt), wrap: tail_wrap,
+        hints: Some(info.tail_hints), stream_key: tail_stream_key,
+        split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, heading_level_offset: heading_offset, windowed: false },
+    }).key("md-tail");
     let tail_el = if info.seam_mt > 0.0 { tail_el.mt(info.seam_mt) } else { tail_el };
     Some(col().w_full().child(prefix_el).child(tail_el))
 }
