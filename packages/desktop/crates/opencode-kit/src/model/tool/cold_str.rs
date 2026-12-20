@@ -200,8 +200,10 @@ fn utf8_prefix(out: Vec<u8>) -> Option<String> {
         Err(e) => {
             // Trailing partial UTF-8 codepoint (1..=3 B) is expected when stopping at `max_bytes`;
             // any interior invalid byte indicates stream corruption.
-            debug_assert!(e.utf8_error().error_len().is_none(), "ColdStr prefix UTF-8 corruption");
-            let valid = e.utf8_error().valid_up_to();
+            let err = e.utf8_error();
+            debug_assert!(err.error_len().is_none(), "ColdStr prefix UTF-8 corruption");
+            if err.error_len().is_some() { return None; }
+            let valid = err.valid_up_to();
             let mut bytes = e.into_bytes();
             bytes.truncate(valid);
             String::from_utf8(bytes).ok()
@@ -215,6 +217,7 @@ fn utf8_prefix_str(bytes: &[u8]) -> Option<&str> {
         Ok(s) => Some(s),
         Err(e) => {
             debug_assert!(e.error_len().is_none(), "ColdStr prefix UTF-8 corruption");
+            if e.error_len().is_some() { return None; }
             std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
         }
     }
@@ -252,7 +255,8 @@ fn decompress_prefix_with_buf(
             return None;
         }
     }
-    Some(out.len())
+    // Callers invoke this only when `max_bytes < raw_len`; a shorter frame indicates corruption.
+    (out.len() == max_bytes).then_some(max_bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
