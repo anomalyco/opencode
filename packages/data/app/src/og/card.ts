@@ -113,13 +113,20 @@ function compareCard(card: Extract<OgCard, { kind: "compare" }>, sprite: string)
     row(el("div", { fontSize: 28, color: colors.faint, letterSpacing: 2 }, "COMPARE"), brand()),
     el(
       "div",
-      { display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: compareNameGap },
+      // As tall as the avatars, so a name on two lines grows above and below it and the list never moves.
+      {
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        height: 48,
+        marginTop: compareNameGap,
+      },
       compareName(first, size, colors.first, "left", sprite),
       compareName(second, size, colors.second, "right", sprite),
     ),
     el(
       "div",
-      { display: "flex", flexDirection: "column", flexGrow: 1, justifyContent: "flex-end", gap: 6 },
+      { display: "flex", flexDirection: "column", marginTop: compareListGap, gap: 6 },
       ...(ranked ? [compareRow("RANK", first.rank!, second.rank!, (value) => `#${value}`, "lower")] : []),
       ...(first.tokens > 0 || second.tokens > 0
         ? [compareRow("TOKENS", first.tokens, second.tokens, formatTokens, "higher")]
@@ -132,6 +139,9 @@ function compareCard(card: Extract<OgCard, { kind: "compare" }>, sprite: string)
 
 // The names' row starts as far below the header as the model card's title does.
 const compareNameGap = 77
+// The list hangs from the names' row, so a card with fewer rows ends higher instead of leaving a gap above them. Four
+// rows end at the frame's bottom inset.
+const compareListGap = 37
 const compareNameWidth = 412
 const compareBarWidth = 280
 
