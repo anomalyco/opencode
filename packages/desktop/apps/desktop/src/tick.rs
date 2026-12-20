@@ -261,10 +261,8 @@ pub(crate) fn note_bg_server_stream_backlog(s: &mut App, tx: &mut Tx) {
     step_bg_cadence(ensure_tick_frame(s), event, tx);
 }
 
-fn select_poll_cadence(s: &mut App, now: f64, tx: &mut Tx) -> (PollCadenceDecision, CadencePreSnap) {
+fn select_poll_cadence(s: &App, tf: &TickFrame, now: f64, tx: &mut Tx) -> (PollCadenceDecision, CadencePreSnap) {
     let (throttle, dragging) = (can_throttle(s), is_resize_dragging(s));
-    ensure_tick_frame(s);
-    let tf = s.kernel.slots.untracked(&TICK_FRAME);
     let bg = tf.bg_srv_cadence.get();
     let bseq = tf.host_inbox_mail_seq.load(Ordering::Acquire);
     let pseq = tf.parked_wake_seq.load(Ordering::Acquire);
@@ -282,11 +280,9 @@ pub(crate) fn record_line_reveal_poll_stamp(s: &mut App, tx: &Tx) {
 }
 
 fn finish_poll_cadence(
-    s: &mut App, now: f64, decision: PollCadenceDecision, pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
+    s: &App, tf: &TickFrame, now: f64, decision: PollCadenceDecision, pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
 ) {
     let throttle = can_throttle(s);
-    ensure_tick_frame(s);
-    let tf = s.kernel.slots.untracked(&TICK_FRAME);
     let bg = tf.bg_srv_cadence.get();
     let bseq = tf.host_inbox_mail_seq.load(Ordering::Acquire);
     let pseq = tf.parked_wake_seq.load(Ordering::Acquire);
@@ -294,10 +290,10 @@ fn finish_poll_cadence(
     if crate::notifications::has_ready_wait(s) { tf.cadence.request_full_recheck(now, tx); }
 }
 
-fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan {
+fn take_skip_plan(tf: &TickFrame, scheduler: &LifecycleScheduler<App>) -> SkipPlan {
     let schedule_id = scheduler.schedule_id();
     let count = scheduler.system_count();
-    if let Some(plan) = ensure_tick_frame(s).skip_plan.take()
+    if let Some(plan) = tf.skip_plan.take()
         && plan.schedule_id == schedule_id
         && plan.flags.len() == count
     {
@@ -314,10 +310,10 @@ fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan 
     SkipPlan { schedule_id, flags: flags.into_boxed_slice(), fast_exit_ok }
 }
 
-fn take_span_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SpanPlan {
+fn take_span_plan(tf: &TickFrame, scheduler: &LifecycleScheduler<App>) -> SpanPlan {
     let schedule_id = scheduler.schedule_id();
     let count = scheduler.system_count();
-    if let Some(plan) = ensure_tick_frame(s).span_plan.take()
+    if let Some(plan) = tf.span_plan.take()
         && plan.schedule_id == schedule_id
         && plan.entries.len() == count
     {
@@ -620,39 +616,45 @@ pub(crate) fn poll_submit(s: &mut App, tx: &mut Tx) -> bool {
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "frame-profile")]
     let _profile = crate::tab_profile::scope("poll");
-    if let Some(hit) = s.kernel.slots.try_untracked(&TICK_FRAME).and_then(|tf| {
-        try_fast_exit(s, now, tx, &tf.fast_exit, &tf.parked_wake_seq, &tf.host_inbox_mail_seq, &tf.cadence)
-    }) {
-        *s.clock = now; *s.now_ms = hit.now_ms; session_view::scroller::set_device_scale(hit.device_scale);
-        return hit.redraw;
-    }
+    let pre_init = if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
+        if let Some(hit) = try_fast_exit(s, now, tx, &tf.fast_exit, &tf.parked_wake_seq, &tf.host_inbox_mail_seq, &tf.cadence) {
+            *s.clock = now; *s.now_ms = hit.now_ms; session_view::scroller::set_device_scale(hit.device_scale);
+            return hit.redraw;
+        }
+        Some(tf.preamble.get())
+    } else {
+        None
+    };
     let spans = crate::shell::perf::active_span_handle(s);
     let mut batch = spans.as_ref().map(SpanBatch::new);
     if let Some(b) = batch.as_mut() {
         b.begin_poll(crate::shell::perf::spans::POLL_INGEST_OTHER);
     }
-    let second_ticked = {
-        let mut pre = ensure_tick_frame(s).preamble.get();
+    let (pre_cache, second_ticked) = {
+        let mut pre = pre_init.unwrap_or_else(|| ensure_tick_frame(s).preamble.get());
         let ticked = if wakers_current(pre, s) { sync_preamble(&mut pre, s, now, tx) }
         else { let tf = s.kernel.slots.untracked(&TICK_FRAME); let (p, b) = (Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq)); run_preamble(&mut pre, s, now, tx, &p, &b) };
-        s.kernel.slots.untracked(&TICK_FRAME).preamble.set(pre);
-        ticked
+        (pre, ticked)
     };
-    let (decision, pre) = select_poll_cadence(s, now, tx);
+    let scheduler = s.kernel.scheduler.clone();
+    let (decision, pre, skip_plan, span_plan) = {
+        let tf = s.kernel.slots.untracked(&TICK_FRAME);
+        tf.preamble.set(pre_cache);
+        let (decision, pre) = select_poll_cadence(s, tf, now, tx);
+        let skip_plan = (decision.skip_mask != 0).then(|| take_skip_plan(tf, &scheduler));
+        let span_plan = if batch.is_some() { Some(take_span_plan(tf, &scheduler)) } else { drop(tf.span_plan.take()); None };
+        (decision, pre, skip_plan, span_plan)
+    };
     let poll_mode_guard =
         PollModeGuard::enter(decision.mode, decision.interactive_frame, decision.scroll_or_drag);
-    let skip_mask = decision.skip_mask;
-    let mut active_skip_mask = skip_mask;
-    let scheduler = s.kernel.scheduler.clone();
+    let mut active_skip_mask = decision.skip_mask;
     #[inline]
     fn is_skipped(s: &App, plan: Option<&SkipPlan>, idx: usize, mask: u64) -> bool {
         plan.and_then(|sp| sp.flags.get(idx))
             .is_some_and(|&f| crate::shell::tick_cadence::should_skip_system(s, f, mask))
     }
     incoming::begin_frame_slice(s, now);
-    let skip_plan = (skip_mask != 0).then(|| take_skip_plan(s, &scheduler));
-    let (app_changed, perf_changed) = if let Some(b) = batch.as_mut() {
-        let span_plan = take_span_plan(s, &scheduler);
+    let (app_changed, perf_changed, restore_span) = if let (Some(b), Some(span_plan)) = (batch.as_mut(), span_plan) {
         b.finish_section("poll.cadence");
         let app_changed = scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
             if is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) {
@@ -670,12 +672,9 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             changed
         });
         let perf_changed = run_poll_tail_profiled(b, s, tx, app_changed);
-        if spans.as_ref().is_some_and(HostSpanHandle::is_enabled) {
-            ensure_tick_frame(s).span_plan.set(Some(span_plan));
-        }
-        (app_changed, perf_changed)
+        let restore = spans.as_ref().is_some_and(HostSpanHandle::is_enabled).then_some(span_plan);
+        (app_changed, perf_changed, restore)
     } else {
-        drop(ensure_tick_frame(s).span_plan.take());
         let app_changed = if skip_plan.is_some() {
             scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
                 if is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) { return false; }
@@ -693,29 +692,31 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 changed
             })
         };
-        (app_changed, run_poll_tail(s, tx, app_changed))
+        (app_changed, run_poll_tail(s, tx, app_changed), None)
     };
     // Run outside quiet-scroll `skip_mask` (O(1) when `mounted == 0`) without short-circuiting
     // so sticky-fade crossings never wait on `SKIP_TIMELINE_QUIET` (80 ms) or get skipped when
     // another system already set `app_changed = true`.
     let app_changed = app_changed | crate::view::pose::poll_timeline(s, now, tx);
     let fast_exit_ok = skip_plan.as_ref().is_some_and(|sp| sp.fast_exit_ok);
-    if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
+    let tf = s.kernel.slots.untracked(&TICK_FRAME);
+    if let Some(sp) = skip_plan { tf.skip_plan.set(Some(sp)); }
+    if let Some(sp) = restore_span { tf.span_plan.set(Some(sp)); }
     drop(poll_mode_guard);
     let tail_span = crate::shell::perf::spans::POLL_PERSIST_TAIL;
     if let Some(b) = batch.as_mut() {
         b.run_regular(tail_span, "poll.cadence_finish", || {
-            finish_poll_cadence(s, now, decision, pre, app_changed, tx);
+            finish_poll_cadence(s, tf, now, decision, pre, app_changed, tx);
         });
     } else {
-        finish_poll_cadence(s, now, decision, pre, app_changed, tx);
+        finish_poll_cadence(s, tf, now, decision, pre, app_changed, tx);
     }
     if app_changed || second_ticked {
         if let Some(b) = batch.as_mut() { b.finish(); }
         return true;
     }
     if !perf_changed {
-        if fast_exit_ok && let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
+        if fast_exit_ok {
             let (pseq, bseq) = (tf.parked_wake_seq.load(Ordering::Acquire), tf.host_inbox_mail_seq.load(Ordering::Acquire));
             tf.fast_exit.set(try_certify_fast_exit(s, now, tx, tf.preamble.get(), &tf.cadence, pseq, bseq));
         }
