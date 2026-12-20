@@ -82,7 +82,7 @@ pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -
 }
 
 /// Pierre's row height (`--diffs-line-height`).
-const ROW: f32 = 24.0;
+pub(super) const ROW: f32 = 24.0;
 /// Pierre's tab size (`--diffs-tab-size`).
 const TAB: &str = "  ";
 
