@@ -27,9 +27,11 @@ use super::text_rendering::Rendering;
 use crate::{App, Route, Source};
 
 /// Cross-feature knob groups appended after `knobs::BASE_GROUPS` in canonical panel order.
+#[cfg(feature = "knobs")]
 pub(super) const EXTRA_KNOB_GROUPS: &[Group] = &[crate::view::tab_preview::TAB_PREVIEW_KNOBS];
 
 /// Cross-feature knob names excluded from `rune.dev` persistence.
+#[cfg(feature = "knobs")]
 pub(super) const NON_PERSISTED_KNOBS: &[&str] =
     &[crate::view::tab_preview::TAB_PREVIEW_SURFACE.name];
 
@@ -96,11 +98,17 @@ impl AppearanceHost for App {
         &mut self.settings
     }
 
+    #[cfg(feature = "knobs")]
     fn settings_stamp(&self) -> (u64, u64) {
         (
             Tracked::id(&self.settings),
             Tracked::version(&self.settings),
         )
+    }
+
+    #[cfg(not(feature = "knobs"))]
+    fn settings_stamp(&self) -> (u64, u64) {
+        (0, 0)
     }
 
     fn change_settings_dyn(&mut self, edit: &mut dyn FnMut(&mut Settings)) {
@@ -124,6 +132,7 @@ impl AppearanceHost for App {
         &mut self.diag.knobs
     }
 
+    #[cfg(feature = "knobs")]
     fn knobs_stamp(&self) -> (u64, u64) {
         (
             Tracked::id(&self.diag.knobs),
@@ -131,18 +140,37 @@ impl AppearanceHost for App {
         )
     }
 
+    #[cfg(not(feature = "knobs"))]
+    fn knobs_stamp(&self) -> (u64, u64) {
+        (0, 0)
+    }
+
+    #[cfg(feature = "knobs")]
     fn saved_knobs_untracked(&self) -> &SavedKnobs {
         self.kernel.slots.untracked(&SAVED_KNOBS)
+    }
+
+    #[cfg(not(feature = "knobs"))]
+    fn saved_knobs_untracked(&self) -> &SavedKnobs {
+        const EMPTY: SavedKnobs = SavedKnobs;
+        &EMPTY
     }
 
     fn saved_knobs_mut(&mut self) -> &mut SavedKnobs {
         self.kernel.slots.get_mut(&SAVED_KNOBS)
     }
 
+    #[cfg(feature = "knobs")]
     fn preference_visible(&self, row: &'static PreferenceRow) -> bool {
         row.is_visible(self)
     }
 
+    #[cfg(not(feature = "knobs"))]
+    fn preference_visible(&self, _row: &'static PreferenceRow) -> bool {
+        false
+    }
+
+    #[cfg(feature = "knobs")]
     fn write_preference_switch(&mut self, write: SwitchWrite, on: bool, tx: &mut Tx) {
         match write {
             SwitchWrite::Setting(f) => App::change_settings(self, |x| f(x, on)),
@@ -151,9 +179,18 @@ impl AppearanceHost for App {
         }
     }
 
+    #[cfg(not(feature = "knobs"))]
+    fn write_preference_switch(&mut self, _write: SwitchWrite, _on: bool, _tx: &mut Tx) {}
+
+    #[cfg(feature = "knobs")]
     fn ime_composing(&self) -> bool {
         (self.composer.focused && self.composer.is_composing())
             || (self.search.focused && self.search.is_composing())
+    }
+
+    #[cfg(not(feature = "knobs"))]
+    fn ime_composing(&self) -> bool {
+        false
     }
 
     #[cfg(any(
@@ -180,17 +217,31 @@ impl AppearanceHost for App {
         None
     }
 
+    #[cfg(feature = "knobs")]
     fn dev_storage_json(&self, key: &str) -> Option<Value> {
         crate::storage::json(crate::storage::DEV, key)
     }
 
+    #[cfg(not(feature = "knobs"))]
+    fn dev_storage_json(&self, _key: &str) -> Option<Value> {
+        None
+    }
+
+    #[cfg(feature = "knobs")]
     fn dev_storage_set_json_owned(&self, key: &str, value: Value) {
         crate::storage::set_json_owned(crate::storage::DEV, key, value);
     }
 
+    #[cfg(not(feature = "knobs"))]
+    fn dev_storage_set_json_owned(&self, _key: &str, _value: Value) {}
+
+    #[cfg(feature = "knobs")]
     fn dev_storage_delete(&self, key: &str) {
         crate::storage::delete(crate::storage::DEV, key);
     }
+
+    #[cfg(not(feature = "knobs"))]
+    fn dev_storage_delete(&self, _key: &str) {}
 
     fn motion(&self) -> &Motion {
         &self.appearance_state.motion
@@ -526,56 +577,69 @@ pub fn text_rendering_poll(s: &mut App, tx: &mut Tx) {
     super::text_rendering::poll_host(s, tx);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_time_scale(s: &App) -> f32 {
     super::knobs::time_scale_host(s)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_pull_settings(s: &mut App) -> bool {
     super::knobs::pull_settings_host(s)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_reseed_mirrors(s: &mut App) -> bool {
     super::knobs::reseed_mirrors_host(s)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_sync(s: &mut App, tx: &mut Tx) -> bool {
     super::knobs::sync_host(s, tx)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_restore(s: &mut App) {
     super::knobs::restore_host(s);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_mark_synced(s: &App) {
     super::knobs::mark_synced_host(s);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_persist(s: &App) {
     super::knobs::persist_host(s);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_apply_preset(s: &mut App, name: &str) {
     super::knobs::apply_preset_host(s, name);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_apply_arg(s: &mut App, pair: &str) {
     super::knobs::apply_arg_host(s, pair);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_toggle(s: &mut App, tx: &mut Tx) -> bool {
     super::knobs::toggle_host(s, tx)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_open_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     super::knobs::open_key_host(s, ev, tx)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     super::knobs::key_host(s, ev, tx)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_layer(s: &App, dark: bool) -> El {
-    if !cfg!(feature = "knobs") || !s.diag.knobs.open {
+    if !s.diag.knobs.open {
         return rune::el().key("knobs-layer");
     }
     let style = if dark {
@@ -588,3 +652,55 @@ pub fn knobs_layer(s: &App, dark: bool) -> El {
         &mut s.diag.knobs
     })
 }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_time_scale(_s: &App) -> f32 { 1.0 }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_pull_settings(_s: &mut App) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_reseed_mirrors(_s: &mut App) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_sync(_s: &mut App, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_restore(_s: &mut App) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_mark_synced(_s: &App) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_persist(_s: &App) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_apply_preset(_s: &mut App, _name: &str) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_apply_arg(_s: &mut App, _pair: &str) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_toggle(_s: &mut App, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_open_key(_s: &mut App, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_key(_s: &mut App, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_layer(_s: &App, _dark: bool) -> El { rune::el().key("knobs-layer") }

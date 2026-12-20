@@ -8,7 +8,10 @@
 
 use std::rc::Rc;
 
-use opencode_plugin_runtime::bindings::{EncodeData, TypedCompleter, services::secrets as binding};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_plugin_runtime::bindings::EncodeData;
+use opencode_plugin_runtime::bindings::{TypedCompleter, services};
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::secrets::{self, SecretValue};
 
 use super::{HostCtx, JsResult, Val, spec_half};
@@ -83,21 +86,16 @@ fn run_secret_op<R: EncodeData + Send + 'static>(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn run_secret_op<R: EncodeData + Send + 'static>(
-    _persistent: bool,
-    done: TypedCompleter<R>,
-    _fallback: R,
-    op: impl FnOnce() -> R + Send + 'static,
-) {
-    done.resolve(op());
-}
-
+#[cfg(not(target_arch = "wasm32"))]
 struct SecretsHost {
     plugin: String,
 }
 
-impl binding::Service for SecretsHost {
+#[cfg(target_arch = "wasm32")]
+struct SecretsHost;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl services::secrets::Service for SecretsHost {
     fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         Ok(secrets::available())
     }
@@ -150,11 +148,58 @@ impl binding::Service for SecretsHost {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl services::secrets::Service for SecretsHost {
+    #[inline]
+    fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        Ok(false)
+    }
+
+    #[inline]
+    fn get_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _key: String,
+        done: TypedCompleter<Option<String>>,
+    ) -> JsResult<()> {
+        done.resolve(None);
+        Ok(())
+    }
+
+    #[inline]
+    fn set_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _key: String,
+        _value: String,
+        done: TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        done.resolve(false);
+        Ok(())
+    }
+
+    #[inline]
+    fn delete_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        _key: String,
+        done: TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        done.resolve(false);
+        Ok(())
+    }
+}
+
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    binding::register(
-        ctx,
-        obj,
-        spec_half(vmx.half.kind),
-        Rc::new(SecretsHost { plugin: opencode_plugin_runtime::sources::secret_owner(&vmx.half.id, vmx.half.server.as_deref()).into_owned() }),
-    )
+    #[cfg(not(target_arch = "wasm32"))]
+    let host = SecretsHost {
+        plugin: opencode_plugin_runtime::sources::secret_owner(
+            &vmx.half.id,
+            vmx.half.server.as_deref(),
+        )
+        .into_owned(),
+    };
+    #[cfg(target_arch = "wasm32")]
+    let host = SecretsHost;
+    services::secrets::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(host))
 }
