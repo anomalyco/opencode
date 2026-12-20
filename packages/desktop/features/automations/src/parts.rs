@@ -131,8 +131,30 @@ pub(super) struct Section {
     pub kind: Body,
 }
 
+trait SectionRenderOps {
+    fn fold_toggle(&self, p: &Pal, key: String, open: bool) -> El;
+    fn copy_button(&self, p: &Pal, key: String, body: Rc<str>) -> El;
+}
+
+const _: Option<&dyn SectionRenderOps> = None;
+
+impl<H: AutomationsHost + 'static> SectionRenderOps for H {
+    fn fold_toggle(&self, p: &Pal, key: String, open: bool) -> El {
+        fold_toggle::<H>(p, key, open)
+    }
+
+    fn copy_button(&self, p: &Pal, key: String, body: Rc<str>) -> El {
+        copy_button(self, p, key, body)
+    }
+}
+
 impl Section {
     pub fn render<H: AutomationsHost + 'static>(self, s: &H, p: &Pal, id: &str) -> El {
+        self.render_inner(s, p, id, s)
+    }
+
+    #[inline(never)]
+    fn render_inner(self, s: &dyn AutomationsHost, p: &Pal, id: &str, ops: &dyn SectionRenderOps) -> El {
         let slot = self.slot;
         let body = self.body;
         let style = match self.kind {
@@ -168,7 +190,7 @@ impl Section {
             if !open {
                 clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
             }
-            toggle = Some(fold_toggle::<H>(p, key, open));
+            toggle = Some(ops.fold_toggle(p, key, open));
         }
 
         col()
@@ -181,7 +203,7 @@ impl Section {
                 row().w_full().center_y().gap(8.0)
                     .child(icon(self.glyph, 16.0).color(p.icon_muted))
                     .child(text(self.title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
-                    .child(copy_button(s, p, format!("automation-copy:{id}:{slot}"), body)),
+                    .child(ops.copy_button(p, format!("automation-copy:{id}:{slot}"), body)),
             )
             .children(self.description)
             .child(clip.mt(12.0))
