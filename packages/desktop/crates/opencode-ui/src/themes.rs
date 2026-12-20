@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use serde_json::{Map, Value};
 
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
-const THEMES: &str = include_str!(concat!(env!("OUT_DIR"), "/themes.min.json"));
+static THEMES: &str = include_str!(concat!(env!("OUT_DIR"), "/themes.min.json"));
 
 /// Desktop's id for its default theme.
 pub const DEFAULT: &str = "oc-2";
