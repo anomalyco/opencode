@@ -3,8 +3,9 @@
 //! channel; when nothing listens the batch is dropped. Callers put ids, counts, sizes and
 //! timings on spans, never user text.
 //!
-//! An app calls [`start`] once with its service name and where to send (none: off), then
-//! makes spans. [`capture`] collects one thread's spans instead of sending them, for tests.
+//! An app calls [`start`] (or [`start_when_listening`] to stay off until a loopback listener is
+//! confirmed up) once with its service name and where to send (none: off), then makes spans.
+//! [`capture`] collects one thread's spans instead of sending them, for tests.
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
@@ -64,7 +65,7 @@ impl Span {
         });
         if let Some(p) = self.parent { span["parentSpanId"] = format!("{p:016x}").into(); }
         if CAPTURE.with(|c| c.borrow_mut().as_mut().map(|c| c.push(span.clone())).is_some()) { return; }
-        if let Some(out) = exporter() { out.send(span).ok(); }
+        if let Some(out) = active_exporter() { out.send(span).ok(); }
     }
 }
 
@@ -116,9 +117,21 @@ pub fn capture<R>(f: impl FnOnce() -> R) -> (R, Vec<Value>) {
     (r, CAPTURE.with(|c| c.borrow_mut().take().unwrap_or_default()))
 }
 
-/// Whether spans go anywhere: an exporter started with an address, or a `capture` running.
+/// Whether spans go anywhere: a `capture` is running, or an active exporter has a target.
+///
+/// When configured via [`start_when_listening`], this returns `false` until a background loopback
+/// probe confirms the listener is accepting connections, avoiding span allocation and exporter
+/// thread startup when nothing listens.
 pub fn on() -> bool {
-    CAPTURE.with(|c| c.borrow().is_some()) || exporter().is_some()
+    if CAPTURE.with(|c| c.borrow().is_some()) {
+        return true;
+    }
+    let Some(cfg) = CONFIG.get() else { return false };
+    match cfg.target {
+        Target::Off => false,
+        Target::Always(_) => exporter().is_some(),
+        Target::WhenListening(to) => listener_ready(to) && exporter().is_some(),
+    }
 }
 
 /// Where a setting sends: `1` is Motel, otherwise `host:port` or `http://host:port[/v1/traces]`
@@ -133,13 +146,166 @@ pub fn endpoint(setting: &str) -> Option<SocketAddr> {
     host.parse::<SocketAddr>().ok().filter(|a| a.ip().is_loopback())
 }
 
-struct Exporter { service: &'static str, version: &'static str, to: Option<SocketAddr> }
+#[derive(Clone, Copy)]
+enum Target {
+    Off,
+    Always(SocketAddr),
+    WhenListening(SocketAddr),
+}
+
+struct Exporter { service: &'static str, version: &'static str, target: Target }
 
 static CONFIG: OnceLock<Exporter> = OnceLock::new();
 
 /// Names the service and where its spans go (`None`: nowhere). The first call wins.
 pub fn start(service: &'static str, version: &'static str, to: Option<SocketAddr>) {
-    CONFIG.get_or_init(|| Exporter { service, version, to });
+    CONFIG.get_or_init(|| Exporter { service, version, target: to.map_or(Target::Off, Target::Always) });
+}
+
+/// Like [`start`], but keeps recording off and skips spawning `otel-export` until an off-thread
+/// loopback connect probe confirms `to` is listening, cooling down for 30 s after any failed probe
+/// or failed POST. The first call wins.
+pub fn start_when_listening(service: &'static str, version: &'static str, to: SocketAddr) {
+    CONFIG.get_or_init(|| Exporter { service, version, target: Target::WhenListening(to) });
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(150);
+const PROBE_COOLDOWN_MS: u64 = 30_000;
+const RAW_IDLE: u64 = 0;
+const RAW_PROBING: u64 = 1;
+const RAW_UP: u64 = 2;
+const RAW_COOLDOWN_BASE: u64 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeState {
+    Idle,
+    Probing,
+    Up,
+    Cooldown { retry_at_ms: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum ProbeEvent {
+    Check { now_ms: u64 },
+    ProbeOk,
+    ProbeFailed { now_ms: u64 },
+    PostFailed { now_ms: u64 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeEffect {
+    None,
+    SpawnProbe,
+}
+
+impl ProbeState {
+    fn from_raw(raw: u64) -> Self {
+        match raw {
+            RAW_IDLE => Self::Idle,
+            RAW_PROBING => Self::Probing,
+            RAW_UP => Self::Up,
+            n => Self::Cooldown { retry_at_ms: n - RAW_COOLDOWN_BASE },
+        }
+    }
+
+    fn to_raw(self) -> u64 {
+        match self {
+            Self::Idle => RAW_IDLE,
+            Self::Probing => RAW_PROBING,
+            Self::Up => RAW_UP,
+            Self::Cooldown { retry_at_ms } => RAW_COOLDOWN_BASE.saturating_add(retry_at_ms),
+        }
+    }
+
+    fn step(self, event: ProbeEvent) -> (Self, ProbeEffect) {
+        match (self, event) {
+            (Self::Idle, ProbeEvent::Check { .. }) => (Self::Probing, ProbeEffect::SpawnProbe),
+            (Self::Cooldown { retry_at_ms }, ProbeEvent::Check { now_ms }) if now_ms >= retry_at_ms => {
+                (Self::Probing, ProbeEffect::SpawnProbe)
+            }
+            (Self::Probing, ProbeEvent::ProbeOk) => (Self::Up, ProbeEffect::None),
+            (Self::Probing, ProbeEvent::ProbeFailed { now_ms })
+            | (Self::Up, ProbeEvent::PostFailed { now_ms }) => (
+                Self::Cooldown { retry_at_ms: now_ms.saturating_add(PROBE_COOLDOWN_MS) },
+                ProbeEffect::None,
+            ),
+            (state, _) => (state, ProbeEffect::None),
+        }
+    }
+}
+
+static PROBE_STATE: AtomicU64 = AtomicU64::new(RAW_IDLE);
+
+fn monotonic_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    let now = Instant::now();
+    let millis = if now >= start { (now - start).as_millis() } else { 0 };
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+fn is_listener_up() -> bool {
+    PROBE_STATE.load(Ordering::Acquire) == RAW_UP
+}
+
+fn step_probe(event: ProbeEvent) -> ProbeEffect {
+    let mut raw = PROBE_STATE.load(Ordering::Acquire);
+    loop {
+        let current = ProbeState::from_raw(raw);
+        let (next, effect) = current.step(event);
+        if next == current {
+            return effect;
+        }
+        match PROBE_STATE.compare_exchange_weak(raw, next.to_raw(), Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return effect,
+            Err(observed) => raw = observed,
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn spawn_probe(to: SocketAddr) {
+    let spawned = std::thread::Builder::new().name("otel-probe".into()).spawn(move || {
+        let event = if std::net::TcpStream::connect_timeout(&to, PROBE_TIMEOUT).is_ok() {
+            ProbeEvent::ProbeOk
+        } else {
+            ProbeEvent::ProbeFailed { now_ms: monotonic_ms() }
+        };
+        step_probe(event);
+    });
+    if spawned.is_err() {
+        step_probe(ProbeEvent::ProbeFailed { now_ms: monotonic_ms() });
+    }
+}
+
+fn listener_ready(to: SocketAddr) -> bool {
+    let now_ms = match ProbeState::from_raw(PROBE_STATE.load(Ordering::Acquire)) {
+        ProbeState::Up => return true,
+        ProbeState::Probing => return false,
+        ProbeState::Idle => 0,
+        ProbeState::Cooldown { retry_at_ms } => {
+            let now_ms = monotonic_ms();
+            if now_ms < retry_at_ms {
+                return false;
+            }
+            now_ms
+        }
+    };
+    if step_probe(ProbeEvent::Check { now_ms }) == ProbeEffect::SpawnProbe {
+        spawn_probe(to);
+    }
+    false
+}
+
+fn active_exporter() -> Option<&'static Sender<Value>> {
+    match CONFIG.get()?.target {
+        Target::Off => None,
+        Target::Always(_) => exporter(),
+        Target::WhenListening(_) => {
+            if is_listener_up() { exporter() } else { None }
+        }
+    }
 }
 
 /// This machine's name, from the system, trimmed; none if it has none. Never a program started to
@@ -187,9 +353,14 @@ fn system_host_name() -> Option<String> {
 
 fn exporter() -> Option<&'static Sender<Value>> {
     static OUT: OnceLock<Option<Sender<Value>>> = OnceLock::new();
+    let cfg = CONFIG.get()?;
+    let (to, gated) = match cfg.target {
+        Target::Off => return None,
+        Target::Always(to) => (to, false),
+        Target::WhenListening(to) => (to, true),
+    };
+    let (service, version) = (cfg.service, cfg.version);
     OUT.get_or_init(|| {
-        let &Exporter { service, version, to } = CONFIG.get()?;
-        let to = to?;
         let (send, spans) = channel::<Value>();
         std::thread::Builder::new().name("otel-export".into()).spawn(move || {
             // Resolve once on the exporter, never in the UI's per-span path.
@@ -201,6 +372,10 @@ fn exporter() -> Option<&'static Sender<Value>> {
             ];
             if let Some(host) = host { resource.push(json!({"key": "host.name", "value": {"stringValue": host}})); }
             while let Ok(first) = spans.recv() {
+                if gated && !is_listener_up() {
+                    while spans.try_recv().is_ok() {}
+                    continue;
+                }
                 // A short wait gathers one trace's spans into one request.
                 std::thread::sleep(Duration::from_millis(200));
                 let batch: Vec<Value> = std::iter::once(first).chain(spans.try_iter()).collect();
@@ -208,17 +383,21 @@ fn exporter() -> Option<&'static Sender<Value>> {
                     "resource": {"attributes": resource},
                     "scopeSpans": [{"scope": {"name": service}, "spans": batch}],
                 }]});
-                post(to, &body.to_string());
+                let sent = post(to, &body.to_string());
+                if gated && !sent {
+                    step_probe(ProbeEvent::PostFailed { now_ms: monotonic_ms() });
+                    while spans.try_recv().is_ok() {}
+                }
             }
         }).ok()?;
         Some(send)
     }).as_ref()
 }
 
-/// One HTTP/1.1 POST on loopback; a refused or slow connection drops the batch.
-fn post(to: SocketAddr, body: &str) {
+/// One HTTP/1.1 POST on loopback; returns `false` and drops the batch when connecting or writing fails.
+fn post(to: SocketAddr, body: &str) -> bool {
     use std::io::{Read as _, Write as _};
-    let Ok(mut s) = std::net::TcpStream::connect_timeout(&to, Duration::from_millis(250)) else { return };
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&to, Duration::from_millis(250)) else { return false };
     s.set_write_timeout(Some(Duration::from_secs(2))).ok();
     s.set_read_timeout(Some(Duration::from_secs(2))).ok();
     let head = format!("POST {PATH} HTTP/1.1\r\nHost: {to}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -226,6 +405,8 @@ fn post(to: SocketAddr, body: &str) {
         // Best-effort single-packet response drain before closing the loopback socket; byte count is unused.
         #[allow(clippy::unused_io_amount)]
         s.read(&mut [0; 256]).ok();
+        return true;
     }
+    false
 }
 
