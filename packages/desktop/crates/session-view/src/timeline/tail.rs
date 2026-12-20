@@ -405,45 +405,22 @@ fn retry_note(p: &Pal, message: &str, info: &str) -> El {
         .child(text(line).key("what").font(UI).color(p.faint).shrink().min_w(0.0).truncate_fade())
 }
 
-/// The lane's row, as official's `StatusLane` lays it out (`timeline-status-lane`: flex, centred,
-/// 8 apart): Working's `words`, then what the host puts beside them (the background hint),
-/// centred on the 16 pt line at `LANE_TEXT_TOP`. A fading hint keeps the words' width on
-/// its own turn. A retry's countdown stands where the hint would. The lane of
-/// the turn a launched prompt opens (`landing`) waits, unseen, until that prompt's bubble lands.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn status_row<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, turn_key: &str, activity: &Activity, working: bool, drawn: bool,
-    delay_in: bool, hint: Option<El>, landing: bool, fades: Option<&crate::working::Fades>,
+fn status_row_inner(
+    p: &Pal, session: &str, turn_key: &str, activity: &Activity, working: bool,
+    delay_in: bool, hint: Option<El>, fades: Option<&Fades>, launch: Option<&Fades>,
+    wipe: Option<&Fades>, pair: Option<(El, El)>, tracks: bool, quiet: bool,
 ) -> El {
     use crate::working::{H, LANE, ROW_TOP};
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let (words, heading, retry) = match activity {
         Activity::Label { words, heading, retry } => (*words, heading.as_deref(), retry.as_ref()),
         Activity::Empty => ("", None, None),
     };
-    let launch = fades.filter(|_| landing && !quiet);
-    let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
     // Sealed and live tails can share a run. Their drums must never share a reel.
     let mut status_pair = row().key("status-pair").h(H).center_y().gap(0.0);
-    if !working && !drawn && hint.is_none() {
-        // Keep the zero-opacity binding mounted so Working can fade back
-        // after a thought or footer. Only the hidden reels are finished.
-        with_stack_key_parts(&["status/", session, "\0", turn_key], opencode_ui::drum::forget);
-        with_stack_key_parts(&["heading/", session, "\0", turn_key], opencode_ui::drum::forget);
-        status_pair = status_pair.instant_changes();
-    } else {
-        let heading_text = heading.unwrap_or_default();
-        let (word_el, heading_el) = with_stack_key_parts(&[session, "\0", turn_key], |drum| {
-            let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum)).key("working");
-            // The pair owns the fade, including when its contents return.
-            let word_el = crate::working::reveal(s, wipe, words, word)
-                .transition(rune::Transition::none()).instant_entrances();
-            let heading_el = crate::working::heading_row_edge(
-                s, p, drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
-            ).key("thought-heading");
-            (word_el, heading_el)
-        });
-        if !heading_text.is_empty() || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
+    if let Some((word_el, heading_el)) = pair {
+        if heading.is_some_and(|h| !h.is_empty()) || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
         if !quiet { status_pair = status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
         status_pair = status_pair.child(word_el);
         let mut extra = row().key("status-extra").h(H).center_y().shrink().min_w(0.0)
@@ -453,14 +430,18 @@ fn status_row<S: TimelineHost>(
         }
         if let Some(f) = wipe { extra = extra.live_opacity(f.binding_pending()); }
         status_pair = status_pair.child(extra);
+    } else {
+        // Keep the zero-opacity binding mounted so Working can fade back
+        // after a thought or footer. Only the hidden reels are finished.
+        with_stack_key_parts(&["status/", session, "\0", turn_key], opencode_ui::drum::forget);
+        with_stack_key_parts(&["heading/", session, "\0", turn_key], opencode_ui::drum::forget);
+        status_pair = status_pair.instant_changes();
     }
     if !working { status_pair = status_pair.inert().a11y_hidden(); }
     // The tail is already keyed by prompt. Matching across turns would carry
     // the old status over a delivered steer while its own footer fades.
     let status_pair = match fades {
-        Some(f) if live_tracks(s, session, f, working || drawn, landing) => {
-            status_pair.live_opacity(f.working.binding_working(delay_in))
-        }
+        Some(f) if tracks => status_pair.live_opacity(f.working.binding_working(delay_in)),
         _ => status_pair.opacity(if working { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
     };
     let hint = hint.map(|hint| {
@@ -491,4 +472,37 @@ fn status_row<S: TimelineHost>(
         status = status.live_opacity(f.binding_pending());
     }
     status
+}
+
+/// The lane's row, as official's `StatusLane` lays it out (`timeline-status-lane`: flex, centred,
+/// 8 apart): Working's `words`, then what the host puts beside them (the background hint),
+/// centred on the 16 pt line at `LANE_TEXT_TOP`. A fading hint keeps the words' width on
+/// its own turn. A retry's countdown stands where the hint would. The lane of
+/// the turn a launched prompt opens (`landing`) waits, unseen, until that prompt's bubble lands.
+#[allow(clippy::too_many_arguments)]
+fn status_row<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, turn_key: &str, activity: &Activity, working: bool, drawn: bool,
+    delay_in: bool, hint: Option<El>, landing: bool, fades: Option<&Fades>,
+) -> El {
+    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let launch = fades.filter(|_| landing && !quiet);
+    let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
+    let pair = (working || drawn || hint.is_some()).then(|| {
+        let (words, heading_text) = match activity {
+            Activity::Label { words, heading, .. } => (*words, heading.as_deref().unwrap_or_default()),
+            Activity::Empty => ("", ""),
+        };
+        with_stack_key_parts(&[session, "\0", turn_key], |drum| {
+            let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum)).key("working");
+            // The pair owns the fade, including when its contents return.
+            let word_el = crate::working::reveal(s, wipe, words, word)
+                .transition(rune::Transition::none()).instant_entrances();
+            let heading_el = crate::working::heading_row_edge(
+                s, p, drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
+            ).key("thought-heading");
+            (word_el, heading_el)
+        })
+    });
+    let tracks = fades.is_some_and(|f| live_tracks(s, session, f, working || drawn, landing));
+    status_row_inner(p, session, turn_key, activity, working, delay_in, hint, fades, launch, wipe, pair, tracks, quiet)
 }
