@@ -31,6 +31,8 @@ mod inputs;
 #[cfg(not(target_arch = "wasm32"))]
 use abort::AgentKey;
 pub use abort::AbortHandle;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use abort::AbortWaitLease;
 pub use errors::{classify_attach_error, classify_error};
 
 use errors::classify_ticket_error;

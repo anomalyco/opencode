@@ -63,7 +63,8 @@ pub(super) fn start(host: &mut dyn PluginLifecycleHost, i: usize) {
     }
 }
 
-/// Resumes native plugin startup once `stores::load` finishes delivering plugin `id`'s values.
+/// Resumes native plugin startup once `stores::load` (and any overlapped off-thread precompile or
+/// its bounded wait timeout) has settled for plugin `id`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
     let Some(i) = host.find_plugin_by(FindPlugin::Id(id)) else {
@@ -77,10 +78,12 @@ pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &st
     }
     if host.query(Q::IsDisabled(id)) || sync::has_pending_teardown(id) {
         host.run(A::SetLifeDisabled(i));
+        host.run_ro(R::ClearPrecompile(id));
         host.run(A::MarkLifecycleDirty);
         host.run(A::NotifyBrowserPluginChanged(id));
     } else if !summary.trust_allows {
         host.run(A::SetLifeAwaitingTrust(i));
+        host.run_ro(R::ClearPrecompile(id));
         host.run(A::MarkLifecycleDirty);
     } else {
         host.run(A::EnsureEngineAndStartLoaded { index: i, tx: Some(tx) });
@@ -97,17 +100,16 @@ pub(in crate::plugin_host::runtime) fn plugin_folder(origin: &Origin, id: &str) 
         .map_or_else(|| id.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Compiles `sources`, reusing `prev` when present and decoding `.psbc` lazily for embedded plugins.
+/// Compiles `sources` lazily (entry module immediately, secondary modules on first `require()`),
+/// reusing unchanged compiled or lazy module slots from `prev` when present.
 pub(in crate::plugin_host::runtime) fn compile_sources(
     sources: &Sources,
-    embedded: bool,
+    _embedded: bool,
     prev: Option<&Compiled>,
 ) -> Option<Compiled> {
-    match (embedded, prev) {
-        (true, Some(p)) => sources.compile_lazy_from(p).ok(),
-        (true, None) => sources.compile_lazy().ok(),
-        (false, Some(p)) => sources.compile_from(p).ok(),
-        (false, None) => sources.compile().ok(),
+    match prev {
+        Some(p) => sources.compile_lazy_from(p).ok(),
+        None => sources.compile_lazy().ok(),
     }
 }
 
@@ -138,7 +140,7 @@ fn start_app_half_host(host: &mut dyn PluginLifecycleVmHost, id: &str) -> bool {
         return false;
     }
     super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), id);
-    let StartInputs { manifest, origin, tier, precompiled, options, provenance } =
+    let StartInputs { manifest, origin, tier, precompiled, options, provenance, server } =
         host.clone_start_inputs(i, false);
     let (catalogs, sources, compiled) = host.resolve_app_half(id, &origin, precompiled, &entry);
     host.ensure_app_half(AppHalfEnsure {
@@ -150,6 +152,7 @@ fn start_app_half_host(host: &mut dyn PluginLifecycleVmHost, id: &str) -> bool {
         compiled,
         options,
         provenance,
+        server,
     });
     true
 }
@@ -169,6 +172,7 @@ fn start_deferred_app_half_host(host: &dyn PluginLifecycleVmHost, found: &Found,
         compiled: None,
         options,
         provenance: found.provenance.clone(),
+        server: found.server.as_deref().map(Arc::from),
     });
 }
 
@@ -188,7 +192,7 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
         return;
     }
     super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), &id);
-    let StartInputs { manifest, origin, tier, precompiled, options, provenance } =
+    let StartInputs { manifest, origin, tier, precompiled, options, provenance, server } =
         host.clone_start_inputs(i, true);
     let folder = plugin_folder(&origin, &id);
     let (catalogs, sources, precompiled) =
@@ -222,6 +226,7 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
                 compiled: app_compiled,
                 options,
                 provenance,
+                server,
             });
         }
     }

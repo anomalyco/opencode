@@ -365,8 +365,8 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     let tips = if tips.is_empty() { crate::style::empty_tips() } else { Rc::from(tips) };
     let md = configure_markdown::<S>(
         p,
-        Markdown::new(md_src).dialect(DIALECT).copy_source(!rewritten),
-        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts, selectable: true },
+        Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
+        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),
@@ -379,7 +379,7 @@ pub(crate) fn view_scanned<S: TimelineHost>(
         text_key.push_str("text-");
         text_key.push_str(id);
         let mut root = crate::images::markdown_pictures::<S>(p, md, media)
-            .build(&crate::palette::kit(p))
+            .build_str(&crate::palette::kit(p), md_src)
             .selection_group(false)
             .key(text_key);
         if rewritten {

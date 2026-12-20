@@ -172,9 +172,9 @@ impl Checkout {
         Tracked::untracked(&data.store)
             .with_home_data(|projects, _, _, _, _| {
                 if !dir.is_empty() {
-                    let at = |p: &&Project| {
-                        opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir)
-                            || nw.has_listed_worktree(&p.id, dir)
+                    let exact = |p: &&Project| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir);
+                    let worktree = |p: &&Project| {
+                        nw.has_listed_worktree(&p.id, dir)
                             || opencode_kit::project::with_project_scope(server.as_str(), || {
                                 opencode_kit::project::project_has_sandbox(&p.id, dir)
                             })
@@ -182,8 +182,9 @@ impl Checkout {
                     if let Some(p) = (!pid.is_empty())
                         .then(|| projects.iter().find(|p| p.id == pid))
                         .flatten()
-                        .filter(&at)
-                        .or_else(|| projects.iter().find(&at))
+                        .filter(|p| exact(p) || worktree(p))
+                        .or_else(|| projects.iter().find(exact))
+                        .or_else(|| projects.iter().find(worktree))
                     {
                         return Some(p.clone());
                     }

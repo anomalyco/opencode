@@ -54,7 +54,6 @@ const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const WATCHDOG_HEAD_MARGIN: Duration = Duration::from_secs(1);
 pub(super) const MAX_WS_RESP_HEAD: usize = 64 * 1024;
 pub(super) const POST_EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-const CLIENT_POLL_SLICE: Duration = Duration::from_millis(500);
 const MAX_UNAUTH_CONNS: usize = MAX_TUNNELS;
 const MAX_CONCURRENT_CONNS: usize = MAX_TUNNELS;
 

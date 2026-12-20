@@ -41,6 +41,42 @@ pub const SKIP_SERVERS_RUNTIME_QUIET: u64 = 1 << 31;
 const SKIP_DRAFT_QUIET: u64 = 1 << 32;
 pub const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
 
+/// Every quiet-mode skip bit (all `SKIP_*` flags in `0..=33` except `SKIP_DRAG`, plus omitting the
+/// native-only `SKIP_DIAG_VIEWER_QUIET` and `SKIP_BROWSER_RPC_QUIET` bits on `wasm32`).
+/// Required in `PollCadenceDecision::skip_mask` before `tick::poll` may fast-exit before `SpanBatch`.
+#[cfg(not(target_arch = "wasm32"))]
+pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 = ((1u64 << 34) - 1) & !SKIP_DRAG;
+
+#[cfg(target_arch = "wasm32")]
+pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 =
+    ((1u64 << 34) - 1) & !(SKIP_DRAG | SKIP_DIAG_VIEWER_QUIET | SKIP_BROWSER_RPC_QUIET);
+
+/// Scheduled system names not covered by [`FAST_EXIT_REQUIRED_SKIP_MASK`] whose idle/deadline
+/// invariants are explicitly verified by `tick::poll`'s pre-`SpanBatch` fast exit. Any newly
+/// registered unflagged system absent from this list causes fast-exit certification to fail closed.
+pub const FAST_EXIT_KNOWN_UNFLAGGED: &[&str] = &[
+    "connect.split",
+    "glitch.split",
+    "inbox.sends",
+    "jobs.poll",
+    "key_sequence.focus",
+    "mcp_apps.poll",
+    "nav.settle_moves",
+    "plugin_host.engine",
+    "session.landing",
+    "session_pages.poll",
+    "tick.stream",
+    "tick.submit",
+    "web_updater.poll",
+];
+
+/// True when a scheduled system with `flags` is either skipped under
+/// [`FAST_EXIT_REQUIRED_SKIP_MASK`] or explicitly audited in [`FAST_EXIT_KNOWN_UNFLAGGED`].
+#[inline]
+pub fn is_fast_exit_covered_system(name: &str, flags: u64) -> bool {
+    (flags & FAST_EXIT_REQUIRED_SKIP_MASK) != 0 || FAST_EXIT_KNOWN_UNFLAGGED.contains(&name)
+}
+
 /// Reactive UI-coupled quiet skip bits cleared mid-tick whenever an earlier `Ingest` / `Derive`
 /// system reports `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll or
 /// `tabs.navigation` disarming deferred route side effects), ensuring timeline, `files.poll`,

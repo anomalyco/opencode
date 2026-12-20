@@ -26,7 +26,7 @@ const reply = {
 
 export default defineApp({
   width: 140,
-  height: 34,
+  height: 35,
   config: { experimental: { "new-designs": true } },
   args: { sessionID: "ses_s" },
   routes: [
@@ -55,7 +55,7 @@ export default defineApp({
   ],
   steps: [
     { checkpoint: "docked", until: "Getting started" },
-    { click: [100, 9] },
+    { click: [100, 10] },
     { checkpoint: "folded", until: "(1 active, 2 errors)" },
     { keys: ["ctrl+x", "b"] },
     { checkpoint: "hidden" },

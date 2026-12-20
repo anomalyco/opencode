@@ -460,3 +460,16 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<ClientServ
         Source::Fixture => None,
     }
 }
+
+/// Visits every parked server half's `(key, source, peer::Link)` without swapping checkouts or
+/// registering tracked reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn visit_parked_stores(
+    s: &App,
+    mut visit: impl FnMut(&ServerKey, &Source, &peer::Link),
+) {
+    for (key, _, half) in &s.checkout.slot.parked {
+        let desktop = half_ext::desktop(half.data.as_ref());
+        visit(key, Tracked::untracked(&desktop.source), &**Tracked::untracked(&desktop.store));
+    }
+}

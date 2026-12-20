@@ -3,7 +3,7 @@
 //! Keyed by `(ProseText::content_hash(), text.len())` so settled compressed `ProseText`
 //! (`>= 512 B`) answers Markdown detection, fold viewport eligibility, code-block, tick,
 //! media, Mermaid, math, and newline predicates in O(1) with zero `ColdStr` decompression
-//! on cache hits, and shares entries with `&str` callers via the identical FNV-1a 64-bit hash.
+//! on cache hits, and shares entries with `&str` callers via [`opencode_kit::model::content_hash_bytes`].
 
 use std::cell::RefCell;
 
@@ -14,11 +14,6 @@ use super::{CHECK_DIALECT, DIALECT};
 use crate::timeline::lru::{SessionLru, ensure_rest_hook};
 
 const USER_MD_SCAN_KEPT: usize = 512;
-
-// Matches `opencode_kit::model::prose::fnv1a64` bit-for-bit so `scan_prose` and `scan_str`
-// share cache entries with zero decompression for settled `ProseText`.
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 const HAS_MARKDOWN: u16 = 1 << 0;
 const HAS_FENCE: u16 = 1 << 1;
@@ -109,15 +104,10 @@ impl UserMarkdownScan {
     }
 }
 
-/// Stable FNV-1a 64-bit hash matching [`ProseText::content_hash`] bit-for-bit.
+/// Process-stable hash matching [`ProseText::content_hash`] bit-for-bit.
 #[inline]
 pub(crate) fn content_hash(src: &str) -> u64 {
-    let mut h = FNV_OFFSET;
-    for &b in src.as_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
+    opencode_kit::model::content_hash_bytes(src.as_bytes())
 }
 
 thread_local! {

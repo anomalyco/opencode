@@ -22,6 +22,13 @@ use rune::time::Instant;
 
 use crate::{App, Source};
 
+/// Minimum discarded session count before offloading drops to the shared `bg-drop` worker so tiny
+/// list refreshes avoid queuing overhead.
+const DROP_OFF_UI_MIN_SESSIONS: usize = 64;
+/// Backing-buffer capacity floor (`512 * 144 B = 72 KiB`) for offloading an empty-after-merge old
+/// `sessions` vector whose rows were all retained into the replacement list.
+const DROP_OFF_UI_MIN_CAPACITY: usize = 512;
+
 impl App {
     /// Replace the page, dropping active roots that vanished from it (archived or deleted while
     /// disconnected) unless open in a tab or active route, which are re-verified via `Lookup`,
@@ -61,9 +68,17 @@ impl App {
                 &list,
             )
             .is_some_and(|keep| {
-                apply_keep_mask(&mut list, &keep, &mut prep.evicted, prep.track_evicted)
+                apply_keep_mask(
+                    &mut list,
+                    &keep,
+                    &mut prep.evicted,
+                    prep.track_evicted,
+                    Some(&mut prep.discarded),
+                )
             });
         shrink_sessions_vec(&mut list, parked_zero_tab);
+        // `prepare_listed` already moved the old backing buffer out via `std::mem::take`, so this
+        // replaces an empty `Vec::new()` without freeing on the UI thread.
         *self.sessions = list;
         finish_listed_page(
             &mut self.recent_page,
@@ -73,6 +88,11 @@ impl App {
             parked_zero_tab.then_some(evicted_root),
             now,
         );
+        if prep.discarded.len() >= DROP_OFF_UI_MIN_SESSIONS
+            || prep.discarded.capacity() >= DROP_OFF_UI_MIN_CAPACITY
+        {
+            opencode_ui::drop_off_ui((prep.discarded, prep.evicted));
+        }
         if let Source::Live { requests: Some(r), .. } = &*self.source {
             for id in prep.verify {
                 r.send(Request::Lookup(id)).ok();

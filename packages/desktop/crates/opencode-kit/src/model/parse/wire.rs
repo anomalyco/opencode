@@ -23,8 +23,16 @@ use super::lenient::{Atom, KeyStr, lenient_arms, map_visitor};
 use crate::model::{Message, SharedStr};
 
 mod envelope;
+#[cfg(not(target_arch = "wasm32"))]
+mod fast_env;
+#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+mod fast_env_neon;
 mod fields;
+mod parallel;
 mod part;
+mod stream;
+
+pub use stream::parse_fixture_reader;
 
 use envelope::{EnvVisitor, OptEnvelope};
 
@@ -56,10 +64,160 @@ pub fn parse_wire_page(bytes: &[u8]) -> Result<WireMessagePage, serde_json::Erro
 }
 
 fn parse_wire_page_str(text: &str) -> Result<WireMessagePage, serde_json::Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if text.len() >= parallel::PARALLEL_MIN_BYTES
+        && let Some(res) = try_parse_wire_page_parallel(text)
+    {
+        return res;
+    }
     let mut de = serde_json::Deserializer::from_str(text);
     let page = de.deserialize_any(PageVisitor)?;
     de.end()?;
     Ok(page)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn try_parse_wire_page_parallel(text: &str) -> Option<Result<WireMessagePage, serde_json::Error>> {
+    use stream::{ScanOutcome, scan_value_end};
+
+    fn skip_ws(b: &[u8], mut i: usize) -> usize {
+        while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+        }
+        i
+    }
+
+    fn scan_array(b: &[u8], mut i: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+        if *b.get(i)? != b'[' {
+            return None;
+        }
+        i = skip_ws(b, i + 1);
+        let mut ranges = Vec::new();
+        if *b.get(i)? == b']' {
+            return Some((ranges, i + 1));
+        }
+        loop {
+            let first = *b.get(i)?;
+            if matches!(first, b']' | b',' | b'}' | b':') {
+                return None;
+            }
+            let ScanOutcome::End(len) = scan_value_end(&b[i..], first, None) else {
+                return None;
+            };
+            if len == 0 || ranges.len() >= parallel::MAX_PARALLEL_PAGE_ITEMS {
+                return None;
+            }
+            ranges.push((i, i + len));
+            i = skip_ws(b, i + len);
+            match *b.get(i)? {
+                b',' => i = skip_ws(b, i + 1),
+                b']' => return Some((ranges, i + 1)),
+                _ => return None,
+            }
+        }
+    }
+
+    let b = text.as_bytes();
+    let mut i = skip_ws(b, 0);
+    let mut data_ranges: Option<Vec<(usize, usize)>> = None;
+    let mut cursor_slice: Option<&str> = None;
+    let mut skipped: Vec<&str> = Vec::new();
+
+    match *b.get(i)? {
+        b'[' => {
+            let (ranges, next) = scan_array(b, i)?;
+            data_ranges = Some(ranges);
+            i = next;
+        }
+        b'{' => {
+            i = skip_ws(b, i + 1);
+            if *b.get(i)? == b'}' {
+                return None;
+            }
+            loop {
+                if *b.get(i)? != b'"' {
+                    return None;
+                }
+                let ScanOutcome::End(klen) = scan_value_end(&b[i..], b'"', Some(0)) else {
+                    return None;
+                };
+                let key_raw = &text[i + 1..i + klen - 1];
+                if key_raw.bytes().any(|c| c == b'\\' || c < 0x20) {
+                    return None;
+                }
+                i = skip_ws(b, i + klen);
+                if *b.get(i)? != b':' {
+                    return None;
+                }
+                i = skip_ws(b, i + 1);
+                if key_raw == "data" {
+                    if data_ranges.is_some() { return None; }
+                    let (ranges, next) = scan_array(b, i)?;
+                    data_ranges = Some(ranges);
+                    i = next;
+                } else {
+                    let first = *b.get(i)?;
+                    let ScanOutcome::End(vlen) = scan_value_end(&b[i..], first, None) else {
+                        return None;
+                    };
+                    let slice = &text[i..i + vlen];
+                    if key_raw == "cursor" {
+                        if cursor_slice.is_some() { return None; }
+                        cursor_slice = Some(slice);
+                    } else {
+                        skipped.push(slice);
+                    }
+                    i += vlen;
+                }
+                i = skip_ws(b, i);
+                match *b.get(i)? {
+                    b',' => i = skip_ws(b, i + 1),
+                    b'}' => {
+                        i += 1;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    }
+    if skip_ws(b, i) != b.len() {
+        return None;
+    }
+    let ranges = data_ranges?;
+    if ranges.len() < 2 {
+        return None;
+    }
+    for s in skipped {
+        if serde_json::from_str::<IgnoredAny>(s).is_err() {
+            return None;
+        }
+    }
+    let next_cursor = match cursor_slice {
+        Some(s) => match serde_json::from_str::<WireCursor>(s) {
+            Ok(c) => c.0,
+            Err(_) => return None,
+        },
+        None => None,
+    };
+    let mut stubs = Vec::with_capacity(ranges.len());
+    let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
+    parallel::decode_str_slice(text, &ranges, |env| {
+        if let Some(env) = env {
+            stubs.push(env.stub);
+            if let Some(m) = env.message {
+                items.push((env.sort_created, env.sort_id, m));
+            }
+        } else {
+            stubs.push(MessageStub {
+                id: SharedStr::default(),
+                kind: MessageStubKind::Other,
+                created: 0,
+            });
+        }
+    })?;
+    Some(Ok(WireMessagePage { messages: finalize_messages(items), stubs, next_cursor }))
 }
 
 #[inline]
@@ -172,6 +330,10 @@ fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, 
         }
     }
     stubs.shrink_to_fit();
+    Ok((finalize_messages(items), stubs))
+}
+
+fn finalize_messages(mut items: Vec<(i64, Option<SharedStr>, Message)>) -> Vec<Message> {
     items.sort_by(|a, b| (a.0, a.1.as_deref()).cmp(&(b.0, b.1.as_deref())));
     let mut messages: Vec<Message> = items.into_iter().map(|(_, _, m)| m).collect();
     let last = messages.len().saturating_sub(1);
@@ -181,7 +343,7 @@ fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, 
         }
     }
     messages.shrink_to_fit();
-    Ok((messages, stubs))
+    messages
 }
 
 /// Streaming fixture loader: parses a fixture JSON object's `"messages"` map (`session_id -> [...]`)

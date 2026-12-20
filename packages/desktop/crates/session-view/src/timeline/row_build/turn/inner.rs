@@ -16,6 +16,7 @@ use super::super::super::row_height::{self, FLAG_MATH, FLAG_MERMAID, TextScan};
 use super::super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::super::super::{GroupLocs, RowSpec};
 use super::super::RowShell;
+use super::super::stream_key::ReasoningPace;
 use super::TurnSpan;
 use super::hash;
 use crate::detail::Category;
@@ -124,7 +125,12 @@ pub(super) fn memo_group_row(
         let ver_hash = hash::hash_group_ver(hash::GroupVerInputs {
             turn_cx,
             slice_hash,
-            span_if_mounted: (open || shutting).then_some((start, range.end)),
+            span_if_mounted: (open || shutting).then(|| {
+                match t.messages.get(start).map(opencode_kit::model::Message::id).filter(|id| !id.is_empty()) {
+                    Some(id) if !group.is_empty() => hash::MountedSpan::ById(id, range.end.saturating_sub(start)),
+                    _ => hash::MountedSpan::ByRange(start, range.end),
+                }
+            }),
             empty_block: group.is_empty().then_some(block),
             digest: group.digest,
             hdr_stamp,
@@ -307,7 +313,7 @@ pub(super) fn memo_question_row(
 
 pub(super) struct ThoughtRowHooks<'a> {
     pub(super) reasoning_scan:
-        &'a dyn Fn(usize, usize, &str, &str, bool, bool) -> (TextScan, ThoughtStreamMeta),
+        &'a dyn Fn(usize, usize, &str, &str, bool, ReasoningPace) -> (TextScan, ThoughtStreamMeta),
     pub(super) stream_room: &'a dyn Fn() -> f32,
     pub(super) hold_math: &'a dyn Fn(),
     pub(super) copied: &'a dyn Fn() -> u64,
@@ -346,11 +352,12 @@ pub(super) fn memo_thought_row(
     let (open, shutting, settled_open) = if expanded.none_touched() {
         (default_open, false, default_open)
     } else {
-        let rkey = format!("r-{msg}-{index}");
-        let o = disc_open(expanded, &rkey, default_open);
-        (o, !o && disc_shutting(expanded, &rkey), o && expanded.is_settled_open(&rkey, default_open))
+        crate::disclosure::with_thought_key(msg, index, |rkey| {
+            let o = disc_open(expanded, rkey, default_open);
+            (o, !o && disc_shutting(expanded, rkey), o && expanded.is_settled_open(rkey, default_open))
+        })
     };
-    let paced_allowed = settled_open && !shutting;
+    let pace = ReasoningPace::from_disclosure(settled_open, shutting);
     let (mut has_math, mut has_mermaid) = (false, false);
     let mut stream_meta = Vec::new();
     let mut streaming_meta: Option<ThoughtStreamMeta> = None;
@@ -392,19 +399,24 @@ pub(super) fn memo_thought_row(
                         msg,
                         cow.as_ref(),
                         part_streaming,
-                        paced_allowed,
+                        pace,
                     );
                     has_math |= scan.has(FLAG_MATH);
                     has_mermaid |= scan.has(FLAG_MERMAID);
                     if part_streaming {
                         streaming_meta = Some(meta);
                     }
+                    let shown_len = if shutting {
+                        meta.paced.unwrap_or(body.len())
+                    } else {
+                        body.len()
+                    };
                     (
                         1u8,
                         msg,
                         index,
                         scan.hash,
-                        body.len(),
+                        shown_len,
                         meta.paced,
                         meta.reveal.to_bits(),
                         meta.release_floor,
@@ -425,7 +437,7 @@ pub(super) fn memo_thought_row(
     } else {
         hash::closed_thought_hash(&steps, msg, index, live, thinking)
     };
-    let row_streaming = live && paced_allowed && streaming_meta.is_some();
+    let row_streaming = live && settled_open && !shutting && streaming_meta.is_some();
     let release_floor = streaming_meta.is_some_and(|m| m.release_floor);
     let adaptive = streaming_meta.is_some_and(|m| m.trim.is_some_and(|t| t > 0.0)) && !release_floor;
     let room = if row_streaming { (hooks.stream_room)() } else { 0.0 };

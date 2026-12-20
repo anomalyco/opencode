@@ -317,6 +317,21 @@ impl Working {
         self.waiting().find(|o| o.session == session).map(|o| o.row_key.as_str())
     }
 
+    /// Order-independent stamp of row keys currently waiting to land for `session` (`0` in O(1)
+    /// when nothing is settling, avoiding flips on active-stream `last_activity` updates).
+    pub fn settling_row_keys_stamp(&self, session: &str) -> u64 {
+        let (mut sum, mut any) = (0u64, false);
+        for owner in self.waiting() {
+            if owner.session == session {
+                let mut h = DefaultHasher::new();
+                owner.row_key.hash(&mut h);
+                sum = sum.wrapping_add(h.finish());
+                any = true;
+            }
+        }
+        if any { sum.max(1) } else { 0 }
+    }
+
     fn landing(&self, session: &str, row_key: &str, reply_id: &str, part: usize) -> Option<&LandingOwner> {
         self.waiting().find(|o| o.session == session && o.row_key == row_key && o.reply_id == reply_id && o.part == part)
     }

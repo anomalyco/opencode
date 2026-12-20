@@ -10,7 +10,7 @@ use opencode_ui::popover as pop;
 use opencode_ui::style::UI;
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
-use super::state::{SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset, entries};
+use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset, entries};
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
 use crate::{Kind, PickerHost, menu};
 
@@ -181,42 +181,67 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     .press_on_down()
     .press_focuses_below();
 
-    let win_h = rune::memo::layout_with("zoom", |r| r[3]).unwrap_or(800.0);
-    let win_w = rune::memo::layout_with("zoom", |r| r[2]).unwrap_or(1200.0);
+    let [win_w, win_h] = rune::memo::layout_size("zoom").unwrap_or([1200.0, 800.0]);
     let menu_w = MENU_W.min((win_w - 16.0).max(280.0));
     let scroll_max_h = LIST_MAX_H.min(win_h * 0.5).max(120.0);
 
-    let pk = s.pickers();
-    let query = pk.search.text.trim();
-    let entry_list = entries(s);
-    let active = active_row_in(&entry_list, &pk.preset_menu.active);
-    let current = current_preset(s);
-    let active_speeds: Vec<Speed> = active
-        .map(|r| pk.speeds_for(&r.model.key))
-        .unwrap_or_default();
+    let sel = s.selection();
+    let inputs = (
+        std::any::TypeId::of::<S>(),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
+        (
+            opencode_ui::style::hover_none(),
+            opencode_ui::style::touch_controls(),
+            opencode_ui::scroller::device_scale().to_bits(),
+            KeyPlatform::current(),
+        ),
+        (menu_w.to_bits(), scroll_max_h.to_bits()),
+        (&sel.agent, &sel.model, sel.effort as u8),
+        s.picker_number_hints(),
+    );
+    let mut open_submenu: Option<(Row<'_>, Vec<Speed>)> = None;
+    // Memoize the clipped interior (leaving the outer `"model-presets"` surface and
+    // `place_pinned` anchor outside so `tune` layout lookups keep finding `"model-presets"`).
+    let inner = rune::region_with("model-presets-surface", inputs, || {
+        let pk = s.pickers();
+        let query = pk.search.text.trim();
+        let entry_list = entries(s);
+        let active = active_row_in(&entry_list, &pk.preset_menu.active);
+        let current = current_preset(s);
+        let active_speeds: Vec<Speed> = active
+            .map(|r| pk.speeds_for(&r.model.key))
+            .unwrap_or_default();
 
-    // Keep text input focused while assistive tech follows the selected speed option.
-    let active_desc = match pk.preset_menu.speed_menu {
-        SpeedMenu::Open(index) if !active_speeds.is_empty() => super::ordered_speeds(&active_speeds)
-            .get(index)
-            .map(|speed| super::tune::option_key(speed.as_deref())),
-        _ => active.map(|r| format!("model-presets-row-{}", r.id)),
-    };
-    let search_bar = search_header::<S>(s, p, active_desc.unwrap_or_default());
-    let list_body = sections::list_section::<S>(s, p, query, &entry_list, active, current.as_ref(), scroll_max_h);
-    let tune = active
-        .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
-        .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds, menu_w));
+        // Keep text input focused while assistive tech follows the selected speed option.
+        let active_desc = match pk.preset_menu.speed_menu {
+            SpeedMenu::Open(index) if !active_speeds.is_empty() => super::ordered_speeds(&active_speeds)
+                .get(index)
+                .map(|speed| super::tune::option_key(speed.as_deref())),
+            _ => active.map(|r| format!("model-presets-row-{}", r.id)),
+        };
+        let search_bar = search_header::<S>(s, p, active_desc.unwrap_or_default());
+        let list_body = sections::list_section::<S>(s, p, query, &entry_list, active, current.as_ref(), scroll_max_h);
+        let tune = active
+            .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
+            .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds, menu_w));
+        if pk.preset_menu.speed_menu.is_open()
+            && let Some(row) = active
+            && !active_speeds.is_empty()
+        {
+            open_submenu = Some((row.clone(), active_speeds));
+        }
 
-    // The clip goes on a child: on the surface it would clip its own elevation shadows and ring.
-    let inner = col()
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .clip_rounded(8.0)
-        .child(search_bar)
-        .child(list_body)
-        .children(tune);
+        // The clip goes on a child: on the surface it would clip its own elevation shadows and ring.
+        col()
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .clip_rounded(8.0)
+            .child(search_bar)
+            .child(list_body)
+            .children(tune)
+    });
 
     let surface = col()
         .key("model-presets")
@@ -240,10 +265,19 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
     let mut out = vec![scrim, anchored];
 
-    if let (SpeedMenu::Open(sel_idx), Some(row)) = (pk.preset_menu.speed_menu, active)
-        && !active_speeds.is_empty()
-    {
-        out.push(super::tune::speed_submenu::<S>(s, p, row, &active_speeds, sel_idx, menu_w, win_w));
+    if let SpeedMenu::Open(sel_idx) = s.pickers().preset_menu.speed_menu {
+        let resolved = open_submenu.or_else(|| {
+            let entry_list = entries(s);
+            let pk = s.pickers();
+            let row = active_row_in(&entry_list, &pk.preset_menu.active)?.clone();
+            let speeds = pk.speeds_for(&row.model.key);
+            Some((row, speeds))
+        });
+        if let Some((row, active_speeds)) = resolved
+            && !active_speeds.is_empty()
+        {
+            out.push(super::tune::speed_submenu::<S>(s, p, &row, &active_speeds, sel_idx, menu_w, win_w));
+        }
     }
     out
 }
@@ -256,7 +290,7 @@ fn search_header<S: PickerHost>(s: &S, p: &Pal, active_desc: String) -> El {
         .pl(10.0)
         .on_edit(|s: &mut S| &mut s.pickers_mut().search)
         .on_input_change(|s: &mut S, tx: &mut Tx| {
-            let pm = &mut s.pickers_mut().preset_menu;
+            let pm = &mut *s.pickers_mut().preset_menu;
             pm.drag.cancel();
             pm.active.clear();
             pm.speed_menu.step(SpeedEvent::Close);

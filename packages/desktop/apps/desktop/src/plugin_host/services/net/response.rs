@@ -30,6 +30,7 @@ enum DispatchPlan {
 pub(super) fn dispatch_server_response(
     app_half: bool,
     is_builtin_goal: bool,
+    origin_server: Option<&str>,
     explicit_server: Option<String>,
     method: String,
     path: String,
@@ -37,6 +38,13 @@ pub(super) fn dispatch_server_response(
     params: ServerReqParams,
     done: Completer,
 ) -> JsResult<()> {
+    let explicit_server = match super::enforce_server_scope(origin_server, explicit_server, &path) {
+        Ok(target) => target,
+        Err(msg) => {
+            done.complete(server_err(msg));
+            return Ok(());
+        }
+    };
     let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") {
         format!("local:{path}")
     } else {

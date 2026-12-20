@@ -12,12 +12,13 @@ mod settings;
 
 use opencode_plugin_runtime::dormant::Record;
 use opencode_plugin_runtime::machines::LifeEvent;
+use opencode_plugin_runtime::sources::Tier;
 use opencode_runtime::machines::plugin_warmth::{
     SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, step_sweep, step_warmth,
 };
 use rune::Tx;
 
-use super::dormant::core::{code_block_languages, doze, kept_record, launcher_needs, record_for};
+use super::dormant::core::{code_block_languages, doze, kept_record, record_for};
 use super::dormant::host::{
     ActiveRoute, DormancyAction, HostClock, HostQuery, HostText, HostU64,
     PluginDormancyHost, PluginLife, ReadMode, TimingQuery, TranscriptProbe,
@@ -328,7 +329,11 @@ fn shown_in_window(host: &dyn PluginDormancyHost, i: usize, id: &str, record: &R
                 || session_has_code_block(host, id, session, record)
                 || (!host.query(HostQuery::Narrow)
                     && host.query(HostQuery::ShowsLaunchers(session))
-                    && launcher_needs(record))
+                    && host.query(HostQuery::LauncherNeeds {
+                        id,
+                        bundled: host.plugin_slot(i, ReadMode::Untracked).tier == Tier::Bundled,
+                        record,
+                    }))
                 || (host.query(HostQuery::Narrow) && has_shown_mobile_panel(host, record))
             {
                 return true;

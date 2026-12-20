@@ -4,6 +4,7 @@
 use serde_json::json;
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use super::EngineManager;
 use super::sign_in_gate::HeldNav;
@@ -113,6 +114,7 @@ impl EngineManager {
         let mut managers: Vec<cef::CookieManager> = cef::cookie_manager_get_global_manager(None).into_iter().collect();
         managers.extend(self.contexts.remote_partitions().into_iter().filter_map(|(_, ctx)| ctx.cookie_manager(None)));
         let global = cef::request_context_get_global_context();
+        let clear_guard = self.cookies.track_op();
         // Each isolated context's storage and cache, the shared profile's storage and cache, and the cookies.
         let join = crate::cookies::Join::new(2 * isolated.len() + 3, Box::new(move |ok| {
             // Then the cookies are counted again: any but the probe left fails the clear.
@@ -122,6 +124,7 @@ impl EngineManager {
                 Box::new(move |all| {
                     let ok = ok && all && left.load(std::sync::atomic::Ordering::Acquire) == 0;
                     let _ = out.send(EngineMsg::ProfileActionDone { request_id, ok });
+                    drop(clear_guard);
                 })
             });
             if managers.is_empty() {
@@ -184,8 +187,15 @@ impl EngineManager {
         for partition in remote_dirty {
             self.cookies.on_partition_dirty(&self.contexts, &partition, crate::cookies::LinkSide::Other);
         }
-        self.cookies.poll(&self.contexts);
+        let has_awake = self.has_awake_tabs();
+        self.cookies.poll(&self.contexts, has_awake);
         self.dispatch_sign_in_loads();
+    }
+
+    /// Earliest instant at which the main loop must wake for a deferred cookie flush, sign-in
+    /// copy gate timeout, or (while awake with remote partitions) periodic remote mirror poll.
+    pub fn next_cookie_wake(&self, now: Instant, has_awake: bool) -> Option<Instant> {
+        self.cookies.next_wake(now, has_awake, &self.contexts)
     }
 
     /// A newly opened remote tab starts (or joins) the partition's initial profile -> remote

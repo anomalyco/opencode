@@ -13,6 +13,7 @@ pub(crate) mod list_stamp;
 mod peek_chrome;
 pub(crate) mod pinned_area;
 pub(crate) mod pins;
+pub(crate) mod project_head;
 pub(crate) mod row_motion;
 pub(crate) mod rows;
 pub(crate) mod section_head;
@@ -406,7 +407,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             let sections = crate::plugin_host::sidebar_section_slots(s, p);
             (!sections.is_empty()).then(|| col().key("plugin-sidebar-sections").w_full().mt(10.0).gap(8.0).children(sections))
         })
-        .children(show_actions.then(|| el().key("tabs-gap").w_full().h(16.0)))
+        .children(show_actions.then(|| el().key("tabs-gap").w_full().h(section_head::NAV_GAP)))
         // The history header reads sidebar_w to decide which buttons fit. Its resize must
         // not rebuild the session list, whose rows only need the new layout constraints.
         .child(rune::region_with("sidebar-list", inputs, || {

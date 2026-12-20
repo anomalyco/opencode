@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use rune_core::Waker;
 use rune_core::time::Instant;
 
-use super::{Incoming, Server, http, sse_reactor};
+use super::{Incoming, Server, SseStreamFilter, http, sse_reactor};
 use crate::wire_error::{WireError, transport};
 
 /// How long a verifying request may take: past it, the server counts as not answering.
@@ -114,6 +114,8 @@ pub(super) struct Stream {
     pub idle: Duration,
     pub inbox: Sender<Incoming>,
     pub wake: Waker,
+    /// Leaf-locked payload-preparation filter shared with the owning `EventHub`.
+    pub filter: Arc<SseStreamFilter>,
     /// Owning epoch and last wire activity, stepped through [`Track::step`].
     track: Mutex<Track>,
 }
@@ -126,7 +128,7 @@ impl Stream {
     /// race and spawn a second reader for the same epoch.
     pub fn new(server: Server, idle: Duration, inbox: Sender<Incoming>, wake: Waker) -> (Arc<Stream>, u64) {
         const INITIAL_EPOCH: u64 = 0;
-        let s = Arc::new(Stream { server, idle, inbox, wake, track: Mutex::new(Track::Silent { epoch: INITIAL_EPOCH }) });
+        let s = Arc::new(Stream { server, idle, inbox, wake, filter: Arc::new(SseStreamFilter::permissive()), track: Mutex::new(Track::Silent { epoch: INITIAL_EPOCH }) });
         let mut all = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|w| w.strong_count() > 0);
         all.push(Arc::downgrade(&s));

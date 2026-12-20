@@ -386,6 +386,13 @@ impl SearchCtx<'_> {
 }
 
 impl PageIndex {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            slots: HashMap::with_capacity(capacity),
+        }
+    }
+
     pub fn size(&self) -> usize {
         self.entries.len()
     }

@@ -327,3 +327,142 @@ pub(crate) fn hash_cached_deps(
         }
     }
 }
+
+#[allow(clippy::too_many_arguments)]
+fn panel_surface_is_active(
+    app: &App,
+    plugins: &crate::plugin_host::PluginHost,
+    plugin_id: &str,
+    contribs: &crate::plugin_host::plugin::Contribs,
+    rest: &str,
+    active_sid: Option<&str>,
+    shown_sid: Option<&str>,
+    panel_sid: Option<&str>,
+) -> bool {
+    use crate::panels::{SIDE, SessionPane, SessionTabs, peek_resolved_side_region};
+    let narrow = rune::Tracked::untracked(&app.layout).narrow.is_narrow()
+        && rune::Tracked::untracked(&app.fixture_run.stage).is_none();
+    if narrow || active_sid != shown_sid {
+        return true;
+    }
+    let (Some(view_sid), Some(root_sid)) = (active_sid, panel_sid) else {
+        return false;
+    };
+    let Some(side) = app.kernel.slots.try_untracked(&SIDE) else {
+        return false;
+    };
+    if side.closing.session().is_some_and(|s| s == root_sid) {
+        return true;
+    }
+    let st = side.sessions.get(root_sid);
+    let side_is_open = if rune::Tracked::untracked(&app.settings).shared_side_panel {
+        side.shared_open.unwrap_or(false)
+    } else {
+        st.is_some_and(|s| s.visibility.open())
+    };
+    let bottom_is_open = st.is_some_and(|s| s.bottom_open);
+    if !side_is_open && !bottom_is_open {
+        return false;
+    }
+    let Some(reg) = peek_resolved_side_region(side)
+        .filter(|r| r.session_id == root_sid && r.view_session == view_sid)
+    else {
+        return true;
+    };
+    let mut best: Option<(_, &str)> = None;
+    for panel in &contribs.panels {
+        if let Some(after) = rest.strip_prefix(panel.spec.id.as_str()).and_then(|r| r.strip_prefix(':'))
+            && best.is_none_or(|(_, prev)| after.len() < prev.len())
+        {
+            best = Some((panel, after));
+        }
+    }
+    let Some((panel, after_spec)) = best else {
+        return true;
+    };
+    let Some(tail) = after_spec.strip_prefix(view_sid).and_then(|r| r.strip_prefix(':')) else {
+        return false;
+    };
+    if tail.ends_with(":mobile") {
+        return false;
+    }
+    let is_instance = panel.f("list").is_some();
+    let shared_file = is_instance && plugin_id == "file" && plugins.is_builtin_plugin("file");
+    let tabs = if let Some(st) = st { &st.tab_state.tabs } else { SessionTabs::empty() };
+    [(side_is_open, SessionPane::Side), (side_is_open, SessionPane::Split), (bottom_is_open, SessionPane::Bottom)]
+        .into_iter()
+        .any(|(open, pane)| {
+            open && reg.pane_active(pane, tabs).as_deref().and_then(|k| reg.entry(k)).is_some_and(|e| {
+                if e.plugin != plugin_id {
+                    false
+                } else if shared_file {
+                    tail == pane.name()
+                } else if is_instance {
+                    tail == e.tab.id.as_str()
+                } else {
+                    tail.is_empty() && e.tab.id == panel.spec.id
+                }
+            })
+        })
+}
+
+/// Whether any currently active/visible plugin surface or relevant cached panel/titlebar/pill query
+/// reads `Dep::SideWidth`, ignoring stale entries on background sessions or inactive panel tabs.
+pub(crate) fn has_side_width_dep(app: &App) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth)) {
+        return true;
+    }
+    let active_sid = match rune::Tracked::untracked(&app.route) {
+        crate::Route::Session { id, .. } => Some(id.as_str()),
+        _ => None,
+    };
+    let (shown_sid, panel_sid, shown_panel_sid) = {
+        let _paused = rune::tracked::Paused::new();
+        let shown = active_sid.and_then(|id| app.displayed_session(id));
+        let panel = active_sid.map(|id| app.panel_root(id));
+        let shown_panel = shown.filter(|&id| Some(id) != active_sid).map(|id| app.panel_root(id));
+        (shown, panel, shown_panel)
+    };
+    let sessions = [active_sid, shown_sid, panel_sid, shown_panel_sid];
+    let matches_session = |sid: &str| !sid.is_empty() && sessions.contains(&Some(sid));
+    if plugins.pill_answers.borrow().iter().any(|((_, sid), e)| {
+        e.deps.contains(&cx::Dep::SideWidth)
+            && (super::slots::pills::composer_scope_matches(app, sid) || shown_sid == Some(sid.as_str()))
+    }) {
+        return true;
+    }
+    if plugins.panel_answers.borrow().iter().any(|(key, (_, _, d))| {
+        d.contains(&cx::Dep::SideWidth) && answer_key_session(key.key()).is_none_or(matches_session)
+    }) {
+        return true;
+    }
+    if plugins.panel_listed.borrow().iter().any(|(key, l)| {
+        l.reads.contains(&cx::Dep::SideWidth) && (key.session().is_empty() || matches_session(key.session()))
+    }) {
+        return true;
+    }
+    plugins.running().any(|(_, p)| {
+        let reads = p.half.reads.borrow();
+        if !reads.values().any(|d| d.contains(&cx::Dep::SideWidth)) {
+            return false;
+        }
+        let contribs = p.half.contribs.borrow();
+        reads.iter().any(|(key, d)| {
+            if !d.contains(&cx::Dep::SideWidth) {
+                return false;
+            }
+            if let Some(sid) = crate::plugin_host::feature::surface_key_session(key, &contribs)
+                && !matches_session(sid)
+            {
+                return false;
+            }
+            match key.strip_prefix("panel:") {
+                Some(rest) => panel_surface_is_active(
+                    app, plugins, p.half.id.as_ref(), &contribs, rest, active_sid, shown_sid, panel_sid,
+                ),
+                None => true,
+            }
+        })
+    })
+}

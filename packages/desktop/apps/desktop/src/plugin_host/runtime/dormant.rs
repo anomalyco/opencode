@@ -31,9 +31,8 @@ use opencode_runtime::machines::plugin_warmth;
 use rune::Tx;
 use serde_json::Value;
 
-pub(super) use opencode_feature_plugin_dormancy::dormant::core::{
-    code_block_languages, launcher_needs,
-};
+pub(super) use opencode_feature_plugin_dormancy::dormant::core::code_block_languages;
+pub(in crate::plugin_host) use opencode_feature_plugin_dormancy::dormant::core::launcher_needs_with;
 
 use super::dormant_sweep;
 use super::event_wakes;
@@ -100,6 +99,8 @@ impl Dormant {
             let found = crate::storage::text(RECORDS.0, RECORDS.1).map(|t| parse_records(&t));
             #[cfg(target_arch = "wasm32")]
             let found = super::psbc_web::seed_prebaked(found);
+            #[cfg(all(not(target_arch = "wasm32"), not(disk_builtins)))]
+            let found = super::prebaked::seed(found);
             self.records.step(RecordsEvent::Loaded(found));
         }
     }
@@ -189,6 +190,7 @@ pub fn forget(app: &mut App, id: &str) { core::forget(app, id); }
 pub fn wake_owners(app: &mut App, owns: impl Fn(&Contribs) -> bool) -> bool { core::wake_owners_with_id(app, &|_, _, c| owns(c)) }
 pub fn wake_signal(app: &mut App, signal: &str) -> bool { core::wake_signal(app, signal) }
 pub fn wake_kind(app: &mut App, kind: &str, fns: &[&str]) -> bool { core::wake_kind(app, kind, fns) }
+pub fn want_kind(app: &mut App, kind: &str, fns: &[&str]) -> bool { core::want_kind(app, kind, fns) }
 pub fn recorded_fn(app: &App, id: &str, kind: &str, key: &str, name: &str) -> bool { core::recorded_fn(app, id, kind, key, name) }
 pub fn wake_launchers(app: &mut App) -> bool { core::wake_launchers(app) }
 pub fn want(app: &App, id: &str) { core::want(app, id); }

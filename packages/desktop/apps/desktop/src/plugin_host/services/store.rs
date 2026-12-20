@@ -249,8 +249,15 @@ impl store_binding::Service for StoreHost {
     }
 }
 
+fn store_owner(vmx: &Rc<Vmx>) -> Rc<str> {
+    match opencode_plugin_runtime::sources::record_key(&vmx.half.id, vmx.half.server.as_deref()) {
+        std::borrow::Cow::Borrowed(_) => vmx.half.id.clone(),
+        std::borrow::Cow::Owned(k) => Rc::from(k),
+    }
+}
+
 fn memory_store(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, initial: Val) -> JsResult<Val> {
-    let plugin = vmx.half.id.clone();
+    let plugin = store_owner(vmx);
     let default = Data::from_val(ctx, initial);
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();
@@ -318,7 +325,7 @@ fn finish_value(
 
 fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_session: bool) -> JsResult<Val> {
     use crate::plugin_host::stores;
-    let plugin = vmx.half.id.clone();
+    let plugin = store_owner(vmx);
     let default = Data::from_val(ctx, default);
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();

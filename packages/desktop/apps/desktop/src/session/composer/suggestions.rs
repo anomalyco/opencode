@@ -121,8 +121,13 @@ impl SuggestionsHost for App {
     }
 
     fn close_mention_search(&mut self) {
-        let m = self.kernel.slots.get_mut(&crate::mentions::MENTIONS);
-        crate::mentions::search::step(&mut m.seq, &mut m.search, crate::mentions::search::Event::Closed);
+        if matches!(
+            self.kernel.slots.untracked(&crate::mentions::MENTIONS).search,
+            crate::mentions::search::Search::Closed
+        ) {
+            return;
+        }
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).close_search();
     }
 
     fn on_command_trigger(&mut self) {

@@ -779,3 +779,49 @@ fn hovering_popup_rows_keeps_the_hand_pointer() {
     harness.app.hover(x, y + 3);
     assert_eq!(harness.app.mouse_pointer(), MousePointer::DEFAULT);
 }
+
+#[test]
+fn popup_rows_show_live_subagent_cost_and_keep_title_truncation() {
+    let mut paid = session("ses_c", Some("ses_a"), &format!("Scan {} (@explore subagent)", "x".repeat(120)), 2);
+    paid["cost"] = json!(0.45);
+    let sessions = [session("ses_a", None, "Fix the parser", 3), paid];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": { "ses_c": { "type": "running" } } })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.app.text().contains("$0.45 · 0:00")));
+    let edge = harness.app.text().lines().find(|line| line.contains("esc")).unwrap().trim_end().chars().count();
+    let row = harness.app.text().lines().find(|line| line.contains("Scan ")).unwrap().trim_end().to_owned();
+    assert_eq!(row.chars().count(), edge, "{row:?}");
+    assert!(row.contains("xx…") && row.ends_with("  $0.45 · 0:00"), "{row:?}");
+    harness.memory.emit(&json!({
+        "id": "evt_cost", "created": 60, "type": "session.usage.updated",
+        "location": { "directory": "/project" },
+        "data": {
+            "sessionID": "ses_c", "cost": 1.25,
+            "tokens": { "input": 100, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        },
+    }));
+    assert!(harness.wait(|harness| harness.app.text().contains("$1.25 · 0:00")));
+    // First ctrl+d arms the stop prompt and hides the cost segment.
+    harness.app.press("ctrl+d");
+    assert!(harness.wait(|harness| {
+        let text = harness.app.text();
+        text.contains("ctrl+d again to stop") && !text.contains("$1.25")
+    }));
+    harness.app.press("escape");
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.app.text().contains("$1.25 · 0:00")));
+    harness.memory.emit(&json!({
+        "id": "evt_zero", "created": 61, "type": "session.usage.updated",
+        "location": { "directory": "/project" },
+        "data": {
+            "sessionID": "ses_c", "cost": 0,
+            "tokens": { "input": 100, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        },
+    }));
+    assert!(harness.wait(|harness| !harness.app.text().contains("$1.25") && harness.app.text().contains("  0:00")));
+}

@@ -75,9 +75,12 @@ pub fn visible_in_group<'a>(s: &App, group: &'a PinGroup) -> Vec<&'a PinRef> {
     }
 }
 
-fn ref_visible(s: &App, r: &PinRef) -> bool {
+/// Whether `r` belongs to a visible server, is not hidden by a session owner, and is not
+/// currently in Recent's Hidden section.
+pub(crate) fn ref_visible(s: &App, r: &PinRef) -> bool {
     !crate::servers::registry::is_hidden(s, &r.server)
         && !crate::plugin_host::services::session::owners::is_hidden(s, &r.session_id)
+        && !crate::shell::navigation::hide::is_hidden_pin(s, &r.server, &r.session_id)
 }
 
 /// Pinned items belonging to visible (non-hidden) servers (`visibleItems`,

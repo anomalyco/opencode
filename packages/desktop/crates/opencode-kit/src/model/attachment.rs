@@ -14,7 +14,7 @@ use crate::json::lenient::{Atom, KeyStr, drain_seq, lenient_arms, map_visitor, s
 #[derive(Default)]
 pub(crate) struct WireFileFields<'de> {
     pub(crate) ty: Option<Cow<'de, str>>,
-    pub(crate) text: Option<String>,
+    pub(crate) text: Option<Cow<'de, str>>,
     pub(crate) mime: Option<Cow<'de, str>>,
     pub(crate) name: Option<Cow<'de, str>>,
     pub(crate) description: Option<Cow<'de, str>>,
@@ -118,7 +118,7 @@ impl<'de> de::Deserialize<'de> for WireOptFileFields<'de> {
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
                         "type" => out.ty = map.next_value::<Atom<'de>>()?.into_cow(),
-                        "text" => out.text = map.next_value::<Atom<'de>>()?.into_string(),
+                        "text" => out.text = map.next_value::<Atom<'de>>()?.into_cow(),
                         "mime" => out.mime = map.next_value::<Atom<'de>>()?.into_cow(),
                         "name" => out.name = map.next_value::<Atom<'de>>()?.into_cow(),
                         "description" => out.description = map.next_value::<Atom<'de>>()?.into_cow(),

@@ -15,7 +15,7 @@ use rune_knobs::{Knob, Knobs};
 pub use icons::{
     ANTENNA_TWIN_O_14, BOLT_SF_F_14, IMAGE_O_14, INFO_O_14, PROMPT_O_14, SHIELD_CHECK_O_14, VIDEO_O_14, glyph_of,
 };
-pub use meta::{RightWord, SubagentPresentation, TimeSpec, present_script, present_subagent, right_meta, time_slot};
+pub use meta::{RightWord, SubagentPresentation, TimeSpec, format_live_time, present_script, present_subagent, right_meta, time_slot, time_slot_tier};
 
 use crate::palette::Pal;
 

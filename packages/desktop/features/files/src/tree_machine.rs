@@ -47,6 +47,8 @@ pub enum TreeLoadEvent {
     Loaded,
     /// The in-flight live root directory listing failed (server/network error).
     Failed(Instant),
+    /// The server answered `404 LocationNotFoundError`; skip cached automatic retries.
+    MissingLocation,
     /// Reset a failed state back to idle (e.g. off-screen session when stream reconnects).
     ResetFailed,
     /// Release an in-flight `Loading` state whose reply was discarded as obsolete.
@@ -96,6 +98,7 @@ impl TreeLoad {
                     TreeLoadEffect::None
                 }
             }
+            (Self::Loading { .. }, TreeLoadEvent::MissingLocation) => { *self = Self::Failed; TreeLoadEffect::None }
             (Self::RetryWait { .. } | Self::Failed, TreeLoadEvent::ResetFailed)
             | (Self::Loading { .. }, TreeLoadEvent::CancelLoading)
             | (_, TreeLoadEvent::Reset) => { *self = Self::Idle; TreeLoadEffect::None }

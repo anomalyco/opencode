@@ -12,6 +12,7 @@ pub(crate) use viewable::enter_viewable_pass;
 pub(super) use viewable::{can_view_code, forget_viewable_sessions, viewable_cache_bytes, viewable_rest_trim};
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use opencode_kit::json::lenient::{KeyStr, map_visitor};
 use opencode_kit::model::ToolStatus;
@@ -64,12 +65,13 @@ fn script_output_cow<'a>(c: &Call<'a>) -> Cow<'a, str> {
     }
 }
 
-/// Whether `c` has non-empty cleaned script output without decompressing settled payloads.
+/// Whether `c` has non-empty cleaned script output without decompressing settled payloads or
+/// re-scanning running payloads whose summary was computed from `meta_output`.
 pub(crate) fn has_script_output(c: &Call) -> bool {
     if has_error(c) {
         return false;
     }
-    if *c.status == ToolStatus::Running {
+    if *c.status == ToolStatus::Running && c.payload.has_content_output() {
         !script_output_cow(c).is_empty()
     } else {
         c.summary().has_clean_output()
@@ -327,17 +329,20 @@ pub(super) fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str
     let (open, shutting) = trigger_inner::output_disclosure_state(s.expanded(), c.id);
     if !open
         && !shutting
-        && *c.status != ToolStatus::Running
+        && (*c.status != ToolStatus::Running || !c.payload.has_content_output())
         && let Some(lines) = c.summary().clean_output_lines()
     {
         return output_row_header::<S>(p, c.id, lines, open, flat);
     }
     let out = script_output_cow(c);
-    output_row(s, p, session, c.id, &out, [flat, open, shutting])
+    let shared = ((open || shutting) && matches!(out, Cow::Borrowed(_)))
+        .then(|| c.payload.output_arc(c.status))
+        .flatten();
+    output_row(s, p, session, c.id, &out, shared, [flat, open, shutting])
 }
 
 /// Script output row (`ExecuteOutputRow`).
-fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flags: [bool; 3]) -> El {
+fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, shared: Option<Arc<str>>, flags: [bool; 3]) -> El {
     let [flat, open, shutting] = flags;
     // Shutting, the chevron and the row flip at once, while the output stays mounted under the
     // row's clip: its height drops now so the fold springs from the press.
@@ -346,7 +351,7 @@ fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &st
     if !open && !shutting {
         return header;
     }
-    let content = console(s, p, session, id, None, out);
+    let content = console(s, p, session, id, None, out, shared);
     trigger_inner::execute_output_body(s.knobs(), header, content, flat, shutting)
 }
 

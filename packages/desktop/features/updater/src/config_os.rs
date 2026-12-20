@@ -58,6 +58,10 @@ impl Platform for LocalizedPlatform {
         self.inner.install()
     }
 
+    fn install_with_click_epoch_us(&self, click_epoch_us: Option<u64>) -> Result<(), String> {
+        self.inner.install_with_click_epoch_us(click_epoch_us)
+    }
+
     fn relaunches(&self) -> bool {
         self.inner.relaunches()
     }

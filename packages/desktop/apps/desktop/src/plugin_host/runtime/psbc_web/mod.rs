@@ -207,7 +207,7 @@ pub(super) fn on_async_ready(
         cancel_loading(app, id, "plugin stopped loading");
         return;
     };
-    if app.plugins.disabled.contains(id) || super::lifecycle::sync::has_pending_teardown(id) {
+    if app.plugins.is_disabled(id) || super::lifecycle::sync::has_pending_teardown(id) {
         cancel_loading(app, id, "plugin disabled");
         app.plugins.list[i].life = Life::Disabled;
         crate::plugin_host::contrib::bump();
@@ -224,7 +224,7 @@ pub(super) fn on_async_ready(
         fail_pack_load(app, i, err);
     } else {
         let waiting_store =
-            !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(id);
+            !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.record_key(id));
         if waiting_store || needs_pack(app, i) {
             return;
         }

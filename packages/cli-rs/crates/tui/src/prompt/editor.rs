@@ -367,6 +367,10 @@ impl Prompt {
         let Some(session) = &self.inner.session else { return };
         if changes.has(session, Touched::INFO) {
             self.inner.follow_directory(tui);
+            // The session may have moved: an open list searches its location.
+            if let Some(complete) = self.inner.autocomplete.get() {
+                complete.sync();
+            }
         }
         if changes.has(session, Touched::INFO | Touched::STATUS) {
             if changes.has(session, Touched::STATUS) && !self.inner.running(tui) {
@@ -786,12 +790,15 @@ impl Inner {
         }))
     }
 
-    /// Reads the catalogs again after a home `/cd`.
+    /// Reads the catalogs again after a home `/cd`, and an open list searches the new location.
     pub(crate) fn relocate(&self, tui: &Tui) {
         if let Some(inner) = self.rc() {
             load_catalog(tui, &inner);
         }
         self.refresh(tui);
+        if let Some(complete) = self.autocomplete.get() {
+            complete.sync();
+        }
     }
 
     fn read_catalog(&self, tui: &Tui) {

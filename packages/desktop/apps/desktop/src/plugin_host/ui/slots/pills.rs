@@ -228,7 +228,7 @@ pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn with_cached_composer_pill<R>(
+pub(in crate::plugin_host::ui) fn with_cached_composer_pill<R>(
     app: &App,
     pl: &Plugin,
     script: &dyn LiveVm,

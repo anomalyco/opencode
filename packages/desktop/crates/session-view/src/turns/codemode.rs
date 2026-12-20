@@ -210,7 +210,7 @@ fn record_script_output<'a>(
         out.after_changes.insert(id);
         let call = crate::tools::Call::from_payload(id, "execute", status, payload);
         if crate::tools::has_script_output(&call) {
-            let clean_lines = (*status != ToolStatus::Running)
+            let clean_lines = (*status != ToolStatus::Running || !payload.has_content_output())
                 .then(|| call.summary().clean_output_lines())
                 .flatten();
             out.output_after.insert(

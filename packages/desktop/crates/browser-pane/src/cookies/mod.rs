@@ -16,6 +16,8 @@ pub mod database;
 pub mod electron;
 #[cfg(all(feature = "engine", target_os = "linux"))]
 mod electron_linux;
+#[cfg(all(feature = "engine", target_os = "linux"))]
+mod kwallet_linux;
 #[cfg(feature = "engine")]
 pub mod firefox;
 pub mod format;

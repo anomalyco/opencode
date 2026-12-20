@@ -1,11 +1,13 @@
 //! Per-tab slot builder and memoization for [`super::tab_strip`].
 //!
-//! Each tab slot is memoized by `(tab_id, is_active, is_adjacent_to_active, status, title, unread,
+//! Each tab slot is memoized by `(tab_id, is_active, prev_is_active, status, title, unread,
 //! drag_active)` plus its visual chrome inputs so switching Tab A -> Tab B rebuilds only the
 //! affected tab slots instead of every tab in the strip.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+
+use rustc_hash::FxHasher;
 
 use rune::{El, TextStyle, Tx, el, icon, row, text};
 use rune_kit::shell::{TabBreak, TabDensity, TabItem, TabItemStatus};
@@ -13,7 +15,7 @@ use rune_kit::shell::{TabBreak, TabDensity, TabItem, TabItemStatus};
 use super::{DRAFT_PENCIL, StripCtx, TabMeta, active_flight};
 use crate::App;
 use crate::palette::Pal;
-use crate::session_menu::Target;
+use crate::session_menu::{Spot, Target};
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use super::super::{GLIDE, UI_MED, sidebar};
 
@@ -153,7 +155,7 @@ fn attach_tab_label(
     let end: f32 = marks_pad + if touch && has_status { 40.0 } else { 24.0 };
     let hidden = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
     let wrap_ver = {
-        let mut h = DefaultHasher::new();
+        let mut h = FxHasher::default();
         (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             label.as_str(),
@@ -352,7 +354,7 @@ pub(super) fn item<'a>(
     strip_key: &str,
     t: &'a crate::tabs::Tab,
     meta: &TabMeta<'a>,
-    uid: String,
+    uid: &'a str,
     index: usize,
     tab_index: usize,
     nav_ids: Rc<[String]>,
@@ -365,8 +367,7 @@ pub(super) fn item<'a>(
     let StripCtx { show_hints, sel_on, sel_mod, switching, spring, .. } = ctx;
     let draft = t.is_draft();
     let face = &meta.face;
-    let target = meta.target.clone();
-    let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
+    // Defer `Target`, `sel_key`, and `active_flight` allocations until a per-tab `slot_ver` miss.
     let marked = meta.marked;
     // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
@@ -376,16 +377,21 @@ pub(super) fn item<'a>(
     let display_mark = if muted { None } else { mark };
     let is_active = ctx.active_index == Some(index);
     let panel_controls = is_active && !ctx.vertical && !s.settings_open() && !s.narrow();
+    // `rune_kit::shell::tab_strip` draws the separator on the trailing tab (`prev_is_active`);
+    // `next_is_active` does not alter this tab's `Place` or `El` subtree.
     let prev_is_active = !ctx.vertical && index > 0 && ctx.active_index == Some(index - 1);
-    let is_adjacent_to_active = !ctx.vertical
-        && ctx.active_index.is_some_and(|a| index == a + 1 || a == index + 1);
     let prev_id = (!ctx.vertical && index > 0).then(|| nav_ids[index - 1].as_str());
     let show_badge = !draft && (!hide_avatar || (show_hints && shortcut.is_some()));
     let project_key = show_badge.then_some(face.project).flatten().map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
     });
     let fallback_name = (show_badge && face.project.is_none()).then(|| opencode_kit::path::basename(face.dir));
-    let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
+    let editing_field = if ctx.renaming_any {
+        let target = Target::on(&t.server, &t.id, Spot::Tab);
+        crate::session_menu_view::field(s, p, &target, UI_MED)
+    } else {
+        None
+    };
     let editing = editing_field.is_some();
     let dragging = ctx.dragging_idx == Some(index);
     let drag_active = ctx.drag_active;
@@ -396,11 +402,10 @@ pub(super) fn item<'a>(
             _ => *s.sidebar_w,
         };
         let max_w = ((sidebar_w - 16.0).max(0.0) * 0.4).max(32.0);
-        (lbl, *p, strip_key.to_owned(), uid.clone(), active_pill, max_w)
+        (lbl, *p, strip_key.to_owned(), uid.to_owned(), active_pill, max_w)
     });
     // The routed session's, Settings open over it or not: Interface layout switches there.
     let active = meta.routed;
-    let flight = active.then(|| active_flight(&uid));
     let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let has_draft = meta.has_draft && !editing;
     let slot_pal = *p;
@@ -411,14 +416,13 @@ pub(super) fn item<'a>(
     // break always refreshes cached slots and drag-lane bounds.
     let can_memo_slot = !editing && !drag_active && slot_breaks.is_some();
     let slot_ver = can_memo_slot.then(|| {
-        let mut h = DefaultHasher::new();
+        let mut h = FxHasher::default();
         (
             (
-                uid.as_str(),
+                uid,
                 t.server.as_str(),
                 is_active,
                 panel_controls,
-                is_adjacent_to_active,
                 prev_is_active,
                 mark,
                 display_mark,
@@ -432,7 +436,6 @@ pub(super) fn item<'a>(
                 ctx.drag_pressed,
                 marked,
                 active,
-                flight.as_deref(),
                 heard,
             ),
             (
@@ -467,7 +470,7 @@ pub(super) fn item<'a>(
             fallback_name,
             heard,
         );
-        with_stack_key_parts(&["tab-av-", strip_key, "-", uid.as_str()], |av_key| {
+        with_stack_key_parts(&["tab-av-", strip_key, "-", uid], |av_key| {
             rune::memo(av_key, av_ver, || {
                 let built = match (draft, hide_avatar) {
                     (true, _) if show_hints => crate::icons::shortcut_badge(p, shortcut.unwrap_or(1)),
@@ -511,8 +514,11 @@ pub(super) fn item<'a>(
             // Pre-apply `aria_tab` attributes inside the memo so `built.root` matches the
             // trailing `rune_headless::tab_strip::aria_tab` pass in `tab::build` and preserves
             // Rune's `same_root_el` flattened-node reuse across unchanged tabs.
-            with_prefixed_key("t-", &nav_ids[index], |slot_key| {
+            with_prefixed_key("t-", uid, |slot_key| {
                 rune::memo(slot_key, (ver, density), move || {
+                    let flight = active.then(|| active_flight(uid));
+                    let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
+                    let target = Target::on(&t.server, &t.id, Spot::Tab);
                     decorate_slot(
                         slot,
                         density,
@@ -543,6 +549,9 @@ pub(super) fn item<'a>(
                 })
             })
         } else {
+            let flight = active.then(|| active_flight(uid));
+            let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
+            let target = Target::on(&t.server, &t.id, Spot::Tab);
             decorate_slot(
                 slot,
                 density,

@@ -232,6 +232,25 @@ impl Starts {
         self.starts.values().any(|(server, _)| predicate(server))
     }
 
+    /// Visits session IDs with a pending start or pre-ack promoted rollback targeting `server`.
+    pub fn visit_active_ids_for(
+        &self,
+        server: &ServerKey,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+        mut visit: impl FnMut(&str),
+    ) {
+        for (id, (owner, _)) in &self.starts {
+            if same_peer(owner, server) {
+                visit(id);
+            }
+        }
+        for (id, owner, kind) in &self.awaiting_ack {
+            if matches!(kind, AwaitingAck::Promoted(_)) && same_peer(owner, server) {
+                visit(id);
+            }
+        }
+    }
+
     /// True while `session` is either still in `starts` or in pre-ack `AwaitingAck::Promoted`
     /// awaiting prompt confirmation (so `SendFailed`, `session.deleted`, or 404s roll back cleanly
     /// instead of stranding an empty session or falling through to `session_state::missing`).

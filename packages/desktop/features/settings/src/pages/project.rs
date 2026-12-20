@@ -23,6 +23,7 @@ use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{input_lift, list, setting};
 
+pub(crate) use avatar::read_icon_patch;
 pub use menu::{options, options_with};
 
 /// A project page's tab (`SettingsProjectTab`).
@@ -537,7 +538,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, _tx: &mut Tx) {
     patch(s, server, &x.id, field, body);
 }
 
-fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, body: Value) {
+fn patch_request(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, request: SettingsRequest) {
     let clear_failed = {
         let st = &s.settings_pages().project;
         st.server.as_ref() == Some(&server) && st.project_id == id && st.failed.contains(&field)
@@ -545,10 +546,12 @@ fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, bo
     if clear_failed {
         s.settings_pages_mut().project.failed.retain(|f| *f != field);
     }
-    s.spawn_job(SettingsJob::ForServer {
-        server: server.clone(),
-        request: SettingsRequest::PatchProject { server, id: id.to_owned(), field, body },
-    });
+    s.spawn_job(SettingsJob::ForServer { server, request });
+}
+
+fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, body: Value) {
+    let request = SettingsRequest::PatchProject { server: server.clone(), id: id.to_owned(), field, body };
+    patch_request(s, server, id, field, request);
 }
 
 /// Opens Settings on project `dir`'s own General page (Edit project).

@@ -7,7 +7,7 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use crate::entries::{Action, Entry};
-use crate::{Restore, Switcher, SwitcherHost, SwitcherMode, close};
+use crate::{Restore, Switcher, SwitcherHost, SwitcherMode, close_with_tx};
 
 impl Switcher {
     /// What the search knows of session `id` on `server`: searches `server`'s remote snapshot
@@ -168,7 +168,7 @@ pub fn restore_replied_on(host: &mut dyn SwitcherHost, server: &ServerKey, id: S
         return;
     }
     listed_again(host, server, &id, fallback);
-    close(host, false);
+    close_with_tx(host, false, tx);
     host.open_restored_session(server, &id, tx);
 }
 

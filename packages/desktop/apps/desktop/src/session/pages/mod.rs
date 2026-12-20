@@ -644,7 +644,7 @@ impl crate::App {
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
         let had_gap = !page.history && !stale_cache && self.transcript_edits.has_unhealed_gap(id);
-        let (first, delivered) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
+        let (first, delivered, prepended) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
             // Fast path: adopt worker-prepared `Transcript` directly into an empty hot transcript
             // with zero `Vec<Message>` clone, zero `shrink_to_fit`, and zero UI-thread index rebuild.
             if !page.history && !t.has_cold() && t.messages.is_empty() && matches!(owned, Some(OwnedMessages::Prepared(_))) {
@@ -656,7 +656,7 @@ impl crate::App {
                 } else {
                     match stream_gap { Some(gapped) => t.merge_caught_prepared(prepared, gapped), None => t.adopt_prepared(prepared) }
                 };
-                return ((dirty != usize::MAX).then_some(dirty), (first, delivered));
+                return ((dirty != usize::MAX).then_some(dirty), (first, delivered, 0usize));
             }
             let mut messages = owned.take().map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
             let island = if page.history { gaps.get(id.as_str()).cloned() } else { None };
@@ -697,6 +697,7 @@ impl crate::App {
             if cold && !page.history && added == raw_len && page.cursor.is_some() && let Some(last) = t.messages.last() {
                 gaps.insert(id.clone(), last.id().to_owned());
             }
+            let mut prepended = 0usize;
             let dirty = if page.history {
                 let prev_len = t.messages.len();
                 let mut cold_prepended = false;
@@ -717,7 +718,7 @@ impl crate::App {
                         if t.has_cold() {
                             if t.prepend_cold_messages(&messages) { cold_prepended = true; }
                             else if t.merge_from(messages) != usize::MAX { unpacked_cold = true; }
-                        } else { t.prepend_hot_messages(messages); }
+                        } else { let n = t.prepend_hot_messages(messages); if prev_len > 0 { prepended = n; } }
                     }
                     None => {}
                 }
@@ -746,9 +747,11 @@ impl crate::App {
             };
             let lifted_any = !lifted.is_empty();
             if lifted_any { t.messages.extend(lifted); t.bump_structural_rev(); }
-            let dirty = if echo_dropped || lifted_any { 0 } else { dirty };
-            ((dirty != usize::MAX).then_some(dirty), (first, delivered))
+            let pure = if first || echo_dropped || lifted_any { 0 } else { prepended };
+            let dirty = if pure > 0 { None } else if echo_dropped || lifted_any { Some(0) } else { (dirty != usize::MAX).then_some(dirty) };
+            (dirty, (first, delivered, pure))
         });
+        if !first && prepended > 0 { self.transcript_edits.record_prepend(id, prepended); }
         if first && !page.history {
             let srv = self.pages.server().to_owned();
             self.pages.histories.forget(&srv, id);

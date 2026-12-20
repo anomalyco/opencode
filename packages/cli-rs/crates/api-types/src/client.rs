@@ -71,6 +71,12 @@ pub fn plugin_gui(input: &PluginGuiInput) -> Call<PluginGuiOutput> {
         call.query("location", value);
     }
     call.query("id", &input.id);
+    if let Some(value) = &input.include {
+        call.query("include", value);
+    }
+    if let Some(value) = &input.revision {
+        call.query("revision", value);
+    }
     call
 }
 
@@ -2616,7 +2622,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "plugin.list" => Some((|| Ok(plugin_list(&PluginListInput { location: field(input, "location")? }).cast()))()),
         "plugin.gui" => Some((|| {
-            Ok(plugin_gui(&PluginGuiInput { location: field(input, "location")?, id: field(input, "id")? }).cast())
+            Ok(plugin_gui(&PluginGuiInput {
+                location: field(input, "location")?,
+                id: field(input, "id")?,
+                include: field(input, "include")?,
+                revision: field(input, "revision")?,
+            })
+            .cast())
         })()),
         "plugin.check" => Some((|| {
             Ok(plugin_check(&PluginCheckInput { location: field(input, "location")?, target: field(input, "target")? })

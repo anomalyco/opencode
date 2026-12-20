@@ -565,7 +565,9 @@ impl Icons {
         if pad_px == 0 {
             // `desktop_rgba` already 4x4-supersamples the rounded squircle into alpha; omit GPU
             // `.radius()` so corners are never double-antialiased.
-            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Fill).a11y_hidden());
+            // Use `Stretch` (`object-fit: fill`), not `Fill` (`cover`): at fractional zoom/DPI a square
+            // box can snap to e.g. 18×17 px, and `Fill` crops texel row 0 (the top bevel rim).
+            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Stretch).a11y_hidden());
         }
         // Light mode bakes the soft `lift` drop shadow into a symmetric `pad_px` apron centred in
         // the `size_pt × size_pt` box so layout stays exact without fractional-scale drift while
@@ -579,7 +581,7 @@ impl Icons {
                     el().key("tile")
                         .absolute(offset_pt, offset_pt)
                         .size(canvas_pt, canvas_pt)
-                        .pixels_fit(img.pixels(), SurfaceFit::Fill),
+                        .pixels_fit(img.pixels(), SurfaceFit::Stretch),
                 ),
         )
     }
@@ -608,7 +610,7 @@ impl Icons {
         };
         let radius = size_pt * styles::RADIUS;
         if img.is_ready() {
-            return el().size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Fill);
+            return el().size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Stretch);
         }
         let (bg, border) = pal.avatars[variant];
         el().size(size_pt, size_pt).radius(radius).fill(bg).box_shadow(ring(border))

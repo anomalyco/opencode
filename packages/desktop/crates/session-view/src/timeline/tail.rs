@@ -281,6 +281,7 @@ pub(super) fn lane_state<S: TimelineHost>(
         f.working.show_working(tk, working, now, quiet, thought_row && s.smooth_timeline());
         f.interrupted.show(tk, interrupted, now, quiet);
         f.footer.show(tk, copy, now, quiet);
+        f.note_track_owner(session);
         f.visible_mask(tk)
     });
     Lane { state, working, thought_row, copy, mask, words, heading, retry }
@@ -341,6 +342,11 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let status = status_row(s, p, session, row_key, frozen.as_deref().unwrap_or(&activity), state.working, drawn, delay, hint, landing, fades);
     let status = if reply.is_some() && !live { status.ride_bottom(f32::MAX) } else { status };
     let tracks = fades.filter(|f| live_tracks(s, session, f, live, landing));
+    if let Some(f) = fades {
+        let uses_live = landing || !f.resting() || tracks.is_some()
+            || live_tracks(s, session, f, state.working || drawn, landing);
+        f.set_live_bound(session, uses_live);
+    }
     let sources = reply.filter(|_| !interrupted).and_then(|i| sources_of(s, t, i));
     let (y, height) = geometry(t, reply, sources.is_some(), interrupted, detail.tail);
     // Collapse layout height as soon as a live thought row takes over so `TurnTail` shrinks on the

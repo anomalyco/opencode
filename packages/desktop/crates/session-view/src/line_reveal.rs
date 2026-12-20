@@ -156,6 +156,31 @@ impl Hold {
         }
         sum.max(1)
     }
+
+    /// Order-independent per-session stamp of `(message, part)` keys where [`Self::paced`] is
+    /// `Some` (`0` in O(1) for idle tabs or when no part is actively paced). Ignores per-tick
+    /// `shown`, `has_live_ink()`, and `draining()` transitions for callers that only test
+    /// membership (such as `row_height::heights_version`).
+    pub fn paced_keys_stamp(&self, session: &str) -> u64 {
+        let drip = self.drip.borrow();
+        let Some(msgs) = drip.get(session).filter(|m| !m.is_empty()) else {
+            return 0;
+        };
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (mut sum, mut any) = (0u64, false);
+        for (msg, parts) in msgs {
+            for (&part, d) in parts {
+                if d.phase == DripPhase::AwaitingEnd {
+                    continue;
+                }
+                let mut h = DefaultHasher::new();
+                (msg.as_str(), part).hash(&mut h);
+                sum = sum.wrapping_add(h.finish());
+                any = true;
+            }
+        }
+        if any { sum.max(1) } else { 0 }
+    }
 }
 
 /// Per-frame outcome of [`poll_outcome`], separating background drip retirement from watched tail motion.

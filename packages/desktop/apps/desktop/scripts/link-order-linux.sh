@@ -56,36 +56,59 @@ done
 out=
 previous=
 has_explicit_ld=0
+ld_path=
+fuse_ld=
 lld=$zig_cc
+mold=0
 has_script=0
+has_icf=0
 objects=()
 for arg in "${args[@]}"; do
   [ "$previous" = -o ] && out=$arg
+  [ "$previous" = --icf ] && has_icf=1
   if [ "$previous" = --ld-path ]; then
     has_explicit_ld=1
-    case "$arg" in
-      lld | ld.lld | */lld | */ld.lld) lld=1 ;;
-      *) lld=0 ;;
-    esac
+    ld_path=$arg
+    previous=
+    continue
   fi
   case "$arg" in
-    -fuse-ld=lld | -fuse-ld=*lld*) has_explicit_ld=1; lld=1 ;;
-    -fuse-ld=*) has_explicit_ld=1; lld=0 ;;
-    --ld-path=lld | --ld-path=ld.lld | --ld-path=*/lld | --ld-path=*/ld.lld) has_explicit_ld=1; lld=1 ;;
-    --ld-path=*) has_explicit_ld=1; lld=0 ;;
+    -fuse-ld=*) has_explicit_ld=1; fuse_ld=${arg#-fuse-ld=} ;;
+    --ld-path=*) has_explicit_ld=1; ld_path=${arg#--ld-path=} ;;
     --ld-path) has_explicit_ld=1 ;;
+    --icf=*) has_icf=1 ;;
     -T | -T* | --script | --script=*) has_script=1 ;;
     -Wl,*)
       case ",${arg#-Wl,}," in
         *,-T* | *,--script,* | *,--script=*) has_script=1 ;;
+      esac
+      case ",${arg#-Wl,}," in
+        *,--icf=* | *,--icf,*) has_icf=1 ;;
       esac
       ;;
     *.o | *.rlib | *.a) [ -f "$arg" ] && objects+=("$arg") ;;
   esac
   previous=$arg
 done
+# Clang gives --ld-path precedence over -fuse-ld= regardless of argument order.
+if [ -n "$ld_path" ]; then
+  case "${ld_path##*/}" in
+    lld | ld.lld | ld.lld-* | ld64.lld | lld-link) lld=1; mold=0 ;;
+    mold | ld.mold) lld=0; mold=1 ;;
+    *) lld=0; mold=0 ;;
+  esac
+elif [ -n "$fuse_ld" ]; then
+  case "${fuse_ld##*/}" in
+    lld | lld-* | ld.lld | ld.lld-* | ld64.lld | lld-link) lld=1; mold=0 ;;
+    mold | mold-* | ld.mold) lld=0; mold=1 ;;
+    *) lld=0; mold=0 ;;
+  esac
+fi
 # zig-cc strips -fuse-ld=* and always links via Zig's bundled lld.
-[ "$zig_cc" = 1 ] && lld=1
+if [ "$zig_cc" = 1 ]; then
+  lld=1
+  mold=0
+fi
 
 # Auto-detect a fast linker when the caller did not choose one explicitly (and zig-cc is not active).
 # Prefer ld.lld (works with both GCC and Clang and supports --symbol-ordering-file), then ld.mold
@@ -103,12 +126,14 @@ if [ "$zig_cc" = 0 ] && [ "$has_explicit_ld" = 0 ]; then
     if printf '%s\n' "$cc_ver" | grep -qi clang; then
       cc_cmd+=(-fuse-ld=mold)
       auto_ld=1
+      mold=1
     elif printf '%s\n' "$cc_ver" | grep -qiE 'gcc|free software foundation'; then
       gcc_ver=$("$cc_bin" -dumpversion 2>/dev/null || true)
       gcc_major=${gcc_ver%%.*}
       if [ -n "$gcc_major" ] && [ "$gcc_major" -ge 12 ] 2>/dev/null; then
         cc_cmd+=(-fuse-ld=mold)
         auto_ld=1
+        mold=1
       fi
     fi
   fi
@@ -121,9 +146,17 @@ if [ "$zig_cc" = 0 ] && [ "$has_explicit_ld" = 0 ]; then
   fi
 fi
 
-# Run the link with the auto-selected fast linker if active; if it exits non-zero, retry cleanly
-# with the unmodified compiler invocation so an auto-selected flag never breaks a build.
+# Populated only for the app exe when linking through lld (including zig-cc) or mold, never GNU
+# ld.bfd or wild, and never forwarded to the plain `$cc_bin` fallback below.
+icf_args=()
+
+# Run the link with safe ICF (when active) and the auto-selected fast linker if active; on failure,
+# drop `--icf=safe` first and then the auto-selected linker so an injected flag never breaks a build.
 run_link() {
+  if [ "${#icf_args[@]}" -gt 0 ]; then
+    "${cc_cmd[@]}" "$@" "${icf_args[@]}" && exit 0
+    echo "link-order-linux: link failed with --icf=safe; retrying without it" >&2
+  fi
   if [ "$auto_ld" = 1 ]; then
     "${cc_cmd[@]}" "$@" && exit 0
     echo "link-order-linux: auto-selected linker (${cc_cmd[1]}) failed; retrying with default $cc_bin" >&2
@@ -137,6 +170,9 @@ case "$(basename "${out:-none}")" in
   opencode-desktop | opencode_desktop-*) ;;
   *) run_link "$@" ;;
 esac
+if [ "${OPENCODE_RUNE_ICF:-1}" = 1 ] && [ "$has_icf" = 0 ] && { [ "$lld" = 1 ] || [ "$mold" = 1 ]; }; then
+  icf_args=(-Wl,--icf=safe)
+fi
 [ "${OPENCODE_RUNE_LINK_ORDER:-1}" = 1 ] || run_link "$@"
 
 note() {
@@ -170,7 +206,7 @@ fi
 if [ "$zig_cc" = 1 ]; then
   if [ "$has_script" = 1 ]; then
     note "link already passes a linker script; linked without the order"
-    exec "$cc_bin" "$@"
+    run_link "$@"
   fi
   if command -v readelf >/dev/null 2>&1; then
     sec_tool=readelf
@@ -178,9 +214,9 @@ if [ "$zig_cc" = 1 ]; then
     sec_tool=objdump
   else
     note "no readelf or objdump; linked without the order"
-    exec "$cc_bin" "$@"
+    run_link "$@"
   fi
-  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/opencode-order.XXXXXX") || exec "$cc_bin" "$@"
+  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/opencode-order.XXXXXX") || run_link "$@"
   trap 'rm -rf "$tmpdir"' EXIT
   order="$tmpdir/order"
   # Match each listed function against the actual .text.* input section names (including
@@ -238,7 +274,7 @@ if [ "$zig_cc" = 1 ]; then
   if [ ! -s "$order" ]; then
     note "none of the $listed listed functions are in this build; linked without the order"
     rm -rf "$tmpdir"
-    exec "$cc_bin" "$@"
+    run_link "$@"
   fi
   {
     printf 'SECTIONS {\n  .text.link_order : {\n'
@@ -246,11 +282,15 @@ if [ "$zig_cc" = 1 ]; then
     printf '  }\n}\nINSERT BEFORE .text;\n'
   } > "$order.ld"
   note "$found of $listed listed functions are in this build ($(wc -l < "$order" | tr -d ' ') sections via linker script)"
-  # A link that fails with the order is made again without it, with the arguments as they came.
+  # Retry without `--icf=safe` first so a driver that rejects it (such as older zig cc) keeps ordering.
+  if [ "${#icf_args[@]}" -gt 0 ]; then
+    "$cc_bin" "$@" "${icf_args[@]}" -T "$order.ld" && exit 0
+    note "link failed with --icf=safe and the order script; retrying order script without --icf=safe"
+  fi
   "$cc_bin" "$@" -T "$order.ld" && exit 0
   note "THE LINK FAILED WITH THE ORDER SCRIPT; linking without it"
   rm -rf "$tmpdir"
-  exec "$cc_bin" "$@"
+  run_link "$@"
 fi
 
 if ! command -v nm >/dev/null 2>&1; then
@@ -285,8 +325,12 @@ if [ ! -s "$order" ]; then
   run_link "$@"
 fi
 note "$found of $listed listed functions are in this build ($(wc -l < "$order" | tr -d ' ') symbols)"
-# A link that fails with the order is made again without it (falling back to default cc if an
-# auto-selected linker flag itself fails).
+# A link that fails with the order is made again without it (dropping `--icf=safe` first so
+# ordering is preserved when ICF fails, then falling back via run_link).
+if [ "${#icf_args[@]}" -gt 0 ]; then
+  "${cc_cmd[@]}" "$@" "${icf_args[@]}" -Wl,--symbol-ordering-file="$order" -Wl,--no-warn-symbol-ordering && exit 0
+  note "link failed with --icf=safe and the order file; retrying order file without --icf=safe"
+fi
 "${cc_cmd[@]}" "$@" -Wl,--symbol-ordering-file="$order" -Wl,--no-warn-symbol-ordering && exit 0
 note "THE LINK FAILED WITH THE ORDER FILE; linking without it"
 rm -rf "$tmpdir"

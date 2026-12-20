@@ -25,7 +25,7 @@ use crate::turns::{self, Step};
 pub(super) trait Host {
     fn transcript_source_id(&self) -> u64;
     fn transcript_version(&self, session: &str) -> Option<u64>;
-    fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize>;
+    fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)>;
     fn record_cache_lookup(&self, hit: bool);
     fn timeline_tiles(&self) -> bool;
     fn is_session_executing(&self, session: &str) -> bool;
@@ -60,8 +60,8 @@ impl<S: TimelineHost> Host for S {
     fn transcript_version(&self, session: &str) -> Option<u64> {
         <S as TimelineHost>::transcript_version(self, session)
     }
-    fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
-        <S as TimelineHost>::transcript_changed_from(self, session, since)
+    fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
+        <S as TimelineHost>::transcript_change_since(self, session, since)
     }
     fn record_cache_lookup(&self, hit: bool) {
         <S as TimelineHost>::record_cache_lookup(self, hit);
@@ -142,19 +142,31 @@ fn sync_entry(
     entry: &mut SessionCache,
     t: &Transcript,
     key: CacheKey,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     let same_flags = entry.edits == key.edits
         && entry.script_diffs == key.script_diffs
         && entry.flatten_cm == key.flatten_cm;
     if !(same_flags && entry.version == key.version && entry.same_shape(t)) {
         if same_flags {
-            match changed_from(entry.version) {
-                Some(usize::MAX) if entry.same_shape(t) => entry.version = key.version,
-                Some(usize::MAX) => {
+            match change_since(entry.version) {
+                Some((0, usize::MAX)) if entry.same_shape(t) => entry.version = key.version,
+                Some((0, usize::MAX)) => {
                     entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t);
                 }
-                Some(at)
+                Some((by, dirty))
+                    if super::super::lru::prepend_matches(
+                        t,
+                        entry.len,
+                        entry.first_id.as_deref(),
+                        entry.last_id.as_deref(),
+                        by,
+                        dirty,
+                    ) =>
+                {
+                    entry.prepend_and_invalidate(by, dirty, key.version, t);
+                }
+                Some((0, at))
                     if at == 0
                         || entry.first_id.as_deref() == t.messages.first().map(Message::id) =>
                 {
@@ -172,12 +184,12 @@ pub(super) fn with_entry<R>(
     cache: &mut SessionLru<OwnedSessionKey, SessionCache, KEPT>,
     t: &Transcript,
     key: CacheKey,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
     f: impl FnOnce(&mut SessionCache) -> R,
 ) -> R {
     let lookup = (key.source_id, t.session.as_str());
     if let Some(entry) = cache.get_mut(&lookup as &dyn SessionKey) {
-        sync_entry(entry, t, key, changed_from);
+        sync_entry(entry, t, key, change_since);
         return f(entry);
     }
     super::super::lru::ensure_rest_hook();
@@ -220,7 +232,7 @@ pub(super) fn of(
             cache,
             t,
             key,
-            &|since| s.transcript_changed_from(&t.session, since),
+            &|since| s.transcript_change_since(&t.session, since),
             |entry| {
                 if let Some(v) = entry.get_range(&range, group) {
                     s.record_cache_lookup(true);
@@ -287,7 +299,7 @@ pub(super) fn detail_of(
             cache,
             t,
             key,
-            &|since| s.transcript_changed_from(&t.session, since),
+            &|since| s.transcript_change_since(&t.session, since),
             |entry| {
                 if let Some(&v) = entry.detail_ranges.get(&(range.start, range.end)) {
                     s.record_cache_lookup(true);
@@ -506,12 +518,12 @@ pub(super) fn events_tile_stamp(
     Some(h.finish())
 }
 
-fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>) -> u64 {
-    if error.is_none() && model.is_none() {
+fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>, live_id: u64) -> u64 {
+    if error.is_none() && model.is_none() && live_id == 0 {
         return 0;
     }
     let mut h = DefaultHasher::new();
-    (error, model.map(|m| (&m.provider, &m.id))).hash(&mut h);
+    (error, model.map(|m| (&m.provider, &m.id)), live_id).hash(&mut h);
     h.finish()
 }
 
@@ -535,7 +547,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         return (
             can_open.then_some(resolved).flatten(),
             can_open,
-            subagent_detail(err.as_deref(), None),
+            subagent_detail(err.as_deref(), None, 0),
             None,
         );
     }
@@ -555,11 +567,16 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         let live = event.as_ref().is_some_and(|e| {
             crate::activity::event_row::subagent_timer_live(e, run.state, waiting)
         });
-        let ms = crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live);
+        let (live_id, ms) = if live && run.live_time.is_some() {
+            // Negative sentinel distinguishes LiveText width tiers (0..=3) from non-negative stamp_ms.
+            (run.live_time_id, run.ms.filter(|&ms| ms >= 0).map(|ms| -1 - i64::from(crate::activity::tiles::time_slot_tier(ms))))
+        } else {
+            (0, crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live))
+        };
         (
             resolved,
             can_open,
-            subagent_detail(run.error.as_deref(), model),
+            subagent_detail(run.error.as_deref(), model, live_id),
             Some((tag, ms, waiting)),
         )
     } else {
@@ -571,7 +588,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         (
             resolved,
             can_open,
-            subagent_detail(None, model),
+            subagent_detail(None, model, 0),
             Some((0, ms, false)),
         )
     }
