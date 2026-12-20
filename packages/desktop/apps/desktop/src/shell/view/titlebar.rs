@@ -7,6 +7,8 @@
 use rune_kit::shell::{TabOrientation, TabOverflow, WindowTitlebar};
 
 pub(super) mod band;
+#[cfg(target_os = "linux")]
+pub(super) mod controls;
 
 use super::*;
 use crate::layout_state::TabLayout;
@@ -87,6 +89,9 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     }
     let insets = cx.chrome_insets();
     let top = chrome.layout == TabLayout::Horizontal;
+    #[cfg(target_os = "linux")]
+    let linux_trailing = (chrome.caption_row && !cx.is_full_screen())
+        .then(|| controls::render(p, cx.is_maximized()));
     let mut bar = WindowTitlebar::from_insets(insets)
         .key("titlebar")
         .height(chrome.row_h)
@@ -108,6 +113,10 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         let mut built = bar.trailing_padding(if items.is_some() { 8.0 } else { 8.0 + 6.0 }).tabs(trigger);
         if let Some(items) = items {
             built = built.trailing(items);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(ctrl) = linux_trailing {
+            built = built.trailing_padding(0.0).trailing(ctrl);
         }
         // Along the foot, its controls sit in the row's top 36, 8 clear of the window's edge.
         if chrome.bottom {
@@ -144,6 +153,10 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
                 _ => items.mr(12.0),
             };
             built = built.trailing(items);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(ctrl) = linux_trailing {
+            built = built.trailing(ctrl);
         }
         return Some(built.build(&crate::palette::kit(p)).window_drag_thresholded());
     }
@@ -193,6 +206,10 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             _ => items.mr(12.0),
         };
         bar = bar.trailing(items);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(ctrl) = linux_trailing {
+        bar = bar.trailing(ctrl);
     }
     Some(bar.tabs(strip).build(&crate::palette::kit(p)).window_drag_thresholded())
 }

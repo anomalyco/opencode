@@ -34,9 +34,16 @@ pub(in crate::shell::view) fn titlebar_band(
     let show_tabs_stamp = top || chrome_now.narrow || !sidebar_open;
     let show_titlebar_items = top || chrome_now.narrow;
     let include_pins = top && !chrome_now.narrow;
+    #[cfg(target_os = "linux")]
+    let linux_ctrl_stamp = chrome_now.caption_row.then(|| {
+        (cx.is_maximized(), cx.is_full_screen())
+    });
+    #[cfg(not(target_os = "linux"))]
+    let linux_ctrl_stamp = ();
     let bar_inputs = (
         (p.theme, p.generation, p.dark),
         chrome_now,
+        linux_ctrl_stamp,
         [
             insets.leading.to_bits(),
             insets.trailing.to_bits(),
