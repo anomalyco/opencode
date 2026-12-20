@@ -83,6 +83,9 @@ static PAYLOAD_TOO_LARGE_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(||
         r"(?i)\bexceeds the body size limit\b",
         r"(?i)\brequest exceeds the maximum (?:size|number of bytes)\b",
         r"(?i)\buse a smaller request size\b",
+        // Bedrock's OpenAI Responses endpoint rejects a body over its byte cap with HTTP 400
+        // `validation_error` and exactly this message. Anchored so other "too long" errors don't match.
+        r"(?im)^input is too long\.?$",
     ])
 });
 
@@ -806,6 +809,29 @@ mod tests {
         );
         assert!(err.is_context_overflow());
         assert!(!err.is_retryable());
+    }
+
+    #[test]
+    fn classifies_bedrock_responses_body_cap_as_payload_too_large() {
+        let err = classify(
+            Some(400),
+            r#"{"error":{"code":"validation_error","message":"Input is too long."}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(err.reason(), AiErrorReason::PayloadTooLarge));
+        let overflow = classify(
+            Some(400),
+            r#"{"error":{"code":"validation_error","message":"Input is too long for the requested model."}}"#,
+            BTreeMap::new(),
+        );
+        assert!(overflow.is_context_overflow());
+        let other = classify(
+            Some(400),
+            r#"{"error":{"code":"validation_error","message":"Input is too long for field 'name'."}}"#,
+            BTreeMap::new(),
+        );
+        assert!(!matches!(other.reason(), AiErrorReason::PayloadTooLarge));
+        assert!(!other.is_context_overflow());
     }
 
     #[test]

@@ -104,6 +104,18 @@ describe("provider error classification", () => {
     ).toMatchObject({ _tag: "PayloadTooLarge" })
   })
 
+  test("classifies Bedrock Responses' 400 body cap as payload-too-large without matching other validation errors", () => {
+    const failure = (message: string) =>
+      classifyProviderFailure({
+        status: 400,
+        message,
+        rawBody: JSON.stringify({ error: { code: "validation_error", message } }),
+      })
+    expect(failure("Input is too long.")).toMatchObject({ _tag: "PayloadTooLarge" })
+    expect(failure("Input is too long for the requested model.")).toMatchObject({ _tag: "ContextOverflow" })
+    expect(failure("Input is too long for field 'name'.")).toMatchObject({ _tag: "InvalidRequest" })
+  })
+
   test("classifies Copilot's 408 user_request_timeout as payload-too-large but keeps plain 408s retryable", () => {
     const message = "Timed out reading request body. Try again, or use a smaller request size."
     const rawBody = JSON.stringify({ error: { message, code: "user_request_timeout" } })
