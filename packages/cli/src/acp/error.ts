@@ -52,8 +52,6 @@ export class ServiceFailureError extends Schema.TaggedError<ServiceFailureError>
   retryAfterMs: Schema.optional(Schema.Number),
 }) {}
 
-export class QuotaExceededError extends Schema.TaggedError<QuotaExceededError>()("ACPQuotaExceededError", {}) {}
-
 export class ServerUnavailableError extends Schema.TaggedError<ServerUnavailableError>()(
   "ACPServerUnavailableError",
   {},
@@ -85,7 +83,6 @@ export type Error =
   | UnknownAuthMethodError
   | InvalidRequestError
   | ServiceFailureError
-  | QuotaExceededError
   | ServerUnavailableError
 
 export type Failure = Error | RequestError | CatalogError
@@ -121,18 +118,17 @@ export function toRequestError(error: Error): RequestError {
       return RequestError.invalidParams({ methodId: error.methodId }, `unknown auth method: ${error.methodId}`)
     case "ACPInvalidRequestError":
       return RequestError.invalidParams(error.field ? { field: error.field } : {}, error.message)
-    case "ACPQuotaExceededError":
-      return new RequestError(-32003, "Quota exceeded")
-    case "ACPServiceFailureError":
-      return RequestError.internalError(
-        {
-          ...(error.service ? { service: error.service } : {}),
-          ...(error.errorName ? { errorName: error.errorName } : {}),
-          ...(error.status !== undefined ? { status: error.status } : {}),
-          ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
-        },
-        error.safeMessage,
-      )
+    case "ACPServiceFailureError": {
+      const data = {
+        ...(error.service ? { service: error.service } : {}),
+        ...(error.errorName ? { errorName: error.errorName } : {}),
+        ...(error.status !== undefined ? { status: error.status } : {}),
+        ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
+      }
+      if (error.service === "session" && error.errorName === "provider.quota")
+        return new RequestError(-32003, "Quota exceeded", data)
+      return RequestError.internalError(data, error.safeMessage)
+    }
     case "ACPServerUnavailableError":
       return RequestError.internalError({ errorName: "ServerUnavailable" }, "OpenCode server is unavailable")
   }

@@ -434,8 +434,13 @@ describe("acp prompt turns over the wire", () => {
           type: "provider.quota",
           message: "Weekly limit reached",
           status: 429,
+          retryAfterMs: 3_600_000,
         }),
-      { code: -32003, message: "Quota exceeded" },
+      {
+        code: -32003,
+        message: "Quota exceeded",
+        data: { service: "session", errorName: "provider.quota", status: 429, retryAfterMs: 3_600_000 },
+      },
     ],
     [
       "a step quota failure",
@@ -445,7 +450,11 @@ describe("acp prompt turns over the wire", () => {
           assistantMessageID: "msg_quota",
           error: { type: "provider.quota", message: "Monthly limit reached", status: 429 },
         }),
-      { code: -32003, message: "Quota exceeded" },
+      {
+        code: -32003,
+        message: "Quota exceeded",
+        data: { service: "session", errorName: "provider.quota", status: 429 },
+      },
     ],
     [
       "an execution auth failure",

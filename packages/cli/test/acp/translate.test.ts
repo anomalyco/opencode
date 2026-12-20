@@ -155,11 +155,6 @@ const rows: Row[] = [
     expected: { terminal: "succeeded", failure: "ACPAuthRequiredError" },
   },
   {
-    name: "fails an execution quota failure as quota exceeded",
-    events: live(failed(root, { type: "provider.quota", message: "Weekly limit reached" })),
-    expected: { failure: "ACPQuotaExceededError" },
-  },
-  {
     name: "fails a refusal for OpenCode Go's standing as a service failure, not auth",
     events: live(failed(root, { type: "provider.go-access", message: "Go has ended" })),
     expected: { failure: "ACPServiceFailureError" },
