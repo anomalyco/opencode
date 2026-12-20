@@ -420,8 +420,10 @@ pub(crate) fn compute_outer_stamp(
     let find_counts = find_open
         .then(|| snap.find.as_ref().map(|f| (f.total, f.selected)))
         .flatten();
+    let row_offset = tab_row_offset(tab, snap);
     let quote_corner = if !tab.drag.get().is_selecting() {
         crate::grid::selection_corner(snap)
+            .and_then(|(left, last)| last.checked_sub(row_offset).map(|row| (left, row)))
     } else {
         None
     };
@@ -466,7 +468,7 @@ pub(crate) fn compute_outer_stamp(
     };
     OuterShellStamp {
         failure_hash,
-        marks_hash: if a11y_active { hash_marks(snap, tab_row_offset(tab, snap)) } else { 0 },
+        marks_hash: if a11y_active { hash_marks(snap, row_offset) } else { 0 },
         preedit_hash: hash_preedit(tab, Some(snap)),
         quote_source: tab.quote_source.get().filter(|s| s.matches_snap(snap)),
         mount: tab.mount,
@@ -502,7 +504,7 @@ pub fn outer_shell_stamp(tab: &TerminalTab) -> OuterShellStamp {
         hash_preedit(tab, None),
         tab.quote_source.get(),
         ime_pos,
-        a11y.then(|| tab.retained.vis_rows.get()),
+        (a11y, tab.retained.vis_rows.get()),
     );
     *tab.retained.outer_selector.get_or_compute_eq(key, || {
         let snap = tab.session.peek();

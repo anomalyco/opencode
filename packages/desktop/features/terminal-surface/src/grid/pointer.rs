@@ -374,10 +374,15 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
             }
             if now >= e.due {
                 let snap = t.session.peek();
+                let last_row = snap.rows.saturating_sub(1);
+                let row_off = t.retained.row_offset.get();
+                let vis = crate::retained::effective_vis_rows(&snap, t.retained.vis_rows.get());
+                let top_row = row_off.min(last_row);
+                let bot_row = row_off.saturating_add(vis.saturating_sub(1)).min(last_row);
                 let end = if e.dir < 0 {
-                    GridPoint::Viewport { col: 0, row: 0 }
+                    GridPoint::Viewport { col: 0, row: top_row }
                 } else {
-                    GridPoint::Viewport { col: snap.cols.saturating_sub(1), row: snap.rows.saturating_sub(1) }
+                    GridPoint::Viewport { col: snap.cols.saturating_sub(1), row: bot_row }
                 };
                 t.session.scroll(ScrollOp::Delta(isize::from(e.dir) * edge::LINES));
                 match drag {
