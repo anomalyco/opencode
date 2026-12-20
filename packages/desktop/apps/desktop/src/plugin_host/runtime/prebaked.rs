@@ -15,8 +15,10 @@ use opencode_plugin_runtime::dormant::{Record, parse_records};
 const PREBAKED_EN: &str = include_str!("prebaked_en.json");
 
 /// Seeds missing or stale bundled plugin entries from [`PREBAKED_EN`] when the active UI locale is
-/// English and each entry's hash matches the compiled build's `HASHES` table. Leaves `found` `None`
-/// if no stored records existed and nothing matched.
+/// English, the built-in resolves to `Origin::Embedded` (skipping repo-folder built-ins in debug
+/// builds so their SHA-256 records stay intact, and skipping `microsoft-office` without the
+/// `office` feature), and each entry's hash matches the compiled build's `HASHES` table. Leaves
+/// `found` `None` if no stored records existed and nothing matched.
 pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeMap<String, Record>> {
     if opencode_i18n::locale().id() != "en" {
         return found;
@@ -25,7 +27,17 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
     if prebaked.is_empty() {
         return found;
     }
+    #[cfg(debug_assertions)]
+    let repo_ids = super::sources::repo_builtin_ids();
     for (id, rec) in prebaked {
+        #[cfg(not(feature = "office"))]
+        if id == "microsoft-office" {
+            continue;
+        }
+        #[cfg(debug_assertions)]
+        if repo_ids.contains(id.as_str()) {
+            continue;
+        }
         if rec.locale != "en" || super::sources::embedded_hash(&id) != Some(rec.hash.as_str()) {
             continue;
         }

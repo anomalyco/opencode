@@ -259,20 +259,14 @@ thread_local! {
     static INSTALL_ON_QUIT_STORE_VER: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
-#[derive(serde::Deserialize)]
-struct EnabledPref {
-    enabled: Option<bool>,
-}
-
-fn parse_enabled_obj(raw: &str) -> Option<bool> {
-    serde_json::from_str::<EnabledPref>(raw).ok()?.enabled
-}
-
 fn parse_bool_pref(raw: &str) -> Option<bool> {
     match raw.trim_matches([' ', '\t', '\n', '\r']) {
         "true" => Some(true),
         "false" => Some(false),
-        trimmed => parse_enabled_obj(trimmed),
+        trimmed if trimmed.starts_with('{') => {
+            serde_json::from_str::<serde_json::Value>(trimmed).ok()?.as_object()?.get("enabled")?.as_bool()
+        }
+        _ => None,
     }
 }
 
@@ -525,12 +519,7 @@ fn is_dev_version(version: &str) -> bool {
     })
 }
 
-/// Whether the updater's window half still needs its startup What's New check (`seen` vs
-/// `App.Version`). Mirrors `plugins/updater/init.js`'s no-fetch fast path: when `plugin.updater`
-/// is loaded and this is a first run, release notes are off, `build_channel() == "dev"`, or
-/// `version` is dev/prerelease, marks `seen` natively (preserving any non-empty `tag`) and returns
-/// `false` so the `updater` plugin VM stays dormant.
-pub(crate) fn needs_whats_new() -> bool {
+fn whats_new_needed(settle: bool) -> bool {
     let version = build_version().trim();
     if version.is_empty() { return false; }
     if !crate::plugin_host::stores::answers_for("updater") { return true; }
@@ -545,15 +534,26 @@ pub(crate) fn needs_whats_new() -> bool {
     if prev_ver.is_some() && notes_on && build_channel() != "dev" && !is_dev_version(version) {
         return true;
     }
-    let json = match obj.and_then(|o| o.get("tag")).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        Some(tag) => serde_json::json!({ "version": version, "tag": tag }).to_string(),
-        None => serde_json::json!({ "version": version }).to_string(),
-    };
-    if crate::plugin_host::stores::set("plugin.updater", "seen", json) {
-        crate::plugin_host::services::store::store_changed("updater", "seen");
+    if settle {
+        let json = match obj.and_then(|o| o.get("tag")).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tag) => serde_json::json!({ "version": version, "tag": tag }).to_string(),
+            None => serde_json::json!({ "version": version }).to_string(),
+        };
+        if crate::plugin_host::stores::set("plugin.updater", "seen", json) {
+            crate::plugin_host::services::store::store_changed("updater", "seen");
+        }
     }
     false
 }
+
+/// Read-only check for whether the updater's window half still needs to fetch What's New
+/// (`seen` vs `App.Version`), mirroring `plugins/updater/init.js`.
+pub(crate) fn needs_whats_new() -> bool { whats_new_needed(false) }
+
+/// Like [`needs_whats_new`], and when `plugin.updater` is hydrated on a no-fetch path (first run,
+/// release notes off, `dev` channel, or dev/prerelease version), writes `seen` natively
+/// (preserving any non-empty `tag`) so an enabled dormant `updater` stays at `Wait::FirstUse`.
+pub(crate) fn settle_whats_new() -> bool { whats_new_needed(true) }
 
 /// Running version shown in Settings › About (bundle version once reported, else build version).
 pub(crate) fn display_version(s: &App) -> String {
