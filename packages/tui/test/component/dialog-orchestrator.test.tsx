@@ -338,7 +338,6 @@ test("Same as main model round-trips through inherit", async () => {
   expect(frame).not.toContain("▪ DeepSeek")
 })
 
-
 test("a save that finishes after Escape leaves the open dialog alone", async () => {
   const release = Promise.withResolvers<void>()
   const received = Promise.withResolvers<void>()

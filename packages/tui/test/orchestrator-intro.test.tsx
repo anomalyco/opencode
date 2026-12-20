@@ -54,7 +54,8 @@ const notice = (state: string) => path.join(state, "test", "tui", "orchestrator-
 async function loaded(setup: Awaited<ReturnType<typeof launch>>) {
   await setup.ready
   await poll(setup, () => ["agent", "model", "config", "flag"].every((name) => setup.answered.has(name)))
-  await poll(setup, () => setup.captureCharFrame().includes("ctrl+p commands"))
+  // The prompt names the agent and model once the agent list is in the store; keys sent earlier cycle nothing.
+  await poll(setup, () => setup.captureCharFrame().includes("Build · deepseek-v4.1-flash"))
   // Build and Orchestrator are the only primary agents here.
   setup.mockInput.pressTab({ shift: true })
   await poll(setup, () => setup.captureCharFrame().includes("Orchestrator ·"))

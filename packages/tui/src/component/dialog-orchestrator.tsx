@@ -129,12 +129,12 @@ export function useOrchestrator(options: { timeout?: number } = {}) {
    */
   async function save(patch: { enabled?: boolean; worker?: Worker }) {
     // Configuring it here is the user's own choice, so the "available" notice no longer applies.
-    if (storage) {
-      const [, update] = storage.store<{ shown?: boolean }>("orchestrator-intro", { initial: {} })
-      await update((draft) => {
+    const intro = storage?.store<{ shown?: boolean }>("orchestrator-intro", { initial: {} })
+    // A failed write only risks the notice showing once later, so it never blocks the save.
+    if (intro && !intro[0].shown)
+      await intro[1]((draft) => {
         draft.shown = true
-      })
-    }
+      }).catch(() => {})
     await client.api.experimental.config.update({
       ...(patch.enabled === undefined ? {} : { experimental: { orchestrator: patch.enabled } }),
       ...(patch.worker === undefined
