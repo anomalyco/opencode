@@ -141,7 +141,7 @@ impl PreviewChunkBudget {
         engine_gen: u64,
         req_id: u64,
         raw_len: usize,
-        alive: &AtomicBool,
+        alive: &PreviewAlive,
         shared: &Mutex<SharedEngine>,
     ) -> bool {
         let need = raw_len.max(1);
@@ -151,16 +151,19 @@ impl PreviewChunkBudget {
                 let g = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 g.is_connected() && g.is_current(engine_gen)
             };
-            if !alive.load(Ordering::Acquire) || !live_engine {
+            if !alive.is_alive() || !live_engine {
                 return false;
             }
             let credit_enabled = st.credit_gen == engine_gen && st.credit_enabled;
             let Some(entry) = st.entries.get_mut(&(engine_gen, req_id)) else {
                 return false;
             };
-            let FlowEntry::Active { credit, .. } = entry else {
+            let FlowEntry::Active { tab_id, credit, .. } = entry else {
                 return false;
             };
+            if *tab_id != alive.inner.tab_id {
+                return false;
+            }
             // Pre-credit `#281`-era engines (`Ready.preview == true, preview_credit == false`) do
             // not emit `EngineMsg::PreviewCredit`: skip credit blocking so >1 MiB previews never
             // deadlock (engine's own queue cap + pool caps still bound in-flight data).
@@ -222,6 +225,35 @@ impl PreviewChunkBudget {
     }
 }
 
+struct PreviewAliveInner {
+    alive: AtomicBool,
+    budget: Arc<PreviewChunkBudget>,
+    tab_id: u64,
+}
+
+/// Tab-scoped liveness token bound to its owning `PreviewChunkBudget`.
+///
+/// External callers can only transition this token to `false` through [`Self::cancel`], which
+/// publishes `false` with `Ordering::Release` before calling `cancel_tab` on the owning budget so
+/// a worker parked in [`PreviewResponder::send_chunk`] cannot miss a cancellation wakeup.
+#[derive(Clone)]
+pub struct PreviewAlive {
+    inner: Arc<PreviewAliveInner>,
+}
+
+impl PreviewAlive {
+    /// Returns `true` until [`Self::cancel`] is called.
+    pub fn is_alive(&self) -> bool {
+        self.inner.alive.load(Ordering::Acquire)
+    }
+
+    /// Marks the tab binding dead and wakes any worker waiting on its preview budget.
+    pub fn cancel(&self) {
+        self.inner.alive.store(false, Ordering::Release);
+        self.inner.budget.cancel_tab(self.inner.tab_id);
+    }
+}
+
 /// Thread-safe handle allowing background remote/artifact preview HTTP readers to stream
 /// response headers and 64 KiB chunks directly to the engine sidecar with end-to-end byte-credit
 /// back-pressure, bound strictly to one `engine_gen` so stale workers from a prior engine can
@@ -272,9 +304,12 @@ impl PreviewResponder {
     }
 
     /// Streams one base64 chunk gated by per-proxy engine byte credits; returns `false`
-    /// immediately if `alive` flips `false`, the engine cancels the proxy, or it disconnects.
-    pub fn send_chunk(&self, req_id: u64, raw_len: usize, data_b64: String, alive: &AtomicBool) -> bool {
-        if !self.budget.acquire(self.engine_gen, req_id, raw_len, alive, &self.shared) {
+    /// immediately if `alive` is canceled (or bound to a different host or tab), the engine cancels
+    /// the proxy, or it disconnects.
+    pub fn send_chunk(&self, req_id: u64, raw_len: usize, data_b64: String, alive: &PreviewAlive) -> bool {
+        if !Arc::ptr_eq(&self.budget, &alive.inner.budget)
+            || !self.budget.acquire(self.engine_gen, req_id, raw_len, alive, &self.shared)
+        {
             return false;
         }
         if !self.send(HostMsg::PreviewResponseChunk { req_id, data_b64 }) {
@@ -298,10 +333,6 @@ impl PreviewResponder {
 
     pub fn finish_request(&self, req_id: u64) {
         self.budget.finish(self.engine_gen, req_id);
-    }
-
-    pub fn cancel_tab(&self, tab_id: u64) {
-        self.budget.cancel_tab(tab_id);
     }
 }
 
@@ -549,6 +580,17 @@ impl BrowserHost {
         self.tabs.push(tab);
         self.focused_tab = Some(id);
         id
+    }
+
+    /// Returns a cloneable tab-scoped liveness token bound to this host's preview chunk budget.
+    pub fn preview_alive(&self, tab_id: u64) -> PreviewAlive {
+        PreviewAlive {
+            inner: Arc::new(PreviewAliveInner {
+                alive: AtomicBool::new(true),
+                budget: Arc::clone(&self.preview_chunk_budget),
+                tab_id,
+            }),
+        }
     }
 
     /// Returns a cloneable responder that streams preview responses directly to the engine outbox

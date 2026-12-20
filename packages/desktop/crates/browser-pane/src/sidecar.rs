@@ -137,9 +137,15 @@ impl BrowserHost {
                     if mux_binding.lock().unwrap_or_else(PoisonError::into_inner).is_preserved() {
                         return;
                     }
-                    let effect = shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::Unprepare);
+                    let (old_gen, effect) = {
+                        let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        let old_gen = s.generation;
+                        (old_gen, s.step(EngineEvent::Unprepare))
+                    };
+                    // Scope to `old_gen`: this hold thread lacks `&mut BrowserHost`, so a
+                    // reconnect can establish a newer generation after `shared` is released.
                     if matches!(effect, EngineEffect::Shutdown { .. }) {
-                        preview_chunk_budget.reset_all();
+                        preview_chunk_budget.reset_generation(old_gen);
                     }
                     if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = effect {
                         let (binding, preserved) = {
