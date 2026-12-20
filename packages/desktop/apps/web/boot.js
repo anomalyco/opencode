@@ -1548,42 +1548,13 @@ if (!needsSlash) {
     const isSplit = PAGE.split === true;
     let splitLoader = null;
     let splitLoaderPromise = null;
-    let splitMain = null;
-    let splitMainBound = false;
-    const bindSplitMain = loader => {
-      if (!loader || !splitMain || splitMainBound) return;
-      loader.bindMain(splitMain.wasm, { mainModule: splitMain.mod });
-      splitMainBound = true;
-    };
-    const ensureSplitLoader = () => {
-      if (splitLoader) return Promise.resolve(splitLoader);
-      if (!splitLoaderPromise) {
-        const pending = import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href)
-          .then(({ createSplitLoader }) => {
-            const loader = createSplitLoader({
-              baseUrl: new URL('.', import.meta.url).href,
-              manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
-              mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
-            });
-            try {
-              bindSplitMain(loader);
-            } catch (error) {
-              loader.destroy?.();
-              installSplitProxy();
-              throw error;
-            }
-            loader.getManifest().catch(() => {});
-            splitLoader = loader;
-            return loader;
-          })
-          .catch(error => {
-            if (splitLoaderPromise === pending) splitLoaderPromise = null;
-            throw error;
-          });
-        splitLoaderPromise = pending;
-      }
-      return splitLoaderPromise;
-    };
+    let resolveSplitMain;
+    let rejectSplitMain;
+    const splitMainPromise = new Promise((resolve, reject) => {
+      resolveSplitMain = resolve;
+      rejectSplitMain = reject;
+    });
+    splitMainPromise.catch(() => {});
     const installSplitProxy = () => {
       if (!isSplit || splitLoader) return;
       window.__runeSplitLoad = (chunkName, loadOptions) =>
@@ -1596,6 +1567,39 @@ if (!needsSlash) {
         );
       };
       window.__runeSplitChunks = () => (splitLoader ? splitLoader.chunks() : []);
+    };
+    const ensureSplitLoader = () => {
+      if (splitLoader) return Promise.resolve(splitLoader);
+      if (!splitLoaderPromise) {
+        const pending = Promise.all([
+          import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href),
+          splitMainPromise,
+        ])
+          .then(([{ createSplitLoader }, main]) => {
+            let loader = null;
+            try {
+              loader = createSplitLoader({
+                baseUrl: new URL('.', import.meta.url).href,
+                manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
+                mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
+              });
+              loader.bindMain(main.wasm, { mainModule: main.mainModule });
+              loader.getManifest().catch(() => {});
+              splitLoader = loader;
+              return loader;
+            } catch (error) {
+              loader?.destroy?.();
+              installSplitProxy();
+              throw error;
+            }
+          })
+          .catch(error => {
+            if (splitLoaderPromise === pending) splitLoaderPromise = null;
+            throw error;
+          });
+        splitLoaderPromise = pending;
+      }
+      return splitLoaderPromise;
     };
     const checkWasmResponse = response => {
       if (response.headers.get('x-opencode-build-mismatch') === '1') {
@@ -1652,10 +1656,7 @@ if (!needsSlash) {
       installSplitProxy();
       bootPhase = 'wasm';
       const wasm = await app.default({ module_or_path: mod });
-      if (isSplit) {
-        splitMain = { wasm, mod };
-        bindSplitMain(splitLoader);
-      }
+      if (isSplit) resolveSplitMain({ wasm, mainModule: mod });
       globalThis.__runeWasm = wasm;
       stopWarming();
       document.addEventListener('runepresent', () => {
@@ -1668,6 +1669,7 @@ if (!needsSlash) {
       bootPhase = 'start';
       await app.start(pageServer ?? undefined, token ?? undefined);
     } catch (error) {
+      if (isSplit) rejectSplitMain(error);
       stopWarming();
       clearFirstReads();
       if (await recoverWasmMismatch(error, bootPhase, showBootError)) return;
