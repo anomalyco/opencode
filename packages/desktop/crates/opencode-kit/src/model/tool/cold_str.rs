@@ -200,8 +200,10 @@ fn utf8_prefix(out: Vec<u8>) -> Option<String> {
         Err(e) => {
             // Trailing partial UTF-8 codepoint (1..=3 B) is expected when stopping at `max_bytes`;
             // any interior invalid byte indicates stream corruption.
-            debug_assert!(e.utf8_error().error_len().is_none(), "ColdStr prefix UTF-8 corruption");
-            let valid = e.utf8_error().valid_up_to();
+            let err = e.utf8_error();
+            debug_assert!(err.error_len().is_none(), "ColdStr prefix UTF-8 corruption");
+            if err.error_len().is_some() { return None; }
+            let valid = err.valid_up_to();
             let mut bytes = e.into_bytes();
             bytes.truncate(valid);
             String::from_utf8(bytes).ok()
@@ -210,17 +212,29 @@ fn utf8_prefix(out: Vec<u8>) -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn decompress_prefix_with(
+fn utf8_prefix_str(bytes: &[u8]) -> Option<&str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            debug_assert!(e.error_len().is_none(), "ColdStr prefix UTF-8 corruption");
+            if e.error_len().is_some() { return None; }
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn decompress_prefix_with_buf(
     dec: &mut zstd::stream::raw::Decoder<'_>,
     data: &[u8],
     max_bytes: usize,
-) -> Option<String> {
+    out: &mut Vec<u8>,
+) -> Option<usize> {
     use zstd::stream::raw::{InBuffer, Operation as _, OutBuffer};
 
     // Reset session state without freeing libzstd's context or internal buffers; this also clears
     // any unfinished prefix frame or prior decode error on the cached decoder.
     dec.reinit().ok()?;
-    let mut out = Vec::with_capacity(max_bytes.min(8192));
     let mut input = InBuffer::around(data);
     let mut buf = [0u8; 4096];
     while out.len() < max_bytes {
@@ -241,31 +255,35 @@ fn decompress_prefix_with(
             return None;
         }
     }
-    utf8_prefix(out)
+    // Callers invoke this only when `max_bytes < raw_len`; a shorter frame indicates corruption.
+    (out.len() == max_bytes).then_some(max_bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn decompress_prefix_fallback(data: &[u8], max_bytes: usize) -> Option<String> {
-    use std::io::Read as _;
-    let mut out = Vec::with_capacity(max_bytes.min(8192));
-    let dec = zstd::stream::read::Decoder::with_buffer(data).ok()?;
-    dec.take(max_bytes as u64).read_to_end(&mut out).ok()?;
-    utf8_prefix(out)
+fn decompress_prefix_into_buf(data: &[u8], max_bytes: usize, out: &mut Vec<u8>) -> Option<usize> {
+    let tls = ZSTD_STREAM_DECODER.try_with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else { return None };
+        if slot.is_none() {
+            let Ok(d) = zstd::stream::raw::Decoder::new() else { return Some(None) };
+            *slot = Some(d);
+        }
+        let Some(dec) = slot.as_mut() else { return Some(None) };
+        Some(decompress_prefix_with_buf(dec, data, max_bytes, out))
+    });
+    match tls {
+        Ok(Some(res)) => res,
+        Ok(None) | Err(_) => {
+            let mut dec = zstd::stream::raw::Decoder::new().ok()?;
+            decompress_prefix_with_buf(&mut dec, data, max_bytes, out)
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
-    ZSTD_STREAM_DECODER
-        .try_with(|cell| {
-            if let Ok(mut slot) = cell.try_borrow_mut() {
-                if slot.is_none() {
-                    *slot = Some(zstd::stream::raw::Decoder::new().ok()?);
-                }
-                return decompress_prefix_with(slot.as_mut()?, data, max_bytes);
-            }
-            decompress_prefix_fallback(data, max_bytes)
-        })
-        .unwrap_or_else(|_| decompress_prefix_fallback(data, max_bytes))
+    let mut out = Vec::with_capacity(max_bytes.min(8192));
+    decompress_prefix_into_buf(data, max_bytes, &mut out)?;
+    utf8_prefix(out)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -578,6 +596,56 @@ impl ColdStr {
                 let decoded = decompress_to_string(data, *raw_len as usize);
                 debug_assert!(decoded.is_some(), "ColdStr decompression failed");
                 Cow::Owned(decoded.unwrap_or_default())
+            }
+        }
+    }
+
+    /// Calls `f` with the uncompressed `&str`, reusing `ZSTD_DECOMPRESS_SCRATCH` on native so
+    /// compressed reads skip a per-call `String` allocation while keeping `wasm32` scratch-free.
+    #[inline]
+    pub(crate) fn with_str<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        match self {
+            Self::Empty => f(""),
+            Self::Plain(s) | Self::Incompressible(s) => f(s),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Compressed { raw_len, data } => with_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, |scratch| {
+                let raw_len = *raw_len as usize;
+                let s = decompress_into_scratch(data, raw_len, scratch)
+                    .filter(|&n| n == raw_len)
+                    .and_then(|n| std::str::from_utf8(&scratch[..n]).ok());
+                debug_assert!(s.is_some(), "ColdStr decompression failed");
+                f(s.unwrap_or(""))
+            }),
+            #[cfg(target_arch = "wasm32")]
+            Self::Compressed { raw_len, data } => {
+                let decoded = decompress_to_string(data, *raw_len as usize);
+                debug_assert!(decoded.is_some(), "ColdStr decompression failed");
+                f(decoded.as_deref().unwrap_or(""))
+            }
+        }
+    }
+
+    /// Calls `f` with a bounded UTF-8 prefix (`<= max_bytes`), streaming only leading bytes into
+    /// `ZSTD_DECOMPRESS_SCRATCH` on native when `max_bytes` is smaller than a compressed payload.
+    pub(crate) fn with_prefix_str<R>(&self, max_bytes: usize, f: impl FnOnce(&str) -> R) -> R {
+        if max_bytes == 0 { return f(""); }
+        match self {
+            Self::Empty => f(""),
+            Self::Plain(s) | Self::Incompressible(s) => f(&s[..s.floor_char_boundary(s.len().min(max_bytes))]),
+            Self::Compressed { raw_len, .. } if max_bytes >= *raw_len as usize => self.with_str(f),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Compressed { data, .. } => with_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, |scratch| {
+                Self::reserve_tls_scratch(scratch, max_bytes.min(16_384));
+                let s = decompress_prefix_into_buf(data, max_bytes, scratch)
+                    .and_then(|n| utf8_prefix_str(&scratch[..n]));
+                debug_assert!(s.is_some(), "ColdStr prefix decompression failed");
+                f(s.unwrap_or(""))
+            }),
+            #[cfg(target_arch = "wasm32")]
+            Self::Compressed { data, .. } => {
+                let decoded = decompress_prefix(data, max_bytes);
+                debug_assert!(decoded.is_some(), "ColdStr prefix decompression failed");
+                f(decoded.as_deref().unwrap_or(""))
             }
         }
     }

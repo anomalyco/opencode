@@ -601,11 +601,28 @@ impl ProseText {
     }
 
     /// Calls `f` with the uncompressed `&str`, borrowing directly when live/plain and
-    /// decompressing transiently only when compressed.
+    /// decompressing into thread-local scratch on native when compressed.
     #[inline]
     pub fn with_str<R>(&self, f: impl FnOnce(&str) -> R) -> R {
-        let cow = self.as_cow();
-        f(&cow)
+        match &self.0 {
+            ProseStorage::Empty => f(""),
+            ProseStorage::Live(s) => f(s.as_str()),
+            ProseStorage::Settled(sp) => sp.body.with_str(f),
+        }
+    }
+
+    /// Calls `f` with a bounded UTF-8 prefix (`<= max_bytes`), borrowing directly when live/plain
+    /// and streaming only the leading bytes into thread-local scratch on native when compressed.
+    #[inline]
+    pub fn with_prefix_str<R>(&self, max_bytes: usize, f: impl FnOnce(&str) -> R) -> R {
+        if max_bytes == 0 {
+            return f("");
+        }
+        match &self.0 {
+            ProseStorage::Empty => f(""),
+            ProseStorage::Live(s) => f(&s[..s.floor_char_boundary(s.len().min(max_bytes))]),
+            ProseStorage::Settled(sp) => sp.body.with_prefix_str(max_bytes, f),
+        }
     }
 
     /// Returns a bounded UTF-8 prefix (`<= max_bytes`), streaming only leading bytes when compressed.

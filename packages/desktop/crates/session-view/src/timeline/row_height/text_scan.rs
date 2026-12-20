@@ -3,8 +3,8 @@
 //!
 //! Replaces 9 separate full-body substring passes and full-body `DefaultHasher` re-hashing on
 //! every streamed token with:
-//! - One fused byte pass over `body` for cold/settled rows (cached in a 512-entry LRU keyed by
-//!   `Assistant::part_gen`),
+//! - One fused byte pass over `body` for cold/settled rows (cached in a 4-way set-associative
+//!   8,192-slot LRU keyed by `Assistant::part_gen` with O(1) eviction),
 //! - An explicit `LiveState` machine (`step_live`) that consumes verified `(append_epoch, prev_len)`
 //!   proofs from `opencode_kit::model::Transcript::{text,reasoning}_append_proof` to advance
 //!   strictly over `&body[cursor.scanned_len..]` in `O(delta)` with `0 B` prefix copy, zero
@@ -26,7 +26,7 @@ use std::num::NonZeroU64;
 
 use opencode_kit::model::TextAppendProof;
 
-use super::super::lru::{SessionLru, ensure_rest_hook};
+use super::super::lru::ensure_rest_hook;
 use super::text_scan_bytes::{LineState, advance_incremental, compute_full, compute_full_parts};
 use live::{LiveEffect, LiveEvent, LiveState, step_live};
 
@@ -50,7 +50,94 @@ pub(in crate::timeline) const FLAG_TABLE: u16 = 1 << 12;
 // Bits 12..=14 are internal monotonic helpers in `text_scan_bytes::mono_flags` only.
 pub(in crate::timeline) const FLAG_DISPLAY_MATH: u16 = 1 << 15;
 
-const TEXT_SCAN_KEPT: usize = 512;
+/// 4-way set-associative slot count (`2048` sets × `4` ways) replacing the 512-entry O(N)-evict
+/// `SessionLru` so mounted settled rows across multiple large tabs do not thrash or scan on evict.
+const TEXT_SCAN_WAYS: usize = 4;
+const TEXT_SCAN_SLOTS: usize = 8192;
+const TEXT_SCAN_SETS: usize = TEXT_SCAN_SLOTS / TEXT_SCAN_WAYS;
+const TEXT_SCAN_SHIFT: u32 = u64::BITS - TEXT_SCAN_SETS.trailing_zeros();
+
+const _: () = {
+    assert!(TEXT_SCAN_WAYS.is_power_of_two());
+    assert!(TEXT_SCAN_SLOTS.is_power_of_two());
+    assert!(TEXT_SCAN_SLOTS >= TEXT_SCAN_WAYS);
+    assert!(TEXT_SCAN_SETS * TEXT_SCAN_WAYS == TEXT_SCAN_SLOTS);
+    assert!(TEXT_SCAN_SETS > 1);
+    assert!(TEXT_SCAN_SETS.is_power_of_two());
+};
+
+#[derive(Clone, Copy, Default)]
+struct TextScanSlot {
+    part_gen: u64,
+    hash: u64,
+    flags: u16,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<TextScanSlot>() <= 24);
+
+#[inline]
+fn scan_set_base(raw_gen: u64) -> usize {
+    (raw_gen.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> TEXT_SCAN_SHIFT) as usize * TEXT_SCAN_WAYS
+}
+
+struct TextScanCache {
+    slots: Vec<TextScanSlot>,
+}
+
+impl TextScanCache {
+    const fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    fn lookup(&mut self, part_gen: NonZeroU64) -> Option<TextScan> {
+        let raw_gen = part_gen.get();
+        let base = scan_set_base(raw_gen);
+        let set = self.slots.get_mut(base..base + TEXT_SCAN_WAYS)?;
+        let way = set.iter().position(|slot| slot.part_gen == raw_gen)?;
+        let scan = TextScan {
+            flags: set[way].flags,
+            hash: set[way].hash,
+        };
+        if way != 0 {
+            set[..=way].rotate_right(1);
+        }
+        Some(scan)
+    }
+
+    fn insert(&mut self, part_gen: NonZeroU64, scan: TextScan) -> bool {
+        let need_hook = self.slots.is_empty();
+        if need_hook {
+            self.slots.resize_with(TEXT_SCAN_SLOTS, TextScanSlot::default);
+        }
+        let raw_gen = part_gen.get();
+        let base = scan_set_base(raw_gen);
+        let set = &mut self.slots[base..base + TEXT_SCAN_WAYS];
+        // Occupied entries stay packed at the front of each set, so an empty slot never precedes a duplicate.
+        let victim = set
+            .iter()
+            .position(|slot| slot.part_gen == raw_gen || slot.part_gen == 0)
+            .unwrap_or(TEXT_SCAN_WAYS - 1);
+        set[victim] = TextScanSlot {
+            part_gen: raw_gen,
+            hash: scan.hash,
+            flags: scan.flags,
+        };
+        if victim != 0 {
+            set[..=victim].rotate_right(1);
+        }
+        need_hook
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+    }
+
+    fn cache_bytes(&self) -> usize {
+        self.slots.capacity().saturating_mul(size_of::<TextScanSlot>())
+    }
+}
 
 /// Cached content-flag bitmask and full-body hash for a `Part::Text`.
 #[derive(Clone, Copy)]
@@ -149,7 +236,7 @@ enum PacedEvent<'a> {
 }
 
 thread_local! {
-    static TEXT_SCANS: RefCell<SessionLru<NonZeroU64, TextScan, TEXT_SCAN_KEPT>> = RefCell::new(SessionLru::new());
+    static TEXT_SCANS: RefCell<TextScanCache> = const { RefCell::new(TextScanCache::new()) };
     static LIVE_SCAN: RefCell<LiveState> = const { RefCell::new(LiveState::Empty) };
     static PACED_SCAN: RefCell<PacedState> = const { RefCell::new(PacedState::Empty) };
 }
@@ -180,9 +267,9 @@ fn run_live_effect(effect: LiveEffect) {
         LiveEffect::None => {}
         LiveEffect::EnsureRestHook => ensure_rest_hook(),
         LiveEffect::Promote(g, scan) => {
-            TEXT_SCANS.with_borrow_mut(|m| {
-                m.insert_or_evict(g, scan);
-            });
+            if TEXT_SCANS.with_borrow_mut(|m| m.insert(g, scan)) {
+                ensure_rest_hook();
+            }
         }
     }
 }
@@ -208,7 +295,7 @@ pub(in crate::timeline) fn text_scan(
         run_live_effect(effect);
         return scan.unwrap_or_else(|| compute_full(body));
     }
-    if let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.get_mut(&g).copied()) {
+    if let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.lookup(g)) {
         return hit;
     }
     let (promoted, effect) =
@@ -217,7 +304,11 @@ pub(in crate::timeline) fn text_scan(
     if let Some(scan) = promoted {
         return scan;
     }
-    TEXT_SCANS.with_borrow_mut(|m| *m.get_or_insert_with(g, || compute_full(body)).0)
+    let scan = compute_full(body);
+    if TEXT_SCANS.with_borrow_mut(|m| m.insert(g, scan)) {
+        ensure_rest_hook();
+    }
+    scan
 }
 
 /// Like [`text_scan`], avoiding decompressing settled [`opencode_kit::model::ProseText`] on
@@ -230,7 +321,7 @@ pub(in crate::timeline) fn text_scan_prose(
 ) -> TextScan {
     if !live
         && let Some(g) = part_gen
-        && let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.get_mut(&g).copied())
+        && let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.lookup(g))
     {
         return hit;
     }
@@ -298,17 +389,13 @@ pub(in crate::timeline) fn with_reply<T>(
 }
 
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
-    TEXT_SCANS.with(|c| {
-        if let Ok(mut m) = c.try_borrow_mut() {
-            m.trim_to(if !has_active {
-                0
-            } else if full_rest {
-                64
-            } else {
-                128
-            });
-        }
-    });
+    if full_rest || !has_active {
+        TEXT_SCANS.with(|c| {
+            if let Ok(mut m) = c.try_borrow_mut() {
+                m.clear();
+            }
+        });
+    }
     LIVE_SCAN.with(|c| {
         if let Ok(mut s) = c.try_borrow_mut() {
             let (_, effect) = step_live(&mut s, LiveEvent::Trim);
@@ -324,7 +411,7 @@ pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
 
 pub(super) fn cache_bytes() -> usize {
     TEXT_SCANS
-        .with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+        .with(|c| c.try_borrow().map_or(0, |m| m.cache_bytes()))
         .saturating_add(PACED_SCAN.with(|c| c.try_borrow().map_or(0, |s| match &*s {
             PacedState::Verified { cursor, .. } => cursor.reply_bytes(),
             PacedState::Empty => 0,
