@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use opencode_kit::client::Prompt;
 use rune::tracked::Paused;
-use rune::{Tracked, Tx, Waker};
+use rune::{Tracked, Tx, WakeKey, Waker};
 
 use super::pending::{
-    PendingOpen, PendingSubmit, SubmitKind, UiOrigin, composer_ready, surface_is_clear,
+    PendingOpen, PendingSubmit, SubmitKind, UiOrigin, composer_ready, composer_replaced,
+    surface_is_clear,
 };
 use super::super::{ADD_MENU, Close, MenuEvent};
 use super::wake::{WakeGate, arm_deadline, build_poll_waker};
@@ -26,6 +27,7 @@ use crate::surfaces::split::{LoadPhase, slot_failed_stale, toast_load_failure, w
 const SURFACE_NAME: &str = "add menu";
 const RETRY_COOLDOWN_SECS: f64 = 15.0;
 const UNBLOCK_POLL_SECS: f64 = 0.25;
+const ADD_MENU_WAKE_KEY: WakeKey = WakeKey::new(0x6164_645f_6d65_6e75);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -56,7 +58,7 @@ struct DropFlags {
 
 #[derive(Clone, Copy)]
 enum Outcome {
-    Pending { loading: bool },
+    Pending,
     Failed { stale: bool, show_toast: bool },
     Ready { became_ready: bool },
 }
@@ -106,12 +108,10 @@ fn restore_phase_if_idle(st: &mut AddMenuSplit) {
         return;
     }
     st.lazy.explicit_request = false;
-    if !st.slot.is_loading() && !st.slot.is_waiting_retry() {
-        st.lazy.wake_gate.disarm();
-        if st.phase.is_requested() {
-            st.phase = slot_failed_stale(&st.slot)
-                .map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
-        }
+    st.lazy.wake_gate.disarm();
+    if !st.slot.is_loading() && !st.slot.is_waiting_retry() && st.phase.is_requested() {
+        st.phase = slot_failed_stale(&st.slot)
+            .map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
     }
 }
 
@@ -176,18 +176,39 @@ fn schedule_if_eligible(s: &App) {
     }
 }
 
+fn cancel_wake_if_idle(s: &App, tx: Option<&mut Tx>) {
+    let Some(tx) = tx else { return };
+    let idle = s
+        .kernel
+        .slots
+        .try_untracked(&ADD_MENU_SPLIT)
+        .is_none_or(|st| !st.lazy.has_replayable_pending());
+    if idle {
+        tx.cancel_wake(ADD_MENU_WAKE_KEY);
+    }
+}
+
 fn sync_wake_timer(s: &App, tx: &mut Tx) {
     let now = tx.clock();
-    let blocked = !surface_is_clear(s);
-    let Some(st) = s.kernel.slots.try_untracked(&ADD_MENU_SPLIT) else { return };
-    let due = if st.phase == LoadPhase::Initialized {
-        (st.lazy.has_replayable_pending() && blocked && now.is_finite())
-            .then_some(now + UNBLOCK_POLL_SECS)
+    let check_unblock = s.kernel.slots.try_untracked(&ADD_MENU_SPLIT).is_some_and(|st| {
+        st.phase == LoadPhase::Initialized && st.lazy.has_replayable_pending()
+    });
+    let blocked = check_unblock && !surface_is_clear(s);
+    let Some(st) = s.kernel.slots.try_untracked(&ADD_MENU_SPLIT) else {
+        tx.cancel_wake(ADD_MENU_WAKE_KEY);
+        return;
+    };
+    let due = if !st.lazy.has_replayable_pending() {
+        None
+    } else if st.phase == LoadPhase::Initialized {
+        (blocked && now.is_finite()).then_some(now + UNBLOCK_POLL_SECS)
     } else {
         st.slot.next_wake_at()
     };
     if let Some(d) = due.filter(|d| d.is_finite()) {
-        tx.wake_at(d);
+        tx.wake_at_key(ADD_MENU_WAKE_KEY, d);
+    } else {
+        tx.cancel_wake(ADD_MENU_WAKE_KEY);
     }
     let Some(schedule) = st.lazy.schedule_poll.as_ref() else {
         st.lazy.wake_gate.disarm();
@@ -225,6 +246,9 @@ fn request_load(s: &mut App, explicit: bool, tx: &mut Tx) {
                 | LoadPhase::Failed { .. } => {}
             }
             changed |= drive_requested(st, tx);
+            if st.slot.is_waiting_retry() {
+                changed |= st.slot.poll(tx);
+            }
         }
         (changed, st.slot.value().is_some() || st.slot.is_failed(), became_stale)
     };
@@ -232,6 +256,7 @@ fn request_load(s: &mut App, explicit: bool, tx: &mut Tx) {
         s.kernel.slots.touch(&ADD_MENU_SPLIT);
     }
     if became_stale {
+        tx.cancel_wake(ADD_MENU_WAKE_KEY);
         toast_load_failure(s, SURFACE_NAME, true);
         return;
     }
@@ -255,6 +280,10 @@ pub(super) fn request_open(
     if s.kernel.slots.try_untracked(&ADD_MENU).is_none_or(|am| am.shell() || am.open()) {
         return;
     }
+    if composer_replaced(s) {
+        discard_pending_open(s, Some(tx));
+        return;
+    }
     let now = tx.clock();
     if !explicit
         && s.kernel.slots.try_untracked(&ADD_MENU_SPLIT).is_some_and(|st| {
@@ -276,6 +305,7 @@ pub(super) fn request_open(
     };
     s.kernel.slots.touch(&ADD_MENU_SPLIT);
     if is_stale {
+        tx.cancel_wake(ADD_MENU_WAKE_KEY);
         if explicit {
             toast_load_failure(s, SURFACE_NAME, true);
         }
@@ -285,6 +315,10 @@ pub(super) fn request_open(
 }
 
 fn request_submit(s: &mut App, alternate: bool, kind: SubmitKind, tx: &mut Tx) {
+    if composer_replaced(s) {
+        discard_all_pending(s, Some(tx));
+        return;
+    }
     let Some(ui) = UiOrigin::capture(s) else { return };
     let (text, stamp) = {
         let _paused = Paused::new();
@@ -303,6 +337,7 @@ fn request_submit(s: &mut App, alternate: bool, kind: SubmitKind, tx: &mut Tx) {
     };
     s.kernel.slots.touch(&ADD_MENU_SPLIT);
     if is_stale {
+        tx.cancel_wake(ADD_MENU_WAKE_KEY);
         toast_load_failure(s, SURFACE_NAME, true);
     } else {
         request_load(s, true, tx);
@@ -317,7 +352,7 @@ pub(super) fn request_shell(s: &mut App, alternate: bool, tx: &mut Tx) {
     request_submit(s, alternate, SubmitKind::Shell, tx);
 }
 
-fn take_pending_open(s: &mut App) -> Option<PendingOpen> {
+fn take_pending_open(s: &mut App, tx: Option<&mut Tx>) -> Option<PendingOpen> {
     let taken = s.kernel.slots.try_get_mut_untracked(&ADD_MENU_SPLIT).and_then(|st| {
         let item = st.lazy.pending_open.take()?;
         restore_phase_if_idle(st);
@@ -325,29 +360,41 @@ fn take_pending_open(s: &mut App) -> Option<PendingOpen> {
     });
     if taken.is_some() {
         s.kernel.slots.touch(&ADD_MENU_SPLIT);
+        cancel_wake_if_idle(s, tx);
     }
     taken
 }
 
-pub(super) fn discard_pending_open(s: &mut App) {
-    let _discarded = take_pending_open(s);
-}
-
-pub(super) fn discard_all_pending(s: &mut App) {
-    let cleared = s.kernel.slots.try_get_mut_untracked(&ADD_MENU_SPLIT).is_some_and(|st| {
-        let had = clear_pending(st);
-        if had {
+fn take_all_pending(
+    s: &mut App,
+    tx: Option<&mut Tx>,
+) -> (Option<PendingOpen>, Option<PendingSubmit>) {
+    let taken = s.kernel.slots.try_get_mut_untracked(&ADD_MENU_SPLIT).map(|st| {
+        let open = st.lazy.pending_open.take();
+        let submit = st.lazy.pending_submit.take();
+        if open.is_some() || submit.is_some() {
             restore_phase_if_idle(st);
         }
-        had
+        (open, submit)
     });
-    if cleared {
+    let Some((open, submit)) = taken else { return (None, None) };
+    if open.is_some() || submit.is_some() {
         s.kernel.slots.touch(&ADD_MENU_SPLIT);
+        cancel_wake_if_idle(s, tx);
     }
+    (open, submit)
+}
+
+pub(super) fn discard_pending_open(s: &mut App, tx: Option<&mut Tx>) {
+    let _discarded = take_pending_open(s, tx);
+}
+
+pub(super) fn discard_all_pending(s: &mut App, tx: Option<&mut Tx>) {
+    let _discarded = take_all_pending(s, tx);
 }
 
 pub(super) fn cancel_pending_open(s: &mut App, why: Close, tx: &mut Tx) {
-    let Some(pending) = take_pending_open(s) else { return };
+    let Some(pending) = take_pending_open(s, Some(tx)) else { return };
     if why == Close::Keys && pending.is_valid(s) && surface_is_clear(s) {
         s.composer.focused = false;
         tx.focus("add", pending.keyboard);
@@ -355,22 +402,28 @@ pub(super) fn cancel_pending_open(s: &mut App, why: Close, tx: &mut Tx) {
 }
 
 pub(super) fn cancel_on_escape(s: &mut App, tx: &mut Tx) -> bool {
-    let has_open = s
+    let has_pending = s
         .kernel
         .slots
         .try_untracked(&ADD_MENU_SPLIT)
-        .is_some_and(|st| st.lazy.pending_open.is_some());
-    if !has_open || !surface_is_clear(s) {
+        .is_some_and(|st| st.lazy.has_replayable_pending());
+    if !has_pending || !surface_is_clear(s) {
         return false;
     }
-    let Some(pending) = take_pending_open(s) else { return false };
-    if !pending.is_valid(s) {
-        return false;
+    let (open, submit) = take_all_pending(s, Some(tx));
+    let open_valid = open.as_ref().is_some_and(|item| item.is_valid(s));
+    let submit_valid = submit.as_ref().is_some_and(|item| item.is_valid(s));
+    if let Some(item) = open && open_valid {
+        tx.instant();
+        s.composer.focused = false;
+        tx.focus("add", item.keyboard);
+        return true;
     }
-    tx.instant();
-    s.composer.focused = false;
-    tx.focus("add", pending.keyboard);
-    true
+    if submit_valid {
+        tx.instant();
+        return true;
+    }
+    false
 }
 
 pub(super) fn observe_trigger(s: &App) {
@@ -391,8 +444,12 @@ fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) ->
     let st = s.kernel.slots.get_or_default_mut_untracked(&ADD_MENU_SPLIT);
     let mut changed = drop_invalid(st, drops);
     if st.phase != LoadPhase::Initialized {
-        changed |= drive_requested(st, tx);
-        changed |= st.slot.poll(tx);
+        if st.lazy.has_replayable_pending() {
+            changed |= drive_requested(st, tx);
+            changed |= st.slot.poll(tx);
+        } else if st.slot.is_loading() || st.slot.value().is_some() || st.slot.is_failed() {
+            changed |= st.slot.poll(tx);
+        }
     }
     if let Some(module) = st.slot.value().copied() {
         let became_ready = st.phase != LoadPhase::Initialized;
@@ -444,14 +501,7 @@ fn step_slot(s: &mut App, drops: DropFlags, surface_clear: bool, tx: &mut Tx) ->
             replay: ReplayItem::None,
         };
     }
-    let loading =
-        st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.next_wake_at().is_some();
-    PollStep {
-        changed,
-        outcome: Outcome::Pending { loading },
-        module: None,
-        replay: ReplayItem::None,
-    }
+    PollStep { changed, outcome: Outcome::Pending, module: None, replay: ReplayItem::None }
 }
 
 fn replay_open(s: &mut App, m: AddMenuModule, item: PendingOpen, tx: &mut Tx) -> bool {
@@ -475,7 +525,7 @@ fn replay_open(s: &mut App, m: AddMenuModule, item: PendingOpen, tx: &mut Tx) ->
 }
 
 fn replay_submit(s: &mut App, m: AddMenuModule, item: PendingSubmit, tx: &mut Tx) -> bool {
-    if !item.is_valid(s) || !surface_is_clear(s) {
+    if !item.is_valid(s) || !surface_is_clear(s) || !composer_ready(s) {
         return false;
     }
     let typed = !s.composer.text.is_empty();
@@ -499,9 +549,8 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let Some((needs_step, has_pending, drops)) =
         s.kernel.slots.try_untracked(&ADD_MENU_SPLIT).map(|st| {
             let pending = st.lazy.has_replayable_pending();
-            let needs = st.phase.is_requested()
+            let needs = (pending && (st.phase.is_requested() || st.slot.is_waiting_retry()))
                 || st.slot.is_loading()
-                || st.slot.is_waiting_retry()
                 || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
                 || (st.phase == LoadPhase::Initialized && pending && surface_clear);
             let flags = DropFlags {
@@ -529,6 +578,8 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         if has_pending {
             sync_wake_timer(s, tx);
+        } else {
+            tx.cancel_wake(ADD_MENU_WAKE_KEY);
         }
         return false;
     }
@@ -537,13 +588,12 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         s.kernel.slots.touch(&ADD_MENU_SPLIT);
     }
     match step.outcome {
-        Outcome::Pending { loading } => {
-            if loading {
-                sync_wake_timer(s, tx);
-            }
+        Outcome::Pending => {
+            sync_wake_timer(s, tx);
             step.changed
         }
         Outcome::Failed { stale, show_toast } => {
+            sync_wake_timer(s, tx);
             if show_toast {
                 toast_load_failure(s, SURFACE_NAME, stale);
             }

@@ -11,6 +11,7 @@ use rune::tracked::Paused;
 use rune::Tracked;
 
 use super::super::ADD_MENU;
+use crate::restore::RESTORE;
 use crate::servers::runtime::{listed, same_peer_key, signed_out};
 use crate::settings::SETTINGS_SCREEN;
 use crate::submit::ComposerStamp;
@@ -137,6 +138,23 @@ fn current_pending_gen(s: &App) -> u64 {
     s.kernel.slots.try_untracked(&ADD_MENU).map_or(0, |am| am.pending_gen)
 }
 
+fn route_stamp(s: &App) -> (u64, u64) {
+    (Tracked::id(&s.route), Tracked::version(&s.route))
+}
+
+fn current_parked_drafts_ver(s: &App) -> Option<u64> {
+    s.kernel.slots.try_untracked(&RESTORE).map(|r| r.parked_drafts_version())
+}
+
+fn current_shown_draft(s: &App) -> Option<String> {
+    s.kernel.slots.try_untracked(&RESTORE).and_then(|r| r.shown.clone())
+}
+
+fn shown_draft_matches(s: &App, expected: Option<&str>) -> bool {
+    let Some(exp) = expected else { return true };
+    s.kernel.slots.try_untracked(&RESTORE).is_some_and(|r| r.shown.as_deref() == Some(exp))
+}
+
 /// True when no Settings screen, dock, popup, overlay, picker, or narrow drawer covers the composer.
 pub(super) fn surface_is_clear(s: &App) -> bool {
     let _paused = Paused::new();
@@ -149,11 +167,20 @@ pub(super) fn surface_is_clear(s: &App) -> bool {
         && !(s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
 }
 
+/// True when a missing-location recovery card currently replaces the composer.
+pub(super) fn composer_replaced(s: &App) -> bool {
+    let _paused = Paused::new();
+    crate::location_missing::replaces_composer(s)
+}
+
+/// True when the composer is mounted, available for submission, and not replaced or opening.
 pub(super) fn composer_ready(s: &App) -> bool {
     let _paused = Paused::new();
     !s.window.is_settings()
-        && s.composer_mounted()
+        && s.has_composer()
         && !crate::location_missing::replaces_composer(s)
+        && s.composer_mounted()
+        && Tracked::untracked(&s.opening).is_none()
         && match &*s.route {
             Route::Session { id, .. } => {
                 (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
@@ -169,10 +196,13 @@ pub(super) fn composer_ready(s: &App) -> bool {
 pub(super) struct UiOrigin {
     server: ServerOrigin,
     route: Route,
+    route_stamp: (u64, u64),
     nav_index: usize,
     draft_dir: Option<String>,
     session_dir: Option<String>,
     pending_gen: u64,
+    parked_drafts_ver: Option<u64>,
+    shown_draft: Option<String>,
     had_session: bool,
 }
 
@@ -186,12 +216,19 @@ impl UiOrigin {
         Some(Self {
             server,
             route,
+            route_stamp: route_stamp(s),
             nav_index: Tracked::untracked(&s.nav).index(),
             draft_dir: active_draft_dir(s),
             session_dir: active_session_dir(s),
             pending_gen: current_pending_gen(s),
+            parked_drafts_ver: current_parked_drafts_ver(s),
+            shown_draft: current_shown_draft(s),
             had_session,
         })
+    }
+
+    fn on_origin_server(&self, s: &App) -> bool {
+        *s.checkout.active_untracked() == self.server.requested
     }
 
     fn nav_matches_origin(&self, s: &App, settings_open: bool) -> bool {
@@ -211,7 +248,14 @@ impl UiOrigin {
     }
 
     pub(super) fn matches(&self, s: &App) -> bool {
-        if current_pending_gen(s) != self.pending_gen {
+        // `route_stamp` rejects `Home -> return` and same-route round-trips even when `History`
+        // preserves `nav_index`; `parked_drafts_ver` / `shown_draft` catch normal-mode draft swaps
+        // where `restore::swap_composer_mode_draft` skips `AddMenu::swap_draft`.
+        if current_pending_gen(s) != self.pending_gen
+            || route_stamp(s) != self.route_stamp
+            || current_parked_drafts_ver(s) != self.parked_drafts_ver
+            || !shown_draft_matches(s, self.shown_draft.as_deref())
+        {
             return false;
         }
         let settings_open = is_settings_open(s);
@@ -246,9 +290,13 @@ pub(super) struct PendingOpen {
 
 impl PendingOpen {
     pub(super) fn is_valid(&self, s: &App) -> bool {
-        self.ui.matches(s)
-            && s.kernel.slots.try_untracked(&ADD_MENU).is_some_and(|am| !am.shell() && !am.open())
-            && (is_settings_open(s) || is_dock_shown(s) || composer_ready(s))
+        if !self.ui.matches(s)
+            || s.kernel.slots.try_untracked(&ADD_MENU).is_none_or(|am| am.shell() || am.open())
+            || (self.ui.on_origin_server(s) && composer_replaced(s))
+        {
+            return false;
+        }
+        is_settings_open(s) || is_dock_shown(s) || composer_ready(s)
     }
 }
 
@@ -271,7 +319,12 @@ impl PendingSubmit {
             return false;
         }
         let expected_shell = matches!(self.kind, SubmitKind::Shell);
-        if s.kernel.slots.try_untracked(&ADD_MENU).is_none_or(|am| am.shell() != expected_shell) {
+        if s.kernel.slots.try_untracked(&ADD_MENU).is_none_or(|am| am.shell() != expected_shell)
+            || (self.ui.on_origin_server(s) && composer_replaced(s))
+        {
+            return false;
+        }
+        if !is_settings_open(s) && !is_dock_shown(s) && !composer_ready(s) {
             return false;
         }
         let _paused = Paused::new();

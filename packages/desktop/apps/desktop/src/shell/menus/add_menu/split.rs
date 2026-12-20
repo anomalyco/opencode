@@ -124,14 +124,14 @@ pub(super) fn add_menu(s: &mut App, event: MenuEvent, tx: &mut Tx) {
     if let Some(m) = ready_module(s) {
         match event {
             MenuEvent::Opened { .. } => {
-                lazy::discard_pending_open(s);
+                lazy::discard_pending_open(s, Some(tx));
                 (m.add_menu)(s, event, tx);
             }
             MenuEvent::Closed(why) if !s.kernel.slots.get(&ADD_MENU).open() => {
                 lazy::cancel_pending_open(s, why, tx);
             }
             MenuEvent::Closed(_) => {
-                lazy::discard_pending_open(s);
+                lazy::discard_pending_open(s, Some(tx));
                 (m.add_menu)(s, event, tx);
             }
             MenuEvent::Lit(_) | MenuEvent::Step(_) => (m.add_menu)(s, event, tx),
@@ -150,7 +150,7 @@ pub(super) fn open_add_menu(s: &mut App, keyboard: bool, tx: &mut Tx) {
     (eager_module().open_add_menu)(s, keyboard, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
-        lazy::discard_pending_open(s);
+        lazy::discard_pending_open(s, Some(tx));
         (m.open_add_menu)(s, keyboard, tx);
     } else {
         lazy::request_open(s, keyboard, true, true, tx);
@@ -162,7 +162,7 @@ pub(super) fn close_add_menu(s: &mut App, why: Close, tx: &mut Tx) {
     (eager_module().close_add_menu)(s, why, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) && s.kernel.slots.get(&ADD_MENU).open() {
-        lazy::discard_pending_open(s);
+        lazy::discard_pending_open(s, Some(tx));
         (m.close_add_menu)(s, why, tx);
     } else {
         lazy::cancel_pending_open(s, why, tx);
@@ -178,6 +178,7 @@ pub(super) fn open_menu_key(s: &mut App, active: Option<Item>, ev: &KeyEvent, tx
     if let Some(m) = ready_module(s) {
         (m.open_menu_key)(s, active, ev, tx)
     } else if ev.key == rune::Key::Escape {
+        lazy::discard_all_pending(s, Some(tx));
         let keyboard = match s.kernel.slots.get(&ADD_MENU).menu {
             Menu::Open { keyboard, .. } => keyboard,
             Menu::Closed => false,
@@ -207,7 +208,7 @@ pub(super) fn send_command(s: &mut App, prompt: Prompt, alternate: bool, tx: &mu
     (eager_module().send_command)(s, prompt, alternate, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
-        lazy::discard_all_pending(s);
+        lazy::discard_all_pending(s, Some(tx));
         (m.send_command)(s, prompt, alternate, tx);
     } else {
         lazy::request_command(s, prompt, alternate, tx);
@@ -219,7 +220,7 @@ pub(super) fn submit_shell(s: &mut App, alternate: bool, tx: &mut Tx) {
     (eager_module().submit_shell)(s, alternate, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
-        lazy::discard_all_pending(s);
+        lazy::discard_all_pending(s, Some(tx));
         (m.submit_shell)(s, alternate, tx);
     } else {
         lazy::request_shell(s, alternate, tx);
@@ -279,7 +280,7 @@ pub(super) fn cancel_on_escape(s: &mut App, tx: &mut Tx) -> bool {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn discard_pending_open(s: &mut App) {
-    lazy::discard_pending_open(s);
+    lazy::discard_pending_open(s, None);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
