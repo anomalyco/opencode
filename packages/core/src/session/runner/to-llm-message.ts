@@ -43,29 +43,49 @@ const attachmentLocation = (file: FileAttachment) => {
   }
 }
 
-const textAttachment = (file: FileAttachment): TextPart => ({
-  type: "text",
-  text: `\n\n${[
-    `Attached file: ${file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")}`,
-    file.description === undefined ? undefined : `Description: ${file.description}`,
-    "",
-    Buffer.from(file.data, "base64").toString("utf8"),
-  ]
-    .filter((line): line is string => line !== undefined)
-    .join("\n")}`,
-})
+const isPartialFileAttachment = (file: FileAttachment) => {
+  if (file.source.type !== "uri") return false
+  const url = URL.parse(file.source.uri)
+  if (url?.protocol !== "file:") return false
+  return url.searchParams.has("start") || url.searchParams.has("end")
+}
 
-const directoryAttachment = (file: FileAttachment): TextPart => ({
-  type: "text",
-  text: `\n\n${[
-    `Attached directory: ${attachmentLocation(file) ?? file.name ?? (file.source.type === "uri" ? file.source.uri : "directory")}`,
-    file.description === undefined ? undefined : `Description: ${file.description}`,
-    file.data.length === 0 ? undefined : "",
-    file.data.length === 0 ? undefined : Buffer.from(file.data, "base64").toString("utf8"),
-  ]
-    .filter((line): line is string => line !== undefined)
-    .join("\n")}`,
-})
+const textAttachment = (file: FileAttachment): TextPart => {
+  const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
+  const header = isPartialFileAttachment(file)
+    ? `Attached file: ${name} (partial content included below)`
+    : `Attached file: ${name} (full content included below — do not read the file again)`
+  return {
+    type: "text",
+    text: `\n\n${[
+      header,
+      file.description === undefined ? undefined : `Description: ${file.description}`,
+      "",
+      Buffer.from(file.data, "base64").toString("utf8"),
+    ]
+      .filter((line): line is string => line !== undefined)
+      .join("\n")}`,
+  }
+}
+
+const directoryAttachment = (file: FileAttachment): TextPart => {
+  const name = attachmentLocation(file) ?? file.name ?? (file.source.type === "uri" ? file.source.uri : "directory")
+  const header =
+    file.data.length === 0
+      ? `Attached directory: ${name}`
+      : `Attached directory: ${name} (listing included below — do not list the directory again)`
+  return {
+    type: "text",
+    text: `\n\n${[
+      header,
+      file.description === undefined ? undefined : `Description: ${file.description}`,
+      file.data.length === 0 ? undefined : "",
+      file.data.length === 0 ? undefined : Buffer.from(file.data, "base64").toString("utf8"),
+    ]
+      .filter((line): line is string => line !== undefined)
+      .join("\n")}`,
+  }
+}
 
 /** Where a pasted attachment's stored file is, by attachment; see {@link SessionBlob.attachmentPaths}. */
 export type AttachmentPaths = ReadonlyMap<FileAttachment, string>

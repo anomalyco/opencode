@@ -391,7 +391,7 @@ it.effect(
       expect(userTexts(requests[0])).toEqual([
         "Existing durable context",
         "Summarize privately",
-        "\n\nAttached file: note.txt\n\nhello",
+        "\n\nAttached file: note.txt (full content included below — do not read the file again)\n\nhello",
       ])
       expect(requests[0]?.messages.at(-1)?.content.at(-1)).toMatchObject({ type: "media", filename: "shot.png" })
       expect(

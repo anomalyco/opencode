@@ -516,8 +516,36 @@ Earlier work
     expect(messages).toHaveLength(1)
     expect(messages[0]?.content.map((part) => (part.type === "text" ? part.text : part.type))).toEqual([
       "Review these attachments",
-      `\n\nAttached directory: ${directory}\n\nindex.ts`,
-      "\n\nAttached file: main.ts\n\nexport const value = 1",
+      `\n\nAttached directory: ${directory} (listing included below — do not list the directory again)\n\nindex.ts`,
+      "\n\nAttached file: main.ts (full content included below — do not read the file again)\n\nexport const value = 1",
+    ])
+  })
+
+  test("marks line-range file attachments as partial content", () => {
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-partial-attachment"),
+          type: "user",
+          text: "Review this slice",
+          files: [
+            FileAttachment.make({
+              data: Base64.make(Buffer.from("export const value = 1").toString("base64")),
+              mime: "text/plain",
+              source: { type: "uri", uri: "file:///project/main.ts?start=2&end=4" },
+              name: "main.ts",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.content.map((part) => (part.type === "text" ? part.text : part.type))).toEqual([
+      "Review this slice",
+      "\n\nAttached file: main.ts (partial content included below)\n\nexport const value = 1",
     ])
   })
 
@@ -545,7 +573,10 @@ Earlier work
 
     expect(messages).toHaveLength(1)
     expect(messages[0]?.content).toMatchObject([
-      { type: "text", text: `\n\nAttached directory: ${directory}\n\nindex.ts` },
+      {
+        type: "text",
+        text: `\n\nAttached directory: ${directory} (listing included below — do not list the directory again)\n\nindex.ts`,
+      },
     ])
   })
 
@@ -641,7 +672,7 @@ Earlier work
       { type: "text", text: "Inspect these attachments" },
       {
         type: "text",
-        text: "\n\nAttached directory: src/\n\nindex.ts",
+        text: "\n\nAttached directory: src/ (listing included below — do not list the directory again)\n\nindex.ts",
       },
       { type: "media", media: Media.base64(data, "image/png"), filename: "preview.png" },
     ])
