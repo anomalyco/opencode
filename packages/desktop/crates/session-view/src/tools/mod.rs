@@ -25,7 +25,6 @@ pub(crate) mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod save;
 pub mod script;
-pub mod secret;
 mod trigger_inner;
 
 use opencode_kit::model::{ToolPayload, ToolStatus, ToolSummary};

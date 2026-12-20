@@ -203,9 +203,6 @@ pub enum TurnRowKind {
     Question {
         loc: turns::Loc,
     },
-    Secret {
-        loc: turns::Loc,
-    },
     Thought {
         thinking: bool,
         group: std::rc::Rc<[turns::Loc]>,

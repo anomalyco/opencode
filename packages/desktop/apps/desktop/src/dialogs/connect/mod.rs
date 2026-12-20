@@ -381,20 +381,19 @@ impl App {
 
     /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags,
     /// limit panels, missing-location checks, and start directory) when `key`'s connection is
-    /// replaced in `servers::runtime::refit`. Preserves viewed state, unsent composer secrets,
-    /// turn diffs, and context windows while resetting interrupted secret saves and in-flight
-    /// turn-diff loads so the server's tabs and open reading stay intact without stalling.
+    /// replaced in `servers::runtime::refit`. Preserves viewed state, turn diffs, and context
+    /// windows while resetting in-flight turn-diff loads so the server's tabs and open reading
+    /// stay intact without stalling.
     pub(crate) fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str) {
         self.forget_server_state(key, old_base, false, &mut Tx::default());
     }
 
     /// Unified server cache teardown shared by connection replacement (`refit`) and permanent
     /// removal (`remove_server_tabs`). Open MCP sheets resync only when `!permanent`; viewed state
-    /// (`VIEWING` and `REPORTS`), composer secrets, turn diffs, and context windows are cleared
-    /// only when `permanent` so `refit` (`peer::keep_reading`) keeps unsent secret chips, retry
-    /// state, and still-open session views intact. When `!permanent`, interrupted composer secret
-    /// saves (`busy`) and `TurnDiffs` `Loading` entries are still reset because `refit` drops the
-    /// old server's job queue.
+    /// (`VIEWING` and `REPORTS`), turn diffs, and context windows are cleared only when
+    /// `permanent` so `refit` (`peer::keep_reading`) keeps retry state and still-open session
+    /// views intact. When `!permanent`, `TurnDiffs` `Loading` entries are still reset because
+    /// `refit` drops the old server's job queue.
     pub(crate) fn forget_server_state(&mut self, key: &ServerKey, old_base: &str, permanent: bool, tx: &mut Tx) {
         split::cancel_pending_for_server(self, key, permanent, tx);
         if let Some(catalogs) = self.kernel.slots.try_get_mut(&CATALOGS) {
@@ -459,18 +458,14 @@ impl App {
         crate::line_comments::forget_server(self, key, permanent, tx);
         if permanent {
             crate::session_viewed::forget_server(self, key);
-            crate::session::composer::secrets::forget_server(self, key);
             if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
                 self.turn_diffs.forget_server(key);
             }
             if rune::Tracked::untracked(&self.context_windows).has_server(key) {
                 self.context_windows.forget_server(key);
             }
-        } else {
-            crate::session::composer::secrets::cancel_pending_saves(self, key);
-            if rune::Tracked::untracked(&self.turn_diffs).has_loading(key) {
-                self.turn_diffs.cancel_loading(key);
-            }
+        } else if rune::Tracked::untracked(&self.turn_diffs).has_loading(key) {
+            self.turn_diffs.cancel_loading(key);
         }
         if !old_base.is_empty() {
             crate::terminal::invalidate_terminal_shell(self, Some(old_base));

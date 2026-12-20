@@ -1,10 +1,9 @@
-//! Lazy Wasm split boundary (`#[rune::split("composer_guards")]`) shared by the four rare composer
-//! recovery, quota-limit, secret-editor, and deep-link UIs: `location_missing` (card/view/move
+//! Lazy Wasm split boundary (`#[rune::split("composer_guards")]`) shared by the rare composer
+//! recovery, quota-limit, and deep-link UIs: `location_missing` (card/view/move
 //! lifecycle and catalog recovery), `go_limit` (refusal decoding, tray view, and Go model reload),
-//! `free_limit` (panel view), `composer::secrets` (inline `secret_bar` editor, chips, and save),
-//! and `deep_links` (confirmation dialog and link drain on `wasm32`).
+//! `free_limit` (panel view), and `deep_links` (confirmation dialog and link drain on `wasm32`).
 //!
-//! Lightweight slots (`LOCATION_MISSING`, `GO_LIMIT`, `FREE_LIMIT`, `COMPOSER_SECRETS`, `LOOKUPS`)
+//! Lightweight slots (`LOCATION_MISSING`, `GO_LIMIT`, `FREE_LIMIT`, `LOOKUPS`)
 //! and `O(1)` fast-path predicates stay eager in `main.wasm` so idle sessions never download this
 //! chunk. On native desktop and unsplit web builds, [`eager_module`] returns the `OnceLock`-cached
 //! `Copy` vtable synchronously with zero deferral.
@@ -107,21 +106,21 @@ pub(crate) mod lazy {
     use super::super::LOCATION_MISSING;
     use super::actions::execute_batch;
     pub(crate) use super::actions::{
-        cancel_for_server, cancel_go_for_session, cancel_secret, enqueue_go_failure,
-        enqueue_location_recover, enqueue_picker_settled, enqueue_secret_add,
-        enqueue_secret_rotate, enqueue_worktree_picked, ensure_free_limit_loading,
-        has_pending_deep_link, has_pending_secret, hash_pending_secret, on_go_model_changed,
+        cancel_for_server, cancel_go_for_session, enqueue_go_failure,
+        enqueue_location_recover, enqueue_picker_settled,
+        enqueue_worktree_picked, ensure_free_limit_loading,
+        has_pending_deep_link, on_go_model_changed,
         pending_go_tray_version,
         render_deep_link_dialog,
-        render_free_limit_panel, render_go_limit_tray, render_location_panel, render_secrets_bar,
-        render_secrets_chips, request_deep_links_drain,
+        render_free_limit_panel, render_go_limit_tray, render_location_panel,
+        request_deep_links_drain,
     };
     pub(super) use super::actions::dismiss_go_limit;
     pub(crate) use super::pending::server_key_allowed;
     use super::pending::{
         PendingDeepLinkDrain, PendingGoFailure, PendingLocationAction, PendingRecover,
-        PendingSecret, ReplayBatch, SURFACE_NAME, StaleGoTray, StaleSecret, WakeGate,
-        arm_wake_timer, deep_link_surface_is_clear, secret_surface_is_clear, surface_is_clear,
+        ReplayBatch, SURFACE_NAME, StaleGoTray, WakeGate,
+        arm_wake_timer, deep_link_surface_is_clear, surface_is_clear,
     };
     use super::ui::{FreeLimitUi, free_limit_ui_from_slot, set_free_limit_ui};
     use super::{COMPOSER_GUARDS_SPLIT, ComposerGuardsModule, ComposerGuardsSplit, ready_module};
@@ -138,8 +137,6 @@ pub(crate) mod lazy {
         pub(super) pending_deep_link: Option<PendingDeepLinkDrain>,
         pub(super) pending_go: Option<PendingGoFailure>,
         pub(super) stale_go: Option<StaleGoTray>,
-        pub(super) pending_secret: Option<PendingSecret>,
-        pub(super) stale_secret: Option<StaleSecret>,
         explicit_request: bool,
         failure_toast_shown: bool,
     }
@@ -150,16 +147,10 @@ pub(crate) mod lazy {
                 || !self.pending_location.is_empty()
                 || self.pending_deep_link.is_some()
                 || self.pending_go.is_some()
-                || self.pending_secret.is_some()
         }
 
         fn has_any_pending(&self) -> bool {
-            self.has_replayable_pending() || self.stale_go.is_some() || self.stale_secret.is_some()
-        }
-
-        pub(super) fn has_valid_secret_for(&self, s: &App, scope: &str, tracked: bool) -> bool {
-            self.pending_secret.as_ref().is_some_and(|p| p.scope() == scope && p.is_valid(s, tracked))
-                || self.stale_secret.as_ref().is_some_and(|st| st.scope == scope && st.is_valid(s, tracked))
+            self.has_replayable_pending() || self.stale_go.is_some()
         }
 
         pub(super) fn has_valid_go_tray_for(&self, s: &App, server: &ServerKey, session_id: &str, tracked: bool) -> bool {
@@ -181,13 +172,11 @@ pub(crate) mod lazy {
     #[derive(Clone, Copy, Default)]
     pub(super) struct TouchMask {
         pub(super) go: bool,
-        pub(super) secrets: bool,
     }
 
     impl TouchMask {
         pub(super) fn apply(self, s: &App) {
             if self.go { touch_if_present(s, &crate::go_limit::GO_LIMIT); }
-            if self.secrets { touch_if_present(s, &crate::session::composer::secrets::COMPOSER_SECRETS); }
         }
     }
 
@@ -198,8 +187,6 @@ pub(crate) mod lazy {
         drop_deep_link: bool,
         drop_go: bool,
         drop_stale_go: bool,
-        drop_secret: bool,
-        drop_stale_secret: bool,
     }
 
     impl PrunePlan {
@@ -209,8 +196,6 @@ pub(crate) mod lazy {
                 || self.drop_deep_link
                 || self.drop_go
                 || self.drop_stale_go
-                || self.drop_secret
-                || self.drop_stale_secret
         }
     }
 
@@ -245,12 +230,6 @@ pub(crate) mod lazy {
         if s.kernel.slots.try_untracked(&crate::free_limit::FREE_LIMIT).is_some_and(|f| f.any()) {
             s.kernel.slots.touch(&crate::free_limit::FREE_LIMIT);
         }
-        if !mask.secrets
-            && s.kernel.slots.try_untracked(&crate::session::composer::secrets::COMPOSER_SECRETS).is_some()
-            && s.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) != 0
-        {
-            s.kernel.slots.touch(&crate::session::composer::secrets::COMPOSER_SECRETS);
-        }
     }
 
     pub(super) fn is_slot_stale(st: &ComposerGuardsSplit) -> bool {
@@ -258,8 +237,7 @@ pub(crate) mod lazy {
     }
 
     fn has_lazy_retry_surface(lazy: &State) -> bool {
-        lazy.pending_secret.is_some()
-            || lazy.pending_go.as_ref().is_some_and(|p| p.always_shows_tray)
+        lazy.pending_go.as_ref().is_some_and(|p| p.always_shows_tray)
             || !lazy.pending_location.is_empty()
     }
 
@@ -303,11 +281,7 @@ pub(crate) mod lazy {
             touches.go = true;
             st.lazy.stale_go = go.into_stale();
         }
-        if let Some(sec) = st.lazy.pending_secret.take() {
-            touches.secrets = true;
-            st.lazy.stale_secret = Some(sec.into_stale());
-        }
-        let changed = !was_stale || had_recover || had_location || had_dl || touches.go || touches.secrets;
+        let changed = !was_stale || had_recover || had_location || had_dl || touches.go;
         (changed, touches)
     }
 
@@ -318,8 +292,6 @@ pub(crate) mod lazy {
             drop_deep_link: st.lazy.pending_deep_link.as_ref().is_some_and(|i| !i.is_valid(s)),
             drop_go: st.lazy.pending_go.as_ref().is_some_and(|i| !i.is_valid(s, false)),
             drop_stale_go: st.lazy.stale_go.as_ref().is_some_and(|i| !i.is_valid(s, false)),
-            drop_secret: st.lazy.pending_secret.as_ref().is_some_and(|i| !i.is_valid(s, false)),
-            drop_stale_secret: st.lazy.stale_secret.as_ref().is_some_and(|i| !i.is_valid(s, false)),
         }
     }
 
@@ -338,8 +310,6 @@ pub(crate) mod lazy {
         if plan.drop_deep_link { changed |= st.lazy.pending_deep_link.take().is_some(); }
         if plan.drop_go && st.lazy.pending_go.take().is_some() { changed = true; touches.go = true; }
         if plan.drop_stale_go && st.lazy.stale_go.take().is_some() { changed = true; touches.go = true; }
-        if plan.drop_secret && st.lazy.pending_secret.take().is_some() { changed = true; touches.secrets = true; }
-        if plan.drop_stale_secret && st.lazy.stale_secret.take().is_some() { changed = true; touches.secrets = true; }
         if changed { restore_phase_if_idle(st); }
         (changed, touches)
     }
@@ -347,7 +317,6 @@ pub(crate) mod lazy {
     #[derive(Clone, Copy, Default)]
     struct Eligibility {
         location: bool,
-        secret: bool,
         deep_link: bool,
     }
 
@@ -355,7 +324,6 @@ pub(crate) mod lazy {
         fn capture(s: &App) -> Self {
             Self {
                 location: surface_is_clear(s),
-                secret: secret_surface_is_clear(s),
                 deep_link: deep_link_surface_is_clear(s),
             }
         }
@@ -368,7 +336,6 @@ pub(crate) mod lazy {
         if elig.location && let Some(item) = lazy.pending_location.pop_front() { return Some(ReplayBatch::LocationAction(item)); }
         if elig.deep_link && let Some(item) = lazy.pending_deep_link.take() { return Some(ReplayBatch::DeepLinkDrain(item)); }
         if let Some(item) = lazy.pending_go.take() { touches.go = true; return Some(ReplayBatch::GoFailure(item)); }
-        if elig.secret && let Some(item) = lazy.pending_secret.take() { touches.secrets = true; return Some(ReplayBatch::Secret(item)); }
         None
     }
 
@@ -377,7 +344,6 @@ pub(crate) mod lazy {
             || st.lazy.pending_go.as_ref().is_some_and(|i| i.is_valid(s, false))
             || (elig.deep_link && st.lazy.pending_deep_link.as_ref().is_some_and(|i| i.is_valid(s)))
             || (elig.location && st.lazy.pending_location.iter().any(|i| i.is_valid(s)))
-            || (elig.secret && st.lazy.pending_secret.as_ref().is_some_and(|i| i.is_valid(s, false)))
     }
 
     fn schedule_if_eligible(s: &App) {
@@ -458,7 +424,6 @@ pub(crate) mod lazy {
                     became_stale = stale_changed;
                     changed |= stale_changed;
                     touches.go |= stale_touches.go;
-                    touches.secrets |= stale_touches.secrets;
                 }
             } else {
                 st.lazy.explicit_request |= explicit;
@@ -586,7 +551,6 @@ pub(crate) mod lazy {
                 st.lazy.failure_toast_shown = false;
                 st.lazy.wake_gate.disarm();
                 if st.lazy.stale_go.take().is_some() { touches.go = true; }
-                if st.lazy.stale_secret.take().is_some() { touches.secrets = true; }
             }
             let batch = pop_next_eligible(&mut st.lazy, elig, &mut touches);
             changed |= became_ready || batch.is_some();
@@ -600,7 +564,6 @@ pub(crate) mod lazy {
             let cleared = if stale {
                 let (stale_changed, stale_touches) = mark_stale(st);
                 touches.go |= stale_touches.go;
-                touches.secrets |= stale_touches.secrets;
                 stale_changed
             } else {
                 clear_headless_failed(st, external_retry, bg_active)

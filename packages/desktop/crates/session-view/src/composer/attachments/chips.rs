@@ -34,7 +34,6 @@ mod ops {
 
     pub(super) trait ChipsOps: 'static {
         fn quote_chips(&self, p: &Pal) -> Vec<El>;
-        fn secret_chips(&self, p: &Pal) -> Vec<El>;
         fn attachments(&self) -> &[Attachment];
         fn path_attachments(&self) -> &[PathAttachment];
         fn uploading(&self) -> Vec<(String, String, u32)>;
@@ -55,7 +54,6 @@ mod ops {
 
     impl<S: ComposerHost> ChipsOps for S {
         fn quote_chips(&self, p: &Pal) -> Vec<El> { <S as ComposerHost>::composer_quote_chips(self, p) }
-        fn secret_chips(&self, p: &Pal) -> Vec<El> { <S as ComposerHost>::composer_secret_chips(self, p) }
         fn attachments(&self) -> &[Attachment] { <S as ComposerHost>::composer_attachments(self) }
         fn path_attachments(&self) -> &[PathAttachment] { <S as ComposerHost>::composer_path_attachments(self) }
         fn uploading(&self) -> Vec<(String, String, u32)> { <S as ComposerHost>::composer_uploading(self) }
@@ -89,11 +87,10 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
 #[inline(never)]
 fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     let quotes = s.quote_chips(p);
-    let secrets = s.secret_chips(p);
     let files = s.attachments();
     let paths = s.path_attachments();
     let uploading = s.uploading();
-    if quotes.is_empty() && secrets.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
+    if quotes.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
         FADE_LEFT.with(|o| o.set(0.0));
         FADE_RIGHT.with(|o| o.set(0.0));
         return None;
@@ -166,7 +163,6 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
         };
         r = r.child(with_prefixed_key("uploading-", &id, |k| el().key(k)).hover_group_focus().child(upload_card(p, &name, percent)).child(cancel));
     }
-    r = r.children(secrets);
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).
     let fade = |key: &str, side: &'static std::thread::LocalKey<Live<f32>>, angle: f32| {
@@ -313,17 +309,6 @@ fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El 
 /// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
 pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
     card_frame(p, p.hover, &r.name, path_subtitle(p, &r.name, r.mime == opencode_kit::prompt::DIRECTORY_MIME))
-}
-
-/// Card for an attached write-only environment secret (`editor.tsx:957-983`, `message-content.tsx:539-548`).
-/// `base_surface` uses the composer's `surface="base"` fill; timeline cards use `p.hover`.
-pub fn secret_card(p: &Pal, name: &str, scope: opencode_kit::model::EnvSecretScope, base_surface: bool) -> El {
-    let label = match scope {
-        opencode_kit::model::EnvSecretScope::Project => opencode_i18n::t!("ui.secret.card.project"),
-        opencode_kit::model::EnvSecretScope::Global => opencode_i18n::t!("ui.secret.card.global"),
-    };
-    let fill = if base_surface && !p.dark { p.bg_base } else { p.hover };
-    card_frame(p, fill, name, card_icon_subtitle(p, &ic::LOCK, label.to_owned()))
 }
 
 /// `AttachmentCard` (`attachment-card.css`): 160 wide, 8 in, its title over its subtitle 6

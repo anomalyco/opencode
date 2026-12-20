@@ -30,14 +30,12 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "no_project",
     "sidebar_multi_select",
-    "env_secrets",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "codemode_wait",
-    "env_secrets",
     "model_speeds",
     "idle_compaction",
 ];
