@@ -219,6 +219,58 @@ fn has_active_banner(st: &FindSplit, s: &App) -> bool {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn has_active_banner_in(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&FIND_SPLIT).is_some_and(|st| has_active_banner(st, s))
+}
+
+/// Returns `true` on split web while a foreground Find open is actively waiting on chunk load.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+pub(crate) fn is_loading_pending(_s: &App) -> bool {
+    false
+}
+
+/// Returns `true` on split web while a foreground Find open is actively waiting on chunk load.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn is_loading_pending(s: &App) -> bool {
+    s.kernel.slots.try_get(&FIND_SPLIT).is_some_and(|st| {
+        st.phase.is_requested() && st.pending.as_ref().is_some_and(|req| origin_active(&req.origin, s))
+    })
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn blur_composer(s: &mut App, tx: &mut Tx) {
+    crate::panels::blur_side_focus(s);
+    if rune::Tracked::untracked(&s.composer).is_composing() {
+        s.composer.cancel_composition();
+    }
+    if rune::Tracked::untracked(&s.composer).focused {
+        s.composer.focused = false;
+    }
+    tx.blur();
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn park_pending_focus(s: &App, tx: &mut Tx) {
+    let key = s.kernel.slots.try_untracked(&FIND_SPLIT).and_then(|st| {
+        if !has_active_banner(st, s) {
+            return None;
+        }
+        match st.phase {
+            LoadPhase::Requested { .. } => Some("find-split-loading"),
+            LoadPhase::Failed { .. } => Some("find-split-failed"),
+            LoadPhase::Idle | LoadPhase::Initialized => None,
+        }
+    });
+    if let Some(key) = key {
+        // Override any earlier `Tx::focus("prompt", ...)` issued in the same transaction (e.g.
+        // `App::open` right before `open_find_at` from switcher / Home search), because Rune
+        // latches `cold.focus_to` after `tx.blur`.
+        tx.focus(key, false);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn request_load_inner(s: &mut App, pending: Option<PendingOpen>, tx: &mut Tx) {
     let keep_existing = pending.is_none()
         && s.kernel
@@ -280,15 +332,23 @@ fn open_inner(s: &mut App, target: Option<PendingTarget>, tx: &mut Tx) {
     };
     super::reveal_timeline(s, &id, tx);
     super::close_picker(s);
+    // Sync history before capturing `ActionOrigin` so a preceding `App::open` in the same event
+    // (switcher / Home search calling `open` then `open_find_at`) does not advance `nav.index()`
+    // on the next tick and discard the queued open.
+    s.sync_history();
+    blur_composer(s, tx);
     tx.instant();
     let pending = PendingOpen { origin: ActionOrigin::capture(s), target };
     request_load_inner(s, Some(pending), tx);
+    park_pending_focus(s, tx);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn retry_load(s: &mut App, tx: &mut Tx) {
+    blur_composer(s, tx);
     // Pass `None` so `request_load_inner` preserves a still-valid pending open across retry.
     request_load_inner(s, None, tx);
+    park_pending_focus(s, tx);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -307,6 +367,9 @@ fn cancel_pending(s: &mut App, tx: &mut Tx) {
     };
     if changed {
         s.kernel.slots.touch(&FIND_SPLIT);
+        if tx.focused() != Some("prompt") {
+            tx.blur();
+        }
         tx.instant();
     }
 }
@@ -425,8 +488,22 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
         s.kernel.slots.touch(&FIND_SPLIT);
     }
     match outcome {
-        Outcome::Pending => changed,
+        Outcome::Pending => {
+            if is_loading_pending(s)
+                && (rune::Tracked::untracked(&s.composer).focused || tx.focused() == Some("prompt"))
+            {
+                blur_composer(s, tx);
+                tx.focus("find-split-loading", false);
+                true
+            } else {
+                changed
+            }
+        }
         Outcome::Failed { stale, show_toast } => {
+            if has_active_banner_in(s) {
+                blur_composer(s, tx);
+                park_pending_focus(s, tx);
+            }
             if show_toast {
                 toast_load_failure(s, "Find", stale);
             }
@@ -461,6 +538,9 @@ fn bar_shell(p: &Pal, key: &'static str, role: &'static str, label: &'static str
         .key(key)
         .role(role)
         .label_static(label)
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
         .transition(Transition::none())
         .h(28.0)
         .w(240.0)
@@ -646,18 +726,27 @@ pub(crate) fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if let Some(m) = ready_module(s) {
             return (m.shortcut)(s, ev, tx);
         }
-        if App::settings_open(s) || s.opening.is_some() || !Bind::Find.matches_tx(ev, tx) {
+        if App::settings_open(s) {
             return false;
         }
-        if s.active_session_id().is_some() {
-            open_inner(s, None, tx);
-            return true;
+        if s.opening.is_none() && Bind::Find.matches_tx(ev, tx) {
+            if s.active_session_id().is_some() {
+                open_inner(s, None, tx);
+                return true;
+            }
+            if matches!(*s.route, Route::Home) {
+                App::focus_home_search(s, tx);
+                return true;
+            }
+            return false;
         }
-        if matches!(*s.route, Route::Home) {
-            App::focus_home_search(s, tx);
-            return true;
-        }
-        false
+        let plain_mods = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo);
+        let swallow_enter = ev.key == Key::Enter && !(ev.mods.alt || ev.mods.logo);
+        let swallow_text = plain_mods
+            && matches!(&ev.key, Key::Text(t) if !t.is_empty() && !t.chars().any(char::is_control));
+        is_loading_pending(s)
+            && tx.focused().is_none_or(|k| k == "find-split-loading" || k == "prompt")
+            && (swallow_enter || swallow_text)
     }
 }
 
@@ -670,7 +759,7 @@ pub(crate) fn dismiss_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     } else if ev.key == Key::Escape
         && s.active_session_id().is_some()
         && super::timeline_visible(s)
-        && s.kernel.slots.try_untracked(&FIND_SPLIT).is_some_and(|st| has_active_banner(st, s))
+        && has_active_banner_in(s)
     {
         cancel_pending(s, tx);
     }
