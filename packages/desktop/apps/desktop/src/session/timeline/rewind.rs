@@ -6,6 +6,9 @@
 
 pub use opencode_feature_history::rewind::{Entry, RewindState, SavedDraft, UndoRewind};
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use std::hash::{Hash, Hasher};
+
 use opencode_feature_history::rewind::{self, RewindHost};
 use opencode_kit::client::Write;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -21,6 +24,8 @@ use rune::{El, Tx};
 use rune::{icon, row};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune_theme_opencode::icons as ic;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rustc_hash::FxHasher;
 use serde_json::Value;
 use session_view::palette::Pal;
 
@@ -324,13 +329,7 @@ impl App {
     pub fn can_undo_session(&self) -> bool {
         if let Some(m) = split::ready_module(self) { return (m.rewind_can_undo)(self); }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            let Some(id) = self.active_session_id() else { return false };
-            if !is_root_session(self, id) { return false; }
-            let boundary = self.session(id).and_then(SessionInfo::revert);
-            let waiting = self.inboxes.get(id).is_some_and(|i| i.items.iter().any(|item| boundary.is_none_or(|b| item.id.as_str() < b)));
-            waiting || latest_visible_user_id(self, id).is_some()
-        }
+        { self.active_session_id().is_some_and(|id| is_root_session(self, id) && undo_target_id(self, id).is_some()) }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { false }
     }
 
@@ -349,8 +348,11 @@ impl App {
         }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
-            if !self.can_undo_session() { return false; }
-            split::enqueue_explicit(self, None, PendingAction::UndoLast, tx);
+            let Some(sid) = self.active_session_id().map(str::to_owned) else { return false };
+            if !is_root_session(self, &sid) { return false; }
+            let Some(target) = undo_target_id(self, &sid).map(str::to_owned) else { return false };
+            let guard = RewindGuard::capture(self, &sid, Some(&target), true);
+            split::enqueue_explicit_guarded(self, Some(&sid), PendingAction::UndoLast, Some(guard), tx);
             true
         }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { false }
@@ -364,8 +366,10 @@ impl App {
         }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
-            if !self.can_redo_session() { return false; }
-            split::enqueue_explicit(self, None, PendingAction::RedoRevert, tx);
+            let Some(sid) = self.active_session_id().map(str::to_owned) else { return false };
+            if !is_root_session(self, &sid) || !self.session(&sid).is_some_and(SessionInfo::has_revert) { return false; }
+            let guard = RewindGuard::capture(self, &sid, None, false);
+            split::enqueue_explicit_guarded(self, Some(&sid), PendingAction::RedoRevert, Some(guard), tx);
             true
         }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { false }
@@ -376,7 +380,8 @@ impl App {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
             let sid = undo.session.clone();
-            split::enqueue_explicit(self, Some(&sid), PendingAction::UndoRewind(undo), tx);
+            let guard = RewindGuard::capture(self, &sid, None, false);
+            split::enqueue_explicit_guarded(self, Some(&sid), PendingAction::UndoRewind(undo), Some(guard), tx);
         }
     }
 
@@ -438,6 +443,95 @@ fn commit_staged_unloaded(s: &mut App, session: &str, boundary: Option<&str>) ->
     if let Some(keep) = s.transcripts.get(session).map(|t| t.visible_len(Some(b))) { s.truncate_transcript_inner(session, keep); }
     s.dismiss_rewound_toast_inner(session);
     true
+}
+
+/// Snapshot captured when deferring a rewind/undo/redo/undo-rewind action across chunk load so
+/// replay is skipped if the target prompt, revert boundary, transcript, inbox, running state, or
+/// composer draft changed while the `history` chunk downloaded.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) struct RewindGuard {
+    session: String,
+    target_id: Option<String>,
+    revert: Option<String>,
+    state_hash: u64,
+    draft_hash: u64,
+    require_undo_target: bool,
+    busy: bool,
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+impl RewindGuard {
+    fn capture(s: &App, session: &str, target_id: Option<&str>, require_undo_target: bool) -> Self {
+        let revert = s.session(session).and_then(SessionInfo::revert);
+        Self {
+            session: session.to_owned(),
+            target_id: target_id.map(str::to_owned),
+            revert: revert.map(str::to_owned),
+            state_hash: state_fingerprint(s, session, revert),
+            draft_hash: draft_fingerprint(s, session),
+            require_undo_target,
+            busy: s.session_busy(session),
+        }
+    }
+
+    pub(crate) fn still_matches(&self, s: &App) -> bool {
+        let sid = self.session.as_str();
+        let revert = s.session(sid).and_then(SessionInfo::revert);
+        if revert != self.revert.as_deref() || s.session_busy(sid) != self.busy { return false; }
+        if self.require_undo_target && undo_target_id(s, sid) != self.target_id.as_deref() { return false; }
+        state_fingerprint(s, sid, revert) == self.state_hash && draft_fingerprint(s, sid) == self.draft_hash
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn state_fingerprint(s: &App, session: &str, revert: Option<&str>) -> u64 {
+    let mut h = FxHasher::default();
+    if let Some(t) = s.transcripts.get(session) {
+        (true, t.structural_rev(), t.messages.len(), t.cold_chunks().len(), t.visible_len(revert), t.messages.last().map(Message::id)).hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+    if let Some(inbox) = s.inboxes.get(session) {
+        inbox.items.len().hash(&mut h);
+        for item in &inbox.items { (item.id.as_str(), item.text.len()).hash(&mut h); }
+    } else {
+        0usize.hash(&mut h);
+    }
+    let root = s.root_of(session);
+    let (mut run_count, mut run_xor) = (0usize, 0u64);
+    for sid in s.running.iter() {
+        if s.root_of(sid) == root {
+            run_count += 1;
+            let mut sh = FxHasher::default();
+            sid.hash(&mut sh);
+            run_xor ^= sh.finish();
+        }
+    }
+    (run_count, run_xor, s.run_expected(session)).hash(&mut h);
+    h.finish()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn draft_fingerprint(s: &App, session: &str) -> u64 {
+    let mut h = FxHasher::default();
+    let draft = s.capture_draft(session);
+    (s.owns_session_draft(session), s.composer_holds(session), s.active_queue_edit_stash(session).is_some()).hash(&mut h);
+    draft.entry.text.hash(&mut h);
+    draft.entry.pills.len().hash(&mut h);
+    for (r, id) in &draft.entry.pills { (r.start, r.end, id.as_str()).hash(&mut h); }
+    (draft.files.len(), draft.dehydrated.len(), draft.paths.len(), draft.context.len(), draft.quotes.len()).hash(&mut h);
+    for (slot, _) in &draft.dehydrated { slot.hash(&mut h); }
+    h.finish()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn undo_target_id<'a>(s: &'a App, session: &str) -> Option<&'a str> {
+    let boundary = s.session(session).and_then(SessionInfo::revert);
+    let waiting = s.inboxes.get(session)
+        .into_iter()
+        .flat_map(|i| i.items.iter().map(|i| i.id.as_str()))
+        .rfind(|id| boundary.is_none_or(|b| *id < b));
+    waiting.or_else(|| latest_visible_user_id(s, session))
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -549,7 +643,8 @@ fn unloaded_run_message_item(s: &mut App, sid: &str, mid: &str, id: &str, tx: &m
         "fork" => { let _started = App::fork_from(s, sid, mid, tx); }
         "revert" if is_root_session(s, sid) => {
             tx.animated();
-            split::enqueue_explicit(s, Some(sid), PendingAction::RewindTo { session: sid.to_owned(), message_id: mid.to_owned() }, tx);
+            let guard = RewindGuard::capture(s, sid, Some(mid), false);
+            split::enqueue_explicit_guarded(s, Some(sid), PendingAction::RewindTo { session: sid.to_owned(), message_id: mid.to_owned() }, Some(guard), tx);
         }
         "delete" => App::withdraw(s, sid, mid, tx),
         _ => {}
