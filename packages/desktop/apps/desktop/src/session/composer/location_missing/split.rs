@@ -257,9 +257,19 @@ pub(crate) mod lazy {
         matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true)
     }
 
+    fn has_lazy_retry_surface(lazy: &State) -> bool {
+        lazy.pending_secret.is_some()
+            || lazy.pending_go.as_ref().is_some_and(|p| p.always_shows_tray)
+            || !lazy.pending_location.is_empty()
+    }
+
     pub(super) fn restore_phase_if_idle(st: &mut ComposerGuardsSplit) {
         if st.lazy.has_replayable_pending() { return; }
         st.lazy.explicit_request = false;
+        if matches!(st.phase, LoadPhase::Failed { stale: false }) {
+            st.phase = LoadPhase::Idle;
+            return;
+        }
         if st.phase.is_requested() && !st.slot.is_loading() && !st.slot.is_waiting_retry() {
             st.phase = slot_failed_stale(&st.slot).map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
         }
@@ -431,6 +441,14 @@ pub(crate) mod lazy {
         if needs_waker && rune::Tracked::untracked(&s.waker).is_some() {
             setup_waker(s);
         }
+        let can_retry_headless = !explicit
+            && s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
+                matches!(st.phase, LoadPhase::Failed { stale: false })
+                    && !has_lazy_retry_surface(&st.lazy)
+                    && st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
+            })
+            && !has_external_retry_surface(s)
+            && !bg_caller_active(s);
         let (changed, settled, became_stale, touches, free_ui) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
             let (mut changed, mut became_stale, mut touches) = (false, false, TouchMask::default());
@@ -454,7 +472,7 @@ pub(crate) mod lazy {
                         st.phase = LoadPhase::Requested { retry };
                         changed = true;
                     }
-                    LoadPhase::Failed { stale: false } if explicit => {
+                    LoadPhase::Failed { stale: false } if explicit || can_retry_headless => {
                         st.lazy.failure_toast_shown = false;
                         st.lazy.wake_gate.disarm();
                         st.phase = LoadPhase::Requested { retry: true };
@@ -508,26 +526,52 @@ pub(crate) mod lazy {
     /// True when an active guard slot outside `st.lazy` exposes a visible Retry control.
     fn has_external_retry_surface(s: &App) -> bool {
         let _paused = rune::tracked::Paused::new();
-        let on_session = matches!(&*s.route, crate::Route::Session { .. });
         let go_shown = match &*s.route {
             crate::Route::Session { id, .. } => crate::go_limit::shown_for(s, id),
             crate::Route::Draft(_) | crate::Route::Home | crate::Route::Automations => false,
         };
-        let free_shown = on_session
-            && !s.composer_ext.pickers.has_paid_provider()
-            && s.kernel.slots.try_untracked(&crate::free_limit::FREE_LIMIT).is_some_and(|f| f.any());
+        let free_shown = s.kernel.slots.try_untracked(&crate::free_limit::FREE_LIMIT).is_some()
+            && crate::free_limit::shown(s);
         crate::location_missing::replaces_composer(s)
             || go_shown
             || free_shown
             || crate::deep_links::asking(s)
     }
 
+    /// True when a per-tick background caller would immediately re-request a load if `phase`
+    /// returned to `Idle` while the slot is still transiently failed.
+    fn bg_caller_active(s: &App) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        super::super::has_card_or_running(s)
+            || super::super::is_missing_ignoring_dock(s)
+            || s.services.deep_links.has_waiting_or_prompt()
+    }
+
+    /// Keeps queued recovery, picker/worktree actions, and retry-visible Go refusals across
+    /// transient failures; drops a standalone conditional Go refusal when no visible Retry control
+    /// exists and returns `phase` to `Idle` once no replayable work or background caller remains.
+    fn clear_headless_failed(st: &mut ComposerGuardsSplit, external_retry: bool, bg_active: bool) -> bool {
+        let has_retry_ui = external_retry || has_lazy_retry_surface(&st.lazy);
+        let dropped_go = !has_retry_ui
+            && st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
+            && st.lazy.pending_go.take().is_some();
+        st.phase = if !has_retry_ui && !bg_active && !st.lazy.has_replayable_pending() {
+            LoadPhase::Idle
+        } else {
+            LoadPhase::Failed { stale: false }
+        };
+        dropped_go
+    }
+
     fn step_slot(s: &mut App, plan: &PrunePlan, elig: Eligibility, tx: &mut Tx) -> PollStep {
         let check_retry_ui = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
             st.phase != LoadPhase::Initialized
-                && st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
+                && (plan.any()
+                    || st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
+                    || !st.lazy.has_replayable_pending())
         });
         let external_retry = check_retry_ui && has_external_retry_surface(s);
+        let bg_active = check_retry_ui && bg_caller_active(s);
         let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
         let (mut changed, mut touches) = apply_prune(st, plan);
         changed |= drive_requested(st, tx);
@@ -559,22 +603,7 @@ pub(crate) mod lazy {
                 touches.secrets |= stale_touches.secrets;
                 stale_changed
             } else {
-                // Keep queued recovery, picker/worktree actions, and retry-visible Go refusals across
-                // transient failures so Retry replays them. Clear a standalone conditional Go refusal
-                // when no visible Retry button exists and return to `Idle` so a later failure retries.
-                let has_retry_ui = external_retry
-                    || st.lazy.pending_secret.is_some()
-                    || st.lazy.pending_go.as_ref().is_some_and(|p| p.always_shows_tray)
-                    || !st.lazy.pending_location.is_empty();
-                let dropped_go = !has_retry_ui
-                    && st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
-                    && st.lazy.pending_go.take().is_some();
-                st.phase = if dropped_go && !st.lazy.has_replayable_pending() {
-                    LoadPhase::Idle
-                } else {
-                    LoadPhase::Failed { stale: false }
-                };
-                dropped_go
+                clear_headless_failed(st, external_retry, bg_active)
             };
             st.lazy.explicit_request = false;
             if transitioned { st.lazy.failure_toast_shown |= show_toast; }
@@ -597,14 +626,40 @@ pub(crate) mod lazy {
             (needs_step, plan, elig)
         }) else { return false };
         if !needs_step {
-            if !plan.any() { return false; }
-            let res = s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).map(|st| apply_prune(st, &plan));
-            if let Some((true, touches)) = res {
+            let mut changed = false;
+            let mut touches = TouchMask::default();
+            if plan.any()
+                && let Some((pruned, prune_touches)) = s
+                    .kernel
+                    .slots
+                    .try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT)
+                    .map(|st| apply_prune(st, &plan))
+            {
+                changed |= pruned;
+                touches = prune_touches;
+            }
+            let check_headless = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
+                matches!(st.phase, LoadPhase::Failed { stale: false })
+                    && !has_lazy_retry_surface(&st.lazy)
+                    && (st.lazy.pending_go.as_ref().is_some_and(|p| !p.always_shows_tray)
+                        || !st.lazy.has_replayable_pending())
+            });
+            if check_headless
+                && !has_external_retry_surface(s)
+                && !bg_caller_active(s)
+                && let Some(dropped_go) = s
+                    .kernel
+                    .slots
+                    .try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT)
+                    .map(|st| clear_headless_failed(st, false, false))
+            {
+                changed |= dropped_go;
+            }
+            if changed {
                 s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT);
                 touches.apply(s);
-                return true;
             }
-            return false;
+            return changed;
         }
         let step = step_slot(s, &plan, elig, tx);
         set_free_limit_ui(step.free_ui);
