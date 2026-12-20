@@ -209,7 +209,7 @@ fn current_list_stamp(
         sidecar_gen,
         has_sidecar,
         local_ver: super::local_server_version(),
-        list_ver: super::list_version(),
+        list_ver: super::version(),
         sources_ver: (super::adapter::server_env().server_sources_version)(),
         source_cell: (!has_own && has_sidecar).then_some(source_cell),
     }
@@ -233,7 +233,7 @@ fn build_full_entries(
         let name = x.label();
         out.push(Entry { conn: x.into_conn(), name });
     }
-    let list_ver = super::list_version();
+    let list_ver = super::version();
     for (key, rec) in host.contributed_plugin_servers() {
         out.push(plugin_entry(key, rec));
     }
@@ -288,7 +288,7 @@ fn get_list(host: &dyn ServerRuntimeHost) -> Rc<CachedList> {
         && super::runtime::sidecar_stamp() == sidecar_gen
         && super::local_server_version() == local_ver
         && sidecar_enabled() == has_sidecar
-        && super::list_version() == list_ver
+        && super::version() == list_ver
         && host.registry_source_cell_untracked() == Some(source_cell))
         .then_some(ListStamp::Full {
             has_own,

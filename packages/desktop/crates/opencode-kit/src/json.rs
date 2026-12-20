@@ -61,14 +61,26 @@ fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
     match serde_json::from_str(text) {
         Ok(value) => Ok(value),
-        Err(first_err) => match sanitize_lone_surrogates(text.as_bytes()) {
-            Some(sanitized) => match std::str::from_utf8(&sanitized) {
-                Ok(clean) => serde_json::from_str(clean),
-                Err(_) => Err(first_err),
-            },
-            None => Err(first_err),
-        },
+        Err(err) => retry_from_str_sanitized(text, err),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn retry_from_str_sanitized<T: DeserializeOwned>(
+    text: &str,
+    err: serde_json::Error,
+) -> Result<T, serde_json::Error> {
+    match sanitize_for_retry(text) {
+        Some(clean) => serde_json::from_str(&clean),
+        None => Err(err),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn sanitize_for_retry(text: &str) -> Option<String> {
+    String::from_utf8(sanitize_lone_surrogates(text.as_bytes())?).ok()
 }
 
 /// Decodes UTF-8 JSON `bytes` through `parse` (allowing zero-copy `&str` / `&RawValue`
@@ -78,12 +90,23 @@ pub fn parse_utf8_with<T>(
     bytes: &[u8],
     mut parse: impl FnMut(&str) -> Result<T, serde_json::Error>,
 ) -> Result<T, serde_json::Error> {
-    if let Some(sanitized) = sanitize_lone_surrogates(bytes) {
-        let clean = std::str::from_utf8(&sanitized).map_err(serde::de::Error::custom)?;
-        return parse(clean);
-    }
-    let text = std::str::from_utf8(bytes).map_err(serde::de::Error::custom)?;
-    parse(text)
+    let text = prepare_utf8_cow(bytes)?;
+    parse(&text)
+}
+
+#[inline(never)]
+fn prepare_utf8_cow(bytes: &[u8]) -> Result<Cow<'_, str>, serde_json::Error> {
+    let utf8_err = match sanitize_lone_surrogates(bytes) {
+        Some(sanitized) => match String::from_utf8(sanitized) {
+            Ok(clean) => return Ok(Cow::Owned(clean)),
+            Err(err) => err.utf8_error(),
+        },
+        None => match std::str::from_utf8(bytes) {
+            Ok(text) => return Ok(Cow::Borrowed(text)),
+            Err(err) => err,
+        },
+    };
+    Err(serde::de::Error::custom(utf8_err))
 }
 /// Fast-path precheck: every UTF-16 surrogate escape (`\uD800`–`\uDFFF`) begins with `\ud` or
 /// `\uD`. Scanning for `\u` and advancing by 2 bytes after each match ensures an escaped

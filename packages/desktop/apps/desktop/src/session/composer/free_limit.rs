@@ -6,9 +6,6 @@
 //! `retry-after` on purpose, so it is no reset time: the panel names none, persists nothing and
 //! never locks the composer.
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod codemode_split;
-
 use opencode_ui::focus::FocusExt;
 
 use opencode_i18n::t;
@@ -185,11 +182,6 @@ impl Feature<App> for FreeLimitFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&FREE_LIMIT);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            builder.add_setup("codemode_tools.waker", codemode_split::setup_waker);
-            builder.add_close("codemode_tools.close", codemode_split::on_close);
-        }
     }
 }
 

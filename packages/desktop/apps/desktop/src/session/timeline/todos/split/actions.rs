@@ -8,7 +8,8 @@ use session_view::ChangedFile;
 
 use super::lazy::{
     SURFACE_NAME, can_bg_retry, is_slot_stale, mark_stale, maybe_schedule_background_load,
-    request_load, restore_phase_if_idle, schedule_if_eligible, schedule_poll_now, warm_load,
+    request_load, restore_phase_if_idle, schedule_if_eligible, schedule_poll_now,
+    sync_wake_after_clear, warm_load,
 };
 use super::pending::{
     PendingHover, PendingTodoPanel, PendingToolOpen, ServerOrigin, SessionSnapshot, StaleTodoPanel,
@@ -194,6 +195,7 @@ fn install_todo_panel(s: &mut App, id: &str, toast_if_stale: bool, tx: &mut Tx) 
     crate::pill_menu::set(s, PillMenu::Todos, true);
     s.kernel.slots.touch(&SESSION_OVERLAYS_SPLIT);
     if is_stale {
+        sync_wake_after_clear(s, Some(tx));
         if toast_if_stale {
             toast_load_failure(s, "todo list", true);
         }
@@ -209,7 +211,7 @@ pub(super) fn toggle_todo_pill(s: &mut App, id: &str, tx: &mut Tx) {
         return;
     }
     if *s.kernel.slots.untracked(&crate::pill_menu::PILL_MENU) == PillMenu::Todos {
-        dismiss_todos(s);
+        dismiss_todos(s, Some(tx));
         session_view::popover::motion::toggled(&s.diag.knobs, tx, false);
         return;
     }
@@ -228,11 +230,11 @@ pub(super) fn retry_todo_panel(s: &mut App, tx: &mut Tx) {
     if valid {
         request_load(s, true, true, tx);
     } else {
-        dismiss_todos(s);
+        dismiss_todos(s, Some(tx));
     }
 }
 
-pub(super) fn dismiss_todos(s: &mut App) {
+pub(super) fn dismiss_todos(s: &mut App, tx: Option<&mut Tx>) {
     let cleared = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT).is_some_and(|st| {
         let mut changed = false;
         if st.lazy.pending_todo_panel.take().is_some() {
@@ -250,6 +252,7 @@ pub(super) fn dismiss_todos(s: &mut App) {
         s.kernel.slots.touch(&SESSION_OVERLAYS_SPLIT);
     }
     crate::pill_menu::close(s, PillMenu::Todos);
+    sync_wake_after_clear(s, tx);
     if cleared {
         schedule_if_eligible(s);
     }
@@ -310,7 +313,7 @@ pub(super) fn sync_todos_unloaded(s: &mut App, tx: &mut Tx) -> bool {
     let id = id_owned.as_str();
     if !unloaded::has_active_todos(s, id) {
         if *s.kernel.slots.untracked(&crate::pill_menu::PILL_MENU) == PillMenu::Todos {
-            dismiss_todos(s);
+            dismiss_todos(s, Some(tx));
             return true;
         }
         return false;
@@ -356,6 +359,7 @@ fn enqueue_tool_open(s: &mut App, session: &str, kind: ToolOpenKind, tx: &mut Tx
     };
     s.kernel.slots.touch(&SESSION_OVERLAYS_SPLIT);
     if is_stale {
+        sync_wake_after_clear(s, Some(tx));
         toast_load_failure(s, SURFACE_NAME, true);
     } else {
         request_load(s, true, true, tx);

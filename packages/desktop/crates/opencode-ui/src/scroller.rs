@@ -245,9 +245,15 @@ pub struct Scroller {
 
 /// A vertical scroll container keyed `key`, with `scrollbar.css`'s bar unless [`Scroller::bar`]
 /// says otherwise.
+#[inline]
 pub fn scroller(key: impl Into<String>) -> Scroller {
+    scroller_from_string(key.into())
+}
+
+#[inline(never)]
+fn scroller_from_string(key: String) -> Scroller {
     Scroller {
-        key: Rc::from(key.into()),
+        key: Rc::from(key),
         spec: ScrollSpec { stick_bottom: false },
         bar: Bar::Native,
         stable: false,

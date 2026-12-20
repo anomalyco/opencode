@@ -7,11 +7,14 @@
 //! zero unsafe code.
 
 pub mod capture;
+#[cfg(not(target_arch = "wasm32"))]
 mod clips;
+#[cfg(not(target_arch = "wasm32"))]
 mod microphone;
-mod playback;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(not(target_arch = "wasm32"))]
+mod playback;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -27,16 +30,19 @@ use rune_psychoscript::{Completer, Data};
 use playback::run_playback_effect;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use playback::{ActiveClip, TempReadyPayload};
+#[cfg(not(target_arch = "wasm32"))]
 use playback::{PlaybackEvent, PlaybackState, SpeechEffect, SpeechEvent, SpeechState, step_playback, step_speech};
 
-pub use capture::{CaptureConfig, CaptureDeviceInfo, CaptureLevel};
-use capture::{CaptureEvent, CaptureState, step_capture};
 #[cfg(not(target_arch = "wasm32"))]
-use capture::{ActiveCapture, PendingBuffers, run_capture_effect};
+pub use capture::CaptureDeviceInfo;
+pub use capture::{CaptureConfig, CaptureLevel};
+#[cfg(not(target_arch = "wasm32"))]
+use capture::{ActiveCapture, CaptureEvent, CaptureState, PendingBuffers, run_capture_effect, step_capture};
 #[cfg(not(target_arch = "wasm32"))]
 use native::{ProcCancel, list_os_voices, run_os_tts, validate_voice};
 
 /// Maximum TTS text length accepted from a plugin (32 KiB).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_SPEAK_BYTES: usize = 32 * 1024;
 
 /// Resolved source for `Audio:PlayFileAsync` and `Audio:PlayBytesAsync`.
@@ -64,8 +70,11 @@ pub struct Audio {
     waker: Option<Waker>,
     #[cfg(not(target_arch = "wasm32"))]
     next_id: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     speech: SpeechState,
+    #[cfg(not(target_arch = "wasm32"))]
     playback: PlaybackState,
+    #[cfg(not(target_arch = "wasm32"))]
     capture: CaptureState,
     #[cfg(not(target_arch = "wasm32"))]
     done_speech: Arc<Mutex<Vec<u64>>>,
@@ -95,56 +104,42 @@ fn drain_locked<T>(queue: &Mutex<Vec<T>>) -> Vec<T> {
     std::mem::take(&mut *queue.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Audio {
     fn drop(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if let SpeechEffect::Cancel(cancel) = step_speech(&mut self.speech, SpeechEvent::StopAll) {
-                cancel.cancel();
-            }
-            run_playback_effect(step_playback(&mut self.playback, PlaybackEvent::StopAll));
-            run_capture_effect(step_capture(&mut self.capture, CaptureEvent::StopAll));
-            self.pending_buffers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let SpeechEffect::Cancel(cancel) = step_speech(&mut self.speech, SpeechEvent::StopAll) {
+            cancel.cancel();
         }
+        run_playback_effect(step_playback(&mut self.playback, PlaybackEvent::StopAll));
+        run_capture_effect(step_capture(&mut self.capture, CaptureEvent::StopAll));
+        self.pending_buffers.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Audio {
     pub fn start(&mut self, waker: Waker) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.waker = Some(waker);
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = waker;
+        self.waker = Some(waker);
     }
 
     /// Whether `plugin` currently owns active TTS speech, clip playback, or microphone capture.
     pub fn is_busy_for(&self, plugin: &str) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = plugin;
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let speech = matches!(&self.speech, SpeechState::Speaking { plugin: p, .. } if p == plugin);
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            let play = matches!(
-                &self.playback,
-                PlaybackState::Playing { plugin: p, .. } | PlaybackState::Paused { plugin: p, .. } if p == plugin
-            );
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let play = matches!(&self.playback, PlaybackState::Playing { plugin: p, .. } if p == plugin);
-            let cap = matches!(
-                &self.capture,
-                CaptureState::Starting { plugin: p, .. }
-                    | CaptureState::Capturing { plugin: p, .. }
-                    | CaptureState::Stopped { plugin: p, .. }
-                    if p == plugin
-            );
-            speech || play || cap
-        }
+        let speech = matches!(&self.speech, SpeechState::Speaking { plugin: p, .. } if p == plugin);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let play = matches!(
+            &self.playback,
+            PlaybackState::Playing { plugin: p, .. } | PlaybackState::Paused { plugin: p, .. } if p == plugin
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let play = matches!(&self.playback, PlaybackState::Playing { plugin: p, .. } if p == plugin);
+        let cap = matches!(
+            &self.capture,
+            CaptureState::Starting { plugin: p, .. }
+                | CaptureState::Capturing { plugin: p, .. }
+                | CaptureState::Stopped { plugin: p, .. }
+                if p == plugin
+        );
+        speech || play || cap
     }
 
     pub fn speak(&mut self, plugin: &str, vm: Option<u64>, text: String, voice: Option<String>, rate: Option<f64>, done: Completer) {
@@ -157,56 +152,47 @@ impl Audio {
             done.complete(Data::Bool(false));
             return;
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (plugin, vm, voice, rate);
-            done.complete(Data::Bool(false));
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let clean_voice = match voice.as_deref() {
-                None => None,
-                Some(raw) => match validate_voice(raw) {
-                    Some(valid) => Some(valid.to_owned()),
-                    None => {
-                        done.complete(Data::Bool(false));
-                        return;
-                    }
-                },
-            };
-            self.next_id += 1;
-            let id = self.next_id;
-            let cancel = ProcCancel::new(done);
-            if let SpeechEffect::Cancel(prev) = step_speech(
-                &mut self.speech,
-                SpeechEvent::Start { id, plugin: plugin.to_owned(), vm, cancel: cancel.clone() },
-            ) {
-                prev.cancel();
-            }
-            let finished = self.done_speech.clone();
-            let has_pending = self.has_pending.clone();
-            let waker = self.waker.clone();
-            let text = trimmed.to_owned();
-            let worker_cancel = cancel.clone();
-            if rune::task::spawn("plugin-audio-tts", move || {
-                let ok = run_os_tts(&text, clean_voice.as_deref(), rate, &worker_cancel);
-                worker_cancel.complete(ok);
-                push_signal(&finished, &has_pending, id);
-                if let Some(w) = waker {
-                    w();
+        let clean_voice = match voice.as_deref() {
+            None => None,
+            Some(raw) => match validate_voice(raw) {
+                Some(valid) => Some(valid.to_owned()),
+                None => {
+                    done.complete(Data::Bool(false));
+                    return;
                 }
-            })
-            .is_err()
-            {
-                let _ = step_speech(&mut self.speech, SpeechEvent::Finished { id });
-                cancel.complete(false);
+            },
+        };
+        self.next_id += 1;
+        let id = self.next_id;
+        let cancel = ProcCancel::new(done);
+        if let SpeechEffect::Cancel(prev) = step_speech(
+            &mut self.speech,
+            SpeechEvent::Start { id, plugin: plugin.to_owned(), vm, cancel: cancel.clone() },
+        ) {
+            prev.cancel();
+        }
+        let finished = self.done_speech.clone();
+        let has_pending = self.has_pending.clone();
+        let waker = self.waker.clone();
+        let text = trimmed.to_owned();
+        let worker_cancel = cancel.clone();
+        if rune::task::spawn("plugin-audio-tts", move || {
+            let ok = run_os_tts(&text, clean_voice.as_deref(), rate, &worker_cancel);
+            worker_cancel.complete(ok);
+            push_signal(&finished, &has_pending, id);
+            if let Some(w) = waker {
+                w();
             }
+        })
+        .is_err()
+        {
+            let _ = step_speech(&mut self.speech, SpeechEvent::Finished { id });
+            cancel.complete(false);
         }
     }
 
     fn apply_speech(&mut self, event: SpeechEvent) {
         match step_speech(&mut self.speech, event) {
-            #[cfg(not(target_arch = "wasm32"))]
             SpeechEffect::Cancel(cancel) => cancel.cancel(),
             SpeechEffect::None => {}
         }
@@ -216,7 +202,6 @@ impl Audio {
         self.apply_speech(SpeechEvent::StopOwned { plugin: plugin.to_owned() });
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn spawn_completer_task(
         &self,
         name: &'static str,
@@ -246,26 +231,15 @@ impl Audio {
     }
 
     fn apply_playback(&mut self, event: PlaybackEvent) {
-        let eff = step_playback(&mut self.playback, event);
-        #[cfg(not(target_arch = "wasm32"))]
-        run_playback_effect(eff);
-        #[cfg(target_arch = "wasm32")]
-        let _ = eff;
+        run_playback_effect(step_playback(&mut self.playback, event));
     }
 
     fn apply_capture(&mut self, event: CaptureEvent) {
-        let eff = step_capture(&mut self.capture, event);
-        #[cfg(not(target_arch = "wasm32"))]
-        run_capture_effect(eff);
-        #[cfg(target_arch = "wasm32")]
-        let _ = eff;
+        run_capture_effect(step_capture(&mut self.capture, event));
     }
 
     /// Lists installed OS TTS voices off the UI thread (`Audio:VoicesAsync`).
     pub fn voices(&self, done: Completer) {
-        #[cfg(target_arch = "wasm32")]
-        done.complete(Data::List(Vec::new()));
-        #[cfg(not(target_arch = "wasm32"))]
         self.spawn_completer_task("plugin-audio-voices", done, Data::List(Vec::new()), || {
             Data::List(
                 list_os_voices()
@@ -286,11 +260,8 @@ impl Audio {
         self.apply_speech(SpeechEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
         self.apply_playback(PlaybackEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
         self.apply_capture(CaptureEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.pending_buffers.lock().unwrap_or_else(|e| e.into_inner()).reap(plugin, keep_vm);
-            self.level_updates.retain(|u| !(u.plugin == plugin && u.vm != keep_vm));
-        }
+        self.pending_buffers.lock().unwrap_or_else(|e| e.into_inner()).reap(plugin, keep_vm);
+        self.level_updates.retain(|u| !(u.plugin == plugin && u.vm != keep_vm));
     }
 
     pub fn forget(&mut self, plugin: &str) {
@@ -300,55 +271,43 @@ impl Audio {
     /// O(1) read-only check for pending audio completions, active playback/capture polling, or
     /// queued capture level updates that require `poll()`.
     pub fn has_pending(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.has_pending.load(Ordering::Acquire)
-                || !self.level_updates.is_empty()
-                || matches!(self.capture, CaptureState::Capturing { .. })
-                || !matches!(self.playback, PlaybackState::Idle)
-        }
+        self.has_pending.load(Ordering::Acquire)
+            || !self.level_updates.is_empty()
+            || matches!(self.capture, CaptureState::Capturing { .. })
+            || !matches!(self.playback, PlaybackState::Idle)
     }
 
     /// Polls active audio playback, speech, and microphone capture via explicit state transitions.
     pub fn poll(&mut self) -> bool {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut changed = false;
-        #[cfg(not(target_arch = "wasm32"))]
         let pending = self.has_pending.load(Ordering::Acquire)
             && self.has_pending.swap(false, Ordering::AcqRel);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if pending {
-                for id in drain_locked(&self.done_speech) {
-                    let _ = step_speech(&mut self.speech, SpeechEvent::Finished { id });
-                    changed = true;
-                }
-                for id in drain_locked(&self.done_playback) {
-                    let _ = step_playback(&mut self.playback, PlaybackEvent::Finished { id });
-                    changed = true;
-                }
-                for (id, session) in drain_locked(&self.started_captures) {
-                    self.apply_capture(CaptureEvent::Started { id, session });
-                    changed = true;
-                }
-            }
-            let mut auto_stop_id = None;
-            if let CaptureState::Capturing { id, plugin, vm, session, .. } = &self.capture {
-                if let Some(level) = session.take_level() {
-                    self.level_updates.push(CaptureLevel { plugin: plugin.clone(), vm: *vm, capture_id: *id, level });
-                }
-                if session.is_ended() {
-                    auto_stop_id = Some(*id);
-                }
-            }
-            if let Some(id) = auto_stop_id {
-                self.apply_capture(CaptureEvent::AutoStopped { id });
+        if pending {
+            for id in drain_locked(&self.done_speech) {
+                let _ = step_speech(&mut self.speech, SpeechEvent::Finished { id });
                 changed = true;
             }
+            for id in drain_locked(&self.done_playback) {
+                let _ = step_playback(&mut self.playback, PlaybackEvent::Finished { id });
+                changed = true;
+            }
+            for (id, session) in drain_locked(&self.started_captures) {
+                self.apply_capture(CaptureEvent::Started { id, session });
+                changed = true;
+            }
+        }
+        let mut auto_stop_id = None;
+        if let CaptureState::Capturing { id, plugin, vm, session, .. } = &self.capture {
+            if let Some(level) = session.take_level() {
+                self.level_updates.push(CaptureLevel { plugin: plugin.clone(), vm: *vm, capture_id: *id, level });
+            }
+            if session.is_ended() {
+                auto_stop_id = Some(*id);
+            }
+        }
+        if let Some(id) = auto_stop_id {
+            self.apply_capture(CaptureEvent::AutoStopped { id });
+            changed = true;
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
@@ -374,5 +333,100 @@ impl Audio {
             }
         }
         changed
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Audio {
+    #[inline]
+    pub fn start(&mut self, _waker: Waker) {}
+
+    #[inline]
+    pub fn is_busy_for(&self, _plugin: &str) -> bool {
+        false
+    }
+
+    #[inline]
+    pub fn speak(&mut self, _plugin: &str, _vm: Option<u64>, text: String, _voice: Option<String>, _rate: Option<f64>, done: Completer) {
+        done.complete(Data::Bool(text.trim().is_empty()));
+    }
+
+    #[inline]
+    pub fn stop_speaking(&mut self, _plugin: &str) {}
+
+    #[inline]
+    pub fn voices(&self, done: Completer) {
+        done.complete(Data::List(Vec::new()));
+    }
+
+    #[inline]
+    pub fn reap_vm(&mut self, _plugin: &str, _keep_vm: Option<u64>) {}
+
+    #[inline]
+    pub fn forget(&mut self, _plugin: &str) {}
+
+    #[inline]
+    pub fn has_pending(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    pub fn poll(&mut self) -> bool {
+        false
+    }
+
+    #[inline]
+    pub fn play_file(&mut self, _plugin: &str, _vm: Option<u64>, _source: AudioSource, _volume: f32, done: Completer) {
+        done.complete(Data::Bool(false));
+    }
+
+    #[inline]
+    pub fn play_bytes(&mut self, _plugin: &str, _vm: Option<u64>, _bytes: Vec<u8>, _mime: &str, _volume: f32, done: Completer) {
+        done.complete(Data::Bool(false));
+    }
+
+    #[inline]
+    pub fn pause(&mut self, _plugin: &str) {}
+
+    #[inline]
+    pub fn resume(&mut self, _plugin: &str) {}
+
+    #[inline]
+    pub fn stop(&mut self, _plugin: &str) {}
+
+    #[inline]
+    pub fn set_volume(&mut self, _plugin: &str, _volume: f32) {}
+
+    #[inline]
+    pub fn list_input_devices(&self, done: Completer) {
+        done.complete(Data::List(Vec::new()));
+    }
+
+    #[inline]
+    pub fn start_capture(&mut self, _plugin: &str, _vm: Option<u64>, _opts: CaptureConfig, done: Completer) {
+        done.complete(Data::Nil);
+    }
+
+    #[inline]
+    pub fn stop_capture(&mut self, _plugin: &str, _vm: Option<u64>, _capture_id: u64, done: Completer) {
+        done.complete(Data::Nil);
+    }
+
+    #[inline]
+    pub fn take_capture_buffer(&mut self, _plugin: &str, _token: u64) -> Option<Vec<u8>> {
+        None
+    }
+
+    #[inline]
+    pub fn cancel_capture(&mut self, _plugin: &str, _capture_id: u64) {}
+
+    #[inline]
+    pub fn is_capturing(&self, _plugin: &str, _capture_id: u64) -> bool {
+        false
+    }
+
+    #[inline]
+    pub fn take_level_updates(&mut self) -> Vec<CaptureLevel> {
+        Vec::new()
     }
 }

@@ -344,10 +344,21 @@ pub trait PickerHost: Sized + 'static {
             Some(cur) => (picked.agent != cur && !picked.agent.is_empty()).then(|| picked.agent.clone()),
             None => (!picked.agent.is_empty() && (has_override || !pk.catalog.agents.is_empty())).then(|| picked.agent.clone()),
         };
-        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &picked.model));
-        let lag = pk.last_switched.get(&scope).is_some_and(|last| !super::same_model(last, &picked.model));
+        // Nothing picked here: the session goes on with its own model and effort. The Model
+        // favorites composer shows a session on its model's default effort at the model's
+        // starting effort (`with_inherited`), which is only a label and never switches it.
+        // A switch awaiting its `session.model.selected` echo (`last_switched`) is preserved when
+        // nothing new is picked, while `model_matches` still compares against `running_model` so a
+        // failed switch (where `last_switched` was recorded before acceptance) is retried.
+        let switched = pk.last_switched.get(&scope);
+        let wanted = match switched.or(running_model) {
+            Some(cur) if !has_override => cur.clone(),
+            _ => picked.model,
+        };
+        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &wanted));
+        let lag = switched.is_some_and(|last| !super::same_model(last, &wanted));
         let model = (agent.is_some() || self.picker_reverted() || !model_matches || lag)
-            .then(|| picked.model.clone())
+            .then_some(wanted)
             .filter(|m| !m.id.is_empty());
         (agent, model)
     }

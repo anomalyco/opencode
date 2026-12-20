@@ -3,10 +3,6 @@
 //! shared helpers for `ScriptTool` (`tools/codemode.rs`), `ExecuteDetails` (`tools/details.rs`),
 //! and script change output rows (`tools/script.rs`).
 
-// `session-view` has no `build.rs` check-cfg for `rune_wasm_split` (passed via `RUSTFLAGS` by
-// `scripts/web.ps1`); keep `Cargo.toml` untouched and scope the allow to this module.
-#![allow(unexpected_cfgs)]
-
 mod plan;
 mod viewable;
 
