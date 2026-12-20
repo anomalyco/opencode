@@ -189,6 +189,14 @@ fn tile_opts(s: &impl TimelineHost) -> TileOpts {
 
 #[inline]
 pub(crate) fn tile<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { tile_impl(s, p, session, n, row_key) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::activity_rows_notice_tile(s, p, session, n, row_key) }
+}
+
+#[inline]
+pub(super) fn tile_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
     let opts = tile_opts(s);
     if let NoticeKind::Job { id, script: Some(outcome), body, .. } = &n.kind {
         return script_notice::tile(s, p, opts, session, row_key, n, id, *outcome, body.as_deref());
@@ -243,6 +251,14 @@ fn tile_plain(p: &Pal, opts: TileOpts, n: &Notice) -> El {
 
 #[inline]
 pub(crate) fn classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { classic_impl(s, p, session, n, row_key) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::activity_rows_notice_classic(s, p, session, n, row_key) }
+}
+
+#[inline]
+pub(super) fn classic_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
     // Finished background Code Mode script (`timeline-next/row.tsx`, anomalyco/opencode#64741):
     // "Script finished" (or failed / cancelled) in its outcome's ink (`p.cancelled` maps to
     // `yellow-900` in light and `state-fg-warning` in dark, matching `outcomeNoticeColor`),
