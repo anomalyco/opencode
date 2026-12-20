@@ -11,11 +11,26 @@
 
 use std::fmt;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rune::native_surface::PlaneRecycler;
 use rune::{El, NativeSurface, Pixels, SurfaceFit, Waker};
+
+pub(crate) const MODE_NATIVE: u8 = 0;
+pub(crate) const MODE_UNSETTLED_CPU: u8 = 1;
+pub(crate) const MODE_SETTLED_CPU: u8 = 2;
+
+/// Maps settled `RenderTier` and whether the current frame renders on CPU to a `MODE_*` state:
+/// `MODE_UNSETTLED_CPU` draws via `Pixels` while still buffering incoming GPU frames until settle.
+#[inline]
+pub(crate) fn surface_mode(tier: Option<rune::RenderTier>, cpu_frame: bool) -> u8 {
+    match tier {
+        Some(t) if t.is_cpu() => MODE_SETTLED_CPU,
+        None if cpu_frame => MODE_UNSETTLED_CPU,
+        _ => MODE_NATIVE,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum CpuBacking {
@@ -84,14 +99,14 @@ pub struct TabSurface {
     surface: NativeSurface,
     cpu_pixels: Pixels,
     backing: Arc<Mutex<CpuFrameState>>,
-    cpu_pixels_mode: Arc<AtomicBool>,
+    cpu_pixels_mode: Arc<AtomicU8>,
     downscaled: Arc<AtomicBool>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
 impl Default for TabSurface {
     fn default() -> Self {
-        Self::with_cpu_pixels_mode(Arc::new(AtomicBool::new(false)))
+        Self::with_cpu_pixels_mode(Arc::new(AtomicU8::new(MODE_NATIVE)))
     }
 }
 
@@ -100,7 +115,7 @@ impl TabSurface {
         Self::default()
     }
 
-    pub(crate) fn with_cpu_pixels_mode(cpu_pixels_mode: Arc<AtomicBool>) -> Self {
+    pub(crate) fn with_cpu_pixels_mode(cpu_pixels_mode: Arc<AtomicU8>) -> Self {
         Self {
             surface: NativeSurface::new(),
             cpu_pixels: Pixels::new(),
@@ -111,7 +126,7 @@ impl TabSurface {
         }
     }
 
-    pub(crate) fn bind_cpu_pixels_mode(&mut self, cpu_pixels_mode: Arc<AtomicBool>) {
+    pub(crate) fn bind_cpu_pixels_mode(&mut self, cpu_pixels_mode: Arc<AtomicU8>) {
         self.cpu_pixels_mode = cpu_pixels_mode;
     }
 
@@ -220,17 +235,16 @@ impl TabSurface {
         }
     }
 
-    /// Returns `true` when this surface is presenting via GPU `NativeSurface` (not settled on pure
-    /// CPU `Pixels`), allowing callers to skip constructing a GPU frame before pushing.
+    /// Returns `true` unless settled on `RenderTier::SoftwareCpu`, allowing callers to buffer
+    /// incoming GPU frames into `NativeSurface` while `RenderTier` is still unsettled (`None`).
     #[cfg(feature = "engine")]
     pub(crate) fn allows_gpu_frame(&self) -> bool {
-        !self.cpu_pixels_mode.load(Ordering::Acquire)
+        self.cpu_pixels_mode.load(Ordering::Acquire) != MODE_SETTLED_CPU
     }
 
-    /// Returns `true` when this surface presents via pure-CPU `rune::Pixels`.
-    #[cfg(feature = "engine")]
+    /// Returns `true` when this surface presents via `rune::Pixels` (settled or unsettled CPU).
     pub(crate) fn is_cpu_pixels_mode(&self) -> bool {
-        self.cpu_pixels_mode.load(Ordering::Acquire)
+        self.cpu_pixels_mode.load(Ordering::Acquire) != MODE_NATIVE
     }
 
     /// Runs a fallible GPU frame push into the underlying `NativeSurface` while serialized against
@@ -270,7 +284,7 @@ impl TabSurface {
     /// frames keep `SurfaceFit::Fill` (paired with `surface_unscaled(true)`).
     pub fn draw(&self, page: El) -> El {
         let fit = if self.is_downscaled() { SurfaceFit::Stretch } else { SurfaceFit::Fill };
-        if self.cpu_pixels_mode.load(Ordering::Acquire) {
+        if self.is_cpu_pixels_mode() {
             page.pixels_fit(&self.cpu_pixels, fit)
         } else {
             page.native_surface(&self.surface, fit)
@@ -446,13 +460,13 @@ fn publish_cpu_frame(
     if width == 0 || height == 0 || bgra.len() != expected {
         return false;
     }
-    if surface.cpu_pixels_mode.load(Ordering::Acquire) {
+    if surface.is_cpu_pixels_mode() {
         let (out_w, out_h, rgba, pixels_downscaled) = prepare_pixels_rgba(width, height, bgra);
         let cap = rgba.capacity();
         let next_downscaled = wire_downscaled || pixels_downscaled;
         let wake_needed = {
             let mut state = surface.backing.lock().unwrap_or_else(PoisonError::into_inner);
-            if !surface.cpu_pixels_mode.load(Ordering::Acquire) {
+            if !surface.is_cpu_pixels_mode() {
                 return false;
             }
             if state.backing != CpuBacking::Pixels {
@@ -472,7 +486,7 @@ fn publish_cpu_frame(
     let frame = ByteFrame { width, height, format: Format::Bgra, color: ColorInfo::default(), planes: [bgra, Vec::new()] };
     let (wake_needed, accepted) = {
         let mut state = surface.backing.lock().unwrap_or_else(PoisonError::into_inner);
-        if surface.cpu_pixels_mode.load(Ordering::Acquire) {
+        if surface.is_cpu_pixels_mode() {
             let [raw, _] = frame.planes;
             let (out_w, out_h, rgba, pixels_downscaled) = prepare_pixels_rgba(width, height, raw);
             let rgba_cap = rgba.capacity();
@@ -537,9 +551,9 @@ fn publish_cpu_frame(
     accepted
 }
 
-pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicBool>) -> TabSurface {
+pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicU8>) -> TabSurface {
     let surface = TabSurface::with_cpu_pixels_mode(cpu_pixels_mode);
-    if surface.cpu_pixels_mode.load(Ordering::Acquire) {
+    if surface.is_cpu_pixels_mode() {
         // `rune::native_surface::synthetic` emits NV12; build a compact opaque BGRA frame for pure-CPU `Pixels`.
         const W: u32 = 640;
         const H: u32 = 360;
@@ -711,7 +725,7 @@ pub(crate) fn push_shm_premul_bgra_downscaled(
     let cap = rgba.capacity();
     let wake_needed = {
         let mut state = surface.backing.lock().unwrap_or_else(PoisonError::into_inner);
-        if !surface.cpu_pixels_mode.load(Ordering::Acquire) {
+        if !surface.is_cpu_pixels_mode() {
             return false;
         }
         if state.backing != CpuBacking::Pixels {
@@ -756,7 +770,7 @@ pub(crate) fn push_shm_rgba(
     let full_rect = [[0, 0, out_w, out_h]];
     let wake_needed = {
         let mut state = surface.backing.lock().unwrap_or_else(PoisonError::into_inner);
-        if !surface.cpu_pixels_mode.load(Ordering::Acquire) {
+        if !surface.is_cpu_pixels_mode() {
             return false;
         }
         if state.backing != CpuBacking::Pixels {
