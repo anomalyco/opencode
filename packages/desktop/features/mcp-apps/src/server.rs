@@ -30,9 +30,6 @@ const MAX_SHORT_CONNS: usize = 64;
 const MAX_SSE_CONNS: usize = 32;
 const MAX_OUTBOUND_QUEUE: usize = 256;
 const MAX_INBOUND_QUEUE: usize = 512;
-/// Stack size for `mcp-app-http` and `mcp-app-conn` (largest local buffer is 4 KiB; inbound
-/// JSON uses `serde_json`'s default 128-level depth cap at `opt-level >= 2`).
-const THREAD_STACK_BYTES: usize = if cfg!(debug_assertions) { 512 * 1024 } else { 256 * 1024 };
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const SSE_REAP_TIMEOUT: Duration = Duration::from_millis(250);
@@ -103,10 +100,7 @@ pub struct InboundPacket {
     pub time_zone: String,
 }
 
-struct SseProbe {
-    pending: Mutex<usize>,
-    done: Condvar,
-}
+struct SseProbe { pending: Mutex<usize>, done: Condvar }
 
 struct ProbeTicket(Arc<SseProbe>);
 
@@ -114,9 +108,30 @@ impl Drop for ProbeTicket {
     fn drop(&mut self) {
         let mut pending = self.0.pending.lock().unwrap_or_else(PoisonError::into_inner);
         *pending = pending.saturating_sub(1);
-        if *pending == 0 {
-            self.0.done.notify_all();
+        if *pending == 0 { self.0.done.notify_all(); }
+    }
+}
+
+struct ActiveReapGuard<'a> { slot: &'a Mutex<Option<Arc<SseProbe>>>, probe: Arc<SseProbe> }
+
+impl Drop for ActiveReapGuard<'_> {
+    fn drop(&mut self) {
+        let mut active = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if active.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.probe)) {
+            *active = None;
         }
+    }
+}
+
+fn wait_probe(probe: &SseProbe, deadline: Instant) {
+    let mut pending = probe.pending.lock().unwrap_or_else(PoisonError::into_inner);
+    while *pending > 0 {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() { break; }
+        let (next, wait) = probe.done.wait_timeout(pending, rem)
+            .unwrap_or_else(PoisonError::into_inner);
+        pending = next;
+        if wait.timed_out() { break; }
     }
 }
 
@@ -141,7 +156,7 @@ struct Shared {
     inbound_count: AtomicUsize,
     short_conns: AtomicUsize,
     sse_conns: AtomicUsize,
-    sse_reap: Mutex<()>,
+    active_reap: Mutex<Option<Arc<SseProbe>>>,
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -170,7 +185,8 @@ impl Shared {
         if let Some(guard) = self.try_acquire_sse_slot() {
             return Some(guard);
         }
-        self.reap_closed_sse();
+        let deadline = Instant::now() + SSE_REAP_TIMEOUT;
+        self.reap_closed_sse(deadline);
         self.try_acquire_sse_slot()
     }
 
@@ -182,17 +198,31 @@ impl Shared {
         None
     }
 
-    /// Wakes active SSE threads once when the pool is full so detached or crashed peers stuck in
-    /// `CLOSE_WAIT` (for example after `evict_hidden_tabs` or `on_engine_tab_closed`, which keep
-    /// tokens unrevoked) exit without periodic keepalive pings.
-    fn reap_closed_sse(&self) {
-        let _reap_guard = self.sse_reap.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.sse_conns.load(Ordering::Acquire) < MAX_SSE_CONNS {
+    /// Coalesces one active-SSE probe pass when the pool is full so detached or crashed peers stuck
+    /// in `CLOSE_WAIT` (such as after `evict_hidden_tabs` or `on_engine_tab_closed`, which keep
+    /// tokens unrevoked) exit without periodic keepalive pings or stacking multiple waits.
+    fn reap_closed_sse(&self, deadline: Instant) {
+        let (probe, is_leader) = {
+            let mut active = self.active_reap.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.sse_conns.load(Ordering::Acquire) < MAX_SSE_CONNS { return; }
+            if let Some(existing) = active.as_ref() {
+                (Arc::clone(existing), false)
+            } else {
+                // Hold 1 ticket while arming so followers cannot see `pending == 0` early.
+                let fresh = Arc::new(SseProbe { pending: Mutex::new(1), done: Condvar::new() });
+                *active = Some(Arc::clone(&fresh));
+                (fresh, true)
+            }
+        };
+        if !is_leader {
+            wait_probe(&probe, deadline);
             return;
         }
+        let _active_guard =
+            ActiveReapGuard { slot: &self.active_reap, probe: Arc::clone(&probe) };
+        let arming = ProbeTicket(Arc::clone(&probe));
         let channels: Vec<Arc<ViewChannel>> = self.entries.read()
             .unwrap_or_else(PoisonError::into_inner).values().cloned().collect();
-        let probe = Arc::new(SseProbe { pending: Mutex::new(0), done: Condvar::new() });
         for ch in channels {
             let prev = {
                 let mut st = ch.outbound.lock().unwrap_or_else(PoisonError::into_inner);
@@ -206,20 +236,8 @@ impl Shared {
             };
             drop(prev);
         }
-        let deadline = Instant::now() + SSE_REAP_TIMEOUT;
-        let mut pending = probe.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        while *pending > 0 {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                break;
-            }
-            let (next, wait) = probe.done.wait_timeout(pending, rem)
-                .unwrap_or_else(PoisonError::into_inner);
-            pending = next;
-            if wait.timed_out() {
-                break;
-            }
-        }
+        drop(arming);
+        wait_probe(&probe, deadline);
     }
 }
 
@@ -235,20 +253,14 @@ impl Drop for CounterGuard<'_> {
     }
 }
 
-struct SseSlot<'a> {
-    guard: Option<CounterGuard<'a>>,
-    ch: &'a ViewChannel,
-    generation: u64,
-}
+struct SseSlot<'a> { guard: Option<CounterGuard<'a>>, ch: &'a ViewChannel, generation: u64 }
 
 impl Drop for SseSlot<'_> {
     fn drop(&mut self) {
         drop(self.guard.take());
         let prev = {
             let mut st = self.ch.outbound.lock().unwrap_or_else(PoisonError::into_inner);
-            if st.sse_gen != self.generation {
-                return;
-            }
+            if st.sse_gen != self.generation { return; }
             st.sse_active = false;
             st.probe.take()
         };
@@ -306,13 +318,12 @@ impl McpAppHttpServer {
             inbound_count: AtomicUsize::new(0),
             short_conns: AtomicUsize::new(0),
             sse_conns: AtomicUsize::new(0),
-            sse_reap: Mutex::new(()),
+            active_reap: Mutex::new(None),
             waker: Mutex::new(None),
         });
         let accept_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("mcp-app-http".into())
-            .stack_size(THREAD_STACK_BYTES)
             .spawn(move || accept_loop(listener, accept_shared))
             .map_err(|e| format!("Failed to spawn MCP App listener: {e}"))?;
         Ok(Arc::new(Self { shared }))
@@ -430,7 +441,6 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         drop(
             std::thread::Builder::new()
                 .name("mcp-app-conn".into())
-                .stack_size(THREAD_STACK_BYTES)
                 .spawn(move || handle_connection(stream, &shared)),
         );
     }
@@ -680,21 +690,19 @@ fn serve_sse(mut stream: TcpStream, ch: Arc<ViewChannel>, sse_guard: CounterGuar
 
 /// Non-blocking check for whether the loopback SSE peer closed or reset its socket.
 fn peer_disconnected(stream: &TcpStream) -> bool {
-    if stream.set_nonblocking(true).is_err() {
-        return false;
-    }
+    if stream.set_nonblocking(true).is_err() { return false; }
     let mut buf = [0u8; 1];
-    let res = stream.peek(&mut buf);
-    if stream.set_nonblocking(false).is_err() {
-        return true;
-    }
+    let res = loop {
+        match stream.peek(&mut buf) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            other => break other,
+        }
+    };
+    if stream.set_nonblocking(false).is_err() { return true; }
     match res {
         Ok(0) => true,
         Ok(_) => false,
-        Err(e) => !matches!(
-            e.kind(),
-            ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut
-        ),
+        Err(e) => e.kind() != ErrorKind::WouldBlock,
     }
 }
 
