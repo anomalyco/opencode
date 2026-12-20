@@ -184,7 +184,7 @@ pub(crate) fn tab_preview_pointer_pressed(s: &mut App, tx: &mut Tx) {
         (m.tp_pointer_pressed)(s, tx);
     } else {
         actions::on_pointer_pressed(s);
-        lazy::sync_wake_after_clear(s, None);
+        lazy::sync_wake_after_clear(s, Some(tx));
     }
 }
 
@@ -224,7 +224,7 @@ pub(crate) fn tab_preview_clear(s: &mut App, tx: &mut Tx) {
         (m.tp_clear)(s, tx);
     } else {
         actions::on_clear_preview(s);
-        lazy::sync_wake_after_clear(s, None);
+        lazy::sync_wake_after_clear(s, Some(tx));
     }
 }
 
@@ -335,7 +335,10 @@ fn dismiss_todos_scrim() -> El {
         .transition(Transition::none())
         .on_background_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             dismiss_todos(s);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            actions::dismiss_todos(s, Some(tx));
         })
 }
 
@@ -380,10 +383,7 @@ pub(super) fn dismiss_todos(s: &mut App) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     crate::pill_menu::close(s, PillMenu::Todos);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        actions::dismiss_todos(s);
-        lazy::sync_wake_after_clear(s, None);
-    }
+    actions::dismiss_todos(s, None);
 }
 
 // ---------------------------------------------------------------------------------------------
