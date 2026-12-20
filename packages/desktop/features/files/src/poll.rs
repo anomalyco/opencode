@@ -51,13 +51,11 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     if host.files_untracked().any_paths_ready_or_dead() {
         changed |= host.files_mut().poll_paths();
     }
-    let mut tree_changed = false;
     while let Ok(batch) = host.files_untracked().dir_results.1.try_recv() {
         let batches = &host.files().pending_dir_batches;
         batches.set(batches.get().saturating_sub(1));
-        tree_changed |= path_index::apply_dir_batch(host, batch, tx);
+        changed |= path_index::apply_dir_batch(host, batch, tx);
     }
-    changed |= tree_changed;
     let mut should_trim_images = false;
     let mut should_trim_caches = false;
     if !host.files_untracked().pending_script_reads.borrow().is_empty() {
@@ -301,9 +299,6 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         // `shown_trees` settles even when unreachable; `visibility_stamp` hashes `source`,
         // `sessions`, and `fixture`, so `vis_quiet` wakes once a reachable binding arrives.
         host.files().last_vis_stamp.set(host.visibility_stamp());
-    }
-    if !route_deferred && (!vis_quiet || tree_changed) {
-        reveal_link(host, tx);
     }
     // Run after visibility updates so `Cooldown -> Scheduled` transitions from `watch::shown`
     // or `ops::on_tree_shown` arm `tx.wake_after` in the same tick.
@@ -562,32 +557,6 @@ fn wake_or_due(now: Instant, at: Instant, tx: &mut Tx) -> bool {
         false
     } else {
         true
-    }
-}
-
-fn reveal_link(host: &mut dyn FilesHost, tx: &mut Tx) {
-    use crate::tree_machine::{RevealEvent, TreeReveal};
-
-    let pane = host.files_untracked();
-    let Some(sid) = pane.shown_session.as_deref() else { return };
-    let Some(ws) = pane.sessions.get(sid) else { return };
-    if !ws.tree_load.is_ready() || !pane.shown_trees.iter().any(|(s, _)| s == sid) { return; }
-    let file = pane.shown.as_ref().filter(|(s, _)| s == sid).map(|(_, p)| p.as_str());
-    let event = match &ws.reveal {
-        TreeReveal::Idle => return,
-        TreeReveal::File(path) if file != Some(path) => RevealEvent::Cancel,
-        TreeReveal::Directory(_) if file.is_some() => RevealEvent::Cancel,
-        TreeReveal::File(path) | TreeReveal::Directory(path) => {
-            if ws.tree.visible_row(path).is_none() { return; }
-            RevealEvent::Shown
-        }
-    };
-    let sid = sid.to_owned();
-    if let Some(ws) = host.files_mut().sessions.get_mut(&sid)
-        && let Some(path) = ws.reveal.step(event)
-    {
-        // Match the virtual row key in `view::emit_tree_row_key`, including its prefix.
-        tx.scroll_into_view_in("files-tree", format!("ft:{path}"));
     }
 }
 

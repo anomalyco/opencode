@@ -5,27 +5,38 @@ use std::time::Duration;
 
 use rune::time::Instant;
 
+/// Workspace-relative prefixes, including the path itself and excluding the root.
+pub(crate) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(|(i, _)| &path[..i])
+        .chain([path])
+        .filter(|p| !p.is_empty())
+}
+
 /// A link can open its tab before the tree is shown or its directory listings arrive.
 #[derive(Default)]
 pub(crate) enum TreeReveal {
     #[default]
     Idle,
     File(Box<str>),
+    ListingFile(Box<str>),
     Directory(Box<str>),
 }
 
 pub(crate) enum RevealEvent<'a> {
     File(&'a str),
     Directory(&'a str),
+    Listing,
+    Closed(&'a str),
     Shown,
     Cancel,
 }
 
 impl TreeReveal {
-    pub(crate) fn bytes(&self) -> usize {
+    pub(crate) fn path(&self) -> Option<&str> {
         match self {
-            Self::Idle => 0,
-            Self::File(path) | Self::Directory(path) => path.len(),
+            Self::Idle => None,
+            Self::File(path) | Self::ListingFile(path) | Self::Directory(path) => Some(path),
         }
     }
 
@@ -33,8 +44,16 @@ impl TreeReveal {
         *self = match event {
             RevealEvent::File(path) => Self::File(path.into()),
             RevealEvent::Directory(path) if !path.is_empty() => Self::Directory(path.into()),
+            RevealEvent::Closed(path) => match self {
+                Self::File(p) | Self::ListingFile(p) if p.as_ref() == path => Self::Idle,
+                _ => return None,
+            },
+            RevealEvent::Listing => match std::mem::take(self) {
+                Self::File(path) => Self::ListingFile(path),
+                state => state,
+            },
             RevealEvent::Shown => match std::mem::take(self) {
-                Self::File(path) | Self::Directory(path) => return Some(path),
+                Self::File(path) | Self::ListingFile(path) | Self::Directory(path) => return Some(path),
                 Self::Idle => return None,
             },
             RevealEvent::Directory(_) | RevealEvent::Cancel => Self::Idle,

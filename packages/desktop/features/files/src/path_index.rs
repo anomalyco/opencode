@@ -278,9 +278,9 @@ impl FilesPane {
             ws.known_files = PackedPaths::empty_arc();
             ws.known_dirs = empty_path_set();
             ws.listed_dirs.clear();
+            ws.reveal.step(crate::tree_machine::RevealEvent::Cancel);
             if clear_expanded {
                 ws.expanded_dirs.clear();
-                ws.reveal.step(crate::tree_machine::RevealEvent::Cancel);
             }
             ws.dir_binding = DirBinding::default();
             ws.search = crate::Search::Idle;

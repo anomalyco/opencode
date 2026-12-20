@@ -26,6 +26,7 @@ mod parse;
 mod reveal;
 
 use file::open_file_link;
+pub use file::reveal_tree_link;
 pub(crate) use file::{finish_file_link, open_workspace_directory};
 use parse::{collapse, decode, machine, parse_l_fragment, scheme, split_line_suffix};
 pub use parse::slug;

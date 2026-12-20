@@ -4,7 +4,7 @@ use opencode_kit::path;
 use rune::Tx;
 
 use super::is_bare_word;
-use crate::tree_machine::RevealEvent;
+use crate::tree_machine::{RevealEvent, TreeReveal, ancestors};
 use crate::{FilesHost, LinkOpen, data, markdown, ops, pdf, video};
 
 /// Opens `path` (relative to `sid` or absolute) in the viewer once it's known to exist, at
@@ -105,19 +105,8 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
     }
     ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
     if data::is_outside(path) { return; }
-    let pane = host.files_mut();
-    // Re-clicking the same link doesn't change the active tab or tree visibility.
-    pane.last_vis_stamp.set(None);
-    let Some(ws) = pane.sessions.get_mut(sid) else { return };
+    let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
     ws.reveal.step(RevealEvent::File(path));
-    // A tree that stayed open won't get a refresh from `on_tree_shown`. Reading the
-    // document doesn't list its parents, so a first visit can still have no row.
-    if !ws.tree.contains(path)
-        && let Some((parent, _)) = path.rsplit_once('/')
-        && host.files_tree_shown_for(sid)
-    {
-        list_ancestors(host, sid, parent);
-    }
 }
 
 /// Expands `rel_dir` (and its ancestor folders; `""` opens the workspace root) in the side-panel
@@ -129,7 +118,6 @@ pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_
     {
         let pane = host.files_mut();
         pane.filter = rune::TextEdit::new("");
-        pane.last_vis_stamp.set(None);
         let ws = pane.sessions.entry(sid.to_owned()).or_default();
         ws.highlighted_filter_path = None;
         ws.reveal.step(RevealEvent::Directory(&norm));
@@ -142,22 +130,51 @@ pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_
     host.set_file_filter("", false);
 }
 
-fn ancestors(dir: &str) -> impl Iterator<Item = &str> {
-    dir.match_indices('/')
-        .map(|(i, _)| &dir[..i])
-        .chain(std::iter::once(dir))
-        .filter(|p| !p.is_empty())
-}
-
-fn list_ancestors(host: &dyn FilesHost, sid: &str, dir: &str) {
-    if !host.is_live() { return; }
-    let Some(ws) = host.files().sessions.get(sid) else { return };
+fn list_ancestors(host: &dyn FilesHost, sid: &str, dir: &str) -> bool {
+    if !host.is_live() { return false; }
+    let Some(ws) = host.files().sessions.get(sid) else { return false };
     let dirs: Vec<_> = ancestors(dir)
         .filter(|p| !ws.listed_dirs.contains(*p))
         .map(str::to_owned)
         .collect();
     if !dirs.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
         ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, dirs, false, 0);
+        return true;
+    }
+    false
+}
+
+impl crate::SessionFiles {
+    /// Only the unfiltered workspace tree renders `ft:` rows. A cold root listing
+    /// may finish before a nested file's parent folders have been requested.
+    pub fn pending_tree_link(&self) -> Option<&str> {
+        if !self.tree_load.is_ready() { return None; }
+        let path = self.reveal.path()?;
+        (matches!(self.reveal, TreeReveal::File(_)) || self.tree.visible_row(path).is_some()).then_some(path)
+    }
+}
+
+pub fn reveal_tree_link(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
+    let Some(ws) = host.files_untracked().sessions.get(sid) else { return };
+    if ws.pending_tree_link() != Some(path) || !host.files_tree_shown_for(sid) { return; }
+    let Some((active, file)) = host.active_file_tab() else { return };
+    if active != sid { return; }
+    let directory = matches!(ws.reveal, TreeReveal::Directory(_));
+    let expected = if directory { None } else { Some(path) };
+    let event = if file.as_deref() != expected {
+        RevealEvent::Cancel
+    } else if ws.tree.visible_row(path).is_some() {
+        RevealEvent::Shown
+    } else if let Some((parent, _)) = path.rsplit_once('/') && list_ancestors(host, sid, parent) {
+        RevealEvent::Listing
+    } else {
+        RevealEvent::Cancel
+    };
+    if let Some(ws) = host.files_mut().sessions.get_mut(sid)
+        && let Some(target) = ws.reveal.step(event)
+    {
+        if !directory { ws.tree.select(&target); }
+        tx.scroll_into_view_in("files-tree", format!("ft:{target}"));
     }
 }
 

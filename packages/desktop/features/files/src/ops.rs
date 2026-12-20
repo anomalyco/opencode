@@ -300,6 +300,7 @@ pub fn toggle_workspace_dir_in(host: &mut dyn FilesHost, sid: &str, dir_path: &s
     let is_live = host.is_live();
     let need_fetch = {
         let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
+        ws.reveal.step(crate::tree_machine::RevealEvent::Cancel);
         let added = !ws.expanded_dirs.remove(dir_path);
         if added { ws.expanded_dirs.insert(dir_path.to_owned()); }
         // `known_files`/`known_dirs` (and `build_workspace_tree` placeholders) are unchanged here.

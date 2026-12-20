@@ -524,6 +524,17 @@ fn queue_clear_deferred(app: &App, sid: &str, expected: &str) {
 
 #[allow(clippy::too_many_arguments)]
 fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str, pick: Option<crate::files::split::TreePickAttach>) -> El {
+    let files = app.kernel.slots.get(&crate::files::FILES);
+    let ws = files.session_or_empty(sid);
+    // The filter mounts a separate list. Keep the link until the actual tree is rendered.
+    if filter.is_empty() && (!narrow || files.filter.text.trim().is_empty())
+        && let Some(path) = ws.pending_tree_link()
+    {
+        let (sid, path) = (sid.to_owned(), path.to_owned());
+        app.later(Box::new(move |s, tx| {
+            crate::files::links::reveal_tree_link(s, &sid, &path, tx);
+        }));
+    }
     if narrow {
         let project = app.session(sid).map(|s| s.project.clone()).unwrap_or_default();
         let server = app.comment_server_for_session(sid);
@@ -531,7 +542,6 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
             crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
-    let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
     super::files::queue_tree_load_if_needed(app, sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);

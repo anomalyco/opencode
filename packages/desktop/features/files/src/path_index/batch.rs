@@ -9,6 +9,7 @@ use rune::Tx;
 use rune::time::Instant;
 
 use super::{DirBinding, DirKey, PackedPaths, mutate_shared_sets, pack_or_empty};
+use crate::tree_machine::{RevealEvent, TreeReveal, ancestors};
 use crate::{
     DirBatch, FilesHost, FilesPane, SessionFiles, TreeLoad, TreeLoadEffect, TreeLoadEvent,
     TreeRefresh, TreeRefreshEffect, TreeRefreshEvent,
@@ -196,6 +197,7 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
 
     let mut root_succeeded = false;
     let mut root_failed = false;
+    let mut failed_dirs = Vec::new();
     let mut succeeded_dirs: Vec<String> = Vec::new();
     let mut ok_batches: Vec<(String, Vec<(String, bool)>)> = Vec::new();
     for (rel_dir, maybe_entries) in batch.results {
@@ -203,6 +205,8 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
             None => {
                 if rel_dir.is_empty() {
                     root_failed = true;
+                } else {
+                    failed_dirs.push(rel_dir);
                 }
             }
             Some(entries) => {
@@ -322,6 +326,22 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
         if rebuild {
             ws.rebuild_tree();
             any_tree_changed = true;
+        }
+        // Only a listing of the relevant parent can establish that a path is
+        // missing. This also covers empty listings that didn't change the tree.
+        if let Some(path) = ws.reveal.path() {
+            let missing = ancestors(path).any(|child| {
+                let parent = parent_of(child);
+                if is_origin && failed_dirs.iter().any(|d| d == parent) { return true; }
+                if !succeeded_set.contains(parent) { return false; }
+                if child == path && !matches!(ws.reveal, TreeReveal::Directory(_)) {
+                    return !ws.known_files.contains(child);
+                }
+                !ws.known_dirs.contains(child)
+            });
+            if missing {
+                ws.reveal.step(RevealEvent::Cancel);
+            }
         }
     }
     if let Some(d) = wake_delay {
