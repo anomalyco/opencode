@@ -255,6 +255,19 @@ fn touch_entry_mut(entry: &mut SlotEntry) -> SlotMut<'_> {
 }
 
 #[inline(never)]
+#[track_caller]
+fn resolve_slot_mut_touch<'a>(
+    slot: &'a mut Option<SlotEntry>,
+    idx: usize,
+    name: &'static str,
+) -> SlotMut<'a> {
+    match slot.as_mut() {
+        Some(entry) => touch_entry_mut(entry),
+        None => missing_slot(name, idx),
+    }
+}
+
+#[inline(never)]
 fn slot_for_insert(entries: &mut Vec<Option<SlotEntry>>, idx: usize) -> &mut Option<SlotEntry> {
     if idx >= entries.len() {
         entries.resize_with(idx + 1, || None);
@@ -538,12 +551,14 @@ impl StateSlots {
             duplicate_slot(ia);
         }
         if ia < ib {
-            let (lo, hi) = self.entry_two_mut_touch(ia, ib, type_name::<A>(), type_name::<B>());
-            (lo.resolve::<A>(), hi.resolve::<B>())
+            let (lo, hi) = self.entry_split_mut(ia, ib, type_name::<A>(), type_name::<B>());
+            let ra = resolve_slot_mut_touch(lo, ia, type_name::<A>()).resolve::<A>();
+            let rb = resolve_slot_mut_touch(hi, ib, type_name::<B>()).resolve::<B>();
+            (ra, rb)
         } else {
-            let (lo, hi) = self.entry_two_mut_touch(ib, ia, type_name::<B>(), type_name::<A>());
-            let rb = lo.resolve::<B>();
-            let ra = hi.resolve::<A>();
+            let (lo, hi) = self.entry_split_mut(ib, ia, type_name::<B>(), type_name::<A>());
+            let rb = resolve_slot_mut_touch(lo, ib, type_name::<B>()).resolve::<B>();
+            let ra = resolve_slot_mut_touch(hi, ia, type_name::<A>()).resolve::<A>();
             (ra, rb)
         }
     }
@@ -703,26 +718,22 @@ impl StateSlots {
 
     #[inline(never)]
     #[track_caller]
-    fn entry_two_mut_touch(
+    fn entry_split_mut(
         &mut self,
         ilo: usize,
         ihi: usize,
         lo_name: &'static str,
         hi_name: &'static str,
-    ) -> (SlotMut<'_>, SlotMut<'_>) {
+    ) -> (&mut Option<SlotEntry>, &mut Option<SlotEntry>) {
         if ihi >= self.entries.len() {
             missing_slot(hi_name, ihi);
         }
         let (left, right) = self.entries.split_at_mut(ihi);
-        let lo = match left.get_mut(ilo).and_then(Option::as_mut) {
-            Some(entry) => touch_entry_mut(entry),
+        let lo = match left.get_mut(ilo) {
+            Some(slot) => slot,
             None => missing_slot(lo_name, ilo),
         };
-        let hi = match right[0].as_mut() {
-            Some(entry) => touch_entry_mut(entry),
-            None => missing_slot(hi_name, ihi),
-        };
-        (lo, hi)
+        (lo, &mut right[0])
     }
 
     #[inline(never)]
