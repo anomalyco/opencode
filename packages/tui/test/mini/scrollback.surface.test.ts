@@ -476,6 +476,12 @@ test("markdown written in several commits keeps its blank rows on the terminal",
   expect(await terminalText([assistant("# A\n")])).toContain("A!")
 })
 
+test("tool output written before its final entry keeps its lines apart", async () => {
+  const output = (text: string) => toolCommit({ tool: "shell", phase: "progress", toolState: "running", text })
+  expect(await terminalText([output("one\ntwo\nthree")])).toContain("one\ntwo\nthree!")
+  expect(await terminalText([output("one\ntw"), output("o\nthree")])).toContain("one\ntwo\nthree!")
+})
+
 test("renders completed subagent markdown in monochrome mode", async () => {
   const out = await setup({ mono: true, width: 60 })
 
