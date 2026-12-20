@@ -27,14 +27,13 @@ const IDLE_FLUSH_DELAY: Duration = Duration::from_secs(2);
 const IDLE_EXIT_DELAY: Duration = Duration::from_secs(13);
 
 enum WorkerSlot {
-    /// No worker thread is running (before the first write, after idle retirement, or after a
-    /// previous worker disconnected unexpectedly).
+    /// No worker thread is running (before the first write or after idle retirement).
     Idle,
-    /// Sole sender for the live worker thread; read, sent, spawned, and cleared only under
-    /// `PENDING` so enqueueing and retirement are strictly serialized.
+    /// Sole sender for the live worker thread; read, sent, spawned, recovered, and cleared only
+    /// under `PENDING` so enqueueing, recovery, and retirement are strictly serialized.
     Running(Sender<Job>),
-    /// Thread creation failed once; subsequent writes fall back synchronously without retrying or
-    /// repeating the error log.
+    /// Thread creation failed or a replacement worker disconnected during recovery; subsequent
+    /// writes fall back synchronously without retrying or repeating the error log.
     Unavailable,
 }
 
@@ -67,36 +66,62 @@ impl PendingState {
         entries
     }
 
+    /// Spawns a replacement worker and replays every recorded entry in `seq` order (plus an
+    /// optional trailing flush) while `PENDING` stays held, so no concurrent enqueue or flush can
+    /// overtake orphaned writes. Returns `Some(orphaned)` after marking the slot `Unavailable` if
+    /// spawning fails or the replacement disconnects immediately.
+    fn recover_worker(&mut self, flush: Option<FlushReason>) -> Option<Vec<PendingEntry>> {
+        let orphaned = self.snapshot_entries();
+        let Some(tx) = spawn_worker() else {
+            self.worker = WorkerSlot::Unavailable;
+            return Some(orphaned);
+        };
+        for (state_key, seq, value) in &orphaned {
+            if tx
+                .send(Job::Write {
+                    state_key: state_key.clone(),
+                    seq: *seq,
+                    value: value.clone(),
+                })
+                .is_err()
+            {
+                self.worker = WorkerSlot::Unavailable;
+                return Some(orphaned);
+            }
+        }
+        if flush.is_some_and(|reason| tx.send(Job::Flush(reason)).is_err()) {
+            self.worker = WorkerSlot::Unavailable;
+            return Some(orphaned);
+        }
+        self.worker = WorkerSlot::Running(tx);
+        None
+    }
+
     #[must_use]
     fn send_or_spawn(&mut self, state_key: StateKey, seq: u64, value: Arc<Value>) -> Vec<PendingEntry> {
         match &self.worker {
             WorkerSlot::Running(tx) => match tx.send(Job::Write { state_key, seq, value }) {
                 Ok(()) => Vec::new(),
-                Err(_) => {
-                    self.worker = WorkerSlot::Idle;
-                    self.snapshot_entries()
+                // `enqueue` inserted `(state_key, seq, value)` into `entries` above, so
+                // `recover_worker` replays it once at the tail in strict `seq` order.
+                Err(_) => self.recover_worker(None).unwrap_or_default(),
+            },
+            WorkerSlot::Idle => match spawn_worker() {
+                Some(tx) => match tx.send(Job::Write { state_key, seq, value }) {
+                    Ok(()) => {
+                        self.worker = WorkerSlot::Running(tx);
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        self.worker = WorkerSlot::Unavailable;
+                        self.snapshot_entries()
+                    }
+                },
+                None => {
+                    self.worker = WorkerSlot::Unavailable;
+                    vec![(state_key, seq, value)]
                 }
             },
-            WorkerSlot::Idle => {
-                let (tx, rx) = mpsc::channel();
-                match std::thread::Builder::new()
-                    .name("opencode-storage-json".into())
-                    .spawn(move || run_worker(rx))
-                {
-                    Ok(_) => match tx.send(Job::Write { state_key, seq, value }) {
-                        Ok(()) => {
-                            self.worker = WorkerSlot::Running(tx);
-                            Vec::new()
-                        }
-                        Err(_) => self.snapshot_entries(),
-                    },
-                    Err(e) => {
-                        eprintln!("opencode-storage: couldn't start json serializer thread: {e}");
-                        self.worker = WorkerSlot::Unavailable;
-                        vec![(state_key, seq, value)]
-                    }
-                }
-            }
             WorkerSlot::Unavailable => vec![(state_key, seq, value)],
         }
     }
@@ -113,6 +138,20 @@ static PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn lock_pending() -> MutexGuard<'static, PendingState> {
     PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn spawn_worker() -> Option<Sender<Job>> {
+    let (tx, rx) = mpsc::channel();
+    match std::thread::Builder::new()
+        .name("opencode-storage-json".into())
+        .spawn(move || run_worker(rx))
+    {
+        Ok(_) => Some(tx),
+        Err(e) => {
+            eprintln!("opencode-storage: couldn't start json serializer thread: {e}");
+            None
+        }
+    }
 }
 
 fn process_job(job: Job) {
@@ -159,8 +198,7 @@ fn run_worker(rx: Receiver<Job>) {
                             idle = IdlePhase::Warm;
                         }
                         Err(TryRecvError::Empty) => {
-                            // Keep waiting without spinning if a concurrent synchronous fallback
-                            // or recovery commit is still recorded in `entries`.
+                            // Guard retirement on both an empty channel and empty pending map.
                             if st.entries.is_empty() {
                                 st.worker = WorkerSlot::Idle;
                                 drop(st);
@@ -258,7 +296,7 @@ pub(super) fn enqueue_flush(reason: FlushReason) -> bool {
     if PENDING_COUNT.load(Ordering::Acquire) == 0 {
         return false;
     }
-    let orphaned = {
+    let fallback = {
         let mut st = lock_pending();
         if st.entries.is_empty() {
             return false;
@@ -269,8 +307,10 @@ pub(super) fn enqueue_flush(reason: FlushReason) -> bool {
         if tx.send(Job::Flush(reason)).is_ok() {
             return true;
         }
-        st.worker = WorkerSlot::Idle;
-        st.snapshot_entries()
+        st.recover_worker(Some(reason))
+    };
+    let Some(orphaned) = fallback else {
+        return true;
     };
     commit_entries(orphaned);
     false
