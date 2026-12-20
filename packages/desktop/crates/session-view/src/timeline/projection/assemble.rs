@@ -4,9 +4,47 @@ use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, Transcript};
 
-use super::super::span::Inputs;
+use super::super::span::{self, Inputs};
 use super::super::{RowContent, RowSpec, TurnMeta, TurnRowKind, dividers, rhythm};
-use super::{GENERATION, Projection, Session};
+use super::{FIRST, FIRST_MAX, FIRST_ROWS, GENERATION, Projection, SPAN, Session};
+
+/// Additional message count to project above `top` during [`super::first`], or `None` once the
+/// partial Frame-0 budget is met (at least [`FIRST`] messages and [`FIRST_ROWS`] rows, capped at
+/// [`FIRST_MAX`]).
+#[inline]
+pub(super) fn next_first_step(partial: bool, have: usize, rows: usize) -> Option<usize> {
+    if !partial {
+        return Some(SPAN);
+    }
+    if have < FIRST {
+        return Some(FIRST - have);
+    }
+    (rows < FIRST_ROWS && have < FIRST_MAX).then(|| FIRST.min(FIRST_MAX - have))
+}
+
+/// Latest span boundary in `(from, cursor)`, jumping between `Message::User` entries via
+/// `Transcript`'s user index instead of scanning intermediate messages, else `from`.
+pub(super) fn prev_boundary(t: &Transcript, messages: &[Message], from: usize, mut cursor: usize) -> usize {
+    let min = from.saturating_add(1);
+    while cursor > min {
+        let Some(c) = t.prev_user_at_or_before(cursor - 1).filter(|&c| c > from) else {
+            break;
+        };
+        // Only the first prompt of a consecutive run can satisfy `span::boundary`.
+        let mut first = c;
+        while first > from && matches!(messages[first - 1], Message::User { .. }) {
+            first -= 1;
+        }
+        if first == from {
+            break;
+        }
+        if span::boundary(messages, first) {
+            return first;
+        }
+        cursor = first;
+    }
+    from
+}
 
 /// Revision and prefix-stability bounds attached to a newly built [`Projection`].
 #[derive(Clone, Copy)]

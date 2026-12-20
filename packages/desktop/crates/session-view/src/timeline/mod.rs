@@ -82,7 +82,7 @@ fn handle_visible_rows<S: TimelineHost>(
 /// already-projected transcript invalidates zero `fade_inputs` bits.
 pub fn is_fully_projected<S: TimelineHost>(s: &S, session: &str) -> bool {
     projection::cached_fully_projected(s.transcript_source_id(), session)
-        .unwrap_or_else(|| s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true))
+        .unwrap_or_else(|| s.with_transcript(session, |t| t.messages.len() <= projection::FIRST) == Some(true))
 }
 
 /// Logical input ranges visited by reply discovery, not Markdown parser bytes.
