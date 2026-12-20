@@ -434,6 +434,8 @@ export function createData(config: CreateDataInput) {
   // Inputs by session that an inbox read stopped listing: delivered or cancelled while the event was missed. Their
   // rows stay where they were admitted until a transcript read places or drops them.
   const stranded = new Map<string, Set<string>>()
+  // Locally visible inputs whose delivery event arrived before a transcript read confirmed the row.
+  const transcriptPending = new Map<string, Set<string>>()
   const omitFiles = () =>
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
@@ -459,6 +461,13 @@ export function createData(config: CreateDataInput) {
         sessionID,
         (store.session.pending[sessionID] ?? []).filter((item) => item.id !== inboxID),
       )
+  }
+
+  function forgetTranscriptPending(sessionID: string, messageID: string) {
+    const pending = transcriptPending.get(sessionID)
+    if (!pending) return
+    pending.delete(messageID)
+    if (pending.size === 0) transcriptPending.delete(sessionID)
   }
 
   function removePermission(sessionID: string, requestID: string) {
@@ -602,6 +611,7 @@ export function createData(config: CreateDataInput) {
   function retractLocal(sessionID: string, inboxID: string) {
     batch(() => {
       removePending(sessionID, inboxID)
+      forgetTranscriptPending(sessionID, inboxID)
       if (!messageIndex.get(sessionID)?.has(inboxID)) return
       message.update(sessionID, (draft, index) => {
         const position = index.get(inboxID)
@@ -765,6 +775,7 @@ export function createData(config: CreateDataInput) {
     messageLoads.delete(sessionID)
     anchored.delete(sessionID)
     stranded.delete(sessionID)
+    transcriptPending.delete(sessionID)
     // Keep unacknowledged submissions until their echo or rollback settles them.
     const pending = store.session.pending[sessionID]?.filter((item) => outbox.has(item.id)) ?? []
     const messages = store.session.message[sessionID]?.filter((item) => outbox.has(item.id)) ?? []
@@ -820,6 +831,7 @@ export function createData(config: CreateDataInput) {
     messageIndex.delete(sessionID)
     anchored.delete(sessionID)
     stranded.delete(sessionID)
+    transcriptPending.delete(sessionID)
     sync.invalidate(`session:${sessionID}`)
     sync.invalidate(`session.family:${sessionID}`)
     sync.invalidate(`session.pending:${sessionID}`)
@@ -1063,6 +1075,11 @@ export function createData(config: CreateDataInput) {
       }
       case "session.inbox.delivered": {
         const admitted = result.session.input.has(event.data.sessionID, event.data.inboxID)
+        if (admitted && messageIndex.get(event.data.sessionID)?.has(event.data.inboxID)) {
+          const pending = transcriptPending.get(event.data.sessionID) ?? new Set<string>()
+          pending.add(event.data.inboxID)
+          transcriptPending.set(event.data.sessionID, pending)
+        }
         removePending(event.data.sessionID, event.data.inboxID)
         message.update(event.data.sessionID, (draft, index) => {
           const position = index.get(event.data.inboxID)
@@ -2220,7 +2237,9 @@ export function createData(config: CreateDataInput) {
               ),
             )
             const local = (store.session.message[sessionID] ?? []).filter(
-              (item) => !ids.has(item.id) && (outbox.has(item.id) || admitted.has(item.id)),
+              (item) =>
+                !ids.has(item.id) &&
+                (outbox.has(item.id) || admitted.has(item.id) || transcriptPending.get(sessionID)?.has(item.id)),
             )
             // The pages the reader loaded stay when the fetched messages start inside them: the messages before
             // that point cannot have been removed, since a revert removes from its boundary to the end.
@@ -2230,6 +2249,9 @@ export function createData(config: CreateDataInput) {
             // inbox.delivered event (and maybe its enqueued echo) while the event stream was down.
             const delivered = [...admitted].filter((id) => ids.has(id))
             batch(() => {
+              [...(transcriptPending.get(sessionID) ?? [])]
+                .filter((id) => ids.has(id))
+                .forEach((id) => forgetTranscriptPending(sessionID, id))
               delivered.forEach((id) => {
                 outbox.delete(id)
                 removePending(sessionID, id)

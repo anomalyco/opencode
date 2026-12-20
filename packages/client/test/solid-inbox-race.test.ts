@@ -257,6 +257,29 @@ test("a transcript read clears a prompt whose delivery event was missed", async 
   }
 })
 
+test("a stale transcript read preserves a prompt delivered while it was in flight", async () => {
+  const response = Promise.withResolvers<Response>()
+  const setup = fixture(() => response.promise)
+  try {
+    setup.emit(enqueued)
+    const reading = setup.data.session.message.sync(item.sessionID)
+    setup.emit({
+      id: "evt_delivery",
+      type: "session.inbox.delivered",
+      created: 2,
+      durable: { aggregateID: item.sessionID, seq: 2, version: 1 },
+      data: { sessionID: item.sessionID, inboxID: item.id },
+    })
+    expect(setup.data.session.message.get(item.sessionID, item.id)?.time.created).toBe(2)
+    response.resolve(Response.json({ data: [], cursor: {} }))
+    await reading
+    expect(setup.data.session.message.get(item.sessionID, item.id)?.text).toBe(item.payload.text)
+  } finally {
+    response.resolve(Response.json({ data: [], cursor: {} }))
+    setup.dispose()
+  }
+})
+
 test("a transcript read clears an accepted prompt whose events were all missed", async () => {
   const setup = fixture(async (request) => {
     if (request.method === "POST") return Response.json({ data: { id: item.id } })
