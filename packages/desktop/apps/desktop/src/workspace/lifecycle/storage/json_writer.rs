@@ -1,16 +1,18 @@
 //! Off-UI JSON serialization worker for `storage::set_json_owned`.
 //!
-//! Serializes owned `serde_json::Value` rows on a dedicated background thread while keeping
-//! read-your-own-writes (`text`, `json`, `plugin_value`), per-key write ordering against
-//! synchronous `set`/`delete`, rapid same-key coalescing, and synchronous drain barriers before
-//! `flush(..., true)`, `flush_confirmed`, `forget_window`, `window_rows`, and `close`.
+//! Serializes owned `serde_json::Value` rows on an on-demand background thread (flushing its
+//! thread-local allocator state after 2 s quiet and retiring back to zero threads after 15 s
+//! quiet) while keeping read-your-own-writes (`text`, `json`, `plugin_value`), per-key write
+//! ordering against synchronous `set`/`delete`, rapid same-key coalescing, and synchronous drain
+//! barriers before `flush(..., true)`, `flush_confirmed`, `forget_window`, `window_rows`, and
+//! `close`.
 //!
 //! Lock ordering invariant: `PENDING` -> `PHASE` -> `Storage::cache` (never reverse).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use opencode_storage::FlushReason;
@@ -19,17 +21,72 @@ use serde_json::Value;
 type StateKey = (String, String);
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const IDLE_FLUSH_DELAY: Duration = Duration::from_secs(2);
+/// Additional quiet wait after [`IDLE_FLUSH_DELAY`] before retiring the worker (`15 s` total).
+const IDLE_EXIT_DELAY: Duration = Duration::from_secs(13);
+
+enum WorkerSlot {
+    /// No worker thread is running (before the first write, after idle retirement, or after a
+    /// previous worker disconnected unexpectedly).
+    Idle,
+    /// Sole sender for the live worker thread; read, sent, spawned, and cleared only under
+    /// `PENDING` so enqueueing and retirement are strictly serialized.
+    Running(Sender<Job>),
+    /// Thread creation failed once; subsequent writes fall back synchronously without retrying or
+    /// repeating the error log.
+    Unavailable,
+}
+
+#[derive(Clone, Copy)]
+enum IdlePhase {
+    Warm,
+    Flushed,
+}
 
 struct PendingState {
     next_seq: u64,
     /// Latest queued or in-flight `Value` per `(name, key)`. Kept present until committed to
     /// `Storage` / `Queued` under `PENDING` or superseded by a newer synchronous write.
     entries: BTreeMap<StateKey, (u64, Arc<Value>)>,
+    worker: WorkerSlot,
 }
 
 impl PendingState {
     const fn new() -> Self {
-        Self { next_seq: 0, entries: BTreeMap::new() }
+        Self { next_seq: 0, entries: BTreeMap::new(), worker: WorkerSlot::Idle }
+    }
+
+    fn send_or_spawn(&mut self, job: Job) -> Result<(), Job> {
+        match &self.worker {
+            WorkerSlot::Running(tx) => match tx.send(job) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    self.worker = WorkerSlot::Idle;
+                    Err(err.0)
+                }
+            },
+            WorkerSlot::Idle => {
+                let (tx, rx) = mpsc::channel();
+                match std::thread::Builder::new()
+                    .name("opencode-storage-json".into())
+                    .spawn(move || run_worker(rx))
+                {
+                    Ok(_) => match tx.send(job) {
+                        Ok(()) => {
+                            self.worker = WorkerSlot::Running(tx);
+                            Ok(())
+                        }
+                        Err(err) => Err(err.0),
+                    },
+                    Err(e) => {
+                        eprintln!("opencode-storage: couldn't start json serializer thread: {e}");
+                        self.worker = WorkerSlot::Unavailable;
+                        Err(job)
+                    }
+                }
+            }
+            WorkerSlot::Unavailable => Err(job),
+        }
     }
 }
 
@@ -41,46 +98,68 @@ enum Job {
 static PENDING: Mutex<PendingState> = Mutex::new(PendingState::new());
 static DRAINED: Condvar = Condvar::new();
 static PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
-static WORKER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
 
 fn lock_pending() -> MutexGuard<'static, PendingState> {
     PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn worker() -> Option<&'static Sender<Job>> {
-    WORKER
-        .get_or_init(|| {
-            let (tx, rx) = mpsc::channel();
-            match std::thread::Builder::new()
-                .name("opencode-storage-json".into())
-                .spawn(move || run_worker(rx))
-            {
-                Ok(_) => Some(tx),
-                Err(e) => {
-                    eprintln!("opencode-storage: couldn't start json serializer thread: {e}");
-                    None
-                }
+fn process_job(job: Job) {
+    match job {
+        Job::Write { state_key, seq, value } => {
+            let still_current = {
+                let st = lock_pending();
+                st.entries.get(&state_key).is_some_and(|&(cur, _)| cur == seq)
+            };
+            if !still_current {
+                return;
             }
-        })
-        .as_ref()
+            let text: Arc<str> = Arc::from(value.to_string());
+            commit_if_current(&state_key, seq, text);
+        }
+        Job::Flush(reason) => super::flush_ready_nonblocking(reason),
+    }
 }
 
-fn run_worker(rx: mpsc::Receiver<Job>) {
+fn run_worker(rx: Receiver<Job>) {
     procwatch::alloc::tag_thread("desktop.storage");
-    while let Ok(job) = rx.recv() {
-        match job {
-            Job::Write { state_key, seq, value } => {
-                let still_current = {
-                    let st = lock_pending();
-                    st.entries.get(&state_key).is_some_and(|&(cur, _)| cur == seq)
-                };
-                if !still_current {
-                    continue;
-                }
-                let text: Arc<str> = Arc::from(value.to_string());
-                commit_if_current(&state_key, seq, text);
+    let mut idle = IdlePhase::Warm;
+    loop {
+        let wait = match idle {
+            IdlePhase::Warm => IDLE_FLUSH_DELAY,
+            IdlePhase::Flushed => IDLE_EXIT_DELAY,
+        };
+        match rx.recv_timeout(wait) {
+            Ok(job) => {
+                process_job(job);
+                idle = IdlePhase::Warm;
             }
-            Job::Flush(reason) => super::flush_ready_nonblocking(reason),
+            Err(RecvTimeoutError::Timeout) => match idle {
+                IdlePhase::Warm => {
+                    rune::task::idle();
+                    idle = IdlePhase::Flushed;
+                }
+                IdlePhase::Flushed => {
+                    let mut st = lock_pending();
+                    match rx.try_recv() {
+                        Ok(job) => {
+                            drop(st);
+                            process_job(job);
+                            idle = IdlePhase::Warm;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            // Keep waiting without spinning if a fallback commit or orphaned
+                            // entry is still recorded in `entries`.
+                            if st.entries.is_empty() {
+                                st.worker = WorkerSlot::Idle;
+                                drop(st);
+                                break;
+                            }
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            },
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 }
@@ -100,22 +179,17 @@ fn commit_if_current(state_key: &StateKey, seq: u64, text: Arc<str>) {
 /// Queues `(name, key, value)` for off-UI JSON serialization (falling back synchronously if the
 /// worker thread could not start or closed).
 pub(super) fn enqueue(name: &str, key: &str, value: Value) {
-    let Some(tx) = worker() else {
-        put_sync(name, key, Some(Arc::from(value.to_string())));
-        return;
-    };
     let value = Arc::new(value);
     let state_key = (name.to_owned(), key.to_owned());
-    let seq = {
+    let sent = {
         let mut st = lock_pending();
         st.next_seq = st.next_seq.wrapping_add(1).max(1);
         let seq = st.next_seq;
         st.entries.insert(state_key.clone(), (seq, value.clone()));
         PENDING_COUNT.store(st.entries.len(), Ordering::Release);
-        seq
+        st.send_or_spawn(Job::Write { state_key, seq, value })
     };
-    if let Err(err) = tx.send(Job::Write { state_key, seq, value }) {
-        let Job::Write { state_key, seq, value } = err.0 else { return };
+    if let Err(Job::Write { state_key, seq, value }) = sent {
         let text: Arc<str> = Arc::from(value.to_string());
         commit_if_current(&state_key, seq, text);
     }
@@ -162,13 +236,24 @@ pub(super) fn pending_text(name: &str, key: &str) -> Option<Arc<str>> {
 }
 
 /// Schedules a non-blocking flush behind any pending off-UI JSON writes; returns `false` when
-/// nothing is pending so the caller can flush directly without waking the worker.
+/// nothing is pending or no worker is running so the caller can flush directly without waking or
+/// spawning a worker.
 pub(super) fn enqueue_flush(reason: FlushReason) -> bool {
     if PENDING_COUNT.load(Ordering::Acquire) == 0 {
         return false;
     }
-    let Some(tx) = worker() else { return false };
-    tx.send(Job::Flush(reason)).is_ok()
+    let mut st = lock_pending();
+    if st.entries.is_empty() {
+        return false;
+    }
+    let WorkerSlot::Running(tx) = &st.worker else {
+        return false;
+    };
+    if tx.send(Job::Flush(reason)).is_ok() {
+        return true;
+    }
+    st.worker = WorkerSlot::Idle;
+    false
 }
 
 /// Blocks up to `DRAIN_TIMEOUT` until every queued off-UI JSON write has been serialized and
