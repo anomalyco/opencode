@@ -531,7 +531,6 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         .color_scheme(scheme.color_scheme())
         .cpu_first(crate::appearance::launch_cpu_first())
         .release_gpu_when_minimized(std::time::Duration::from_secs(30))
-        .release_gpu_when_closed()
         .init(move || {
             let mut app = App { kernel: crate::kernel::build(), ..App::default() };
             *app.window = crate::windows::Window::unsaved();

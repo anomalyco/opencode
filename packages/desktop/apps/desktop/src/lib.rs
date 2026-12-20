@@ -727,12 +727,13 @@ pub fn run_native() {
         .on_window_released(move |_| preview_rel.on_window_released());
     #[cfg(target_os = "macos")]
     let app = app.titlebar(view::saved_mac_titlebar());
-    let handle = app.handle();
+    let mut ready_handle = Some(app.handle());
     let mut motion_log = motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
     let display_hz_enc = display_hz.clone();
     let app = app
         .on_ready(move |_| {
+            let Some(handle) = ready_handle.take() else { return };
             let wake = launch::inbox_waker(handle.clone());
             let browser = launch::browser_waker(handle.clone());
             handle.update_if(move |s, tx| {
