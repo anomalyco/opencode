@@ -55,7 +55,7 @@ def validate_pack(name: str, data: bytes, expected_hash: str) -> None:
             rel = data[pos : pos + path_len].decode("utf-8")
         except UnicodeDecodeError:
             fail(f"{name}: module path is not valid UTF-8")
-        if not rel or rel.startswith(("/", "\\")) or ".." in rel:
+        if not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or ".." in rel:
             fail(f"{name}: invalid module path {rel!r}")
         pos += path_len
         if pos + 4 > len(data):
@@ -96,9 +96,9 @@ def main() -> None:
         filename = entry.get("file")
         if not (isinstance(pid, str) and isinstance(digest, str) and isinstance(filename, str)):
             fail(f"malformed index.json entry: {entry!r}")
-        if not ID_RE.match(pid):
+        if not ID_RE.fullmatch(pid):
             fail(f"invalid plugin id {pid!r}")
-        if not HASH_RE.match(digest):
+        if not HASH_RE.fullmatch(digest):
             fail(f"invalid digest for {pid!r}: {digest!r}")
         if filename != f"{pid}.psbcpack":
             fail(f"unexpected file name for {pid!r}: {filename!r}")

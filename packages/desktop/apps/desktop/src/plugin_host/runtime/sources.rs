@@ -307,7 +307,7 @@ mod psbc_pack {
             let path_raw = take_slice(bytes, &mut pos, path_len)?;
             let path = std::str::from_utf8(path_raw)
                 .map_err(|_| "module path is not valid UTF-8".to_owned())?;
-            if path.is_empty() || path.starts_with(['/', '\\']) || path.contains("..") {
+            if path.is_empty() || path.starts_with('/') || path.contains(['\\', '\0']) || path.contains("..") {
                 return Err(format!("invalid module path `{path}`"));
             }
             let psbc_len = usize::try_from(take_u32(bytes, &mut pos)?)
@@ -337,9 +337,9 @@ pub(super) fn resolve_bundled_origin(id: &str, origin: &Origin) -> Result<Origin
     match psbc_pack::load(id) {
         psbc_pack::Pack::NotExternalized => Ok(origin.clone()),
         psbc_pack::Pack::Loaded(loaded) => Ok(Origin::Embedded {
-            files: *files,
+            files,
             psbc: loaded,
-            catalogs: *catalogs,
+            catalogs,
             lazy_catalog: *lazy_catalog,
         }),
         psbc_pack::Pack::Failed => {
