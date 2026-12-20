@@ -290,7 +290,7 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
         locale: opencode_i18n::I18N.locale_untracked(),
     };
     let stamp = stamp_now(s);
-    let (refresh_selection, check_sessions, fixture_mode, revalidate) = {
+    let (refresh_selection, check_sessions, fixture_mode, revalidate, check_unseen_server) = {
         let st = s.automations_untracked();
         let prev_stamp = st.poll_stamp.get();
         let stamp_changed = prev_stamp != Some(stamp);
@@ -302,17 +302,35 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
             prev_stamp.is_some_and(|p| (!p.open && open) || p.inputs.sidecar != stamp.inputs.sidecar);
         let check_sessions =
             prev_stamp.is_none_or(|p| !p.open || p.inputs.sessions != stamp.inputs.sessions);
-        // Preserve a pre-selected entry (e.g. `open_by_id` from Session details) until the
-        // initial or revalidating list fetch resolves instead of clearing it against empty rows.
-        let defer_selection = !st.fixture_mode
-            && st.selected.is_some()
-            && st.servers.values().all(|srv| srv.rows.is_empty())
-            && st.servers.values().any(|srv| {
+        // Preserve a requested selection (e.g. `open_by_id` from Session details) missing from
+        // loaded rows until its server's (or, without a server prefix, every server's) initial
+        // fetch or revalidation resolves, even when another server responds first or stale cached
+        // rows remain on the requested server.
+        let (defer_selection, check_unseen_server) = if open
+            && !st.fixture_mode
+            && (stamp_changed || changed)
+            && let Some(sel) = st.selected.as_deref()
+        {
+            let awaiting = |srv: &ServerState| {
                 matches!(
                     srv.phase,
                     FetchPhase::Idle | FetchPhase::Pending | FetchPhase::PendingRevalidate
                 ) || (revalidate && fetch_would_change(srv.phase, FetchEvent::Revalidate))
-            });
+            };
+            match sel.split_once('\0') {
+                Some((sel_srv, sel_id)) => {
+                    match st.servers.iter().find(|(k, _)| k.as_str() == sel_srv) {
+                        Some((_, srv)) => {
+                            (!srv.rows.iter().any(|r| r.id == sel_id) && awaiting(srv), None)
+                        }
+                        None => (false, Some(sel_srv.to_owned())),
+                    }
+                }
+                None => (st.servers.values().any(awaiting), None),
+            }
+        } else {
+            (false, None)
+        };
         // The open/active bits in PollStamp invalidate the projection on reopen and resume
         // polling when a hidden, minimized, or occluded window becomes visible again.
         // In-flight list, command, mutation, and edit results still land above while closed.
@@ -321,9 +339,20 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
             check_sessions,
             st.fixture_mode,
             revalidate,
+            check_unseen_server,
         )
     };
-    if refresh_selection {
+    let listed = if listed.is_none() && refresh_selection && check_unseen_server.is_some() {
+        Some(s.listed_servers())
+    } else {
+        listed
+    };
+    let unseen_listed = check_unseen_server.as_deref().is_some_and(|sel_srv| {
+        listed
+            .as_deref()
+            .is_some_and(|ls| ls.iter().any(|l| !l.signed_out && l.key.as_str() == sel_srv))
+    });
+    if refresh_selection && !unseen_listed {
         changed |= entries::sync_selection(s, check_sessions);
     }
 
