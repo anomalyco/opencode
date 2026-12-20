@@ -40,7 +40,7 @@ impl McpHost for App {
     }
 
     fn active_server(&self) -> ServerKey {
-        crate::servers::runtime::active(self).clone()
+        active_mcp_server(self)
     }
 
     fn foreground_server(&self) -> ServerKey {
@@ -52,30 +52,7 @@ impl McpHost for App {
     }
 
     fn active_directory(&self) -> String {
-        let active = crate::servers::runtime::active(self);
-        let on_active = |server: &ServerKey| !self.live() || crate::servers::runtime::same_peer_key(server, active);
-        match &*self.route {
-            crate::Route::Session { server, id } if on_active(server) => {
-                let _ = &*self.sessions;
-                self.route_session_dir(server, id).unwrap_or_default().to_owned()
-            }
-            crate::Route::Draft(id) => self
-                .tabs
-                .iter()
-                .find(|t| t.is_draft() && t.id == *id && on_active(&t.server))
-                .map(|t| t.directory.clone())
-                .unwrap_or_default(),
-            crate::Route::Session { .. } => String::new(),
-            crate::Route::Home | crate::Route::Automations => {
-                if !self.live() || crate::servers::runtime::is_local_sidecar(active) {
-                    self.draft_dir().to_owned()
-                } else {
-                    crate::projects::home::selected_directory(self)
-                        .or_else(|| crate::start_location::server_directory(self).map(str::to_owned))
-                        .unwrap_or_default()
-                }
-            }
-        }
+        active_mcp_directory(self)
     }
 
     fn can_write(&self) -> bool {
@@ -124,6 +101,39 @@ impl McpHost for App {
         crate::servers::runtime::with_server(self, server, |s| {
             s.start_mcp_settled(dir, attempt, ok, tx);
         });
+    }
+}
+
+/// The server MCP operations currently work against, without referencing `McpHost`.
+pub(crate) fn active_mcp_server(s: &App) -> ServerKey {
+    crate::servers::runtime::active(s).clone()
+}
+
+/// Folder opened when toggling the MCPs dialog, without referencing `McpHost`.
+pub(crate) fn active_mcp_directory(s: &App) -> String {
+    let active = crate::servers::runtime::active(s);
+    let on_active = |server: &ServerKey| !s.live() || crate::servers::runtime::same_peer_key(server, active);
+    match &*s.route {
+        crate::Route::Session { server, id } if on_active(server) => {
+            let _ = &*s.sessions;
+            s.route_session_dir(server, id).unwrap_or_default().to_owned()
+        }
+        crate::Route::Draft(id) => s
+            .tabs
+            .iter()
+            .find(|t| t.is_draft() && t.id == *id && on_active(&t.server))
+            .map(|t| t.directory.clone())
+            .unwrap_or_default(),
+        crate::Route::Session { .. } => String::new(),
+        crate::Route::Home | crate::Route::Automations => {
+            if !s.live() || crate::servers::runtime::is_local_sidecar(active) {
+                s.draft_dir().to_owned()
+            } else {
+                crate::projects::home::selected_directory(s)
+                    .or_else(|| crate::start_location::server_directory(s).map(str::to_owned))
+                    .unwrap_or_default()
+            }
+        }
     }
 }
 
