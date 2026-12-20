@@ -5,13 +5,15 @@
 
 use std::borrow::Cow;
 
-use opencode_kit::integration::{McpServer, McpStatus};
+use opencode_kit::integration::{McpServer, McpStatus, MethodKind};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog::{self as dlg, DialogSize};
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::style::UI;
-use rune::{Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, row, spacer, text};
+use rune::{Align, Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, icon, row, spacer, text};
 use rune_kit::{ButtonVariant, Switch};
 use rune_theme_opencode::icons as ic;
 
@@ -89,7 +91,7 @@ pub fn select(host: &mut dyn McpHost, name: &str, tx: &mut Tx) {
 }
 
 /// The MCPs dialog modal layer (`DialogSize::Large` fit).
-pub fn layer<H: McpHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+pub fn layer<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     if s.mcp().open.is_none() {
         return Vec::new();
     }
@@ -98,7 +100,7 @@ pub fn layer<H: McpHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
 }
 
 /// Builds the MCPs dialog modal sized for `win`.
-pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: bool) -> Vec<El> {
+pub fn dialog<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: bool) -> Vec<El> {
     let Some(open) = &s.mcp().open else { return Vec::new() };
     let body = match &open.detail {
         Detail::Open { name, error, copied, .. } => detail(s, p, &open.server, &open.dir, name, error, copied.as_deref() == Some(error.as_str())),
@@ -115,7 +117,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: b
     ui::modal("mcp", p, card, Some(size.top(win[1])))
 }
 
-fn list<H: McpHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
+fn list<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
     let placeholder = opencode_i18n::t!("dialog.mcp.search.placeholder");
     let search_input = dlg::compact_search_field_colored(&open.search, p, "mcp-search", placeholder, p.faint)
         .label_static(placeholder)
@@ -135,7 +137,7 @@ fn list<H: McpHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
     build_list_frame(p, search_input, scroll)
 }
 
-fn server_row<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, m: &McpServer, active: bool, tall: bool) -> El {
+fn server_row<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, m: &McpServer, active: bool, tall: bool) -> El {
     let (name, hover) = (m.name.clone(), m.name.clone());
     server_row_shell(p, m, active, tall, trailing_on(s, p, server, dir, m))
         .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| crate::set_active_on_hover(s, &hover, inside, tx))
@@ -144,23 +146,25 @@ fn server_row<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &st
 
 /// The switch or Sign in a server row ends with, and View error before it when it failed; the
 /// Settings page's rows end the same.
-pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) -> El {
+pub fn trailing<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) -> El {
     let server = s.active_server();
     trailing_on(s, p, &server, dir, m)
 }
 
-fn trailing_on<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, m: &McpServer) -> El {
+fn trailing_on<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, m: &McpServer) -> El {
     let busy = s.mcp().is_busy_on(server, dir, &m.name);
     let view_error = matches!(m.status, McpStatus::Failed(_)).then(|| {
         let (srv, name, dir2) = (server.clone(), m.name.clone(), dir.to_owned());
         action_shell(p, "mcp-view-error", opencode_i18n::t!("dialog.mcp.error.view"), &opencode_i18n::t!("dialog.mcp.error.viewLabel", name = m.name), false)
             .on_press(move |s: &mut H, tx: &mut Tx| crate::open_error_from_row(s, &srv, &dir2, &name, tx))
     });
-    let integration = m.integration.as_deref().and_then(|id| s.integration_on(server, dir, id));
-    let oauth = integration.as_ref().is_some_and(|i| i.methods.iter().any(|method| method.kind == opencode_kit::integration::MethodKind::Oauth));
-    let has_credentials = integration.as_ref().is_some_and(|i| i.connections.iter().any(|c| c.credential));
+    let (oauth, has_credentials) = account_state(s, server, dir, m);
     let pending = busy || m.status == McpStatus::Pending;
     let mut controls = Vec::new();
+    let reauthenticate = oauth && !matches!(m.status, McpStatus::NeedsAuth(_));
+    if !pending && (reauthenticate || has_credentials) {
+        controls.push(options_menu::<H>(s, p, server, dir, &m.name, reauthenticate, has_credentials));
+    }
     if matches!(m.status, McpStatus::NeedsAuth(_)) && m.integration.is_some() {
         let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
         let label = if busy { opencode_i18n::t!("dialog.mcp.signingIn") } else { opencode_i18n::t!("dialog.mcp.signIn") };
@@ -168,46 +172,71 @@ fn trailing_on<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &s
         if !busy {
             sign_in_btn = sign_in_btn.on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &srv, &dir, &name, true, tx));
         }
+        // `.mcp-status-action:last-child`: the label lines up with the switches above and below it.
         controls.push(sign_in_btn.mr(-5.0));
-    } else {
-        if oauth {
-            let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
-            let mut reauthenticate = action_shell(
-                p,
-                "mcp-reauthenticate",
-                opencode_i18n::t!("dialog.mcp.reauthenticate"),
-                &opencode_i18n::t!("dialog.mcp.reauthenticate.open", name = m.name),
-                pending,
-            );
-            if !pending {
-                reauthenticate = reauthenticate.on_press(move |s: &mut H, tx: &mut Tx| crate::reauthenticate_from_ui(s, &srv, &dir, &name, tx));
-            }
-            controls.push(reauthenticate);
-        }
-        let on = m.status != McpStatus::Disabled;
-        let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
-        let switch = Switch::new(on)
-            .web()
-            .label(m.name.clone())
-            .hide_label()
-            .disabled(pending)
-            .on_toggle_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &srv, &dir, &name, !on, tx))
-            .build(&kit(p))
-            .key("mcp-switch");
-        controls.push(row().key("mcp-switch-root").pl(8.0).center_y().child(switch));
+        return build_trailing(view_error, controls);
     }
-    if has_credentials {
-        let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
-        let mut sign_out = action_shell(p, "mcp-sign-out", opencode_i18n::t!("dialog.mcp.signOut"), &opencode_i18n::t!("dialog.mcp.signOut.open", name = m.name), pending);
-        if !pending {
-            sign_out = sign_out.on_press(move |s: &mut H, tx: &mut Tx| crate::prompt_sign_out_from_ui(s, &srv, &dir, &name, tx));
-        }
-        controls.push(sign_out);
-    }
+    let on = m.status != McpStatus::Disabled;
+    let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
+    // The switch's label holds only the name in an `sr-only` span, so it lays out empty, yet it
+    // is still a flex item 8 pt before the control (`switch.css` gap), and the switch stands 32
+    // wide (`mcp-dialog.tsx`, `extensions.tsx`).
+    let switch = Switch::new(on)
+        .web()
+        .label(m.name.clone())
+        .hide_label()
+        .disabled(pending)
+        .on_toggle_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &srv, &dir, &name, !on, tx))
+        .build(&kit(p))
+        .key("mcp-switch");
+    controls.push(row().key("mcp-switch-root").pl(8.0).center_y().child(switch));
     build_trailing(view_error, controls)
 }
 
-fn detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str, error: &str, copied: bool) -> El {
+/// Whether `m` signs in with OAuth, and whether it holds stored credentials.
+fn account_state(s: &dyn McpHost, server: &ServerKey, dir: &str, m: &McpServer) -> (bool, bool) {
+    let Some(integration) = m.integration.as_deref().and_then(|id| s.integration_on(server, dir, id)) else { return (false, false) };
+    (integration.methods.iter().any(|method| method.kind == MethodKind::Oauth), integration.connections.iter().any(|c| c.credential))
+}
+
+/// The row's ⋯ menu: Sign in again and Sign out, kept off the row so the switch stays its one control.
+fn options_menu<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str, reauthenticate: bool, sign_out: bool) -> El {
+    let anchor = format!("mcp-options-{name}");
+    let open = s.popup().open_at(&anchor);
+    let face = row()
+        .key(anchor.clone())
+        .role("button")
+        .label(opencode_i18n::t!("dialog.mcp.options", name = name))
+        .size(20.0, 20.0)
+        .center()
+        .radius(4.0)
+        .focus_default(p)
+        .fill(if open { p.pressed } else { Color::TRANSPARENT })
+        .hover(if open { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .child(icon(&ic::OUTLINE_DOTS, 14.0).color(p.icon_muted));
+    let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
+    popup::menu_button::<H>(face, anchor, move |s: &mut H, tx: &mut Tx| open_options(s, &srv, &dir, &name, reauthenticate, sign_out, tx))
+}
+
+/// Opens server `name`'s ⋯ menu under its row's button.
+pub fn open_options<H: McpHost + PopupHost + 'static>(s: &mut H, server: &ServerKey, dir: &str, name: &str, reauthenticate: bool, sign_out: bool, tx: &mut Tx) {
+    let mut menu = Menu::new(opencode_i18n::t!("common.moreOptions")).align(Align::End).gap(6.0);
+    if reauthenticate {
+        menu = menu.item(Item::new("reauthenticate", opencode_i18n::t!("dialog.mcp.reauthenticate")));
+    }
+    if sign_out {
+        menu = menu.item(Item::new("sign-out", opencode_i18n::t!("dialog.mcp.signOut.item")).danger(true));
+    }
+    let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
+    popup::open(s, menu, format!("mcp-options-{name}"), tx, move |s: &mut H, picked, tx| match picked {
+        Some("reauthenticate") => crate::reauthenticate_from_ui(s, &srv, &dir, &name, tx),
+        Some("sign-out") => crate::prompt_sign_out_from_ui(s, &srv, &dir, &name, tx),
+        _ => {}
+    });
+}
+
+fn detail<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str, error: &str, copied: bool) -> El {
     let busy = crate::detail_busy(s, server, dir, name);
     let back = dlg::dialog_back_button(p, "mcp-back").on_press(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx));
     let close = dlg::dialog_close_button(p, "mcp-close").mt(-2.0).mr(-2.0).on_press(|s: &mut H, tx: &mut Tx| { crate::close_dialog(s, tx); tx.animated(); });
@@ -225,6 +254,13 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, n
         .disabled(busy)
         .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &s1, &d1, &n1, false, tx))
         .build(&kit(p));
+    let reauth_btn = s.mcp().servers_on(server, dir).and_then(|l| l.iter().find(|m| m.name == name)).filter(|m| account_state(s, server, dir, m).0).map(|_| {
+        let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
+        button(opencode_i18n::t!("dialog.mcp.reauthenticate"), ButtonVariant::Ghost)
+            .disabled(busy)
+            .on_press(move |s: &mut H, tx: &mut Tx| crate::reauthenticate_from_ui(s, &srv, &dir, &name, tx))
+            .build(&kit(p))
+    });
     let retry_btn = button(opencode_i18n::t!("common.retry"), ButtonVariant::Neutral)
         .disabled(busy)
         .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &s2, &d2, &n2, true, tx))
@@ -233,12 +269,12 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, n
         p,
         name,
         error,
-        DetailButtons { back, close, copy_btn, disable_btn, retry_btn },
+        DetailButtons { back, close, copy_btn, disable_btn, reauth_btn, retry_btn },
         &|viewport, content| scroller("mcp-error-scroll").build::<H>(p, viewport, content),
     )
 }
 
-fn sign_out_detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str) -> El {
+fn sign_out_detail<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str) -> El {
     let busy = crate::detail_busy(s, server, dir, name);
     let cancel = button(opencode_i18n::t!("common.cancel"), ButtonVariant::Ghost)
         .on_press(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx))
@@ -265,6 +301,7 @@ struct DetailButtons {
     close: El,
     copy_btn: El,
     disable_btn: El,
+    reauth_btn: Option<El>,
     retry_btn: El,
 }
 
@@ -358,6 +395,7 @@ fn build_detail_layout(p: &Pal, name: &str, error: &str, buttons: DetailButtons,
         .child(buttons.copy_btn)
         .child(spacer())
         .child(buttons.disable_btn)
+        .children(buttons.reauth_btn)
         .child(buttons.retry_btn);
     col()
         .key("mcp-error")

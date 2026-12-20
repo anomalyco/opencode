@@ -21,6 +21,8 @@ export function DialogErrorDetails(props: {
   error: string
   context?: string
   diagnosticRef?: string
+  /** A fix offered beside the error, such as signing in again. */
+  action?: { title: string; key: string; run: () => void }
   onBack: () => void
 }) {
   const clipboard = useClipboard()
@@ -59,10 +61,12 @@ export function DialogErrorDetails(props: {
       { bind: "escape", title: "Back", group: "Dialog", run: props.onBack },
       { bind: "c", title: "Copy details", group: "Dialog", run: copy },
       { bind: "i", title: "Investigate error", group: "Dialog", run: investigate },
+      ...(props.action ? [{ bind: props.action.key, title: props.action.title, group: "Dialog", run: props.action.run }] : []),
     ],
   }))
 
   const actions = () => [
+    ...(props.action ? [{ title: props.action.title, key: props.action.key, onTrigger: props.action.run }] : []),
     { title: "investigate", key: "i", onTrigger: investigate },
     copied()
       ? { title: "✓ copied", color: theme.text.feedback.success.base, onTrigger: copy }

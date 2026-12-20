@@ -54,9 +54,18 @@ pub struct Dialog {
     pub detail: Detail,
 }
 
+/// The credential operation a toggle is performing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToggleOperation {
+    Toggle,
+    Reauthenticate,
+    SignOut,
+}
+
 /// One server's connect, disconnect or sign-in in flight (`McpToggle`), in a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toggle {
+    pub operation: ToggleOperation,
     pub server: ServerKey,
     pub dir: String,
     pub name: String,
@@ -542,6 +551,7 @@ fn apply_effects(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
                 }
             }
             Effect::ToastFailed(message) => host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), message),
+            Effect::ToastSignedOut(name) => host.toast_succeed(opencode_i18n::t!("dialog.mcp.signOut.done", name = name).to_owned(), String::new()),
             Effect::ToastTimedOut(name) => {
                 host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), format!("{name} took too long to respond"));
             }
@@ -594,10 +604,12 @@ fn apply_settled(host: &mut dyn McpHost, toggle: &Toggle, outcome: ToggleOutcome
                     apply_effects(host, effects, tx);
                 }
             }
-            let failed = list.iter().find(|x| x.name == toggle.name).and_then(|x| match &x.status {
-                McpStatus::Failed(e) => Some(e.clone()),
-                _ => None,
-            });
+            let failed = (toggle.operation == ToggleOperation::Toggle).then(|| {
+                list.iter().find(|x| x.name == toggle.name).and_then(|x| match &x.status {
+                    McpStatus::Failed(e) => Some(e.clone()),
+                    _ => None,
+                })
+            }).flatten();
             let event = match failed {
                 Some(error) => Event::ToggleFailed { toggle, error, server: true },
                 None => Event::ToggleSucceeded { toggle },

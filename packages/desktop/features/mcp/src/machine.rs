@@ -1,7 +1,7 @@
 use opencode_kit::integration::{Authorization, McpStatus};
 use opencode_kit::servers::ServerKey;
 
-use super::{Detail, Dialog, Mcp, Toggle};
+use super::{Detail, Dialog, Mcp, Toggle, ToggleOperation};
 
 /// `McpEvent`, less the mounts, which only tell Desktop when to drop the state.
 pub(super) enum Event<'a> {
@@ -34,6 +34,7 @@ pub(super) enum Effect {
     /// The keys move to the error view, or back to the search.
     Focus { search: bool },
     ToastFailed(String),
+    ToastSignedOut(String),
     ToastTimedOut(String),
 }
 
@@ -51,7 +52,7 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
             if mcp.toggles.iter().any(|t| t.server == server && t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
                 return vec![];
             }
-            let toggle = Toggle { server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
+            let toggle = Toggle { operation: ToggleOperation::Toggle, server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
             mcp.toggles.push(toggle.clone());
             vec![Effect::RunToggle(toggle, enabled)]
         }
@@ -59,7 +60,7 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
             if mcp.toggles.iter().any(|t| t.server == server && t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
                 return vec![];
             }
-            let toggle = Toggle { server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
+            let toggle = Toggle { operation: ToggleOperation::Reauthenticate, server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
             mcp.toggles.push(toggle.clone());
             vec![Effect::RunReauthenticate(toggle)]
         }
@@ -73,7 +74,7 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
             if !confirming || mcp.toggles.iter().any(|t| t.server == server && t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
                 return vec![];
             }
-            let toggle = Toggle { server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
+            let toggle = Toggle { operation: ToggleOperation::SignOut, server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
             mcp.toggles.push(toggle.clone());
             vec![Effect::RunSignOut(toggle)]
         }
@@ -88,7 +89,11 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
         }
         Event::ToggleSucceeded { toggle } => {
             mcp.toggles.retain(|t| t != toggle);
-            close_shown(mcp, toggle)
+            let mut effects = close_shown(mcp, toggle);
+            if toggle.operation == ToggleOperation::SignOut {
+                effects.push(Effect::ToastSignedOut(toggle.name.clone()));
+            }
+            effects
         }
         Event::ToggleTimedOut { toggle } => {
             mcp.toggles.retain(|t| t != toggle);
