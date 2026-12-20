@@ -401,7 +401,7 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { view_code_button_impl::<S>(p, session, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::view_code_button(p, session, id) }
+    { split_bridge::view_code_button::<S>(p, session, id) }
 }
 
 fn view_code_button_impl<S: TimelineHost>(p: &Pal, session: &str, id: &str) -> El {
@@ -420,6 +420,7 @@ mod split_bridge {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    use opencode_kit::model::{Part, ToolStatus, Transcript};
     use opencode_ui::virtual_key::with_prefixed_key;
     use rune::{El, Tracked, Tx, row, text};
     use serde_json::Value;
@@ -596,9 +597,19 @@ mod split_bridge {
         unloaded_row::<S>(p, "cm-out-", c.id, opencode_i18n::t!("ui.tool.execute.output"), 20.0)
     }
 
-    pub(super) fn view_code_button(p: &Pal, session: &str, id: &str) -> El {
+    pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str) -> El {
         if let Some(h) = HOOKS.get() {
             return (h.view_code_button)(p, session, id);
+        }
+        if let CodemodeLoadState::Failed { stale } = LOAD_STATE.get() {
+            let inputs = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), opencode_i18n::direction() as u8, stale);
+            let inner = with_prefixed_key("cm-vc-", id, |key| {
+                rune::region_with(key, inputs, || {
+                    subscribe_ready();
+                    recovery_button::<S>(p, stale)
+                })
+            });
+            return row().center_y().child(inner);
         }
         subscribe_ready();
         request_load();
@@ -635,11 +646,24 @@ mod split_bridge {
         }
     }
 
+    fn has_viewable_execute(transcript: &Transcript, id: &str) -> bool {
+        details::assistant_parts(transcript).any(|part| {
+            matches!(
+                part,
+                Part::Tool(t)
+                    if &*t.id == id && t.name == "execute" && t.status != ToolStatus::Pending && t.payload.summary().input.has_code
+            )
+        })
+    }
+
     pub(in crate::tools) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
         if let Some(h) = HOOKS.get() {
             return (h.can_view_code)(s, session, id);
         }
         subscribe_ready();
+        if matches!(LOAD_STATE.get(), CodemodeLoadState::Failed { .. }) {
+            return s.with_transcript(session, |transcript| has_viewable_execute(transcript, id)).unwrap_or(false);
+        }
         request_load();
         false
     }
@@ -691,6 +715,31 @@ mod split_bridge {
         still(inner)
     }
 
+    fn recovery_button<S: TimelineHost>(p: &Pal, stale: bool) -> El {
+        let action_label = if stale { opencode_i18n::t!("rune.plugins.reload") } else { opencode_i18n::t!("common.retry") };
+        row()
+            .role("button")
+            .label_static(action_label)
+            .h(20.0)
+            .px(6.0)
+            .center()
+            .radius(4.0)
+            .hover(p.hover)
+            .press(p.pressed)
+            .focus_default(p)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                if stale {
+                    if let Some(reload) = HOST_RELOAD.get() {
+                        reload(s);
+                    }
+                } else {
+                    request_retry();
+                }
+            })
+            .child(text(action_label).font(UI).color(p.text))
+    }
+
     fn unloaded_row_face<S: TimelineHost>(p: &Pal, label: &'static str, height: f32, state: CodemodeLoadState) -> El {
         let base = row()
             .w_full()
@@ -699,32 +748,7 @@ mod split_bridge {
             .center_y()
             .child(text(label).key("title").font(UI).color(p.muted));
         match state {
-            CodemodeLoadState::Failed { stale } => {
-                let action_label = if stale { opencode_i18n::t!("rune.plugins.reload") } else { opencode_i18n::t!("common.retry") };
-                let action = row()
-                    .key("action")
-                    .role("button")
-                    .label_static(action_label)
-                    .h(20.0)
-                    .px(6.0)
-                    .center()
-                    .radius(4.0)
-                    .hover(p.hover)
-                    .press(p.pressed)
-                    .focus_default(p)
-                    .on_press(move |s: &mut S, tx: &mut Tx| {
-                        tx.instant();
-                        if stale {
-                            if let Some(reload) = HOST_RELOAD.get() {
-                                reload(s);
-                            }
-                        } else {
-                            request_retry();
-                        }
-                    })
-                    .child(text(action_label).font(UI).color(p.text));
-                base.child(action)
-            }
+            CodemodeLoadState::Failed { stale } => base.child(recovery_button::<S>(p, stale).key("action")),
             CodemodeLoadState::Idle | CodemodeLoadState::Loading | CodemodeLoadState::Ready => {
                 base.child(text(opencode_i18n::t!("common.loading")).key("status").font(UI).color(p.faint))
             }

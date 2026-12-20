@@ -13,7 +13,7 @@
 #![deny(unsafe_code)]
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -42,6 +42,8 @@ static CODEMODE_TOOLS_SPLIT: Slot<CodemodeToolsSplit> = Slot::new_untracked_mut(
 
 thread_local! {
     static HOST_WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) };
+    static CLOSED: Cell<bool> = const { Cell::new(false) };
+    static NEEDS_CANCEL_WAKE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `Copy` vtable containing the hook installer returned across `#[rune::split("codemode_tools")]`.
@@ -202,6 +204,8 @@ fn reload_codemode_tools(host: &mut dyn Any) {
 /// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 so cold-start Code Mode
 /// renders trigger loading without adding an unflagged scheduled poll system.
 pub(super) fn setup_waker(s: &mut App, waker: Waker) {
+    CLOSED.set(false);
+    NEEDS_CANCEL_WAKE.set(false);
     rune::split::set_stale_build_waker(waker);
     let schedule = {
         let _paused = Paused::new();
@@ -220,18 +224,14 @@ pub(super) fn setup_waker(s: &mut App, waker: Waker) {
 }
 
 pub(super) fn on_close(s: &mut App) {
-    let owned = slot_mut(s).and_then(|st| {
+    HOST_WAKE.with(|cell| *cell.borrow_mut() = None);
+    let _discarded = take_requests();
+    CLOSED.set(true);
+    NEEDS_CANCEL_WAKE.set(true);
+    if let Some(st) = slot_mut(s) {
         st.wake_gate.disarm();
         st.slot.clear_waker();
-        st.schedule_poll.take()
-    });
-    if let Some(ours) = owned {
-        HOST_WAKE.with(|cell| {
-            let mut cur = cell.borrow_mut();
-            if cur.as_ref().is_some_and(|w| Arc::ptr_eq(&ours, w)) {
-                *cur = None;
-            }
-        });
+        st.schedule_poll = None;
     }
 }
 
@@ -347,6 +347,16 @@ fn needs_poll_step(st: Option<&CodemodeToolsSplit>, load_req: bool, retry_req: b
 }
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    if CLOSED.get() {
+        let _discarded = take_requests();
+        if NEEDS_CANCEL_WAKE.replace(false) {
+            if let Some(st) = slot_ref(s) {
+                st.wake_gate.disarm();
+            }
+            tx.cancel_wake(CODEMODE_TOOLS_WAKE_KEY);
+        }
+        return false;
+    }
     let (load_req, retry_req) = take_requests();
     let now = tx.clock();
     if !needs_poll_step(slot_ref(s), load_req, retry_req, now) {
