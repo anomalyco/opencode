@@ -19,7 +19,7 @@ use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 mod assemble;
 mod host;
 
-use self::assemble::{HeightsMeta, assemble, next_first_step, prev_boundary};
+use self::assemble::{HeightsMeta, assemble, can_fill, next_first_step, prev_boundary};
 pub(super) use self::assemble::shifted;
 pub(super) use self::host::ProjectHost;
 use self::host::{Global, GlobalRef, Tail, TailRef, global_of, needs_host_waiting, tail_of};
@@ -59,6 +59,7 @@ pub struct Projection {
     /// Per-turn `(start, end, live)` sorted ascending by `start`.
     pub(super) turns: Vec<TurnMeta>,
     older: bool,
+    pub(super) partial: bool,
     /// Which projection made the rows: a virtual list keeps the keys of the last commit given
     /// the same one (`El::virtual_rows_version`).
     pub generation: u64,
@@ -75,6 +76,9 @@ pub struct Projection {
 impl Projection {
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
+    /// Whether older loaded messages still await background projection above row 0.
+    #[inline]
+    pub fn is_partial(&self) -> bool { self.partial }
     pub fn iter(&self) -> impl Iterator<Item = &RowSpec> { (0..self.len).filter_map(|i| self.get(i)) }
 
     pub fn get(&self, i: usize) -> Option<&RowSpec> {
@@ -151,7 +155,7 @@ pub(super) struct Session {
     /// The first projected message's id: where it stands now says how many messages landed
     /// above it (an older page).
     pub(super) top: Option<String>,
-    fork_at: Option<usize>,
+    pub(super) fork_at: Option<usize>,
     pub(super) rows: Rc<Projection>,
     heights_generation: u64,
     /// Global [`WANTED`] stamp when this session was last built or completed.
@@ -172,7 +176,7 @@ pub(super) enum Fill {
 }
 
 impl Session {
-    fn top(&self) -> usize {
+    pub(super) fn top(&self) -> usize {
         self.spans.first().map_or(self.newest.0.start, |s| s.range.start)
     }
 
@@ -530,8 +534,8 @@ fn update(
     if k.spans.is_empty() {
         super::lru::sync_opt_str(&mut k.top, messages.get(start).map(Message::id));
     }
-    let older = inp.older() || k.top() > 0;
-    if !structure_dirty && k.rows.heights_generation == k.heights_generation && k.rows.older == older {
+    let (partial, older) = (k.top() > 0, inp.older() || k.top() > 0);
+    if !structure_dirty && k.rows.heights_generation == k.heights_generation && k.rows.older == older && k.rows.partial == partial {
         return Ok(k);
     }
     Ok(assemble(t, inp, k))
@@ -615,11 +619,8 @@ fn span_stamp(t: &Transcript, inp: &Inputs, r: &Range<usize>, from: usize) -> Op
     let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
     if end <= from { return None; }
     let mut h = hasher();
-    let span_run = if r.start > 0 && inp.turn_diffs() && t.prev_idle_before(r.end).is_some_and(|i| i >= r.start) {
-        span::run_at(t, r.start, inp.fork_at())
-    } else {
-        None
-    };
+    let has_idle = r.start > 0 && inp.turn_diffs() && t.prev_idle_before(r.end).is_some_and(|i| i >= r.start);
+    let span_run = if has_idle { span::run_at(t, r.start, inp.fork_at()) } else { None };
     (span_run, r.start > 0 || inp.older()).hash(&mut h);
     for i in r.start..end.min(messages.len()) {
         shape(t, inp.shown(), i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode()).hash(&mut h);
@@ -779,15 +780,16 @@ fn poll_ops(s: &dyn ops::ProjectionOps, tx: &mut rune::Tx) -> bool {
     if !is_climbing_at(source_id, id, version) {
         return false;
     }
-    let mut filled = false;
+    let (mut filled, mut wake) = (false, false);
     s.visit_transcript(id, &mut |t| {
         let Some(k) = take_session(source_id, id) else { return };
+        wake = true;
         let inp = s.read_inputs(t);
+        if !can_fill(&k, t, &inp, &global_of(&inp, s.fold_user_messages(), s.sources_enabled())) { bump_wanted(); filled = true; return; }
         let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
         filled = finish_poll(&ProjectHost::for_span(s, t, &inp, false, &changed_from), t, &inp, k, id);
     });
-    // Climbing: the next frame projects the next span; nothing shows changed yet.
-    tx.wake_after(std::time::Duration::ZERO);
+    if wake { tx.wake_after(std::time::Duration::ZERO); }
     filled
 }
 

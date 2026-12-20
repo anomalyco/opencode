@@ -6,6 +6,7 @@ use opencode_kit::model::{self, Message, Transcript};
 
 use super::super::span::{self, Inputs};
 use super::super::{RowContent, RowSpec, TurnMeta, TurnRowKind, dividers, rhythm};
+use super::host::GlobalRef;
 use super::{FIRST, FIRST_MAX, FIRST_ROWS, GENERATION, Projection, SPAN, Session};
 
 /// Additional message count to project above `top` during [`super::first`], or `None` once the
@@ -44,6 +45,20 @@ pub(super) fn prev_boundary(t: &Transcript, messages: &[Message], from: usize, m
         cursor = first;
     }
     from
+}
+
+/// Whether cached partial session `k` still matches the current visible slice and global
+/// projection inputs before [`super::fill`] projects another older span.
+pub(super) fn can_fill(k: &Session, t: &Transcript, inp: &Inputs<'_>, global: &GlobalRef<'_>) -> bool {
+    let shown = inp.shown();
+    let top = k.top();
+    k.global.matches(global)
+        && k.fork_at == inp.fork_at()
+        && shown <= t.messages.len()
+        && k.newest.0.end == shown
+        && top > 0
+        && top < shown
+        && span::boundary(&t.messages[..shown], top)
 }
 
 /// Revision and prefix-stability bounds attached to a newly built [`Projection`].
@@ -86,6 +101,7 @@ impl Projection {
             seams: Vec::new(),
             turns,
             older,
+            partial: false,
             generation,
             heights_generation: heights.generation,
             stable_rows: heights.stable_rows,
@@ -350,12 +366,14 @@ pub(super) fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session 
     }
     spans.extend(k.newest.1.chunks.iter().cloned());
     turns.extend_from_slice(&k.newest.1.turns);
-    let older = inp.older() || k.top() > 0;
+    let partial = k.top() > 0;
+    let older = inp.older() || partial;
     let new_len: usize = spans.iter().map(|c| c.len()).sum();
     let stamp_settled_rows = compute_stamp_settled_rows(t, k.tail.is_busy(), &k.newest.1.chunks, new_len);
     let old = &k.rows.spans;
     if k.rows.heights_generation == k.heights_generation
         && k.rows.older == older
+        && k.rows.partial == partial
         && k.rows.stamp_settled_rows == stamp_settled_rows
         && k.rows.turns == turns
         && old.len() == spans.len()
@@ -375,6 +393,8 @@ pub(super) fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session 
         stable_rows,
         stamp_settled_rows,
     };
-    k.rows = Rc::new(Projection::new(spans, turns, prev, t, inp.timeline_tiles(), same, older, heights));
+    let mut rows = Projection::new(spans, turns, prev, t, inp.timeline_tiles(), same, older, heights);
+    rows.partial = partial;
+    k.rows = Rc::new(rows);
     k
 }
