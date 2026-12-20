@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use opencode_ui::palette::Pal;
-use rune::{El, Mark, SurfaceFit, TextEdit, el, icon};
+use rune::{El, SurfaceFit, TextEdit, el, icon};
 
 /// One prompt attachment surfaced by the host for `@` mention suggestions (`opencode#68157`).
 #[derive(Clone)]
@@ -128,20 +128,12 @@ pub fn insert_attachment_mention(
 }
 
 /// Remove the attachment's mentions and one following separator, keeping the rest of the prompt.
-pub fn remove_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
+pub fn remove_attachment_pills(edit: &mut TextEdit, attachment_id: &str) -> bool {
     let target = ["attachment:", attachment_id].concat();
     let ranges: Vec<_> = edit.pills().filter_map(|(r, id)| (id == target).then_some(r)).collect();
     if ranges.is_empty() {
-        return;
+        return false;
     }
-    // Undo can restore the text, but the attachment is no longer available to link to.
-    let kept = edit
-        .marks()
-        .iter()
-        .filter(|m| !matches!(&m.mark, Mark::Pill(id) if id == &target))
-        .cloned()
-        .collect();
-    edit.set_marks(kept);
     edit.undo_group(|e| {
         // Work backwards so earlier ranges stay valid when a file is mentioned more than once.
         for mut r in ranges.into_iter().rev() {
@@ -157,6 +149,7 @@ pub fn remove_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
             e.set_selection(anchor, focus);
         }
     });
+    true
 }
 
 /// `outline-photo` fallback icon for image attachment suggestions before thumbnail decode lands.

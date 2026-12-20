@@ -437,6 +437,7 @@ pub(super) fn trim_session_view_tls_active(s: &App, kept_ids: &HashSet<String>) 
 /// while online) — each gated by an untracked pre-check so clean windows never bump tracked slots.
 pub(super) fn trim_caches_post_sweep(s: &mut App, mode: SweepMode) {
     trim_restore(s, mode);
+    crate::attachments::undo::trim(s);
     trim_catalog(s, mode);
     trim_home_project_sessions(s, mode);
 }

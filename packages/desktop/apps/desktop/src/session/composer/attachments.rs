@@ -6,6 +6,7 @@
 //! sits behind `#[rune::split("composer_input")]` in [`split`].
 
 pub(crate) mod split;
+pub(crate) mod undo;
 
 pub use opencode_feature_composer_input::attachments::{
     Attach, AttachMut, AttachQueue, AttachRef, AttachmentsHost, ContextFile, Copied, FailKind,
@@ -317,6 +318,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.register_slot(&split::COMPOSER_INPUT_SPLIT);
         builder.register_slot(&SHIFT_HELD);
         builder.register_slot(&ALT_HELD);
+        builder.register_slot(&undo::REMOVALS);
         // The composer's commands, after the session's, as Desktop registers them (`composer/commands.tsx:111-161`,
         // mounted after `use-session-commands.tsx`): a palette query lists them in that order.
         builder.add_command(

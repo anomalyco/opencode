@@ -211,7 +211,18 @@ fn composer_attachments_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usi
         .saturating_add(vec_bytes(&queue.paths))
         .saturating_add(vec_bytes(&queue.context))
         .saturating_add(vec_bytes(&queue.echoes));
-    for p in &queue.paths {
+    let removed = app.kernel.slots.untracked(&crate::attachments::undo::REMOVALS);
+    total += vec_bytes(removed);
+    for r in removed {
+        total += r.key.capacity();
+        if let crate::attachments::undo::File::Inline(f) = &r.file {
+            total += attachment_heap_bytes(f, seen_bytes);
+        }
+    }
+    for p in queue.paths.iter().chain(removed.iter().filter_map(|r| match &r.file {
+        crate::attachments::undo::File::Path(p) => Some(p),
+        _ => None,
+    })) {
         total = total
             .saturating_add(p.name.capacity())
             .saturating_add(p.mime.capacity())
