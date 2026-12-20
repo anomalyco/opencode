@@ -231,7 +231,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                     })
                 },
             );
-            card = card.child(wrap_body_clip(p, body, !sliding, bottom_corners));
+            card = card.child(wrap_body_clip(p, body, !(sliding || prep.resizing_w), bottom_corners));
         }
         finish_side_card(card, prep.col_open, shown)
     });
