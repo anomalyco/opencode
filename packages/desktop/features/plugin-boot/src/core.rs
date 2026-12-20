@@ -604,7 +604,13 @@ pub fn adopt_one(
     let id = found.manifest.id.clone();
     let shadows = matches!(found.tier, Tier::User | Tier::Package)
         && host.query(HostQuery::IsBuiltinId(&id));
-    let existing = host.plugin_entry(&id, ReadMode::Tracked);
+    let existing = match host.plugin_entry(&id, ReadMode::Tracked) {
+        None if shadows => {
+            adopt_shadowed_builtin(host, &id);
+            host.plugin_entry(&id, ReadMode::Tracked)
+        }
+        existing => existing,
+    };
     let replaces = existing.filter(|e| e.tier > found.tier).map(|e| e.index);
     if existing.is_some() && replaces.is_none() && !shadows {
         return;
@@ -653,6 +659,32 @@ pub fn adopt_one(
         first,
         record,
     })));
+}
+
+/// Adopts (or dozes from its cached dormant record) a deferred `Tier::Bundled` plugin before a
+/// shadowing `Tier::User` or `Tier::Package` entry is appended as `Life::Refused`, preserving
+/// bundled-first precedence in `plugins.list` for `find`, `half`, `plugin_available`, and native
+/// header triggers.
+fn adopt_shadowed_builtin(host: &mut dyn PluginBootHost, id: &str) {
+    let has_deferred = host
+        .boot(ReadMode::Tracked)
+        .later()
+        .iter()
+        .any(|f| f.tier == Tier::Bundled && f.manifest.id == id);
+    if !has_deferred || !ensure_records_known(host) {
+        return;
+    }
+    let queued = host.boot_mut().take_later();
+    let (matched, keep): (Vec<_>, Vec<_>) =
+        queued.into_iter().partition(|f| f.tier == Tier::Bundled && f.manifest.id == id);
+    host.boot_mut().set_later(keep);
+    let eager = host.query(HostQuery::PluginsEager);
+    for builtin in matched {
+        let record = (!eager)
+            .then(|| host.take_dormant_record(&builtin.manifest.id, &builtin.origin, builtin.tier))
+            .flatten();
+        adopt_one(host, builtin, record, None);
+    }
 }
 
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.
