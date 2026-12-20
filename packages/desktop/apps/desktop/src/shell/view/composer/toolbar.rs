@@ -65,9 +65,9 @@ impl ToolbarModelMeta {
             super::super::header::plugins::with_colon_key(provider, model_id, |key| {
                 let by_key = catalog.models.find_first_key(key);
                 let exact_model = match by_key {
-                    Some(m) if m.id() == model_id && m.provider() == provider => Some(m),
-                    Some(_) => catalog.models.find_first_ref(provider, model_id),
-                    None => None,
+                    Some(m) if !provider.is_empty() && m.id() == model_id && m.provider() == provider => Some(m),
+                    None if !provider.is_empty() => None,
+                    _ => catalog.models.find_first_ref(provider, model_id),
                 };
                 let has_effort = exact_model.is_some_and(|m| !m.variants.is_empty());
                 let badge_stamp = (!model_id.is_empty())

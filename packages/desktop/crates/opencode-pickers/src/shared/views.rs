@@ -54,18 +54,25 @@ impl SharedModels {
             .filter(|m| m.key.as_ref() == key)
     }
 
-    /// Looks up a model by `(provider, id)` in O(log N) time without allocating (lowest original
-    /// index on duplicates and exact `(provider, id)` matching across colon collisions).
+    /// Looks up a model by `(provider, id)` without allocating (lowest original index on duplicates
+    /// and exact `(provider, id)` matching across colon collisions). Runs in `O(log M + K)` time
+    /// where `K` is the equal-`key` collision run length, or `O(M)` when `provider` is empty so
+    /// colonless keys such as `Model::default()` are also matched.
     #[inline]
     pub fn find_ref(&self, provider: &str, id: &str) -> Option<&Model> {
         self.find_first_ref(provider, id)
     }
 
-    /// Looks up the first model (lowest original index) matching `(provider, id)` in O(log N)
-    /// time without allocating, walking the equal-`key` run so colon-split collisions and
-    /// duplicate keys match `models.iter().find(|m| m.provider() == provider && m.id() == id)`.
+    /// Looks up the first model (lowest original index) matching `(provider, id)` without
+    /// allocating, preserving `models.iter().find(|m| m.provider() == provider && m.id() == id)`.
+    /// Runs in `O(log M + K)` time where `K` is the equal-`key` run length (covering duplicate keys
+    /// and colon-split collisions), or `O(M)` when `provider` is empty so colonless keys such as
+    /// `Model::default()` are also matched.
     #[inline]
     pub fn find_first_ref(&self, provider: &str, id: &str) -> Option<&Model> {
+        if provider.is_empty() {
+            return self.0.models.iter().find(|m| m.provider().is_empty() && m.id() == id);
+        }
         let pos = self
             .0
             .by_key
@@ -82,7 +89,10 @@ impl SharedModels {
         None
     }
 
-    /// Returns whether any model in the catalog has `m.provider() == provider` in O(log N) time.
+    /// Returns whether any model in the catalog has `m.provider() == provider`. Runs in
+    /// `O(log M + K)` time where `K` is the number of leading `"{provider}:"` entries whose
+    /// `provider()` differs (due to colons in provider names), or `O(M)` when `provider` is empty
+    /// so colonless keys such as `Model::default()` are also checked.
     #[inline]
     pub fn has_provider(&self, provider: &str) -> bool {
         if provider.is_empty() {

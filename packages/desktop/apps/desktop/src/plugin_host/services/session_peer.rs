@@ -20,6 +20,7 @@ use super::{
 };
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
+use crate::plugin_host::server_id_str;
 use crate::plugin_host::vm::Vmx;
 use crate::servers::runtime::same_peer_key;
 
@@ -649,12 +650,7 @@ impl models_binding::Service for ModelsHost {
         let m = with_app("Models.Get", |app| {
             let p = &app.composer_ext.pickers.catalog;
             let has_provider = p.models.has_provider(&provider_id);
-            let active = crate::servers::runtime::active(app);
-            let srv = if active.is_sidecar() {
-                opencode_kit::servers::ServerScope::LOCAL
-            } else {
-                active.as_str()
-            };
+            let srv = server_id_str(crate::servers::runtime::active(app));
             // Each server has its own catalog.
             with_stack_key_parts(
                 &["model:", srv, ":", provider_id.as_str(), ":", model_id.as_str()],
