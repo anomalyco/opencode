@@ -8,8 +8,9 @@
 //!   drops the connection afterward so `dbus-daemon` reclaims any session owned by it.
 //! - Resolves `org.freedesktop.DBus.GetNameOwner` first and pins every subsequent call to the
 //!   returned unique bus name (`:1.xxx`, verified against D-Bus unique bus-name syntax). In silent
-//!   mode (`allow_ui == false`), never activates a dormant daemon, never calls `Service.Unlock`,
-//!   and never spawns `secret-tool`.
+//!   mode (`allow_ui == false`), never activates a dormant daemon, never calls `Service.Unlock`
+//!   or `org.kde.KWallet.open` (reporting an enabled, existing KDE wallet via `saw_locked`), and
+//!   never spawns `secret-tool`.
 //! - In interactive mode (`allow_ui == true`), activates only services advertised by
 //!   `ListActivatableNames`, subscribes to `org.freedesktop.Secret.Prompt.Completed` (pinned to
 //!   the unique owner and prompt path) before invoking `Prompt("")`, and unconditionally
@@ -642,8 +643,9 @@ pub(super) fn lookup_backend(
     }
 }
 
-/// Non-unlocking lookup across both Linux key backends under one shared 2-second deadline.
-/// Returns all distinct derived `v11` keys and whether either backend reported a locked store.
+/// Non-interactive lookup across both Linux key backends under one shared 2-second deadline.
+/// Returns all distinct derived `v11` keys and whether either backend requires interactive unlock
+/// or authorization (including an enabled, existing KDE wallet, since `KWallet.open` can prompt).
 pub(super) fn lookup_silent_all(
     keyring_apps: &[&str],
     kwallet_entries: &[(&str, &str)],
@@ -677,8 +679,9 @@ pub(super) fn lookup_silent_all(
 
 /// Two-stage interactive Linux Chromium cookie read across the primary and secondary key backends.
 /// Prompts only when necessary, stops immediately on user denial, silently peeks the secondary
-/// backend when the primary yields keys (unlocking it only if `v11` decryption still fails), and
-/// falls back to `secret_tool_fallback` only when the D-Bus session bus itself is unreachable.
+/// backend when the primary yields keys (opening/unlocking it interactively only if non-probe
+/// `v11` decryption still fails), and falls back to `secret_tool_fallback` only when the D-Bus
+/// session bus itself is unreachable.
 pub(super) fn read_chromium_interactive<F>(
     keyring_apps: &[&str],
     kwallet_entries: &[(&str, &str)],

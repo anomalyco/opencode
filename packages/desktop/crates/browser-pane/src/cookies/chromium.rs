@@ -15,6 +15,7 @@ use ring::pbkdf2;
 
 use super::aes128::decrypt_cbc_pkcs7;
 use super::database::{SnapshotScratch, snapshot_database};
+use super::electron::is_probe_cookie_row;
 use super::format::chromium_time;
 use super::sources::zeroize_bytes;
 use super::{CookieHost, CookieRead, ImportFailure};
@@ -363,10 +364,11 @@ fn read_chromium_cookies_in(
             out.skipped = out.skipped.saturating_add(1);
             continue;
         }
+        let is_probe = is_probe_cookie_row(&row.host_key, &row.name);
         let has_plain = !row.value.is_empty() || row.encrypted_value.is_empty();
-        let is_v10 = !has_plain && row.encrypted_value.starts_with(b"v10");
-        let is_v11 = !has_plain && row.encrypted_value.starts_with(b"v11");
-        if is_v11 {
+        let count_v10 = !is_probe && !has_plain && row.encrypted_value.starts_with(b"v10");
+        let count_v11 = !is_probe && !has_plain && row.encrypted_value.starts_with(b"v11");
+        if count_v11 {
             stats.v11_seen = stats.v11_seen.saturating_add(1);
         }
         let val = if has_plain {
@@ -382,9 +384,9 @@ fn read_chromium_cookies_in(
         };
         let value = match val {
             Decrypted::Value(v) => {
-                if is_v11 {
+                if count_v11 {
                     stats.v11_decrypted = stats.v11_decrypted.saturating_add(1);
-                } else if is_v10 {
+                } else if count_v10 {
                     stats.v10_decrypted = stats.v10_decrypted.saturating_add(1);
                 }
                 v

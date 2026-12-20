@@ -5,12 +5,16 @@
 //! - Uses a private blocking `rune_dbus::Connection` (closed via RAII after any opened wallet
 //!   handle is released with `force = false`).
 //! - Resolves the unique bus owner (`:1.xxx`) of `org.kde.kwalletd6` / `org.kde.kwalletd5` first
-//!   and pins every `org.kde.KWallet` call to that unique name. Silent mode never activates a
-//!   dormant daemon and never calls `open` on a locked wallet.
+//!   and pins every `org.kde.KWallet` call to that unique name.
 //! - Skips the second daemon when it resolves to the same unique owner (Plasma 6 `kwalletd6`
 //!   claims both `org.kde.kwalletd6` and `org.kde.kwalletd5`).
-//! - Checks `wallets()` before calling `open` on a closed wallet in interactive mode so `kwalletd`
-//!   does not launch a first-run "Create a new wallet" wizard when no wallet exists.
+//! - Always verifies `wallets()` succeeds and contains the target wallet (failing closed on error
+//!   or timeout) before calling `open`, so `kwalletd` cannot launch a first-run wallet creation
+//!   wizard when wallet existence is unconfirmed.
+//! - Silent mode (`allow_ui == false`) never activates a dormant daemon and never calls `open`
+//!   (even when `isOpen` is `true`, `kwalletd` may prompt for application authorization and has no
+//!   D-Bus query for prior approval); instead it marks `saw_locked = true` when an enabled,
+//!   existing wallet is present.
 //! - Strictly read-only: checks `hasFolder` (cached per folder) and `hasEntry` before calling
 //!   `readPassword` with `zeroize_buffers = true`, caps passwords at 4 KiB, and wipes the full
 //!   `String` allocation capacity unconditionally.
@@ -208,39 +212,36 @@ fn query_daemon(
         return false;
     }
 
+    // Fail closed when `wallets()` fails, times out, or omits `wallet`, so `open` can never
+    // trigger KDE Wallet's first-run creation wizard without confirming the wallet exists.
+    let Some(t) = next_rpc_timeout(state.work_deadline) else { return false };
+    let Ok(wallets) = conn.call::<_, Vec<String>>(
+        Some(owner), daemon.path, Some(KWALLET_IFACE), "wallets", &(), t,
+    ) else { return false };
+    if !wallets.iter().any(|w| w == &wallet) {
+        return false;
+    }
+
+    let allow_ui = state.allow_ui && state.keys.is_empty();
+    if !allow_ui {
+        // KWallet can prompt for application authorization inside `open` even when `isOpen` is
+        // `true`, and provides no D-Bus query for prior approval. Never call `open` silently.
+        state.saw_locked = true;
+        return false;
+    }
+
     let Some(t) = next_rpc_timeout(state.work_deadline) else { return false };
     let Ok(is_open) = conn.call::<_, bool>(
         Some(owner), daemon.path, Some(KWALLET_IFACE), "isOpen", &(wallet.as_str(),), t,
     ) else { return false };
 
-    let allow_ui = state.allow_ui && state.keys.is_empty();
-    if !is_open && !allow_ui {
-        state.saw_locked = true;
-        return false;
-    }
-    if !is_open && allow_ui {
-        let Some(t) = next_rpc_timeout(state.work_deadline) else { return false };
-        // Avoid launching KDE Wallet's first-run wizard when `kwalletd` has no existing wallet.
-        if let Ok(wallets) = conn.call::<_, Vec<String>>(
-            Some(owner), daemon.path, Some(KWALLET_IFACE), "wallets", &(), t,
-        ) && !wallets.iter().any(|w| w == &wallet)
-        {
-            return false;
-        }
-    }
-
-    let open_timeout = if allow_ui {
-        if is_open { OPEN_ALREADY_UNLOCKED_TIMEOUT } else { PROMPT_TIMEOUT }
-    } else {
-        let Some(t) = next_rpc_timeout(state.work_deadline) else { return false };
-        t
-    };
+    let open_timeout = if is_open { OPEN_ALREADY_UNLOCKED_TIMEOUT } else { PROMPT_TIMEOUT };
     let handle = match conn.call::<(&str, i64, &str), i32>(
         Some(owner), daemon.path, Some(KWALLET_IFACE), "open",
         &(wallet.as_str(), 0i64, KWALLET_APP_ID), open_timeout,
     ) {
         Ok(h) if h > 0 => h,
-        Ok(_) | Err(Error::TimedOut) if allow_ui && !is_open => return true,
+        Ok(_) | Err(Error::TimedOut) if !is_open => return true,
         _ => return false,
     };
     let _handle_guard = KWalletHandleGuard {

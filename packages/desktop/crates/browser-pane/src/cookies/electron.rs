@@ -10,9 +10,10 @@
 //!   `kSecUseAuthenticationUI = kSecUseAuthenticationUIFail` so macOS never presents a dialog.
 //! - Windows unwraps `<electron_userData>/Local State` `os_crypt.encrypted_key` in-process via
 //!   DPAPI `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`.
-//! - Linux combines `peanuts` (`v10`) with non-unlocking in-process D-Bus lookups across
+//! - Linux combines `peanuts` (`v10`) with non-interactive in-process D-Bus lookups across
 //!   KDE Wallet (`kwalletd6`/`kwalletd5`) and Secret Service (`org.freedesktop.secrets`) under a
-//!   shared 2 s budget (never activating dormant daemons, unlocking, or spawning `secret-tool`) (`v11`).
+//!   shared 2 s budget (never activating dormant daemons, calling `Unlock` or `KWallet.open`, or
+//!   spawning `secret-tool`) (`v11`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,10 +79,15 @@ pub enum SilentElectronRead {
     Failed(ImportFailure),
 }
 
+/// True when `(host, name)` identifies OpenCode's internal startup persistence probe cookie.
+pub(super) fn is_probe_cookie_row(host: &str, name: &str) -> bool {
+    host.trim_start_matches('.').eq_ignore_ascii_case(PROBE_COOKIE_HOST)
+        && name == PROBE_COOKIE_NAME
+}
+
 /// True when `cookie` is OpenCode's internal startup persistence probe cookie.
 pub(super) fn is_probe_cookie(cookie: &WireCookie) -> bool {
-    cookie.host.trim_start_matches('.').eq_ignore_ascii_case(PROBE_COOKIE_HOST)
-        && cookie.name == PROBE_COOKIE_NAME
+    is_probe_cookie_row(&cookie.host, &cookie.name)
 }
 
 fn is_regular_file_nofollow(path: &Path) -> bool {
