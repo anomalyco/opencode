@@ -31,8 +31,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(pgo_generate)");
     println!("cargo:rustc-check-cfg=cfg(disk_builtins)");
     println!("cargo:rustc-check-cfg=cfg(rune_wasm_split)");
-    // A packaged macOS app carries its fonts, sounds, and built-in plugin catalogs (keeping English
-    // embedded as fallback) as files in its bundle (`system::bundle`): `build-app.sh` sets the
+    // A packaged macOS app carries its fonts, sounds, fixture, plugin types, and built-in plugin
+    // catalogs (English stays embedded) in its bundle (`system::bundle`): `build-app.sh` sets the
     // variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1` only externalizes
     // non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts stay
     // demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor
@@ -154,9 +154,6 @@ pub static HOST_CHUNKS: &[(&str, &[u8])] = &[];
 pub static CATALOG_SIZES: &[(&str, usize)] = &[];
 #[allow(dead_code)]
 pub static PSBC_PACKS: &[(&str, &str)] = &[];
-#[cfg(not(target_arch = \"wasm32\"))]
-#[allow(dead_code)]
-pub static TSCONFIG: &str = \"\";
 ";
     let path = out.join("js_builtins.rs");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(STUB) {

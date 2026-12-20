@@ -484,14 +484,6 @@ fn embed_js_plugins(
     } else {
         code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
         code.push_str("#[allow(dead_code)]\npub static PSBC_PACKS: &[(&str, &str)] = &[];\n");
-        let tsconfig = root.join("tsconfig.json");
-        println!("cargo:rerun-if-changed={}", tsconfig.display());
-        writeln!(
-            code,
-            "#[cfg(not(target_arch = \"wasm32\"))]\n#[allow(dead_code)]\npub static TSCONFIG: &str = include_str!({:?});",
-            tsconfig.display().to_string()
-        )
-        .ok();
     }
     write_if_changed(&out.join("js_builtins.rs"), code.as_bytes());
 
