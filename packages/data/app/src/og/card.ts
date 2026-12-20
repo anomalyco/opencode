@@ -1,11 +1,12 @@
-// The Open Graph card for model and lab pages, as a Satori element tree. Satori takes React-shaped elements; el()
-// builds them as plain objects so Solid's JSX transform never sees them.
+// The Open Graph card for model, lab and comparison pages, as a Satori element tree. Satori takes React-shaped
+// elements; el() builds them as plain objects so Solid's JSX transform never sees them.
 //
 // The design is option A ("Headline"): the lab, the name set large, and one or two numbers on the banner's dot
 // grid. Swapping the design means replacing modelCard() and labCard(); OgCard already carries the daily token series
-// a chart design needs.
+// a chart design needs. A comparison sets both names smaller under the same header and puts the two models' numbers
+// head to head as mirrored bars.
 
-import { formatTokens } from "../lib/format"
+import { formatPrice, formatTokens } from "../lib/format"
 
 export const width = 1200
 export const height = 630
@@ -38,12 +39,29 @@ export type OgCard =
       days: OgDay[]
       updatedAt: string | null
     }
+  | {
+      kind: "compare"
+      path: string
+      models: [OgCompareModel, OgCompareModel]
+      updatedAt: string | null
+    }
+
+export type OgCompareModel = {
+  name: string
+  lab: { name: string; icon: string | null } | null
+  rank: number | null
+  tokens: number
+  // USD per million tokens; null when the catalog has no price.
+  input: number | null
+  output: number | null
+}
 
 export type OgDay = { date: string; tokens: number }
 
 export type SatoriElement = { type: string; props: Record<string, unknown> }
 
 export function ogCardElement(card: OgCard, sprite: string) {
+  if (card.kind === "compare") return compareCard(card, sprite)
   return card.kind === "model" ? modelCard(card, sprite) : labCard(card, sprite)
 }
 
@@ -84,6 +102,122 @@ function labCard(card: Extract<OgCard, { kind: "lab" }>, sprite: string) {
   )
 }
 
+// The two names between their labs' avatars, then rank, tokens and prices as mirrored bars, each shown when both
+// models have it. A bar's length is its model's share of the better value, so the better model's bar is full.
+function compareCard(card: Extract<OgCard, { kind: "compare" }>, sprite: string) {
+  const [first, second] = card.models
+  const size = Math.min(compareNameSize(first.name), compareNameSize(second.name))
+  const ranked = first.rank !== null && second.rank !== null && first.tokens > 0 && second.tokens > 0
+  const priced = (key: "input" | "output") => first[key] !== null && second[key] !== null
+  return frame(
+    row(el("div", { fontSize: 28, color: colors.faint, letterSpacing: 2 }, "COMPARE"), brand()),
+    el(
+      "div",
+      { display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: compareNameGap },
+      compareName(first, size, colors.first, "left", sprite),
+      compareName(second, size, colors.second, "right", sprite),
+    ),
+    el(
+      "div",
+      { display: "flex", flexDirection: "column", flexGrow: 1, justifyContent: "flex-end", gap: 6 },
+      ...(ranked ? [compareRow("RANK", first.rank!, second.rank!, (value) => `#${value}`, "lower")] : []),
+      ...(first.tokens > 0 || second.tokens > 0
+        ? [compareRow("TOKENS", first.tokens, second.tokens, formatTokens, "higher")]
+        : []),
+      ...(priced("input") ? [compareRow("INPUT", first.input!, second.input!, formatUnitPrice, "lower")] : []),
+      ...(priced("output") ? [compareRow("OUTPUT", first.output!, second.output!, formatUnitPrice, "lower")] : []),
+    ),
+  )
+}
+
+// The names' row starts as far below the header as the model card's title does.
+const compareNameGap = 77
+const compareNameWidth = 412
+const compareBarWidth = 280
+
+// Both names set at the size the longer one needs: one line up to 40px, or two at up to 28px.
+function compareNameSize(text: string) {
+  const one = fitSize(text, compareNameWidth, 40, 1, 0)
+  return one >= 30 ? one : fitSize(text, compareNameWidth, 28, 2, 20)
+}
+
+function compareName(model: OgCompareModel, size: number, color: string, side: "left" | "right", sprite: string) {
+  const avatar = model.lab?.icon
+    ? labAvatar(sprite, model.lab.icon, color)
+    : el("div", { display: "flex", width: 48, height: 48, backgroundColor: color, flexShrink: 0 })
+  const name = el(
+    "div",
+    {
+      fontSize: size,
+      lineHeight: 1.08,
+      letterSpacing: -size * 0.02,
+      maxWidth: compareNameWidth,
+      textAlign: side,
+    },
+    model.name,
+  )
+  return el(
+    "div",
+    {
+      display: "flex",
+      alignItems: "center",
+      gap: 20,
+      width: (width - pad * 2) / 2 - 20,
+      justifyContent: side === "left" ? "flex-start" : "flex-end",
+    },
+    ...(side === "left" ? [avatar, name] : [name, avatar]),
+  )
+}
+
+function compareRow(
+  label: string,
+  first: number,
+  second: number,
+  format: (value: number) => string,
+  better: "higher" | "lower",
+) {
+  const bar = (value: number, color: string, side: "left" | "right") =>
+    el(
+      "div",
+      { display: "flex", width: compareBarWidth, justifyContent: side === "left" ? "flex-end" : "flex-start" },
+      el("div", {
+        display: "flex",
+        width: Math.max(6, Math.round(barShare(value, first, second, better) * compareBarWidth)),
+        height: 14,
+        backgroundColor: color,
+      }),
+    )
+  return el(
+    "div",
+    { display: "flex", alignItems: "center", justifyContent: "space-between", height: 46 },
+    el("div", { display: "flex", width: 150, fontSize: 36, letterSpacing: -1 }, format(first)),
+    bar(first, colors.first, "left"),
+    el("div", { display: "flex", width: 140, justifyContent: "center", fontSize: 22, color: colors.faint }, label),
+    bar(second, colors.second, "right"),
+    el(
+      "div",
+      { display: "flex", width: 150, justifyContent: "flex-end", fontSize: 36, letterSpacing: -1 },
+      format(second),
+    ),
+  )
+}
+
+// A value's share of the better of the two: 1 for the better one. A free model's $0 is the best price there is.
+export function barShare(value: number, first: number, second: number, better: "higher" | "lower") {
+  if (better === "higher") {
+    const best = Math.max(first, second)
+    return best > 0 ? value / best : 0
+  }
+  const best = Math.min(first, second)
+  if (value === best) return 1
+  return best > 0 ? best / value : 0
+}
+
+// Whole dollars without cents: $4, $0.15, $2.50.
+function formatUnitPrice(value: number) {
+  return Number.isInteger(value) ? `$${value}` : formatPrice(value)
+}
+
 // The Data site's dark palette (src/routes/index.css, [data-stats-theme="dark"]).
 const colors = {
   background: "#161616",
@@ -91,6 +225,9 @@ const colors = {
   faint: "#a3a3a3",
   accent: "#8190ff",
   dot: "#292929",
+  // The two models of a comparison, as the comparison page's radar colours them (src/share/card.ts).
+  first: "#6b8fff",
+  second: "#3fbf7f",
 }
 const pad = 80
 
@@ -161,8 +298,9 @@ function brand() {
   )
 }
 
-// The lab avatar from the lab and model page heroes: the lab's icon in white on the accent square.
-function labAvatar(sprite: string, icon: string) {
+// The lab avatar from the lab and model page heroes: the lab's icon in white on the accent square, or on a comparison
+// model's colour.
+function labAvatar(sprite: string, icon: string, background: string = colors.accent) {
   const size = 48
   const inner = size * (42 / 64)
   return el(
@@ -173,7 +311,7 @@ function labAvatar(sprite: string, icon: string) {
       justifyContent: "center",
       width: size,
       height: size,
-      backgroundColor: colors.accent,
+      backgroundColor: background,
       flexShrink: 0,
     },
     img(inner, inner, iconSvg(sprite, icon, colors.text)),
