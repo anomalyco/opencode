@@ -49,7 +49,8 @@
 #     the resolved PGO mode unchanged.
 #   - `OPENCODE_RUNE_SHARE_GENERICS=0`: disable `-Zshare-generics=yes` (normally enabled on
 #     non-fat-LTO, non-incremental units via `apps/desktop/scripts/rustc-share-generics.rs`
-#     when neither `RUSTC_WRAPPER` nor `CARGO_BUILD_RUSTC_WRAPPER` is set).
+#     when none of `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`,
+#     or `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` is set).
 param(
     [string] $Target = '',
     [string] $Cargo = 'cargo',
@@ -349,7 +350,11 @@ try {
         if ($symbols) { '-Cdebuginfo=line-tables-only'; '-Cstrip=none' }
     )
     if ($flags) { [Environment]::SetEnvironmentVariable($name, (@($before) + $flags | Where-Object { $_ }) -join ' ') }
-    if ([string]::IsNullOrEmpty($prevRustcWrapper) -and [string]::IsNullOrEmpty($env:CARGO_BUILD_RUSTC_WRAPPER) -and $env:OPENCODE_RUNE_SHARE_GENERICS -ne '0') {
+    if ([string]::IsNullOrEmpty($prevRustcWrapper) -and
+        [string]::IsNullOrEmpty($env:CARGO_BUILD_RUSTC_WRAPPER) -and
+        [string]::IsNullOrEmpty($env:RUSTC_WORKSPACE_WRAPPER) -and
+        [string]::IsNullOrEmpty($env:CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER) -and
+        $env:OPENCODE_RUNE_SHARE_GENERICS -ne '0') {
         # Enable `-Zshare-generics=yes` on non-fat-LTO, non-incremental units through a tiny
         # native wrapper (CreateProcessW avoids cmd.exe's 8,191-char limit and keeps
         # RUSTC_BOOTSTRAP=1 scoped strictly to those child rustc invocations, never to
@@ -370,14 +375,17 @@ try {
         if ($needWrapperBuild) {
             New-Item -ItemType Directory -Force -Path $wrapperDir | Out-Null
             $wrapperTmp = Join-Path $wrapperDir "rustc-share-generics-$PID.exe"
+            $wrapperTmpPdb = [IO.Path]::ChangeExtension($wrapperTmp, '.pdb')
             try {
-                & rustc --edition 2021 -C opt-level=2 --crate-name rustc_share_generics -o $wrapperTmp $wrapperSrc
+                & rustc --edition 2021 -C opt-level=2 -C debuginfo=0 --crate-name rustc_share_generics -o $wrapperTmp $wrapperSrc
                 if ($LASTEXITCODE -ne 0) { throw "compiling $wrapperSrc failed" }
                 Move-Item -LiteralPath $wrapperTmp -Destination $wrapperExe -Force
                 Set-Content -LiteralPath $wrapperStamp -Value $rustcVersionText -NoNewline -Encoding ASCII
             } finally {
-                if (Test-Path -LiteralPath $wrapperTmp -PathType Leaf) {
-                    Remove-Item -LiteralPath $wrapperTmp -Force -ErrorAction SilentlyContinue
+                foreach ($tmp in @($wrapperTmp, $wrapperTmpPdb)) {
+                    if (Test-Path -LiteralPath $tmp -PathType Leaf) {
+                        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                    }
                 }
             }
         }

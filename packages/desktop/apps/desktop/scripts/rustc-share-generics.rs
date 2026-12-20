@@ -13,7 +13,8 @@
 //! process when `-Zshare-generics=yes` is injected, never for build-script compiler probes or
 //! `--print` / `--version` queries.
 //!
-//! Opt-out: `OPENCODE_RUNE_SHARE_GENERICS=0`.
+//! Opt-out: `OPENCODE_RUNE_SHARE_GENERICS=0`. Also passes through when
+//! `RUSTC_WORKSPACE_WRAPPER` or `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` is non-empty.
 
 #![forbid(unsafe_code)]
 
@@ -130,6 +131,14 @@ fn inspect_str(arg: &str, allow_argfile: bool, pending: &mut Pending, state: &mu
     if state.end_of_options {
         return;
     }
+    // Expand top-level `@response` files before consuming pending option values so
+    // forms such as `-C @flags` inspect the expanded argument (no nested `@`).
+    if let Some(path) = arg.strip_prefix('@') {
+        if allow_argfile && !path.is_empty() {
+            inspect_argfile(path, pending, state);
+            return;
+        }
+    }
     let prev = *pending;
     *pending = Pending::None;
     match prev {
@@ -149,18 +158,11 @@ fn inspect_str(arg: &str, allow_argfile: bool, pending: &mut Pending, state: &mu
         Pending::None => {}
     }
 
-    if let Some(path) = arg.strip_prefix('@') {
-        if allow_argfile && !path.is_empty() {
-            inspect_argfile(path, pending, state);
-            return;
-        }
-    }
-
     if arg == "--" {
         state.end_of_options = true;
-    } else if arg == "-C" {
+    } else if arg == "-C" || arg == "--codegen" {
         *pending = Pending::Codegen;
-    } else if let Some(val) = arg.strip_prefix("-C") {
+    } else if let Some(val) = arg.strip_prefix("-C").or_else(|| arg.strip_prefix("--codegen=")) {
         inspect_codegen(val, state);
     } else if arg == "-Z" {
         *pending = Pending::Unstable;
@@ -188,11 +190,7 @@ fn inspect_args(args: &[OsString]) -> bool {
             Some(text) => inspect_str(text, true, &mut pending, &mut state),
             None => {
                 let bytes = arg.as_encoded_bytes();
-                if matches!(pending, Pending::None)
-                    && !state.end_of_options
-                    && bytes.starts_with(b"@")
-                    && bytes.len() > 1
-                {
+                if !state.end_of_options && bytes.starts_with(b"@") && bytes.len() > 1 {
                     state.unreadable_argfile = true;
                 }
                 pending = Pending::None;
@@ -202,6 +200,13 @@ fn inspect_args(args: &[OsString]) -> bool {
     state.should_inject()
 }
 
+fn env_non_empty(name: &str) -> bool {
+    match env::var_os(name) {
+        Some(val) => !val.is_empty(),
+        None => false,
+    }
+}
+
 fn main() {
     let mut args_iter = env::args_os().skip(1);
     let Some(rustc) = args_iter.next() else {
@@ -209,7 +214,9 @@ fn main() {
         process::exit(2);
     };
     let args: Vec<OsString> = args_iter.collect();
-    let disabled = env::var_os("OPENCODE_RUNE_SHARE_GENERICS").as_deref() == Some(OsStr::new("0"));
+    let disabled = env::var_os("OPENCODE_RUNE_SHARE_GENERICS").as_deref() == Some(OsStr::new("0"))
+        || env_non_empty("RUSTC_WORKSPACE_WRAPPER")
+        || env_non_empty("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER");
     let should_inject = !disabled && inspect_args(&args);
 
     let mut cmd = Command::new(&rustc);
