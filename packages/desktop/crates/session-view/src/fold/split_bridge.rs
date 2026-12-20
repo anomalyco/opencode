@@ -264,7 +264,7 @@ fn strip_quote_prefix(mut line: &str, max_depth: usize) -> (usize, &str) {
             break;
         };
         depth = depth.saturating_add(1);
-        line = after;
+        line = after.strip_prefix([' ', '\t']).unwrap_or(after);
     }
     (depth, line)
 }
@@ -276,13 +276,51 @@ fn leading_indent_cols(line: &str) -> usize {
         .sum()
 }
 
-fn is_list_item(line: &str) -> bool {
-    let rest = line.trim_start_matches([' ', '\t']);
-    if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
-        return true;
+fn strip_list_marker(s: &str) -> Option<&str> {
+    let after = s.strip_prefix(['-', '*', '+']).and_then(|r| r.strip_prefix([' ', '\t']));
+    if after.is_some() {
+        return after;
     }
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0 && matches!(rest.as_bytes().get(digits).copied(), Some(b'.' | b')'))
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    s.get(digits..)
+        .and_then(|r| r.strip_prefix(['.', ')']))
+        .and_then(|r| r.strip_prefix([' ', '\t']))
+}
+
+fn strip_container_prefixes(mut line: &str, in_list_ctx: bool) -> (&str, f32, usize, bool) {
+    let mut indent_x = 0.0f32;
+    let mut quote_depth = 0usize;
+    let mut list_depth = 0usize;
+    loop {
+        let indent = leading_indent_cols(line);
+        let allow_deep = in_list_ctx || list_depth > 0;
+        if indent >= 4 && !allow_deep {
+            break;
+        }
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if let Some(after) = trimmed.strip_prefix('>') {
+            quote_depth = quote_depth.saturating_add(1);
+            indent_x += QUOTE_INDENT_X;
+            line = after.strip_prefix([' ', '\t']).unwrap_or(after);
+            continue;
+        }
+        if let Some(after) = strip_list_marker(trimmed) {
+            let step = if list_depth == 0 {
+                LIST_INDENT_X + ((indent / 2) as f32) * LIST_NESTED_INDENT_X
+            } else {
+                LIST_NESTED_INDENT_X
+            };
+            list_depth = list_depth.saturating_add(1);
+            indent_x += step;
+            line = after;
+            continue;
+        }
+        break;
+    }
+    (line, indent_x, quote_depth, list_depth > 0)
 }
 
 fn is_fence(line: &str) -> bool {
@@ -329,43 +367,59 @@ fn estimate_markdown_lines(trimmed: &str, width: f32) -> usize {
     let code_cell_w = cell_w.max(CODE_CELL_W);
     let mut est = 0usize;
     let mut in_fence = false;
+    let mut in_list_ctx = false;
     let mut fence_quote_depth = 0usize;
     let mut fence_indent_x = 0.0f32;
     for line in trimmed.split('\n') {
-        let max_q = if in_fence { fence_quote_depth } else { usize::MAX };
-        let (quote_depth, rest) = strip_quote_prefix(line, max_q);
-        let quote_indent_x = (quote_depth as f32) * QUOTE_INDENT_X;
+        if in_fence {
+            let (quote_depth, rest) = strip_quote_prefix(line, fence_quote_depth);
+            let quote_indent_x = (quote_depth as f32) * QUOTE_INDENT_X;
+            if quote_depth == fence_quote_depth && is_fence(rest) {
+                in_fence = false;
+                est = est.saturating_add(2);
+            } else {
+                let inner_w = width - fence_indent_x.max(quote_indent_x) - CODE_BLOCK_PAD_X;
+                let cpl = cols_for_width(inner_w, code_cell_w);
+                let cap = cpl.saturating_mul(OVER.saturating_add(1));
+                est = est.saturating_add(line_units(rest, cap).div_ceil(cpl).max(1));
+            }
+            if est > OVER {
+                return est;
+            }
+            continue;
+        }
+        let (rest, container_indent_x, quote_depth, saw_list) =
+            strip_container_prefixes(line, in_list_ctx);
         let indent_cols = leading_indent_cols(rest);
-        if is_fence(rest) {
-            in_fence = !in_fence;
+        let is_blank = rest.trim().is_empty();
+        let can_fence = in_list_ctx || saw_list || indent_cols < 4;
+        if can_fence && is_fence(rest) {
+            in_fence = true;
+            in_list_ctx = saw_list || in_list_ctx;
             fence_quote_depth = quote_depth;
-            fence_indent_x = quote_indent_x + ((indent_cols / 2) as f32) * LIST_NESTED_INDENT_X;
+            let extra_list_x = ((indent_cols / 2) as f32) * LIST_NESTED_INDENT_X;
+            let base_indent_x = if saw_list {
+                container_indent_x.max(LIST_INDENT_X)
+            } else {
+                container_indent_x
+            };
+            fence_indent_x = base_indent_x + extra_list_x;
             est = est.saturating_add(2);
-        } else if in_fence {
-            let inner_w = width - fence_indent_x.max(quote_indent_x) - CODE_BLOCK_PAD_X;
-            let cpl = cols_for_width(inner_w, code_cell_w);
-            let cap = cpl.saturating_mul(OVER.saturating_add(1));
-            est = est.saturating_add(line_units(rest, cap).div_ceil(cpl).max(1));
-        } else if rest.trim().is_empty() {
+        } else if is_blank {
+            in_list_ctx = in_list_ctx && quote_depth == 0;
             est = est.saturating_add(1);
         } else {
-            let list = is_list_item(rest);
-            let indented_code = !list && indent_cols >= 4;
-            let list_indent_x = if list {
-                LIST_INDENT_X + ((indent_cols / 2) as f32) * LIST_NESTED_INDENT_X
-            } else if indented_code {
-                CODE_BLOCK_PAD_X
-            } else {
-                0.0
-            };
+            in_list_ctx = saw_list || (in_list_ctx && indent_cols >= 2);
+            let indented_code = indent_cols >= 4;
+            let extra_pad_x = if indented_code { CODE_BLOCK_PAD_X } else { 0.0 };
             let line_cell_w = if indented_code { code_cell_w } else { cell_w };
-            let cpl = cols_for_width(width - quote_indent_x - list_indent_x, line_cell_w);
+            let cpl = cols_for_width(width - container_indent_x - extra_pad_x, line_cell_w);
             let cap = cpl.saturating_mul(OVER.saturating_add(1));
             let content = if indented_code { rest } else { rest.trim_start_matches([' ', '\t']) };
             let wrapped = line_units(content, cap).div_ceil(cpl).max(1);
             let add = if is_atx_heading(rest) || rest.contains('|') {
                 wrapped.saturating_mul(2)
-            } else if list || quote_depth > 0 {
+            } else if saw_list || quote_depth > 0 {
                 wrapped.saturating_add(1)
             } else {
                 wrapped
