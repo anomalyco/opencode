@@ -274,6 +274,23 @@ it.effect("rewrites plan errors and allowances into Google's copy, and keeps per
     expect(plan.status).toBe(402)
     expect(plan.body).toContain("Upgrade to Google AI Ultra at https://ai.dev/ultra")
 
+    // Account verification is not a plan problem: point to Google's verification page instead.
+    const verify = yield* respond(
+      Response.json(
+        {
+          error: {
+            message:
+              "Your account must be verified before it can continue using the Gemini API. Verify your account at https://aistudio.google.com/verify-account. Learn more at https://aistudio.google.com/docs/verification#verify-account.",
+            code: "permission_denied",
+          },
+        },
+        { status: 403 },
+      ),
+    )
+    expect(verify.status).toBe(402)
+    expect(verify.body).toContain("https://aistudio.google.com/verify-account")
+    expect(verify.body).not.toContain("ai.dev/ultra")
+
     // The monthly allowance is shared by every model: no retry, no model switch, no upgrade link.
     const monthly = yield* respond(
       Response.json(
