@@ -42,10 +42,35 @@ pub fn try_block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
 /// waker (zero per-call heap allocation on the non-reentrant fast path).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
+    // Acquire `restore` before `fut` is pinned in the inner block so `fut` drops (including on
+    // unwind) before `Restore` returns the waker to `SIGNAL`.
+    let restore = native_signal::block_on_enter();
+    let mut out = None;
+    {
+        let mut fut = std::pin::pin!(fut);
+        let poll = std::pin::pin!(std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
+            Poll::Ready(value) => {
+                out = Some(value);
+                Poll::Ready(())
+            }
+            Poll::Pending => Poll::Pending,
+        }));
+        native_signal::block_on_dyn(&restore, poll);
+    }
+    let Some(value) = out else {
+        unreachable!("block_on_dyn completed without output");
+    };
+    value
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native_signal {
     use std::cell::Cell;
+    use std::future::Future;
+    use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::task::Wake;
+    use std::task::{Context, Poll, Wake, Waker};
     use std::thread::Thread;
 
     struct ThreadSignal {
@@ -64,48 +89,52 @@ pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
         }
     }
 
-    type Cached = (Arc<ThreadSignal>, std::task::Waker);
+    type Cached = (Arc<ThreadSignal>, Waker);
 
     thread_local! {
         static SIGNAL: Cell<Option<Cached>> = const { Cell::new(None) };
     }
 
-    struct Restore(Option<Cached>);
+    #[must_use]
+    pub(super) struct Restore(Option<Cached>);
 
     impl Drop for Restore {
+        #[inline(never)]
         fn drop(&mut self) {
             if let Some(entry) = self.0.take() {
-                SIGNAL
-                    .try_with(|cell| {
-                        drop(cell.replace(Some(entry)));
-                    })
-                    .ok();
+                SIGNAL.try_with(|cell| drop(cell.replace(Some(entry)))).ok();
             }
         }
     }
 
-    let cached = SIGNAL.try_with(Cell::take).ok().flatten().unwrap_or_else(|| {
-        let signal = Arc::new(ThreadSignal {
-            thread: std::thread::current(),
-            notified: AtomicBool::new(false),
+    #[inline(never)]
+    pub(super) fn block_on_enter() -> Restore {
+        let cached = SIGNAL.try_with(Cell::take).ok().flatten().unwrap_or_else(|| {
+            let signal = Arc::new(ThreadSignal {
+                thread: std::thread::current(),
+                notified: AtomicBool::new(false),
+            });
+            let waker = Waker::from(Arc::clone(&signal));
+            (signal, waker)
         });
-        let waker = std::task::Waker::from(Arc::clone(&signal));
-        (signal, waker)
-    });
-    let guard = Restore(Some(cached));
-    let Some((signal, waker)) = guard.0.as_ref() else {
-        unreachable!("Restore initialized with Some");
-    };
-    // Clear any stale notification once with Acquire ordering before entering the poll loop.
-    let _ = signal.notified.swap(false, Ordering::Acquire);
-    let mut cx = Context::from_waker(waker);
-    let mut fut = std::pin::pin!(fut);
-    loop {
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(out) => return out,
-            Poll::Pending => {
-                while !signal.notified.swap(false, Ordering::Acquire) {
-                    std::thread::park();
+        Restore(Some(cached))
+    }
+
+    #[inline(never)]
+    pub(super) fn block_on_dyn(guard: &Restore, mut fut: Pin<&mut dyn Future<Output = ()>>) {
+        let Some((signal, waker)) = guard.0.as_ref() else {
+            unreachable!("Restore initialized with Some");
+        };
+        // Clear any stale notification once with Acquire ordering before entering the poll loop.
+        signal.notified.swap(false, Ordering::Acquire);
+        let mut cx = Context::from_waker(waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(()) => return,
+                Poll::Pending => {
+                    while !signal.notified.swap(false, Ordering::Acquire) {
+                        std::thread::park();
+                    }
                 }
             }
         }

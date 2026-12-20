@@ -5,7 +5,10 @@
 //! file's bytes. Anything else is a [`WireError`] that says what answered instead.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::{ErrorKind, Read};
+mod native;
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::ErrorKind;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +17,9 @@ use rune_core::time::Instant;
 use serde_json::Value;
 
 use super::Server;
-use crate::wire_error::{WireError, WireKind, explanation, is_json, parse_retry_after, transport};
+#[cfg(target_arch = "wasm32")]
+use crate::wire_error::transport;
+use crate::wire_error::{WireError, WireKind, explanation, is_json, parse_retry_after};
 
 /// Response body kept owned until shared by `EtagCache` or a single-flight follower. Uses
 /// `Arc<Vec<u8>>` so promoting a large buffer moves the header without copying its payload.
@@ -118,6 +123,15 @@ fn is_stale_socket_error(err: &ureq::Error) -> bool {
 pub(crate) fn call_idempotent(
     timeout: Option<Duration>,
     mut build: impl FnMut() -> ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    call_idempotent_dyn(timeout, &mut build)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn call_idempotent_dyn(
+    timeout: Option<Duration>,
+    build: &mut dyn FnMut() -> ureq::RequestBuilder<ureq::typestate::WithoutBody>,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let deadline = timeout.map(|t| Instant::now() + t);
     match build().call() {
@@ -235,96 +249,33 @@ impl Server {
 
     /// One request: `body` sent as JSON when there is one, `timeout` for the whole exchange.
     pub(crate) async fn exchange(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> Result<Answer, WireError> {
-        self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path)).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.exchange_with_limit_sync(method, path, body, timeout, headers, inline_limit(path))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path)).await
+        }
     }
 
     pub(crate) async fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
-        let url = self.endpoint_url(path);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if method == "GET" && body.is_none() && let Some(req_key) = super::flight::RequestKey::build(&url, headers, self.auth.as_deref()) {
-                return self.exchange_get_singleflight(path, &url, timeout, headers, limit, req_key).await;
-            }
-            let is_write = !matches!(method, "GET" | "HEAD");
-            if is_write {
-                self.transport.flight.bump_generation();
-            }
-            let result = self.exchange_once(method, path, &url, body, timeout, headers, limit, None).await;
-            if is_write {
-                self.transport.flight.bump_generation();
-            }
-            return result;
+            self.exchange_with_limit_sync(method, path, body, timeout, headers, limit)
         }
         #[cfg(target_arch = "wasm32")]
-        self.exchange_once(method, path, &url, body, timeout, headers, limit).await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn exchange_get_singleflight(&self, path: &str, url: &str, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, req_key: super::flight::RequestKey) -> Result<Answer, WireError> {
-        let started = Instant::now();
-        let cache_key = super::etag_cache::is_cacheable_path(path).then(|| req_key.clone());
-        let key = super::flight::FlightKey::from_request(req_key, limit);
-        match self.transport.flight.enter(key) {
-            super::flight::Enter::Lead(guard) => {
-                let mut result = self.exchange_get_cached(path, url, timeout, headers, limit, cache_key.as_ref()).await;
-                guard.finish(result.as_mut().ok().filter(|a| (200..300).contains(&a.status)));
-                result
-            }
-            super::flight::Enter::Wait(slot) => match slot.wait(timeout) {
-                super::flight::WaitOutcome::Answer(answer) => Ok(answer),
-                super::flight::WaitOutcome::TimedOut => Err(WireError::new("GET", path, WireKind::TimedOut)),
-                super::flight::WaitOutcome::Retry => {
-                    let remaining = timeout.map(|t| t.saturating_sub(started.elapsed()));
-                    if remaining == Some(Duration::ZERO) {
-                        return Err(WireError::new("GET", path, WireKind::TimedOut));
-                    }
-                    self.exchange_get_cached(path, url, remaining, headers, limit, cache_key.as_ref()).await
-                }
-            },
+        {
+            let url = self.endpoint_url(path);
+            self.exchange_once(method, path, &url, body, timeout, headers, limit).await
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn exchange_get_cached(&self, path: &str, url: &str, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, cache_key: Option<&super::flight::RequestKey>) -> Result<Answer, WireError> {
-        let started = Instant::now();
-        let cached_etag = cache_key.and_then(|k| self.transport.etag.etag_for(k, limit));
-        let answer = if let Some(ref etag) = cached_etag {
-            let mut extra = Vec::with_capacity(headers.len() + 1);
-            extra.extend_from_slice(headers);
-            extra.push(("If-None-Match", etag.as_str()));
-            self.exchange_once("GET", path, url, None, timeout, &extra, limit, cache_key.map(|k| (k, Some(etag.as_str())))).await?
-        } else {
-            self.exchange_once("GET", path, url, None, timeout, headers, limit, cache_key.map(|k| (k, None))).await?
-        };
-        if answer.status == 304 && cached_etag.is_some() {
-            let remaining = timeout.map(|t| t.saturating_sub(started.elapsed()));
-            if remaining == Some(Duration::ZERO) {
-                return Err(WireError::new("GET", path, WireKind::TimedOut));
-            }
-            return self.exchange_once("GET", path, url, None, remaining, headers, limit, cache_key.map(|k| (k, None))).await;
-        }
-        Ok(answer)
-    }
-
+    #[cfg(target_arch = "wasm32")]
     #[allow(clippy::too_many_arguments)]
-    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, #[cfg(not(target_arch = "wasm32"))] cache: Option<(&super::flight::RequestKey, Option<&str>)>) -> Result<Answer, WireError> {
+    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
         let fail = |kind| WireError::new(method, path, kind);
         let a = self.agent();
-        #[cfg(not(target_arch = "wasm32"))]
-        let sent = match (method, body) {
-            ("GET", _) => call_idempotent(timeout, || {
-                self.dress_with_limit(a.get(url), headers, timeout, limit)
-            }),
-            ("HEAD", _) => call_idempotent(timeout, || {
-                self.dress_with_limit(a.head(url), headers, timeout, limit)
-            }),
-            ("DELETE", None) => self.dress_write(a.delete(url), headers, timeout).call(),
-            ("DELETE", Some(b)) => self.dress_write(a.delete(url).force_send_body(), headers, timeout).header("Content-Type", "application/json").send(b),
-            ("PATCH", b) => self.dress_write(a.patch(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
-            ("PUT", b) => self.dress_write(a.put(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
-            (_, b) => self.dress_write(a.post(url), headers, timeout).header("Content-Type", "application/json").send(b.unwrap_or(&b"{}"[..])),
-        };
-        #[cfg(target_arch = "wasm32")]
         let sent = match (method, body) {
             ("GET", _) => self.dress_with_limit(a.get(url), headers, timeout, limit).call_async().await,
             ("HEAD", _) => self.dress_with_limit(a.head(url), headers, timeout, limit).call_async().await,
@@ -334,54 +285,23 @@ impl Server {
             ("PUT", b) => self.dress_with_limit(a.put(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
             (_, b) => self.dress_with_limit(a.post(url), headers, timeout, limit).header("Content-Type", "application/json").send_async(b.unwrap_or(&b"{}"[..])).await,
         };
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut resp = sent.map_err(|e| fail(transport(e)))?;
         let first_byte = Instant::now();
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (status, content_type, location) = (resp.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
-        #[cfg(target_arch = "wasm32")]
         let www_authenticate = matches!(status, 401 | 403)
             .then(|| header("www-authenticate"))
             .flatten();
         let retry_after = Answer::parse_retry_after(resp.headers());
-        #[cfg(not(target_arch = "wasm32"))]
-        let resp_etag = (cache.is_some() && matches!(status, 200 | 304)).then(|| header("etag")).flatten();
-        #[cfg(not(target_arch = "wasm32"))]
-        let no_store = cache.is_some()
-            && resp.headers().get_all("cache-control").iter().filter_map(|v| v.to_str().ok()).any(super::etag_cache::has_no_store);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((key, sent_etag)) = cache {
-            if no_store {
-                self.transport.etag.remove(key);
-                if status == 304 && sent_etag.is_some() {
-                    return Ok(Answer { status: 304, content_type, location, body: AnswerBody::default(), first_byte });
-                }
-            } else if status == 304 && let Some(sent_etag) = sent_etag {
-                if let Some((cached_ct, cached_body)) = self.transport.etag.hydrate_if_matching(key, sent_etag, limit, resp_etag.as_deref()) {
-                    return Ok(Answer { status: 200, content_type: cached_ct, location: None, body: cached_body.into(), first_byte });
-                }
-                return Ok(Answer { status: 304, content_type, location, body: AnswerBody::default(), first_byte });
-            }
-        }
         // An error's body is only its explanation: a little of it is enough.
         let length = header("content-length").and_then(|s| s.parse::<u64>().ok());
         let has_content_encoding = header("content-encoding").is_some();
         let body = if method == "HEAD" {
             Vec::new()
         } else if status >= 300 {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let (mut bytes, _) = resp.into_body().into_parts();
-                bytes.truncate(64 << 10);
-                bytes
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let mut bytes = Vec::new();
-                // The status remains authoritative even if its explanation is oversized or cut short.
-                resp.body_mut().as_reader().take(64 << 10).read_to_end(&mut bytes).ok();
-                bytes
-            }
+            let (mut bytes, _) = resp.into_body().into_parts();
+            bytes.truncate(64 << 10);
+            bytes
         } else if is_message_route(path) && is_json(&content_type) {
             // An indefinite or large page may be a single enormous tool text string. Probe up to
             // the inline tool text budget first so giant text outputs still refuse early into
@@ -394,81 +314,38 @@ impl Server {
                 Some(n) if n > limit => 8 << 10,
                 _ => probe_budget,
             };
-            #[cfg(target_arch = "wasm32")]
+            // Move `ureq_web::Body`'s owned `Vec<u8>` directly without wrapping in `Cursor`
+            // and copying into a second doubling buffer (`-8-16 MB` Wasm peak on `/message`).
+            let (bytes, exceeded) = resp.into_body().into_parts();
+            let probe_len = usize::try_from(probe).unwrap_or(usize::MAX).min(bytes.len());
+            if (probe_len as u64 == probe || declared_large || exceeded.is_some())
+                && let Some(kind) = super::output_head::partial(&bytes[..probe_len])
+                && (declared_large || exceeded.is_some() || matches!(kind, WireKind::PartialOutput { at_least, .. } if at_least > 2 << 20))
             {
-                // Move `ureq_web::Body`'s owned `Vec<u8>` directly without wrapping in `Cursor`
-                // and copying into a second doubling buffer (`-8-16 MB` Wasm peak on `/message`).
-                let (bytes, exceeded) = resp.into_body().into_parts();
-                let probe_len = usize::try_from(probe).unwrap_or(usize::MAX).min(bytes.len());
-                if (probe_len as u64 == probe || declared_large || exceeded.is_some())
-                    && let Some(kind) = super::output_head::partial(&bytes[..probe_len])
-                    && (declared_large || exceeded.is_some() || matches!(kind, WireKind::PartialOutput { at_least, .. } if at_least > 2 << 20))
-                {
-                    return Err(fail(kind));
-                }
-                if declared_large {
-                    return Err(fail(WireKind::TooLarge { limit, length }));
-                }
-                if let Some(exceeded_limit) = exceeded {
-                    return Err(fail(
-                        super::output_head::partial(&bytes)
-                            .unwrap_or(WireKind::TooLarge { limit: exceeded_limit.min(limit), length }),
-                    ));
-                }
-                if bytes.len() as u64 > limit {
-                    return Err(fail(
-                        super::output_head::partial(&bytes)
-                            .unwrap_or(WireKind::TooLarge { limit, length: None }),
-                    ));
-                }
-                bytes
+                return Err(fail(kind));
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let mut reader = resp.body_mut().as_reader();
-                let reserve = if declared_large {
-                    8 << 10
-                } else {
-                    length.map_or(0, |n| usize::try_from(n.min(limit)).unwrap_or(0))
-                };
-                let mut bytes = Vec::with_capacity(reserve);
-                let read = |e| fail(crate::wire_error::read_failure(e));
-                (&mut reader).take(probe).read_to_end(&mut bytes).map_err(read)?;
-                if bytes.len() as u64 == probe && let Some(kind) = super::output_head::partial(&bytes)
-                    && (declared_large || matches!(kind, WireKind::PartialOutput { at_least, .. } if at_least > 2 << 20))
-                {
-                    return Err(fail(kind));
-                }
-                if declared_large {
-                    return Err(fail(WireKind::TooLarge { limit, length }));
-                }
-                if bytes.len() as u64 == probe {
-                    reader.take(limit + 1 - probe).read_to_end(&mut bytes).map_err(read)?;
-                    if bytes.len() as u64 > limit {
-                        return Err(fail(super::output_head::partial(&bytes).unwrap_or(WireKind::TooLarge { limit, length: None })));
-                    }
-                }
-                bytes
+            if declared_large {
+                return Err(fail(WireKind::TooLarge { limit, length }));
             }
+            if let Some(exceeded_limit) = exceeded {
+                return Err(fail(
+                    super::output_head::partial(&bytes)
+                        .unwrap_or(WireKind::TooLarge { limit: exceeded_limit.min(limit), length }),
+                ));
+            }
+            if bytes.len() as u64 > limit {
+                return Err(fail(
+                    super::output_head::partial(&bytes)
+                        .unwrap_or(WireKind::TooLarge { limit, length: None }),
+                ));
+            }
+            bytes
         } else {
             if length.is_some_and(|n| n > limit) {
                 return Err(fail(WireKind::TooLarge { limit, length }));
             }
-            // ureq 3.5's `with_config().limit` caps compressed wire bytes before decompression;
-            // bound the decoded reader on native so gzip responses cannot exceed `limit`.
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                net_trust::read_body_bytes_limited(resp.body_mut(), limit).map_err(|e| match e {
-                    net_trust::BodyReadError::TooLarge(limit) => fail(WireKind::TooLarge { limit, length: None }),
-                    net_trust::BodyReadError::Io(err) => fail(crate::wire_error::read_failure(err)),
-                })?
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
-            }
+            resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
         };
-        #[cfg(target_arch = "wasm32")]
         if matches!(status, 401 | 403)
             && super::web::handle_auth_response(
                 self,
@@ -498,18 +375,7 @@ impl Server {
                 first_byte,
             });
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let body = if status == 200 && !no_store && let Some((key, _)) = cache {
-            if is_json(&content_type) && let Some(ref tag) = resp_etag {
-                self.transport.etag.insert(key.clone(), tag, &content_type, body)
-            } else {
-                self.transport.etag.remove(key);
-                AnswerBody::Owned(body)
-            }
-        } else { AnswerBody::Owned(body) };
-        #[cfg(target_arch = "wasm32")]
-        let body = AnswerBody::Owned(body);
-        Ok(Answer { status, content_type, location, body, first_byte })
+        Ok(Answer { status, content_type, location, body: AnswerBody::Owned(body), first_byte })
     }
 
     /// Reads a session message page with optional `media:` ref negotiation (`explicit_open`) and
