@@ -25,6 +25,7 @@ use crate::palette::Pal;
 use crate::style::{ROW_GAP, UI};
 
 const ROW_H: f32 = 28.0;
+const CLASSIC_ROW_H: f32 = 16.0;
 const MAX_PLACEHOLDER_ITEMS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -185,7 +186,7 @@ impl DetailsSplitBridge {
         if let Some(h) = HOOKS.get() {
             return (h.notice_tile)(s, p, NoticeArgs { session, notice, row_key });
         }
-        unloaded_notice(p, "ar-nt-", session, notice, row_key)
+        unloaded_notice(p, "ar-nt-", session, notice, row_key, ROW_H)
     }
 
     pub(crate) fn activity_rows_notice_classic<S: TimelineHost>(
@@ -194,7 +195,7 @@ impl DetailsSplitBridge {
         if let Some(h) = HOOKS.get() {
             return (h.notice_classic)(s, p, NoticeArgs { session, notice, row_key });
         }
-        unloaded_notice(p, "ar-nc-", session, notice, row_key)
+        unloaded_notice(p, "ar-nc-", session, notice, row_key, CLASSIC_ROW_H)
     }
 }
 
@@ -244,10 +245,10 @@ fn recovery_button(p: &Pal, stale: bool) -> El {
     }
 }
 
-fn unloaded_face(p: &Pal, label: &'static str, state: ActivityRowsLoadState) -> El {
+fn unloaded_face(p: &Pal, label: &'static str, row_h: f32, state: ActivityRowsLoadState) -> El {
     let base = row()
         .w_full()
-        .h(ROW_H)
+        .min_h(row_h)
         .gap(6.0)
         .center_y()
         .children((!label.is_empty()).then(|| text(label).key("title").font(UI).color(p.muted)));
@@ -269,7 +270,7 @@ fn unloaded_region(p: &Pal, key_parts: &[&str], label: &'static str, height: f32
     let inner = with_stack_key_parts(key_parts, |key| {
         rune::region_with(key, inputs, || {
             subscribe_ready();
-            unloaded_face(p, label, state)
+            unloaded_face(p, label, height.min(ROW_H), state)
         })
     });
     col().w_full().min_h(height).transition(Transition::none()).child(inner)
@@ -301,9 +302,9 @@ fn notice_placeholder_label(kind: &NoticeKind) -> Option<&'static str> {
     }
 }
 
-fn unloaded_notice(p: &Pal, prefix: &'static str, session: &str, notice: &Notice, row_key: &str) -> El {
+fn unloaded_notice(p: &Pal, prefix: &'static str, session: &str, notice: &Notice, row_key: &str, height: f32) -> El {
     let Some(label) = notice_placeholder_label(&notice.kind) else { return col() };
-    unloaded_region(p, &[prefix, session, "-", row_key, "-", &notice.id], label, ROW_H)
+    unloaded_region(p, &[prefix, session, "-", row_key, "-", &notice.id], label, height)
 }
 
 pub(super) fn view_in_row<S: TimelineHost, P, C>(
