@@ -27,18 +27,24 @@ const MAX_ICON_URL: usize = 65_536;
 const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /// Tracks the active document generation for a tab so late favicon callbacks from an earlier
-/// navigation never overwrite the current page's icon.
+/// navigation never overwrite the current page's icon, and caches the last settled primary URL
+/// for the current origin so same-origin SPA `pushState` updates skip re-fetching the same icon.
 #[derive(Default)]
 pub struct TabFavicon {
     generation: AtomicU64,
+    origin_token: AtomicU64,
+    /// Lock order whenever both are held: `TabSnapshot` (`snap`) before `settled_url`.
+    settled_url: Mutex<Option<(u64, String)>>,
 }
 
 impl TabFavicon {
     /// Called on main-frame address changes to clear any stale favicon and invalidate in-flight loads.
     pub fn on_navigation(&self, snap: &mut TabSnapshot, origin_changed: bool) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
         if origin_changed {
+            self.origin_token.fetch_add(1, Ordering::Release);
             snap.favicon = None;
+            *self.settled_url.lock().unwrap() = None;
         }
     }
 
@@ -62,10 +68,24 @@ impl TabFavicon {
             .filter(|u| is_allowed_favicon_url(u, preview))
             .take(4)
             .collect();
-        if allowed.is_empty() {
+        let Some(primary) = allowed.first() else {
             return;
-        }
-        let generation = self.generation.load(Ordering::Relaxed);
+        };
+        let generation = {
+            let s = snap.lock().unwrap();
+            let token = self.origin_token.load(Ordering::Acquire);
+            if s.favicon.is_some()
+                && self
+                    .settled_url
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(t, u)| *t == token && u == primary)
+            {
+                return;
+            }
+            self.generation.load(Ordering::Acquire)
+        };
         self.try_next(browser, allowed, 0, generation, snap, out_tx);
     }
 
@@ -162,7 +182,7 @@ wrap_download_image_callback! {
             http_status_code: ::std::os::raw::c_int,
             image: Option<&mut Image>,
         ) {
-            if self.favicon.generation.load(Ordering::Relaxed) != self.generation {
+            if self.favicon.generation.load(Ordering::Acquire) != self.generation {
                 return;
             }
             let status_ok = http_status_code == 0 || (200..300).contains(&http_status_code);
@@ -171,9 +191,16 @@ wrap_download_image_callback! {
                 && let Some(data_url) = encode_png_data_url(img)
             {
                 let mut s = self.snap.lock().unwrap();
+                if self.favicon.generation.load(Ordering::Acquire) != self.generation {
+                    return;
+                }
                 if s.favicon.as_deref() != Some(data_url.as_str()) {
                     s.favicon = Some(data_url);
                     let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
+                }
+                if let Some(primary) = self.candidates.first() {
+                    let token = self.favicon.origin_token.load(Ordering::Acquire);
+                    *self.favicon.settled_url.lock().unwrap() = Some((token, primary.clone()));
                 }
                 return;
             }
