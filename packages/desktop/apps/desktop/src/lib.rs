@@ -637,10 +637,9 @@ pub fn run_native() {
     #[cfg(windows)]
     deep_links::take_startup(rune::extra_args());
     glyph_masks::start();
-    // Warm the launch's actual saved theme and active polarity first on a background thread
-    // (skipping the unused polarity for explicit light/dark schemes, `drive`, and headless runs).
+    // Warm cached default `oc-2` inline; spawn `theme-warm` when uncached or non-default.
     if !drive && !headless() {
-        std::thread::Builder::new().name("theme-warm".into()).spawn(appearance::warm_launch_theme).ok();
+        appearance::spawn_or_warm_launch_theme();
     }
     opencode_kit::client::set_download_dir(dirs::downloads());
     // With `HARNESS_OPEN_EXTERNAL_LOG` set, a debug build or a headless run records every external
