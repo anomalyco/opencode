@@ -127,6 +127,20 @@ fn parse_marks(value: Option<serde_json::Value>) -> Marks {
     value.and_then(|v| Marks::deserialize(&v).ok()).unwrap_or_default()
 }
 
+enum Hydrate {
+    None(Option<u64>),
+    PromoteDirty,
+    ReadBoot,
+    ReadReady,
+}
+
+fn apply_hydrate(event: Event<'_>) -> Option<u64> {
+    MANUAL.with_borrow_mut(|state| {
+        state.step(event);
+        state.generation()
+    })
+}
+
 /// Host-free manual-unread hydration that loads from the boot packet immediately and reconciles
 /// once full storage is ready; advances `*generation` and returns `true` when it changes.
 pub fn poll_with(
@@ -135,26 +149,25 @@ pub fn poll_with(
     boot_readable: bool,
     read_json: &mut dyn FnMut(&str, &str) -> Option<serde_json::Value>,
 ) -> bool {
-    if let Some(ready) = ready_generation() {
-        if *generation == ready {
-            return false;
-        }
-        *generation = ready;
-        return true;
-    }
-    let next = MANUAL.with_borrow_mut(|state| {
-        if storage_ready && !matches!(state, State::Ready { .. }) {
-            let marks = if matches!(state, State::BootedDirty { .. }) {
-                Marks::default()
-            } else {
-                parse_marks(read_json(NAMESPACE, KEY))
-            };
-            state.step(Event::HydrateReady(marks));
-        } else if boot_readable && matches!(state, State::Waiting) {
-            state.step(Event::HydrateBoot(parse_marks(read_json(NAMESPACE, KEY))));
-        }
-        state.generation()
+    let action = MANUAL.with_borrow(|state| match state {
+        State::BootedDirty { .. } if storage_ready => Hydrate::PromoteDirty,
+        State::Waiting | State::Booted { .. } if storage_ready => Hydrate::ReadReady,
+        State::Waiting if boot_readable => Hydrate::ReadBoot,
+        _ => Hydrate::None(state.generation()),
     });
+    // Drop the `MANUAL` borrow before invoking `read_json` so re-entrant readers (such as
+    // `has_manual` or `current_generation`) never hit a `RefCell` borrow panic; `State::step`
+    // preserves any re-entrant transition to `BootedDirty` or `Ready`.
+    let next = match action {
+        Hydrate::None(next) => next,
+        Hydrate::PromoteDirty => apply_hydrate(Event::HydrateReady(Marks::default())),
+        Hydrate::ReadBoot => {
+            apply_hydrate(Event::HydrateBoot(parse_marks(read_json(NAMESPACE, KEY))))
+        }
+        Hydrate::ReadReady => {
+            apply_hydrate(Event::HydrateReady(parse_marks(read_json(NAMESPACE, KEY))))
+        }
+    };
     let Some(next) = next else {
         return false;
     };
