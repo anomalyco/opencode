@@ -212,6 +212,11 @@ pub(crate) trait ServerRuntimeHost {
     fn clock(&self) -> f64;
     fn now_ms(&self) -> i64;
     fn health_wake_slot(&self) -> Option<&Cell<HealthWake>>;
+    fn multi_server_health_visible(&self) -> bool;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn window_id_untracked(&self) -> &str;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wake_window_by_id(&self, id: &str);
     fn inbox_or_window_waker(&self) -> Option<Waker>;
     fn poll_dialog(&mut self, tx: &mut Tx) -> bool;
     fn observe_sidecar_healthy(&mut self, pid: Option<u32>, version: &str, notice_gen: u64);
