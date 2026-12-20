@@ -35,7 +35,9 @@
 #                                 request from a branch with "code-layers" in its name. 0 until the release's
 #                                 signing step signs every Contents/Frameworks/*.dylib.)
 #   OPENCODE_RUNE_COMPACT_UNWIND (0 keeps a DWARF unwind entry per function; see rustc-compact-unwind.sh)
+#   OPENCODE_RUNE_SHARE_GENERICS (0 disables -Zshare-generics=yes on non-fat-LTO units; see rustc-compact-unwind.sh)
 #   OPENCODE_RUNE_LINK_ORDER     (0 links without apps/desktop/pgo/startup-order.txt; see link-order.sh)
+#   OPENCODE_RUNE_EXPORT_ALL     (1 keeps all main-executable exports instead of __mh_execute_header; see link-order.sh)
 #   OPENCODE_RUNE_PGO_TRAIN      (1 builds the instrumented training exe for the active target and profile;
 #                                 so does a pull request from a branch with "order-train" in its name;
 #                                 see apps/desktop/pgo/README.md)
@@ -371,12 +373,17 @@ if [ "$pgo_mode" = use ]; then
   fi
 fi
 
-# Apple silicon: functions unwind by the linker's compact table instead of a DWARF entry each
-# (rustc-compact-unwind.sh): the exe loses its __eh_frame, 9.5 MiB of a thin-LTO build. Measured
-# and checked there (`--unwind-check` in smoke-app.sh); an Intel build keeps its entries.
-# OPENCODE_RUNE_COMPACT_UNWIND=0 builds as before.
-if [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = 1 ] && [ "$target_triple" = aarch64-apple-darwin ]; then
-  export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
+# Wrap rustc for packaged macOS builds (rustc-compact-unwind.sh):
+#   - Apple silicon: compact unwind (__unwind_info) instead of per-function DWARF __eh_frame
+#     (9.5 MiB of a thin-LTO build; checked by `--unwind-check` in smoke-app.sh). Intel keeps DWARF.
+#   - All macOS targets: `-Zshare-generics=yes` on non-fat-LTO units.
+# Respect caller-supplied RUSTC_WRAPPER (including empty `RUSTC_WRAPPER=""`) and
+# CARGO_BUILD_RUSTC_WRAPPER; opt out via OPENCODE_RUNE_COMPACT_UNWIND=0 and/or
+# OPENCODE_RUNE_SHARE_GENERICS=0.
+if [ -z "${RUSTC_WRAPPER+x}" ] && [ -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]; then
+  if [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = 1 ] || { [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = 1 ] && [ "$target_triple" = aarch64-apple-darwin ]; }; then
+    export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
+  fi
 fi
 
 # Keep named `--target` identical across training, profiled use, and unprofiled off builds so
