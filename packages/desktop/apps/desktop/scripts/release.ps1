@@ -47,6 +47,10 @@
 # debug info) into every symbol's name, and RUSTFLAGS are not in that hash.
 #   - `symbols` branch (or OPENCODE_RUNE_SYMBOLS=1): line tables and a PDB beside the binary, with
 #     the resolved PGO mode unchanged.
+#   - `OPENCODE_RUNE_SHARE_GENERICS=0`: disable `-Zshare-generics=yes` (normally enabled on
+#     non-fat-LTO, non-incremental units via `apps/desktop/scripts/rustc-share-generics.rs`
+#     when none of `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`,
+#     or `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` is set).
 param(
     [string] $Target = '',
     [string] $Cargo = 'cargo',
@@ -62,7 +66,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$hostTriple = ((rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
+$rustcVersion = @(rustc -vV)
+if ($LASTEXITCODE -ne 0) { throw 'rustc -vV failed' }
+$hostTriple = (($rustcVersion | Select-String '^host: ').Line -replace '^host: ', '').Trim()
 $triple = if ($Target) { $Target } else { $hostTriple }
 
 $profileOverride = if ($PgoProfile) { $PgoProfile } elseif ($env:OPENCODE_RUNE_PGO_PROFILE) { $env:OPENCODE_RUNE_PGO_PROFILE } else { '' }
@@ -325,6 +331,8 @@ switch ($pgoMode) {
     }
 }
 
+$prevRustcWrapper = [Environment]::GetEnvironmentVariable('RUSTC_WRAPPER')
+$setRustcWrapper = $false
 try {
     $flags = @(
         switch ($pgoMode) {
@@ -342,6 +350,50 @@ try {
         if ($symbols) { '-Cdebuginfo=line-tables-only'; '-Cstrip=none' }
     )
     if ($flags) { [Environment]::SetEnvironmentVariable($name, (@($before) + $flags | Where-Object { $_ }) -join ' ') }
+    if ([string]::IsNullOrEmpty($prevRustcWrapper) -and
+        [string]::IsNullOrEmpty($env:CARGO_BUILD_RUSTC_WRAPPER) -and
+        [string]::IsNullOrEmpty($env:RUSTC_WORKSPACE_WRAPPER) -and
+        [string]::IsNullOrEmpty($env:CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER) -and
+        $env:OPENCODE_RUNE_SHARE_GENERICS -ne '0') {
+        # Enable `-Zshare-generics=yes` on non-fat-LTO, non-incremental units through a tiny
+        # native wrapper (CreateProcessW avoids cmd.exe's 8,191-char limit and keeps
+        # RUSTC_BOOTSTRAP=1 scoped strictly to those child rustc invocations, never to
+        # build-script probes). Compiled for the build host, not `--target`.
+        $wrapperSrc = Join-Path $PSScriptRoot 'rustc-share-generics.rs'
+        if (-not (Test-Path -LiteralPath $wrapperSrc -PathType Leaf)) {
+            throw "rustc wrapper source not found: $wrapperSrc"
+        }
+        $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+        $wrapperDir = Join-Path $targetDir 'rustc-wrapper'
+        $wrapperExe = Join-Path $wrapperDir 'rustc-share-generics.exe'
+        $wrapperStamp = "$wrapperExe.version"
+        $rustcVersionText = ($rustcVersion -join "`n").Trim()
+        $needWrapperBuild = -not (Test-Path -LiteralPath $wrapperExe -PathType Leaf) -or
+            ((Get-Item -LiteralPath $wrapperSrc).LastWriteTimeUtc -gt (Get-Item -LiteralPath $wrapperExe).LastWriteTimeUtc) -or
+            -not (Test-Path -LiteralPath $wrapperStamp -PathType Leaf) -or
+            ((Get-Content -LiteralPath $wrapperStamp -Raw) -ne $rustcVersionText)
+        if ($needWrapperBuild) {
+            New-Item -ItemType Directory -Force -Path $wrapperDir | Out-Null
+            $wrapperTmp = Join-Path $wrapperDir "rustc-share-generics-$PID.exe"
+            $wrapperTmpPdb = [IO.Path]::ChangeExtension($wrapperTmp, '.pdb')
+            try {
+                & rustc --edition 2021 -C opt-level=2 -C debuginfo=0 --crate-name rustc_share_generics -o $wrapperTmp $wrapperSrc
+                if ($LASTEXITCODE -ne 0) { throw "compiling $wrapperSrc failed" }
+                Move-Item -LiteralPath $wrapperTmp -Destination $wrapperExe -Force
+                Set-Content -LiteralPath $wrapperStamp -Value $rustcVersionText -NoNewline -Encoding ASCII
+            } finally {
+                foreach ($tmp in @($wrapperTmp, $wrapperTmpPdb)) {
+                    if (Test-Path -LiteralPath $tmp -PathType Leaf) {
+                        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+        $wrapperResolved = (Resolve-Path -LiteralPath $wrapperExe).Path
+        [Environment]::SetEnvironmentVariable('RUSTC_WRAPPER', $wrapperResolved)
+        $setRustcWrapper = $true
+        Write-Host "share-generics: mode=on wrapper=$wrapperResolved"
+    }
     $parts = $Cargo -split ' '
     $targetArgs = @('--target', $triple)
     if ($Package -eq 'opencode-desktop') {
@@ -363,4 +415,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "cargo build $($profileArgs -join ' ') failed" }
 } finally {
     [Environment]::SetEnvironmentVariable($name, $before)
+    if ($setRustcWrapper) {
+        if ($null -eq $prevRustcWrapper) {
+            Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable('RUSTC_WRAPPER', $prevRustcWrapper)
+        }
+    }
 }
