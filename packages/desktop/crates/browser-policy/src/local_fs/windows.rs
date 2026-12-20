@@ -19,7 +19,7 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
 
 use super::{LocalPathError, VerifiedLocalPath};
-use crate::local_path::{is_allowed_local_reparse_tag, safe_local_reveal_path};
+use crate::local_path::{is_allowed_local_reparse_tag, is_unc_or_device_path, safe_local_reveal_path};
 
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
@@ -571,10 +571,16 @@ pub(super) fn verify_within_root(target_lex: &str, root: &str, require_existing_
     None
 }
 
+const CLSID_EXECUTE_FOLDER: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
+const MAX_REG_STRING_BYTES: u32 = 65_536;
+
 /// Selects `path` in File Explorer via binary PIDL (`SHOpenFolderAndSelectItems`) using
 /// `(parent_pidl, 1, &child_pidl, 0)` so `.zip`, `.cab`, `.search-ms`, `dir.{CLSID}`, `.lnk`,
 /// `.url`, executables, and directories are ALWAYS selected in their parent folder rather than
-/// executed or opened into a shell namespace container.
+/// executed or opened into a shell namespace container. Third-party handlers that omit
+/// `IShellWindows` (e.g. XYplorer) still open the folder via `ShellExecuteExW` before the call
+/// times out waiting for `explorer.exe`; accept non-pre-launch failures only when an installed
+/// non-Explorer folder handler is registered under `HKCR` (avoiding duplicate windows).
 pub(super) fn shell_select(path: &str) -> bool {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -584,30 +590,169 @@ pub(super) fn shell_select(path: &str) -> bool {
     let wide = wide_nul(path);
     // SAFETY: COM apartment balanced with `CoUninitialize`, valid NUL-terminated UTF-16 path,
     // and all allocated PIDLs freed before returning.
-    unsafe {
+    let (hr, select_hr, used_parent) = unsafe {
         let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         let full = ILCreateFromPathW(wide.as_ptr());
         if full.is_null() {
-            if hr >= 0 {
-                CoUninitialize();
-            }
+            if hr >= 0 { CoUninitialize(); }
             return false;
         }
         let parent = ILClone(full);
-        let ok = if !parent.is_null() && ILRemoveLastID(parent) != 0 {
-            let child = ILFindLastID(full);
-            let items: [*const ITEMIDLIST; 1] = [child];
-            SHOpenFolderAndSelectItems(parent, 1, items.as_ptr(), 0) >= 0
+        let res = if !parent.is_null() && ILRemoveLastID(parent) != 0 {
+            let items: [*const ITEMIDLIST; 1] = [ILFindLastID(full)];
+            (SHOpenFolderAndSelectItems(parent, 1, items.as_ptr(), 0), true)
         } else {
-            SHOpenFolderAndSelectItems(full, 0, std::ptr::null(), 0) >= 0
+            (SHOpenFolderAndSelectItems(full, 0, std::ptr::null(), 0), false)
         };
-        if !parent.is_null() {
-            ILFree(parent);
-        }
+        if !parent.is_null() { ILFree(parent); }
         ILFree(full);
-        if hr >= 0 {
-            CoUninitialize();
+        if hr >= 0 { CoUninitialize(); }
+        (hr, res.0, res.1)
+    };
+    if select_hr >= 0 {
+        return true;
+    }
+    if hr < 0 || is_prelaunch_shell_error(select_hr) {
+        return false;
+    }
+    folder_shell_class(path, used_parent).is_some_and(has_installed_non_explorer_folder_handler)
+}
+
+/// Excludes pre-launch / argument / permission / COM-init / cancellation HRESULTs
+/// (`E_INVALIDARG`, `E_OUTOFMEMORY`, `E_ACCESSDENIED`, `E_HANDLE`, `E_POINTER`,
+/// `CO_E_NOTINITIALIZED`, `RPC_E_CHANGED_MODE`, `ERROR_CANCELLED`, `ERROR_ELEVATION_REQUIRED`).
+fn is_prelaunch_shell_error(hr: i32) -> bool {
+    matches!(
+        hr as u32,
+        0x8007_0057 | 0x8007_000E | 0x8007_0005 | 0x8007_0006 | 0x8000_4003
+            | 0x8004_01F0 | 0x8001_0106 | 0x8007_04C7 | 0x8007_02E4
+    )
+}
+
+fn folder_shell_class(path: &str, used_parent: bool) -> Option<&'static str> {
+    let b = path.as_bytes();
+    if is_unc_or_device_path(path) || b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':'
+        || (b[2] != b'\\' && b[2] != b'/')
+    {
+        return None;
+    }
+    match (used_parent, path[3..].split(['\\', '/']).filter(|s| !s.is_empty()).take(2).count()) {
+        (true, 0) => None,
+        (true, 1) | (false, 0) => Some("Drive"),
+        _ => Some("Directory"),
+    }
+}
+
+fn has_installed_non_explorer_folder_handler(primary_class: &str) -> bool {
+    check_shell_class(primary_class)
+        .unwrap_or_else(|| primary_class != "Folder" && check_shell_class("Folder").unwrap_or(false))
+}
+
+fn push_verb<'a>(verbs: &mut Vec<&'a str>, v: &'a str) {
+    if !v.is_empty() && !v.eq_ignore_ascii_case("none") && !v.contains(['\\', '/', '\0'])
+        && !verbs.iter().any(|s| s.eq_ignore_ascii_case(v))
+    {
+        verbs.push(v);
+    }
+}
+
+fn check_shell_class(class: &str) -> Option<bool> {
+    let default_verbs = reg_get_string(&format!("{class}\\shell"), None);
+    let mut verbs: Vec<&str> = Vec::new();
+    if let Some(raw) = &default_verbs {
+        for part in raw.split(',') { push_verb(&mut verbs, part.trim()); }
+    }
+    push_verb(&mut verbs, "open");
+    if class == "Folder" { push_verb(&mut verbs, "explore"); }
+    verbs.into_iter().find_map(|verb| check_shell_verb(class, verb))
+}
+
+fn check_shell_verb(class: &str, verb: &str) -> Option<bool> {
+    let key = format!("{class}\\shell\\{verb}\\command");
+    if let Some(clsid) = reg_get_string(&key, Some("DelegateExecute")) && !clsid.trim().is_empty() {
+        let id = clsid.trim();
+        let valid = !id.eq_ignore_ascii_case(CLSID_EXECUTE_FOLDER) && id.len() >= 3
+            && id.starts_with('{') && id.ends_with('}') && !id.contains(['\\', '/', '\0']);
+        return Some(valid && (reg_key_exists(&format!("CLSID\\{id}\\InProcServer32"))
+            || reg_key_exists(&format!("CLSID\\{id}\\LocalServer32"))));
+    }
+    let cmd = reg_get_string(&key, None)?;
+    let trimmed = cmd.trim();
+    (!trimmed.is_empty()).then(|| is_installed_non_explorer_command(trimmed))
+}
+
+fn is_installed_non_explorer_command(cmd: &str) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+    let Some(exe) = extract_command_exe(cmd) else { return false };
+    let base = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    if base.is_empty() || base.eq_ignore_ascii_case("explorer.exe") || base.eq_ignore_ascii_case("explorer")
+        || is_unc_or_device_path(exe) || !is_safe_local_media_drive(exe, 0)
+    {
+        return false;
+    }
+    let wide = wide_nul(exe);
+    // SAFETY: `wide` is NUL-terminated UTF-16 and `exe` was verified on a local non-network drive.
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0
+}
+
+fn extract_command_exe(cmd: &str) -> Option<&str> {
+    if let Some(rest) = cmd.strip_prefix('"') {
+        let exe = rest[..rest.find('"')?].trim();
+        return (!exe.is_empty()).then_some(exe);
+    }
+    let is_exec = |p: &str| {
+        let b = p.as_bytes();
+        b.len() > 4 && (b[b.len() - 4..].eq_ignore_ascii_case(b".exe")
+            || b[b.len() - 4..].eq_ignore_ascii_case(b".com"))
+    };
+    cmd.char_indices()
+        .find_map(|(i, c)| (c.is_whitespace() && i > 0 && is_exec(&cmd[..i])).then_some(&cmd[..i]))
+        .or_else(|| is_exec(cmd).then_some(cmd))
+        .or_else(|| cmd.split_whitespace().next())
+}
+
+fn reg_get_string(subkey: &str, value: Option<&str>) -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey_w = wide_nul(subkey);
+    let value_w = value.map(wide_nul);
+    let val_ptr = value_w.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
+    let mut bytes: u32 = 0;
+    // Pass `RRF_RT_REG_SZ` without `RRF_RT_REG_EXPAND_SZ` so Win32 accepts and auto-expands both
+    // `REG_SZ` and `REG_EXPAND_SZ` without returning `ERROR_INVALID_PARAMETER`.
+    // SAFETY: NUL-terminated UTF-16 key/value names; null `pvData` queries required byte length.
+    let st = unsafe {
+        RegGetValueW(HKEY_CLASSES_ROOT, subkey_w.as_ptr(), val_ptr, RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut bytes)
+    };
+    if st != ERROR_SUCCESS || !(2..=MAX_REG_STRING_BYTES).contains(&bytes) {
+        return None;
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    let mut out_bytes = (buf.len() * 2) as u32;
+    // SAFETY: `buf` is writable and holds `out_bytes` bytes (even, `>= bytes`).
+    let st = unsafe {
+        RegGetValueW(HKEY_CLASSES_ROOT, subkey_w.as_ptr(), val_ptr, RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &raw mut out_bytes)
+    };
+    if st != ERROR_SUCCESS || out_bytes < 2 {
+        return None;
+    }
+    let mut decoded = String::from_utf16_lossy(&buf[..((out_bytes as usize) / 2).min(buf.len())]);
+    while decoded.ends_with('\0') { decoded.pop(); }
+    Some(decoded)
+}
+
+fn reg_key_exists(subkey: &str) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW};
+    let subkey_w = wide_nul(subkey);
+    let mut handle: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey_w` is NUL-terminated UTF-16; any opened `handle` is closed before returning.
+    unsafe {
+        if RegOpenKeyExW(HKEY_CLASSES_ROOT, subkey_w.as_ptr(), 0, KEY_QUERY_VALUE, &raw mut handle) != ERROR_SUCCESS {
+            return false;
         }
-        ok
+        let _ = RegCloseKey(handle);
+        true
     }
 }
