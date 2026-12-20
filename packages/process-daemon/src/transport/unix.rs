@@ -6,9 +6,12 @@ use std::path::Path;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, bounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, bounded};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+/// How long a finished response waits for its client to close before the socket is shut down.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) struct Listener(Option<UnixListener>);
 
@@ -242,8 +245,11 @@ impl DisconnectMonitor {
     pub fn finish(self) {
         // A full shutdown can discard a just-written final frame on macOS.
         // Half-close first so the peer drains queued output before closing.
-        // Daemon-wide cancellation still interrupts this wait during shutdown.
+        // Never wait indefinitely for a client that neither reads nor closes.
         let _ = self.stream.shutdown(Shutdown::Write);
+        if let Err(RecvTimeoutError::Timeout) = self.disconnected.recv_timeout(COMPLETION_TIMEOUT) {
+            let _ = self.stream.shutdown(Shutdown::Both);
+        }
         let _ = self.thread.join();
     }
 }
@@ -415,5 +421,24 @@ mod tests {
         assert_eq!(client.read(&mut [0]).unwrap(), 0);
         drop(client);
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn subscription_completion_does_not_wait_forever_for_a_quiet_client() {
+        let (server, client) = UnixStream::pair().unwrap();
+        let server = Connection(server);
+        let monitor = server.monitor_disconnect().unwrap();
+        let (sender, finished) = bounded(1);
+        let worker = thread::spawn(move || {
+            monitor.finish();
+            sender.send(()).unwrap();
+        });
+        let started = Instant::now();
+        finished
+            .recv_timeout(COMPLETION_TIMEOUT + Duration::from_secs(3))
+            .expect("finish waited for a client that neither read nor closed");
+        assert!(started.elapsed() >= COMPLETION_TIMEOUT - Duration::from_millis(100));
+        worker.join().unwrap();
+        drop(client);
     }
 }
