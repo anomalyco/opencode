@@ -491,6 +491,17 @@ pub fn md_media<S: TimelineHost>(s: &S, session: &str) -> markdown::MdMedia {
 /// flies into the viewer and back. Unreadable local images keep their inline alt text without
 /// appending an error line below the reply (`markdown-image.ts:81-86`).
 pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: markdown::MdMedia) -> rune_kit::Markdown {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        markdown_pictures_impl::<S>(p, md, m)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        markdown::split_bridge::markdown_pictures::<S>(p, md, m)
+    }
+}
+
+fn markdown_pictures_impl<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: markdown::MdMedia) -> rune_kit::Markdown {
     let pal = *p;
     let (images, favicons) = (m.clone(), m.store.clone());
     let seen = RefCell::new(FxHashMap::<String, usize>::default());
