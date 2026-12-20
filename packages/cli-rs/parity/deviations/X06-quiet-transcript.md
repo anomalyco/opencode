@@ -58,7 +58,13 @@ written unchanged, and either value has no effect. Each verbosity level moves on
 - **Shared `Living 3×3 + Quiet Ink` spinners.** A per-`App` thread-local hook installed once in `mount_with` routes
   default Braille `Spinner` instances (dialogs, overlays, plugins, tool rows, and the child strip), plus the tab
   strip/rail and session popup rows, through the shared `Frame::activity` multi-color LRU cache at every verbosity,
-  falling back to ANSI/Braille on terminals without Kitty placeholders.
+  falling back to ANSI/Braille on terminals without Kitty placeholders. Users can opt out back to standard Braille
+  everywhere via `terminal.spinner` (`"auto"` default, `"braille"` opt-out) in `cli.json` or Settings → Terminal →
+  Spinner (`crates/tui/src/dialogs/settings.rs`; no palette command). In `"braille"` mode, spinners emit zero Kitty
+  uploads/deletes and skip placeholder capability/tmux polling (the prompt footer's `context_ring` is unaffected);
+  toggling `"auto"` ↔ `"braille"` live (from Settings or `cli.json` reload) clears or restarts placeholder sprites
+  immediately. TypeScript has no such key and preserves/ignores it like `session.footer_cost`;
+  `settings_table_matches_the_typescript_table` skips the row.
 - **Medium folds as TypeScript's Low, and High as its Medium.** Compactions still open by default at High.
 - **`session.details`** (`<leader>d`, the palette's `Toggle details`) is always bound and works at every level. In
   Quiet it shows the hidden work: each run is one open activity group, with its reads and instructions open and its

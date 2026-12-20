@@ -278,9 +278,9 @@ struct Inner {
     hit: View,
     /// Living 3×3 micro-grid paired with phase-locked Quiet Ink text (falls back to Braille/amber glyphs when needed).
     indicator: ActivityLine,
-    /// Shared Kitty sprite atlas on the frame; acquired while visible (including during the 280 ms fade-out).
+    /// Shared Kitty sprite atlas on the frame; acquired while painting a Kitty placeholder target.
     sprites: Rc<ActivitySprites>,
-    claimed: Cell<bool>,
+    claimed: Rc<Cell<bool>>,
     /// What the row says, and since when, on the app's clock.
     said: RefCell<Say>,
     since: Cell<Instant>,
@@ -322,10 +322,8 @@ impl Tail {
         row.visible(false);
         let colors = ActivityColors::new(cx.theme, page_background(cx.tui, cx.theme));
         let sprites = cx.tui.frame.activity.clone();
-        let resolve_tui = cx.tui.weak();
-        let resolve = Box::new(move || {
-            resolve_tui.upgrade().map_or((None, false), |tui| crate::frame::ring::activity_placeholders(&tui))
-        });
+        let claimed = Rc::new(Cell::new(false));
+        let resolve = resolve_placeholders(cx.tui.weak(), sprites.clone(), claimed.clone());
         let inner = Rc::new_cyclic(|this: &Weak<Inner>| {
             let indicator =
                 ActivityLine::new(app, colors, sprites.clone(), resolve, bind!(this.clone(), |inner| inner.on_rest()));
@@ -341,7 +339,7 @@ impl Tail {
                 hit,
                 indicator,
                 sprites,
-                claimed: Cell::new(false),
+                claimed,
                 said: RefCell::new(Say::Nothing),
                 since: Cell::new(app.now()),
                 next: RefCell::default(),
@@ -668,25 +666,15 @@ impl Inner {
     }
 
     fn acquire(&self) {
-        if !self.claimed.replace(true) {
-            self.sprites.acquire();
-            if let Some(tui) = self.tui.upgrade() {
-                crate::frame::ring::watch_placeholders(&tui);
-            }
+        if !self.indicator.is_active()
+            && let Some(tui) = self.tui.upgrade()
+        {
+            crate::frame::ring::watch_placeholders(&tui);
         }
     }
 
     fn release(&self) {
-        if !self.claimed.replace(false) {
-            return;
-        }
-        if self.sprites.release() {
-            if let Some(tui) = self.tui.upgrade() {
-                crate::frame::ring::forget_placeholders(&tui);
-            }
-        } else if self.sprites.has_pending_deletes() {
-            retry_flush(self.app.clone(), self.sprites.clone(), self.tui.clone(), 40);
-        }
+        release_sprites(&self.app, self.tui.upgrade().as_deref(), &self.sprites, &self.claimed);
     }
 
     /// The popup's tab a click opens, with the clickable pointer over the line while there is one.
@@ -721,7 +709,7 @@ pub(crate) struct Pill {
     slot: View,
     indicator: ActivityLine,
     sprites: Rc<ActivitySprites>,
-    claimed: Cell<bool>,
+    claimed: Rc<Cell<bool>>,
     shown: Cell<bool>,
     colors: Cell<ActivityColors>,
     action: Cell<Option<PillAction>>,
@@ -743,10 +731,8 @@ impl Pill {
         let app = &tui.app;
         let colors = ActivityColors::new(theme, background);
         let sprites = tui.frame.activity.clone();
-        let resolve_tui = tui.weak();
-        let resolve = Box::new(move || {
-            resolve_tui.upgrade().map_or((None, false), |tui| crate::frame::ring::activity_placeholders(&tui))
-        });
+        let claimed = Rc::new(Cell::new(false));
+        let resolve = resolve_placeholders(tui.weak(), sprites.clone(), claimed.clone());
         let pill = Rc::new_cyclic(|this: &Weak<Self>| {
             let indicator =
                 ActivityLine::new(app, colors, sprites.clone(), resolve, bind!(this.clone(), |pill| pill.on_rest()));
@@ -759,7 +745,7 @@ impl Pill {
                 slot: slot.clone(),
                 indicator,
                 sprites,
-                claimed: Cell::new(false),
+                claimed,
                 shown: Cell::new(false),
                 colors: Cell::new(colors),
                 action: Cell::new(None),
@@ -891,25 +877,47 @@ impl Pill {
     }
 
     fn acquire(&self) {
-        if !self.claimed.replace(true) {
-            self.sprites.acquire();
-            if let Some(tui) = self.tui.upgrade() {
-                crate::frame::ring::watch_placeholders(&tui);
-            }
+        if !self.indicator.is_active()
+            && let Some(tui) = self.tui.upgrade()
+        {
+            crate::frame::ring::watch_placeholders(&tui);
         }
     }
 
     fn release(&self) {
-        if !self.claimed.replace(false) {
-            return;
-        }
-        if self.sprites.release() {
-            if let Some(tui) = self.tui.upgrade() {
-                crate::frame::ring::forget_placeholders(&tui);
+        release_sprites(&self.app, self.tui.upgrade().as_deref(), &self.sprites, &self.claimed);
+    }
+}
+
+fn resolve_placeholders(
+    tui: Weak<Tui>,
+    sprites: Rc<ActivitySprites>,
+    claimed: Rc<Cell<bool>>,
+) -> opencode_tui_ui::motion::TargetFn {
+    Box::new(move || {
+        let Some(tui) = tui.upgrade() else { return (None, false) };
+        let result = crate::frame::ring::activity_placeholders(&tui);
+        if result.0.is_some() {
+            if !claimed.replace(true) {
+                sprites.acquire();
             }
-        } else if self.sprites.has_pending_deletes() {
-            retry_flush(self.app.clone(), self.sprites.clone(), self.tui.clone(), 40);
+        } else {
+            release_sprites(&tui.app, Some(&tui), &sprites, &claimed);
         }
+        result
+    })
+}
+
+fn release_sprites(app: &App, tui: Option<&Tui>, sprites: &Rc<ActivitySprites>, claimed: &Cell<bool>) {
+    if !claimed.replace(false) {
+        return;
+    }
+    if sprites.release() {
+        if let Some(tui) = tui {
+            crate::frame::ring::forget_placeholders(tui);
+        }
+    } else if sprites.has_pending_deletes() {
+        retry_flush(app.clone(), sprites.clone(), tui.map_or_else(Weak::new, Tui::weak), 40);
     }
 }
 

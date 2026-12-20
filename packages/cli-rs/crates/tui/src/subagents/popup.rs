@@ -265,11 +265,18 @@ impl Popup {
                 popup.sync(tui, changes);
             }
         });
+        let weak = popup.this.clone();
+        let config = tui.settings.subscribe(move |_| {
+            if let Some(popup) = weak.upgrade() {
+                popup.draw();
+            }
+        });
         let (built, kept) = (popup.clone(), popup.clone());
         tui.dialogs.replace(
             move |cx: &Rc<DialogCx>| built.build(cx),
             Some(Box::new(move || {
                 drop(follow);
+                drop(config);
                 kept.view.take();
                 let old = kept.kitty_tick.borrow_mut().take();
                 drop(old);

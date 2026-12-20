@@ -506,11 +506,13 @@ impl Tui {
             let Some(tui) = weak.upgrade() else {
                 return (None, Color::DEFAULT_FOREGROUND, Color::rgb(0, 0, 0));
             };
-            let target = crate::frame::ring::activity_placeholders(&tui).0;
+            let Some(target) = crate::frame::ring::activity_placeholders(&tui).0 else {
+                return (None, Color::DEFAULT_FOREGROUND, Color::rgb(0, 0, 0));
+            };
             let page = tui.page();
             let bg = crate::routes::session::quiet::page_background(&tui, &page);
             let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
-            (target, neutral, bg)
+            (Some(target), neutral, bg)
         });
         let release_tui = self.weak();
         let release_sprites = Rc::downgrade(&sprites);

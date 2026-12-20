@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use base64::Engine;
+use opencode_local::cli_config::{Info, SpinnerStyle};
 use opencode_plugin::abi;
 use opencode_tui_ui::motion::{KittyTarget, encode_kitty_command};
 use opentui::native::{CapabilityFlags, Multiplexer};
@@ -68,8 +69,38 @@ pub(crate) fn layered(tui: &Tui) {
     }));
 }
 
+/// Whether spinners may use Kitty `U=1` Unicode placeholders (`terminal.spinner` is not `"braille"`).
+pub(crate) fn graphic_spinner(tui: &Tui) -> bool {
+    graphic_spinner_in(&tui.config().info)
+}
+
+fn graphic_spinner_in(info: &Info) -> bool {
+    info.terminal.as_ref().and_then(|terminal| terminal.spinner) != Some(SpinnerStyle::Braille)
+}
+
+/// Reconciles placeholder watching and uploaded Kitty sprites when `terminal.spinner` changes live.
+pub(crate) fn sync_spinner(tui: &Tui, before: &Info) {
+    let graphic = graphic_spinner(tui);
+    if graphic == graphic_spinner_in(before) {
+        return;
+    }
+    if graphic {
+        watch_placeholders(tui);
+    } else {
+        forget_placeholders(tui);
+        let sprites = &tui.frame.activity;
+        if !sprites.clear() && sprites.has_pending_deletes() {
+            crate::routes::session::quiet::retry_flush(tui.app.clone(), sprites.clone(), tui.weak(), 40);
+        }
+    }
+    tui.app.request_redraw();
+}
+
 /// Starts watching terminal capabilities, cell size, and tmux passthrough for Quiet's live line.
 pub(crate) fn watch_placeholders(tui: &Tui) {
+    if !graphic_spinner(tui) {
+        return;
+    }
     let _ = way(tui);
     tui.frame.ring.told_activity.set(Some(current_placeholders(tui)));
     watch(tui);
@@ -80,6 +111,9 @@ pub(crate) fn watch_placeholders(tui: &Tui) {
 /// `opentui#2268` stopped wrapping single-cell `U+10EEEE` placeholders in OSC 66) and whether a translucent backdrop
 /// currently dims the screen. Pure lookup safe to call during paint.
 pub(crate) fn activity_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
+    if !graphic_spinner(tui) {
+        return (None, dimmed(tui));
+    }
     let current = current_placeholders(tui);
     tui.frame.ring.told_activity.set(Some(current));
     current
@@ -96,6 +130,9 @@ pub(crate) fn forget_placeholders(tui: &Tui) {
 }
 
 fn current_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
+    if !graphic_spinner(tui) {
+        return (None, dimmed(tui));
+    }
     let fallback = tui.frame.ring.cell.get().or_else(|| tui.frame.activity.cell());
     // OpenTUI 0.9.14 (opentui#2268) leaves single-cell U+10EEEE placeholders outside OSC 66 explicit width.
     let target = match way_cached(tui, fallback, true) {
@@ -486,5 +523,69 @@ mod tests {
         assert!(!matches!(way_of("kitty", "0.27.0", true, true), Way::Placeholders(..)));
         assert!(!matches!(way_of("ghostty", "0.0.0-20261116.r18851", false, true), Way::Placeholders(..)));
         assert!(!matches!(way_of("xterm.js", "6.1.0", true, true), Way::Placeholders(..)));
+    }
+
+    #[test]
+    fn braille_spinner_skips_placeholders_and_clears_on_live_toggle() {
+        let mount = |spinner: Option<SpinnerStyle>| {
+            let app = opentui::testing::TestApp::new(40, 12);
+            let mut info = Info { animations: Some(false), ..Info::default() };
+            if spinner.is_some() {
+                info.terminal = Some(opencode_local::cli_config::Terminal { spinner, ..Default::default() });
+            }
+            let client = opencode_api::client::Client::with_transport(
+                "http://opencode.local",
+                std::sync::Arc::new(opencode_api::memory::Memory::new(Vec::new())),
+            )
+            .unwrap();
+            let deps = crate::app::Deps {
+                client,
+                directory: "/project".into(),
+                config: opencode_local::cli_config::Resolved::new(info, |_| None),
+                roots: None,
+                route: Route::Home,
+                continue_: false,
+                events: false,
+                builtins: Vec::new(),
+            };
+            let tui = crate::app::mount(&app, deps);
+            (app, tui)
+        };
+
+        let (_braille_app, braille) = mount(Some(SpinnerStyle::Braille));
+        assert!(!graphic_spinner(&braille));
+        assert!(!braille.frame.ring.asking.get());
+        watch_placeholders(&braille);
+        assert!(activity_placeholders(&braille).0.is_none());
+        assert!(braille.frame.ring.told_activity.get().is_none());
+        assert_eq!(braille.frame.ring.watching.get(), braille.frame.ring.told.borrow().is_some());
+        assert!(braille.frame.ring.told.borrow().is_some() || braille.frame.ring.poll_timer.get().is_none());
+
+        let (_auto_app, auto) = mount(None);
+        assert!(graphic_spinner(&auto));
+        assert!(auto.frame.ring.told_activity.get().is_some());
+        let target = KittyTarget { cell: (10, 20), tmux: false };
+        assert!(auto.frame.activity.pump_colored(
+            opencode_tui_ui::motion::ActivityState::Thinking,
+            Color::rgb(200, 200, 200),
+            Color::rgb(0, 0, 0),
+            Some(target),
+            false,
+        ));
+        assert_eq!(auto.frame.activity.cell(), Some((10, 20)));
+
+        crate::dialogs::settings::update(&auto, |draft| {
+            crate::dialogs::settings::set_path(draft, &["terminal", "spinner"], json!("braille"));
+        });
+        assert!(!graphic_spinner(&auto));
+        assert!(auto.frame.ring.told_activity.get().is_none());
+        assert!(auto.frame.ring.told.borrow().is_some() || auto.frame.ring.poll_timer.get().is_none());
+        assert_eq!(auto.frame.activity.cell(), None);
+
+        crate::dialogs::settings::update(&auto, |draft| {
+            crate::dialogs::settings::set_path(draft, &["terminal", "spinner"], json!("auto"));
+        });
+        assert!(graphic_spinner(&auto));
+        assert!(auto.frame.ring.told_activity.get().is_some());
     }
 }
