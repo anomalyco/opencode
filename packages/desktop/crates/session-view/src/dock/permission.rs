@@ -8,7 +8,7 @@
 //! (`permission-machine.ts`).
 
 use opencode_i18n::t;
-use opencode_kit::model::Pending;
+use opencode_kit::model::{Pending, PermissionAutomation};
 use opencode_ui::focus::split_half;
 use rune::{Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -416,39 +416,27 @@ fn push_resources(lines: &mut Vec<(String, Detail)>, is_shell: bool, resources: 
     }
 }
 
-/// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
-/// Rune groups the approvals into a split button under the scrolling details so a long script
-/// never pushes the controls away from the composer's bottom edge.
-pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let (
-        Pending::Permission {
-            id,
-            session,
-            action,
-            resources,
-            message,
-            input,
-            can_save,
-            automation,
-            ..
-        },
-        total,
-    ) = ops::perm_active(s)?
-    else {
-        return None;
-    };
-    let title = if automation.is_some() { automation_question(&action) } else { question(&action, resources.len()) };
+#[inline(never)]
+fn build_permission_details(
+    action: &str,
+    who: Option<String>,
+    message: String,
+    input: Vec<String>,
+    resources: Vec<String>,
+    automation: Option<&PermissionAutomation>,
+    schedule: Option<String>,
+) -> (String, Vec<(String, Detail)>, String) {
+    let title = if automation.is_some() { automation_question(action) } else { question(action, resources.len()) };
     let mut lines = Vec::new();
-    if let Some(who) = origin(s, &session) {
+    if let Some(who) = who {
         lines.push((who, Detail::Text));
     }
     if !message.is_empty() {
         lines.push((message, Detail::Text));
     }
-    let is_shell = matches!(action.as_str(), "shell" | "bash");
+    let is_shell = matches!(action, "shell" | "bash");
     let wildcard_is_scope = is_shell || action == "external_directory";
-    if let Some(job) = &automation {
-        let schedule = job.trigger.as_ref().map(|trigger| s.dock_automation_schedule(trigger));
+    if let Some(job) = automation {
         let name = match (job.name.is_empty(), schedule) {
             (false, Some(when)) => format!("{} · {when}", job.name),
             (false, None) => job.name.clone(),
@@ -494,13 +482,44 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         // Keep actual patterns such as a glob of "*" and shell/external_directory "*" visible.
         let placeholder = !wildcard_is_scope
             && resources == ["*"]
-            && (!input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
+            && (!input.is_empty() || matches!(action, "question" | "todowrite"));
         lines.extend(input.into_iter().map(|arg| (arg, Detail::Argument)));
         if !placeholder {
             push_resources(&mut lines, is_shell, resources);
         }
     }
     let said = lines.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>().join(". ");
+    (title, lines, said)
+}
+
+/// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
+/// Rune groups the approvals into a split button under the scrolling details so a long script
+/// never pushes the controls away from the composer's bottom edge.
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    let (
+        Pending::Permission {
+            id,
+            session,
+            action,
+            resources,
+            message,
+            input,
+            can_save,
+            automation,
+            ..
+        },
+        total,
+    ) = ops::perm_active(s)?
+    else {
+        return None;
+    };
+    let who = origin(s, &session);
+    let schedule = automation
+        .as_ref()
+        .and_then(|job| job.trigger.as_ref())
+        .map(|trigger| s.dock_automation_schedule(trigger));
+    let (title, lines, said) =
+        build_permission_details(&action, who, message, input, resources, automation.as_deref(), schedule);
     let details = (!lines.is_empty()).then(|| {
         let limit = s.dock_pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
         let (vp, list) = permission_patterns_list(p, &action, lines, limit);

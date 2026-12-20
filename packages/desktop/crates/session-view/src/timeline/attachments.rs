@@ -27,7 +27,43 @@ pub fn any(id: &str) -> bool {
         || !model::user_secrets(id).is_empty()
 }
 
+mod ops {
+    use std::sync::Arc;
+
+    use opencode_kit::model::Attachment;
+    use rune::El;
+
+    use super::{file_card, thumb};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+    use crate::working::Fades;
+
+    pub(super) trait AttachmentsOps: 'static {
+        fn reduced_motion(&self) -> bool;
+        fn clock(&self) -> f64;
+        fn fades(&self) -> &Fades;
+        fn thumb(&self, p: &Pal, message: &str, files: &Arc<[Attachment]>, i: usize) -> El;
+        fn file_card(&self, card: El, i: usize, f: &Attachment) -> El;
+    }
+
+    const _: Option<&dyn AttachmentsOps> = None;
+
+    impl<S: TimelineHost> AttachmentsOps for S {
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn clock(&self) -> f64 { <S as TimelineHost>::clock(self) }
+        fn fades(&self) -> &Fades { &<S as TimelineHost>::working_state(self).fades }
+        fn thumb(&self, p: &Pal, message: &str, files: &Arc<[Attachment]>, i: usize) -> El { thumb(self, p, message, files, i) }
+        fn file_card(&self, card: El, i: usize, f: &Attachment) -> El { file_card::<S>(card, i, f) }
+    }
+}
+
+#[inline]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
+    view_inner(s, p, id)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn ops::AttachmentsOps, p: &Pal, id: &str) -> Option<El> {
     let files = model::user_files(id);
     let refs = opencode_kit::mention::user_path_attachments(id);
     let secrets = model::user_secrets(id);
@@ -39,7 +75,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     // strip or a thumbnail has no such one-to-one handoff.
     let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());
     let delivery = if single && !s.reduced_motion() {
-        s.working_state().fades.file_delivery(id, s.clock())
+        s.fades().file_delivery(id, s.clock())
     } else { None };
     let delivered_card = |name: &str, mime: &str| {
         let sub = if mime == "application/pdf" {
@@ -67,10 +103,10 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     }
     for (i, f) in files.iter().enumerate() {
         items = items.child(if f.is_image() {
-            thumb(s, p, id, &files, i)
+            s.thumb(p, id, &files, i)
         } else {
             let card = delivered_card(opencode_kit::path::basename(&f.name), &f.mime);
-            file_card::<S>(card, i, f)
+            s.file_card(card, i, f)
         });
     }
     if let Some(d) = delivery {

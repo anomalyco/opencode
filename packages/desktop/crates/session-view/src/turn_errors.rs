@@ -655,15 +655,15 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
     }
 }
 
-/// Renders an agent switch, model switch, or paired agent + model switch as a single separator
-/// (`timeline-next/row.tsx:894-955`, `separator.tsx:34-43`, `opencode#67519`).
-fn switched_divider<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn switched_divider_inner(
     p: &Pal,
     n: &Notice,
     alongside: Option<&Notice>,
     from: Option<&Notice>,
     run: crate::compaction::Run,
+    model_name: &dyn Fn(&opencode_kit::model::ModelRef) -> String,
+    speed_switch_of: &dyn Fn(&opencode_kit::model::ModelRef, &opencode_kit::model::ModelRef) -> Option<Option<String>>,
 ) -> El {
     let pair = [Some(n), alongside];
     let agent = pair.iter().flatten().find_map(|x| match &x.kind {
@@ -679,12 +679,12 @@ fn switched_divider<S: TimelineHost>(
     let faint = |key: &'static str, words: String| text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
     let Some((model, own_previous)) = model else {
         let words = text(lead.unwrap_or_default()).key("label").font(UI).color(p.faint);
-        return crate::compaction::divider_of(s, p, words, run);
+        return crate::compaction::divider_of_inner(p, words, run);
     };
     let (lead_text, label, variant) = if let Some(lead) = lead {
         (
             Some(lead),
-            s.model_name(model),
+            model_name(model),
             Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
         )
     } else {
@@ -698,7 +698,7 @@ fn switched_divider<S: TimelineHost>(
         let speed_switch = if variant_only {
             None
         } else {
-            previous.and_then(|prev| s.model_speed_switch(model, prev))
+            previous.and_then(|prev| speed_switch_of(model, prev))
         };
         let (label, variant) = if variant_only {
             let label = if is_default_effort(&model.variant) {
@@ -715,7 +715,7 @@ fn switched_divider<S: TimelineHost>(
             (label, None)
         } else {
             (
-                opencode_i18n::t!("ui.sessionTimeline.notice.modelSwitched", model = s.model_name(model)),
+                opencode_i18n::t!("ui.sessionTimeline.notice.modelSwitched", model = model_name(model)),
                 Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
             )
         };
@@ -729,7 +729,21 @@ fn switched_divider<S: TimelineHost>(
     if let Some(v) = variant {
         words = words.child(dot("dot")).child(text(effort_label(v)).key("variant").font(UI).color(p.faint));
     }
-    crate::compaction::divider_of(s, p, words, run)
+    crate::compaction::divider_of_inner(p, words, run)
+}
+
+/// Renders an agent switch, model switch, or paired agent + model switch as a single separator
+/// (`timeline-next/row.tsx:894-955`, `separator.tsx:34-43`, `opencode#67519`).
+#[inline]
+fn switched_divider<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    n: &Notice,
+    alongside: Option<&Notice>,
+    from: Option<&Notice>,
+    run: crate::compaction::Run,
+) -> El {
+    switched_divider_inner(p, n, alongside, from, run, &|m| s.model_name(m), &|m, prev| s.model_speed_switch(m, prev))
 }
 
 /// The session a notice row draws in: the open one.

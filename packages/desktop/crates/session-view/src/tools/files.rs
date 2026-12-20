@@ -474,7 +474,6 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     let end = errors.is_none();
     let top = if shape.first { RADIUS } else { 0.0 };
     let bottom = if shape.last && end && !open { RADIUS } else { 0.0 };
-    let (name, words) = path_name_and_label(p, shown);
     let kind = item.kind();
     let (chained, counts) = if open {
         let ch = item.chained(cx.session);
@@ -513,76 +512,9 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
             }
         }
     };
-    // `apply-patch-file-info` (`patch.tsx:77-105`, `timeline-next.css:89-105`): the change counts
-    // follow the file's name, and the grabber sits 4 pt closer to the right edge so its arrows
-    // balance the file icon on the left.
-    let info = row()
-        .key("info")
-        .h_full()
-        .gap(8.0)
-        .center_y()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text))
-        .child(words)
-        .children(change);
-    // Keep the menu and disclosure separate tab stops. Reserve the button's 24 pt and
-    // a 6 pt gap beside the grabber without changing the height of a sticky header.
     let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
-    let marks = row()
-        .key("marks")
-        .pl(if actions.is_some() { 30.0 } else { 0.0 })
-        .h_full()
-        .center_y()
-        .child(icon(&rune_theme_opencode::icons::CHEVRON_GRABBER_VERTICAL, 16.0).key("grabber").mr(-4.0).color(p.text));
-    // The row eases its hover in and out over 0.15 s (`accordion.css`: `transition:
-    // background-color 0.15s ease`).
-    let trigger = row()
-        .key(row_key.clone())
-        .role("button")
-        .label(shown.to_owned())
-        .expanded(open)
-        .w_full()
-        .h(32.0)
-        .px(12.0)
-        .gap(20.0)
-        .center_y()
-        .focus_default(p)
-        .fill(p.bg_base)
-        // Half the usual hover overlay, so the header only hints that it toggles (`timeline-next.css:116-117`).
-        .hover(p.hover.alpha(p.hover.a * 0.5))
-        .border(1.0, p.border)
-        .border_layout()
-        .corners([top, top, bottom, bottom])
-        .hover_group_focus()
-        .hover_motion(HOVER_FADE, HOVER_FADE)
-        .on_press(on_toggle)
-        .child(info)
-        .child(marks);
-    // The row sticks over its change as the timeline scrolls, under an open group's label
-    // (`sticky-accordion-header`, `message-part.css:1330-1332`), until the change's end takes it
-    // away. Square and on `bg-base` behind the row (`[data-scope="apply-patch"]
-    // [data-slot="accordion-header"]`), so the lines scrolling under it don't show at its
-    // rounded corners.
-    // Only attach `sticky_top` (and track it for `sticky_fade`) when the item is expanded; a
-    // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
-    let mut header = row().key("head").w_full().fill(p.bg_base)
-        .child(trigger)
-        .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
-    let mut head_anchor = None;
-    if open {
-        header = header.sticky_top(cx.sticky);
-        (head_anchor, header) = crate::recall::track_sticky_header(&format!("{k}/head"), cx.sticky, header);
-    }
-    // A key holds no `/`, which separates the parts of a path.
-    let mut out = with_replaced_key("item-", shown, b"/\\", b':', |k| col().key(k)).w_full();
-    if shape.overlap {
-        // Stacked accordion items overlap by 1 pt so adjacent borders stay 1 pt (`accordion.css:15`).
-        out = out.mt(-1.0); // motion-check: ok
-    }
-    out = out.children(head_anchor).child(header);
-    if open {
+    let trigger = file_trigger_face(p, shown, row_key, open, top, bottom, change, actions.is_some()).on_press(on_toggle);
+    let views = open.then(|| {
         let corner = if shape.last && end { RADIUS } else { 0.0 };
         let inner = (corner - 1.0).max(0.0);
         let diffs = item.patch_diffs(chained);
@@ -607,7 +539,84 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
             let fb_prefix = super::diff::fallback_gap_prefix(cx.session, &k);
             views = views.child(super::fallback::view(s, p, cx.session, msg, item.path, fb_kind, (&fb_prefix, sh.finish()), inner));
         }
-        // Flush under the row, 1 pt up so the border overlaps the header's bottom edge cleanly.
+        views
+    });
+    wrap_file_item(p, shown, &k, cx.sticky, open, shape, trigger, actions, views, errors)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: Option<El>, has_actions: bool) -> El {
+    let (name, words) = path_name_and_label(p, shown);
+    // `apply-patch-file-info` (`patch.tsx:77-105`, `timeline-next.css:89-105`): the change counts
+    // follow the file's name, and the grabber sits 4 pt closer to the right edge so its arrows
+    // balance the file icon on the left.
+    let info = row()
+        .key("info")
+        .h_full()
+        .gap(8.0)
+        .center_y()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text))
+        .child(words)
+        .children(change);
+    // Keep the menu and disclosure separate tab stops. Reserve the button's 24 pt and
+    // a 6 pt gap beside the grabber without changing the height of a sticky header.
+    let marks = row()
+        .key("marks")
+        .pl(if has_actions { 30.0 } else { 0.0 })
+        .h_full()
+        .center_y()
+        .child(icon(&rune_theme_opencode::icons::CHEVRON_GRABBER_VERTICAL, 16.0).key("grabber").mr(-4.0).color(p.text));
+    // The row eases its hover in and out over 0.15 s (`accordion.css`: `transition:
+    // background-color 0.15s ease`).
+    row()
+        .key(row_key)
+        .role("button")
+        .label(shown.to_owned())
+        .expanded(open)
+        .w_full()
+        .h(32.0)
+        .px(12.0)
+        .gap(20.0)
+        .center_y()
+        .focus_default(p)
+        .fill(p.bg_base)
+        // Half the usual hover overlay, so the header only hints that it toggles (`timeline-next.css:116-117`).
+        .hover(p.hover.alpha(p.hover.a * 0.5))
+        .border(1.0, p.border)
+        .border_layout()
+        .corners([top, top, bottom, bottom])
+        .hover_group_focus()
+        .hover_motion(HOVER_FADE, HOVER_FADE)
+        .child(info)
+        .child(marks)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn wrap_file_item(p: &Pal, shown: &str, k: &str, sticky: f32, open: bool, shape: RowShape, trigger: El, actions: Option<El>, views: Option<El>, errors: Option<El>) -> El {
+    // Only attach `sticky_top` (and track it for `sticky_fade`) when the item is expanded; a
+    // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
+    let mut header = row().key("head").w_full().fill(p.bg_base)
+        .child(trigger)
+        .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
+    let mut head_anchor = None;
+    if open {
+        header = header.sticky_top(sticky);
+        (head_anchor, header) = crate::recall::track_sticky_header(&format!("{k}/head"), sticky, header);
+    }
+    // A key holds no `/`, which separates the parts of a path.
+    let mut out = with_replaced_key("item-", shown, b"/\\", b':', |k| col().key(k)).w_full();
+    if shape.overlap {
+        // Stacked accordion items overlap by 1 pt so adjacent borders stay 1 pt (`accordion.css:15`).
+        out = out.mt(-1.0); // motion-check: ok
+    }
+    out = out.children(head_anchor).child(header);
+    if let Some(views) = views {
+        let corner = if shape.last && errors.is_none() { RADIUS } else { 0.0 };
         let body = col().key("body").w_full().child(readable(p, views));
         out = out.child(stacked_section(p, "content", p.layer1, corner, body).transition(rune::Transition::none()));
     }

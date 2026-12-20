@@ -559,54 +559,61 @@ pub(crate) fn subagent_timer_live(
     running || waiting
 }
 
-fn subagent_tile<S: TimelineHost>(
-    s: &S,
+enum SubagentCall<'a> {
+    Call { id: &'a str, run: crate::subagent_card::Run, child_waiting: bool },
+    Event { run: Option<crate::subagent_card::Run> },
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn subagent_tile_inner(
     p: &Pal,
     session: &str,
     e: &Event,
-    call: Option<(&str, &opencode_kit::model::ToolStatus)>,
-    stagger: usize,
-) -> El {
+    call: SubagentCall<'_>,
+    opts: TileOpts,
+    model: Option<&opencode_kit::model::ModelRef>,
+    resolved: Option<String>,
+    can_open: bool,
+) -> (El, Option<(String, String)>) {
     let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
     let title = e.title.clone().unwrap_or_default();
-    let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
-    let (stage, raw_time, run_err) = if let Some((call_id, tool_status)) = call {
-        let run = s.subagent_run(session, call_id, resolved.as_deref(), tool_status);
-        let child_waiting = resolved.as_deref().is_some_and(|c| s.subagent_waiting(c));
-        let (waiting, failed, running) = subagent_call_flags(e, run.state, child_waiting);
-        let settled = matches!(e.verb, Verb::Ran | Verb::Finished)
-            || run.state == crate::subagent_card::State::Steered
-            || run.ms.is_some()
-            || run.result.is_some()
-            || !run.steps.is_empty();
-        let stage = match (waiting, failed, running, e.verb, settled) {
-            (true, ..) => SubagentStage::Waiting,
-            (_, true, ..) => SubagentStage::Failed,
-            (_, _, true, Verb::Updated, _) => SubagentStage::RunningUpdated,
-            (_, _, true, ..) => SubagentStage::Running,
-            _ if run.state == crate::subagent_card::State::Stopped => SubagentStage::Stopped,
-            (_, _, _, Verb::Stopped, _) => SubagentStage::Stopped,
-            (_, _, _, Verb::Updated, _) => SubagentStage::Updated,
-            (_, _, _, _, true) => SubagentStage::Done,
-            _ => SubagentStage::Started,
-        };
-        let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
-        let live = run.live_time.filter(|_| running || waiting);
-        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting, live)), err)
-    } else {
-        let stage = if e.failed { SubagentStage::Failed }
-            else if e.verb == Verb::Stopped { SubagentStage::Stopped }
-            else if e.verb == Verb::Updated { SubagentStage::Updated }
-            else { SubagentStage::Done };
-        let time = resolved.as_deref()
-            .map(|c| s.subagent_run(session, "", Some(c), &opencode_kit::model::ToolStatus::Completed))
-            .filter(|run| run.state != crate::subagent_card::State::Running)
-            .and_then(|run| run.ms)
-            .filter(|&ms| ms > 0)
-            .map(|ms| (ms, false, None));
-        (stage, time, None)
+    let (call_id, stage, raw_time, run_err) = match call {
+        SubagentCall::Call { id, run, child_waiting } => {
+            let (waiting, failed, running) = subagent_call_flags(e, run.state, child_waiting);
+            let settled = matches!(e.verb, Verb::Ran | Verb::Finished)
+                || run.state == crate::subagent_card::State::Steered
+                || run.ms.is_some()
+                || run.result.is_some()
+                || !run.steps.is_empty();
+            let stage = match (waiting, failed, running, e.verb, settled) {
+                (true, ..) => SubagentStage::Waiting,
+                (_, true, ..) => SubagentStage::Failed,
+                (_, _, true, Verb::Updated, _) => SubagentStage::RunningUpdated,
+                (_, _, true, ..) => SubagentStage::Running,
+                _ if run.state == crate::subagent_card::State::Stopped => SubagentStage::Stopped,
+                (_, _, _, Verb::Stopped, _) => SubagentStage::Stopped,
+                (_, _, _, Verb::Updated, _) => SubagentStage::Updated,
+                (_, _, _, _, true) => SubagentStage::Done,
+                _ => SubagentStage::Started,
+            };
+            let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
+            let live = run.live_time.filter(|_| running || waiting);
+            (Some(id), stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting, live)), err)
+        }
+        SubagentCall::Event { run } => {
+            let stage = if e.failed { SubagentStage::Failed }
+                else if e.verb == Verb::Stopped { SubagentStage::Stopped }
+                else if e.verb == Verb::Updated { SubagentStage::Updated }
+                else { SubagentStage::Done };
+            let time = run
+                .filter(|run| run.state != crate::subagent_card::State::Running)
+                .and_then(|run| run.ms)
+                .filter(|&ms| ms > 0)
+                .map(|ms| (ms, false, None));
+            (None, stage, time, None)
+        }
     };
-    let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
     let pres = tiles::present_subagent(p, stage, opts.status, events::subagent_status(e));
     let shown_title = crate::tools::plain::one_line(&title);
     let (title_el, rhs_agent) = if !shown_title.is_empty() {
@@ -619,8 +626,8 @@ fn subagent_tile<S: TimelineHost>(
         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
         .child(title_el)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
-    let odo_key = match (call, raw_time.as_ref()) {
-        (Some((id, _)), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
+    let odo_key = match (call_id, raw_time.as_ref()) {
+        (Some(id), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
             Some(format!("tile-time-{session}-{id}"))
         }
         _ => None,
@@ -634,21 +641,47 @@ fn subagent_tile<S: TimelineHost>(
         live: live.as_ref(),
     });
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
-    let glyph = resolved.as_deref()
-        .and_then(|child| s.subagent_model_ref(child))
+    let glyph = model
         .and_then(|m| opencode_ui::provider_mark::icon_for(&m.provider, None, Some(&m.id)))
         .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
     let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
     let err = e.error.clone().or(run_err);
     let said = subagent_said(pres.a11y_word, &name, &title, err.as_deref());
-    let mut line = match resolved.filter(|_| s.can_open_subagent()) {
-        Some(child) => tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
-            .label(said).role("link").on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref())),
-        None => tiles::row_line("subagent-tile", slot_el, left, right)
-            .label(said).role("group").hover_group(),
+    let (mut line, press) = match resolved.filter(|_| can_open) {
+        Some(child) => (tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right).label(said).role("link"), Some((child, title))),
+        None => (tiles::row_line("subagent-tile", slot_el, left, right).label(said).role("group").hover_group(), None),
     };
     if let Some(err) = err {
         line = line.help(err);
+    }
+    (line, press)
+}
+
+fn subagent_tile<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    session: &str,
+    e: &Event,
+    call: Option<(&str, &opencode_kit::model::ToolStatus)>,
+    stagger: usize,
+) -> El {
+    let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
+    let call_data = match call {
+        Some((id, tool_status)) => SubagentCall::Call {
+            id,
+            run: s.subagent_run(session, id, resolved.as_deref(), tool_status),
+            child_waiting: resolved.as_deref().is_some_and(|c| s.subagent_waiting(c)),
+        },
+        None => SubagentCall::Event {
+            run: resolved.as_deref().map(|c| s.subagent_run(session, "", Some(c), &opencode_kit::model::ToolStatus::Completed)),
+        },
+    };
+    let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
+    let model = resolved.as_deref().and_then(|c| s.subagent_model_ref(c));
+    let can_open = resolved.is_some() && s.can_open_subagent();
+    let (mut line, press) = subagent_tile_inner(p, session, e, call_data, opts, model, resolved, can_open);
+    if let Some((child, title)) = press {
+        line = line.on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref()));
     }
     col().w_full().child(line)
 }
