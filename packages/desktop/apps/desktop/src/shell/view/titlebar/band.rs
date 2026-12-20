@@ -36,9 +36,16 @@ pub(in crate::shell::view) fn titlebar_band(
     let persistent_items = !horizontal && crate::plugin_host::ui::slots::pills::has_persistent_titlebar_items(s);
     let show_titlebar_items = horizontal || persistent_items;
     let include_pins = top && !chrome_now.narrow;
+    #[cfg(target_os = "linux")]
+    let linux_ctrl_stamp = chrome_now.caption_row.then(|| {
+        (cx.is_maximized(), cx.is_full_screen())
+    });
+    #[cfg(not(target_os = "linux"))]
+    let linux_ctrl_stamp = ();
     let bar_inputs = (
         (p.theme, p.generation, p.dark),
         chrome_now,
+        linux_ctrl_stamp,
         [
             insets.leading.to_bits(),
             insets.trailing.to_bits(),
