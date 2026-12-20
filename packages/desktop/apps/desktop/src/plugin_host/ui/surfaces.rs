@@ -102,8 +102,9 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     let lease = memo::begin(is_window, rune::Tracked::id(&app.plugins), vm_id, surface, &mut h, dep_stamp);
     let version = lease.version;
     enum Miss { Hit, Present, Absent, LoggedError, Errored }
-    let (mut executed, mut outcome, mut read) = (false, Miss::Hit, Vec::new());
+    let (mut executed, mut outcome, mut read, mut in_live_pass, mut mutated_mid_render) = (false, Miss::Hit, Vec::new(), false, false);
     let mut run_miss = || {
+        in_live_pass = lease.pass_matches();
         struct Restore(bool, u32);
         impl Drop for Restore { fn drop(&mut self) { FAILED.set(self.0); RENDER_DEPTH.set(self.1); } }
         let restore = Restore(FAILED.replace(false), RENDER_DEPTH.replace(RENDER_DEPTH.get() + 1));
@@ -123,6 +124,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         let _browser_surface_guard = crate::surfaces::browser::view::begin_surface_render();
         let perf_spans = crate::shell::perf::active_span_handle(app);
         let perf_label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(plugin.tier, &plugin.manifest.id));
+        let (store_gen, ep, scope_ep, sig_ep, console_ver) = (services::store::generation(), epoch(), surface_epoch_for_key(surface), crate::plugin_host::signal_epoch(), console::version());
         let (res, rec) = crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::VIEW_PLUGIN_SURFACE, perf_label,
             || cx::recording(|| cx::rendering_surface(&id, surface, &props, || super::tooltip::with_surface(surface, || {
@@ -149,6 +151,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         };
         if ran {
             executed = true;
+            mutated_mid_render = services::store::generation() != store_gen || epoch() != ep || surface_epoch_for_key(surface) != scope_ep || crate::plugin_host::signal_epoch() != sig_ep || (console::version() != console_ver && rec.contains(&cx::Dep::Console));
             read = rec;
             if let (Some(t0), Some(args_str)) = (t0, trace_args) {
                 crate::files::trace::plugin(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);
@@ -165,12 +168,12 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     super::dep_stamps::lookup(matches!(outcome, Miss::Hit));
     if matches!(outcome, Miss::LoggedError | Miss::Errored) {
         if chrome || settings_page {
-            lease.remove(surface);
+            if in_live_pass { lease.remove(surface); }
             half.failed.borrow_mut().insert(surface.to_owned());
             if chrome { half.empty.borrow_mut().remove(surface); }
             return settings_page.then_some(built);
         }
-        lease.store_if_missed(surface, dep_stamp);
+        if in_live_pass { lease.store_if_missed(surface, dep_stamp); }
     }
     if chrome && matches!(outcome, Miss::Absent | Miss::Present) {
         let mut empty = half.empty.borrow_mut();
@@ -178,10 +181,14 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     }
     if executed {
         // Subscribe the enclosing `region_with` to non-PluginHost `Tracked` deps on Frame 1
-        // (outside `memo_with_hash`'s `Tracked::Paused`) and rekey to the post-render stamp.
-        let dep_hash = if read.is_empty() { std::hash::DefaultHasher::new().finish() } else { stamp_surface_deps(app, plugins, &read) };
-        if matches!(outcome, Miss::Present | Miss::Absent) {
-            lease.rekey(surface, dep_stamp, (dep_hash, settings_page.then(|| page_progress(app, &read)).flatten()));
+        // (outside `memo_with_hash`'s `Tracked::Paused`) and rekey when the render did not mutate.
+        let dep_hash = stamp_surface_deps(app, plugins, &read);
+        if in_live_pass && matches!(outcome, Miss::Present | Miss::Absent) {
+            if mutated_mid_render {
+                lease.store_if_missed(surface, dep_stamp);
+            } else {
+                lease.rekey(surface, dep_stamp, (dep_hash, settings_page.then(|| page_progress(app, &read)).flatten()));
+            }
         }
         let mut reads = half.reads.borrow_mut();
         if matches!(outcome, Miss::Errored) {
@@ -193,7 +200,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         services::composer_state::refresh_composer_text_observers(app);
         plugins.renders.set(plugins.renders.get() + 1);
     } else if !matches!(outcome, Miss::Errored) {
-        if matches!(outcome, Miss::Present | Miss::Absent) { lease.store_if_missed(surface, dep_stamp); }
+        if in_live_pass && matches!(outcome, Miss::Present | Miss::Absent) { lease.store_if_missed(surface, dep_stamp); }
         plugins.hits.set(plugins.hits.get() + 1);
     }
     // Nested renders (a file viewer inside `ui.codeView`) propagate reads to the enclosing surface.
@@ -265,8 +272,10 @@ fn page_progress(app: &App, deps: &[cx::Dep]) -> Option<u64> {
 #[track_caller]
 pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::PluginHost, deps: &[cx::Dep]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
+    deps.len().hash(&mut h);
     for dep in deps {
         let _probe = super::dep_stamps::probe(dep);
+        dep.hash(&mut h);
         match dep {
             cx::Dep::TimelineActive => services::timeline::active_message(app).hash(&mut h),
             _ => hash_dep_unprobed(app, plugins, dep, &mut h),
