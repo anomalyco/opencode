@@ -377,10 +377,10 @@ fn load_src_scoped(app: &App, plugin: &str, origin: Option<&str>, src: &str, max
                 .find(|p| *p.half.id == *plugin && p.half.server.as_deref() == origin)
                 .map(|p| p.origin.clone());
             let path = src.replace('\\', "/");
-            let key = if origin.is_some() && pkg_origin.is_none() {
-                format!("denied:file:{path}")
-            } else {
-                format!("file:{path}")
+            let key = match (origin, pkg_origin.is_some()) {
+                (Some(_), false) => format!("denied:file:{path}"),
+                (Some(orig), true) => format!("file:{orig}:{path}"),
+                (None, _) => format!("file:{path}"),
             };
             (key, Box::new(move || plugin_file(pkg_origin?, &path)))
         };
