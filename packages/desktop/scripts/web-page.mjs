@@ -6,7 +6,7 @@
 //   later);
 // - boot.js gets the shared bounded response reader (`crates/ureq-web/src/body.js`);
 // - the worker gets the build's id and the files the first frame needs;
-// - emitted JS, HTML/CSS, and split-manifest.json are minified/compacted before hashing.
+// - emitted JS, HTML/CSS, split-manifest.json, themes.json, and manifest.webmanifest are minified/compacted before hashing.
 // Usage: node (or bun) scripts/web-page.mjs <built folder> [--playground]
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -681,8 +681,13 @@ if (hasSplit) {
     hasher.update(`\0${chunk}\0`).update(readFileSync(join(out, chunk)))
   }
 }
+for (const asset of ["themes.json", "manifest.webmanifest"]) {
+  const file = join(out, asset)
+  if (existsSync(file)) writeFileSync(file, JSON.stringify(JSON.parse(readFileSync(file, "utf8"))))
+}
 for (const asset of [
   "manifest.webmanifest",
+  "themes.json",
   "highlights.wasm",
   "mermaid.wasm",
   "spell.wasm",
