@@ -413,7 +413,16 @@ impl Server {
         let limit = if single_message { SINGLE_MESSAGE_INLINE_LIMIT } else { MESSAGE_INLINE_LIMIT };
         let answer = self.exchange_with_limit("GET", path, None, Some(timeout), headers, limit).await?;
         let first_byte = answer.first_byte;
-        let (page, bytes, parsing) = answer.decode_json("GET", path, crate::model::parse_wire_page)?;
+        let (page, bytes, parsing) = answer.decode_json_body("GET", path, |body| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if body.len() >= crate::model::WIRE_PAGE_PARALLEL_MIN_BYTES {
+                let mut body = body;
+                let shared = body.share();
+                drop(body);
+                return crate::model::parse_wire_page_shared(shared).map_err(|e| e.to_string());
+            }
+            crate::model::parse_wire_page(&body).map_err(|e| e.to_string())
+        })?;
         Ok((page, crate::client::ReadTiming { first_byte, bytes, parsing }))
     }
 
@@ -603,6 +612,15 @@ impl Answer {
         path: &str,
         decode: impl FnOnce(&[u8]) -> Result<T, String>,
     ) -> Result<(T, usize, Instant), WireError> {
+        self.decode_json_body(method, path, |body| decode(&body))
+    }
+
+    fn decode_json_body<T: Default>(
+        self,
+        method: &'static str,
+        path: &str,
+        decode: impl FnOnce(AnswerBody) -> Result<T, String>,
+    ) -> Result<(T, usize, Instant), WireError> {
         if let Some(e) = self.refusal(method, path) {
             return Err(e);
         }
@@ -614,9 +632,10 @@ impl Answer {
         if !json {
             return Err(WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: kind_of(&self.content_type, self.body.is_empty()) }));
         }
-        let value = decode(&self.body)
+        let len = self.body.len();
+        let value = decode(self.body)
             .map_err(|e| WireError::new(method, path, WireKind::NotOpenCode { status: self.status, what: format!("JSON that doesn't parse ({e})") }))?;
-        Ok((value, self.body.len(), parsing))
+        Ok((value, len, parsing))
     }
 
     /// OpenCode's JSON: a 2xx with a JSON body, or `Value::Null` for its empty answers (`204`).

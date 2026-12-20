@@ -316,6 +316,16 @@ fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
 /// large-transcript `ColdStr` compression wall time at a small footprint tradeoff.
 #[cfg(not(target_arch = "wasm32"))]
 const COLD_STR_ZSTD_LEVEL: i32 = -1;
+/// Caps the encoded zstd window to `2^18 = 256 KiB` (`<= preview.rs`'s `2^23`; smaller inputs clamp down).
+#[cfg(not(target_arch = "wasm32"))]
+const COLD_STR_ZSTD_WINDOW_LOG: u32 = 18;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn new_zstd_compressor() -> Option<zstd::bulk::Compressor<'static>> {
+    let mut c = zstd::bulk::Compressor::new(COLD_STR_ZSTD_LEVEL).ok()?;
+    c.set_parameter(zstd::zstd_safe::CParameter::WindowLog(COLD_STR_ZSTD_WINDOW_LOG)).ok()?;
+    Some(c)
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn compress_into_scratch(bytes: &[u8], scratch: &mut Vec<u8>) -> Option<usize> {
@@ -323,25 +333,17 @@ fn compress_into_scratch(bytes: &[u8], scratch: &mut Vec<u8>) -> Option<usize> {
     scratch.clear();
     ColdStr::reserve_tls_scratch(scratch, bound);
     let tls = ZSTD_COMPRESSOR.try_with(|cell| {
-        let Ok(mut slot) = cell.try_borrow_mut() else {
-            return None;
-        };
+        let Ok(mut slot) = cell.try_borrow_mut() else { return None };
         if slot.is_none() {
-            let Ok(c) = zstd::bulk::Compressor::new(COLD_STR_ZSTD_LEVEL) else {
-                return Some(None);
-            };
+            let Some(c) = new_zstd_compressor() else { return Some(None) };
             *slot = Some(c);
         }
-        let Some(compressor) = slot.as_mut() else {
-            return Some(None);
-        };
+        let Some(compressor) = slot.as_mut() else { return Some(None) };
         Some(compressor.compress_to_buffer(bytes, &mut *scratch).ok())
     });
     match tls {
         Ok(Some(res)) => res,
-        Ok(None) | Err(_) => {
-            zstd::bulk::Compressor::new(COLD_STR_ZSTD_LEVEL).ok()?.compress_to_buffer(bytes, scratch).ok()
-        }
+        Ok(None) | Err(_) => new_zstd_compressor()?.compress_to_buffer(bytes, scratch).ok(),
     }
 }
 
