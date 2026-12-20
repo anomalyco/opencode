@@ -316,11 +316,11 @@ fn draw_group<S: TimelineHost>(
 ) -> El {
     chrome::draw_group_inner(
         p,
-        chrome::DrawGroupArgs {
-            expanded: s.expanded(), knobs: s.knobs(), ends: s.ends(),
-            session, key, heading, plan, turn, start_id, live, fade,
-        },
+        chrome::DrawGroupArgs { session, key, heading, plan, turn, start_id, live, fade },
         &chrome::DrawGroupHooks {
+            expanded: &|| s.expanded(),
+            knobs: &|| s.knobs(),
+            ends: &|| s.ends(),
             is_settling: &|| super::label_settle::is_settling(s, key),
             smooth_timeline: &|| s.smooth_timeline(),
             reduced_motion: &|| s.reduced_motion(),
@@ -356,7 +356,7 @@ fn draw_group<S: TimelineHost>(
                         move |s: &S, j| {
                             chrome::build_virtual_group_row(
                                 chrome::VirtualGroupRowArgs {
-                                    expanded: s.expanded(), knobs: s.knobs(), reduced_motion: s.reduced_motion(),
+                                    expanded: &|| s.expanded(), knobs: &|| s.knobs(), reduced_motion: &|| s.reduced_motion(),
                                     group_marks: &group_marks, items: &items, span: &span,
                                     start_id: start_id.as_deref(), session: &session, group_key: &group_key,
                                     skip, count, j, top, live, fade, script_diffs,

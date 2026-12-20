@@ -438,8 +438,6 @@ pub(super) fn busy<S: DockHost>(s: &S, f: &Form) -> bool { s.dock_busy(&f.id) }
 
 pub(super) fn editing<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { editing_key(s.dock(), &f.id, &f.fields[tab].key) }
 
-pub(super) fn has_typed_text<S: DockHost>(s: &S, f: &Form, tab: usize, trimmed: bool) -> bool { has_typed_text_in(s.dock(), f, tab, trimmed) }
-
 #[inline]
 pub(super) fn ensure_dock_mut<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock { ensure_dock(d, f) }
 #[inline]
@@ -562,11 +560,6 @@ pub(super) fn digit_option(ev: &KeyEvent) -> Option<usize> {
         Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|&d| d >= 1).map(|d| d as usize - 1),
         _ => None,
     }
-}
-
-#[inline]
-pub(super) fn try_submit_key<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx, run: impl FnOnce(&mut S, &Form, &mut Tx)) {
-    if ops::question_begin_submit_key(s, f, tx) { run(s, f, tx); }
 }
 
 #[inline]

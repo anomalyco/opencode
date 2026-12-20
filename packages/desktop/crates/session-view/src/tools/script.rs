@@ -150,21 +150,24 @@ mod ops {
     }
 }
 
-fn output_at<'m>(
-    has_outputs: bool,
-    output_for: &dyn Fn(&str) -> Option<OutputLookup<'m>>,
+fn format_change_key<'k>(key_buf: &'k mut String, msg: &str, script: &str, index: usize) -> &'k str {
+    key_buf.clear();
+    // Writing into a `String` cannot fail.
+    write!(key_buf, "{}", ChangeId(msg, script, index)).ok();
+    key_buf.as_str()
+}
+
+fn output_at<'m, Id>(
+    output_after: &'m std::collections::HashMap<String, ScriptOutputMeta<Id>>,
     key_buf: &mut String,
     msg: &str,
     script: &str,
     index: usize,
-) -> Option<OutputLookup<'m>> {
-    if !has_outputs {
+) -> Option<&'m ScriptOutputMeta<Id>> {
+    if output_after.is_empty() {
         return None;
     }
-    key_buf.clear();
-    // Writing into a `String` cannot fail.
-    write!(key_buf, "{}", ChangeId(msg, script, index)).ok();
-    output_for(key_buf.as_str())
+    output_after.get(format_change_key(key_buf, msg, script, index))
 }
 
 /// Between a patch group and whatever is beside it (`--timeline-gap-s`, `timeline-next.css`).
@@ -179,16 +182,15 @@ pub struct OutputPlacement<'a> {
 
 /// Splits `list` into stacked card blocks, breaking only after a change that places a non-empty
 /// script `Output` row below it.
-fn blocks<'m>(
+fn blocks<Id>(
     list: &[ScriptChange<'_>],
-    has_outputs: bool,
-    output_for: &dyn Fn(&str) -> Option<OutputLookup<'m>>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let mut start = 0;
     let mut key_buf = String::new();
     for (i, &(msg, script, index, _, _)) in list.iter().enumerate() {
-        if output_at(has_outputs, output_for, &mut key_buf, msg, script, index).is_some() {
+        if output_at(output_after, &mut key_buf, msg, script, index).is_some() {
             out.push(start..i + 1);
             start = i + 1;
         }
@@ -199,6 +201,31 @@ fn blocks<'m>(
     out
 }
 
+fn blocks_by(list: &[ScriptChange<'_>], has_any: bool, contains: &dyn Fn(&str) -> bool) -> Vec<std::ops::Range<usize>> {
+    if !has_any {
+        return if list.is_empty() { Vec::new() } else { vec![0..list.len()] };
+    }
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = 0;
+    let mut key_buf = String::new();
+    for (i, &(msg, script, index, _, _)) in list.iter().enumerate() {
+        if contains(format_change_key(&mut key_buf, msg, script, index)) {
+            out.push(start..i + 1);
+            start = i + 1;
+        }
+    }
+    if start < list.len() {
+        out.push(start..list.len());
+    }
+    out
+}
+
+struct OutputAfter<'m> {
+    has_any: bool,
+    contains: &'m dyn Fn(&str) -> bool,
+    get: &'m dyn Fn(&str) -> Option<OutputLookup<'m>>,
+}
+
 /// A script's changes, `(msg, script, index, file_summary, script_payload)` in order
 /// (`ScriptChanges`, `tool-renderer.tsx:1178-1292`, `opencode#66751`). Consecutive changes share
 /// one stacked card, with diff-bearing accordions first (merging repeated edits to the same path
@@ -207,27 +234,23 @@ fn blocks<'m>(
 /// row splits blocks and sits `M - 2` below its block.
 #[inline]
 pub fn changes<S: TimelineHost, Id: AsRef<str>>(
-    s: &S,
-    p: &Pal,
-    cx: Ctx,
-    list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
+    s: &S, p: &Pal, cx: Ctx, list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
     output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> El {
-    changes_inner(s, p, cx, list, !output_after.is_empty(), &|k| {
-        output_after
-            .get(k)
-            .map(|m| (m.script_id.as_ref(), &m.status, m.clean_lines))
+    changes_inner(s, p, cx, list, OutputAfter {
+        has_any: !output_after.is_empty(),
+        contains: &|k| output_after.contains_key(k),
+        get: &|k| output_after.get(k).map(|m| (m.script_id.as_ref(), &m.status, m.clean_lines)),
     })
 }
 
 #[inline(never)]
-fn changes_inner<'m>(
+fn changes_inner(
     s: &dyn ops::ScriptOps,
     p: &Pal,
     cx: Ctx<'_>,
     list: &[ScriptChange<'_>],
-    has_outputs: bool,
-    output_for: &dyn Fn(&str) -> Option<OutputLookup<'m>>,
+    output: OutputAfter<'_>,
 ) -> El {
     // A patchless deletion may render separately as a counts row. Use the final status
     // across the script, including changes after an Output row, for the file menu.
@@ -242,7 +265,7 @@ fn changes_inner<'m>(
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
     let mut key_buf = String::new();
-    for block in blocks(list, has_outputs, output_for) {
+    for block in blocks_by(list, output.has_any, output.contains) {
         let first_change = list[block.start];
         let (last_msg, last_script, last_index, _, last_payload) = list[block.end - 1];
         let block_key = change_id(first_change.0, first_change.1, first_change.2);
@@ -298,8 +321,9 @@ fn changes_inner<'m>(
         }
         out = out.child(if has_above { card.mt(CARD_GAP) } else { card });
         has_above = true;
-        if let Some((script_id, status, clean_lines)) =
-            output_at(has_outputs, output_for, &mut key_buf, last_msg, last_script, last_index)
+        if output.has_any
+            && let Some((script_id, status, clean_lines)) =
+                (output.get)(format_change_key(&mut key_buf, last_msg, last_script, last_index))
         {
             let k = sub_key(script_id, "output");
             let open = s.expanded().contains(&k);

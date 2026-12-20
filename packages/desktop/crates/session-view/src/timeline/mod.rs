@@ -366,12 +366,14 @@ fn timeline_inner<S: TimelineHost>(
 ) -> El {
     let t = t.filter(|_| !s.ends().due(id));
     let (prep, stack_base) = chrome::prepare_timeline(
-        p, s.ends(), s.knobs(), id, (t.is_some(), lane, top, header.is_some()),
+        p, id, (t.is_some(), lane, top, header.is_some()),
         &chrome::TimelinePrepHooks {
-            software_decorative_reduced: s.software_decorative_reduced(),
+            knobs: &|| s.knobs(),
+            software_decorative_reduced: &|| s.software_decorative_reduced(),
             build_specs: &|| t.map(|t| rows(s, t)).unwrap_or_default(),
-            assistive: s.assistive(),
-            more_above: s.more_above(id),
+            assistive: &|| s.assistive(),
+            ends: &|| s.ends(),
+            more_above: &|| s.more_above(id),
             has_partial_output: &|| s.partial_output(id).is_some(),
             fade_floor: &|| crate::jump::fade(s, crate::jump::lane(true).max(lane)),
             session_title: &|| s.session_title(id),
@@ -394,13 +396,10 @@ fn timeline_inner<S: TimelineHost>(
             std::rc::Rc::clone(&prep.specs),
             std::rc::Rc::clone(&prep.session_id),
         );
-        let built = chrome::build_eager_rows(&prep.marks, &prep.specs, &|r| {
+        stack = stack.on_visible_rows(move |s: &mut S, shown| handle_visible_rows(s, &vis_id, &vis_marks, &vis_keys, shown));
+        stack = chrome::append_eager_rows(stack, &prep.marks, &prep.specs, &|r| {
             r.build(s, p, t, &prep.specs, prep.word_fade, latest_copy)
         });
-        stack = stack
-            .on_visible_rows(move |s: &mut S, shown| handle_visible_rows(s, &vis_id, &vis_marks, &vis_keys, shown))
-            .virtualize(80.0)
-            .children(built);
     } else if t.is_some() {
         let vp = chrome::prepare_virtual_env(
             p, &prep,
@@ -456,18 +455,19 @@ fn timeline_inner<S: TimelineHost>(
         }
     }
     if t.is_none() {
-        stack = chrome::append_loading_state(
-            p, stack, s.partial_output(id), s.loading_error(id),
-            &|btn| {
+        stack = chrome::append_loading_state(p, stack, &chrome::LoadingHooks {
+            partial_output: &|| s.partial_output(id),
+            loading_error: &|| s.loading_error(id),
+            attach_copy: &|btn| {
                 let session = std::rc::Rc::clone(&prep.session_id);
                 btn.on_press(move |s: &mut S, tx: &mut Tx| { if let Some(part) = s.partial_output(&session) { tx.copy(part.to_owned()); } })
             },
-            &|head| crate::tools::preview_words::<S>(p, head),
-            &|btn| {
+            preview_words: &|head| crate::tools::preview_words::<S>(p, head),
+            attach_retry: &|btn| {
                 let session = std::rc::Rc::clone(&prep.session_id);
                 btn.on_press(move |s: &mut S, tx: &mut rune::Tx| s.retry_loading(&session, tx))
             },
-        );
+        });
     }
     let near_id = prep.session_id;
     chrome::timeline_viewport_shell(&prep.marks, prep.scroll_key, top, header, prep.more_above, stack)

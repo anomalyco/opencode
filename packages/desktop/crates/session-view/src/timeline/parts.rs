@@ -315,7 +315,7 @@ mod ops {
                     on_bubble_link_secondary(s, link, press, msg_session.as_deref(), &msg_id, tx);
                 });
             if S::HAS_CHIP_PREVIEW {
-                words.on_link_hover(|s: &mut S, url, rect, tx| crate::session_chips::preview::on_link_hover(s, url, rect, tx))
+                words.on_link_hover(crate::session_chips::preview::on_link_hover::<S>)
             } else {
                 words
             }

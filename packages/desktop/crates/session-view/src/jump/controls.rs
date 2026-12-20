@@ -4,18 +4,21 @@ use std::cell::Cell;
 
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, col, el, row, spacer};
+use rune_kit::ScrollBar;
 
 use super::{Align, Ends, Fit, GAP, LiftSlot, Look, TOP_FADE_HEIGHT, chip_height, fit, lane, styles};
 use crate::knobs::JUMP_STYLE;
 use crate::palette::Pal;
 use crate::style::DOCK_SIDE;
 
+type FloatingFitFn<'a> = dyn Fn(Option<&str>, styles::JumpStyle, f32, &Cell<Fit>) -> (Option<f32>, Fit) + 'a;
+
 pub(super) struct ControlsHooks<'a> {
     pub(super) clock: &'a dyn Fn() -> f64,
     pub(super) is_executing: &'a dyn Fn() -> bool,
     pub(super) composer_rim_card: &'a dyn Fn() -> bool,
     pub(super) align: Align,
-    pub(super) floating_fit: &'a dyn Fn(Option<&str>, styles::JumpStyle, f32, &Cell<Fit>) -> (Option<f32>, Fit),
+    pub(super) floating_fit: &'a FloatingFitFn<'a>,
     pub(super) attach_press: &'a dyn Fn(El) -> El,
 }
 

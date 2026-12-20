@@ -528,10 +528,12 @@ pub(super) fn build_virtual_row_in_transcript(
 }
 
 pub(super) struct TimelinePrepHooks<'a> {
-    pub(super) software_decorative_reduced: bool,
+    pub(super) knobs: &'a dyn Fn() -> &'a rune_knobs::Knobs,
+    pub(super) software_decorative_reduced: &'a dyn Fn() -> bool,
     pub(super) build_specs: &'a dyn Fn() -> std::rc::Rc<Projection>,
-    pub(super) assistive: bool,
-    pub(super) more_above: bool,
+    pub(super) assistive: &'a dyn Fn() -> bool,
+    pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
+    pub(super) more_above: &'a dyn Fn() -> bool,
     pub(super) has_partial_output: &'a dyn Fn() -> bool,
     pub(super) fade_floor: &'a dyn Fn() -> f32,
     pub(super) session_title: &'a dyn Fn() -> Option<String>,
@@ -554,23 +556,21 @@ pub(super) struct TimelinePrep {
 #[inline(never)]
 pub(super) fn prepare_timeline(
     p: &Pal,
-    ends: &crate::jump::Ends,
-    knobs: &rune_knobs::Knobs,
     id: &str,
     (has_t, lane, top, has_inline_header): (bool, f32, f32, bool),
     h: &TimelinePrepHooks<'_>,
 ) -> (TimelinePrep, El) {
     let sticky = if top > 0.0 || has_inline_header { crate::style::HEADER_H } else { 0.0 };
     crate::style::set_sticky_top(sticky);
-    crate::knobs::sync_tables(knobs);
-    let (word_fade, growth_spec) = stream_growth_spec(knobs, h.software_decorative_reduced);
+    crate::knobs::sync_tables((h.knobs)());
+    let (word_fade, growth_spec) = stream_growth_spec((h.knobs)(), (h.software_decorative_reduced)());
     let specs = (h.build_specs)();
     let eager = super::EAGER_ROWS.get();
-    let assistive = h.assistive;
+    let assistive = (h.assistive)();
     let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
-    let marks = ends.recall.marks(id);
+    let marks = (h.ends)().recall.marks(id);
     marks.refresh_projection(&specs);
-    let more_above = h.more_above;
+    let more_above = (h.more_above)();
     let nested = !has_t && (h.has_partial_output)();
     let _ = marks.take_clamped_dirty();
     record_scroll_facts(&marks, ScrollFactsInput {
@@ -585,19 +585,19 @@ pub(super) fn prepare_timeline(
 }
 
 #[inline(never)]
-pub(super) fn build_eager_rows(
+pub(super) fn append_eager_rows(
+    stack: El,
     marks: &std::rc::Rc<crate::recall::Marks>,
     specs: &Projection,
     build: &dyn Fn(&super::RowSpec) -> El,
-) -> Vec<El> {
+) -> El {
     let _marks = crate::recall::enter(std::rc::Rc::clone(marks));
-    (0..specs.len())
-        .filter_map(|i| specs.get(i))
-        .map(|r| {
+    stack.virtualize(80.0).children(
+        (0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
             let built = build(r).key(r.key.clone());
             if matches!(r.content, RowContent::Gap { .. }) { built } else { marks.row(&r.key, built) }
-        })
-        .collect()
+        }),
+    )
 }
 
 pub(super) struct VirtualEnvHooks<'a> {
@@ -704,23 +704,23 @@ pub(super) fn estimate_virtual_height(
     estimate(r, *col_w, settling_row.as_deref())
 }
 
+pub(super) struct LoadingHooks<'a> {
+    pub(super) partial_output: &'a dyn Fn() -> Option<&'a str>,
+    pub(super) loading_error: &'a dyn Fn() -> Option<&'a str>,
+    pub(super) attach_copy: &'a dyn Fn(El) -> El,
+    pub(super) preview_words: &'a dyn Fn(&str) -> El,
+    pub(super) attach_retry: &'a dyn Fn(El) -> El,
+}
+
 #[inline(never)]
-pub(super) fn append_loading_state(
-    p: &Pal,
-    mut stack: El,
-    partial_output: Option<&str>,
-    loading_error: Option<&str>,
-    attach_copy: &dyn Fn(El) -> El,
-    preview_words: &dyn Fn(&str) -> El,
-    attach_retry: &dyn Fn(El) -> El,
-) -> El {
-    if let Some(head) = partial_output {
+pub(super) fn append_loading_state(p: &Pal, mut stack: El, h: &LoadingHooks<'_>) -> El {
+    if let Some(head) = (h.partial_output)() {
         let copy_label = format!("{} · {}", opencode_i18n::t!("ui.message.copy"), opencode_i18n::t!("plugin.file.view.preview"));
-        let copy_btn = attach_copy(copy_preview_button_face(p, &copy_label));
-        stack = stack.child(partial_output_card(p, preview_words(head), copy_btn));
+        let copy_btn = (h.attach_copy)(copy_preview_button_face(p, &copy_label));
+        stack = stack.child(partial_output_card(p, (h.preview_words)(head), copy_btn));
     }
-    if let Some(why) = loading_error {
-        let retry_btn = attach_retry(loading_retry_face(p));
+    if let Some(why) = (h.loading_error)() {
+        let retry_btn = (h.attach_retry)(loading_retry_face(p));
         stack = stack.child(loading_error_row(p, why, retry_btn));
     }
     stack

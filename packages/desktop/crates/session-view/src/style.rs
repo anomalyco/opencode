@@ -155,37 +155,37 @@ pub(crate) fn configure_markdown<S: TimelineHost>(
     configure_markdown_offset::<S>(p, md, extras, 0)
 }
 
-#[inline(never)]
-fn apply_markdown_core(
-    pal: &Pal,
-    md: Markdown,
-    style: MarkdownStyle,
-    copied: &[String],
-    wrap_scope: &Rc<str>,
-    overflow_frame: Option<&str>,
-    wrap_meta: (bool, usize, Option<u64>),
+struct MarkdownCoreSpec<'a> {
+    copied: &'a [String],
+    wrap_scope: &'a Rc<str>,
+    overflow_frame: Option<&'a str>,
+    wrap_default: bool,
+    code_index_offset: usize,
+    source_key: Option<u64>,
     selectable: bool,
-) -> Markdown {
-    let (wrap_default, code_index_offset, source_key) = wrap_meta;
+}
+
+#[inline(never)]
+fn apply_markdown_core(pal: &Pal, md: Markdown, style: MarkdownStyle, spec: MarkdownCoreSpec<'_>) -> Markdown {
     md.autolink_code(true)
         .style(style)
-        .selectable(selectable)
+        .selectable(spec.selectable)
         .scroll_wide(true)
         // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`)
         // so long URLs wrap inside the column while `scroll_wide(true)` keeps code and tables scrolling.
         .wrap_anywhere(true)
-        .wrap_code(wrap_default)
+        .wrap_code(spec.wrap_default)
         .code_frame_key((
             (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable),
             opencode_ui::readability::stamp(),
             opencode_i18n::locale().id(),
-            copied,
-            wrap_default,
-            wrap_scope,
-            overflow_frame,
+            spec.copied,
+            spec.wrap_default,
+            spec.wrap_scope,
+            spec.overflow_frame,
             crate::scroller::device_scale().to_bits(),
-            code_index_offset,
-            source_key,
+            spec.code_index_offset,
+            spec.source_key,
         ))
 }
 
@@ -277,12 +277,15 @@ struct SecondaryLinkSpec {
     code_links: Option<CodeLinks>, msg_session: Option<String>, message: Option<Rc<str>>,
 }
 
+type LinkHelpWireFn<'a> =
+    dyn Fn(Markdown, Option<&CodeLinks>, Option<u64>, Rc<[(String, String)]>) -> Markdown + 'a;
+
 struct MarkdownWireHooks<'a> {
     has_chip_preview: bool,
     code_frame: &'a dyn Fn(Markdown, CodeFrameSpec) -> Markdown,
     on_link: &'a dyn Fn(Markdown, LinkWireSpec) -> Markdown,
     diagram_frame: &'a dyn Fn(Markdown, Pal, Rc<MarkdownStyle>) -> Markdown,
-    link_help: &'a dyn Fn(Markdown, Option<&CodeLinks>, Option<u64>, Rc<[(String, String)]>) -> Markdown,
+    link_help: &'a LinkHelpWireFn<'a>,
     on_link_secondary: &'a dyn Fn(Markdown, SecondaryLinkSpec) -> Markdown,
     on_link_hover: &'a dyn Fn(Markdown) -> Markdown,
 }
@@ -302,7 +305,7 @@ fn configure_markdown_inner(
     let CodeWrap { default: wrap_default, scope: wrap_scope, overrides: wrap_overrides, overflow_frame, source: code_source } = code_wrap;
     let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
     let source_key = code_source.as_ref().map(wrap::CodeSourceRef::frame_key);
-    let mut md = apply_markdown_core(&pal, md, style, &copied, &wrap_scope, overflow_frame.as_deref(), (wrap_default, code_index_offset, source_key), selectable);
+    let mut md = apply_markdown_core(&pal, md, style, MarkdownCoreSpec { copied: &copied, wrap_scope: &wrap_scope, overflow_frame: overflow_frame.as_deref(), wrap_default, code_index_offset, source_key, selectable });
     if !highlights.is_empty() {
         md = md.highlights(highlights.iter().cloned());
     }
@@ -358,7 +361,7 @@ fn configure_markdown_offset<S: TimelineHost>(
                 on_md_link_secondary(s, url, press, l.code_links.as_deref(), (l.msg_session.as_deref(), l.message.as_deref()), tx);
             })
         },
-        on_link_hover: &|md| md.on_link_hover(|s: &mut S, url, rect, tx| crate::session_chips::preview::on_link_hover(s, url, rect, tx)),
+        on_link_hover: &|md| md.on_link_hover(crate::session_chips::preview::on_link_hover::<S>),
     })
 }
 

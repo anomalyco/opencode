@@ -447,9 +447,9 @@ pub(super) struct VirtualListArgs<'a> {
 }
 
 pub(super) struct VirtualGroupRowArgs<'a> {
-    pub(super) expanded: &'a Disclosures,
-    pub(super) knobs: &'a rune_knobs::Knobs,
-    pub(super) reduced_motion: bool,
+    pub(super) expanded: &'a dyn Fn() -> &'a Disclosures,
+    pub(super) knobs: &'a dyn Fn() -> &'a rune_knobs::Knobs,
+    pub(super) reduced_motion: &'a dyn Fn() -> bool,
     pub(super) group_marks: &'a std::rc::Rc<crate::recall::Marks>,
     pub(super) items: &'a GroupPlan,
     pub(super) span: &'a std::ops::Range<usize>,
@@ -466,9 +466,6 @@ pub(super) struct VirtualGroupRowArgs<'a> {
 }
 
 pub(super) struct DrawGroupArgs<'a> {
-    pub(super) expanded: &'a Disclosures,
-    pub(super) knobs: &'a rune_knobs::Knobs,
-    pub(super) ends: &'a crate::jump::Ends,
     pub(super) session: &'a str,
     pub(super) key: &'a str,
     pub(super) heading: &'a super::Heading,
@@ -480,6 +477,9 @@ pub(super) struct DrawGroupArgs<'a> {
 }
 
 pub(super) struct DrawGroupHooks<'a> {
+    pub(super) expanded: &'a dyn Fn() -> &'a Disclosures,
+    pub(super) knobs: &'a dyn Fn() -> &'a rune_knobs::Knobs,
+    pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
     pub(super) is_settling: &'a dyn Fn() -> bool,
     pub(super) smooth_timeline: &'a dyn Fn() -> bool,
     pub(super) reduced_motion: &'a dyn Fn() -> bool,
@@ -502,7 +502,7 @@ pub(super) struct DrawGroupHooks<'a> {
 #[inline(never)]
 pub(super) fn build_virtual_group_row(
     a: VirtualGroupRowArgs<'_>,
-    visit_transcript: &dyn Fn(&mut dyn FnMut(&Transcript)) -> bool,
+    visit_transcript: &VisitTranscriptFn<'_>,
     build_step: &dyn Fn(crate::tools::Ctx<'_>, &[Step<'_>], f32) -> El,
 ) -> El {
     crate::style::set_sticky_top(a.top);
@@ -512,7 +512,7 @@ pub(super) fn build_virtual_group_row(
     let has_t = visit_transcript(&mut |t| {
         if let Some(span) = resolve_group_span(t, a.span, a.start_id) {
             found = build_planned_step_in_transcript(
-                a.expanded,
+                (a.expanded)(),
                 &t.messages,
                 a.items,
                 span,
@@ -525,26 +525,26 @@ pub(super) fn build_virtual_group_row(
         }
     });
     let (built, closing, placeholder) = found.filter(|_| has_t).unwrap_or_else(|| (col(), false, false));
-    group_step_row_wrap(a.knobs, gap, built, closing, placeholder, a.reduced_motion)
+    group_step_row_wrap((a.knobs)(), gap, built, closing, placeholder, (a.reduced_motion)())
 }
 
 #[inline(never)]
 pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks<'_>) -> El {
-    let DrawGroupArgs { expanded, knobs, ends, session, key, heading, plan, turn, start_id, live, fade } = a;
-    let open = expanded.contains(key);
-    let shutting = !open && is_shutting_in(expanded, key);
+    let DrawGroupArgs { session, key, heading, plan, turn, start_id, live, fade } = a;
+    let open = (h.expanded)().contains(key);
+    let shutting = !open && is_shutting_in((h.expanded)(), key);
     let animate = (live || (h.is_settling)()) && (h.smooth_timeline)() && !(h.reduced_motion)();
     let trigger = (h.attach_trigger_press)(group_trigger_face(p, heading.text(), open, animate));
     let (trigger_anchor, trigger) = super::build_group_header(p, key, trigger, open, shutting, plan, &|hk, sticky, el| {
-        let spring = (h.springing)().then(|| crate::disclosure::fold(knobs));
-        ends.recall.marks(session).group_header(hk, sticky, el, p.bg_base, spring)
+        let spring = (h.springing)().then(|| crate::disclosure::fold((h.knobs)()));
+        (h.ends)().recall.marks(session).group_header(hk, sticky, el, p.bg_base, spring)
     });
     let trigger = finish_group_trigger(p, trigger, (h.build_words)(), open);
     let mut c = super::wrap_group_root(trigger_anchor, trigger);
     if let Some(plan) = plan.filter(|_| open || shutting) {
         let top = crate::style::sticky_top();
         let script_diffs = (h.full_codemode)();
-        let win = compute_group_tail_window(expanded, key, plan, open);
+        let win = compute_group_tail_window((h.expanded)(), key, plan, open);
         let (skip, end) = (win.skip, win.end);
         let count = end - skip;
         let use_virtual = win.rising_tail || count > super::VIRTUAL_STEPS;
@@ -562,15 +562,17 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
                 script_file: plan.deps.fallback.then(h.script_file_version),
                 text: (h.text_stamp)(plan),
             };
-            let prep = super::prepare_open_group(expanded, knobs, ends, session, key, plan, &win, open, script_diffs, flatten, stamps);
+            let prep = super::prepare_open_group((h.expanded)(), (h.knobs)(), (h.ends)(), session, key, plan, &win, open, script_diffs, flatten, stamps);
             (h.build_virtual_list)(VirtualListArgs { prep, plan, turn, start_id, skip, end, count, top, script_diffs })
         } else {
-            let list_base = group_rows_list_base(knobs, win.settling_tail);
+            let list_base = group_rows_list_base((h.knobs)(), win.settling_tail);
             if count == 0 {
                 list_base
             } else {
                 crate::style::set_sticky_top(top);
-                let _marks = crate::recall::enter(ends.recall.marks(session));
+                let _marks = crate::recall::enter((h.ends)().recall.marks(session));
+                let knobs = (h.knobs)();
+                let expanded = (h.expanded)();
                 let reduced_motion = (h.reduced_motion)();
                 let mut built_rows = None;
                 let has_t = (h.visit_transcript)(&mut |t| {
@@ -602,7 +604,7 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
             }
         };
         let rail = (h.build_rail)(open && !win.rising_tail && !win.settling_tail, win.rail_top, win.rail_bottom);
-        c = c.child(group_steps_shell(knobs, list, rail, &win, open));
+        c = c.child(group_steps_shell((h.knobs)(), list, rail, &win, open));
     }
     c
 }
