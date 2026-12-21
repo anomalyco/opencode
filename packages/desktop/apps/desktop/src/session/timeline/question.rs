@@ -148,6 +148,15 @@ pub fn face_transition(s: &App) -> Transition {
     opencode_feature_timeline_extras::question::face_transition(s)
 }
 
+/// Advances or submits an armed single-select confirmation beat once its 120 ms hold elapses.
+pub fn poll_confirm(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&QUESTION)
+        .is_some_and(|d| d.confirm_armed())
+        && session_view::dock::question::poll(s, now, tx)
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use rune::Play;

@@ -245,6 +245,11 @@ impl Feature<App> for TimelineExtrasFeature {
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "timeline_extras.todos", sync);
         builder.schedule(
             crate::tick::stage::DERIVE_TIMELINE,
+            "question.confirm",
+            crate::question::poll_confirm,
+        );
+        builder.schedule(
+            crate::tick::stage::DERIVE_TIMELINE,
             "timeline_extras.agent_rows",
             |s, _, tx| {
                 let ticked = crate::agent_rows::poll(s, tx);

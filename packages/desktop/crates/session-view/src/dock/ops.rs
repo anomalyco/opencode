@@ -38,6 +38,7 @@ pub(super) trait DockOps: 'static {
     fn composer_edit_mut(&mut self) -> &mut TextEdit;
     fn knobs(&self) -> &Knobs;
     fn clock(&self) -> f64;
+    fn reduced_motion(&self) -> bool;
     fn active_session_id(&self) -> Option<&str>;
     fn set_question_modality(&mut self, f: &Form, m: InputModality);
 }
@@ -101,6 +102,9 @@ impl<S: DockHost> DockOps for S {
     }
     fn clock(&self) -> f64 {
         <S as TimelineHost>::clock(self)
+    }
+    fn reduced_motion(&self) -> bool {
+        <S as TimelineHost>::reduced_motion(self)
     }
     fn active_session_id(&self) -> Option<&str> {
         <S as TimelineHost>::active_session_id(self)
@@ -444,21 +448,20 @@ pub(super) fn question_enter_field(s: &mut dyn DockOps, f: &Form, tab: usize) {
 #[inline(never)]
 pub(super) fn question_step_back_or_advance(
     s: &mut dyn DockOps,
+    bound: &Rc<BoundRequest>,
     f: &Form,
     tab: usize,
     ev: &KeyEvent,
-    note_back: bool,
-    on_advance: fn(&mut dyn DockOps, &Form, usize, &mut Tx),
+    on_advance: fn(&mut dyn DockOps, &Rc<BoundRequest>, &Form, usize, &mut Tx),
     tx: &mut Tx,
 ) -> bool {
     if question::back(ev, tx) {
-        if note_back {
-            s.dock().note_interacted(&f.id);
-        }
+        s.dock().note_interacted(&f.id);
         question::step(
             &mut question::ensure_dock_mut(s.dock_mut(), f).state,
             Event::Modality(InputModality::Keyboard),
         );
+        question_cancel_confirm(s, tx);
         if tab > 0 {
             question_jump(s, f, tab - 1, tx);
         }
@@ -470,7 +473,7 @@ pub(super) fn question_step_back_or_advance(
                 &mut question::ensure_dock_mut(s.dock_mut(), f).state,
                 Event::Modality(InputModality::Keyboard),
             );
-            on_advance(s, f, tab, tx);
+            on_advance(s, bound, f, tab, tx);
         }
         return true;
     }
@@ -629,7 +632,96 @@ fn question_start_typing(s: &mut dyn DockOps, f: &Form, tab: usize) {
 }
 
 #[inline(never)]
+pub(super) fn question_cancel_confirm(s: &mut dyn DockOps, tx: &mut Tx) {
+    if !s.dock().confirm.is_armed() {
+        return;
+    }
+    let effect = question::confirm::step(
+        &mut s.dock_mut().confirm,
+        question::confirm::ConfirmEvent::Cancel,
+    );
+    question::confirm::apply_effect(effect, tx);
+}
+
+#[inline(never)]
+pub(super) fn question_confirm_single(
+    s: &mut dyn DockOps,
+    f: &Form,
+    bound: Rc<BoundRequest>,
+    tab: usize,
+    value: String,
+    tx: &mut Tx,
+) {
+    if s.reduced_motion() {
+        question_next(s, f, tx);
+        return;
+    }
+    let due = s.clock().max(tx.clock()) + question::CONFIRM_BEAT_SECS;
+    let effect = question::confirm::step(
+        &mut s.dock_mut().confirm,
+        question::confirm::ConfirmEvent::Arm { bound, tab, value, due },
+    );
+    question::confirm::apply_effect(effect, tx);
+}
+
+#[inline(never)]
+fn confirm_still_valid(s: &dyn DockOps, bound: &BoundRequest, tab: usize, value: &str, tx: &Tx) -> bool {
+    if !bound_matches_context(bound, s) || s.dock_busy(&bound.id) {
+        return false;
+    }
+    let mut valid = false;
+    question::with_asking_ops(s, &mut |id, session, fields| {
+        let d = s.dock();
+        valid = id == bound.id
+            && session == bound.session
+            && !d.is_minimized(&bound.id)
+            && tab < fields.len()
+            && question::place_for_dock(d, id, fields).0 == tab
+            && fields[tab].kind != opencode_kit::model::FieldKind::Multi
+            && !question::editing_key_dock(d, id, &fields[tab].key)
+            && tx.focused() != Some("q-input")
+            && !d.custom_on_field(id, &fields[tab].key)
+            && d.picks.iter().any(|(k, picks)| {
+                k.strip_prefix(id).and_then(|rest| rest.strip_prefix('/')) == Some(fields[tab].key.as_str())
+                    && picks.len() == 1
+                    && picks[0].as_str() == value
+            });
+    });
+    valid
+}
+
+#[inline(never)]
+pub(super) fn question_poll_confirm(s: &mut dyn DockOps, now: f64, tx: &mut Tx) -> bool {
+    let valid = {
+        let question::confirm::ConfirmState::Pending { bound, tab, value, .. } = &s.dock().confirm else {
+            return false;
+        };
+        confirm_still_valid(s, bound, *tab, value, tx)
+    };
+    if !s.dock().confirm.needs_tick(now, valid) {
+        return false;
+    }
+    let effect = question::confirm::step(
+        &mut s.dock_mut().confirm,
+        question::confirm::ConfirmEvent::Tick { now, valid },
+    );
+    let cancelling = matches!(effect, Some(question::confirm::ConfirmEffect::CancelWake));
+    let Some(bound) = question::confirm::apply_effect(effect, tx) else {
+        return cancelling;
+    };
+    let Some(f) = question::asking_for_ops(s, &bound) else {
+        return cancelling;
+    };
+    if s.dock_busy(&f.id) {
+        return cancelling;
+    }
+    question_next(s, &f, tx);
+    true
+}
+
+#[inline(never)]
 pub(super) fn question_jump(s: &mut dyn DockOps, f: &Form, tab: usize, tx: &mut Tx) {
+    question_cancel_confirm(s, tx);
     let (from, _) = question::place_dock(s.dock(), f);
     if tab == from || tab >= f.fields.len() || s.dock_busy(&f.id) {
         return;
@@ -652,6 +744,7 @@ pub(super) fn question_jump(s: &mut dyn DockOps, f: &Form, tab: usize, tx: &mut 
 
 #[inline(never)]
 pub(super) fn question_next(s: &mut dyn DockOps, f: &Form, tx: &mut Tx) {
+    question_cancel_confirm(s, tx);
     match question::decide_next_in(s.dock_mut(), f) {
         NextStep::Done { instant } => {
             if instant {
@@ -675,6 +768,7 @@ pub(super) fn question_next(s: &mut dyn DockOps, f: &Form, tx: &mut Tx) {
 
 #[inline(never)]
 pub(super) fn question_dismiss(s: &mut dyn DockOps, f: &Form, tx: &mut Tx) {
+    question_cancel_confirm(s, tx);
     s.dock_dismiss_form(&f.id);
     if !s.dock_waiting(&f.id) {
         morph(s, tx);

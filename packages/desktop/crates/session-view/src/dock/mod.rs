@@ -44,6 +44,8 @@ pub enum DockPendingStamp {
 }
 
 /// A host that shows the dock: its open requests and where their replies go.
+/// Hosts that render [`question::face`] and route keys through [`question::key`] should also call
+/// [`question::poll`] each tick so a single-select confirmation beat advances.
 pub trait DockHost: ComposerHost {
     fn dock(&self) -> &Dock;
     fn dock_mut(&mut self) -> &mut Dock;
