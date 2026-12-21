@@ -156,8 +156,8 @@ describe("built-in web search providers", () => {
       )
       expect(requests).toEqual([
         {
-          url: `${WebSearchExa.endpoint}?exaApiKey=exa+secret`,
-          headers: expect.any(Object),
+          url: WebSearchExa.endpoint,
+          headers: expect.objectContaining({ "x-api-key": expect.any(String) }),
           body: {
             jsonrpc: "2.0",
             id: 1,
