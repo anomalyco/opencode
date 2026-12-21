@@ -1,5 +1,6 @@
 //! Statements shared by the boot read, the writer and the importer.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -30,27 +31,163 @@ pub fn decode_text(conn: &Connection, stored: String) -> String {
     if !stored.contains("\"kind\":\"text\"") {
         return stored;
     }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&stored) else { return stored };
+    let stored_len = stored.len();
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&stored) else { return stored };
+    drop(stored);
+    if let Some(text) = decode_to_string(conn, &value, stored_len) {
+        return text;
+    }
     let mut chunk = |id: &str| read_blob(conn, id).ok().flatten().and_then(|b| String::from_utf8(b).ok());
-    crate::chunk::decode(&value, &mut chunk).to_string()
+    crate::chunk::decode_in_place(&mut value, &mut chunk);
+    value.to_string()
+}
+
+fn decode_to_string(conn: &Connection, value: &serde_json::Value, stored_len: usize) -> Option<String> {
+    let mut extra = 0usize;
+    estimate_chunk_bytes(conn, value, &mut extra);
+    let mut out = Vec::with_capacity(stored_len.saturating_add(extra));
+    write_decoded_json(conn, value, &mut out).ok()?;
+    String::from_utf8(out).ok()
+}
+
+fn estimate_chunk_bytes(conn: &Connection, value: &serde_json::Value, total: &mut usize) {
+    if let Some(ids) = crate::chunk::text_chunk_array(value) {
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT length(data) FROM blob WHERE id = ?1") {
+            for id in ids.iter().filter_map(serde_json::Value::as_str) {
+                if let Ok(Some(len)) = stmt.query_row([id], |r| r.get::<_, i64>(0)).optional()
+                    && let Ok(n) = usize::try_from(len)
+                {
+                    *total = total.saturating_add(n);
+                }
+            }
+        }
+        return;
+    }
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                estimate_chunk_bytes(conn, item, total);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values() {
+                estimate_chunk_bytes(conn, v, total);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn write_decoded_json(conn: &Connection, value: &serde_json::Value, out: &mut Vec<u8>) -> serde_json::Result<()> {
+    if let Some(ids) = crate::chunk::text_chunk_array(value) {
+        out.push(b'"');
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT data FROM blob WHERE id = ?1") {
+            for id in ids.iter().filter_map(serde_json::Value::as_str) {
+                drop(stmt.query_row([id], |r| {
+                    let bytes = r.get_ref(0)?.as_blob()?;
+                    if let Ok(s) = std::str::from_utf8(bytes) {
+                        write_json_str_body(out, s);
+                    }
+                    Ok(())
+                }));
+            }
+        }
+        out.push(b'"');
+        return Ok(());
+    }
+    match value {
+        serde_json::Value::Array(items) => {
+            out.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                write_decoded_json(conn, item, out)?;
+            }
+            out.push(b']');
+            Ok(())
+        }
+        serde_json::Value::Object(map) => {
+            out.push(b'{');
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.push(b'"');
+                write_json_str_body(out, k);
+                out.push(b'"');
+                out.push(b':');
+                write_decoded_json(conn, v, out)?;
+            }
+            out.push(b'}');
+            Ok(())
+        }
+        other => serde_json::to_writer(out, other),
+    }
+}
+
+fn write_json_str_body(out: &mut Vec<u8>, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: &[u8] = match b {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            0x08 => b"\\b",
+            0x0c => b"\\f",
+            b'\n' => b"\\n",
+            b'\r' => b"\\r",
+            b'\t' => b"\\t",
+            0x00..=0x1f => {
+                out.extend_from_slice(&bytes[start..i]);
+                out.extend_from_slice(&[b'\\', b'u', b'0', b'0', HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]]);
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        out.extend_from_slice(&bytes[start..i]);
+        out.extend_from_slice(esc);
+        start = i + 1;
+    }
+    out.extend_from_slice(&bytes[start..]);
+}
+
+fn parse_chunkable(text: &str) -> Option<serde_json::Value> {
+    if text.len() < crate::chunk::TEXT_THRESHOLD
+        || !(text.starts_with('{') || text.starts_with('['))
+        || !may_have_long_json_string(text, crate::chunk::TEXT_THRESHOLD)
+    {
+        return None;
+    }
+    serde_json::from_str(text).ok()
 }
 
 /// `text` as stored: JSON whose long strings became chunks (returned for `blob`), or the text
 /// as it is.
 pub fn encode_text(text: &str) -> (String, Vec<(String, Vec<u8>)>) {
     let mut chunks = Vec::new();
-    if text.len() < crate::chunk::TEXT_THRESHOLD
-        || !(text.starts_with('{') || text.starts_with('['))
-        || !may_have_long_json_string(text, crate::chunk::TEXT_THRESHOLD)
-    {
+    let Some(mut value) = parse_chunkable(text) else { return (text.to_owned(), chunks) };
+    if !crate::chunk::encode_in_place(&mut value, &mut chunks) {
+        drop(value);
         return (text.to_owned(), chunks);
     }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return (text.to_owned(), chunks) };
-    let encoded = crate::chunk::encode(&value, &mut chunks);
-    if chunks.is_empty() {
-        return (text.to_owned(), chunks);
+    (value.to_string(), chunks)
+}
+
+/// Like [`encode_text`], returning `Cow::Borrowed(text)` when nothing is chunked and streaming
+/// each distinct chunk slice directly to `on_chunk` without allocating intermediate `Vec<u8>`
+/// buffers or cloning the parsed JSON tree.
+pub fn encode_text_with<'a>(
+    text: &'a str,
+    on_chunk: &mut impl FnMut(&str, &[u8]) -> rusqlite::Result<()>,
+) -> rusqlite::Result<Cow<'a, str>> {
+    let Some(mut value) = parse_chunkable(text) else { return Ok(Cow::Borrowed(text)) };
+    if !crate::chunk::try_encode_in_place(&mut value, on_chunk)? {
+        return Ok(Cow::Borrowed(text));
     }
-    (encoded.to_string(), chunks)
+    Ok(Cow::Owned(value.to_string()))
 }
 
 /// Conservative zero-allocation pre-scan for [`encode_text`]: returns `true` only when `text`
