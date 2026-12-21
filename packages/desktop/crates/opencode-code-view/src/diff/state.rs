@@ -74,8 +74,12 @@ impl DiffDocState {
         let only = active_path.and_then(|p| files.iter().position(|f| f.path() == p || f.old_path.as_deref() == Some(p)));
         let mut syntax = DiffSyntaxData::empty();
         syntax.extract_sources(&files, only, deferred_cap);
+        #[cfg(not(target_arch = "wasm32"))]
         let mut prepared = PreparedDiff::with_options(files, mode, true, only)
             .with_attached_texts(syntax.attached.iter().map(|(f, s)| (*f, Arc::clone(&s.text))));
+        #[cfg(target_arch = "wasm32")]
+        let mut prepared = PreparedDiff::with_options(files, mode, true, only)
+            .with_attached_texts(super::split_bridge::data_attached_texts(&syntax));
         prepared.strip_sources();
         syntax.prewarm(prepared.files(), only);
         PreparedDiffDoc { prepared, expand_mode, hide_file_headers, syntax, find_query }
@@ -104,7 +108,7 @@ impl DiffDocState {
         self.can_reload_working_tree = reloadable;
     }
 
-    fn active_full_text_budget(&self) -> usize {
+    pub(super) fn active_full_text_budget(&self) -> usize {
         if self.can_reload_working_tree && self.state.only().is_some() {
             ACTIVE_FULL_TEXT_BYTES
         } else {
@@ -120,6 +124,15 @@ impl DiffDocState {
     ///   source text: demotes non-active attached texts back to raw deferred `Arc<str>`s to free
     ///   derived line-start tables, highlight chunks, and syntax sessions.
     pub fn trim_inactive_full_texts(&mut self, max_bytes: usize) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::trim_inactive_full_texts(self, max_bytes);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.trim_inactive_full_texts_impl(max_bytes)
+    }
+
+    pub(super) fn trim_inactive_full_texts_impl(&mut self, max_bytes: usize) -> bool {
         let Some(active) = self.state.only() else {
             return false;
         };
@@ -142,6 +155,16 @@ impl DiffDocState {
     }
 
     pub fn show_only(&mut self, file: Option<usize>) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::show_only(self, file);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_only_impl(file);
+    }
+
+    pub(super) fn show_only_impl(&mut self, file: Option<usize>) {
         let prev = self.state.only();
         self.state.show_only(file);
         let mut attached = false;
@@ -150,7 +173,7 @@ impl DiffDocState {
                 if !self.can_reload_working_tree {
                     // Demote non-active line tables before indexing `f` so historical/offline
                     // switches never evict unrecoverable `deferred` texts under `MAX_FULL_TEXT_BYTES`.
-                    self.trim_inactive_full_texts(MAX_FULL_TEXT_BYTES);
+                    self.trim_inactive_full_texts_impl(MAX_FULL_TEXT_BYTES);
                 }
                 if !self.syntax.touch_attached(f) {
                     let lazy_text = self
@@ -158,17 +181,17 @@ impl DiffDocState {
                         .take_deferred(f)
                         .or_else(|| self.state.files().get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from));
                     if let Some(shared) = lazy_text {
-                        attached = self.attach_shared_text(f, shared, Some(f));
+                        attached = self.attach_shared_text_impl(f, shared, Some(f));
                     }
                 }
                 if self.can_reload_working_tree {
-                    self.trim_inactive_full_texts(ACTIVE_FULL_TEXT_BYTES);
+                    self.trim_inactive_full_texts_impl(ACTIVE_FULL_TEXT_BYTES);
                 }
             }
             None => {
                 for (f, shared) in self.syntax.take_all_deferred() {
                     if !self.syntax.touch_attached(f) {
-                        attached |= self.attach_shared_text(f, shared, None);
+                        attached |= self.attach_shared_text_impl(f, shared, None);
                     }
                 }
                 let file_count = self.state.files().len();
@@ -176,13 +199,13 @@ impl DiffDocState {
                     if !self.syntax.touch_attached(f) {
                         let lazy_text = self.state.files().get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from);
                         if let Some(shared) = lazy_text {
-                            attached |= self.attach_shared_text(f, shared, None);
+                            attached |= self.attach_shared_text_impl(f, shared, None);
                         }
                     }
                 }
             }
         }
-        if !self.find_open() { self.find.clear_slab(); } else if self.state.only() != prev || attached { self.refind(); }
+        if !self.find_open() { self.find.clear_slab(); } else if self.state.only() != prev || attached { self.refind_impl(); }
     }
 
     pub fn set_wrap(&mut self, wrap: bool) { if self.state.wrap() != wrap { self.heights.clear(); self.state.set_wrap(wrap); } }
@@ -207,10 +230,22 @@ impl DiffDocState {
         self.state.clear_highlight_provider();
         self.syntax.clear_files();
         self.heights.clear();
+        #[cfg(not(target_arch = "wasm32"))]
         self.overview.clear();
+        #[cfg(target_arch = "wasm32")]
+        super::split_bridge::overview_clear(&mut self.overview);
         if !self.find_open() { self.find.clear_slab(); }
-        let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
-        if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
+            if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = self.state.clear_attached_texts();
+            if !s.is_empty() { drop_off_ui(s); }
+            super::split_bridge::syntax_clear_attached(&self.syntax);
+        }
         self.syntax.reset(16);
     }
 
@@ -227,12 +262,23 @@ impl DiffDocState {
         extracted.extract_sources(&files, None, MAX_FULL_TEXT_BYTES);
         files.iter_mut().for_each(FileDiff::strip_sources);
         self.set_shared_files(if files.is_empty() { empty_shared_files() } else { Rc::new(files) });
+        #[cfg(not(target_arch = "wasm32"))]
         if !extracted.attached.is_empty() {
             self.state.attach_file_texts(extracted.attached.iter().map(|(f, s)| (*f, Arc::clone(&s.text))));
             let old = self.syntax.set_attached(extracted.attached);
             if !old.is_empty() { drop_off_ui(old); }
             if self.expand_mode == ExpandMode::Expand { self.state.set_gaps_expanded(true); }
             if self.find_open() { self.refind(); }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let texts = super::split_bridge::data_attached_texts(&extracted);
+            if !texts.is_empty() {
+                self.state.attach_file_texts(texts);
+                super::split_bridge::syntax_adopt_attached(&self.syntax, extracted);
+                if self.expand_mode == ExpandMode::Expand { self.state.set_gaps_expanded(true); }
+                if self.find_open() { self.refind(); }
+            }
         }
     }
 
@@ -246,6 +292,15 @@ impl DiffDocState {
     }
 
     fn attach_shared_text(&mut self, f: usize, shared: Arc<str>, active: Option<usize>) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::attach_shared_text(self, f, shared, active);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.attach_shared_text_impl(f, shared, active)
+    }
+
+    pub(super) fn attach_shared_text_impl(&mut self, f: usize, shared: Arc<str>, active: Option<usize>) -> bool {
         let budget = self.active_full_text_budget();
         let Some((evicted, evicted_def)) = self.syntax.attach(f, Arc::clone(&shared), active, budget) else {
             return false;
@@ -279,8 +334,17 @@ impl DiffDocState {
 
     pub fn clear_full_texts(&mut self) -> bool {
         if self.syntax.attached_bytes() == 0 { return false; }
-        let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
-        if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
+            if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = self.state.clear_attached_texts();
+            if !s.is_empty() { drop_off_ui(s); }
+            super::split_bridge::syntax_clear_attached(&self.syntax);
+        }
         self.heights.clear();
         self.syntax.reset(16);
         if self.find_open() { self.refind(); } else { self.find.clear_slab(); }
@@ -288,7 +352,16 @@ impl DiffDocState {
     }
 
     pub fn poll_highlights(&mut self) -> bool {
-        if !self.syntax.has_pending() {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::poll_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_highlights_impl()
+    }
+
+    pub(super) fn poll_highlights_impl(&mut self) -> bool {
+        if !self.syntax.has_pending_impl() {
             return false;
         }
         let (vis, only, total) = (self.state.visible_rows(), self.state.only(), self.state.row_count());
@@ -334,7 +407,12 @@ impl DiffDocState {
             .saturating_add(self.state.row_count() * 48)
             .saturating_add(self.heights.estimated_bytes())
             .saturating_add(self.find.estimated_bytes())
-            .saturating_add(self.overview.estimated_bytes())
+            .saturating_add({
+                #[cfg(not(target_arch = "wasm32"))]
+                { self.overview.estimated_bytes() }
+                #[cfg(target_arch = "wasm32")]
+                { super::split_bridge::overview_estimated_bytes(&self.overview) }
+            })
     }
 }
 
