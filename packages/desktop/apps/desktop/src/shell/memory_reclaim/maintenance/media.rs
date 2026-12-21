@@ -11,10 +11,20 @@ use crate::{App, Route};
 /// right away (pinning remaining visible tabs via `active_ref_hashes`) rather than waiting for
 /// the `24 MiB` active cap.
 pub(in super::super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool, dropped_any: bool) {
+    if was_shown
+        && matches!(&*s.route, Route::Home)
+        && Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some()
+    {
+        s.composer_ext.attach.store.clear_viewing();
+    }
+    trim_media_after_tab_close_keep_viewing(s, was_shown, dropped_any);
+}
+
+/// Deferred-replay body of [`trim_media_after_tab_close`] when any prior lightbox was already
+/// dismissed synchronously at close time, leaving any newly opened lightbox intact and pinned.
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn trim_media_after_tab_close_keep_viewing(s: &mut App, was_shown: bool, dropped_any: bool) {
     if was_shown && matches!(&*s.route, Route::Home) {
-        if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
-            s.composer_ext.attach.store.clear_viewing();
-        }
         s.composer_ext.attach.store.rest();
     } else if dropped_any || was_shown {
         s.composer_ext.attach.store.trim_active();
@@ -171,6 +181,17 @@ pub(in super::super) fn on_tab_switched(s: &mut App, incoming_session: Option<&s
     if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
         s.composer_ext.attach.store.clear_viewing();
     }
+    trim_after_tab_switch(s, incoming_session);
+    #[cfg(not(target_arch = "wasm32"))]
+    if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
+        s.composer_ext.attach.store.clear_viewing();
+    }
+}
+
+/// Deferred-replay body of [`on_tab_switched`] when the departing lightbox was already dismissed
+/// synchronously on `wasm32`, leaving any newly opened lightbox intact and pinned.
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn trim_after_tab_switch(s: &App, incoming_session: Option<&str>) {
     let store = Tracked::untracked(&s.composer_ext.attach.store);
     let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
     if let Some(sid) = incoming_session && store.needs_tab_switch_pins() {
@@ -201,10 +222,6 @@ pub(in super::super) fn on_tab_switched(s: &mut App, incoming_session: Option<&s
             None::<&FxHashSet<String>>,
             None::<&FxHashSet<(usize, usize)>>,
         );
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if store.viewing.is_some() {
-        s.composer_ext.attach.store.clear_viewing();
     }
 }
 

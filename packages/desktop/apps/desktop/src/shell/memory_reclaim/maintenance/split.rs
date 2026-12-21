@@ -10,9 +10,12 @@
 //! single `App::later` hop into `drive_poll`, which lazily attaches `App::deliverer()` via
 //! `HookSplitSpec::ensure_waker` outside any active `slice::poll` or `rest_all` frame.
 //!
-//! Tab-hide (`SweepMode::HiddenRest`) never initiates a network fetch while hidden; if a queued
-//! request has not started yet when the window hides, `drive_poll` resets it back to `Idle` and
-//! cancels [`MEMORY_RECLAIM_WAKE_KEY`]. On permanent load failure (stale build or exhausted
+//! Tab-hide (`SweepMode::HiddenRest`) never initiates a network fetch while hidden and still runs
+//! `MediaStore::rest_hidden` and `scheduler.run_rest` synchronously while unloaded. Unstarted
+//! `Requested` loads reset to `Idle` when hidden; in-flight `Loading` slots suspend (dropping the
+//! `HookSplitDriver` so no automatic retry fetch fires while hidden and no stale 15 s deadline
+//! persists across suspend, clearing stale media-trim flags) and resume via `sync_visibility`
+//! once the window returns to visible. On permanent load failure (stale build or exhausted
 //! retries), `HookMode::SilentSettle` clears the pending mask, cancels the wake key, disarms the
 //! deadline gate, and settles silently without toasts or retry spam.
 
@@ -27,6 +30,7 @@ use opencode_kernel::Slot;
 use opencode_kit::model::{SessionInfo, Transcript};
 use rune::tracked::Paused;
 use rune::{Tracked, Tx, WakeKey};
+use rustc_hash::FxHashSet;
 
 use super::super::keep::{
     self, HoldsStamp, ParentScratch, UserRetainAction, UserRetainEvent, UserRetainState,
@@ -59,6 +63,7 @@ enum BridgeState {
     Idle,
     Requested,
     Loading,
+    Suspended,
     Failed,
     Ready,
 }
@@ -217,7 +222,7 @@ fn install_hooks(s: &mut App, tx: &mut Tx) {
         (module.run_maintenance_quiet_tail)(s, tx);
     }
     if pending.has(FLAG_MEDIA_CLOSE_SHOWN) || pending.has(FLAG_MEDIA_CLOSE_DROPPED) {
-        (module.trim_media_after_tab_close)(
+        media::trim_media_after_tab_close_keep_viewing(
             s,
             pending.has(FLAG_MEDIA_CLOSE_SHOWN),
             pending.has(FLAG_MEDIA_CLOSE_DROPPED),
@@ -227,13 +232,13 @@ fn install_hooks(s: &mut App, tx: &mut Tx) {
             Route::Session { id, .. } => Some(id.clone()),
             _ => None,
         };
-        (module.on_tab_switched)(s, incoming.as_deref());
+        media::trim_after_tab_switch(s, incoming.as_deref());
     }
     if pending.has(FLAG_TURN_DIFFS) {
         (module.trim_turn_diffs)(s, SweepMode::Active);
     }
     if pending.has(FLAG_USER_RETAIN) {
-        let safe = {
+        let safe = !tx.input_waiting() && {
             let win_id = &Tracked::untracked(&s.window).id;
             !windows::any_other_window_unreported(win_id)
                 && !windows::any_other_live_window(win_id)
@@ -292,6 +297,40 @@ fn reset_on_close() {
     }
 }
 
+fn suspend_loading(s: &mut App) {
+    if let Some(driver) = s.kernel.slots.try_get_mut_untracked(&MEMORY_RECLAIM_SPLIT) {
+        *driver = HookSplitDriver::default();
+    }
+    STATE.set(BridgeState::Suspended);
+    let mut pending = PENDING.get();
+    pending.flags &= !(FLAG_MEDIA_CLOSE_SHOWN | FLAG_MEDIA_CLOSE_DROPPED | FLAG_TAB_SWITCH);
+    PENDING.set(pending);
+}
+
+pub(super) fn sync_visibility(s: &mut App) {
+    let state = STATE.get();
+    if matches!(state, BridgeState::Idle | BridgeState::Failed | BridgeState::Ready) {
+        return;
+    }
+    if is_window_hidden(s) {
+        match state {
+            BridgeState::Requested => {
+                STATE.set(BridgeState::Idle);
+                PENDING.set(Pending::default());
+            }
+            BridgeState::Loading => suspend_loading(s),
+            BridgeState::Idle
+            | BridgeState::Suspended
+            | BridgeState::Failed
+            | BridgeState::Ready => {}
+        }
+    } else if state == BridgeState::Suspended && Tracked::untracked(&s.waker).is_some() {
+        STATE.set(BridgeState::Requested);
+        let _paused = Paused::new();
+        s.later(Box::new(drive_poll_job));
+    }
+}
+
 fn drive_poll_job(s: &mut App, tx: &mut Tx) {
     let _polled = drive_poll(s, tx);
 }
@@ -313,6 +352,19 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
             tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
             false
         }
+        BridgeState::Loading if is_window_hidden(s) => {
+            suspend_loading(s);
+            tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
+            false
+        }
+        BridgeState::Suspended if is_window_hidden(s) => {
+            tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
+            false
+        }
+        BridgeState::Suspended => {
+            STATE.set(BridgeState::Requested);
+            SPEC.poll(s, tx)
+        }
         BridgeState::Requested | BridgeState::Loading => SPEC.poll(s, tx),
     }
 }
@@ -326,7 +378,7 @@ fn record_pending(s: &App, add: Pending) {
         return;
     }
     PENDING.set(PENDING.get().merge(add));
-    if state == BridgeState::Idle {
+    if matches!(state, BridgeState::Idle | BridgeState::Suspended) {
         STATE.set(BridgeState::Requested);
         let _paused = Paused::new();
         s.later(Box::new(drive_poll_job));
@@ -461,9 +513,17 @@ pub(in super::super) fn sweep_media_store(
         (m.sweep_media_store)(s, mode, is_initial, has_surface, other_shown);
         return;
     }
-    if !mode.is_hidden_rest() {
-        record_pending(s, Pending::for_sweep(PendingSweep::from_mode(mode)));
+    if mode.is_hidden_rest() {
+        let store = Tracked::untracked(&s.composer_ext.attach.store);
+        if is_initial && has_surface {
+            let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
+            store.rest_hidden(pinned, &FxHashSet::default(), true);
+        } else {
+            store.rest_hidden(&[], &FxHashSet::default(), false);
+        }
+        return;
     }
+    record_pending(s, Pending::for_sweep(PendingSweep::from_mode(mode)));
 }
 
 pub(in super::super) fn trim_turn_diffs(s: &mut App, mode: SweepMode) {
@@ -527,8 +587,22 @@ pub(in super::super) fn run_user_retain(
     if let Some(m) = MODULE.get() {
         return (m.run_user_retain)(s, current, removed_any, mode, other_unreported, input_waiting);
     }
-    if !mode.is_hidden_rest() {
-        record_pending(s, Pending::with_flags(FLAG_USER_RETAIN));
+    match mode {
+        SweepMode::HiddenRest => {}
+        SweepMode::Active => {
+            // Preserve the two-sweep `>= 25 s` grace policy: never escalate an active sweep to
+            // immediate `retain_global_user_messages`. `UserRetainState` stays `Unprimed` /
+            // `Pending` so `run_user_retain` evaluates `ActiveGrace` after the chunk loads.
+            record_pending(s, Pending::for_sweep(PendingSweep::Active));
+        }
+        SweepMode::Maintenance => {
+            let flags = if !other_unreported && !input_waiting { FLAG_USER_RETAIN } else { 0 };
+            record_pending(s, Pending { sweep: PendingSweep::Maintenance, flags });
+        }
+        SweepMode::FullRest => {
+            let flags = if !other_unreported { FLAG_USER_RETAIN } else { 0 };
+            record_pending(s, Pending { sweep: PendingSweep::FullRest, flags });
+        }
     }
     false
 }
