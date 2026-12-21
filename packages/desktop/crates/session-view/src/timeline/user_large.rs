@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, El, GrowthSpec, VirtualDocumentCopyRange, col};
+use rune::{Color, El, GrowthSpec, TextHighlight, VirtualDocumentCopyRange, col};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -157,7 +157,65 @@ fn resolve_chunks(raw: &str) -> Rc<PromptChunks> {
     chunks
 }
 
-fn chunk_version(hash: u64, len: usize, p: &Pal, pending: bool) -> u64 {
+struct ChunkHighlights {
+    items: Rc<[TextHighlight]>,
+    max_len: usize,
+}
+
+impl ChunkHighlights {
+    fn from_vec(mut hits: Vec<TextHighlight>) -> Option<Self> {
+        if hits.is_empty() {
+            return None;
+        }
+        if !hits.windows(2).all(|w| (w[0].start, w[0].end) <= (w[1].start, w[1].end)) {
+            hits.sort_unstable_by_key(|h| (h.start, h.end));
+        }
+        let max_len = hits.iter().map(|h| h.end.saturating_sub(h.start) as usize).max().unwrap_or(0);
+        Some(Self { items: hits.into(), max_len })
+    }
+
+    fn slice_for_chunk(&self, abs_start: usize, slice: &str) -> Vec<TextHighlight> {
+        let abs_end = abs_start.saturating_add(slice.len());
+        let from = self.items.partition_point(|h| (h.start as usize) < abs_start.saturating_sub(self.max_len));
+        let mut out = Vec::new();
+        for h in &self.items[from..] {
+            let hs = h.start as usize;
+            if hs >= abs_end {
+                break;
+            }
+            let he = h.end as usize;
+            if he <= abs_start || hs >= he {
+                continue;
+            }
+            let ls = slice.floor_char_boundary(hs.saturating_sub(abs_start).min(slice.len()));
+            let le = slice.ceil_char_boundary(he.saturating_sub(abs_start).min(slice.len()));
+            if ls >= le {
+                continue;
+            }
+            let mut shifted = h.clone();
+            let (ls_u32, le_u32) = (ls as u32, le as u32);
+            shifted.start = ls_u32;
+            shifted.end = le_u32;
+            shifted.authored_start = ls_u32;
+            shifted.authored_end = le_u32;
+            if hs < abs_start {
+                // Keep `ACTIVE_KEY` / hit key only on the match's leading chunk fragment.
+                shifted.key = None;
+            }
+            out.push(shifted);
+        }
+        out
+    }
+}
+
+fn chunk_version(
+    hash: u64,
+    len: usize,
+    p: &Pal,
+    pending: bool,
+    find_ver: u64,
+    highlights: Option<&ChunkHighlights>,
+) -> u64 {
     let mut h = DefaultHasher::new();
     (
         hash,
@@ -169,19 +227,34 @@ fn chunk_version(hash: u64, len: usize, p: &Pal, pending: bool) -> u64 {
         p.readable,
         opencode_ui::readability::stamp(),
         pending,
+        find_ver,
     )
         .hash(&mut h);
+    if let Some(hl) = highlights {
+        hl.items.len().hash(&mut h);
+        for item in &*hl.items {
+            (item.start, item.end, item.fg.is_some()).hash(&mut h);
+        }
+    }
     h.finish()
 }
 
-pub(super) fn view<S: TimelineHost>(p: &Pal, id: &str, body: &str, pending: bool, ink: Color) -> El {
+pub(super) fn view<S: TimelineHost>(
+    p: &Pal,
+    id: &str,
+    body: &str,
+    pending: bool,
+    ink: Color,
+    (find_ver, hits): (u64, Vec<TextHighlight>),
+) -> El {
     let raw = body.strip_suffix("\r\n").or_else(|| body.strip_suffix('\n')).unwrap_or(body);
     let chunks = resolve_chunks(raw);
+    let highlights = ChunkHighlights::from_vec(hits);
     let font = crate::style::bubble_font(p.dark);
     let line_h = font.line_px().max(1.0);
     let pal = *p;
     let count = chunks.ends.len();
-    let version = chunk_version(chunks.hash, raw.len(), p, pending);
+    let version = chunk_version(chunks.hash, raw.len(), p, pending, find_ver, highlights.as_ref());
     let copy_chunks = Rc::clone(&chunks);
     let copy_rev = chunks.hash ^ (raw.len() as u64).rotate_left(17);
     col()
@@ -193,8 +266,16 @@ pub(super) fn view<S: TimelineHost>(p: &Pal, id: &str, body: &str, pending: bool
             line_h * CHUNK_MAX_LINES as f32,
             |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
             move |_: &S, i| {
-                let slice = chunks.shown_slice(i).map_or("", |(_, s)| s);
-                let row_el = crate::tools::plain::linked::<S>(&pal, slice, font, ink);
+                let (abs_start, slice) = chunks.shown_slice(i).unwrap_or((0, ""));
+                let mut row_el = crate::tools::plain::linked::<S>(&pal, slice, font, ink);
+                if let Some(hl) = &highlights
+                    && !slice.is_empty()
+                {
+                    let local = hl.slice_for_chunk(abs_start, slice);
+                    if !local.is_empty() {
+                        row_el = row_el.text_highlights(local);
+                    }
+                }
                 readable(&pal, row_el).dir_by_paragraph().w_full().min_h(line_h)
             },
         )
