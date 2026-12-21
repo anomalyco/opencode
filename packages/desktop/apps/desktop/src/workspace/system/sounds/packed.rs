@@ -1,7 +1,8 @@
-//! Lazy, lossless decoder for embedded WAV sound clips packed by `opencode-platform/build.rs`.
+//! On-demand, lossless decoder for embedded WAV sound clips packed by `opencode-platform/build.rs`.
 //!
-//! Each clip begins with a 1-byte mode tag:
-//! - `0`: verbatim raw bytes.
+//! Callers own the returned `Box<[u8]>` so this module retains zero persistent heap. Each clip
+//! begins with a 1-byte mode tag (outputs capped at `MAX_WAV_BYTES = 16 MiB`):
+//! - `0`: verbatim raw bytes (`1..=MAX_WAV_BYTES`).
 //! - `1`: 16-bit mono little-endian PCM header (`head_len`, `sample_count`, `tail_len` as `u32`
 //!   LE), raw `head` and `tail` bytes verbatim, then an MSB-first bitstream of 128-sample blocks
 //!   (1-bit zero-block flag; otherwise 2-bit fixed predictor order `0..=3` and 4-bit Rice
@@ -9,8 +10,6 @@
 //!   samples). Residuals wrap modulo `2^16` and are zigzag-coded for bit-exact reconstruction.
 
 #![forbid(unsafe_code)]
-
-use std::sync::OnceLock;
 
 use opencode_platform::packed_sounds;
 
@@ -21,29 +20,33 @@ const MODE_RAW: u8 = 0;
 const MODE_PCM16: u8 = 1;
 const MAX_WAV_BYTES: usize = 16 * 1024 * 1024;
 
-static DECODED: [OnceLock<Box<[u8]>>; packed_sounds::COUNT] =
-    [const { OnceLock::new() }; packed_sounds::COUNT];
-
-/// Returns the decoded WAV bytes for clip `idx`, inflating at most once on first play.
-/// Unplayed clips allocate zero heap bytes; invalid or empty entries return `None`.
-pub(super) fn wav(idx: usize) -> Option<&'static [u8]> {
-    let slot = DECODED.get(idx)?;
-    let bytes = slot.get_or_init(|| decode_slot(idx).unwrap_or_default());
-    let slice: &'static [u8] = bytes;
-    (!slice.is_empty()).then_some(slice)
+/// Decodes clip `idx` into a freshly allocated `Box<[u8]>`, retaining zero persistent heap.
+/// Returns `None` for out-of-range, empty, over-cap (`> MAX_WAV_BYTES`), or malformed entries.
+pub(super) fn decode(idx: usize) -> Option<Box<[u8]>> {
+    decode_blob(slot_blob(idx)?)
 }
 
-fn decode_slot(idx: usize) -> Option<Box<[u8]>> {
+/// Returns the validated decoded byte length of clip `idx` without allocating or decoding samples.
+#[cfg(not(target_os = "windows"))]
+pub(super) fn decoded_len(idx: usize) -> Option<usize> {
+    let (&mode, rest) = slot_blob(idx)?.split_first()?;
+    match mode {
+        MODE_RAW => (!rest.is_empty() && rest.len() <= MAX_WAV_BYTES).then_some(rest.len()),
+        MODE_PCM16 => parse_pcm16(rest).map(|frame| frame.total_len),
+        _ => None,
+    }
+}
+
+fn slot_blob(idx: usize) -> Option<&'static [u8]> {
     let start = usize::try_from(*packed_sounds::OFFS.get(idx)?).ok()?;
     let end = usize::try_from(*packed_sounds::OFFS.get(idx.checked_add(1)?)?).ok()?;
-    let blob = packed_sounds::DATA.get(start..end)?;
-    decode_blob(blob)
+    packed_sounds::DATA.get(start..end)
 }
 
 fn decode_blob(blob: &[u8]) -> Option<Box<[u8]>> {
     let (&mode, rest) = blob.split_first()?;
     match mode {
-        MODE_RAW => (!rest.is_empty()).then(|| Box::<[u8]>::from(rest)),
+        MODE_RAW => (!rest.is_empty() && rest.len() <= MAX_WAV_BYTES).then(|| Box::<[u8]>::from(rest)),
         MODE_PCM16 => decode_pcm16(rest),
         _ => None,
     }
@@ -54,7 +57,15 @@ fn read_u32_le(bytes: &[u8]) -> Option<(u32, &[u8])> {
     Some((u32::from_le_bytes(*head), rest))
 }
 
-fn decode_pcm16(src: &[u8]) -> Option<Box<[u8]>> {
+struct Pcm16Frame<'a> {
+    head: &'a [u8],
+    tail: &'a [u8],
+    bits: &'a [u8],
+    sample_count: usize,
+    total_len: usize,
+}
+
+fn parse_pcm16(src: &[u8]) -> Option<Pcm16Frame<'_>> {
     let (head_len, rest) = read_u32_le(src)?;
     let (sample_count, rest) = read_u32_le(rest)?;
     let (tail_len, rest) = read_u32_le(rest)?;
@@ -74,11 +85,16 @@ fn decode_pcm16(src: &[u8]) -> Option<Box<[u8]>> {
     if sample_count.div_ceil(BLOCK_LEN) > bits.len().saturating_mul(8) {
         return None;
     }
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(head);
-    let mut reader = BitReader::new(bits);
+    Some(Pcm16Frame { head, tail, bits, sample_count, total_len })
+}
+
+fn decode_pcm16(src: &[u8]) -> Option<Box<[u8]>> {
+    let frame = parse_pcm16(src)?;
+    let mut out = Vec::with_capacity(frame.total_len);
+    out.extend_from_slice(frame.head);
+    let mut reader = BitReader::new(frame.bits);
     let mut hist = [0i16; 3];
-    let mut remaining = sample_count;
+    let mut remaining = frame.sample_count;
     while remaining > 0 {
         let count = remaining.min(BLOCK_LEN);
         decode_block(&mut reader, count, &mut hist, &mut out)?;
@@ -87,7 +103,7 @@ fn decode_pcm16(src: &[u8]) -> Option<Box<[u8]>> {
     if !reader.is_exhausted() {
         return None;
     }
-    out.extend_from_slice(tail);
+    out.extend_from_slice(frame.tail);
     Some(out.into_boxed_slice())
 }
 
