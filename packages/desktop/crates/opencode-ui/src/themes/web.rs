@@ -214,7 +214,8 @@ pub mod split_bridge {
         TokenMaps, Tokens, all_impl, base_theme_value_impl, contrast_impl, default_palette_bytes,
         estimated_bytes_impl, index_impl, is_bundled_impl, json_impl, prune_except_active_impl,
         prune_except_impl, prune_inactive_on_rest_impl, register_impl, set_active_impl,
-        sync_custom_themes_impl, sync_plugin_themes_impl, unregister_plugin_impl, value_for_mode_impl,
+        sync_custom_themes_impl, sync_plugin_themes_impl, token_map_bytes, unregister_plugin_impl,
+        value_for_mode_impl,
     };
 
     #[derive(Clone, Copy)]
@@ -272,6 +273,7 @@ pub mod split_bridge {
     fn lock_pending() -> MutexGuard<'static, Pending> { PENDING.lock().unwrap_or_else(PoisonError::into_inner) }
     fn is_stale() -> bool { HANDSHAKE.get() == Handshake::Failed { stale: true } }
     fn is_plugin_sync(op: &PendingOp) -> bool { matches!(op, PendingOp::Sync(PendingSync::Plugin, _)) }
+    fn has_register(ops: &[PendingOp]) -> bool { ops.iter().any(|op| matches!(op, PendingOp::Register { .. })) }
 
     fn request(retry: bool) {
         if HOOKS.get().is_some() { return; }
@@ -380,10 +382,14 @@ pub mod split_bridge {
             let mut p = lock_pending();
             let same = |op: &PendingOp| matches!(op, PendingOp::Sync(k, _) if *k == kind);
             if entries.is_empty() && !p.ops.iter().any(same) { return; }
-            while p.ops.last().is_some_and(|op| same(op) || (kind == PendingSync::Plugin && matches!(op, PendingOp::UnregisterPlugin(_)))) {
-                p.ops.pop();
+            if has_register(&p.ops) {
+                p.ops.push(PendingOp::Sync(kind, entries));
+            } else {
+                while p.ops.last().is_some_and(|op| same(op) || (kind == PendingSync::Plugin && matches!(op, PendingOp::UnregisterPlugin(_)))) {
+                    p.ops.pop();
+                }
+                if !entries.is_empty() || p.ops.iter().any(same) { p.ops.push(PendingOp::Sync(kind, entries)); }
             }
-            if !entries.is_empty() || p.ops.iter().any(same) { p.ops.push(PendingOp::Sync(kind, entries)); }
             (!p.ops.is_empty(), p.is_empty())
         };
         if should_request { request(false); } else { release_if_empty(empty); }
@@ -409,17 +415,9 @@ pub mod split_bridge {
     pub(in crate::themes) fn register(id: &str, name: &str, tokens: TokenMaps) {
         if let Some(h) = HOOKS.get() { (h.register)(id, name, tokens); return; }
         if is_stale() { return; }
-        {
-            let mut p = lock_pending();
-            if let Some(PendingOp::Register { id: prev, name: prev_name, tokens: prev_toks }) = p.ops.last_mut()
-                && prev.as_str() == id
-            {
-                name.clone_into(prev_name);
-                *prev_toks = tokens;
-            } else {
-                p.ops.push(PendingOp::Register { id: id.to_owned(), name: name.to_owned(), tokens });
-            }
-        }
+        // Never coalesce `register`: `register_impl` skips matching `(name, tokens)` without
+        // promoting `ThemeSource::Plugin` to `Host`, so `B -> A` must replay both writes in order.
+        lock_pending().ops.push(PendingOp::Register { id: id.to_owned(), name: name.to_owned(), tokens });
         request(false);
     }
 
@@ -432,7 +430,8 @@ pub mod split_bridge {
         let empty = {
             let mut p = lock_pending();
             if !p.ops.iter().any(is_plugin_sync) { return; }
-            let empty_tail = if let Some(PendingOp::Sync(PendingSync::Plugin, entries)) = p.ops.last_mut() {
+            let can_coalesce = !has_register(&p.ops);
+            let empty_tail = if can_coalesce && let Some(PendingOp::Sync(PendingSync::Plugin, entries)) = p.ops.last_mut() {
                 let list: &mut Vec<PluginThemeEntry> = entries;
                 list.retain(|(id, _, _)| !id.strip_prefix(plugin_id).is_some_and(|r| r.starts_with(':')));
                 list.is_empty()
@@ -440,8 +439,9 @@ pub mod split_bridge {
                 p.ops.push(PendingOp::UnregisterPlugin(plugin_id.to_owned()));
                 false
             };
-            let prior = p.ops[..p.ops.len().saturating_sub(1)].iter().any(is_plugin_sync);
-            if empty_tail && !prior { p.ops.pop(); }
+            if empty_tail && !p.ops[..p.ops.len().saturating_sub(1)].iter().any(is_plugin_sync) {
+                p.ops.pop();
+            }
             p.is_empty()
         };
         release_if_empty(empty);
@@ -500,5 +500,34 @@ pub mod split_bridge {
     pub(in crate::themes) fn base_theme_value() -> Option<&'static Value> { if let Some(h) = HOOKS.get() { return (h.base_theme_value)(); } defer_read(); None }
     pub(in crate::themes) fn value_for_mode(i: usize, dark: bool) -> Option<Value> { if let Some(h) = HOOKS.get() { return (h.value_for_mode)(i, dark); } defer_read(); None }
     pub(in crate::themes) fn json(i: usize, base: &str) -> Option<String> { if let Some(h) = HOOKS.get() { return (h.json)(i, base); } defer_read(); None }
-    pub(in crate::themes) fn estimated_bytes() -> usize { HOOKS.get().map_or_else(default_palette_bytes, |h| (h.estimated_bytes)()) }
+    fn maps_bytes(tokens: &TokenMaps) -> usize {
+        token_map_bytes(&tokens[0]).saturating_add(token_map_bytes(&tokens[1]))
+    }
+
+    fn default_only_bytes() -> usize {
+        let Some(list) = DEFAULT_ONLY.get() else { return 0 };
+        list.iter().fold(list.len().saturating_mul(size_of::<Arc<Info>>()), |acc, info| {
+            acc.saturating_add(size_of::<Info>()).saturating_add(info.id.capacity()).saturating_add(info.name.capacity())
+        })
+    }
+
+    fn pending_bytes() -> usize {
+        let Ok(p) = PENDING.try_lock() else { return 0 };
+        let base = p.active.as_ref().map_or(0, String::capacity)
+            .saturating_add(p.ops.capacity().saturating_mul(size_of::<PendingOp>()));
+        p.ops.iter().fold(base, |acc, op| acc.saturating_add(match op {
+            PendingOp::Register { id, name, tokens } => id.capacity().saturating_add(name.capacity()).saturating_add(maps_bytes(tokens)),
+            PendingOp::Sync(_, entries) => entries.iter().fold(
+                entries.capacity().saturating_mul(size_of::<ThemeEntry>()),
+                |sum, (id, name, tokens)| sum.saturating_add(id.capacity()).saturating_add(name.capacity()).saturating_add(maps_bytes(tokens)),
+            ),
+            PendingOp::UnregisterPlugin(plugin_id) => plugin_id.capacity(),
+        }))
+    }
+
+    fn unloaded_bytes() -> usize { default_palette_bytes().saturating_add(pending_bytes()) }
+
+    pub(in crate::themes) fn estimated_bytes() -> usize {
+        HOOKS.get().map_or_else(unloaded_bytes, |h| (h.estimated_bytes)()).saturating_add(default_only_bytes())
+    }
 }
