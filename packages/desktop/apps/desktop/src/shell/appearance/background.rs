@@ -224,6 +224,7 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
             focused: tx.focused(),
             in_timeline: tx.focus_within("timeline"),
             focus_visible: tx.focus_visible(),
+            input_waiting: tx.input_waiting(),
             frame,
             now_ms,
         };
@@ -238,7 +239,13 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     }
     {
         let bg = host.background_untracked();
-        sync_wake(ROW_HANDOFF_WAKE, &bg.row_wake, now_ms, bg.row_handoff.wake_target(frame), tx);
+        sync_wake(
+            ROW_HANDOFF_WAKE,
+            &bg.row_wake,
+            now_ms,
+            bg.row_handoff.wake_target(tx.window_visible()),
+            tx,
+        );
     }
     if let Some(session) = handoff_session {
         host.handoff_background_focus(&session, BackgroundFocusOrigin::Hint, tx);
@@ -367,9 +374,10 @@ impl RowHandoff {
         }
     }
 
-    /// Avoids re-arming immediate wakes when `poll` runs outside a frame (`frame == 0`, hidden).
-    fn wake_target(&self, frame: u64) -> Option<i64> {
-        if frame == 0 { self.watch().map(|w| w.deadline_ms) } else { self.deadline() }
+    /// Keeps immediate next-frame wakes on visible windows (including `app_wake`/`resting_wake`
+    /// polls where `frame_id() == 0`), and keeps only the timeout wake while the window is hidden.
+    fn wake_target(&self, window_visible: bool) -> Option<i64> {
+        if window_visible { self.deadline() } else { self.watch().map(|w| w.deadline_ms) }
     }
 }
 
@@ -378,6 +386,7 @@ struct RowPoll<'a> {
     focused: Option<&'a str>,
     in_timeline: bool,
     focus_visible: bool,
+    input_waiting: bool,
     frame: u64,
     now_ms: i64,
 }
@@ -442,6 +451,9 @@ fn step_row_handoff(
                 return (None, None);
             }
             if dropped {
+                if input.input_waiting {
+                    return (Some(RowHandoff::Settling { watch: watch.clone(), since_frame: frame }), None);
+                }
                 return (Some(RowHandoff::Idle), Some(watch.focus()));
             }
             if !on_origin || !input.in_timeline {
@@ -462,6 +474,9 @@ fn step_row_handoff(
                 return (None, None);
             }
             if dropped {
+                if input.input_waiting {
+                    return (Some(RowHandoff::Checking { watch: watch.clone(), since_frame: frame }), None);
+                }
                 return (Some(RowHandoff::Idle), Some(watch.focus()));
             }
             if on_origin
@@ -556,7 +571,7 @@ pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx
     let next_state = if on_hint { RowHandoff::Idle } else { arm_row_handoff(host, &id, restore, tx) };
     if !move_blocking(host, &id, false) { return false; }
     let now_ms = host.now_ms();
-    let target_ms = next_state.wake_target(tx.frame_id());
+    let target_ms = next_state.wake_target(tx.window_visible());
     if !matches!(host.background_untracked().row_handoff, RowHandoff::Idle)
         || !matches!(next_state, RowHandoff::Idle)
     {
