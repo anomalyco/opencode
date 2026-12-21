@@ -1,6 +1,8 @@
 //! The theme picker's explicit state machine: open/closed, keyboard and pointer navigation,
 //! and the hover warmup and settle timers (`packages/app/src/settings/appearance/theme-picker-machine.ts`).
 
+use std::cell::Cell;
+
 use rune::TextEdit;
 
 /// `HOVER_WARMUP_MS = 180` (`theme-picker-machine.ts:1`).
@@ -46,11 +48,15 @@ impl Preview {
 pub enum State {
     #[default]
     Closed,
+    /// Deferred `cancel_wake` after `dispose` ran without a `Tx` while a wake was armed.
+    Cancelling,
     Open {
         query: TextEdit,
         active_id: String,
         nav_source: NavSource,
         preview: Preview,
+        /// Cached keyed-wake deadline (`Cell` avoids bumping `SETTINGS_PAGES` on dedup/re-arm).
+        armed_clock: Cell<Option<f64>>,
     },
 }
 
@@ -98,7 +104,7 @@ impl State {
     pub(crate) fn query_mut(&mut self) -> Option<&mut TextEdit> {
         match self {
             Self::Open { query, .. } => Some(query),
-            Self::Closed => None,
+            Self::Closed | Self::Cancelling => None,
         }
     }
 
@@ -114,6 +120,7 @@ impl State {
                     active_id: committed_id,
                     nav_source: NavSource::Init,
                     preview: Preview::Idle,
+                    armed_clock: Cell::new(None),
                 };
                 let mut eff = Vec::new();
                 if !was_open {
@@ -144,13 +151,18 @@ impl State {
                 }
                 eff
             }
-            Event::Disposed => {
-                if !self.is_open() {
-                    return Vec::new();
+            Event::Disposed => match self {
+                Self::Open { armed_clock, .. } => {
+                    let next = if armed_clock.get().is_some() {
+                        Self::Cancelling
+                    } else {
+                        Self::Closed
+                    };
+                    *self = next;
+                    vec![Effect::OverlayClosed]
                 }
-                *self = Self::Closed;
-                vec![Effect::OverlayClosed]
-            }
+                Self::Closed | Self::Cancelling => Vec::new(),
+            },
             Event::QueryChanged { filtered_ids } => {
                 let Self::Open { active_id, preview, .. } = self else { return Vec::new() };
                 if filtered_ids.is_empty() {
