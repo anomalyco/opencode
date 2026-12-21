@@ -29,7 +29,6 @@ use super::lifecycle::{self, start};
 use super::{app_half, memory, poll_state, sources};
 use crate::App;
 use crate::palette::Pal;
-use crate::panels::{ClosedTabInfo, PanelLauncherDesc, PanelSessionCtx, PanelTabDesc, PanelViewCtx};
 use crate::plugin_host::{commands, console, requests, server_sources, services, ui};
 
 /// Type-erased `rune_psychoscript::Compiled` handle so `Plugin` and `AppHalf` drop glue in
@@ -224,18 +223,6 @@ pub(crate) struct PsychoscriptEngine {
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
     pub(crate) render_opt_lazy:
         fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>,
-    pub(crate) panel_answer: fn(&App, usize, &str, &JsFn, &[Data]) -> Option<Data>,
-    pub(crate) panel_list: fn(&App, &PanelSessionCtx<'_>) -> Vec<PanelTabDesc>,
-    pub(crate) panel_render: fn(&App, &Pal, &PanelViewCtx<'_>) -> El,
-    pub(crate) panel_tab_lead: fn(&App, &Pal, &str, &PanelTabDesc, bool) -> Option<El>,
-    pub(crate) panel_tab_lead_stamp: fn(&App, &Pal, &str, &PanelTabDesc, bool) -> Option<u64>,
-    pub(crate) panel_launchers: fn(&App, &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc>,
-    pub(crate) panel_focused: fn(&mut App, &str, &str, &str, bool),
-    pub(crate) panel_closed: fn(&mut App, &str, &str, &str, &mut Tx),
-    pub(crate) panel_closed_info: fn(&App, &str, &str, &PanelTabDesc) -> ClosedTabInfo,
-    pub(crate) panel_restore: fn(&mut App, &str, &str, &str, Option<&str>, &mut Tx) -> bool,
-    pub(crate) panel_wide: fn(&App, &str) -> bool,
-    pub(crate) panel_narrow_views: fn(&App, &str) -> Vec<(String, opencode_plugin_spec::PanelMobileView)>,
     pub(crate) live_titlebar_pills: fn(&App, &Pal, bool, bool, &mut Vec<El>),
     pub(crate) live_composer_pills: fn(&App, &Pal, &str) -> Vec<El>,
     pub(crate) reconcile_pill_menu: fn(&mut App, &mut Tx) -> bool,
@@ -308,18 +295,6 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         run_mcp_call: commands::run_mcp_call_impl,
         run_server_source: server_sources::run_impl,
         render_opt_lazy: ui::surfaces::render_opt_lazy_impl,
-        panel_answer: ui::panels::answer_impl,
-        panel_list: ui::panels::list_impl,
-        panel_render: ui::panels::render_impl,
-        panel_tab_lead: ui::panels::tab_lead_impl,
-        panel_tab_lead_stamp: ui::panels::tab_lead_stamp_impl,
-        panel_launchers: ui::panels::launchers_impl,
-        panel_focused: ui::panels::focused_impl,
-        panel_closed: ui::panels::closed_impl,
-        panel_closed_info: ui::panels::closed_info_impl,
-        panel_restore: ui::panels::restore_impl,
-        panel_wide: ui::panels::wide_impl,
-        panel_narrow_views: ui::panels::narrow_views_impl,
         live_titlebar_pills: ui::slots::pills::live_titlebar_pills_impl,
         live_composer_pills: ui::slots::pills::live_composer_pills_impl,
         reconcile_pill_menu: ui::slots::pills::reconcile_pill_menu_impl,
