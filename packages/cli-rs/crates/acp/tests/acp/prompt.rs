@@ -356,6 +356,30 @@ async fn reports_a_slash_commands_own_failure_message() {
     );
 }
 
+// A plugin command may only have side effects: nothing is delivered to the session, so its turn never starts.
+#[tokio::test]
+async fn ends_a_slash_command_that_never_prompts_the_session() {
+    let acp = start_session(
+        WireOptions {
+            fetch: Some(Arc::new(|_, request| {
+                let path = request["path"].as_str().unwrap_or_default();
+                if path.starts_with("/api/session/") && path.ends_with("/command") {
+                    return Some(Box::pin(async { crate::wire::no_content() }));
+                }
+                None
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    let response = tokio::time::timeout(Duration::from_secs(5), acp.prompt(&acp.session_id, "/review"))
+        .await
+        .expect("the command's prompt ends")
+        .unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
+}
+
 #[tokio::test]
 async fn offers_skills_as_slash_commands_and_attaches_the_skill() {
     let acp = start_wire(WireOptions::default()).await;
