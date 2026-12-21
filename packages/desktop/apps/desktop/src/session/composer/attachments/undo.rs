@@ -33,16 +33,9 @@ impl Removal {
         }
     }
 
-    fn restore(&mut self, queue: &mut super::AttachQueue, id: &mut String, depth: usize) {
+    fn restore(&mut self, queue: &mut super::AttachQueue, depth: usize) {
         match &self.file {
-            File::Inline(f) => {
-                // Re-pasting the same image can give the same bytes a new inline key.
-                if let Some(existing) = queue.files.iter().find(|a| a.bytes == f.bytes && a.media == f.media) {
-                    *id = format!("attachment:{}", inline_attachment_key(existing));
-                    return;
-                }
-                queue.files.insert(self.index.min(queue.files.len()), f.clone());
-            }
+            File::Inline(f) => queue.files.insert(self.index.min(queue.files.len()), f.clone()),
             File::Path(p) => queue.paths.insert(self.index.min(queue.paths.len()), p.clone()),
         }
         self.redo_depth = Some(depth);
@@ -108,14 +101,20 @@ pub(crate) fn sync(s: &mut App, cause: InputCause) {
             {
                 return true;
             }
-            if cause != InputCause::Undo { return false; }
             let Some(r) = history.iter_mut().find(|r| edit.matches_history(&r.draft) && r.key == key) else {
                 return false;
             };
-            r.restore(queue, id, depth);
+            // Undo and redo can both restore the old key after re-pasting the same image.
+            if let File::Inline(f) = &r.file
+                && let Some(existing) = queue.files.iter().find(|a| a.bytes == f.bytes && a.media == f.media)
+            {
+                *id = format!("attachment:{}", inline_attachment_key(existing));
+                return true;
+            }
+            if cause != InputCause::Undo { return false; }
+            r.restore(queue, depth);
             true
         });
         edit.set_marks(marks);
     }
-    s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
 }
