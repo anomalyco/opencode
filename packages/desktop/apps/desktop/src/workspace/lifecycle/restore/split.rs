@@ -136,10 +136,10 @@ mod lazy {
     use std::collections::VecDeque;
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
-    use opencode_feature_restore::{RestoreHost, RestoreVersions, host, persist, places};
+    use opencode_feature_restore::{RestoreHost, RestoreVersions, persist, places};
     use opencode_kernel::{KernelBuilder, Slot};
     use opencode_kit::{model::{CompactionStatus, Message, Part, ToolStatus}, servers::ServerKey};
-    use opencode_storage::{FlushReason, Lookup};
+    use opencode_storage::Lookup;
     use rune::{Tracked, Tx, WakeKey, Waker, split::{SplitSlot, slot}, tracked::Paused};
     use super::{InPersistTickGuard, RESTORE, SIDE_PERSIST};
     use crate::{App, Route, jobs::Apply, servers::runtime::same_peer_key, surfaces::split::{LoadPhase, slot_failed_stale, wake_app}};
@@ -185,12 +185,11 @@ mod lazy {
     }
 
     mod loader {
-        use std::{collections::VecDeque, sync::Arc};
-        use opencode_feature_restore::{RestoreHost, copies, persist, preview, undo};
-        use opencode_kit::{model::Message, servers::ServerKey};
+        use opencode_feature_restore::{copies, persist, preview, undo};
+        use opencode_kit::servers::ServerKey;
         use rune::{Tracked, Tx};
         use super::super::RESTORE;
-        use super::{RestoreSnapshotsModule, has_settled_preview};
+        use super::RestoreSnapshotsModule;
         use crate::{App, servers::runtime::{same_peer_key, with_server_no_snap}};
 
         fn arm_undo_impl(s: &mut App, now: f64, tx: &mut Tx) {
@@ -198,41 +197,9 @@ mod lazy {
             undo::arm_undo_settle(r, win, srv, Tracked::untracked(&s.composer), Tracked::version(&s.composer), now, tx);
         }
         fn trim_impl(s: &mut App, force: bool, can_drop: Option<&dyn Fn(&ServerKey) -> bool>) { opencode_feature_restore::trim_restore(s, force, can_drop); }
-        fn save_departed_on_active(s: &mut App, server: &ServerKey, id: &str) {
-            if !same_peer_key(server, s.checkout.active_untracked()) { return; }
-            let (copy_bytes, preview_bytes, updated) = {
-                let Some(t) = Tracked::untracked(&s.transcripts).get(id) else { return };
-                if !has_settled_preview(s, id, &t.messages, false) { return; }
-                let copy = (!t.has_cold() || t.messages.len() >= 200).then(|| copies::encode(&t.messages));
-                let turn = Tracked::untracked(&s.timeline_fx.ends).place(id)
-                    .and_then(|(row, _)| session_view::timeline::row_message(s, t, &row))
-                    .map(|at| t.messages[..=at.min(t.messages.len() - 1)].iter().rposition(|m| matches!(m, Message::User { .. })).unwrap_or(0));
-                (copy, preview::encode(&t.messages, turn), s.session(id).map_or(0, |info| info.updated))
-            };
-            let norm = <App as RestoreHost>::normalize_peer_key(s, server);
-            let (srv, sid) = (norm.as_str().to_owned(), id.to_owned());
-            if !preview_bytes.is_empty() && Tracked::untracked(&s.tabs).iter().any(|tab| !tab.is_draft() && tab.id == id && same_peer_key(&tab.server, server)) {
-                crate::storage::set_preview(&srv, &sid, Some((updated, Arc::from(preview_bytes))));
-            }
-            let Some(bytes) = copy_bytes else { return };
-            let data: Arc<[u8]> = bytes.into();
-            crate::storage::with_storage(move |st| {
-                st.caches().put(&format!("rune.copy\n{srv}\n{sid}"), i64::from(opencode_kit::model::preview::VERSION), data);
-                let store = st.clone();
-                st.state().load(&["rune.copies"], Some(Box::new(move || {
-                    let mut index: VecDeque<(String, String)> = store.state().json("rune.copies", "index").unwrap_or_default();
-                    if index.front().is_some_and(|(s0, i0)| *s0 == srv && *i0 == sid) && index.len() <= 8 && !index.iter().skip(1).any(|(s0, i0)| *s0 == srv && *i0 == sid) { return; }
-                    index.retain(|(s0, i0)| !(*s0 == srv && *i0 == sid));
-                    index.push_front((srv, sid));
-                    let evicted = index.split_off(index.len().min(8));
-                    store.state().set_json("rune.copies", "index", &index);
-                    for (s0, i0) in evicted { store.caches().discard(&format!("rune.copy\n{s0}\n{i0}")); }
-                })));
-            });
-        }
         fn save_departed_impl(s: &mut App, server: &ServerKey, id: &str) {
-            if same_peer_key(server, s.checkout.active_untracked()) { save_departed_on_active(s, server, id); }
-            else { let _ran = with_server_no_snap(s, server, |app| save_departed_on_active(app, server, id)); }
+            if same_peer_key(server, s.checkout.active_untracked()) { preview::save_departed_session(s, server, id); }
+            else { let _ran = with_server_no_snap(s, server, |app| preview::save_departed_session(app, server, id)); }
         }
         fn build_module() -> RestoreSnapshotsModule {
             RestoreSnapshotsModule {
@@ -595,7 +562,7 @@ mod lazy {
         if composer.history_len() != (0, 0) { return true; }
         let (tabs_ver, checkout_ver, parked_ver) = (Tracked::version(&s.tabs), s.checkout.version(), r.parked_drafts_version());
         if LAST_EMPTY_UNDO.with(|c| c.borrow().as_ref().is_some_and(|p| p.window == *window_id && p.key == key && p.tabs_ver == tabs_ver && p.checkout_ver == checkout_ver && p.parked_ver == parked_ver)) { return false; }
-        let doc = format!("{}:undo:{}", opencode_storage::window_namespace(window_id), opencode_feature_restore::draft_tab_key(s, key).encode());
+        let doc = opencode_feature_restore::undo_document(window_id, &opencode_feature_restore::draft_tab_key(s, key));
         match crate::storage::doc(&doc) {
             Lookup::Ready(None) => { LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = Some(EmptyUndoKey { window: window_id.clone(), key: key.to_owned(), tabs_ver, checkout_ver, parked_ver })); false }
             Lookup::Ready(Some(_)) | Lookup::Pending => true,
@@ -610,7 +577,7 @@ mod lazy {
         list.sort_unstable_by(|a, b| a.session.cmp(&b.session));
         let mut h = DefaultHasher::new();
         list.len().hash(&mut h);
-        for p in &list { (p.session.as_str(), p.row.as_str(), if p.at.is_finite() { p.at.round().clamp(-1.0e9, 1.0e9) as i64 } else { 0 }, p.far).hash(&mut h); }
+        for p in &list { (p.session.as_str(), p.row.as_str(), places::round_at(p.at), p.far).hash(&mut h); }
         h.finish()
     }
 
@@ -623,45 +590,13 @@ mod lazy {
         h.finish()
     }
 
-    fn poll_due_unloaded(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-        let due_id = match Tracked::untracked(&s.route) { Route::Session { id, .. } if Tracked::untracked(&s.timeline_fx.ends).due(id) => Some(id.clone()), _ => None };
-        let Some(id) = due_id else { host::cancel_place_wait_wake(s, tx); return false; };
-        if places::land_place(s, &id, tx) { host::cancel_place_wait_wake(s, tx); return true; }
-        let Some(deadline) = <App as RestoreHost>::wait_place(s, &id, now) else { host::cancel_place_wait_wake(s, tx); return true; };
-        let changed = <App as RestoreHost>::read_toward_place(s, &id, tx);
-        let next = match (Tracked::untracked(&s.timeline_fx.ends).due(&id), changed) {
-            (true, true) => <App as RestoreHost>::wait_place(s, &id, now),
-            (true, false) => Some(deadline),
-            (false, _) => None,
-        };
-        let Some(at) = next.filter(|&at| at.is_finite() && now.is_finite() && at > now) else { host::cancel_place_wait_wake(s, tx); return changed; };
-        if let Some(slot) = <App as RestoreHost>::place_wait_wake(s) {
-            if slot.get().is_some_and(|prev| prev.to_bits() == at.to_bits() && prev > now) { return changed; }
-            slot.set(Some(at));
-        }
-        tx.wake_at_key(host::PLACE_WAIT_WAKE_KEY, at);
-        changed
-    }
-
-    fn flush_persisted_unloaded(s: &mut App) {
-        if !s.persists() { return; }
-        <App as RestoreHost>::leave_queue_edits(s);
-        let _shown = opencode_feature_restore::show_draft(s);
-        let _hydrated = opencode_feature_restore::hydrate_restore(s);
-        opencode_feature_restore::poll_restore_now(s);
-        places::flush_places(s);
-        <App as RestoreHost>::flush_persisted_terminals(s);
-    }
     pub(super) fn save_on_close(s: &mut App) {
         if let Some(m) = ready_module(s) { (m.save_on_close)(s); return; }
-        <App as RestoreHost>::before_close(s); <App as RestoreHost>::commit_pending_undos(s);
-        flush_persisted_unloaded(s);
-        <App as RestoreHost>::after_close(s); <App as RestoreHost>::storage_flush(s, FlushReason::Close, false);
+        persist::save_on_close_with(s, |_| {});
     }
     pub(super) fn save_on_quit(s: &mut App) {
         if let Some(m) = ready_module(s) { (m.save_on_quit)(s); return; }
-        <App as RestoreHost>::commit_pending_undos(s); flush_persisted_unloaded(s);
-        <App as RestoreHost>::notify_quitting(s); <App as RestoreHost>::after_quit(s);
+        persist::save_on_quit_with(s, |_| {});
     }
     pub(super) fn arm_undo_settle(s: &mut App, now: f64, tx: &mut Tx) {
         if let Some(m) = ready_module(s) { (m.arm_undo_settle)(s, now, tx); return; }
@@ -673,7 +608,7 @@ mod lazy {
     }
     pub(super) fn poll_places(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         if let Some(m) = ready_module(s) { return (m.poll_places)(s, now, tx); }
-        let mut changed = poll_due_unloaded(s, now, tx);
+        let mut changed = places::poll_due(s, now, tx);
         if !s.persists() || Tracked::untracked(&s.window).id.is_empty() { return changed; }
         let ends = Tracked::untracked(&s.timeline_fx.ends);
         let shown = match Tracked::untracked(&s.route) { Route::Session { id, .. } => Some(id.as_str()), _ => None };
