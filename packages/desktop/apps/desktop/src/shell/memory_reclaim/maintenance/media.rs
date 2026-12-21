@@ -225,7 +225,7 @@ pub(super) fn trim_after_tab_switch(s: &App, incoming_session: Option<&str>) {
     }
 }
 
-fn collect_visible_ref_hashes(s: &App, other_shown: &[String]) -> FxHashSet<String> {
+pub(super) fn collect_visible_ref_hashes(s: &App, other_shown: &[String]) -> FxHashSet<String> {
     let mut out = FxHashSet::default();
     let active_server = crate::servers::runtime::active(s);
     let transcripts = Tracked::untracked(&s.transcripts);

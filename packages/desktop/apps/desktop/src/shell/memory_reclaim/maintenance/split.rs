@@ -405,7 +405,11 @@ pub(super) fn sync_visibility(s: &mut App) {
     if is_window_hidden(s) {
         match state {
             BridgeState::Requested { retry } => rollback_requested(retry),
-            BridgeState::Loading { retry } => suspend_loading(s, retry),
+            BridgeState::Loading { retry } => {
+                suspend_loading(s, retry);
+                let _paused = Paused::new();
+                s.later(Box::new(cancel_wake_job));
+            }
             BridgeState::Idle
             | BridgeState::Suspended { .. }
             | BridgeState::FailedTransient
@@ -418,6 +422,12 @@ pub(super) fn sync_visibility(s: &mut App) {
         STATE.set(BridgeState::Requested { retry });
         let _paused = Paused::new();
         s.later(Box::new(drive_poll_job));
+    }
+}
+
+fn cancel_wake_job(_s: &mut App, tx: &mut Tx) {
+    if !matches!(STATE.get(), BridgeState::Loading { .. }) {
+        tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
     }
 }
 
@@ -618,8 +628,9 @@ pub(in super::super) fn sweep_media_store(
     if mode.is_hidden_rest() {
         let store = Tracked::untracked(&s.composer_ext.attach.store);
         if is_initial && has_surface {
+            let active_refs = media::collect_visible_ref_hashes(s, other_shown);
             let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
-            store.rest_hidden(pinned, &FxHashSet::default(), true);
+            store.rest_hidden(pinned, &active_refs, true);
         } else {
             store.rest_hidden(&[], &FxHashSet::default(), false);
         }
