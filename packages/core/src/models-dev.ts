@@ -1108,10 +1108,12 @@ export const layer = (options?: Options) =>
         meta?: typeof CacheMeta.Type
       } = {}
 
-      const consumePending = () => {
+      const readPending = () => {
         const pending = memory.pending
         if (!pending) return
-        memory.pending = undefined
+        // A cold read and a Refreshed subscriber can both need this handoff. When the
+        // write failed, neither can fall back to KV after the other reads it.
+        if (!memory.meta) memory.pending = undefined
         return applyDateCosts(pending.snapshots, pending.dateCosts, utcDay())
       }
 
@@ -1208,7 +1210,7 @@ export const layer = (options?: Options) =>
             )
           : undefined
         if (fromFile) return yield* normalize(fromFile)
-        const pending = useKV ? consumePending() : undefined
+        const pending = useKV ? readPending() : undefined
         if (pending) return pending
         const cached = yield* loadFromCache()
         if (cached) return cached
@@ -1217,7 +1219,7 @@ export const layer = (options?: Options) =>
         if (!fetch) return []
         return yield* lock.withPermit(
           Effect.gen(function* () {
-            const stored = (useKV ? consumePending() : undefined) ?? (yield* loadFromCache())
+            const stored = (useKV ? readPending() : undefined) ?? (yield* loadFromCache())
             if (stored) return stored
             const response = yield* fetchApi()
             if (!response) return []
@@ -1252,7 +1254,6 @@ export const layer = (options?: Options) =>
               const digest = response ? bodyDigest(response.text) : undefined
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (!response || stored.digest === digest)) {
-                memory.pending = undefined
                 const entry = metaEntry(
                   yield* Clock.currentTimeMillis,
                   app.version,
@@ -1263,6 +1264,7 @@ export const layer = (options?: Options) =>
                   memory.meta = entry
                   return
                 }
+                memory.pending = undefined
                 yield* tryKV("Failed to cache models.dev metadata", kv.set(metaKey, entry))
                 return
               }
@@ -1275,7 +1277,7 @@ export const layer = (options?: Options) =>
               const dateCosts: DateCost[] = []
               const snapshots = yield* normalize(catalog, dateCosts)
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
-              memory.pending = { snapshots, dateCosts }
+              if (useKV) memory.pending = { snapshots, dateCosts }
               yield* invalidate
               yield* bus.publish(ModelsDev.Event.Refreshed, {}, { global: true })
             }),

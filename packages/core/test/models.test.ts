@@ -3,7 +3,7 @@ import { describe, expect, setSystemTime, test } from "bun:test"
 import { gen, property } from "@anomaly/tear/pbt"
 import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
-import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -169,6 +169,7 @@ interface MockState {
   body: string
   status: number
   etag?: string
+  beforeResponse?: Effect.Effect<void>
   calls: Array<{ url: string; userAgent: string | null; ifNoneMatch?: string }>
 }
 
@@ -187,6 +188,7 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
         ],
       }))
       const s = yield* Ref.get(state)
+      if (s.beforeResponse) yield* s.beforeResponse
       return HttpClientResponse.fromWeb(
         request,
         new Response(s.status === 304 ? null : s.body, {
@@ -1954,6 +1956,54 @@ describe("ModelsDev Service", () => {
       expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
     }),
   )
+
+  it.effect("unchanged polls keep the latest catalog when KV writes fail before the first read", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture, 0)
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: "beta" })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.refresh(true)
+        for (const status of [200, 304]) {
+          yield* TestClock.adjust("6 minutes")
+          yield* Ref.update(state, (s) => ({ ...s, status }))
+          yield* svc.refresh()
+        }
+        expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, "beta", "beta"])
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
+    }),
+  )
+
+  for (const subscriber of [false, true]) {
+    it.effect(`a cold read waiting for refresh keeps the result available (subscriber: ${subscriber})`, () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const state = yield* Ref.make<MockState>({
+          ...initialState,
+          body: JSON.stringify(fixture2),
+          beforeResponse: Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        })
+        yield* Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          const bus = yield* Bus.Service
+          yield* Deferred.await(started)
+          if (subscriber)
+            yield* bus.listen((event) =>
+              event.type === ModelsDev.Event.Refreshed.type ? Effect.asVoid(svc.get()) : Effect.void,
+            )
+          // The first get misses KV and waits for the startup refresh to release the lock.
+          const first = yield* svc.get().pipe(Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.succeed(release, undefined)
+          expect(yield* Fiber.join(first)).toEqual(fixture2Snapshot)
+          expect(yield* svc.get()).toEqual(fixture2Snapshot)
+          expect((yield* Ref.get(state)).calls).toHaveLength(1)
+        }).pipe(Effect.provide(buildLayer(state, makeCache(), { fetch: true, snapshot: false }, true)))
+      }),
+    )
+  }
 
   it.effect("decodeCompiledSnapshot applies date-scoped multipliers for the requested UTC day", () =>
     Effect.gen(function* () {
