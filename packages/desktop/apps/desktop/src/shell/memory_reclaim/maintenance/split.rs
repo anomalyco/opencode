@@ -4,49 +4,55 @@
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
 //! unsplit web builds execute `maintenance`, `maintenance::media`, `keep`, and `trim` eagerly with
-//! zero split indirection. Reuses the shared [`HookSplitDriver`] (`HookMode::SilentSettle`) with
-//! `0` new `App` fields, no startup `setup_waker`, and no scheduled poll system: the first
-//! post-setup, visible reclaim or trim trigger records a coalesced [`Pending`] mask and queues a
-//! single `App::later` hop into `drive_poll`, which lazily attaches `App::deliverer()` via
-//! `HookSplitSpec::ensure_waker` outside any active `slice::poll` or `rest_all` frame.
+//! zero split indirection. Reuses the shared `SplitSlot<HookModule>` instantiation and
+//! `surfaces::split` wake helpers (`WakeGate`, `arm_deadline`, `build_poll_waker`,
+//! `slot_failed_stale`) with `0` new `App` fields, no startup `setup_waker`, and no scheduled poll
+//! system: the first post-setup, visible reclaim or trim trigger records a coalesced [`Pending`]
+//! mask and queues a single `App::later` hop into `drive_poll`, lazily attaching `App::deliverer()`
+//! outside any active `slice::poll` or `rest_all` frame.
 //!
 //! Tab-hide (`SweepMode::HiddenRest`) never initiates a network fetch while hidden and still runs
 //! `MediaStore::rest_hidden` and `scheduler.run_rest` synchronously while unloaded. Unstarted
-//! `Requested` loads reset to `Idle` when hidden; in-flight `Loading` slots suspend (dropping the
-//! `HookSplitDriver` so no automatic retry fetch fires while hidden and no stale 15 s deadline
-//! persists across suspend, clearing stale media-trim flags) and resume via `sync_visibility`
-//! once the window returns to visible. On permanent load failure (stale build or exhausted
-//! retries), `HookMode::SilentSettle` clears the pending mask, cancels the wake key, disarms the
-//! deadline gate, and settles silently without toasts or retry spam.
+//! `Requested` loads roll back when hidden; in-flight `Loading` slots suspend into
+//! `BridgeState::Suspended` (immediately disarming `WakeGate`, detaching the slot waker, dropping
+//! the slot so no automatic retry fetch fires while hidden and no stale 15 s deadline persists,
+//! and clearing stale media-trim flags) and resume via `sync_visibility` once visible. Transient
+//! failures (`stale: false`) after initial retries exhaust disarm cleanly and stay silent until a
+//! later visible `Maintenance` or `FullRest` sweep at least `300 s` later, which retries once with
+//! `max_retries(0)`. Stale builds (`stale: true`) settle permanently and silently.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use opencode_kernel::Slot;
-use opencode_kit::model::{SessionInfo, Transcript};
+use opencode_kit::model::Transcript;
+use rune::split::{DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot};
 use rune::tracked::Paused;
-use rune::{Tracked, Tx, WakeKey};
+use rune::{Tracked, Tx, WakeKey, Waker};
 use rustc_hash::FxHashSet;
 
 use super::super::keep::{
-    self, HoldsStamp, ParentScratch, UserRetainAction, UserRetainEvent, UserRetainState,
+    self, HoldsStamp, UserRetainAction, UserRetainEvent, UserRetainState,
 };
 use super::super::slice::{self, SliceKind};
 use super::super::sweep::{InputActivity, MemorySweep};
 use super::super::trim;
 use super::super::{SWEEP, is_window_hidden, rest_all};
 use super::{SweepMode, media};
-use crate::surfaces::split::hook_driver::{
-    HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec,
-};
+use crate::surfaces::split::hook_driver::{HookFuture, HookModule};
+use crate::surfaces::split::{WakeGate, arm_deadline, build_poll_waker, slot_failed_stale};
 use crate::{App, Route, windows};
 
 /// Unique even ASCII `WakeKey` (`b"mem_rec0"`, LSB `0`, disjoint from all other split wake keys).
 const MEMORY_RECLAIM_WAKE_KEY: WakeKey = WakeKey::new(0x6d65_6d5f_7265_6330);
+/// Minimum `App::clock` seconds before retrying a transient (`stale: false`) load failure on a
+/// later visible `Maintenance` or `FullRest` sweep (`5 minutes`).
+const TRANSIENT_RETRY_COOLDOWN_SECS: f64 = 300.0;
 
 const FLAG_MEDIA_CLOSE_SHOWN: u8 = 1 << 0;
 const FLAG_MEDIA_CLOSE_DROPPED: u8 = 1 << 1;
@@ -55,16 +61,43 @@ const FLAG_USER_RETAIN: u8 = 1 << 3;
 const FLAG_TURN_DIFFS: u8 = 1 << 4;
 const FLAG_MAINT_QUIET_TAIL: u8 = 1 << 5;
 
-static MEMORY_RECLAIM_SPLIT: Slot<HookSplitDriver> = Slot::new_untracked_mut();
+static MEMORY_RECLAIM_SPLIT: Slot<Option<MemoryReclaimSplit>> = Slot::new_untracked_mut();
+
+struct MemoryReclaimSplit {
+    slot: SplitSlot<HookModule>,
+    schedule_poll: Option<Waker>,
+    wake_gate: Arc<WakeGate>,
+    stale_waker_set: bool,
+}
+
+impl MemoryReclaimSplit {
+    fn new(single_attempt: bool) -> Self {
+        // Coerce to `fn() -> HookFuture` to share `HookSplitDriver`'s `SplitSlot` monomorphization.
+        let load: fn() -> HookFuture = load_boxed;
+        let mut inner = slot(load).with_wake_key(MEMORY_RECLAIM_WAKE_KEY);
+        if single_attempt {
+            inner.set_options(DEFAULT_SPLIT_SLOT_OPTIONS.with_max_retries(0));
+        }
+        Self { slot: inner, schedule_poll: None, wake_gate: Arc::default(), stale_waker_set: false }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StepOutcome {
+    Pending(Option<f64>),
+    Failed { stale: bool },
+    Ready(HookModule),
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum BridgeState {
     #[default]
     Idle,
-    Requested,
-    Loading,
-    Suspended,
-    Failed,
+    Requested { retry: bool },
+    Loading { retry: bool },
+    Suspended { retry: bool },
+    FailedTransient,
+    FailedStale,
     Ready,
 }
 
@@ -134,8 +167,6 @@ struct MemoryReclaimModule {
     on_tab_switched: fn(&mut App, Option<&str>),
     sweep_media_store: fn(&mut App, SweepMode, bool, bool, &[String]),
     trim_turn_diffs: fn(&mut App, SweepMode),
-    parent_populate: fn(&mut ParentScratch, &[SessionInfo]),
-    parent_index: fn(&ParentScratch, &[SessionInfo], &str) -> Option<usize>,
     advance_holds_epoch: fn(&mut HoldsStamp, &App, (u64, u64)),
     any_page_work_in_flight: fn(&App) -> bool,
     retain_global_user_messages: fn(&App),
@@ -144,26 +175,12 @@ struct MemoryReclaimModule {
 }
 
 thread_local! {
-    static LOCAL: HookSplitLocal = const { HookSplitLocal::new() };
+    static HOST_WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) };
     static MODULE: Cell<Option<MemoryReclaimModule>> = const { Cell::new(None) };
     static STATE: Cell<BridgeState> = const { Cell::new(BridgeState::Idle) };
     static PENDING: Cell<Pending> = const { Cell::new(Pending { sweep: PendingSweep::None, flags: 0 }) };
+    static RETRY_AFTER: Cell<f64> = const { Cell::new(0.0) };
 }
-
-static SPEC: HookSplitSpec = HookSplitSpec {
-    slot: &MEMORY_RECLAIM_SPLIT,
-    local: &LOCAL,
-    wake_key: MEMORY_RECLAIM_WAKE_KEY,
-    load: load_boxed,
-    poll_fn: drive_poll,
-    register_host: || {},
-    has_request,
-    take_requests,
-    set_loading,
-    set_failed,
-    on_close_discard: Some(reset_on_close),
-    mode: HookMode::SilentSettle,
-};
 
 fn can_replay_full_rest(s: &App, tx: &Tx) -> bool {
     !tx.input_waiting()
@@ -189,8 +206,6 @@ fn install_hooks(s: &mut App, tx: &mut Tx) {
         on_tab_switched: media::on_tab_switched,
         sweep_media_store: media::sweep_media_store,
         trim_turn_diffs: trim::trim_turn_diffs_impl,
-        parent_populate: ParentScratch::populate,
-        parent_index: ParentScratch::parent_index,
         advance_holds_epoch: HoldsStamp::advance_local_epoch_after_prune_impl,
         any_page_work_in_flight: keep::any_page_work_in_flight_impl,
         retain_global_user_messages: keep::retain_global_user_messages_impl,
@@ -264,68 +279,143 @@ fn load_boxed() -> HookFuture {
     Box::pin(loader::load_memory_reclaim_module())
 }
 
-fn has_request() -> bool {
-    STATE.get() == BridgeState::Requested
-}
-
-fn take_requests() -> (bool, bool) {
-    if STATE.get() == BridgeState::Requested {
-        STATE.set(BridgeState::Loading);
-        (true, false)
-    } else {
-        (false, false)
+fn release_driver(s: &mut App) {
+    HOST_WAKE.with(|w| *w.borrow_mut() = None);
+    if let Some(mut st) = s.kernel.slots.try_get_mut_untracked(&MEMORY_RECLAIM_SPLIT).and_then(Option::take) {
+        st.wake_gate.disarm();
+        st.slot.clear_waker();
     }
 }
 
-fn set_loading() {
-    if matches!(STATE.get(), BridgeState::Idle | BridgeState::Requested) {
-        STATE.set(BridgeState::Loading);
-    }
-}
-
-fn set_failed(_stale: bool) {
-    PENDING.set(Pending::default());
-    if STATE.get() != BridgeState::Ready {
-        STATE.set(BridgeState::Failed);
-    }
-}
-
-fn reset_on_close() {
-    PENDING.set(Pending::default());
-    if STATE.get() != BridgeState::Ready {
-        STATE.set(BridgeState::Idle);
-    }
-}
-
-fn suspend_loading(s: &mut App) {
-    if let Some(driver) = s.kernel.slots.try_get_mut_untracked(&MEMORY_RECLAIM_SPLIT) {
-        *driver = HookSplitDriver::default();
-    }
-    STATE.set(BridgeState::Suspended);
+fn suspend_loading(s: &mut App, retry: bool) {
+    release_driver(s);
+    STATE.set(BridgeState::Suspended { retry });
     let mut pending = PENDING.get();
     pending.flags &= !(FLAG_MEDIA_CLOSE_SHOWN | FLAG_MEDIA_CLOSE_DROPPED | FLAG_TAB_SWITCH);
     PENDING.set(pending);
 }
 
+fn rollback_requested(retry: bool) {
+    STATE.set(if retry { BridgeState::FailedTransient } else { BridgeState::Idle });
+    PENDING.set(Pending::default());
+}
+
+fn step_and_drive(s: &mut App, tx: &mut Tx, start_retry: Option<bool>) -> bool {
+    let existing = HOST_WAKE.with(|w| w.borrow().clone());
+    let schedule = existing.unwrap_or_else(|| {
+        let built = {
+            let _paused = Paused::new();
+            build_poll_waker(s, drive_poll)
+        };
+        HOST_WAKE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&built)));
+        built
+    });
+    let needs_stale = s
+        .kernel
+        .slots
+        .try_untracked(&MEMORY_RECLAIM_SPLIT)
+        .and_then(Option::as_ref)
+        .is_none_or(|st| !st.stale_waker_set);
+    let stale_set = if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() {
+        rune::split::set_stale_build_waker(w);
+        true
+    } else {
+        false
+    };
+    let outcome = {
+        let st = s
+            .kernel
+            .slots
+            .get_or_default_mut_untracked(&MEMORY_RECLAIM_SPLIT)
+            .get_or_insert_with(|| MemoryReclaimSplit::new(start_retry.unwrap_or(false)));
+        if stale_set {
+            st.stale_waker_set = true;
+        }
+        if st.schedule_poll.is_none() {
+            st.schedule_poll = Some(Arc::clone(&schedule));
+            st.slot.set_waker(Arc::clone(&schedule));
+        }
+        if let Some(retry) = start_retry {
+            STATE.set(BridgeState::Loading { retry });
+            let _loaded = st.slot.load(tx);
+        } else if st.slot.is_loading() || st.slot.is_waiting_retry() {
+            let _polled = st.slot.poll(tx);
+        }
+        if let Some(module) = st.slot.value().copied() {
+            StepOutcome::Ready(module)
+        } else if let Some(stale) = slot_failed_stale(&st.slot) {
+            StepOutcome::Failed { stale }
+        } else {
+            StepOutcome::Pending(
+                (st.slot.is_loading() || st.slot.is_waiting_retry())
+                    .then(|| st.slot.next_wake_at())
+                    .flatten()
+                    .filter(|d| d.is_finite()),
+            )
+        }
+    };
+    match outcome {
+        StepOutcome::Ready(module) => {
+            release_driver(s);
+            tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
+            (module.0)(s, tx);
+            true
+        }
+        StepOutcome::Failed { stale } => {
+            PENDING.set(Pending::default());
+            if stale {
+                STATE.set(BridgeState::FailedStale);
+            } else {
+                let now = tx.clock();
+                RETRY_AFTER.set(if now.is_finite() {
+                    now + TRANSIENT_RETRY_COOLDOWN_SECS
+                } else {
+                    f64::INFINITY
+                });
+                STATE.set(BridgeState::FailedTransient);
+            }
+            release_driver(s);
+            tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
+            false
+        }
+        StepOutcome::Pending(due) => {
+            if let Some(Some(st)) = s.kernel.slots.try_untracked(&MEMORY_RECLAIM_SPLIT) {
+                arm_deadline(&st.wake_gate, &schedule, due, tx.clock());
+            }
+            match due {
+                Some(d) => tx.wake_at_key(MEMORY_RECLAIM_WAKE_KEY, d),
+                None => tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY),
+            }
+            false
+        }
+    }
+}
+
 pub(super) fn sync_visibility(s: &mut App) {
     let state = STATE.get();
-    if matches!(state, BridgeState::Idle | BridgeState::Failed | BridgeState::Ready) {
+    if matches!(
+        state,
+        BridgeState::Idle
+            | BridgeState::FailedTransient
+            | BridgeState::FailedStale
+            | BridgeState::Ready
+    ) {
         return;
     }
     if is_window_hidden(s) {
         match state {
-            BridgeState::Requested => {
-                STATE.set(BridgeState::Idle);
-                PENDING.set(Pending::default());
-            }
-            BridgeState::Loading => suspend_loading(s),
+            BridgeState::Requested { retry } => rollback_requested(retry),
+            BridgeState::Loading { retry } => suspend_loading(s, retry),
             BridgeState::Idle
-            | BridgeState::Suspended
-            | BridgeState::Failed
+            | BridgeState::Suspended { .. }
+            | BridgeState::FailedTransient
+            | BridgeState::FailedStale
             | BridgeState::Ready => {}
         }
-    } else if state == BridgeState::Suspended && Tracked::untracked(&s.waker).is_some() {
-        STATE.set(BridgeState::Requested);
+    } else if let BridgeState::Suspended { retry } = state
+        && Tracked::untracked(&s.waker).is_some()
+    {
+        STATE.set(BridgeState::Requested { retry });
         let _paused = Paused::new();
         s.later(Box::new(drive_poll_job));
     }
@@ -341,45 +431,57 @@ fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     match STATE.get() {
         BridgeState::Idle | BridgeState::Ready => false,
-        BridgeState::Failed => {
+        BridgeState::FailedTransient | BridgeState::FailedStale => {
             PENDING.set(Pending::default());
+            release_driver(s);
             tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
             false
         }
-        BridgeState::Requested if is_window_hidden(s) => {
-            STATE.set(BridgeState::Idle);
-            PENDING.set(Pending::default());
+        BridgeState::Requested { retry } if is_window_hidden(s) => {
+            rollback_requested(retry);
+            release_driver(s);
             tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
             false
         }
-        BridgeState::Loading if is_window_hidden(s) => {
-            suspend_loading(s);
+        BridgeState::Loading { retry } if is_window_hidden(s) => {
+            suspend_loading(s, retry);
             tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
             false
         }
-        BridgeState::Suspended if is_window_hidden(s) => {
+        BridgeState::Suspended { .. } if is_window_hidden(s) => {
             tx.cancel_wake(MEMORY_RECLAIM_WAKE_KEY);
             false
         }
-        BridgeState::Suspended => {
-            STATE.set(BridgeState::Requested);
-            SPEC.poll(s, tx)
+        BridgeState::Suspended { retry } | BridgeState::Requested { retry } => {
+            step_and_drive(s, tx, Some(retry))
         }
-        BridgeState::Requested | BridgeState::Loading => SPEC.poll(s, tx),
+        BridgeState::Loading { .. } => step_and_drive(s, tx, None),
     }
 }
 
 fn record_pending(s: &App, add: Pending) {
-    let state = STATE.get();
-    if matches!(state, BridgeState::Failed | BridgeState::Ready)
-        || Tracked::untracked(&s.waker).is_none()
-        || is_window_hidden(s)
-    {
+    if Tracked::untracked(&s.waker).is_none() || is_window_hidden(s) {
         return;
     }
+    let start_retry = match STATE.get() {
+        BridgeState::Ready | BridgeState::FailedStale => return,
+        BridgeState::Idle => Some(false),
+        BridgeState::Suspended { retry } => Some(retry),
+        BridgeState::FailedTransient => {
+            let now = *s.clock;
+            let due = matches!(add.sweep, PendingSweep::Maintenance | PendingSweep::FullRest)
+                && now.is_finite()
+                && now >= RETRY_AFTER.get();
+            if !due {
+                return;
+            }
+            Some(true)
+        }
+        BridgeState::Requested { .. } | BridgeState::Loading { .. } => None,
+    };
     PENDING.set(PENDING.get().merge(add));
-    if matches!(state, BridgeState::Idle | BridgeState::Suspended) {
-        STATE.set(BridgeState::Requested);
+    if let Some(retry) = start_retry {
+        STATE.set(BridgeState::Requested { retry });
         let _paused = Paused::new();
         s.later(Box::new(drive_poll_job));
     }
@@ -534,20 +636,6 @@ pub(in super::super) fn trim_turn_diffs(s: &mut App, mode: SweepMode) {
     if !mode.is_hidden_rest() {
         record_pending(s, Pending::with_flags(FLAG_TURN_DIFFS));
     }
-}
-
-pub(in super::super) fn parent_of<'a>(
-    parents: &RefCell<ParentScratch>,
-    ready: &OnceCell<()>,
-    sessions: &'a [SessionInfo],
-    id: &str,
-) -> Option<&'a str> {
-    let Some(m) = MODULE.get() else {
-        return sessions.iter().find(|s| s.id == id)?.parent.as_deref();
-    };
-    ready.get_or_init(|| (m.parent_populate)(&mut parents.borrow_mut(), sessions));
-    let idx = (m.parent_index)(&parents.borrow(), sessions, id)?;
-    sessions[idx].parent.as_deref()
 }
 
 pub(in super::super) fn advance_holds_epoch(

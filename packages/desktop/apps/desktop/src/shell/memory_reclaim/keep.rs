@@ -159,8 +159,7 @@ pub(super) struct ParentScratch {
 }
 
 impl ParentScratch {
-    #[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
-    pub(super) fn populate(&mut self, sessions: &[SessionInfo]) {
+    fn populate(&mut self, sessions: &[SessionInfo]) {
         self.index.clear();
         self.overflow.clear();
         self.index.reserve(sessions.len());
@@ -180,17 +179,17 @@ impl ParentScratch {
         }
     }
 
-    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), inline)]
-    #[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
-    pub(super) fn parent_index(&self, sessions: &[SessionInfo], id: &str) -> Option<usize> {
+    #[inline]
+    fn parent_of<'a>(&self, sessions: &'a [SessionInfo], id: &str) -> Option<&'a str> {
         let &first = self.index.get(&hash_str(id))?;
         if sessions[first].id.as_str() == id {
-            return Some(first);
+            return sessions[first].parent.as_deref();
         }
         self.overflow
             .iter()
             .copied()
             .find(|&ov| sessions[ov].id.as_str() == id)
+            .and_then(|ov| sessions[ov].parent.as_deref())
     }
 }
 
@@ -242,14 +241,9 @@ impl<'a> ServerKeep<'a> {
         if let Some(hit) = self.catalog.and_then(|c| c.lookup_cached_index(self.sessions_tracked, id, self.lineage)) {
             return hit.and_then(|i| self.sessions[i].parent.as_deref());
         }
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            self.parents_ready.get_or_init(|| self.parents.borrow_mut().populate(self.sessions));
-            let parents = self.parents.borrow();
-            parents.parent_index(self.sessions, id).and_then(|i| self.sessions[i].parent.as_deref())
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { super::maintenance::split::parent_of(self.parents, &self.parents_ready, self.sessions, id) }
+        self.parents_ready.get_or_init(|| self.parents.borrow_mut().populate(self.sessions));
+        let parents = self.parents.borrow();
+        parents.parent_of(self.sessions, id)
     }
 
     fn has_shown_ancestor<'s>(&self, cur: &'s str) -> bool where 'a: 's {
