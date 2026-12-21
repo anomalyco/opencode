@@ -8,11 +8,12 @@ import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { acceptsLiteLLMToken } from "@opencode/core/oauth/litellm"
 import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Clock, Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import captured from "../fixture/litellm.json"
@@ -203,6 +204,54 @@ const discoveredModel = (id: string) =>
     const models = yield* Model.Service
     return yield* eventually(models.get(providerID, Model.ID.make(id)), (model) => model !== undefined)
   })
+
+describe("acceptsLiteLLMToken", () => {
+  const sign = {
+    baseURL: "https://proxy.example.com",
+    clientID: "client",
+    tokenEndpoint: "https://proxy.example.com/token",
+    revocationEndpoint: "https://proxy.example.com/revoke",
+    resource: "https://proxy.example.com",
+  }
+  const oauth = (metadata?: Record<string, unknown>) =>
+    Credential.OAuth.make({
+      type: "oauth",
+      methodID,
+      access: "token",
+      refresh: "refresh",
+      expires: 0,
+      ...(metadata === undefined ? {} : { metadata }),
+    })
+
+  test("only checks browser credentials belonging to a LiteLLM provider", () => {
+    const credential = oauth(sign)
+    expect(acceptsLiteLLMToken(credential, "https://other.example.com", { id: "other" })).toBe(true)
+    expect(acceptsLiteLLMToken(credential, "https://other.example.com", { id: "staging", canonical: "other" })).toBe(
+      true,
+    )
+    expect(
+      acceptsLiteLLMToken(credential, "https://proxy.example.com/v1", { id: "staging", canonical: "litellm" }),
+    ).toBe(true)
+    expect(acceptsLiteLLMToken(credential, "https://other.example.com", { id: "staging", canonical: "litellm" })).toBe(
+      false,
+    )
+  })
+
+  test("fails closed when a LiteLLM browser sign-in lacks decodable metadata", () => {
+    expect(acceptsLiteLLMToken(oauth(), "https://proxy.example.com", { id: providerID })).toBe(false)
+    expect(acceptsLiteLLMToken(oauth({ baseURL: sign.baseURL }), "https://proxy.example.com", { id: providerID })).toBe(
+      false,
+    )
+    expect(acceptsLiteLLMToken(oauth({ ...sign, clientID: 42 }), "https://proxy.example.com", { id: providerID })).toBe(
+      false,
+    )
+    expect(
+      acceptsLiteLLMToken(Credential.Key.make({ type: "key", key: "sk-key" }), "https://proxy.example.com", {
+        id: providerID,
+      }),
+    ).toBe(true)
+  })
+})
 
 // The browser: it follows the proxy's redirect back to OpenCode's loopback callback.
 const signIn = Effect.fn(function* (id = integrationID) {
@@ -946,6 +995,74 @@ describe("LiteLLMPlugin", () => {
         yield* configure()
         yield* bus.publish(Event.Updated, {})
         yield* eventually(integrations.get(id), (value) => !value)
+      }),
+    ),
+  )
+
+  it.live("accepts a LiteLLM sign-in when the configured baseURL uses a variable", () =>
+    withEnv({ ...unset, STAGING_URL: undefined }, () =>
+      Effect.gen(function* () {
+        const staging = yield* proxy
+        const models = yield* Model.Service
+        const providers = yield* Provider.Service
+        const bus = yield* Bus.Service
+        const stage = Provider.ID.make("staging")
+        const id = Integration.ID.make(stage)
+        const pinned = Model.ID.make("pinned")
+        const config = (baseURL: string) => ({
+          staging: { canonical: "litellm", settings: { baseURL }, models: { pinned: {} } },
+        })
+        yield* configure(config(staging.origin), true)
+        yield* install()
+        yield* installConfig()
+        expect(yield* signIn(id)).toMatchObject({ status: "complete" })
+        process.env.STAGING_URL = staging.origin
+        yield* configure(config("${STAGING_URL}"), true)
+        yield* bus.publish(Event.Updated, {})
+        yield* eventually(providers.get(stage), (provider) => provider?.settings?.baseURL === "${STAGING_URL}")
+        yield* eventually(models.get(stage, pinned), (model) => !!model)
+
+        const request = yield* chatRequest(stage, "pinned")
+        expect(new URL(request.url).origin).toBe(staging.origin)
+        expect(request.headers.get("authorization")).toBe("Bearer sk-cli-1")
+      }),
+    ),
+  )
+
+  it.live("fails closed when a LiteLLM browser sign-in has no decodable metadata", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const models = yield* Model.Service
+        yield* configure({
+          litellm: { settings: { baseURL: litellm.origin }, models: { pinned: {} } },
+        })
+        yield* credentials.create({
+          integrationID,
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID,
+            access: "sk-key",
+            refresh: "llm_srefresh_test",
+            expires: (yield* Clock.currentTimeMillis) + 3_600_000,
+            metadata: { baseURL: litellm.origin },
+          }),
+        })
+        yield* install()
+        yield* installConfig()
+        yield* eventually(models.get(providerID, Model.ID.make("pinned")), (model) => !!model)
+        const connection = yield* eventually(
+          integrations.get(integrationID).pipe(Effect.map((integration) => integration?.connections[0])),
+          (value) => value?.status?.status === "needs_auth",
+        )
+        expect(connection?.status).toEqual({
+          status: "needs_auth",
+          message: "Sign in to litellm for its configured LiteLLM proxy.",
+        })
+        expect(yield* Effect.flip(chatHeaders(providerID, "pinned"))).toBeInstanceOf(Integration.AuthorizationError)
+        expect(litellm.state.requests).toEqual([])
       }),
     ),
   )

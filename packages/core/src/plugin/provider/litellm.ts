@@ -2,7 +2,6 @@ import type { IntegrationEditor, IntegrationOAuthMethodRegistration } from "@ope
 import { define, type Context } from "@opencode/plugin/effect/plugin"
 import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import { Form } from "@opencode/schema/form"
-import { Money } from "@opencode/schema/money"
 import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schema, Scope, Semaphore, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { ServerResponse } from "node:http"
@@ -15,17 +14,18 @@ import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
-import { decodeSignIn, acceptsLiteLLMToken, type SignIn } from "../../oauth/litellm.js"
+import { acceptsLiteLLMToken, decodeSignIn, type SignIn } from "../../oauth/litellm.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
+import { gatewayURL } from "../../util/gateway-url.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
 import { catalogModel, fetchModels, type Listed, Rejected } from "./discovery.js"
-import { fingerprint, gatewayURL } from "./gateway.js"
+import { fingerprint } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const builtin = "litellm"
@@ -151,14 +151,35 @@ export const LiteLLMPlugin = define({
           if (gateways.has(id)) continue
           const gateway: Gateway = { scope: yield* Scope.fork(parent) }
           gateways.set(id, gateway)
-          yield* register(ctx, id, gateway).pipe(Scope.provide(gateway.scope))
+          yield* register(ctx, id, gateway).pipe(
+            Scope.provide(gateway.scope),
+            Effect.onExit((exit) =>
+              Exit.isFailure(exit)
+                ? Scope.close(gateway.scope, exit).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        if (gateways.get(id) === gateway) gateways.delete(id)
+                      }),
+                    ),
+                  )
+                : Effect.void,
+            ),
+          )
         }
         yield* ctx.provider.reload()
         yield* ctx.integration.reload()
       }),
     )
     yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
-      Stream.runForEach(() => sync),
+      Stream.runForEach(() =>
+        sync.pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("LiteLLM gateway sync failed", { cause }).pipe(Effect.asVoid),
+          ),
+        ),
+      ),
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* sync
@@ -304,7 +325,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
           versionPath,
         )
         if (!root) return { connection, value: undefined, poll: false }
-        if (!acceptsLiteLLMToken(credential, root)) {
+        if (!acceptsLiteLLMToken(credential, root, { id: providerID, canonical: builtin })) {
           if (connection)
             yield* ctx.integration.connection.status({
               integrationID,
