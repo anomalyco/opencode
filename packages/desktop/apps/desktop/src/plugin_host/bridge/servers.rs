@@ -57,7 +57,7 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     let pending = super::server_sources::pending_sources();
     let facts = &mut app.plugins.shared.facts;
     let before_health = facts.health.len();
-    facts.health.retain(|key, _| servers.iter().any(|s| &s.key == key && s.rec.state == ServerState::Ready) || pending.iter().any(|(plugin, _)| key.starts_with(&format!("{plugin}:"))));
+    facts.health.retain(|key, _| servers.iter().any(|s| &s.key == key && s.rec.state == ServerState::Ready) || pending.iter().any(|(plugin, _)| key.strip_prefix(plugin.as_str()).is_some_and(|rest| rest.starts_with(':'))));
     if facts.health.len() != before_health {
         facts.health_version = facts.health_version.wrapping_add(1);
     }
@@ -158,11 +158,12 @@ fn parse_info_version_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
 /// nothing connects or switches.
 pub fn connect(app: &mut App, key: &str, tx: &mut Tx) {
     // One that waits for a sign-in starts it, as Home's Authenticate does.
-    sync_actions(app);
+    let list = all(app);
+    sync_actions_with(&list);
     if can_authenticate(key) {
         return authenticate(app, key, tx);
     }
-    if !all(app).into_iter().any(|s| !s.by_address() && s.key == key && s.rec.listed && s.rec.state == ServerState::Ready) {
+    if !list.into_iter().any(|s| !s.by_address() && s.key == key && s.rec.listed && s.rec.state == ServerState::Ready) {
         return;
     }
     app.focus_server(&opencode_kit::servers::ServerKey::new(key), tx);
@@ -324,8 +325,9 @@ pub fn on_stream_down(app: &mut App, key: &opencode_kit::servers::ServerKey, tx:
     if key.is_sidecar() || key_str.starts_with("http://") || key_str.starts_with("https://") {
         return;
     }
-    sync_actions(app);
-    let is_managed = all(app).into_iter().any(|c| !c.by_address() && c.key == key_str && c.rec.managed && c.rec.state == ServerState::Ready);
+    let list = all(app);
+    sync_actions_with(&list);
+    let is_managed = list.into_iter().any(|c| !c.by_address() && c.key == key_str && c.rec.managed && c.rec.state == ServerState::Ready);
     if !is_managed {
         return;
     }
@@ -641,13 +643,33 @@ pub fn dialog_shows(app: &App) -> bool {
 /// window half of the plugin whose server the tab is on while that server isn't ready and its
 /// source has a `cover`. None otherwise; the tab stays mounted under it.
 pub fn cover(app: &App, p: &crate::palette::Pal) -> Option<rune::El> {
-    let (server, tab) = match &*app.route {
-        crate::Route::Session { server, id } => (server.clone(), format!("{}:{id}", server.as_str())),
-        crate::Route::Draft(id) => (app.tabs.iter().find(|t| t.id == *id)?.server.clone(), id.clone()),
+    let (server, id, is_session) = match &*app.route {
+        crate::Route::Session { server, id } => (server, id.as_str(), true),
+        crate::Route::Draft(id) => (&app.tabs.iter().find(|t| t.id == *id)?.server, id.as_str(), false),
         crate::Route::Home | crate::Route::Automations => return None,
     };
-    let c = all(app).into_iter().find(|c| !c.by_address() && c.key == server.as_str() && c.rec.state != ServerState::Ready)?;
-    crate::plugin_host::surfaces::server_cover(app, p, &c.key, &c.rec, &tab)
+    let server_key = server.as_str();
+    // Sidecar and HTTP servers never come from plugin sources (matches `on_stream_up`/`on_stream_down`).
+    if server.is_sidecar() || server_key.starts_with("http://") || server_key.starts_with("https://") {
+        return None;
+    }
+    // Strict `<` keeps the first match at the lowest `order`, matching `all`'s stable sort + `find`.
+    let mut best: Option<(i64, ServerRec)> = None;
+    for (plugin, order, rec) in super::server_sources::all() {
+        if rec.state != ServerState::Ready
+            && server_key.strip_prefix(plugin.as_str()).and_then(|rest| rest.strip_prefix(':')) == Some(rec.id.as_str())
+            && best.as_ref().is_none_or(|(best_order, _)| order < *best_order)
+        {
+            best = Some((order, rec));
+        }
+    }
+    let (_, rec) = best?;
+    if is_session {
+        let tab = format!("{server_key}:{id}");
+        crate::plugin_host::surfaces::server_cover(app, p, server_key, &rec, &tab)
+    } else {
+        crate::plugin_host::surfaces::server_cover(app, p, server_key, &rec, id)
+    }
 }
 
 /// Contributed server `c`'s connection row in Settings › Servers, as its plugin draws it.
