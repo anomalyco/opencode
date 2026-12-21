@@ -19,7 +19,7 @@ use rune_kit::{Markdown, MarkdownStyle};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
-mod diff;
+pub(crate) mod diff;
 mod heading;
 mod outline;
 mod reasoning;

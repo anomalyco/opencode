@@ -123,6 +123,7 @@ impl session_view::TimelineHost for App {
     }
     fn active_code_blocks_version() -> u64 { plugin_host::surfaces::active_code_blocks_version() }
     fn has_markdown_code_blocks() -> bool { plugin_host::surfaces::has_markdown_code_blocks() }
+    fn may_match_markdown_code_block(language: &str) -> bool { plugin_host::surfaces::may_match_markdown_code_block(language) }
     fn has_diff_code_blocks() -> bool { plugin_host::surfaces::has_diff_code_blocks() }
     fn markdown_code_block(
         p: &palette::Pal, language: &str, key: &str, code: &str, streaming: bool,

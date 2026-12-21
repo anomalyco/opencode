@@ -5,13 +5,12 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_plugin_runtime::sources::Found;
-use opencode_plugin_spec::CodeBlockSpec;
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::El;
 use rune_psychoscript::{Data, JsFn};
 
 use super::super::tooltip;
-use super::{each, hash_dep_scoped, render_opt_lazy, want_asleep};
+use super::{hash_dep_scoped, render_opt_lazy, want_asleep};
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::map;
@@ -35,9 +34,14 @@ fn is_diff_lang(lang: &str) -> bool {
     lang.eq_ignore_ascii_case("diff") || lang.eq_ignore_ascii_case("patch")
 }
 
-fn later_matches(plugins: &PluginHost, f: &Found, matches_lang: impl Fn(&str) -> bool) -> bool {
+fn later_matches(
+    plugins: &PluginHost,
+    f: &Found,
+    exclude_rune_ui: bool,
+    matches_lang: impl Fn(&str) -> bool,
+) -> bool {
     let id = f.manifest.id.as_str();
-    if id == BUILTIN_UI {
+    if exclude_rune_ui && id == BUILTIN_UI {
         return false;
     }
     if f.tier == Tier::Bundled {
@@ -54,32 +58,66 @@ fn later_matches(plugins: &PluginHost, f: &Found, matches_lang: impl Fn(&str) ->
         .is_none_or(|langs| langs.iter().any(|l| matches_lang(l)))
 }
 
+fn wake_later_matching(app: &App, plugins: &PluginHost, language: &str, exclude_rune_ui: bool) {
+    if !plugins.boot.later().is_empty() {
+        for f in plugins.boot.later() {
+            if later_matches(plugins, f, exclude_rune_ui, |l| l.eq_ignore_ascii_case(language)) {
+                dormant::want_now(app, f.manifest.id.as_str());
+            }
+        }
+    }
+}
+
+struct ResolvedCodeBlocks {
+    candidates: Vec<(usize, String, Option<JsFn>)>,
+    any_match: bool,
+}
+
+/// Shared resolver for `code_block` (`ui`) and `markdown_code_block` (custom Markdown fences):
+/// collects matching running `AddCodeBlock` candidates, wakes sleeping matches immediately, and
+/// wakes matching deferred (`boot.later()`) plugins when no listed plugin matches.
+fn resolve_code_blocks(app: &App, language: &str, exclude_rune_ui: bool, first_only: bool) -> ResolvedCodeBlocks {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let mut asleep = Vec::new();
+    let mut candidates = Vec::new();
+    let mut any_match = false;
+    for (i, pl) in plugins.listed() {
+        if exclude_rune_ui && pl.half.id.as_ref() == BUILTIN_UI {
+            continue;
+        }
+        let c = pl.half.contribs.borrow();
+        let mut plugin_matched = false;
+        for cb in &c.code_blocks {
+            if cb.spec.languages.iter().any(|l| l.eq_ignore_ascii_case(language)) {
+                plugin_matched = true;
+                any_match = true;
+                if pl.running() && (!first_only || candidates.is_empty()) {
+                    candidates.push((i, cb.spec.id.clone(), cb.f("render").cloned()));
+                }
+            }
+        }
+        drop(c);
+        if plugin_matched && !pl.running() {
+            asleep.push((i, ()));
+        }
+    }
+    if !asleep.is_empty() {
+        want_asleep(app, &asleep, true);
+    }
+    if !any_match {
+        wake_later_matching(app, plugins, language, exclude_rune_ui);
+    }
+    ResolvedCodeBlocks { candidates, any_match }
+}
+
 /// Takes the host's view of the block being rendered (`ui.genUi`); None outside a code block.
 pub fn take_native() -> Option<El> {
     NATIVE.take()
 }
 
-/// The running plugin and code block that render ```` ```language ```` blocks.
-fn code_block_of(app: &App, language: &str) -> Option<(usize, CodeBlockSpec, Option<JsFn>)> {
-    let found: Vec<_> = each::<(), _>(app, |c| c.code_blocks.iter().map(|c| (c.spec.clone(), c.f("render").cloned())).collect())
-        .into_iter()
-        .filter(|(_, (spec, _))| spec.languages.iter().any(|l| l.eq_ignore_ascii_case(language)))
-        .collect();
-    want_asleep(app, &found, true);
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    if found.is_empty() && !plugins.boot.later().is_empty() {
-        for f in plugins.boot.later() {
-            let id = f.manifest.id.as_str();
-            let matches = f.tier != Tier::Bundled
-                || (sources::contributions(id).contains(&"CodeBlock")
-                    && sources::code_languages(id)
-                        .is_none_or(|langs| langs.iter().any(|l| l.eq_ignore_ascii_case(language))));
-            if matches {
-                dormant::want_now(app, id);
-            }
-        }
-    }
-    found.into_iter().find(|(i, _)| plugins.list[*i].running()).map(|(i, (spec, f))| (i, spec, f))
+/// The first running plugin and code block that render ```` ```language ```` blocks.
+fn code_block_of(app: &App, language: &str) -> Option<(usize, String, Option<JsFn>)> {
+    resolve_code_blocks(app, language, false, true).candidates.into_iter().next()
 }
 
 pub fn code_block_lang(app: &App, language: &str) -> bool {
@@ -90,13 +128,13 @@ pub fn code_block_lang(app: &App, language: &str) -> bool {
 /// own view of it, which `ui.genUi` places; `version` moves whenever `native` does.
 #[allow(clippy::too_many_arguments)]
 pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, streaming: bool, version: u64, native: El) -> Option<El> {
-    let Some((i, spec, Some(f))) = code_block_of(app, language) else { return Some(native) };
+    let Some((i, spec_id, Some(f))) = code_block_of(app, language) else { return Some(native) };
     let sid = app.active_session_id();
     let mut ph = DefaultHasher::new();
     (code, language, sid, streaming, version).hash(&mut ph);
     let _restore_native = RestoreNative(NATIVE.replace(Some(native)));
     let sid_str = sid.unwrap_or_default();
-    with_stack_key_parts(&["code:", &spec.id, ":", sid_str, ":", key], |surf| {
+    with_stack_key_parts(&["code:", &spec_id, ":", sid_str, ":", key], |surf| {
         render_opt_lazy(app, p, i, surf, &f, ph.finish(), || {
             map([
                 ("code", Data::String(code.to_owned())),
@@ -172,12 +210,18 @@ pub fn code_blocks_version(app: &App) -> u64 {
     h.finish().max(1)
 }
 
+fn any_markdown_code_block(app: &App, matches_lang: impl Fn(&str) -> bool) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    plugins.listed().any(|(_, pl)| {
+        pl.half.id.as_ref() != BUILTIN_UI
+            && pl.half.contribs.borrow().code_blocks.iter().any(|c| c.spec.languages.iter().any(|l| matches_lang(l)))
+    }) || plugins.boot.later().iter().any(|f| later_matches(plugins, f, true, |l| matches_lang(l)))
+}
+
 /// Whether any listed or deferred non-`"rune-ui"` plugin may contribute a `CodeBlock` renderer
 /// (excludes `code_block_actions`-only plugins so Markdown windowing stays enabled).
 pub fn has_markdown_code_blocks_for(app: &App) -> bool {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    plugins.listed().any(|(_, pl)| pl.half.id.as_ref() != BUILTIN_UI && !pl.half.contribs.borrow().code_blocks.is_empty())
-        || plugins.boot.later().iter().any(|f| later_matches(plugins, f, |_| true))
+    any_markdown_code_block(app, |_| true)
 }
 
 pub fn active_code_blocks_version() -> u64 {
@@ -188,15 +232,18 @@ pub fn has_markdown_code_blocks() -> bool {
     cx::with_view_app(|app, _| has_markdown_code_blocks_for(app)).unwrap_or(false)
 }
 
+/// Whether `language` matches any listed or deferred non-`"rune-ui"` `AddCodeBlock` plugin
+/// (including deferred plugins without cached languages). Never wakes dormant plugins.
+pub fn may_match_markdown_code_block(language: &str) -> bool {
+    if language.is_empty() {
+        return false;
+    }
+    cx::with_view_app(|app, _| any_markdown_code_block(app, |l| l.eq_ignore_ascii_case(language)))
+        .unwrap_or(false)
+}
+
 pub fn has_diff_code_blocks() -> bool {
-    cx::with_view_app(|app, _| {
-        let plugins = rune::Tracked::untracked(&app.plugins);
-        plugins.listed().any(|(_, pl)| {
-            pl.half.id.as_ref() != BUILTIN_UI
-                && pl.half.contribs.borrow().code_blocks.iter().any(|c| c.spec.languages.iter().any(|l| is_diff_lang(l)))
-        }) || plugins.boot.later().iter().any(|f| later_matches(plugins, f, is_diff_lang))
-    })
-    .unwrap_or(false)
+    cx::with_view_app(|app, _| any_markdown_code_block(app, is_diff_lang)).unwrap_or(false)
 }
 
 /// Renders a fenced code block for `language` using the first matching non-`"rune-ui"`
@@ -221,56 +268,19 @@ fn markdown_code_block_in(
     code: &str,
     streaming: bool,
 ) -> Option<El> {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let mut asleep = Vec::new();
-    let mut candidates = Vec::new();
-    let mut any_match = false;
-    for (i, pl) in plugins.listed() {
-        if pl.half.id.as_ref() == BUILTIN_UI {
-            continue;
-        }
-        let c = pl.half.contribs.borrow();
-        let mut plugin_matched = false;
-        for cb in &c.code_blocks {
-            if cb.spec.languages.iter().any(|l| l.eq_ignore_ascii_case(language)) {
-                plugin_matched = true;
-                any_match = true;
-                if pl.running()
-                    && let Some(f) = cb.f("render").cloned()
-                {
-                    candidates.push((i, cb.spec.id.clone(), f));
-                }
-            }
-        }
-        drop(c);
-        if plugin_matched && !pl.running() {
-            asleep.push((i, ()));
-        }
-    }
-    if !asleep.is_empty() {
-        want_asleep(app, &asleep, true);
-    }
-    let wake_later = || {
-        if !plugins.boot.later().is_empty() {
-            for f in plugins.boot.later() {
-                if later_matches(plugins, f, |l| l.eq_ignore_ascii_case(language)) {
-                    dormant::want_now(app, f.manifest.id.as_str());
-                }
-            }
-        }
-    };
-    if !any_match {
-        wake_later();
+    let resolved = resolve_code_blocks(app, language, true, false);
+    if !resolved.any_match {
         return None;
     }
+    let plugins = rune::Tracked::untracked(&app.plugins);
     let sid = displayed_sid.or_else(|| app.active_session_id());
     let sid_str = sid.unwrap_or_default();
     let mut ph = DefaultHasher::new();
     (code, language, sid, streaming, 0u64).hash(&mut ph);
     let props_hash = ph.finish();
     let _restore_native = RestoreNative(NATIVE.replace(None));
-    for (i, spec_id, f) in candidates {
-        let Some(vm) = plugins.list[i].adopted_script() else {
+    for (i, spec_id, f) in resolved.candidates {
+        let (Some(f), Some(vm)) = (f, plugins.list[i].adopted_script()) else {
             continue;
         };
         if vm.is_entered() || vm.vm_id().is_some_and(cx::is_vm_active) || cx::is_vm_active(f.vm_id()) {
@@ -291,6 +301,6 @@ fn markdown_code_block_in(
             return built;
         }
     }
-    wake_later();
+    wake_later_matching(app, plugins, language, true);
     None
 }

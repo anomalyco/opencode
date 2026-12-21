@@ -215,6 +215,11 @@ pub trait TimelineHost: Sized + 'static {
     fn has_markdown_code_blocks() -> bool {
         false
     }
+    /// Whether `language` matches any listed or deferred non-`"rune-ui"` `AddCodeBlock` plugin
+    /// (including deferred plugins without cached languages). Must not wake dormant plugins.
+    fn may_match_markdown_code_block(_language: &str) -> bool {
+        false
+    }
     /// Whether any listed or deferred non-`"rune-ui"` plugin may render `diff` or `patch` fences.
     fn has_diff_code_blocks() -> bool {
         false

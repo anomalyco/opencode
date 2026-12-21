@@ -378,7 +378,7 @@ mod ops {
         fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El;
         fn streaming_motion(&self) -> bool;
         fn assistive(&self) -> bool;
-        fn has_markdown_code_blocks(&self) -> bool;
+        fn has_matching_code_block(&self, src: &str) -> bool;
         fn code_blocks_version(&self) -> u64;
         fn reply_link_help_version(&self) -> Option<u64>;
         fn has_rewrite_markdown(&self, src: &str) -> bool;
@@ -412,7 +412,7 @@ mod ops {
         }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
-        fn has_markdown_code_blocks(&self) -> bool { S::has_markdown_code_blocks() }
+        fn has_matching_code_block(&self, src: &str) -> bool { S::has_markdown_code_blocks() && super::diff::may_have_matching_code_block::<S>(src) }
         fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
         fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
@@ -459,7 +459,7 @@ mod ops {
 fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs<'_>) -> El {
     let ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset } = a;
     let animate = s.streaming_motion();
-    let windowed = allow_windowed_markdown(s.assistive()) && !s.has_markdown_code_blocks();
+    let base_windowed = allow_windowed_markdown(s.assistive());
     let last_idx = match parts {
         [_] => Some(0),
         _ => parts
@@ -494,6 +494,8 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                 .unwrap_or_else(|| crate::timeline::rhythm::thought_bottom_trim_body(body_str));
             last_trim.set(trim);
         }
+        let has_fence = meta.hints.map_or_else(|| part.body.may_have_fence(), |h| h.has_fence);
+        let windowed = base_windowed && !(has_fence && s.has_matching_code_block(body_str));
         let part_scope = format!("{fold_row}-{key}-{i}");
         if part.streaming
             && let Some(split_el) = try_render_reasoning_split(

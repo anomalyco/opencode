@@ -1,4 +1,5 @@
-//! Exact-language `diff` / `patch` fence dispatch for plugin `AddCodeBlock` renderers.
+//! Fenced code-block language scanning and exact `diff` / `patch` dispatch for plugin
+//! `AddCodeBlock` renderers.
 
 use std::rc::Rc;
 
@@ -12,28 +13,46 @@ use crate::palette::Pal;
 /// Matches `rune-kit-core/src/markdown/parser.rs`'s `PARSER_MAX_BLOCK_DEPTH`.
 const PARSER_MAX_BLOCK_DEPTH: usize = 1024;
 
-/// Collects the lowercased language (`"diff"` or `"patch"`) for each `diff` / `patch` fenced block
-/// in `src` in `rune_kit::Markdown`'s parse order (`rune-kit-core/src/markdown/parser/tags.rs`).
-fn fence_langs(src: &str) -> Rc<[&'static str]> {
+/// Visits the first non-empty info-string word of each fenced code block in `src` in
+/// `rune_kit::Markdown`'s parse order (`rune-kit-core/src/markdown/parser/tags.rs`), stopping
+/// early and returning `true` when `f` returns `true`.
+fn for_each_fence_lang(src: &str, mut f: impl FnMut(&str) -> bool) -> bool {
     if !src.contains("```") && !src.contains("~~~") {
-        return Rc::from([] as [&'static str; 0]);
+        return false;
     }
     let opts = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::NO_TABLE_CELL_PADDING
         | Options::TABLES_INTERRUPT_PARAGRAPH;
-    let mut out = Vec::new();
     for ev in Parser::new_ext_with_max_block_depth(src, opts, PARSER_MAX_BLOCK_DEPTH) {
         if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = ev {
             let word = info.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
-            if word.eq_ignore_ascii_case("diff") {
-                out.push("diff");
-            } else if word.eq_ignore_ascii_case("patch") {
-                out.push("patch");
+            if !word.is_empty() && f(word) {
+                return true;
             }
         }
     }
+    false
+}
+
+/// Whether `src` contains a fenced code block whose language matches any listed or deferred
+/// non-`"rune-ui"` `AddCodeBlock` plugin (never wakes dormant plugins).
+#[inline]
+pub(crate) fn may_have_matching_code_block<S: TimelineHost>(src: &str) -> bool {
+    for_each_fence_lang(src, S::may_match_markdown_code_block)
+}
+
+fn fence_langs(src: &str) -> Rc<[&'static str]> {
+    let mut out = Vec::new();
+    for_each_fence_lang(src, |word| {
+        if word.eq_ignore_ascii_case("diff") {
+            out.push("diff");
+        } else if word.eq_ignore_ascii_case("patch") {
+            out.push("patch");
+        }
+        false
+    });
     Rc::from(out)
 }
 
