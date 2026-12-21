@@ -103,19 +103,36 @@ impl BrowserHost {
 
     /// A page is likely within `hold` (the pointer on a launcher for one, an agent's turn): the
     /// installed engine's process starts now, so the page doesn't wait for it, and it stops again
-    /// once `hold` passes with no tab opened. Nothing starts while a tab is open, an engine runs
-    /// or starts, or none is installed, and nothing downloads. Scheduled on the shared timer
-    /// instead of a dedicated sleeping thread; the next call's hold replaces it.
+    /// once `hold` passes with no tab opened. Nothing starts while a live engine tab is open, an
+    /// engine runs or starts, or none is installed, and nothing downloads. Scheduled on the shared
+    /// timer instead of a dedicated sleeping thread; the next call's hold replaces it.
     pub fn prepare(&mut self, hold: std::time::Duration) {
-        use std::sync::atomic::Ordering;
-        if !self.tabs.is_empty() || !matches!(self.status(), EngineStatus::Unchecked | EngineStatus::Installed | EngineStatus::Ready | EngineStatus::Connecting) {
+        if self.has_engine_tabs() || !matches!(self.status(), EngineStatus::Unchecked | EngineStatus::Installed | EngineStatus::Ready | EngineStatus::Connecting) {
             return;
         }
         rune::marks::mark("browser.engine.prepare");
-        let call = self.prepared.fetch_add(1, Ordering::Relaxed) + 1;
         if !self.is_connected() && self.status() != EngineStatus::Connecting {
             self.connect(Start::Only);
         }
+        self.arm_idle_hold(hold);
+    }
+
+    /// Starts or recovers the engine for an explicit profile maintenance action (cookie import or
+    /// clear), escalating a missing, paused, or background install to urgent and arming an idle
+    /// shutdown hold when no live engine tab keeps it alive.
+    pub fn prepare_for_maintenance(&mut self, hold: std::time::Duration) {
+        if matches!(self.status(), EngineStatus::Failed(_)) {
+            self.recover_transient_fault();
+        }
+        self.ensure_connected();
+        if !self.has_engine_tabs() && !matches!(self.status(), EngineStatus::Failed(_)) {
+            self.arm_idle_hold(hold);
+        }
+    }
+
+    fn arm_idle_hold(&self, hold: std::time::Duration) {
+        use std::sync::atomic::Ordering;
+        let call = self.prepared.fetch_add(1, Ordering::Relaxed) + 1;
         if self.keep_engine {
             return;
         }
@@ -140,6 +157,9 @@ impl BrowserHost {
                         return;
                     }
                     let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    if s.has_tabs {
+                        return;
+                    }
                     let old_gen = s.generation;
                     let effect = s.step(EngineEvent::Unprepare);
                     let binding = if matches!(effect, EngineEffect::Shutdown { outbox: Some(_), .. }) {

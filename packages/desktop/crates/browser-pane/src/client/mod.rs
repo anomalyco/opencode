@@ -796,4 +796,5 @@ impl BrowserHost {
     pub fn recover_transient_fault(&mut self) -> bool { false }
     pub(crate) fn ensure_connected(&mut self) {}
     pub fn prepare(&mut self, _hold: std::time::Duration) {}
+    pub fn prepare_for_maintenance(&mut self, _hold: std::time::Duration) {}
 }

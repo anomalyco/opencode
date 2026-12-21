@@ -10,6 +10,8 @@
 //! evicts past its own limits. One import runs at a time; it fails after 60 s without an answer
 //! (`jobs-machine.ts:87`; counted from the last batch answered), or at once when the engine goes away.
 
+mod clear;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,9 +22,12 @@ use browser_pane::cookies::format::{chunk_for_wire, prepare_for_import};
 use browser_pane::cookies::sources::{canonical_source_id, list_source_sites, read_source_cookies_with_status};
 use browser_pane::cookies::{CookieRead, ImportFailure, ProfileEvent, SiteList, SiteListOrder, read_cookie_file};
 use browser_pane::protocol::WireCookie;
+use browser_pane::{EngineStatus, Fault};
 use rune::time::Instant;
 use rune::{FileDialogOptions, Tx};
 use rune_psychoscript::{Completer, Data};
+
+pub use clear::start_profile_clear;
 
 use super::host::BrowserSurfaceHost;
 
@@ -88,7 +93,7 @@ enum CookieImportStage {
 #[derive(Default)]
 pub struct CookieJobs {
     pub(super) import: Option<CookieImport>,
-    pub(super) clear: Option<ClearJob>,
+    pub(super) clear: Option<clear::ClearJob>,
     count: CookieCount,
     pub(super) migration: super::cookie_migration::State,
 }
@@ -125,36 +130,6 @@ impl CookieJobs {
     pub(crate) fn has_disk_count_active(&self) -> bool {
         self.count.disk_active.load(Ordering::Acquire)
     }
-}
-
-/// Clear browsing data's engine half (`profile/index.ts:523-540` `clear`): every cookie, HTTP sign-in,
-/// site's stored data and the HTTP cache, through `ClearProfileData`.
-/// First the profile's cookies are listed (`listed`), so the engine can check afterwards that none of
-/// those sites keeps stored data (`sites`); then the clear is asked (`asked`).
-pub(super) struct ClearJob {
-    done: Completer,
-    listed: Option<u64>,
-    sites: Option<Vec<String>>,
-    asked: Option<u64>,
-    /// The engine's clear went; the local-storage check (`local_storage`) runs on a worker.
-    checking: Option<Arc<Mutex<Option<bool>>>>,
-    deadline: Instant,
-}
-
-/// The origins a site's cookies belong to: `http://` and `https://` of each host (an IPv6 host
-/// in brackets), once each; a host that makes no origin is left out.
-fn cookie_sites(cookies: &[browser_pane::protocol::WireCookie]) -> Vec<String> {
-    let mut sites: Vec<String> = cookies
-        .iter()
-        .map(|c| c.host.trim_start_matches('.').to_ascii_lowercase())
-        .filter(|h| !h.is_empty())
-        .map(|h| if h.contains(':') && !h.starts_with('[') { format!("[{h}]") } else { h })
-        .flat_map(|h| [format!("https://{h}"), format!("http://{h}")])
-        .filter(|s| browser_policy::destination_origin(s).as_deref() == Some(s.as_str()))
-        .collect();
-    sites.sort();
-    sites.dedup();
-    sites
 }
 
 /// The profile's cookie count (`profile/index.ts:517-522` `summary`: every cookie of the shared
@@ -204,6 +179,7 @@ pub struct CookieImport {
     stage: CookieImportStage,
     /// Another browser's sign-ins (its read failures keep their own names), not a file.
     browser: bool,
+    woke_after_install: bool,
     imported: u32,
     failed: u32,
     deadline: Instant,
@@ -219,6 +195,59 @@ pub(super) fn engine_up(host: &browser_pane::BrowserHost) -> bool {
 
 fn failure(reason: &str) -> Data {
     map([("error", Data::String(reason.into()))])
+}
+
+/// Privacy-safe static label for `EngineStatus` (no stderr, paths, or cookie values).
+fn engine_status_label(status: &EngineStatus) -> &'static str {
+    match status {
+        EngineStatus::Unsupported => "unsupported",
+        EngineStatus::Unchecked => "unchecked",
+        EngineStatus::NotInstalled => "not_installed",
+        EngineStatus::Downloading { .. } => "downloading",
+        EngineStatus::Verifying => "verifying",
+        EngineStatus::Paused(_) => "paused",
+        EngineStatus::Installed => "installed",
+        EngineStatus::Connecting => "connecting",
+        EngineStatus::Ready => "ready",
+        EngineStatus::Failed(f) => match &f.fault {
+            Fault::NotPublished => "failed:not_published",
+            Fault::Incompatible { .. } => "failed:incompatible",
+            Fault::Unreachable { .. } => "failed:unreachable",
+            Fault::Blocked { .. } => "failed:blocked",
+            Fault::Server { .. } => "failed:server",
+            Fault::Unexpected { .. } => "failed:unexpected",
+            Fault::Interrupted { .. } => "failed:interrupted",
+            Fault::Corrupt => "failed:corrupt",
+            Fault::Untrusted(_) => "failed:untrusted",
+            Fault::NoSpace { .. } => "failed:no_space",
+            Fault::DiskFull => "failed:disk_full",
+            Fault::NoMemory => "failed:no_memory",
+            Fault::Write(_) => "failed:write",
+            Fault::Dirs(_) => "failed:dirs",
+            Fault::Busy => "failed:busy",
+            Fault::Launch(_) => "failed:launch",
+            Fault::Prevented(_) => "failed:prevented",
+            Fault::Damaged(_) => "failed:damaged",
+            Fault::Exited(_) => "failed:exited",
+            Fault::Stopped { .. } => "failed:stopped",
+            Fault::OutOfMemory => "failed:out_of_memory",
+            Fault::Hung => "failed:hung",
+        },
+    }
+}
+
+fn log_import_event(persists: bool, stage: &'static str, reason: &'static str, status: Option<&EngineStatus>) {
+    super::rpc::diag_log::log_page_event(
+        persists,
+        "warn",
+        "browser cookie import failed",
+        None,
+        serde_json::json!({
+            "stage": stage,
+            "reason": reason,
+            "engine_status": status.map(engine_status_label),
+        }),
+    );
 }
 
 /// A browser's read failure as official names it (`ReadFailure`: `key`, `access`, `locked`, `read`).
@@ -250,6 +279,7 @@ pub(super) fn batches(cookies: Vec<WireCookie>) -> Vec<Vec<WireCookie>> {
 /// `{ imported, failed, protected, skipped }`, `{ error }` or `{ cancelled = true }`.
 pub fn start_cookie_file_import(app: &mut dyn BrowserSurfaceHost, title: String, done: Completer, tx: &mut Tx) {
     if app.browser().cookies.import.is_some() {
+        log_import_event(app.persists(), "file_start", "busy", None);
         return done.complete(failure("busy"));
     }
     let title: String = title.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect();
@@ -273,7 +303,9 @@ fn start_import_worker(
     done: Completer,
     work: impl FnOnce() -> Read + Send + 'static,
 ) {
+    let persists = app.persists();
     if app.browser().cookies.import.is_some() {
+        log_import_event(persists, "start", "busy", None);
         return done.complete(failure("busy"));
     }
     super::cookie_migration::preempt_electron_cookie_migration(app);
@@ -282,19 +314,33 @@ fn start_import_worker(
     let waker = app.raw_waker();
     let now_secs = (opencode_platform::wall_ms() as f64) / 1000.0;
     let spawned = std::thread::Builder::new().name(thread_name.into()).spawn(move || {
-        let prepared = work().map(|read| {
-            let (valid, dropped) = prepare_for_import(&read.cookies, now_secs);
-            let mut pending_batches = batches(valid);
-            pending_batches.reverse();
-            PreparedImport {
-                batches: pending_batches,
-                counts: ImportCounts {
-                    failed: read.failed,
-                    protected: read.protected,
-                    skipped: read.skipped.saturating_add(dropped),
-                },
+        let prepared = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            work().map(|read| {
+                let (valid, dropped) = prepare_for_import(&read.cookies, now_secs);
+                let mut pending_batches = batches(valid);
+                pending_batches.reverse();
+                PreparedImport {
+                    batches: pending_batches,
+                    counts: ImportCounts {
+                        failed: read.failed,
+                        protected: read.protected,
+                        skipped: read.skipped.saturating_add(dropped),
+                    },
+                }
+            })
+        })) {
+            Ok(prepared) => prepared,
+            Err(_) => {
+                super::rpc::diag_log::log_page_event(
+                    persists,
+                    "error",
+                    "browser cookie import worker panicked",
+                    None,
+                    serde_json::json!({ "browser": browser }),
+                );
+                Err((ImportFailure::Read, None, None))
             }
-        });
+        };
         let guard = filled.lock();
         if let Ok(mut s) = guard {
             *s = Some(prepared);
@@ -304,17 +350,19 @@ fn start_import_worker(
         }
     });
     if spawned.is_err() {
+        log_import_event(persists, "spawn", spawn_err, None);
         return done.complete(failure(spawn_err));
     }
     let start = !app.use_mock_browser() && !app.browser_unsupported();
     let pane = app.browser_mut();
     if !engine_up(&pane.host) && start {
-        pane.host.prepare(ANSWER_TIMEOUT);
+        pane.host.prepare_for_maintenance(ANSWER_TIMEOUT);
     }
     pane.cookies.import = Some(CookieImport {
         done,
         stage: CookieImportStage::Reading(slot),
         browser,
+        woke_after_install: false,
         imported: 0,
         failed: 0,
         deadline: Instant::now() + ANSWER_TIMEOUT,
@@ -440,38 +488,6 @@ fn disk_cookie_count(app: &dyn BrowserSurfaceHost) -> Option<usize> {
     None
 }
 
-/// Clears every site's cookies, sign-ins, stored data and cache, starting the engine if it is
-/// idle; `done` gets whether the engine did and found nothing left. One clear runs at a time.
-/// With no engine to run it (none in this build, not installed, or failed to start) it answers
-/// at once: done when the profile was never made on disk (nothing to clear), else failed.
-pub fn start_profile_clear(app: &mut dyn BrowserSurfaceHost, done: Completer) {
-    if app.browser().cookies.clear.is_some() {
-        return done.complete(Data::Bool(false));
-    }
-    if app.use_mock_browser() || app.browser_unsupported() {
-        return done.complete(Data::Bool(false));
-    }
-    super::cookie_migration::preempt_electron_cookie_migration(app);
-    if !engine_up(&app.browser_mut().host) {
-        if let Some(cleared) = clear_without_engine(app) {
-            return done.complete(Data::Bool(cleared));
-        }
-        app.browser_mut().host.prepare(ANSWER_TIMEOUT);
-    }
-    app.browser_mut().cookies.clear =
-        Some(ClearJob { done, listed: None, sites: None, asked: None, checking: None, deadline: Instant::now() + ANSWER_TIMEOUT });
-}
-
-/// When no engine can run the clear: `Some(true)` if the profile was never made on disk,
-/// `Some(false)` if it was, `None` when the engine can be started for it.
-fn clear_without_engine(app: &dyn BrowserSurfaceHost) -> Option<bool> {
-    let host = &app.browser().host;
-    if !matches!(host.status(), browser_pane::EngineStatus::NotInstalled | browser_pane::EngineStatus::Failed(_)) {
-        return None;
-    }
-    Some(host.engine_profile_dir().is_none_or(|p| !p.join("Default").exists()))
-}
-
 /// When the clear or an import next needs a look without anything else waking the app.
 pub fn cookie_jobs_deadline(app: &dyn BrowserSurfaceHost) -> Option<Instant> {
     let jobs = &app.browser().cookies;
@@ -489,7 +505,7 @@ pub fn cookie_jobs_deadline(app: &dyn BrowserSurfaceHost) -> Option<Instant> {
 /// True when one of them changed.
 pub fn pump_cookie_import_with_engine(app: &mut dyn BrowserSurfaceHost, connected: bool, ready: bool) -> bool {
     let imported = pump_import(app);
-    let cleared = pump_clear(app);
+    let cleared = clear::pump_clear(app);
     let migrated = super::cookie_migration::pump_electron_cookie_migration(app, connected, ready);
     let (stale, invalidated_disk) = {
         let pane = app.browser_untracked();
@@ -541,101 +557,6 @@ fn pump_count(app: &mut dyn BrowserSurfaceHost) -> bool {
     false
 }
 
-fn pump_clear(app: &mut dyn BrowserSurfaceHost) -> bool {
-    if app.browser_untracked().cookies.clear.is_none() {
-        return false;
-    }
-    let Some(mut job) = app.browser_mut().cookies.clear.take() else { return false };
-    let done = {
-        let host = &mut app.browser_mut().host;
-    // The sites the profile has cookies for, so the engine can check none keeps stored data.
-    if job.sites.is_none() && job.listed.is_none() && engine_up(host) {
-        job.listed = host.request_profile_cookies(None);
-    }
-    if let Some(listed) = job.listed {
-        let answer = host.take_profile_events_matching(|ev| matches!(ev, ProfileEvent::CookiesListed { request_id, .. } if *request_id == listed));
-        if let Some(ProfileEvent::CookiesListed { cookies, .. }) = answer.into_iter().next() {
-            job.sites = Some(cookie_sites(&cookies));
-            job.listed = None;
-        }
-    }
-    if job.asked.is_none()
-        && engine_up(host)
-        && let Some(sites) = job.sites.clone()
-    {
-        job.asked = host.clear_profile_data(sites);
-    }
-    let done = job.asked.and_then(|asked| {
-        host.take_profile_events_matching(|ev| matches!(ev, ProfileEvent::ActionDone { request_id, .. } if *request_id == asked))
-            .into_iter()
-            .find_map(|ev| if let ProfileEvent::ActionDone { ok, .. } = ev { Some(ok) } else { None })
-    });
-        done
-    };
-    // DevTools reports no size for local storage: the engine's check cannot see a site that
-    // kept only that, so the profile's own local-storage store is read before "Cleared".
-    if done == Some(true) {
-        let slot = Arc::new(Mutex::new(None));
-        let profile = app.browser_untracked().host.engine_profile_dir();
-        match profile {
-            Some(profile) => {
-                let filled = slot.clone();
-                let waker = app.raw_waker();
-                let spawned = std::thread::Builder::new().name("browser-clear-check".into()).spawn(move || {
-                    let clean = local_storage_cleared(&profile);
-                    let guard = filled.lock();
-                    if let Ok(mut s) = guard {
-                        *s = Some(clean);
-                    }
-                    if let Some(w) = &waker {
-                        w();
-                    }
-                });
-                if spawned.is_err() {
-                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(false);
-                }
-            }
-            None => *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(false),
-        }
-        job.checking = Some(slot);
-        job.deadline = Instant::now() + ANSWER_TIMEOUT;
-    }
-    let pane = app.browser_mut();
-    let host = &pane.host;
-    let checked = job.checking.as_ref().and_then(|slot| slot.lock().ok().and_then(|s| *s));
-    let result = match done {
-        Some(false) => false,
-        // No profile folder to read, or no worker to read it: not cleared, at once.
-        Some(true) => match checked {
-            Some(clean) => clean,
-            None => {
-                pane.cookies.clear = Some(job);
-                return false;
-            }
-        },
-        None if job.checking.is_some() => match checked {
-            Some(clean) => clean,
-            None if Instant::now() >= job.deadline => false,
-            None => {
-                pane.cookies.clear = Some(job);
-                return false;
-            }
-        },
-        None if job.asked.is_none() && host.engine_caps_known() && !host.engine_cookies() => false,
-        // No engine after all: done when the profile was never made on disk, as on a first click.
-        None if matches!(host.status(), browser_pane::EngineStatus::NotInstalled | browser_pane::EngineStatus::Failed(_)) => {
-            host.engine_profile_dir().is_none_or(|p| !p.join("Default").exists())
-        }
-        None if ((job.asked.is_some() || job.listed.is_some()) && !host.has_live_sidecar()) || Instant::now() >= job.deadline => false,
-        None => {
-            pane.cookies.clear = Some(job);
-            return false;
-        }
-    };
-    job.done.complete(Data::Bool(result));
-    true
-}
-
 /// Moves the waiting import on: takes the worker's read, sends its batches once the engine's
 /// cookie store is up, and answers once every batch is answered. Takes only its own profile
 /// events; others stay for whoever asked. True when an import ended.
@@ -644,6 +565,7 @@ fn pump_import(app: &mut dyn BrowserSurfaceHost) -> bool {
         return false;
     }
     let persists = app.persists();
+    let can_start = !app.use_mock_browser() && !app.browser_unsupported();
     let pane = app.browser_mut();
     let Some(mut job) = pane.cookies.import.take() else { return false };
     let host = &mut pane.host;
@@ -672,6 +594,8 @@ fn pump_import(app: &mut dyn BrowserSurfaceHost) -> bool {
                 return true;
             }
             None if Instant::now() >= job.deadline => {
+                let status = host.status();
+                log_import_event(persists, "reading_timeout", "failed", Some(&status));
                 job.done.complete(failure("failed"));
                 return true;
             }
@@ -697,6 +621,16 @@ fn pump_import(app: &mut dyn BrowserSurfaceHost) -> bool {
             // A large file answers batch by batch: the 60 s run from the last answer.
             job.deadline = Instant::now() + ANSWER_TIMEOUT;
         }
+    }
+    if !sent
+        && waiting.is_empty()
+        && !engine_up(host)
+        && !job.woke_after_install
+        && can_start
+        && host.status() == EngineStatus::Installed
+    {
+        job.woke_after_install = true;
+        host.prepare_for_maintenance(ANSWER_TIMEOUT);
     }
     let mut drained_batches = false;
     if let Some(ref mut pending) = batches_opt
@@ -725,9 +659,24 @@ fn pump_import(app: &mut dyn BrowserSurfaceHost) -> bool {
             ("skipped", Data::Number(f64::from(counts.skipped))),
         ])
     } else if !sent && host.engine_caps_known() && !host.engine_cookies() {
+        let status = host.status();
+        log_import_event(persists, "caps_unsupported", "failed", Some(&status));
         failure("failed")
-    } else if ((sent || !waiting.is_empty()) && !host.has_live_sidecar()) || Instant::now() >= job.deadline {
-        // The engine went away with batches unanswered, or it never answered.
+    } else if !sent
+        && waiting.is_empty()
+        && matches!(host.status(), EngineStatus::NotInstalled | EngineStatus::Failed(_) | EngineStatus::Unsupported)
+    {
+        let status = host.status();
+        log_import_event(persists, "engine_unavailable", "failed", Some(&status));
+        failure("failed")
+    } else if (sent || !waiting.is_empty()) && !host.has_live_sidecar() {
+        let status = host.status();
+        log_import_event(persists, "sidecar_lost", "failed", Some(&status));
+        failure("failed")
+    } else if Instant::now() >= job.deadline {
+        // The engine never answered in time.
+        let status = host.status();
+        log_import_event(persists, "timeout", "failed", Some(&status));
         failure("failed")
     } else {
         job.stage = match batches_opt {
@@ -767,25 +716,3 @@ fn read_disk_count(profile: &std::path::Path) -> Option<usize> {
 /// The engine's persistence probe cookie (`apps/browser-engine/src/cookies.rs`), never counted.
 const PROBE_COOKIE_HOST: &str = "cookie-check.opencode.invalid";
 const PROBE_COOKIE_NAME: &str = "opencode_cookie_check";
-
-/// Whether no site keeps local storage in the shared profile after a clear: read up to three
-/// times, 1.5 s apart, as the storage service may still be writing its deletions or compacting
-/// (a torn copy); a store still unread after the third counts as not cleared.
-fn local_storage_cleared(profile: &std::path::Path) -> bool {
-    let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
-    for attempt in 0..3 {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-        // The reader may meet a file torn by the copy (Chromium compacting mid-read): a panic there is
-        // one failed attempt, never a worker that dies without an answer.
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            browser_pane::cookies::local_storage::sites_with_local_storage(profile, &scratch)
-        }));
-        match read.unwrap_or(Err(browser_pane::cookies::ImportFailure::Read)) {
-            Ok(sites) if sites.is_empty() => return true,
-            Ok(_) | Err(_) => {}
-        }
-    }
-    false
-}
