@@ -410,7 +410,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     // What's New after an update (`whats-new-machine.ts`). Skip loading `whatsnew.js` on
-    // unchanged versions, first runs, disabled release notes, and dev builds (same transition as
+    // unchanged versions, first runs, disabled release notes, and local builds (same transition as
     // `whatsnew.init`).
     const currentVersion = typeof App.Version === "string" && App.Version.trim() !== "" ? App.Version.trim() : null;
     const previous = asObject(seen.Get());
@@ -422,7 +422,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!currentVersion || previousVersion === currentVersion) {
         whatsState = { status: "done" };
         startEffects = [];
-    } else if (!previousVersion || !notesEnabled || App.Channel === "dev" || getWhatsNew().isDevVersion(currentVersion)) {
+    } else if (!previousVersion || !notesEnabled || App.Channel === "local") {
         whatsState = { status: "done" };
         startEffects = [{ type: "mark-seen", version: currentVersion, tag: previousTag }];
     } else {
@@ -458,8 +458,9 @@ module.exports = plugin.defineWindow((ctx) => {
             task.spawn(async () => {
                 try {
                     const wn = getWhatsNew();
+                    const isDev = effect.source === "dev";
                     const res = await Http.FetchAsync({
-                        url: wn.CHANGELOG_URL,
+                        url: isDev ? wn.DEV_FEED_URL : wn.CHANGELOG_URL,
                         headers: { Accept: "application/json" },
                         timeout: effect.timeout,
                     });
@@ -467,7 +468,9 @@ module.exports = plugin.defineWindow((ctx) => {
                         dispatchWhatsNew({ type: "load.failed" });
                         return;
                     }
-                    const resolved = wn.resolve(res.json, effect.version, effect.previousVersion, effect.previousTag);
+                    const resolved = isDev
+                        ? wn.resolveDev(res.json, effect.version, effect.previousVersion, effect.previousTag)
+                        : wn.resolve(res.json, effect.version, effect.previousVersion, effect.previousTag);
                     dispatchWhatsNew({
                         type: "loaded",
                         tag: resolved.tag,
