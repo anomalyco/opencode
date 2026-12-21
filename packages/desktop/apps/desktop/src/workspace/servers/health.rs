@@ -614,6 +614,7 @@ const HEALTH_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 /// `checkServerHealth` (`packages/app/src/runtime/server/health.ts:26-143`): 30 s native timeout,
 /// 2 transport retries (100 ms, 200 ms), 401 -> Unauthorized, validated `ServerInfo` JSON.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn deliver(send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>, answer: Answer) {
     if send.send(answer).is_ok() {
         has_answers.store(true, Ordering::Release);
@@ -623,6 +624,7 @@ fn deliver(send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn infer_home_dir(dir: Option<&str>, project_dir: Option<&str>) -> String {
     dir.map(opencode_kit::path::infer_home)
         .filter(|h| !h.is_empty())
@@ -681,6 +683,26 @@ pub(super) fn probe_http(server: &opencode_kit::client::Server, conn: &ServerCon
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn deliver_probe(
+    send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
+    key: ServerKey, attempt: Attempt, result: ProbeResult, pid: Option<u32>,
+) -> bool {
+    let healthy = matches!(result, ProbeResult::Healthy { .. });
+    deliver(send, has_answers, wake, Answer::Probe { key, attempt, result, pid, sidecar_gen: 0, notice_gen: 0, discovered: None });
+    healthy
+}
+
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn deliver_home(
+    send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
+    key: ServerKey, dir: Option<String>, project_dir: Option<String>,
+) {
+    deliver(send, has_answers, wake, Answer::Home { key, home: infer_home_dir(dir.as_deref(), project_dir.as_deref()) });
+}
+
 /// On `wasm32`, runs `/api/info` through `opencode_kit::client::web::probe_info_cached` (shared
 /// single-flight + 750 ms cache with `client::web::lifecycle` resume probes, using zero JSPI
 /// fibers) and fetches `/api/location` once on first healthy answer to infer the home folder.
@@ -695,34 +717,17 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
     let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
     let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
     let key = key.clone();
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(opencode_kit::async_task::spawn_async("server-health", async move {
         let (result, pid) = opencode_kit::client::web::probe_info_cached(
-            &server,
-            HEALTH_PROBE_TIMEOUT,
-            opencode_kit::client::web::ProbePolicy::Cached,
-            None,
-        )
-        .await;
-        let healthy = matches!(result, ProbeResult::Healthy { .. });
-        deliver(&send, &has_answers, wake.as_ref(), Answer::Probe {
-            key: key.clone(),
-            attempt,
-            result,
-            pid,
-            sidecar_gen: 0,
-            notice_gen: 0,
-            discovered: None,
-        });
-        if ask_home
-            && healthy
-            && let Ok((dir, project_dir)) = server
-                .get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes)
-                .await
+            &server, HEALTH_PROBE_TIMEOUT, opencode_kit::client::web::ProbePolicy::Cached, None,
+        ).await;
+        let healthy = deliver_probe(&send, &has_answers, wake.as_ref(), key.clone(), attempt, result, pid);
+        if ask_home && healthy
+            && let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes).await
         {
-            let home = infer_home_dir(dir.as_deref(), project_dir.as_deref());
-            deliver(&send, &has_answers, wake.as_ref(), Answer::Home { key, home });
+            deliver_home(&send, &has_answers, wake.as_ref(), key, dir, project_dir);
         }
-    });
+    }));
     None
 }
 

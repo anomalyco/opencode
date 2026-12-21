@@ -350,9 +350,14 @@ mod platform {
 mod platform {
     use std::cell::RefCell;
 
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen::closure::Closure;
+
     thread_local! {
         /// The clip playing, which the next one stops, as `PlaySound` replaces.
         static PLAYING: RefCell<Option<web_sys::HtmlAudioElement>> = const { RefCell::new(None) };
+        /// Shared rejection sink so browser autoplay refusals do not surface as unhandled rejections.
+        static NOOP_CATCH: Closure<dyn FnMut(JsValue)> = Closure::new(|_: JsValue| {});
     }
 
     pub fn play(id: &str, _: &'static [u8]) {
@@ -360,7 +365,7 @@ mod platform {
         // A page may play sound only after the person has used it; until then the browser refuses,
         // and the refusal is no error of ours.
         if let Ok(playing) = audio.play() {
-            wasm_bindgen_futures::spawn_local(async move { let _ = wasm_bindgen_futures::JsFuture::from(playing).await; });
+            NOOP_CATCH.with(|f| drop(playing.catch(f)));
         }
         if let Some(last) = PLAYING.replace(Some(audio)) {
             let _ = last.pause();
