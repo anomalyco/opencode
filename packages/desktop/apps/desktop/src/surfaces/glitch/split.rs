@@ -111,7 +111,7 @@ fn ready_module(s: &App) -> Option<DevtoolsModule> {
     s.kernel.slots.try_untracked(&DEVTOOLS_SPLIT)?.slot.value().copied()
 }
 
-fn split_needs_poll(s: &App) -> bool {
+pub(super) fn split_needs_poll(s: &App) -> bool {
     s.kernel.slots.try_untracked(&DEVTOOLS_SPLIT).is_some_and(DevtoolsSplit::needs_poll)
 }
 
@@ -149,7 +149,7 @@ pub(super) fn handle_failed_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     match tx.focused() {
         Some("rewind-split-reload") => {
             tx.instant();
-            if !crate::connect::split::reload_browser_page() { retry_load(s, tx); }
+            if !crate::surfaces::split::reload_browser_page() { retry_load(s, tx); }
         }
         Some("rewind-split-retry") => {
             tx.instant();
@@ -178,18 +178,20 @@ pub(super) fn ensure_loaded(s: &mut App, mut tx: Option<&mut Tx>) {
     }
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&DEVTOOLS_SPLIT);
+        let prev_phase = st.phase;
         if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
-        match tx.as_deref_mut() {
+        let started = match tx.as_deref_mut() {
             Some(tx) if st.slot.is_idle() => st.slot.load(tx),
             Some(tx) if st.slot.is_failed() => st.slot.retry(tx),
             _ => false,
-        }
+        };
+        started || st.phase != prev_phase
     };
     if changed { s.kernel.slots.touch(&DEVTOOLS_SPLIT); }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     drain_with_opt_tx(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
 }
 
 fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
@@ -286,7 +288,7 @@ fn failed_bar(p: &Pal, err: &LazyError<SplitError>) -> El {
     let k = &kit(p);
     let primary = if stale {
         widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
-            .on_press(|s: &mut App, tx: &mut Tx| { tx.instant(); if !crate::connect::split::reload_browser_page() { retry_load(s, tx); } })
+            .on_press(|s: &mut App, tx: &mut Tx| { tx.instant(); if !crate::surfaces::split::reload_browser_page() { retry_load(s, tx); } })
             .build(k)
             .key("rewind-split-reload")
     } else {

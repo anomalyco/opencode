@@ -18,6 +18,9 @@ use std::time::Duration;
 
 use rune_core::Waker;
 
+#[cfg(target_arch = "wasm32")]
+mod web;
+
 /// Heap-allocated pinned future (`+ Send` on native, `!Send`-compatible on `wasm32`).
 #[cfg(not(target_arch = "wasm32"))]
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -42,10 +45,25 @@ pub fn try_block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
 /// waker (zero per-call heap allocation on the non-reentrant fast path).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
+    let mut out = None;
+    {
+        let fut = std::pin::pin!(Some(fut));
+        native_signal::block_on_dyn(&mut native_signal::Task { fut, out: &mut out });
+    }
+    let Some(value) = out else {
+        native_signal::missing_output();
+    };
+    value
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native_signal {
     use std::cell::Cell;
+    use std::future::Future;
+    use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::task::Wake;
+    use std::task::{Context, Poll, Wake, Waker};
     use std::thread::Thread;
 
     struct ThreadSignal {
@@ -64,48 +82,97 @@ pub fn block_on_fast<F: Future>(fut: F) -> F::Output {
         }
     }
 
-    type Cached = (Arc<ThreadSignal>, std::task::Waker);
+    type Cached = (Arc<ThreadSignal>, Waker);
 
     thread_local! {
         static SIGNAL: Cell<Option<Cached>> = const { Cell::new(None) };
     }
 
+    pub(super) trait DynTask {
+        fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+        fn clear(&mut self);
+    }
+
+    pub(super) struct Task<'a, F: Future> {
+        pub(super) fut: Pin<&'a mut Option<F>>,
+        pub(super) out: &'a mut Option<F::Output>,
+    }
+
+    impl<F: Future> DynTask for Task<'_, F> {
+        fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+            let Some(fut) = self.fut.as_mut().as_pin_mut() else {
+                return Poll::Ready(());
+            };
+            match fut.poll(cx) {
+                Poll::Ready(value) => {
+                    *self.out = Some(value);
+                    Poll::Ready(())
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+
+        fn clear(&mut self) {
+            self.fut.set(None);
+        }
+    }
+
+    struct Clear<'a>(&'a mut dyn DynTask);
+
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            self.0.clear();
+        }
+    }
+
+    #[must_use]
     struct Restore(Option<Cached>);
 
     impl Drop for Restore {
         fn drop(&mut self) {
             if let Some(entry) = self.0.take() {
-                SIGNAL
-                    .try_with(|cell| {
-                        drop(cell.replace(Some(entry)));
-                    })
-                    .ok();
+                SIGNAL.try_with(|cell| drop(cell.replace(Some(entry)))).ok();
             }
         }
     }
 
-    let cached = SIGNAL.try_with(Cell::take).ok().flatten().unwrap_or_else(|| {
-        let signal = Arc::new(ThreadSignal {
-            thread: std::thread::current(),
-            notified: AtomicBool::new(false),
+    fn block_on_enter() -> Restore {
+        let cached = SIGNAL.try_with(Cell::take).ok().flatten().unwrap_or_else(|| {
+            let signal = Arc::new(ThreadSignal {
+                thread: std::thread::current(),
+                notified: AtomicBool::new(false),
+            });
+            let waker = Waker::from(Arc::clone(&signal));
+            (signal, waker)
         });
-        let waker = std::task::Waker::from(Arc::clone(&signal));
-        (signal, waker)
-    });
-    let guard = Restore(Some(cached));
-    let Some((signal, waker)) = guard.0.as_ref() else {
-        unreachable!("Restore initialized with Some");
-    };
-    // Clear any stale notification once with Acquire ordering before entering the poll loop.
-    let _ = signal.notified.swap(false, Ordering::Acquire);
-    let mut cx = Context::from_waker(waker);
-    let mut fut = std::pin::pin!(fut);
-    loop {
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(out) => return out,
-            Poll::Pending => {
-                while !signal.notified.swap(false, Ordering::Acquire) {
-                    std::thread::park();
+        Restore(Some(cached))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn missing_output() -> ! {
+        unreachable!("block_on_dyn completed without output");
+    }
+
+    #[inline(never)]
+    pub(super) fn block_on_dyn(task: &mut dyn DynTask) {
+        // Acquire `restore` before `clear` so `task.clear()` drops the pinned future (including on
+        // unwind) before `Restore` returns the waker to `SIGNAL`.
+        let restore = block_on_enter();
+        let clear = Clear(task);
+        let Some((signal, waker)) = restore.0.as_ref() else {
+            unreachable!("Restore initialized with Some");
+        };
+        // Clear any stale notification once with Acquire ordering before entering the poll loop.
+        signal.notified.swap(false, Ordering::Acquire);
+        let mut cx = Context::from_waker(waker);
+        loop {
+            match clear.0.poll(&mut cx) {
+                Poll::Ready(()) => return,
+                Poll::Pending => {
+                    while !signal.notified.swap(false, Ordering::Acquire) {
+                        std::thread::park();
+                    }
                 }
             }
         }
@@ -128,7 +195,7 @@ where
     F: Future<Output = ()> + 'static,
 {
     let _ = name;
-    wasm_bindgen_futures::spawn_local(fut);
+    web::spawn_boxed(Box::pin(fut));
     Ok(())
 }
 
@@ -148,7 +215,7 @@ where
     F: Future<Output = ()> + 'static,
 {
     let _ = name;
-    wasm_bindgen_futures::spawn_local(fut);
+    web::spawn_boxed(Box::pin(fut));
     Ok(())
 }
 
@@ -176,10 +243,7 @@ where
     F: Future<Output = ()> + 'static,
 {
     let _ = name;
-    wasm_bindgen_futures::spawn_local(async move {
-        sleep_async(delay).await;
-        fut.await;
-    });
+    web::spawn_after_boxed(delay, Box::pin(fut));
     Ok(())
 }
 
@@ -242,7 +306,7 @@ pub struct AsyncQueue<T> {
     #[cfg(not(target_arch = "wasm32"))]
     inner: rune_core::task::Queue<T>,
     #[cfg(target_arch = "wasm32")]
-    inner: std::sync::Arc<web_queue::Inner<T>>,
+    inner: web::queue::Inner<T>,
 }
 
 impl<T> Clone for AsyncQueue<T> {
@@ -282,155 +346,7 @@ where
     Fut: Future<Output = ControlFlow<()>> + 'static,
 {
     let _ = name;
-    AsyncQueue { inner: web_queue::create(each) }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod web_queue {
-    use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
-    use std::future::Future;
-    use std::ops::ControlFlow;
-    use std::rc::Rc;
-    use std::sync::mpsc::SendError;
-    use std::sync::{Arc, Mutex, PoisonError};
-
-    use rustc_hash::FxHashMap;
-
-    thread_local! {
-        // Keeps `!Send` handlers in thread-local storage so `AsyncQueue<T>` stays `Send + Sync`
-        // matching native `rune_core::task::Queue<T>`.
-        static STARTERS: RefCell<FxHashMap<u64, Rc<dyn Fn()>>> = RefCell::new(FxHashMap::default());
-        static NEXT_ID: Cell<u64> = const { Cell::new(1) };
-    }
-
-    /// Explicit drain lifecycle for a browser [`super::AsyncQueue`].
-    enum Phase {
-        Idle,
-        Running,
-        Closed,
-    }
-
-    struct State<T> {
-        pending: VecDeque<T>,
-        phase: Phase,
-    }
-
-    pub(super) struct Inner<T> {
-        id: u64,
-        state: Mutex<State<T>>,
-    }
-
-    impl<T> Drop for Inner<T> {
-        fn drop(&mut self) {
-            remove_starter(self.id);
-        }
-    }
-
-    fn remove_starter(id: u64) {
-        STARTERS.try_with(|map| map.borrow_mut().remove(&id)).ok();
-    }
-
-    pub(super) fn create<T, F, Fut>(each: F) -> Arc<Inner<T>>
-    where
-        T: Send + 'static,
-        F: FnMut(T) -> Fut + 'static,
-        Fut: Future<Output = ControlFlow<()>> + 'static,
-    {
-        let id = NEXT_ID.with(|n| {
-            let cur = n.get();
-            n.set(cur.wrapping_add(1).max(1));
-            cur
-        });
-        let inner = Arc::new(Inner {
-            id,
-            state: Mutex::new(State { pending: VecDeque::new(), phase: Phase::Idle }),
-        });
-        let weak = Arc::downgrade(&inner);
-        let handler = Rc::new(RefCell::new(Some(each)));
-        let starter: Rc<dyn Fn()> = Rc::new(move || {
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let Some(mut each) = handler.borrow_mut().take() else {
-                return;
-            };
-            struct CloseOnDrop<T>(Option<Arc<Inner<T>>>);
-            impl<T> Drop for CloseOnDrop<T> {
-                fn drop(&mut self) {
-                    if let Some(inner) = self.0.take() {
-                        let dropped = {
-                            let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                            st.phase = Phase::Closed;
-                            std::mem::take(&mut st.pending)
-                        };
-                        remove_starter(inner.id);
-                        drop(dropped);
-                    }
-                }
-            }
-            let slot = Rc::clone(&handler);
-            wasm_bindgen_futures::spawn_local(async move {
-                let mut close_guard = CloseOnDrop(Some(Arc::clone(&inner)));
-                loop {
-                    let next = {
-                        let mut st = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        if matches!(st.phase, Phase::Closed) {
-                            None
-                        } else if let Some(item) = st.pending.pop_front() {
-                            Some(item)
-                        } else {
-                            // Restore `each` before marking `Idle` so the next synchronous `send`
-                            // always observes it present.
-                            *slot.borrow_mut() = Some(each);
-                            st.phase = Phase::Idle;
-                            close_guard.0 = None;
-                            return;
-                        }
-                    };
-                    let Some(item) = next else { return };
-                    if each(item).await.is_break() { return; }
-                }
-            });
-        });
-        STARTERS.with_borrow_mut(|map| {
-            map.insert(id, starter);
-        });
-        inner
-    }
-
-    impl<T: Send + 'static> Inner<T> {
-        pub(super) fn send(&self, value: T) -> Result<(), SendError<T>> {
-            let start = {
-                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                match st.phase {
-                    Phase::Closed => return Err(SendError(value)),
-                    Phase::Running => {
-                        st.pending.push_back(value);
-                        false
-                    }
-                    Phase::Idle => {
-                        st.pending.push_back(value);
-                        st.phase = Phase::Running;
-                        true
-                    }
-                }
-            };
-            if start {
-                let starter = STARTERS.with_borrow(|map| map.get(&self.id).cloned());
-                if let Some(starter) = starter {
-                    starter();
-                } else {
-                    let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.phase = Phase::Closed;
-                    if let Some(back) = st.pending.pop_back() {
-                        return Err(SendError(back));
-                    }
-                }
-            }
-            Ok(())
-        }
-    }
+    AsyncQueue { inner: web::queue::create(each) }
 }
 
 /// Latest-wins async request matching `rune_core::Latest<T>`: supersedes earlier requests, drops
@@ -439,7 +355,7 @@ pub struct AsyncLatest<T: Send + 'static> {
     #[cfg(not(target_arch = "wasm32"))]
     inner: rune_core::Latest<T>,
     #[cfg(target_arch = "wasm32")]
-    inner: web_latest::WebLatest<T>,
+    inner: web::latest::WebLatest<T>,
 }
 
 impl<T: Send + 'static> Default for AsyncLatest<T> {
@@ -450,7 +366,7 @@ impl<T: Send + 'static> Default for AsyncLatest<T> {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Self { inner: web_latest::WebLatest::new(None) }
+            Self { inner: web::latest::WebLatest::new(None) }
         }
     }
 }
@@ -463,7 +379,7 @@ impl<T: Send + 'static> AsyncLatest<T> {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Self { inner: web_latest::WebLatest::new(Some(waker)) }
+            Self { inner: web::latest::WebLatest::new(Some(waker)) }
         }
     }
 
@@ -493,7 +409,7 @@ impl<T: Send + 'static> AsyncLatest<T> {
         F: FnOnce(K) -> Fut + 'static,
         Fut: Future<Output = T> + 'static,
     {
-        self.inner.request_opt(None, input, |k| async move { Some(work(k).await) });
+        self.inner.request(None, input, work);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -513,7 +429,7 @@ impl<T: Send + 'static> AsyncLatest<T> {
         F: FnOnce(K) -> Fut + 'static,
         Fut: Future<Output = Option<T>> + 'static,
     {
-        self.inner.request_opt(None, input, work);
+        self.inner.request_opt(input, work);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -554,205 +470,5 @@ impl<T: Send + 'static> AsyncLatest<T> {
 
     pub fn cancel(&self) {
         self.inner.cancel();
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod web_latest {
-    use std::any::Any;
-    use std::future::Future;
-    use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::Duration;
-
-    use rune_core::Waker;
-
-    enum Request<T> {
-        Settled(Option<T>),
-        Running(u64),
-    }
-
-    struct State<T> {
-        seq: u64,
-        request: Request<T>,
-        key: Option<Box<dyn Any + Send>>,
-        waker: Option<Waker>,
-        cancel_waker: Option<std::task::Waker>,
-    }
-
-    async fn run_while_current<T, Fut: Future>(state: &Arc<Mutex<State<T>>>, attempt: u64, fut: Fut) -> Option<Fut::Output> {
-        let mut fut = std::pin::pin!(fut);
-        std::future::poll_fn(|cx| {
-            let current = {
-                let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                if matches!(st.request, Request::Running(a) if a == attempt) {
-                    st.cancel_waker = Some(cx.waker().clone());
-                    true
-                } else {
-                    false
-                }
-            };
-            if !current { return std::task::Poll::Ready(None); }
-            match fut.as_mut().poll(cx) {
-                std::task::Poll::Ready(out) => std::task::Poll::Ready(Some(out)),
-                std::task::Poll::Pending => std::task::Poll::Pending,
-            }
-        })
-        .await
-    }
-
-    pub(super) struct WebLatest<T: Send + 'static> {
-        state: Arc<Mutex<State<T>>>,
-        debounce: Duration,
-    }
-
-    impl<T: Send + 'static> WebLatest<T> {
-        pub(super) fn new(waker: Option<Waker>) -> Self {
-            Self {
-                state: Arc::new(Mutex::new(State {
-                    seq: 0,
-                    request: Request::Settled(None),
-                    key: None,
-                    waker,
-                    cancel_waker: None,
-                })),
-                debounce: Duration::ZERO,
-            }
-        }
-
-        pub(super) fn debounce(mut self, wait: Duration) -> Self {
-            self.debounce = wait;
-            self
-        }
-
-        pub(super) fn set_waker(&self, waker: Waker) {
-            let old = self.state.lock().unwrap_or_else(PoisonError::into_inner).waker.replace(waker);
-            drop(old);
-        }
-
-        pub(super) fn request_if_changed<K, F, Fut>(&self, key: &K, work: F)
-        where
-            K: Clone + PartialEq + Send + 'static,
-            F: FnOnce(K) -> Fut + 'static,
-            Fut: Future<Output = T> + 'static,
-        {
-            let same = {
-                let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.key.as_ref().and_then(|k| k.downcast_ref::<K>()).is_some_and(|last| last == key)
-            };
-            if same {
-                return;
-            }
-            self.request_opt(Some(Box::new(key.clone())), key.clone(), |k| async move { Some(work(k).await) });
-        }
-
-        pub(super) fn request_opt<K, F, Fut>(&self, key: Option<Box<dyn Any + Send>>, input: K, work: F)
-        where
-            K: Send + 'static,
-            F: FnOnce(K) -> Fut + 'static,
-            Fut: Future<Output = Option<T>> + 'static,
-        {
-            let (attempt, old_key, old_req, old_cw) = {
-                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.seq = st.seq.wrapping_add(1);
-                let attempt = st.seq;
-                let old_key = std::mem::replace(&mut st.key, key);
-                let old_req = std::mem::replace(&mut st.request, Request::Running(attempt));
-                (attempt, old_key, old_req, st.cancel_waker.take())
-            };
-            let state = Arc::clone(&self.state);
-            let debounce = self.debounce;
-            struct ClearOnDrop<T>(Option<(Arc<Mutex<State<T>>>, u64)>);
-            impl<T> Drop for ClearOnDrop<T> {
-                fn drop(&mut self) {
-                    let Some((state, attempt)) = self.0.take() else { return };
-                    let (old_key, old_cw, wake) = {
-                        let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                        if matches!(st.request, Request::Running(a) if a == attempt) {
-                            st.request = Request::Settled(None);
-                            (st.key.take(), st.cancel_waker.take(), st.waker.clone())
-                        } else {
-                            (None, None, None)
-                        }
-                    };
-                    drop((old_key, old_cw));
-                    if let Some(wake) = wake { wake(); }
-                }
-            }
-            wasm_bindgen_futures::spawn_local(async move {
-                let mut clear_guard = ClearOnDrop(Some((Arc::clone(&state), attempt)));
-                if !debounce.is_zero() && run_while_current(&state, attempt, super::sleep_async(debounce)).await.is_none() {
-                    clear_guard.0 = None;
-                    drop((work, input));
-                    return;
-                }
-                let still_current = matches!(
-                    state.lock().unwrap_or_else(PoisonError::into_inner).request,
-                    Request::Running(a) if a == attempt
-                );
-                if !still_current {
-                    clear_guard.0 = None;
-                    drop((work, input));
-                    return;
-                }
-                let Some(out) = run_while_current(&state, attempt, work(input)).await else {
-                    clear_guard.0 = None;
-                    return;
-                };
-                let (waker, stale, old_cw) = {
-                    let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                    if matches!(st.request, Request::Running(a) if a == attempt) {
-                        let wake = out.is_some().then(|| st.waker.clone()).flatten();
-                        st.request = Request::Settled(out);
-                        (wake, None, st.cancel_waker.take())
-                    } else {
-                        (None, out, None)
-                    }
-                };
-                clear_guard.0 = None;
-                drop((stale, old_cw));
-                if let Some(wake) = waker { wake(); }
-            });
-            drop((old_key, old_req));
-            if let Some(w) = old_cw { w.wake(); }
-        }
-
-        pub(super) fn take(&self) -> Option<T> {
-            match &mut self.state.lock().unwrap_or_else(PoisonError::into_inner).request {
-                Request::Settled(answer) => answer.take(),
-                Request::Running(_) => None,
-            }
-        }
-
-        pub(super) fn is_pending(&self) -> bool {
-            matches!(self.state.lock().unwrap_or_else(PoisonError::into_inner).request, Request::Running(_))
-        }
-
-        pub(super) fn has_ready(&self) -> bool {
-            matches!(self.state.lock().unwrap_or_else(PoisonError::into_inner).request, Request::Settled(Some(_)))
-        }
-
-        pub(super) fn is_busy(&self) -> bool {
-            !matches!(self.state.lock().unwrap_or_else(PoisonError::into_inner).request, Request::Settled(None))
-        }
-
-        pub(super) fn cancel(&self) {
-            let (old_key, old_req, old_cw) = {
-                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (st.key.take(), std::mem::replace(&mut st.request, Request::Settled(None)), st.cancel_waker.take())
-            };
-            drop((old_key, old_req));
-            if let Some(w) = old_cw { w.wake(); }
-        }
-    }
-
-    impl<T: Send + 'static> Drop for WebLatest<T> {
-        fn drop(&mut self) {
-            let (old_key, old_req, waker, old_cw) = {
-                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (st.key.take(), std::mem::replace(&mut st.request, Request::Settled(None)), st.waker.take(), st.cancel_waker.take())
-            };
-            drop((old_key, old_req, waker));
-            if let Some(w) = old_cw { w.wake(); }
-        }
     }
 }

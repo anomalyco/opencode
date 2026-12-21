@@ -253,7 +253,7 @@ fn is_zero_width_combining(ch: char) -> bool {
 
 /// Sorted, non-overlapping inclusive ranges of Unicode 17.0 `General_Category` `Mn`
 /// (`Nonspacing_Mark`) and `Me` (`Enclosing_Mark`) code points above `U+036F`.
-const COMBINING_MARKS: &[(u32, u32)] = &[
+static COMBINING_MARKS: &[(u32, u32)] = &[
     (0x0483, 0x0489), (0x0591, 0x05BD), (0x05BF, 0x05BF), (0x05C1, 0x05C2), (0x05C4, 0x05C5),
     (0x05C7, 0x05C7), (0x0610, 0x061A), (0x064B, 0x065F), (0x0670, 0x0670), (0x06D6, 0x06DC),
     (0x06DF, 0x06E4), (0x06E7, 0x06E8), (0x06EA, 0x06ED), (0x0711, 0x0711), (0x0730, 0x074A),

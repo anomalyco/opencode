@@ -2,14 +2,13 @@
 //! `session-review-v2.css`, `file-tree.css`): the tree toggle pinned at the panel's top left, the
 //! 48 px sidebar header and toolbar, the borderless filter field, and 28 px tree rows.
 
-use rune::{Anim, Color, El, Icon, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::diff::FileStatus;
 use rune_theme_opencode::icons as ic;
 use rune_theme_opencode::tree_icons::TreeIcon;
 use crate::palette::{Pal, kit};
 use crate::style::UI;
 
-const INSTANT: Anim = Anim::INSTANT;
 /// The header and toolbar height, and where their content starts past the toggle
 /// (`data-sidebar-toggle-gap="10"`).
 pub const BAR_H: f32 = 48.0;
@@ -78,7 +77,6 @@ fn sidebar_toggle_shell(p: &Pal, key: &'static str, open: bool, disabled: bool, 
     b
         .hover(if open { p.layer2 } else { p.hover })
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
 }
 
 /// The tree toggle (`SessionReviewV2SidebarToggle`): 36 × 28 at 8, 9.5 from the panel's corner
@@ -134,7 +132,6 @@ fn filter_clear_shell(p: &Pal) -> El {
         .radius(4.0)
         .center()
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .role("button")
         .label_static(opencode_i18n::t!("ui.list.clearFilter"))
         .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted))
@@ -153,7 +150,6 @@ fn filter_field_frame(p: &Pal, hovered_key: &str, focused: bool, input: El, clea
         .radius(6.0)
         .fill(if focused { p.hover } else { Color::TRANSPARENT })
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .border(1.0, if focused { kit(p).c.border_focus } else { Color::TRANSPARENT })
         .motion(rune::Spring::NONE)
         .child(icon(&SEARCH, 14.0).color(p.icon_muted))
@@ -215,7 +211,6 @@ pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file
         .radius(6.0)
         .fill(if selected { p.pressed } else { Color::TRANSPARENT })
         .hover(if selected { p.pressed } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         .role("treeitem")
         .label(name.to_owned())
         .level(depth + 1)

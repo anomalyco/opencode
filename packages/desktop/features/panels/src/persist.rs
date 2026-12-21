@@ -1,9 +1,9 @@
 //! JSON persistence (`ui.json`) and the zero-allocation change stamp for `SideState`.
 
 use std::collections::{HashMap, HashSet};
-use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use rustc_hash::FxHasher;
 use serde_json::{Value, json};
 
 use crate::{SESSION_PANES, SessionPane};
@@ -117,7 +117,7 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
     panes.len().hash(h);
     let (mut panes_sum_a, mut panes_sum_b, mut panes_xor) = (0u64, 0u64, 0u64);
     for (pk, pane) in panes {
-        let mut ph = DefaultHasher::new();
+        let mut ph = FxHasher::default();
         pk.hash(&mut ph);
         pane.name().hash(&mut ph);
         let a = ph.finish();
@@ -201,7 +201,7 @@ fn finish_side_stamp(
     xor_a: u64,
     xor_b: u64,
 ) -> (u64, u64) {
-    let mut out = DefaultHasher::new();
+    let mut out = FxHasher::default();
     layout.hash(&mut out);
     count.hash(&mut out);
     sum_a.hash(&mut out);
@@ -226,7 +226,7 @@ impl SideState {
                 continue;
             }
             count += 1;
-            let mut eh = DefaultHasher::new();
+            let mut eh = FxHasher::default();
             hash_session_side_entry(k, st, &mut eh);
             let a = eh.finish();
             1u8.hash(&mut eh);
@@ -249,7 +249,7 @@ impl SideState {
                 continue;
             };
             count += 1;
-            let mut eh = DefaultHasher::new();
+            let mut eh = FxHasher::default();
             hash_session_side_entry(k, st, &mut eh);
             let a = eh.finish();
             1u8.hash(&mut eh);
@@ -423,10 +423,20 @@ impl SideState {
     /// (`adding.over`, `compact`, `SideMenu::Tab`), deduplicating `all` in first-seen order,
     /// rebuilding `panes` from surviving mapped entries, and pruning `selected` entries that no
     /// longer live in `all` or no longer belong to their pane.
+    #[inline]
     pub(crate) fn rekey_session_tabs_with(
         &mut self,
         session_id: &str,
         map_key: impl Fn(&str) -> Option<String>,
+    ) -> bool {
+        self.rekey_session_tabs_with_dyn(session_id, &map_key)
+    }
+
+    #[inline(never)]
+    fn rekey_session_tabs_with_dyn(
+        &mut self,
+        session_id: &str,
+        map_key: &dyn Fn(&str) -> Option<String>,
     ) -> bool {
         let mut changed = false;
         if let Some(st) = self.sessions.get_mut(session_id) {
@@ -456,7 +466,7 @@ impl SideState {
                 }
                 tabs.all = next_all;
                 for k in tabs.active.iter_mut().chain(tabs.selected.values_mut()) {
-                    changed |= rekey_key_with(k, &map_key);
+                    changed |= rekey_key_with(k, map_key);
                 }
                 if tabs.panes != next_panes {
                     tabs.panes = next_panes;
@@ -477,14 +487,14 @@ impl SideState {
                 }
             }
             if let Some(preview) = &mut st.tab_state.preview {
-                changed |= rekey_key_with(preview, &map_key);
+                changed |= rekey_key_with(preview, map_key);
             }
         }
         for entry in &mut self.adding {
             if entry.session_id == session_id
                 && let Some(over) = &mut entry.over
             {
-                changed |= rekey_key_with(over, &map_key);
+                changed |= rekey_key_with(over, map_key);
             }
         }
         if self.compact.active.iter().any(|(sid, key)| {
@@ -495,7 +505,7 @@ impl SideState {
                 .into_iter()
                 .map(|(sid, mut key)| {
                     if sid == session_id {
-                        changed |= rekey_key_with(&mut key, &map_key);
+                        changed |= rekey_key_with(&mut key, map_key);
                     }
                     (sid, key)
                 })
@@ -507,7 +517,7 @@ impl SideState {
                 | CompactDrag::Promoted { session_id: sid, panel_key }
                     if sid.as_str() == session_id =>
                 {
-                    changed |= rekey_key_with(panel_key, &map_key);
+                    changed |= rekey_key_with(panel_key, map_key);
                 }
                 _ => {}
             }
@@ -515,7 +525,7 @@ impl SideState {
         let resolved_matches = matches!(&self.menu, SideMenu::Tab { .. })
             && self.resolved_matches_session(session_id);
         if resolved_matches && let SideMenu::Tab { key, .. } = &mut self.menu {
-            changed |= rekey_key_with(key, &map_key);
+            changed |= rekey_key_with(key, map_key);
         }
         if changed {
             self.resolved.borrow_mut().take();
@@ -525,7 +535,7 @@ impl SideState {
     }
 }
 
-fn rekey_key_with(key: &mut String, map_key: &impl Fn(&str) -> Option<String>) -> bool {
+fn rekey_key_with(key: &mut String, map_key: &dyn Fn(&str) -> Option<String>) -> bool {
     if let Some(next) = map_key(key.as_str())
         && next.as_str() != key.as_str()
     {

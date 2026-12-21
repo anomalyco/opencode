@@ -20,7 +20,7 @@ pub(crate) fn unarchive_selected(s: &mut App, tx: &mut Tx) {
     clear(s, tx);
     for target in targets {
         if target.items.iter().any(|i| i.nav_uid.is_some()) {
-            preferences::show_again(s, &target.server, &target.session_id);
+            crate::shell::navigation::hide::unhide(s, &target.server, &target.session_id);
         }
         if let Some(inbox_key) = target.items.iter().find_map(|i| i.inbox_key.as_deref()) {
             s.on_inbox_row(inbox_key, |s, id| s.unarchive_session(id));

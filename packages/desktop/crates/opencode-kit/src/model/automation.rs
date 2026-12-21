@@ -22,7 +22,8 @@ pub enum AutomationTrigger {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AutomationTarget {
     Session(String),
-    Subagent(String),
+    /// A new child of the creating session with `agent` on every run, on `model` when set.
+    Subagent { agent: String, model: Option<String> },
 }
 
 /// Action executed when an automation fires (`Automation.Action`).
@@ -115,6 +116,113 @@ pub struct AutomationInfo {
     pub time: AutomationTime,
 }
 
+/// When an automation stops for good, in `Automation.Update`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutomationExpiry {
+    /// Keep running until deleted (`expires: false`).
+    Never,
+    /// An instant with an offset, a wall-clock time in the automation's zone, or "in 8 hours".
+    At(String),
+}
+
+/// Changes for `PATCH /api/experimental/automation/:id` (`Automation.Update`); `None` keeps a field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AutomationUpdate {
+    pub name: Option<String>,
+    pub trigger: Option<AutomationTrigger>,
+    pub action: Option<AutomationAction>,
+    pub expires: Option<AutomationExpiry>,
+}
+
+impl AutomationUpdate {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && self.trigger.is_none() && self.action.is_none() && self.expires.is_none()
+    }
+
+    /// The request body: only the fields that change.
+    pub fn to_json(&self) -> Value {
+        let mut body = Map::new();
+        if let Some(name) = &self.name {
+            body.insert("name".into(), Value::String(name.clone()));
+        }
+        if let Some(trigger) = &self.trigger {
+            body.insert("trigger".into(), trigger_json(trigger));
+        }
+        if let Some(action) = &self.action {
+            body.insert("action".into(), action_json(action));
+        }
+        match &self.expires {
+            Some(AutomationExpiry::Never) => {
+                body.insert("expires".into(), Value::Bool(false));
+            }
+            Some(AutomationExpiry::At(at)) => {
+                body.insert("expires".into(), Value::String(at.clone()));
+            }
+            None => {}
+        }
+        Value::Object(body)
+    }
+}
+
+fn trigger_json(trigger: &AutomationTrigger) -> Value {
+    let mut out = Map::new();
+    let (kind, field, value, tz) = match trigger {
+        AutomationTrigger::At { at, tz } => ("at", "at", at, tz),
+        AutomationTrigger::Every { every, tz } => ("every", "every", every, tz),
+        AutomationTrigger::Cron { cron, tz } => ("cron", "cron", cron, tz),
+        AutomationTrigger::Event { server, event, args } => {
+            out.insert("type".into(), Value::String("event".into()));
+            out.insert("server".into(), Value::String(server.clone()));
+            out.insert("event".into(), Value::String(event.clone()));
+            if let Some(args) = args {
+                out.insert("args".into(), Value::Object(args.clone()));
+            }
+            return Value::Object(out);
+        }
+    };
+    out.insert("type".into(), Value::String(kind.into()));
+    out.insert(field.into(), Value::String(value.clone()));
+    if let Some(tz) = tz {
+        out.insert("tz".into(), Value::String(tz.clone()));
+    }
+    Value::Object(out)
+}
+
+fn action_json(action: &AutomationAction) -> Value {
+    let mut out = Map::new();
+    match action {
+        AutomationAction::Prompt { prompt, to } => {
+            out.insert("type".into(), Value::String("prompt".into()));
+            out.insert("prompt".into(), Value::String(prompt.clone()));
+            let mut target = Map::new();
+            match to {
+                AutomationTarget::Session(id) => {
+                    target.insert("session".into(), Value::String(id.clone()));
+                }
+                AutomationTarget::Subagent { agent, model } => {
+                    target.insert("subagent".into(), Value::String(agent.clone()));
+                    if let Some(model) = model {
+                        target.insert("model".into(), Value::String(model.clone()));
+                    }
+                }
+            }
+            out.insert("to".into(), Value::Object(target));
+        }
+        AutomationAction::Code { code, args } => {
+            out.insert("type".into(), Value::String("code".into()));
+            out.insert("code".into(), Value::String(code.clone()));
+            if let Some(args) = args {
+                out.insert("args".into(), args.clone());
+            }
+        }
+        AutomationAction::Shell { command } => {
+            out.insert("type".into(), Value::String("shell".into()));
+            out.insert("command".into(), Value::String(command.clone()));
+        }
+    }
+    Value::Object(out)
+}
+
 /// Parses the JSON array returned by `GET /api/experimental/automation` (`{ data: [...] }` or `[...]`).
 pub fn parse_automations(v: &Value) -> Vec<AutomationInfo> {
     let items = v.get("data").and_then(Value::as_array).or_else(|| v.as_array());
@@ -182,7 +290,10 @@ fn parse_action(v: &Value) -> Option<AutomationAction> {
             let to = if let Some(s) = to_obj.get("session").and_then(Value::as_str) {
                 AutomationTarget::Session(s.to_owned())
             } else {
-                AutomationTarget::Subagent(to_obj.get("subagent").and_then(Value::as_str)?.to_owned())
+                AutomationTarget::Subagent {
+                    agent: to_obj.get("subagent").and_then(Value::as_str)?.to_owned(),
+                    model: to_obj.get("model").and_then(Value::as_str).map(str::to_owned),
+                }
             };
             Some(AutomationAction::Prompt { prompt, to })
         }
@@ -252,11 +363,12 @@ strict_map!('de, WireTrigger, WireTrigger(None), |map| {
 struct WireTarget(Option<AutomationTarget>);
 
 strict_map!('de, WireTarget, WireTarget(None), |map| {
-    let (mut session, mut subagent) = (None, None);
+    let (mut session, mut subagent, mut model) = (None, None, None);
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "session" => session = map.next_value::<StrictLenientString>()?.0,
             "subagent" => subagent = map.next_value::<StrictLenientString>()?.0,
+            "model" => model = map.next_value::<StrictLenientString>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -265,7 +377,7 @@ strict_map!('de, WireTarget, WireTarget(None), |map| {
     Ok(WireTarget(
         session
             .map(AutomationTarget::Session)
-            .or_else(|| subagent.map(AutomationTarget::Subagent)),
+            .or_else(|| subagent.map(|agent| AutomationTarget::Subagent { agent, model })),
     ))
 });
 

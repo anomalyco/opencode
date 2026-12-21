@@ -69,6 +69,8 @@ impl PartialEq for State {
 pub struct Import {
     seq: Seq,
     pub state: State,
+    /// Armed with [`poll`] while [`State::Importing`] so `home::poll` avoids a static edge.
+    pub(crate) poll_fn: Option<fn(&mut dyn ProjectsHost, &mut Tx) -> bool>,
 }
 
 #[derive(Debug)]
@@ -119,6 +121,7 @@ impl Import {
             (State::Picking { attempt, target }, Event::Picked { attempt: a, file }) if *attempt == a => {
                 let (attempt, target) = (*attempt, target.clone());
                 self.state = State::Idle;
+                self.poll_fn = None;
                 match file {
                     Some(file) => Effects::one(Effect::Upload { attempt, target, file }),
                     None => Effects::none(),
@@ -126,17 +129,20 @@ impl Import {
             }
             (State::Picking { attempt, .. }, Event::PickerFailed { attempt: a, why }) if *attempt == a => {
                 self.state = State::Idle;
+                self.poll_fn = None;
                 Effects::one(Effect::Fail(why))
             }
             (State::Importing { attempt, toast, .. }, Event::Failed { attempt: a, why }) if *attempt == a => {
                 let toast = *toast;
                 self.state = State::Idle;
+                self.poll_fn = None;
                 Effects::two(Effect::Dismiss(toast), Effect::Fail(why))
             }
             // The reader moved on while the transcript uploaded: the import doesn't pull them away.
             (State::Importing { attempt, target, toast, .. }, Event::Imported { attempt: a, session, here }) if *attempt == a => {
                 let (target, toast) = (target.clone(), *toast);
                 self.state = State::Idle;
+                self.poll_fn = None;
                 let land = if here == target.origin { Effect::Open { target, session: *session } } else { Effect::Remember { target, session: *session } };
                 Effects::two(Effect::Dismiss(toast), land)
             }
@@ -147,6 +153,7 @@ impl Import {
     /// The upload started with its pending toast and liveness tokens.
     pub fn uploading(&mut self, attempt: Attempt, target: Target, toast: u64, job: Weak<()>, queue: Option<Weak<()>>) {
         self.state = State::Importing { attempt, target, toast, job, queue };
+        self.poll_fn = Some(poll);
     }
 }
 

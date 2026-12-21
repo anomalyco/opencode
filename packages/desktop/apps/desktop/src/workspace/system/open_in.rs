@@ -10,7 +10,7 @@ pub use opencode_feature_open_in::*;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 #[cfg(not(target_arch = "wasm32"))]
-use rune::{Align, Anim, PointerPress, el, icon, row};
+use rune::{Align, PointerPress, el, icon, row};
 use rune::{El, Tx};
 #[cfg(not(target_arch = "wasm32"))]
 use rune_kit::Loader;
@@ -455,7 +455,6 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .role("button")
         .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = label))
         .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = label))
@@ -475,7 +474,6 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
         .fill(if open { p.pressed } else { rune::Color::TRANSPARENT })
         .hover(if open { rune::Color::TRANSPARENT } else { p.hover })
         .press(if open { rune::Color::TRANSPARENT } else { p.pressed })
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .role("button")
         .label_static(opencode_i18n::t!("plugin.file.open.menu"))
         .expanded(open)

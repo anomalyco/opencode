@@ -7,6 +7,7 @@
 mod reveal;
 mod row;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use opencode_kit::model::{self, InboxItem, PromptComment};
@@ -21,7 +22,7 @@ use super::QueueHost;
 use super::drag;
 use super::machine::Queue;
 pub use reveal::RowReveals;
-use row::{queue_row, row_state};
+use row::{RowState, queue_row, row_state};
 
 const LABEL: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05);
 /// Four rows show; more scroll, with half a row peeking.
@@ -173,14 +174,58 @@ pub(super) fn format_counts(has_preview: bool, quotes: usize, files: usize) -> S
     }
 }
 
+fn row_slot() -> El {
+    el().w_full().transition(rune::Transition::none())
+}
+
+struct VirtualQueueList {
+    pal: Pal,
+    session: String,
+    busy: bool,
+    keys: Rc<[String]>,
+    rows: Rc<[QueueRow]>,
+    ids: Rc<[String]>,
+}
+
+trait QueuePanelOps {
+    fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El;
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El;
+}
+
+const _: Option<&dyn QueuePanelOps> = None;
+
+impl<H: QueueHost + 'static> QueuePanelOps for H {
+    fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El {
+        let VirtualQueueList { pal, session, busy, keys, rows, ids } = spec;
+        let n = rows.len();
+        let version = keys.clone();
+        list.virtual_rows_key_with(
+            n,
+            ROW_H,
+            move |_: &H, k, emit| emit(&keys[k]),
+            move |s: &H, k| row_slot().child(queue_row::<H>(&pal, &session, &rows[k], &ids, row_state(s, &session, &rows[k], k, busy))),
+        )
+        .virtual_rows_version(version)
+    }
+
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El {
+        queue_row::<H>(p, session, r, ids, st)
+    }
+}
+
 /// The queue: Desktop's tray above the composer (`queue-panel.tsx:88-158`).
 pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: bool) -> El {
+    panel_inner(host, p, session, busy, host)
+}
+
+#[inline(never)]
+fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps) -> El {
     let rows = shown_rows(host, session);
-    let ops = host.queue_ops().get(session);
+    let queue_ops = host.queue_ops().get(session);
     let reveals = host.queue_reveals();
     let revision = host.inboxes().get(session).map(|i| i.revision());
     let dismissed = reveals.closing(session, revision, &rows);
-    reveals.retain_session_rows(session, &rows, ops);
+    reveals.retain_session_rows(session, &rows, queue_ops);
     // Override the departing child only on the commit that removes it. The
     // shell owns the final tray; on earlier removals the list owns its slots.
     let retire = |parent: El| {
@@ -209,29 +254,26 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     // Keep the same row keys when scrolling starts. Every scrollable queue
     // holds its visible row still when an earlier prompt leaves.
-    let slot = || el().w_full().transition(rune::Transition::none());
-    let slot_key = |r: &QueueRow| format!("{}-row", row_key(ops, r));
+    let slot_key = |r: &QueueRow| format!("{}-row", row_key(queue_ops, r));
     let list = if !fits(n) {
         let keys: Rc<[String]> = rows.iter().map(slot_key).collect();
-        let (rows, ids, session_id, pal) = (Rc::<[QueueRow]>::from(rows), Rc::<[String]>::from(ids), session.to_owned(), *p);
-        let version = keys.clone();
-        col()
-            .key("queue-list")
-            .w_full()
-            .growth(rune::GrowthSpec::default())
-            .virtual_rows_key_with(
-                n,
-                ROW_H,
-                move |_: &H, k, emit| emit(&keys[k]),
-                move |s: &H, k| slot().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
-            )
-            .virtual_rows_version(version)
-            .whole_rows()
+        ops.virtual_list(
+            col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
+            VirtualQueueList {
+                pal: *p,
+                session: session.to_owned(),
+                busy,
+                keys,
+                rows: Rc::<[QueueRow]>::from(rows),
+                ids: Rc::<[String]>::from(ids),
+            },
+        )
+        .whole_rows()
     } else {
         let mut list = col().key("queue-list").w_full();
         for (k, r) in rows.iter().enumerate() {
-            let row = queue_row::<H>(p, session, r, &ids, row_state(host, session, r, k, busy));
-            list = list.child(slot().key(slot_key(r)).child(row));
+            let row = ops.row(p, session, r, &ids, row_state(host, session, r, k, busy));
+            list = list.child(row_slot().key(slot_key(r)).child(row));
         }
         list
     };
@@ -264,12 +306,52 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(retire(list))))
 }
 
+type HintWordCache = ((u64, u64), &'static str, [Option<f32>; 2]);
+
+thread_local! {
+    static HINT_WORD_W: Cell<Option<HintWordCache>> = const { Cell::new(None) };
+}
+
+/// Returns the localized alternate-delivery word (`"Queue"` / `"Steer"`) and its `UI_MED` width,
+/// caching `[queue_w, steer_w]` in a fixed-size inline `Cell` keyed by `(metrics_stamp, locale)`.
+/// Bypasses caching when `metrics_stamp` is `None`, shifts mid-call, or yields `NaN`.
+fn alternate_hint_word(steer: bool) -> (&'static str, f32) {
+    let locale = opencode_i18n::locale().id();
+    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return (word, rune::text::measure(word, &[], UI_MED, None).0);
+    };
+    let slot = usize::from(steer);
+    if let Some(width) = HINT_WORD_W
+        .try_with(Cell::get)
+        .ok()
+        .flatten()
+        .and_then(|(s, l, widths)| if s == stamp && l == locale { widths[slot] } else { None })
+    {
+        return (word, width);
+    }
+    let width = rune::text::measure(word, &[], UI_MED, None).0;
+    if !width.is_nan() && rune::text::metrics_stamp() == Some(stamp) && opencode_i18n::locale().id() == locale {
+        HINT_WORD_W
+            .try_with(|cell| {
+                let mut widths = match cell.get() {
+                    Some((s, l, prev)) if s == stamp && l == locale => prev,
+                    _ => [None; 2],
+                };
+                widths[slot] = Some(width);
+                cell.set(Some((stamp, locale, widths)));
+            })
+            .ok();
+    }
+    (word, width)
+}
+
 /// Like [`alternate_hint`], evaluating width thresholds inside `rune::memo::layout_with`.
 pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
-    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
-    let labels = Bind::SubmitAlternate.keycaps();
+    let (word, word_w) = alternate_hint_word(steer);
+    let labels = if sm { Bind::SubmitAlternate.keycaps() } else { Vec::new() };
     let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
-    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+    let width = word_w + 12.0 + 10.0;
     let tier = rune::memo::layout_with(room_key, move |r| {
         if r[2] < width {
             0u8
@@ -280,22 +362,23 @@ pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, 
         }
     })
     .unwrap_or(if sm { 2 } else { 1 });
-    let shown_labels = match tier {
-        0 => return None,
-        2 => labels,
-        _ => Vec::new(),
-    };
-    Some(alternate_hint_el::<H>(p, word, shown_labels, steer, has_queue))
+    if tier == 0 {
+        return None;
+    }
+    let labels = if !sm && has_queue { Bind::SubmitAlternate.keycaps() } else { labels };
+    Some(alternate_hint_el::<H>(p, word, labels, tier == 2, steer, has_queue))
 }
 
 /// "Queue ⌘⏎" (or "Steer ⌘⏎") beside the submit button while a turn runs and the composer holds
 /// a prompt.
 pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
     let (word, labels) = alternate_hint_spec(room, sm, steer)?;
-    Some(alternate_hint_el::<H>(p, word, labels, steer, has_queue))
+    let show_keys = !labels.is_empty();
+    let labels = if has_queue && !show_keys { Bind::SubmitAlternate.keycaps() } else { labels };
+    Some(alternate_hint_el::<H>(p, word, labels, show_keys, steer, has_queue))
 }
 
-fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, steer: bool, has_queue: bool) -> El {
+fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, show_keys: bool, steer: bool, has_queue: bool) -> El {
     let hint = hrow()
         .key("alternate-delivery")
         .role("button")
@@ -311,10 +394,10 @@ fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels
         .transition(rune::Transition::opacity())
         .on_press(|s: &mut H, tx: &mut Tx| on_alternate_press(s, tx))
         .child(text(word).font(UI_MED).color(p.faint))
-        .children((!labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
+        .children((show_keys && !labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
     if has_queue {
         hint.help(word)
-            .help_keys(Bind::SubmitAlternate.keycaps())
+            .help_keys(labels)
             .help_row(opencode_i18n::t!("session.queue.first"))
             .help_keys(Bind::SubmitFirst.keycaps())
             .help_above()
@@ -326,14 +409,17 @@ fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels
 }
 
 fn alternate_hint_spec(room: f32, sm: bool, steer: bool) -> Option<(&'static str, Vec<String>)> {
-    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
-    let labels = Bind::SubmitAlternate.keycaps();
-    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
-    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+    let (word, word_w) = alternate_hint_word(steer);
+    let width = word_w + 12.0 + 10.0;
     if room < width {
         return None;
     }
-    let labels = if sm && room >= width + keys { labels } else { Vec::new() };
+    if !sm {
+        return Some((word, Vec::new()));
+    }
+    let labels = Bind::SubmitAlternate.keycaps();
+    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
+    let labels = if room >= width + keys { labels } else { Vec::new() };
     Some((word, labels))
 }
 

@@ -211,7 +211,7 @@ export default Plugin.define({
 ```
 
 A [GUI plugin](/build/plugins/gui) calls the RPC by its id through the `Server` service. The call needs the
-`server-write` capability:
+`server-rpc` capability, or `server-write` which includes it.
 
 ```js title="gui/init.js"
 const plugin = require("@opencode/plugin")

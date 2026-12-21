@@ -13,37 +13,140 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use super::{CookieHost, ProfileSite};
 
-/// Multi-label public suffixes & private hosting suffixes (`allowPrivateDomains: true` parity).
-const MULTI_LABEL_SUFFIXES: &[&str] = &[
-    // Common ccTLD 2-label public suffixes
+const SUFFIX_COUNT: usize = 202;
+const MAX_SUFFIX_LEN: usize = 21;
+const SUFFIX_BUF_LEN: usize = 32;
+
+/// Multi-label public suffixes & private hosting suffixes (`allowPrivateDomains: true` parity),
+/// kept sorted in strict ascending ASCII byte order and packed at compile time into
+/// [`SUFFIX_BLOB`] and [`SUFFIX_SPANS`].
+const RAW_SUFFIXES: [&str; SUFFIX_COUNT] = [
     "ac.at", "ac.cn", "ac.id", "ac.il", "ac.in", "ac.jp", "ac.kr", "ac.nz", "ac.th", "ac.uk",
-    "ac.za", "adv.br", "asn.au", "biz.id", "biz.pl", "biz.tr", "co.at", "co.id", "co.il", "co.in",
-    "co.jp", "co.ke", "co.kr", "co.nz", "co.th", "co.tz", "co.uk", "co.za", "com.ar", "com.au",
-    "com.bd", "com.br", "com.cn", "com.co", "com.eg", "com.es", "com.hk", "com.mx", "com.my",
-    "com.ng", "com.pe", "com.ph", "com.pk", "com.pl", "com.pt", "com.ru", "com.sa", "com.sg",
-    "com.tr", "com.tw", "com.ua", "com.ve", "com.vn", "ed.jp", "edu.ar", "edu.au", "edu.br",
-    "edu.cn", "edu.es", "edu.hk", "edu.in", "edu.mx", "edu.my", "edu.pl", "edu.sg", "edu.tr",
-    "edu.tw", "edu.ua", "gen.in", "gen.nz", "go.id", "go.jp", "go.kr", "go.th", "gob.es", "gob.mx",
-    "gov.ar", "gov.au", "gov.br", "gov.cn", "gov.hk", "gov.il", "gov.in", "gov.my", "gov.ph",
-    "gov.pl", "gov.sg", "gov.tr", "gov.tw", "gov.ua", "gov.uk", "gov.za", "govt.nz", "gr.jp",
-    "id.au", "ind.in", "info.pl", "lg.jp", "ltd.uk", "me.uk", "mil.br", "ne.jp", "net.ar",
-    "net.au", "net.br", "net.cn", "net.hk", "net.id", "net.il", "net.in", "net.mx", "net.my",
-    "net.nz", "net.ph", "net.pk", "net.pl", "net.ru", "net.sg", "net.tr", "net.tw", "net.ua",
-    "net.uk", "net.za", "nhs.uk", "nic.in", "nom.es", "or.at", "or.id", "or.jp", "or.kr",
-    "org.ar", "org.au", "org.br", "org.cn", "org.es", "org.hk", "org.il", "org.in", "org.mx",
-    "org.my", "org.nz", "org.ph", "org.pk", "org.pl", "org.ru", "org.sg", "org.tr", "org.tw",
-    "org.ua", "org.uk", "org.za", "plc.uk", "res.in", "sch.uk", "web.id",
-    // High-value private suffixes (tenants separated in Chromium cookie scoping)
-    "amazonaws.com", "appspot.com", "azurecontainer.io", "azurestaticapps.net", "azurewebsites.net",
-    "blogspot.com", "cloudfront.net", "cloudfunctions.net", "cloudflarestorage.com", "deno.dev",
-    "duckdns.org", "eu.org", "firebaseapp.com", "fly.dev", "github.io", "githubusercontent.com",
-    "gitlab.io", "glitch.me", "herokuapp.com", "herokudns.com", "localtest.me", "myshopify.com",
-    "netlify.app", "netlify.com", "ngrok-free.app", "ngrok.io", "nip.io", "notion.site",
-    "onrender.com", "pages.dev", "pythonanywhere.com", "r2.dev", "railway.app", "replit.app",
-    "replit.dev", "run.app", "s3.amazonaws.com", "surge.sh", "supabase.co", "trycloudflare.com",
-    "up.railway.app", "vercel.app", "web.app", "wixsite.com", "wordpress.com", "workers.dev",
-    "xip.io",
+    "ac.za", "adv.br", "amazonaws.com", "appspot.com", "asn.au", "azurecontainer.io",
+    "azurestaticapps.net", "azurewebsites.net", "biz.id", "biz.pl", "biz.tr", "blogspot.com",
+    "cloudflarestorage.com", "cloudfront.net", "cloudfunctions.net", "co.at", "co.id", "co.il",
+    "co.in", "co.jp", "co.ke", "co.kr", "co.nz", "co.th", "co.tz", "co.uk", "co.za", "com.ar",
+    "com.au", "com.bd", "com.br", "com.cn", "com.co", "com.eg", "com.es", "com.hk", "com.mx",
+    "com.my", "com.ng", "com.pe", "com.ph", "com.pk", "com.pl", "com.pt", "com.ru", "com.sa",
+    "com.sg", "com.tr", "com.tw", "com.ua", "com.ve", "com.vn", "deno.dev", "duckdns.org", "ed.jp",
+    "edu.ar", "edu.au", "edu.br", "edu.cn", "edu.es", "edu.hk", "edu.in", "edu.mx", "edu.my",
+    "edu.pl", "edu.sg", "edu.tr", "edu.tw", "edu.ua", "eu.org", "firebaseapp.com", "fly.dev",
+    "gen.in", "gen.nz", "github.io", "githubusercontent.com", "gitlab.io", "glitch.me", "go.id",
+    "go.jp", "go.kr", "go.th", "gob.es", "gob.mx", "gov.ar", "gov.au", "gov.br", "gov.cn", "gov.hk",
+    "gov.il", "gov.in", "gov.my", "gov.ph", "gov.pl", "gov.sg", "gov.tr", "gov.tw", "gov.ua",
+    "gov.uk", "gov.za", "govt.nz", "gr.jp", "herokuapp.com", "herokudns.com", "id.au", "ind.in",
+    "info.pl", "lg.jp", "localtest.me", "ltd.uk", "me.uk", "mil.br", "myshopify.com", "ne.jp",
+    "net.ar", "net.au", "net.br", "net.cn", "net.hk", "net.id", "net.il", "net.in", "net.mx",
+    "net.my", "net.nz", "net.ph", "net.pk", "net.pl", "net.ru", "net.sg", "net.tr", "net.tw",
+    "net.ua", "net.uk", "net.za", "netlify.app", "netlify.com", "ngrok-free.app", "ngrok.io",
+    "nhs.uk", "nic.in", "nip.io", "nom.es", "notion.site", "onrender.com", "or.at", "or.id",
+    "or.jp", "or.kr", "org.ar", "org.au", "org.br", "org.cn", "org.es", "org.hk", "org.il",
+    "org.in", "org.mx", "org.my", "org.nz", "org.ph", "org.pk", "org.pl", "org.ru", "org.sg",
+    "org.tr", "org.tw", "org.ua", "org.uk", "org.za", "pages.dev", "plc.uk", "pythonanywhere.com",
+    "r2.dev", "railway.app", "replit.app", "replit.dev", "res.in", "run.app", "s3.amazonaws.com",
+    "sch.uk", "supabase.co", "surge.sh", "trycloudflare.com", "up.railway.app", "vercel.app",
+    "web.app", "web.id", "wixsite.com", "wordpress.com", "workers.dev", "xip.io",
 ];
+
+const BLOB_LEN: usize = total_len(RAW_SUFFIXES);
+static SUFFIX_BLOB: [u8; BLOB_LEN] = pack_blob::<SUFFIX_COUNT, BLOB_LEN>(RAW_SUFFIXES);
+static SUFFIX_SPANS: [(u16, u8); SUFFIX_COUNT] = pack_spans(RAW_SUFFIXES);
+
+const fn total_len<const N: usize>(items: [&str; N]) -> usize {
+    let mut total = 0usize;
+    let mut i = 0usize;
+    while i < N {
+        total += items[i].len();
+        i += 1;
+    }
+    total
+}
+
+const fn bytes_lt(a: &[u8], b: &[u8]) -> bool {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut i = 0usize;
+    while i < min_len {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    a.len() < b.len()
+}
+
+const fn pack_blob<const N: usize, const B: usize>(items: [&str; N]) -> [u8; B] {
+    let mut out = [0u8; B];
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    while i < N {
+        let bytes = items[i].as_bytes();
+        let mut j = 0usize;
+        while j < bytes.len() {
+            out[pos] = bytes[j];
+            pos += 1;
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(pos == B, "packed suffix blob length mismatch");
+    out
+}
+
+const fn pack_spans<const N: usize>(items: [&str; N]) -> [(u16, u8); N] {
+    let mut spans = [(0u16, 0u8); N];
+    let mut off = 0usize;
+    let mut i = 0usize;
+    while i < N {
+        let bytes = items[i].as_bytes();
+        let len = bytes.len();
+        assert!(len > 0, "multi-label suffix must be non-empty");
+        assert!(len <= MAX_SUFFIX_LEN, "multi-label suffix exceeds MAX_SUFFIX_LEN");
+        assert!(len <= SUFFIX_BUF_LEN, "multi-label suffix exceeds stack probe buffer");
+        assert!(off <= u16::MAX as usize, "packed suffix offset overflows u16");
+        if i > 0 {
+            assert!(
+                bytes_lt(items[i - 1].as_bytes(), bytes),
+                "RAW_SUFFIXES must be strictly ascending"
+            );
+        }
+        spans[i] = (off as u16, len as u8);
+        off += len;
+        i += 1;
+    }
+    spans
+}
+
+fn is_multi_label_suffix(labels: &[String]) -> bool {
+    let mut total = labels.len().saturating_sub(1);
+    for label in labels {
+        let Some(next) = total.checked_add(label.len()) else {
+            return false;
+        };
+        if next > MAX_SUFFIX_LEN {
+            return false;
+        }
+        total = next;
+    }
+    if total == 0 {
+        return false;
+    }
+    let mut buf = [0u8; SUFFIX_BUF_LEN];
+    let mut pos = 0usize;
+    for (i, label) in labels.iter().enumerate() {
+        if i > 0 {
+            buf[pos] = b'.';
+            pos += 1;
+        }
+        let bytes = label.as_bytes();
+        buf[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    }
+    SUFFIX_SPANS
+        .binary_search_by(|&(off, len)| {
+            SUFFIX_BLOB[off as usize..off as usize + len as usize].cmp(&buf[..pos])
+        })
+        .is_ok()
+}
 
 /// Returns the site (registrable domain or IP literal) a cookie host belongs to, or `None` for an
 /// invalid host (`profile/sites.ts::cookieSite`).
@@ -97,17 +200,10 @@ pub fn cookie_site(host: &str) -> Option<String> {
 
     // Check longest matching suffix (3-label e.g. `s3.amazonaws.com`, then 2-label e.g. `co.uk`).
     for suffix_len in [3usize, 2usize] {
-        if labels.len() >= suffix_len {
-            let tail = labels[labels.len() - suffix_len..].join(".");
-            if MULTI_LABEL_SUFFIXES.binary_search(&tail.as_str()).is_ok()
-                || MULTI_LABEL_SUFFIXES.contains(&tail.as_str())
-            {
-                return if labels.len() == suffix_len {
-                    Some(tail)
-                } else {
-                    Some(format!("{}.{tail}", labels[labels.len() - suffix_len - 1]))
-                };
-            }
+        if labels.len() >= suffix_len && is_multi_label_suffix(&labels[labels.len() - suffix_len..])
+        {
+            let start = labels.len().saturating_sub(suffix_len + 1);
+            return Some(labels[start..].join("."));
         }
     }
 

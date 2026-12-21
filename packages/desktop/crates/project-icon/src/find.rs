@@ -18,10 +18,8 @@ mod repo {
     use std::sync::Arc;
     use std::time::SystemTime;
 
+    use rune_jpeg::DecodeLimits;
     use serde_json::Value;
-    use zune_core::bytestream::ZCursor;
-    use zune_core::colorspace::ColorSpace;
-    use zune_core::options::DecoderOptions;
 
     use super::{Key, MAX_BYTES};
     use crate::pixels::{Buf, RgbaImage, lin};
@@ -268,33 +266,15 @@ mod repo {
     }
 
     fn decode_jpeg_rgba(bytes: &[u8]) -> Option<RgbaImage> {
-        const MAX_ALLOC: u64 = 64 * 1024 * 1024;
-        let opts = DecoderOptions::default()
-            .set_strict_mode(false)
-            .set_max_width(MAX_SIDE as usize)
-            .set_max_height(MAX_SIDE as usize)
-            .jpeg_set_out_colorspace(ColorSpace::RGB);
-        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
-        decoder.decode_headers().ok()?;
-        let (dw, dh) = decoder.dimensions()?;
-        let (w, h) = (u32::try_from(dw).ok()?, u32::try_from(dh).ok()?);
+        const MAX_ALLOC: usize = 64 * 1024 * 1024;
+        let max_pixels = u64::from(MAX_SIDE) * u64::from(MAX_SIDE);
+        let limits = DecodeLimits::new(MAX_SIDE, MAX_SIDE, max_pixels, MAX_ALLOC);
+        let decoded = rune_jpeg::decode_rgba8(bytes, limits).ok()?;
+        let (w, h) = (decoded.info.width, decoded.info.height);
         if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
             return None;
         }
-        let rgba_bytes = u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)?;
-        if rgba_bytes > MAX_ALLOC {
-            return None;
-        }
-        let expected_rgb = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
-        let rgb = decoder.decode().ok()?;
-        if rgb.len() != expected_rgb {
-            return None;
-        }
-        let mut rgba = Vec::with_capacity(rgba_bytes as usize);
-        for p in rgb.as_chunks::<3>().0 {
-            rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
-        }
-        RgbaImage::from_raw(w, h, rgba)
+        RgbaImage::from_raw(w, h, decoded.pixels)
     }
 
     fn decode_raster_rgba(bytes: &[u8]) -> Option<RgbaImage> {
@@ -466,8 +446,9 @@ pub(crate) fn data_url(u: &str) -> Option<Data> {
 }
 
 /// The raster types the server's icon finder sends (`packages/core/src/project/icon.ts`: png,
-/// jpeg, webp, and `.ico` as `image/x-icon`), and `.ico`'s registered name.
-const RASTER: &[&str] = &["image/png", "image/jpeg", "image/jpg", "image/webp", "image/x-icon", "image/vnd.microsoft.icon"];
+/// jpeg, webp, and `.ico` as `image/x-icon`), `.ico`'s registered name, and gif/bmp accepted by
+/// the project icon uploader.
+const RASTER: &[&str] = &["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon"];
 
 pub(crate) fn is_data_image(u: &str) -> bool {
     u.strip_prefix("data:").and_then(|r| r.split([';', ',']).next()).is_some_and(|m| m.eq_ignore_ascii_case("image/svg+xml") || RASTER.iter().any(|r| m.eq_ignore_ascii_case(r)))

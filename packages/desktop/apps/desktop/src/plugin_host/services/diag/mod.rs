@@ -3,7 +3,9 @@
 //! captures. Memory diagnostics write one JSONL sample per interval from a thread of their own,
 //! so they never wake the window.
 
+#[cfg(not(target_arch = "wasm32"))]
 mod heap;
+#[cfg(not(target_arch = "wasm32"))]
 mod memory;
 
 use std::collections::BTreeMap;
@@ -23,8 +25,20 @@ use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use memory::memory_log;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use memory::memory_log_active;
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn memory_log(_enabled: bool, _now_ms: i64) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn memory_log_active() -> bool {
+    false
+}
 
 /// Local and beta builds: memory diagnostics and the motion tools. Matches `app::channel()` so
 /// PR builds (`pr-*`, mapped to `Channel::Local`) do not disagree with `App.Channel`.
@@ -37,7 +51,7 @@ pub fn debug_build() -> bool {
 
 struct DiagnosticsHost {
     own: Rc<str>,
-    is_builtin_perf: bool,
+    is_privileged: bool,
 }
 
 impl binding::Service for DiagnosticsHost {
@@ -75,6 +89,9 @@ impl binding::Service for DiagnosticsHost {
     }
 
     fn plugins(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<String>>> {
+        if !self.is_privileged {
+            return Ok(vec![self.own.to_string()].into());
+        }
         with_app("Diagnostics.Plugins", |app| {
             let ids: Vec<String> =
                 app.plugins.running().map(|(_, p)| p.manifest.id.clone()).collect();
@@ -88,6 +105,9 @@ impl binding::Service for DiagnosticsHost {
     }
 
     fn set(&self, ctx: &mut HostCtx<'_>, name: String, value: Val) -> JsResult<()> {
+        if !self.is_privileged {
+            return Ok(());
+        }
         let value = Data::from_val(ctx, value);
         if name == "memoryLog" {
             let now_ms = with_app("Diagnostics.Set", |app| Ok(*app.now_ms))?;
@@ -106,7 +126,28 @@ impl binding::Service for DiagnosticsHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<spec::SaveResult>,
     ) -> JsResult<()> {
-        heap::heap_snapshot(done)
+        if !self.is_privileged {
+            done.resolve(spec::SaveResult {
+                path: None,
+                error: Some("HeapSnapshotAsync requires a privileged or dev plugin tier".into()),
+            });
+            return Ok(());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            heap::heap_snapshot(done)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if cx::with_app(|_| ()).is_none() {
+                return Err(JsError::runtime("Diagnostics.HeapSnapshotAsync needs a window"));
+            }
+            done.resolve(spec::SaveResult {
+                path: None,
+                error: Some("There is no downloads folder".into()),
+            });
+            Ok(())
+        }
     }
 
     fn perf_export_async(
@@ -116,17 +157,13 @@ impl binding::Service for DiagnosticsHost {
     ) -> JsResult<()> {
         let denied = || spec::SaveResult {
             path: None,
-            error: Some("PerfExportAsync is restricted to the bundled perf window half".into()),
+            error: Some("PerfExportAsync requires a privileged or dev plugin tier".into()),
         };
-        if !self.is_builtin_perf {
+        if !self.is_privileged {
             done.resolve(denied());
             return Ok(());
         }
         let ran = cx::with_app(|app| {
-            if !app.plugins.is_builtin_plugin("perf") {
-                done.resolve(denied());
-                return;
-            }
             crate::shell::perf::start_export(app, done.into_raw());
         });
         if ran.is_none() {
@@ -138,12 +175,12 @@ impl binding::Service for DiagnosticsHost {
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let is_window_half = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    let is_builtin_perf = is_window_half && vmx.half.is_builtin("perf");
+    let is_privileged = is_window_half && opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
     binding::register(
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(DiagnosticsHost { own: vmx.half.id.clone(), is_builtin_perf }),
+        Rc::new(DiagnosticsHost { own: vmx.half.id.clone(), is_privileged }),
     )?;
     // Available on EVERY build channel (local, dev, beta, prod); targets a window half only.
     method(ctx, obj, binding::KEY_PERF.as_str(), move |ctx, _| {
@@ -174,16 +211,17 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             Ok(crate::shell::perf::snapshot::to_summary_js_val(ctx, &snap))
         })
     });
+    #[cfg(feature = "perf-monitor")]
     let perf_plugin = vmx.half.id.clone();
+    let perf_privileged = opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
     method(ctx, obj, binding::KEY_PERF_CONTROL.as_str(), move |ctx, args| {
         if !is_window_half {
             return Ok(ctx.new_str("noWindow"));
         }
-        let allowed = cx::with_app(|app| app.plugins.is_builtin_plugin(&perf_plugin));
-        let Some(is_builtin) = allowed else {
-            return Ok(ctx.new_str("noWindow"));
-        };
-        if !is_builtin {
+        if !perf_privileged {
+            return Ok(ctx.new_str("denied"));
+        }
+        if cx::with_app(|_| ()).is_none() {
             return Ok(ctx.new_str("noWindow"));
         }
         let Some(action) = ctx.as_str(arg_val(args, 0)) else {
@@ -281,7 +319,10 @@ pub fn get(app: &App, name: &str) -> Data {
         "speed" => Data::Number(f64::from(k.get(&crate::knobs::SPEED))),
         "slow" => Data::Bool(on(k.get(&crate::knobs::SLOW))),
         "knobs" => Data::Bool(k.open),
+        #[cfg(not(target_arch = "wasm32"))]
         "memoryLog" => word(memory::log_word()),
+        #[cfg(target_arch = "wasm32")]
+        "memoryLog" => word("off"),
         "direction" => word(match opencode_i18n::direction() {
             opencode_i18n::Direction::Ltr => "ltr",
             opencode_i18n::Direction::Rtl => "rtl",
@@ -314,6 +355,7 @@ pub fn apply(app: &mut App, name: &str, value: Data, tx: &mut rune::Tx) {
 
 
 /// `toISOString()` of `ms` since the epoch: `2026-11-08T12:34:56.789Z`.
+#[cfg(not(target_arch = "wasm32"))]
 fn iso(ms: i64) -> String {
     let (days, rem) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     // Civil from days (Howard Hinnant's algorithm).
@@ -336,6 +378,7 @@ fn iso(ms: i64) -> String {
 }
 
 /// [`iso`] without `:` and `.`, for file names (`.replace(/[:.]/g, "")`).
+#[cfg(not(target_arch = "wasm32"))]
 fn stamp(ms: i64) -> String {
     iso(ms).replace([':', '.'], "")
 }

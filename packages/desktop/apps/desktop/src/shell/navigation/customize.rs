@@ -1,8 +1,8 @@
 //! List options menu for New navigation's Sessions sidebar
-//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then sorted by
-//! Manual only its Group by.
+//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then Group by,
+//! Show on row and Actions (sorted by Manual, its own Group by).
 
-use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
+use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -13,7 +13,7 @@ use rune_theme_opencode::icons as ic;
 
 use crate::App;
 
-pub(super) const ANCHOR: &str = "navigation-view";
+pub(crate) const ANCHOR: &str = "navigation-view";
 
 // Close in packages/app/src/shell/navigation/sidebar.tsx hides the project until it's used
 // again. Offer the reverse here too: otherwise even the last project can disappear with no
@@ -76,7 +76,42 @@ fn sort_menu(s: &App) -> Menu {
         .submenu_value("navv:sort", t!("rune.navigation.sort.title"), current.label(), sort)
 }
 
-/// The Sidebar sorted by Manual's menu: Sort and Group by (none, or project).
+/// Show on row: toggles that stay open. Server only while more than one server is connected.
+/// Session count is the badge on a folded section's header.
+fn row_menu(s: &App) -> Menu {
+    let nav = &s.settings.new_navigation;
+    let servers = crate::servers::registry::visible(s).len();
+    Menu::new(t!("rune.navigation.view.row"))
+        .min_width(160.0)
+        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
+        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
+        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()))
+        .item(Item::new("navv:toggle:count", t!("rune.navigation.row.count")).checked(nav.show_count).keep_open())
+}
+
+/// Actions: the row's hover buttons, toggles that stay open. Hide picks what its button does:
+/// off, always one choice, or ask each time; Manual (open tabs) has no Hide.
+fn actions_menu(s: &App, manual: bool) -> Menu {
+    let nav = &s.settings.new_navigation;
+    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+        let on = nav.row_actions.contains(&a);
+        if a != RowAction::HideUntilReply {
+            return m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(on).keep_open());
+        }
+        let pick = |h: HideAction| Item::new(format!("navv:hide:{}", h.name()), h.label()).radio(on && nav.hide_action == h).keep_open();
+        let hide = Menu::new(a.label())
+            .min_width(160.0)
+            .item(Item::new("navv:hide:off", t!("rune.navigation.hide.off")).radio(!on).keep_open())
+            .separator()
+            .items(HideAction::ALL.into_iter().filter(|&h| h != HideAction::Ask).map(pick))
+            .separator()
+            .item(pick(HideAction::Ask));
+        let value = if on { nav.hide_action.label() } else { t!("rune.navigation.hide.off") };
+        m.submenu_value("navv:hideAction", a.label(), value, hide)
+    })
+}
+
+/// The Sidebar sorted by Manual's menu: Sort, Group by (none, or project), Show on row and Actions.
 fn manual_menu(s: &App) -> Menu {
     let current = s.settings.new_navigation.manual_group_by;
     let group_by = ManualGroupBy::ALL.into_iter().fold(
@@ -85,6 +120,8 @@ fn manual_menu(s: &App) -> Menu {
     );
     sort_menu(s)
         .submenu_value("navv:manualGroupBy", t!("navigation.setting.groupBy.title"), current.label(), group_by)
+        .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, true))
 }
 
 fn build_menu(s: &App) -> Menu {
@@ -99,20 +136,10 @@ fn build_menu(s: &App) -> Menu {
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
 
-    let row = Menu::new(t!("rune.navigation.view.row"))
-        .min_width(160.0)
-        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
-        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
-        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()));
-
-    let actions = RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
-        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)).keep_open())
-    });
-
     sort_menu(s)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
-        .submenu("navv:row", t!("rune.navigation.view.row"), row)
-        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions)
+        .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, false))
 }
 
 fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
@@ -133,6 +160,18 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         s.change_settings(|x| x.new_navigation.group_by = next);
         return;
     }
+    if let Some(v) = rest.strip_prefix("hide:") {
+        let off = v == "off";
+        let next = HideAction::parse(Some(v));
+        s.change_settings(|x| {
+            let nav = &mut x.new_navigation;
+            nav.row_actions = toggle_row_action(&nav.row_actions, RowAction::HideUntilReply, !off);
+            if !off {
+                nav.hide_action = next;
+            }
+        });
+        return;
+    }
     if let Some(action) = rest.strip_prefix("action:").and_then(RowAction::parse) {
         s.change_settings(|x| {
             let on = !x.new_navigation.row_actions.contains(&action);
@@ -144,6 +183,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         "toggle:time" => s.change_settings(|x| x.new_navigation.show_time = !x.new_navigation.show_time),
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
+        "toggle:count" => s.change_settings(|x| x.new_navigation.show_count = !x.new_navigation.show_count),
         _ => {}
     }
 }
@@ -158,8 +198,15 @@ fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
     if projects.is_empty() { menu } else { menu.separator().submenu("navv:open", t!("command.project.open"), projects) }
 }
 
-/// Sliders icon button opening the List options menu (`NavigationViewMenu`).
+/// Sliders icon button opening the List options menu (`NavigationViewMenu`). On a section
+/// header the header doesn't light up too.
 pub fn button(s: &App, p: &Pal) -> El {
+    revealed_button(s, p).hover_alone()
+}
+
+/// [`button`] for a header that shows it only while hovered (`group_opacity`): the header stays
+/// hovered under it, so the button doesn't vanish when the pointer reaches it.
+pub fn revealed_button(s: &App, p: &Pal) -> El {
     let open = s.popup.open_at(ANCHOR);
     el()
         .key(ANCHOR)
@@ -174,8 +221,6 @@ pub fn button(s: &App, p: &Pal) -> El {
         .fill(if open { p.pressed } else { Color::TRANSPARENT })
         .hover(if open { p.pressed } else { p.hover })
         .press(p.pressed)
-        // On a section header: the header doesn't light up too.
-        .hover_alone()
         .menu_button(ANCHOR, |s: &mut App, tx: &mut Tx| {
             let mut targets = Vec::new();
             full_menu(s, &mut targets);

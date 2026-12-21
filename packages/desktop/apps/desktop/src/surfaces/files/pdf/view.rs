@@ -131,16 +131,12 @@ fn view_inner(
             fallback_card(app, p, path, &ic::WARNING, unavailable, fault_text(&failure.fault), retry_btn)
         }
         EngineStatus::Unchecked | EngineStatus::Installed | EngineStatus::Connecting | EngineStatus::Ready => {
-            let entry = app
-                .kernel
-                .slots
-                .get(&PDF_PREVIEWS)
-                .entries
-                .get(&(sid.to_owned(), path.to_owned()));
+            let entry = app.kernel.slots.get(&PDF_PREVIEWS).get(sid, path);
             if let Some(err) = entry.and_then(PdfPreviewEntry::error) {
                 return fallback_card(app, p, path, &ic::WARNING, unavailable, err.to_owned(), None);
             }
-            if let Some(tid) = entry.and_then(PdfPreviewEntry::tab_id)
+            if let Some(entry) = entry
+                && let Some(tid) = entry.tab_id()
                 && app.workspace_panes.browser.host.tab(tid).is_some()
             {
                 let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
@@ -152,7 +148,7 @@ fn view_inner(
                     .browser
                     .host
                     .surface_el(
-                        ["files-pdf-", sid, "-", path].concat(),
+                        entry.surface_key.as_str(),
                         surface_id,
                         tid,
                         scale / zoom,

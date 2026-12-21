@@ -3,7 +3,9 @@
 //! client runs on (Desktop's `getFilename`, `getDirectory` and `containsDirectory` in
 //! `packages/util/src/path.ts`).
 
-mod directories;
+use std::borrow::Cow;
+
+pub(crate) mod directories;
 pub use directories::Directories;
 
 /// Both separators, for `split` and `trim_end_matches`.
@@ -40,12 +42,100 @@ pub fn is_video(path: &str) -> bool {
     })
 }
 
+const fn first_letter_mask(groups: &[&[&str]]) -> u32 {
+    let mut mask = 0u32;
+    let mut g = 0;
+    while g < groups.len() {
+        let mut i = 0;
+        while i < groups[g].len() {
+            mask |= 1u32 << (groups[g][i].as_bytes()[0] - b'a');
+            i += 1;
+        }
+        g += 1;
+    }
+    mask
+}
+
+const VIDEO_FIRST_MASK: u32 = first_letter_mask(&[&VIDEO_EXTENSIONS]);
+
 /// Cheap reject before parsing a reply a second time for standalone movie links.
 pub fn mentions_video(source: &str) -> bool {
-    source.match_indices('.').any(|(pos, _)| {
-        let tail = &source.as_bytes()[pos + 1..];
-        VIDEO_EXTENSIONS.iter().any(|e| tail.get(..e.len()).is_some_and(|t| t.eq_ignore_ascii_case(e.as_bytes())))
-    })
+    let bytes = source.as_bytes();
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'.', &bytes[pos..]) {
+        let tail = &bytes[pos + off + 1..];
+        if let Some(&first) = tail.first()
+            && first.is_ascii_alphabetic()
+            && (VIDEO_FIRST_MASK & (1u32 << (first.to_ascii_lowercase() - b'a'))) != 0
+            && VIDEO_EXTENSIONS.iter().any(|e| tail.get(..e.len()).is_some_and(|t| t.eq_ignore_ascii_case(e.as_bytes())))
+        {
+            return true;
+        }
+        pos += off + 1;
+    }
+    false
+}
+
+/// Image, video, and audio extensions recognized in inline-code media mentions (`opencode#68464`).
+pub const INLINE_IMAGE_EXTENSIONS: [&str; 9] = ["png", "jpeg", "jpg", "gif", "webp", "svg", "avif", "bmp", "ico"];
+pub const INLINE_VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "m4v", "mov", "webm", "ogv"];
+pub const INLINE_AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"];
+
+const INLINE_MEDIA_EXTENSION_GROUPS: [&[&str]; 3] =
+    [&INLINE_IMAGE_EXTENSIONS, &INLINE_VIDEO_EXTENSIONS, &INLINE_AUDIO_EXTENSIONS];
+
+const INLINE_MEDIA_FIRST_MASK: u32 = first_letter_mask(&INLINE_MEDIA_EXTENSION_GROUPS);
+
+#[inline]
+fn has_inline_media_ext(tail: &[u8]) -> bool {
+    let Some(&first) = tail.first() else {
+        return false;
+    };
+    if tail.len() < 3 || !first.is_ascii_alphabetic() {
+        return false;
+    }
+    let first_lower = first.to_ascii_lowercase();
+    if (INLINE_MEDIA_FIRST_MASK & (1u32 << (first_lower - b'a'))) == 0 {
+        return false;
+    }
+    for group in INLINE_MEDIA_EXTENSION_GROUPS {
+        for &ext in group {
+            let bytes = ext.as_bytes();
+            if bytes[0] == first_lower
+                && tail.get(..bytes.len()).is_some_and(|head| head.eq_ignore_ascii_case(bytes))
+                && !tail.get(bytes.len()).is_some_and(u8::is_ascii_alphanumeric)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Cheap zero-allocation reject before decompressing or Markdown-parsing a reply for inline-code
+/// media galleries (`opencode#68464`: image, video, and audio extensions inside backtick spans).
+pub fn mentions_inline_media(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let Some(first_tick) = memchr::memchr(b'`', bytes) else {
+        return false;
+    };
+    let Some(last_off) = memchr::memrchr(b'`', &bytes[first_tick + 1..]) else {
+        return false;
+    };
+    let inner = &bytes[first_tick + 1..first_tick + 1 + last_off];
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'.', &inner[pos..]) {
+        let dot = pos + off;
+        if dot > 0
+            && inner[dot - 1] != b'`'
+            && !inner[dot - 1].is_ascii_whitespace()
+            && has_inline_media_ext(&inner[dot + 1..])
+        {
+            return true;
+        }
+        pos = dot + 1;
+    }
+    false
 }
 
 /// The folder `path` is in, without a trailing separator except on a root: `src/util`,
@@ -140,9 +230,145 @@ pub fn strip_dir<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
 
 /// `a` and `b` name the same path: separators match each other, and Windows paths ignore case.
 pub fn same(a: &str, b: &str) -> bool {
-    let fold = windows(a) || windows(b);
+    if a.as_bytes() == b.as_bytes() {
+        return true;
+    }
+    if a.len() != b.len() || (!windows(a) && !windows(b)) {
+        return false;
+    }
     let sep = |c: u8| c == b'/' || c == b'\\';
-    a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| x == y || (fold && ((sep(x) && sep(y)) || x.eq_ignore_ascii_case(&y))))
+    a.bytes().zip(b.bytes()).all(|(x, y)| x == y || (sep(x) && sep(y)) || x.eq_ignore_ascii_case(&y))
+}
+
+/// `comparablePath` (`packages/util/src/path.ts:51-74`): forward slashes for Windows paths, no
+/// trailing slash except on roots (`/` and bare ASCII drives such as `C:/`).
+pub fn comparable_path(path: &str) -> String {
+    ComparableDir::parse(path).to_comparable()
+}
+
+/// `comparablePathKey` (`packages/util/src/path.ts:51-74`): applies [`comparable_path`] and
+/// lowercases Windows drive (`^[a-z]:/`) and UNC (`//`) paths so `C:\Repos\x` and `c:\repos\x`
+/// compare equal while POSIX paths stay case-sensitive.
+pub fn same_directory_key(path: &str) -> String {
+    ComparableDir::parse(path).to_key()
+}
+
+/// Borrow-when-normalized counterpart to [`same_directory_key`] (`packages/util/src/path.ts:51-74`),
+/// returning byte-identical output across POSIX, Windows drive, and UNC paths without allocating
+/// when no slash replacement, drive-root slash insertion, or case folding is required.
+pub fn same_directory_cow(path: &str) -> Cow<'_, str> {
+    let dir = ComparableDir::parse(path);
+    if (dir.windows_sep && dir.body.as_bytes().contains(&b'\\'))
+        || (dir.fold_case
+            && dir
+                .body
+                .bytes()
+                .any(|c| !c.is_ascii() || c.is_ascii_uppercase()))
+    {
+        return Cow::Owned(dir.to_key());
+    }
+    if dir.append_slash {
+        return if path.as_bytes().get(2) == Some(&b'/') {
+            Cow::Borrowed(&path[..3])
+        } else {
+            Cow::Owned(dir.to_key())
+        };
+    }
+    Cow::Borrowed(dir.body)
+}
+
+/// `sameDirectory` (`packages/util/src/path.ts:51-74`): compares two directory paths by
+/// [`same_directory_key`], zero-allocation for POSIX and ASCII Windows/UNC paths.
+///
+/// Unlike [`same`], this trims trailing slashes (preserving literal trailing `\` on POSIX paths),
+/// appends `/` to bare ASCII drive roots (`C:` matches `C:\`), and folds case only on Windows
+/// drive (`^[a-z]:/`) and UNC (`//`) paths, falling back to `to_lowercase` for non-ASCII
+/// Windows/UNC paths.
+pub fn same_directory(a: &str, b: &str) -> bool {
+    let (a, b) = (ComparableDir::parse(a), ComparableDir::parse(b));
+    if (!a.fold_case || a.body.is_ascii()) && (!b.fold_case || b.body.is_ascii()) {
+        let len = a.body.len() + usize::from(a.append_slash);
+        return len == b.body.len() + usize::from(b.append_slash)
+            && (0..len).all(|i| a.byte_at(i) == b.byte_at(i));
+    }
+    a.to_key() == b.to_key()
+}
+
+/// Borrowed decomposition of a path matching `packages/util/src/path.ts:51-63`.
+struct ComparableDir<'a> {
+    body: &'a str,
+    append_slash: bool,
+    windows_sep: bool,
+    fold_case: bool,
+}
+
+impl<'a> ComparableDir<'a> {
+    fn parse(path: &'a str) -> Self {
+        let windows_sep = path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\");
+        let trimmed = if windows_sep {
+            path.trim_end_matches(SEPARATORS)
+        } else {
+            path.trim_end_matches('/')
+        };
+        let is_root = trimmed.is_empty()
+            && (path.starts_with('/') || (windows_sep && path.starts_with('\\')));
+        let (body, append_slash) = if is_root {
+            ("/", false)
+        } else {
+            (trimmed, trimmed.len() == 2 && drive(trimmed))
+        };
+        let bb = body.as_bytes();
+        let is_sep = |c: u8| c == b'/' || (windows_sep && c == b'\\');
+        let windows_drive = drive(body) && (append_slash || bb.get(2).copied().is_some_and(is_sep));
+        let is_unc = bb.len() >= 2 && is_sep(bb[0]) && is_sep(bb[1]);
+        Self {
+            body,
+            append_slash,
+            windows_sep,
+            fold_case: windows_drive || is_unc,
+        }
+    }
+
+    fn to_comparable(&self) -> String {
+        let mut out = if self.windows_sep && self.body.as_bytes().contains(&b'\\') {
+            self.body.replace('\\', "/")
+        } else {
+            let mut s = String::with_capacity(self.body.len() + usize::from(self.append_slash));
+            s.push_str(self.body);
+            s
+        };
+        if self.append_slash {
+            out.push('/');
+        }
+        out
+    }
+
+    fn to_key(&self) -> String {
+        let mut key = self.to_comparable();
+        if !self.fold_case {
+            return key;
+        }
+        // ASCII paths fold in place (identical to `to_lowercase` for ASCII) without a second
+        // allocation; non-ASCII paths keep the full Unicode fold.
+        if key.is_ascii() {
+            key.make_ascii_lowercase();
+            key
+        } else {
+            key.to_lowercase()
+        }
+    }
+
+    fn byte_at(&self, i: usize) -> u8 {
+        let c = match self.body.as_bytes().get(i).copied().unwrap_or(b'/') {
+            b'\\' if self.windows_sep => b'/',
+            other => other,
+        };
+        if self.fold_case {
+            c.to_ascii_lowercase()
+        } else {
+            c
+        }
+    }
 }
 
 /// `child` is `parent` or inside it, whichever separator either uses. Drive and UNC paths
@@ -200,27 +426,37 @@ pub fn join(directory: &str, path: &str) -> String {
     out
 }
 
-/// `encodeFilePath`: each segment percent-encoded as `encodeURIComponent` does, `/` kept, and
-/// a Windows drive rooted (`/C:/…`), for a `file://` URI.
+/// `encodeFilePath`: each segment percent-encoded as `encodeURIComponent` does, `/` kept,
+/// a Windows drive rooted (`/C:/…`), and a Windows UNC path (`\\server\share\…` or
+/// `//server/share/…`) placed in the authority (`server/share/…`), for a `file://` URI.
 pub fn encode_path(path: &str) -> String {
-    let is_drive = |s: &str| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
-    let prepend_slash = path.get(..2).is_some_and(is_drive);
-    let mut out = String::with_capacity(path.len() + usize::from(prepend_slash));
+    let is_unc = unc(path);
+    let body = if is_unc { &path[2..] } else { path };
+    let is_drive =
+        |s: &str| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
+    let prepend_slash = !is_unc && body.get(..2).is_some_and(is_drive);
+    let mut out = String::with_capacity(body.len() + usize::from(prepend_slash));
     if prepend_slash {
         out.push('/');
     }
     let drive_idx = usize::from(!prepend_slash);
-    for (i, seg) in path.split(SEPARATORS).enumerate() {
+    for (i, seg) in body.split(SEPARATORS).enumerate() {
         if i > 0 {
             out.push('/');
         }
-        if i == drive_idx && is_drive(seg) {
+        if (!is_unc && i == drive_idx && is_drive(seg)) || (is_unc && i == 0 && is_ipv6_host(seg)) {
             out.push_str(seg);
         } else {
             out.push_str(&crate::client::encode_component(seg));
         }
     }
     out
+}
+
+fn is_ipv6_host(host: &str) -> bool {
+    host.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
 /// A Windows path: a drive (`C:`) or a UNC share (`\\server`).

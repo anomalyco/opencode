@@ -55,6 +55,12 @@ struct ClickCallback {
     func: JsFn,
 }
 
+impl ClickCallback {
+    fn matches_reap(&self, plugin_id: &str, keep_vm: Option<u64>) -> bool {
+        &*self.plugin_id == plugin_id && (keep_vm.is_none() || self.vm_id != keep_vm)
+    }
+}
+
 /// Per-window kernel slot holding window-half notification `onClick` callbacks.
 #[derive(Default)]
 pub struct PluginNotifications {
@@ -77,15 +83,22 @@ impl PluginNotifications {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn contains(&self, id: u64) -> bool {
+        self.callbacks.contains_key(&id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn remove(&mut self, id: u64) -> Option<ClickCallback> {
         self.order.retain(|&k| k != id);
         self.callbacks.remove(&id)
     }
 
+    fn has_reapable(&self, plugin_id: &str, keep_vm: Option<u64>) -> bool {
+        self.callbacks.values().any(|cb| cb.matches_reap(plugin_id, keep_vm))
+    }
+
     fn reap(&mut self, plugin_id: &str, keep_vm: Option<u64>) {
-        self.callbacks.retain(|_, cb| {
-            !(&*cb.plugin_id == plugin_id && (keep_vm.is_none() || cb.vm_id != keep_vm))
-        });
+        self.callbacks.retain(|_, cb| !cb.matches_reap(plugin_id, keep_vm));
         self.order.retain(|id| self.callbacks.contains_key(id));
     }
 }
@@ -121,6 +134,9 @@ impl binding::Service for NotificationsHost {
             None
         };
         let s = req.data;
+        let Some(scoped_srv) = super::session_peer::scoped_server_key(self.vmx.half.server.as_deref(), s.server.as_deref().filter(|sv| !sv.is_empty())) else {
+            return Err(super::JsError::runtime("Remote plugin cannot target another server"));
+        };
         let vm = self.vmx.vm.get();
         cx::ask(
             &self.vmx.half.id,
@@ -129,7 +145,7 @@ impl binding::Service for NotificationsHost {
                 title: s.title,
                 body: s.body.unwrap_or_default(),
                 session: s.session_id.filter(|id| !id.is_empty()),
-                server: s.server.filter(|sv| !sv.is_empty()),
+                server: scoped_srv.map(|k| k.as_str().to_owned()),
                 variant: s.variant.unwrap_or_default(),
                 sound: s.sound == Some(true),
                 on_click,
@@ -228,7 +244,14 @@ pub fn deliver(app: &mut App, plugin: &Rc<str>, req: NotifyRequest) {
             if let Some((kind, id, _)) = registered {
                 match kind {
                     plugin::Kind::Window => {
-                        app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).remove(id);
+                        if app
+                            .kernel
+                            .slots
+                            .try_untracked(&PLUGIN_NOTIFICATIONS)
+                            .is_some_and(|s| s.contains(id))
+                        {
+                            app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).remove(id);
+                        }
                     }
                     plugin::Kind::App => {
                         APP_CALLBACKS.with_borrow_mut(|s| s.remove(id));
@@ -241,8 +264,21 @@ pub fn deliver(app: &mut App, plugin: &Rc<str>, req: NotifyRequest) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (req.on_click, req.half_kind, req.vm_id);
-        crate::status_toast::say(app, req.title, req.body);
+        let _ = (req.half_kind, req.vm_id);
+        if let Some(run) = req.on_click {
+            let desc = (!req.body.trim().is_empty()).then_some(req.body);
+            let mut entry = crate::status_toast::Entry::new(req.title, desc, true);
+            entry.buttons = crate::status_toast::plugin_buttons(vec![crate::status_toast::PluginButton {
+                label: opencode_i18n::t!("common.open").to_owned(),
+                secondary: false,
+                plugin: plugin.clone(),
+                run: Some(run),
+                url: None,
+            }]);
+            crate::status_toast::show(app, entry, Some(crate::status_toast::DURATION));
+        } else {
+            crate::status_toast::say(app, req.title, req.body);
+        }
     }
 }
 
@@ -276,6 +312,14 @@ pub fn on_clicked(app: &mut App, plugin_id: &str, callback_id: &str, tx: &mut Tx
             return;
         }
         let Ok(id) = raw_id.parse::<u64>() else { return };
+        if !app
+            .kernel
+            .slots
+            .try_untracked(&PLUGIN_NOTIFICATIONS)
+            .is_some_and(|s| s.contains(id))
+        {
+            return;
+        }
         let Some(cb) = app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).remove(id) else {
             return;
         };
@@ -310,7 +354,14 @@ pub fn on_clicked(app: &mut App, plugin_id: &str, callback_id: &str, tx: &mut Tx
 
 /// Reaps window-half notification callbacks (and OS toasts on full stop) for `plugin_id`.
 pub fn reap_window(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
-    app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).reap(plugin_id, keep_vm);
+    if app
+        .kernel
+        .slots
+        .try_untracked(&PLUGIN_NOTIFICATIONS)
+        .is_some_and(|n| n.has_reapable(plugin_id, keep_vm))
+    {
+        app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).reap(plugin_id, keep_vm);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if keep_vm.is_none() {
         crate::notifications::clear_plugin_notifications(app, plugin_id);

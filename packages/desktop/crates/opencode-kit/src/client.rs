@@ -19,6 +19,9 @@ mod automations;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod browser_rpc;
 mod downloads;
+#[cfg(not(target_arch = "wasm32"))]
+mod etag_cache;
+mod flight;
 pub(crate) mod http;
 mod hub;
 mod ids;
@@ -39,7 +42,6 @@ mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::{PreviewAbort, PreviewHttpHead};
 pub mod rewrite;
-mod secrets;
 mod sse;
 #[cfg(not(target_arch = "wasm32"))]
 mod sse_reactor;
@@ -54,8 +56,9 @@ mod wire;
 mod worker;
 
 pub use automations::{AutomationEndpoint, is_automation_endpoint_unsupported};
-pub use downloads::{export_filename, save_download, set_download_dir};
-pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
+pub use downloads::{DownloadError, MAX_DOWNLOAD_BYTES, export_filename, export_filename_with_ext, save_download, save_download_bytes, save_download_text, set_download_dir};
+#[cfg(not(target_arch = "wasm32"))] pub use downloads::save_download_file;
+pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, SseStreamFilter, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
 pub use ids::{message_id, session_id};
 pub use jobs::{JobEndpoint, is_job_endpoint_unsupported};
 pub use machine_files::{MachineFileTicket, machine_file_route};
@@ -75,7 +78,7 @@ pub use voice::{
     VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput,
     VoiceTransportType, parse_voice_models, parse_voice_transport, voice_video_frame_event,
 };
-pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, Write};
+pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, ToolEventKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
@@ -283,6 +286,8 @@ pub struct Server {
     /// Records the `base` it was initialized for so mutating `pub base` never reuses a mismatched
     /// agent (e.g. plain-`http://` or loopback proxy bypass).
     pub(crate) agent: std::sync::Arc<std::sync::OnceLock<(String, ureq::Agent)>>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) transport: std::sync::Arc<flight::TransportState>,
 }
 
 impl std::fmt::Debug for Server {
@@ -318,13 +323,13 @@ impl Server {
         let auth = password
             .filter(|p| !p.is_empty())
             .map(|p| format!("Basic {}", base64(format!("opencode:{p}").as_bytes())));
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth, media_refs: false, remote_files: false, scope: None }
+        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth, media_refs: false, remote_files: false, scope: None }
     }
 
     /// `base` with no password (not even the environment's), for a caller that brings its own.
     pub fn anonymous(base: &str) -> Server {
         let clean = base.trim_end_matches('/').to_owned();
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth: None, media_refs: false, remote_files: false, scope: None }
+        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth: None, media_refs: false, remote_files: false, scope: None }
     }
 
     /// Joins `self.base` (without surrounding whitespace, `#fragment`, or trailing `/`) with
@@ -364,6 +369,7 @@ impl Server {
         if self.auth != next {
             self.auth = next;
             self.agent = std::sync::Arc::new(std::sync::OnceLock::new());
+            self.transport = std::sync::Arc::default();
         }
         self
     }

@@ -48,9 +48,16 @@ fn store_and_attach_comment(
 ) -> Option<u64> {
     let (time, now) = (host.now_ms(), tx.clock());
     let bucket = resolve_bucket(host, server);
+    let had_tombstones = host.line_comments_untracked().saved.has_deleted_ids();
     {
         let lc = host.line_comments_mut();
-        lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default().list.push(LineComment {
+        if had_tombstones {
+            lc.saved.unrecord_deleted_comment(&bucket, sid, &id, |a, b| a == b);
+            if &bucket != server {
+                lc.saved.unrecord_deleted_comment(server, sid, &id, |a, b| a == b);
+            }
+        }
+        lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default().push(LineComment {
             id: id.clone(), file: file.clone(), selection, comment: comment.clone(), time,
         });
         lc.saved.touch(&bucket, sid);
@@ -58,6 +65,9 @@ fn store_and_attach_comment(
     }
     if !is_active_composer(host, server, sid) {
         return None;
+    }
+    if let Some(key) = update_card_comment(host, &id, selection, &comment, preview.as_deref()) {
+        return Some(key);
     }
     let (lines, side, end_side) = ordered_selection(selection);
     Some(host.quotes_mut().push(FileComment {
@@ -72,12 +82,13 @@ fn trim_comment_buf(buf: &mut String) {
 }
 
 fn update_card_comment(host: &mut dyn LineCommentsHost, id: &str, selection: Range, comment: &str, preview: Option<&str>) -> Option<u64> {
-    let (_, side, end_side) = ordered_selection(selection);
+    let (lines, side, end_side) = ordered_selection(selection);
     let mut key = None;
     for item in &mut host.quotes_mut().items {
         if let PromptComment::File(f) = &mut item.comment
             && f.id.as_deref() == Some(id)
         {
+            f.lines = Some(lines);
             f.side = side;
             f.end_side = end_side;
             comment.clone_into(&mut f.comment);
@@ -258,18 +269,23 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
     let clear_card = removed_card.is_some_and(|key| {
         host.line_comments_untracked().active_card_for(server, |a, b| host.same_peer_key(a, b)) == Some(key)
     });
+    let need_fence = host.persists()
+        && host.line_comments_untracked().saved.needs_delete_fence(server, sid, id, |a, b| host.same_peer_key(a, b));
     let bucket = session_bucket(host, server, sid);
-    if clear_card || bucket.is_some() {
+    if clear_card || bucket.is_some() || need_fence {
         let lc = host.line_comments_mut();
         if clear_card {
             lc.active_card = None;
         }
         if let Some(bucket) = bucket
             && let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid))
-            && let Some(gone) = session.list.iter().position(|c| c.id == id).map(|i| session.list.remove(i))
+            && let Some(gone) = session.remove_by_id(id)
         {
             drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Removed(focus::Target { file: gone.file, id: gone.id })));
             lc.saved.touch(&bucket, sid);
+        }
+        if need_fence {
+            lc.saved.push_deleted_comment(server, sid, id);
         }
     }
     if active {
@@ -279,14 +295,22 @@ pub fn remove_line_comment(host: &mut dyn LineCommentsHost, server: &ServerKey, 
 
 /// A sent prompt took the session's comments with it (`input.comments.clear()`).
 pub fn clear_line_comments(host: &mut dyn LineCommentsHost, server: &ServerKey, sid: &str) {
-    let Some(bucket) = session_bucket(host, server, sid) else {
+    let need_fence = host.persists()
+        && host.line_comments_untracked().saved.needs_clear_fence(server, sid, |a, b| host.same_peer_key(a, b));
+    let bucket = session_bucket(host, server, sid);
+    if bucket.is_none() && !need_fence {
         return;
-    };
+    }
     let lc = host.line_comments_mut();
-    if let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid)) {
-        session.list.clear();
+    if let Some(bucket) = bucket
+        && let Some(session) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid))
+    {
+        session.clear_list();
         drop(focus::step(&mut lc.focus_seq, &mut session.focus, focus::Event::Reset));
         lc.saved.touch(&bucket, sid);
+    }
+    if need_fence {
+        lc.saved.push_cleared_session(server, sid);
     }
 }
 

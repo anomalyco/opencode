@@ -11,8 +11,8 @@ use opencode_search::query::{HighlightEvent, upsert_latest};
 use rune::Tx;
 
 use crate::entries::{Listed, MATCHES, active, asks_sessions, cached_matches_for, files_session, searching};
-use crate::shown::{Effect, Event, LOADING_AFTER, Shown};
-use crate::{Reply, Restore, SwitcherHost, restore_replied_on, search, servers};
+use crate::shown::{Event, LOADING_AFTER, Shown};
+use crate::{Reply, Restore, Switcher, SwitcherHost, restore_replied_on, search, servers};
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
 pub async fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
@@ -43,24 +43,20 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
             Ok(sessions) => {
                 if current && !sessions.is_empty() {
                     let sw = host.switcher_mut();
-                    upsert_latest(&mut sw.loaded, sessions, |a, b| a.id == b.id, |s| s.updated);
+                    upsert_latest(&mut sw.loaded, sessions, |s| s.id.clone(), |s| s.updated);
                     sw.loaded_rev = sw.loaded_rev.wrapping_add(1);
                 }
                 search::Event::Answered { attempt: reply.attempt, items: Vec::new() }
             }
             Err(()) => search::Event::Failed { attempt: reply.attempt },
         };
-        sessions_step(host, event, tx);
+        sessions_step(host, event);
         changed |= current;
     }
-    let fixture_due = host.switcher().fixture_find.as_ref().map(|(at, _)| *at);
-    let fixture = match fixture_due {
-        Some(at) if now + 1e-9 >= at => host.switcher_mut().fixture_find.take().map(|(_, reply)| reply),
-        Some(at) => {
-            tx.wake_at(at);
-            None
-        }
-        None => None,
+    let fixture = if host.switcher().fixture_find.as_ref().is_some_and(|(at, _)| now + 1e-9 >= *at) {
+        host.switcher_mut().fixture_find.take().map(|(_, reply)| reply)
+    } else {
+        None
     };
     if let Some(reply) = host.switcher().files_fetch.take().or(fixture) {
         let current = host.switcher().files.loading_attempt() == Some(reply.attempt);
@@ -68,23 +64,21 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
             Ok(items) => search::Event::Answered { attempt: reply.attempt, items },
             Err(()) => search::Event::Failed { attempt: reply.attempt },
         };
-        files_step(host, event, tx);
+        files_step(host, event, now);
         changed |= current;
     }
     if !host.switcher().is_open() {
+        let sw = host.switcher();
+        sw.set_poll_wake(sw.fixture_find.as_ref().map(|(at, _)| *at), tx);
         return changed || band_moved;
     }
     let restoring = match &host.switcher().restore {
-        Restore::Restoring { server, session, due, .. } => Some((server.clone(), session.clone(), *due)),
-        Restore::Idle | Restore::Detached { .. } => None,
+        Restore::Restoring { server, session, due, .. } if now + 1e-9 >= *due => Some((server.clone(), session.clone())),
+        Restore::Idle | Restore::Restoring { .. } | Restore::Detached { .. } => None,
     };
-    if let Some((server, session, due)) = restoring {
-        if now + 1e-9 >= due {
-            restore_replied_on(host, &server, session, false, "", tx);
-            changed = true;
-        } else {
-            tx.wake_at(due);
-        }
+    if let Some((server, session)) = restoring {
+        restore_replied_on(host, &server, session, false, "", tx);
+        changed = true;
     }
     // The other servers' sessions (`servers.rs`), each source on its own.
     changed |= servers::poll_remotes(host, now, tx);
@@ -93,21 +87,13 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
         (sw.sessions.status(), sw.files.status(), sw.sessions.next_due(), sw.files.next_due())
     };
     let mut ticked = false;
-    match sessions_due {
-        Some(due) if now + 1e-9 >= due => {
-            sessions_step(host, search::Event::Tick { now }, tx);
-            ticked = true;
-        }
-        Some(due) => tx.wake_at(due),
-        None => {}
+    if sessions_due.is_some_and(|due| now + 1e-9 >= due) {
+        sessions_step(host, search::Event::Tick { now });
+        ticked = true;
     }
-    match files_due {
-        Some(due) if now + 1e-9 >= due => {
-            files_step(host, search::Event::Tick { now }, tx);
-            ticked = true;
-        }
-        Some(due) => tx.wake_at(due),
-        None => {}
+    if files_due.is_some_and(|due| now + 1e-9 >= due) {
+        files_step(host, search::Event::Tick { now }, now);
+        ticked = true;
     }
     if ticked {
         let sw = host.switcher();
@@ -134,9 +120,11 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
         }
     }
     changed |= step_shown(host, has_rows, tx);
+    let sw = host.switcher();
+    sw.set_poll_wake(earliest_poll_due(sw), tx);
     if !changed && band_moved {
         let mut invalidated = false;
-        for region in &host.switcher().section_regions {
+        for region in &sw.section_regions {
             if region.is_mounted() {
                 tx.invalidate_region(region.token());
                 invalidated = true;
@@ -150,42 +138,47 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
 /// Gives the sources a query they haven't heard. Typed session searches wait for a pause,
 /// and a newer keystroke cancels the last.
 fn query_step(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
+    if crate::scope::picking(host) {
+        return false;
+    }
     let q = host.switcher().query().to_owned();
     if host.switcher().sessions.query() == Some(q.as_str()) {
         return false;
     }
     // A new query starts from the top.
     tx.scroll_to_y("switcher-scroll", 0.0);
-    let ask = asks_sessions(host, &q);
+    // A search narrowed to another server's project asks that server alone (`servers.rs`).
+    let ask = asks_sessions(host, &q) && crate::scope::active(host).is_none_or(|f| f.server == host.active_server());
     // Typed searches wait for a pause; empty queries and exact session IDs resolve right away (`palette.ts:374-378`).
     let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
-    sessions_step(host, search::Event::Query { query: q.clone(), ask, wait, now }, tx);
+    sessions_step(host, search::Event::Query { query: q.clone(), ask, wait, now });
     let files = files_session(host).is_some().then(|| parse_path_and_line(&q).0).filter(|c| !c.is_empty());
     let file_query = files.clone().unwrap_or_default();
-    files_step(host, search::Event::Query { query: file_query, ask: files.is_some(), wait: false, now }, tx);
+    files_step(host, search::Event::Query { query: file_query, ask: files.is_some(), wait: false, now }, now);
     true
 }
 
-fn sessions_step(host: &mut dyn SwitcherHost, event: search::Event<()>, tx: &mut Tx) {
+fn sessions_step(host: &mut dyn SwitcherHost, event: search::Event<()>) {
     let effects = {
         let sw = host.switcher_mut();
         search::step(&mut sw.seq, &mut sw.sessions, event)
     };
     for effect in effects {
         match effect {
-            search::Effect::WakeAt(due) => tx.wake_at(due),
+            search::Effect::WakeAt(_) => {}
             search::Effect::Cancel => host.switcher_mut().fetch.cancel(),
             search::Effect::Fetch { attempt, query } => {
                 let Some(server) = host.live_server() else { continue };
                 let asked = Listed::asked(host.switcher().mode);
-                host.switcher_mut().fetch.request(query, move |q| async move { Reply { attempt, items: servers::found(&server, &q, asked).await } });
+                let project = crate::scope::active(host).map(|f| f.id.clone());
+                host.switcher_mut().fetch.request(query, move |q| async move { Reply { attempt, items: servers::found(&server, &q, asked, project.as_deref()).await } });
             }
         }
     }
 }
 
 /// The files matching the query, in the session's folder (a typed `:line` left out).
-fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, tx: &mut Tx) {
+fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, now: f64) {
     let direct_settle = matches!(event, search::Event::Answered { .. } | search::Event::Failed { .. });
     let effects = {
         let sw = host.switcher_mut();
@@ -200,7 +193,7 @@ fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, tx: &mu
     };
     for effect in effects {
         match effect {
-            search::Effect::WakeAt(due) => tx.wake_at(due),
+            search::Effect::WakeAt(_) => {}
             search::Effect::Cancel => {
                 let sw = host.switcher_mut();
                 sw.files_fetch.cancel();
@@ -220,9 +213,8 @@ fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, tx: &mu
                     }
                     match find_ms {
                         Some(ms) if ms > 0.0 => {
-                            let at = tx.clock() + ms / 1000.0;
+                            let at = now + ms / 1000.0;
                             host.switcher_mut().fixture_find = Some((at, Reply { attempt, items: Ok(items) }));
-                            tx.wake_at(at);
                         }
                         _ => {
                             let sw = host.switcher_mut();
@@ -261,15 +253,13 @@ fn step_shown(host: &mut dyn SwitcherHost, mut rows: Option<bool>, tx: &mut Tx) 
         let h: &dyn SwitcherHost = host;
         let has_rows = *rows.get_or_insert_with(|| !cached_matches_for(h, h.switcher().query()).is_empty());
         if !has_rows {
-            tx.wake_at(due);
             return false;
         }
     }
     let q = host.switcher().query().to_owned();
     let mut next = host.switcher().shown.clone();
-    let tick_effect = next.step(Event::Tick { now });
-    let needs_seen = rows.is_some() || next.query() != q || matches!(next, Shown::Waiting { .. });
-    let seen_effect = if needs_seen {
+    next.step(Event::Tick { now });
+    if rows.is_some() || next.query() != q || matches!(next, Shown::Waiting { .. }) {
         let has_rows = rows.unwrap_or_else(|| !cached_matches_for(host, &q).is_empty());
         let is_searching = searching(host);
         let failed = host.switcher().failed_now();
@@ -279,14 +269,7 @@ fn step_shown(host: &mut dyn SwitcherHost, mut rows: Option<bool>, tx: &mut Tx) 
             searching: is_searching,
             failed,
             now,
-        })
-    } else {
-        Effect::None
-    };
-    for effect in [tick_effect, seen_effect] {
-        if let Effect::WakeAt(at) = effect {
-            tx.wake_at(at);
-        }
+        });
     }
     // "Loading" and "No results" appear in place, as rows do.
     let changed = next != host.switcher().shown;
@@ -295,4 +278,29 @@ fn step_shown(host: &mut dyn SwitcherHost, mut rows: Option<bool>, tx: &mut Tx) 
         tx.instant();
     }
     changed
+}
+
+fn earliest_poll_due(sw: &Switcher) -> Option<f64> {
+    let mut earliest = sw.fixture_find.as_ref().map(|(at, _)| *at).filter(|d| d.is_finite());
+    if !sw.is_open() {
+        return earliest;
+    }
+    let candidates = [
+        match &sw.restore {
+            Restore::Restoring { due, .. } => Some(*due),
+            Restore::Idle | Restore::Detached { .. } => None,
+        },
+        sw.sessions.next_due(),
+        sw.files.next_due(),
+        match &sw.shown {
+            Shown::Waiting { since, .. } => Some(*since + LOADING_AFTER),
+            _ => None,
+        },
+    ];
+    for due in candidates.into_iter().flatten() {
+        if due.is_finite() {
+            earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+        }
+    }
+    earliest
 }

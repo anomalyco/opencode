@@ -28,6 +28,10 @@ string_enum! {
         Image = "image",
         /// A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls.
         Video = "video",
+        /// Wraps children with a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`).
+        Shader = "shader",
+        /// A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks.
+        Canvas = "canvas",
         /// An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images.UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks.
         Surface = "surface",
         /// A number shown as text. Hosts that can animate changed digits do.
@@ -60,6 +64,20 @@ string_enum! {
         Loader = "loader",
         /// The app's progress ring: a track and an arc from twelve o'clock, clockwise.
         ProgressCircle = "progressCircle",
+        /// A themed linear progress track with optional 30 fps indeterminate sweep.
+        ProgressBar = "progressBar",
+        /// A pill or underline tab bar with labels, optional icons, and badges.
+        Tabs = "tabs",
+        /// An expandable disclosure section wrapping `rune_kit::Collapsible`.
+        Collapsible = "collapsible",
+        /// A range slider wrapping `rune_kit::Slider` with optional numeric readout.
+        Slider = "slider",
+        /// A structured data table with optional sticky header, sorting, and row selection.
+        Table = "table",
+        /// A controlled hierarchical tree view for custom outlines and structured items.
+        Tree = "tree",
+        /// A line, bar, or compact sparkline chart backed by `rune-kit`.
+        Chart = "chart",
         /// A server's health indicator, for a server source's row.
         ServerIndicator = "serverIndicator",
         /// A status capsule.
@@ -135,8 +153,8 @@ impl NodeKind {
     pub fn category(self) -> NodeCategory {
         match self {
             Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option | Self::SplitPane => NodeCategory::Layout,
-            Self::Text | Self::Rich | Self::Icon | Self::Image | Self::Video | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle => NodeCategory::Content,
-            Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip | Self::DragItem | Self::DropZone => NodeCategory::Control,
+            Self::Text | Self::Rich | Self::Icon | Self::Image | Self::Video | Self::Shader | Self::Canvas | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle | Self::ProgressBar | Self::Table | Self::Tree | Self::Chart => NodeCategory::Content,
+            Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::Tabs | Self::Collapsible | Self::Slider | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip | Self::DragItem | Self::DropZone => NodeCategory::Control,
             Self::Code | Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi | Self::Embed | Self::PerfChart => NodeCategory::Native,
         }
     }
@@ -157,6 +175,8 @@ impl NodeKind {
             Self::Icon => &UI_ICON_PROPS,
             Self::Image => &UI_IMAGE_PROPS,
             Self::Video => &UI_VIDEO_PROPS,
+            Self::Shader => &UI_SHADER_PROPS,
+            Self::Canvas => &UI_CANVAS_PROPS,
             Self::Surface => &UI_SURFACE_PROPS,
             Self::Metric => &UI_METRIC_PROPS,
             Self::Keybind => &UI_KEYBIND_PROPS,
@@ -172,6 +192,13 @@ impl NodeKind {
             Self::Segmented => &UI_SEGMENTED_PROPS,
             Self::Loader => &UI_LOADER_PROPS,
             Self::ProgressCircle => &UI_PROGRESS_CIRCLE_PROPS,
+            Self::ProgressBar => &UI_PROGRESS_BAR_PROPS,
+            Self::Tabs => &UI_TABS_PROPS,
+            Self::Collapsible => &UI_COLLAPSIBLE_PROPS,
+            Self::Slider => &UI_SLIDER_PROPS,
+            Self::Table => &UI_TABLE_PROPS,
+            Self::Tree => &UI_TREE_PROPS,
+            Self::Chart => &UI_CHART_PROPS,
             Self::ServerIndicator => &UI_SERVER_INDICATOR_PROPS,
             Self::Pill => &UI_PILL_PROPS,
             Self::Badge => &UI_BADGE_PROPS,
@@ -206,6 +233,11 @@ impl NodeKind {
 /// `UiBadgeProps`.
 pub static UI_BADGE_PROPS: PropsSpec = PropsSpec::new("UiBadgeProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("text", PropType::String, true),
+    PropSpec::new("variant", PropType::Any, false),
+    PropSpec::new("icon", PropType::String, false),
+    PropSpec::new("mono", PropType::Bool, false),
+    PropSpec::new("standard", PropType::Bool, false),
+    PropSpec::new("highContrast", PropType::Bool, false),
 ]);
 
 /// `UiBoxProps`.
@@ -291,6 +323,29 @@ pub static UI_BUTTON_PROPS: PropsSpec = PropsSpec::new("UiButtonProps", Some(&UI
     PropSpec::new("focusReturn", PropType::String, false),
 ]);
 
+/// `UiCanvasProps`.
+pub static UI_CANVAS_PROPS: PropsSpec = PropsSpec::new("UiCanvasProps", Some(&UI_BOX_PROPS), &[
+    PropSpec::new("viewBox", PropType::List("number"), false),
+    PropSpec::new("shapes", PropType::List("CanvasOp"), false),
+    PropSpec::new("crisp", PropType::Bool, false),
+    PropSpec::new("onPointerDown", PropType::Handler, false),
+    PropSpec::new("onPointerMove", PropType::Handler, false),
+    PropSpec::new("onPointerUp", PropType::Handler, false),
+    PropSpec::new("onScroll", PropType::Handler, false),
+]);
+
+/// `UiChartProps`.
+pub static UI_CHART_PROPS: PropsSpec = PropsSpec::new("UiChartProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("kind", PropType::Any, true),
+    PropSpec::new("labels", PropType::List("string"), false),
+    PropSpec::new("series", PropType::List("UiChartSeries"), true),
+    PropSpec::new("range", PropType::List("number"), false),
+    PropSpec::new("horizontal", PropType::Bool, false),
+    PropSpec::new("hoveredIndex", PropType::Integer, false),
+    PropSpec::new("height", PropType::Number, false),
+    PropSpec::new("onHover", PropType::Handler, false),
+]);
+
 /// `UiCheckboxProps`.
 pub static UI_CHECKBOX_PROPS: PropsSpec = PropsSpec::new("UiCheckboxProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("text", PropType::String, true),
@@ -318,6 +373,18 @@ pub static UI_CODE_VIEW_PROPS: PropsSpec = PropsSpec::new("UiCodeViewProps", Som
     PropSpec::new("lineWrap", PropType::Bool, false),
     PropSpec::new("showLineNumbers", PropType::Bool, false),
     PropSpec::new("revealLine", PropType::Integer, false),
+]);
+
+/// `UiCollapsibleProps`.
+pub static UI_COLLAPSIBLE_PROPS: PropsSpec = PropsSpec::new("UiCollapsibleProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("title", PropType::String, true),
+    PropSpec::new("open", PropType::Bool, true),
+    PropSpec::new("icon", PropType::String, false),
+    PropSpec::new("badge", PropType::String, false),
+    PropSpec::new("arrow", PropType::Any, false),
+    PropSpec::new("ghost", PropType::Bool, false),
+    PropSpec::new("size", PropType::Any, false),
+    PropSpec::new("onToggle", PropType::Handler, false),
 ]);
 
 /// `UiDialogHeaderProps`.
@@ -389,6 +456,7 @@ pub static UI_FIELD_PROPS: PropsSpec = PropsSpec::new("UiFieldProps", Some(&UI_L
     PropSpec::new("focusDown", PropType::String, false),
     PropSpec::new("keys", PropType::List("string"), false),
     PropSpec::new("onSubmit", PropType::Handler, false),
+    PropSpec::new("onPaste", PropType::Handler, false),
 ]);
 
 /// `UiFileTreeProps`.
@@ -426,6 +494,8 @@ pub static UI_FRAME_PROPS: PropsSpec = PropsSpec::new("UiFrameProps", Some(&UI_B
     PropSpec::new("keys", PropType::List("string"), false),
     PropSpec::new("onKey", PropType::Handler, false),
     PropSpec::new("onContextMenu", PropType::Handler, false),
+    PropSpec::new("stickyTop", PropType::Number, false),
+    PropSpec::new("onFileDrop", PropType::Handler, false),
 ]);
 
 /// `UiGenUiProps`.
@@ -441,6 +511,7 @@ pub static UI_ICON_BUTTON_PROPS: PropsSpec = PropsSpec::new("UiIconButtonProps",
     PropSpec::new("size", PropType::Enum("ControlSize"), false),
     PropSpec::new("disabled", PropType::Bool, false),
     PropSpec::new("pressed", PropType::Bool, false),
+    PropSpec::new("expanded", PropType::Bool, false),
     PropSpec::new("color", PropType::Color, false),
     PropSpec::new("keybind", PropType::String, false),
     PropSpec::new("onPress", PropType::Handler, false),
@@ -456,6 +527,8 @@ pub static UI_ICON_PROPS: PropsSpec = PropsSpec::new("UiIconProps", Some(&UI_LAY
     PropSpec::new("tone", PropType::Enum("Tone"), false),
     PropSpec::new("hoverGroupColor", PropType::Color, false),
     PropSpec::new("revealOnHover", PropType::Bool, false),
+    PropSpec::new("spin", PropType::Bool, false),
+    PropSpec::new("essential", PropType::Bool, false),
 ]);
 
 /// `UiImageProps`.
@@ -523,11 +596,12 @@ pub static UI_LOADER_PROPS: PropsSpec = PropsSpec::new("UiLoaderProps", Some(&UI
 /// `UiMarkdownProps`.
 pub static UI_MARKDOWN_PROPS: PropsSpec = PropsSpec::new("UiMarkdownProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("source", PropType::String, true),
-    PropSpec::new("size", PropType::Number, false),
+    PropSpec::new("size", PropType::Any, false),
     PropSpec::new("lineHeight", PropType::Number, false),
-    PropSpec::new("highlights", PropType::List("string"), false),
+    PropSpec::new("highlights", PropType::List("string | MarkdownHighlight"), false),
     PropSpec::new("selectable", PropType::Bool, false),
     PropSpec::new("streaming", PropType::Bool, false),
+    PropSpec::new("onLink", PropType::Handler, false),
 ]);
 
 /// `UiMetricProps`.
@@ -592,6 +666,16 @@ pub static UI_PILL_PROPS: PropsSpec = PropsSpec::new("UiPillProps", Some(&UI_LAY
     PropSpec::new("onPress", PropType::Handler, false),
 ]);
 
+/// `UiProgressBarProps`.
+pub static UI_PROGRESS_BAR_PROPS: PropsSpec = PropsSpec::new("UiProgressBarProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("value", PropType::Number, false),
+    PropSpec::new("max", PropType::Number, false),
+    PropSpec::new("tone", PropType::Any, false),
+    PropSpec::new("height", PropType::Number, false),
+    PropSpec::new("indeterminate", PropType::Bool, false),
+    PropSpec::new("label", PropType::String, false),
+]);
+
 /// `UiProgressCircleProps`.
 pub static UI_PROGRESS_CIRCLE_PROPS: PropsSpec = PropsSpec::new("UiProgressCircleProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("percentage", PropType::Number, true),
@@ -619,6 +703,7 @@ pub static UI_SEGMENTED_PROPS: PropsSpec = PropsSpec::new("UiSegmentedProps", So
     PropSpec::new("items", PropType::List("UiSegmentedItem"), true),
     PropSpec::new("value", PropType::String, true),
     PropSpec::new("onChange", PropType::Handler, false),
+    PropSpec::new("showLabels", PropType::Bool, false),
 ]);
 
 /// `UiSelectProps`.
@@ -650,6 +735,30 @@ pub static UI_SETTINGS_ROW_PROPS: PropsSpec = PropsSpec::new("UiSettingsRowProps
     PropSpec::new("description", PropType::String, false),
 ]);
 
+/// `UiShaderProps`.
+pub static UI_SHADER_PROPS: PropsSpec = PropsSpec::new("UiShaderProps", Some(&UI_BOX_PROPS), &[
+    PropSpec::new("shader", PropType::String, false),
+    PropSpec::new("uniforms", PropType::List("number"), false),
+    PropSpec::new("uniformId", PropType::String, false),
+    PropSpec::new("textures", PropType::List("(ImageId | string | ShaderTextureRef)"), false),
+    PropSpec::new("clock", PropType::Bool, false),
+    PropSpec::new("pending", PropType::Enum("ShaderPending"), false),
+    PropSpec::new("filter", PropType::Record("ColorFilterSpec"), false),
+]);
+
+/// `UiSliderProps`.
+pub static UI_SLIDER_PROPS: PropsSpec = PropsSpec::new("UiSliderProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("value", PropType::Number, true),
+    PropSpec::new("min", PropType::Number, false),
+    PropSpec::new("max", PropType::Number, false),
+    PropSpec::new("step", PropType::Number, false),
+    PropSpec::new("label", PropType::String, false),
+    PropSpec::new("showValue", PropType::Bool, false),
+    PropSpec::new("disabled", PropType::Bool, false),
+    PropSpec::new("size", PropType::Any, false),
+    PropSpec::new("onChange", PropType::Handler, false),
+]);
+
 /// `UiSpacerProps`.
 pub static UI_SPACER_PROPS: PropsSpec = PropsSpec::new("UiSpacerProps", Some(&UI_LAYOUT_PROPS), &[
 ]);
@@ -677,12 +786,37 @@ pub static UI_SURFACE_PROPS: PropsSpec = PropsSpec::new("UiSurfaceProps", Some(&
     PropSpec::new("onScroll", PropType::Any, false),
     PropSpec::new("onKeyDown", PropType::Any, false),
     PropSpec::new("onKeyUp", PropType::Any, false),
+    PropSpec::new("captureKeys", PropType::Bool, false),
 ]);
 
 /// `UiSwitchProps`.
 pub static UI_SWITCH_PROPS: PropsSpec = PropsSpec::new("UiSwitchProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("checked", PropType::Bool, true),
     PropSpec::new("disabled", PropType::Bool, false),
+    PropSpec::new("onChange", PropType::Handler, false),
+]);
+
+/// `UiTableProps`.
+pub static UI_TABLE_PROPS: PropsSpec = PropsSpec::new("UiTableProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("columns", PropType::List("UiTableColumn"), true),
+    PropSpec::new("rows", PropType::List("{ [string]: any }"), true),
+    PropSpec::new("rowKey", PropType::String, false),
+    PropSpec::new("sortKey", PropType::String, false),
+    PropSpec::new("sortDir", PropType::Any, false),
+    PropSpec::new("selectedKey", PropType::String, false),
+    PropSpec::new("stickyHeader", PropType::Bool, false),
+    PropSpec::new("striped", PropType::Bool, false),
+    PropSpec::new("compact", PropType::Bool, false),
+    PropSpec::new("onSort", PropType::Handler, false),
+    PropSpec::new("onRowPress", PropType::Handler, false),
+]);
+
+/// `UiTabsProps`.
+pub static UI_TABS_PROPS: PropsSpec = PropsSpec::new("UiTabsProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("items", PropType::List("UiTabItem"), true),
+    PropSpec::new("value", PropType::String, true),
+    PropSpec::new("variant", PropType::Any, false),
+    PropSpec::new("size", PropType::Any, false),
     PropSpec::new("onChange", PropType::Handler, false),
 ]);
 
@@ -733,6 +867,16 @@ pub static UI_TOOLTIP_PROPS: PropsSpec = PropsSpec::new("UiTooltipProps", Some(&
     PropSpec::new("gap", PropType::Number, false),
     PropSpec::new("open", PropType::Bool, false),
     PropSpec::new("disabled", PropType::Bool, false),
+]);
+
+/// `UiTreeProps`.
+pub static UI_TREE_PROPS: PropsSpec = PropsSpec::new("UiTreeProps", Some(&UI_LAYOUT_PROPS), &[
+    PropSpec::new("items", PropType::List("TreeNodeSpec"), true),
+    PropSpec::new("selectedId", PropType::String, false),
+    PropSpec::new("expandedIds", PropType::List("string"), false),
+    PropSpec::new("indent", PropType::Number, false),
+    PropSpec::new("onSelect", PropType::Handler, false),
+    PropSpec::new("onToggle", PropType::Handler, false),
 ]);
 
 /// `UiVideoProps`.

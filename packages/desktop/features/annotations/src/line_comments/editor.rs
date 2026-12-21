@@ -83,15 +83,21 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
             .modes
             .entry(spot.surface)
             .or_default();
-        let effects = if spot.surface == Surface::Narrow {
-            machine::step_files(modes, &spot.path, event)
+        let (effects, changed) = if spot.surface == Surface::Narrow {
+            let prev_len = modes.len();
+            let prev_sel = modes.get(&spot.path).and_then(Mode::selected);
+            let effects = machine::step_files(modes, &spot.path, event);
+            let changed = modes.len() != prev_len
+                || modes.get(&spot.path).and_then(Mode::selected) != prev_sel
+                || !effects.is_empty();
+            (effects, changed)
         } else {
             let mut mode = modes.remove(&spot.path).unwrap_or_default();
-            let effects = machine::step(&mut mode, event).effects;
+            let step = machine::step(&mut mode, event);
             if !matches!(mode, Mode::Idle) {
                 modes.insert(spot.path.clone(), mode);
             }
-            effects
+            (step.effects, step.changed)
         };
         if mention_on_surface
             && lc.mention_for.as_ref().is_some_and(|m| {
@@ -102,6 +108,9 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
             })
         {
             lc.mention_for = None;
+        }
+        if changed {
+            lc.bump_modes();
         }
         effects
     };
@@ -151,9 +160,14 @@ pub fn line_comment_field(host: &mut dyn LineCommentsHost, spot: &Spot, event: F
             .and_then(|s| s.modes.get_mut(&resolved.surface))
             .and_then(|m| m.get_mut(&resolved.path));
         let Some(draft) = mode.and_then(Mode::draft_mut) else { return false };
+        let was_loading = matches!(draft.field.mention, Mention::Loading { .. });
         let res = field::field_step(&mut lc.field_seq, &mut draft.field, event);
-        if !matches!(draft.field.mention, Mention::Loading { .. }) && mention_matches {
+        let is_loading = matches!(draft.field.mention, Mention::Loading { .. });
+        if !is_loading && mention_matches {
             lc.mention_for = None;
+        }
+        if was_loading && !is_loading {
+            lc.poll.invalidate_mention();
         }
         res
     };
@@ -254,11 +268,8 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
         if !foreign_selection
             && !matches!(lc.selection, selection::State::Settling { .. })
             && lc.mention_for.is_none()
-            && lc.by_server.values().all(|sessions| {
-                sessions.values().all(|s| {
-                    s.focus.target().is_none() && s.modes.values().all(HashMap::is_empty)
-                })
-            })
+            && !lc.mode_summary().any_mode
+            && !lc.has_pending_focus()
         {
             return false;
         }
@@ -283,34 +294,66 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
             host.line_comments_mut().mention_for = None;
         }
     }
-    let mut active: Option<ServerKey> = None;
-    let mut spots = Vec::new();
-    {
-        let ro: &dyn LineCommentsHost = &*host;
-        for (server, sessions) in &ro.line_comments_untracked().by_server {
-            for (sid, c) in sessions {
-                for (&surface, m) in &c.modes {
-                    for (path, mode) in m {
-                        if let Some(Mention::Loading { due, .. }) = mode.draft().map(|d| &d.field.mention)
-                            && now + 1e-9 >= *due
-                        {
-                            let cur = active.get_or_insert_with(|| ro.active_server());
-                            if ro.same_peer_key(server, cur) {
-                                spots.push(Spot { server: server.clone(), session: sid.clone(), surface, path: path.clone() });
+    let check_mentions = {
+        let lc = host.line_comments_untracked();
+        lc.mode_summary().any_mode && lc.poll.mentions_need_scan(lc.field_seq, now)
+    };
+    if check_mentions {
+        let mut active: Option<ServerKey> = None;
+        let mut spots = Vec::new();
+        let mut earliest_future: Option<f64> = None;
+        let mut has_unsettled_other = false;
+        let seq = {
+            let ro: &dyn LineCommentsHost = &*host;
+            let lc = ro.line_comments_untracked();
+            for (server, sessions) in &lc.by_server {
+                for (sid, c) in sessions {
+                    for (&surface, m) in &c.modes {
+                        for (path, mode) in m {
+                            let Some(Mention::Loading { due, .. }) = mode.draft().map(|d| &d.field.mention) else {
+                                continue;
+                            };
+                            if !due.is_finite() {
+                                has_unsettled_other = true;
+                            } else if now + 1e-9 >= *due {
+                                let cur = active.get_or_insert_with(|| ro.active_server());
+                                if ro.same_peer_key(server, cur) {
+                                    spots.push(Spot { server: server.clone(), session: sid.clone(), surface, path: path.clone() });
+                                } else {
+                                    has_unsettled_other = true;
+                                }
+                            } else {
+                                earliest_future = Some(earliest_future.map_or(*due, |e| e.min(*due)));
                             }
                         }
                     }
                 }
             }
+            lc.field_seq
+        };
+        if spots.is_empty() {
+            let next = if has_unsettled_other {
+                host::MentionCache::Unknown
+            } else if let Some(due) = earliest_future {
+                host::MentionCache::Due { seq, due }
+            } else {
+                host::MentionCache::Empty(seq)
+            };
+            let lc = host.line_comments_untracked();
+            if lc.field_seq == seq {
+                lc.poll.set_mention_scan(next);
+            }
+        } else {
+            for spot in spots {
+                if !host.spot_on_active_server(&spot) {
+                    continue;
+                }
+                let attempt = host.line_comments_untracked().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
+                line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx);
+                changed = true;
+            }
+            host.line_comments_untracked().poll.invalidate_mention();
         }
-    }
-    for spot in spots {
-        if !host.spot_on_active_server(&spot) {
-            continue;
-        }
-        let attempt = host.line_comments_untracked().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
-        line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx);
-        changed = true;
     }
     changed | host::reveal(host, tx)
 }

@@ -36,6 +36,8 @@ pub struct Half {
     pub options: RefCell<Arc<serde_json::Value>>,
     /// Optional provenance label (e.g. npm package name/version) shown in trust UI and Settings.
     pub provenance: RefCell<Option<String>>,
+    /// Originating server key for remote package plugins (None for local or built-in plugins).
+    pub server: Option<Arc<str>>,
     /// Ownership token tracked by process-wide services (`askpass`) to prune entries when dropped.
     pub token: Rc<()>,
     /// A migrated bundled half explicitly invalidates its surfaces; other 1.0 plugins keep the implicit redraw.
@@ -52,12 +54,15 @@ pub struct Half {
     pub signal_mask: Cell<u8>,
     /// VM ids with at least one active `Composer.TextChanged` listener (`Connect`/`Once`/`Wait`).
     composer_text_vms: RefCell<Vec<u64>>,
+    /// `(vm_id, signal_name)` pairs with at least one active `Contracts.*.Changed` listener
+    /// (`Connect`/`Once`/`Wait`).
+    contract_signal_listeners: RefCell<Vec<(u64, String)>>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
     pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
-    pub fire: RefCell<HashMap<u64, JsFn>>,
+    pub fire: RefCell<FxHashMap<u64, JsFn>>,
     /// Per-VM count of unsettled host async Promises (`async_method` / `tracked_async_fn`).
-    pub in_flight_async: RefCell<HashMap<u64, Arc<AtomicU32>>>,
+    pub in_flight_async: RefCell<FxHashMap<u64, Arc<AtomicU32>>>,
     /// Optional `ctx.BindHotState` save hook for the active VM.
     pub hot_save: RefCell<Option<JsFn>>,
     /// Optional `ctx.BindHotState` load hook for the active VM.
@@ -71,7 +76,7 @@ pub struct Half {
     /// Monotonic answer generation counter for `Server.Resource` (never resets across invalidations).
     pub resource_generation: Cell<i64>,
     /// What each surface read when it last ran, by surface id.
-    pub reads: RefCell<HashMap<String, Vec<Dep>>>,
+    pub reads: RefCell<FxHashMap<String, Vec<Dep>>>,
     pub catalogs: Rc<RefCell<crate::plugin_host::Catalogs>>,
     /// Supervised processes (`Process.Spawn` and `Process.RunAsync`) owned by this half.
     #[cfg(not(target_arch = "wasm32"))]
@@ -156,6 +161,40 @@ impl Half {
             Some(want) => vms.contains(&want),
             None => !vms.is_empty(),
         }
+    }
+
+    /// Records whether `vm` currently holds at least one active listener on contract signal `name`.
+    pub fn set_contract_signal_listening(&self, vm: u64, name: &str, active: bool) {
+        let mut list = self.contract_signal_listeners.borrow_mut();
+        let pos = list.iter().position(|(v, n)| *v == vm && n == name);
+        match (active, pos) {
+            (true, None) => list.push((vm, name.to_owned())),
+            (false, Some(i)) => {
+                list.swap_remove(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// True when `vm` has at least one active `Connect`/`Once`/`Wait` listener on the `.Changed`
+    /// signal for contract or registry `id`.
+    pub fn has_contract_signal_listener(&self, vm: u64, is_registry: bool, id: &str) -> bool {
+        let Ok(list) = self.contract_signal_listeners.try_borrow() else {
+            return false;
+        };
+        list.iter().any(|(v, name)| {
+            if *v != vm {
+                return false;
+            }
+            let rest = if is_registry {
+                name.strip_prefix("Contracts.Registry.")
+            } else if name.starts_with("Contracts.Registry.") {
+                None
+            } else {
+                name.strip_prefix("Contracts.")
+            };
+            rest.and_then(|s| s.strip_suffix(".Changed")) == Some(id)
+        })
     }
 
     /// Looks up a pinned host signal for `vm` and `name` without allocating.
@@ -245,6 +284,7 @@ impl Half {
         capabilities: CapabilitySet,
         options: Arc<serde_json::Value>,
         provenance: Option<String>,
+        server: Option<Arc<str>>,
     ) -> Rc<Half> {
         Rc::new(Half {
             instance_id: NEXT_HALF_INSTANCE.fetch_add(1, Ordering::Relaxed),
@@ -254,6 +294,7 @@ impl Half {
             capabilities: Cell::new(capabilities),
             options: RefCell::new(options),
             provenance: RefCell::new(provenance),
+            server,
             token: Rc::new(()),
             owns_redraw: super::redraw::explicit(tier, id),
             made: RefCell::default(),
@@ -262,6 +303,7 @@ impl Half {
             signals: RefCell::default(),
             signal_mask: Cell::new(0),
             composer_text_vms: RefCell::default(),
+            contract_signal_listeners: RefCell::default(),
             events: RefCell::default(),
             fire: RefCell::default(),
             in_flight_async: RefCell::default(),
@@ -299,6 +341,15 @@ impl Half {
     /// never a user, override, or dev plugin replacing that id).
     pub fn is_builtin(&self, id: &str) -> bool {
         self.tier == crate::plugin_host::Tier::Bundled && &*self.id == id
+    }
+
+    /// Whether this half is either the bundled built-in plugin `id` or an explicit user-trusted
+    /// `plugins-override/<id>` replacement.
+    pub fn is_builtin_or_override(&self, id: &str) -> bool {
+        matches!(
+            self.tier,
+            crate::plugin_host::Tier::Bundled | crate::plugin_host::Tier::Override
+        ) && &*self.id == id
     }
 
     /// Whether this half is permitted to use `cap` (fail-closed default-deny on `User`/`Package`).
@@ -355,6 +406,9 @@ impl Half {
                 *self.contribs.borrow_mut() = contribs;
                 self.signals.borrow_mut().retain(|v, map| *v == vm && !map.is_empty());
                 self.composer_text_vms.borrow_mut().retain(|&v| v == vm);
+                self.contract_signal_listeners
+                    .borrow_mut()
+                    .retain(|(v, _)| *v == vm);
                 self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
@@ -394,6 +448,11 @@ impl Half {
             let mut vms = self.composer_text_vms.borrow_mut();
             vms.clear();
             vms.shrink_to_fit();
+        }
+        {
+            let mut list = self.contract_signal_listeners.borrow_mut();
+            list.clear();
+            list.shrink_to_fit();
         }
         {
             let mut events = self.events.borrow_mut();

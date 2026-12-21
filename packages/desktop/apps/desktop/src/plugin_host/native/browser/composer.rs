@@ -22,8 +22,12 @@ fn focus_composer(s: &mut App, tx: &mut Tx) {
         return;
     }
     s.search.focused = false;
-    s.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-    s.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+    if s.kernel.slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.input.focused) {
+        s.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+    }
+    if s.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| side.focus.is_focused()) {
+        s.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+    }
     super::super::super::blur_fields(s);
     s.composer.focused = true;
     tx.focus("prompt", tx.focus_visible());
@@ -67,7 +71,16 @@ struct ComposerServiceHost {
 }
 
 impl ComposerServiceHost {
+    fn same_origin(&self, app: &App) -> bool {
+        super::super::super::services::origin_matches_app(self.vmx.half.server.as_deref(), app)
+    }
+
+    fn check_origin(&self, what: &str) -> JsResult<()> {
+        super::super::super::services::require_active_server(self.vmx.half.server.as_deref(), what)
+    }
+
     fn attach_new(&self, what: &str, empty: bool, make: impl FnOnce(String) -> Request) -> JsResult<Option<String>> {
+        self.check_origin(what)?;
         if empty {
             return Ok(None);
         }
@@ -91,6 +104,7 @@ impl ComposerServiceHost {
         guard: impl FnOnce(&App) -> bool,
         make: impl FnOnce(String) -> Request,
     ) -> JsResult<bool> {
+        self.check_origin(what)?;
         if id.is_empty() {
             return Ok(false);
         }
@@ -110,6 +124,7 @@ impl ComposerServiceHost {
 
 impl binding::Service for ComposerServiceHost {
     fn insert_pill(&self, _ctx: &mut HostCtx<'_>, id: String, label: String) -> JsResult<()> {
+        self.check_origin("Composer.InsertPill")?;
         edit_composer_later("Composer.InsertPill", true, move |s| {
             if !s.composer.text.is_empty() && !s.composer.text.ends_with(char::is_whitespace) {
                 s.composer.insert(" ");
@@ -121,17 +136,18 @@ impl binding::Service for ComposerServiceHost {
 
     fn active(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Composer);
-        with_app("Composer.Active", |app| Ok(app.has_composer()))
+        with_app("Composer.Active", |app| Ok(self.same_origin(app) && app.has_composer()))
     }
 
     fn directory(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
         cx::read(Dep::Composer);
-        with_app("Composer.Directory", |app| Ok(app.composer_directory().into()))
+        with_app("Composer.Directory", |app| Ok(if self.same_origin(app) { app.composer_directory() } else { String::new() }.into()))
     }
 
     fn model(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::ComposerModel>>> {
         cx::read(Dep::Composer);
         with_app("Composer.Model", |app| {
+            if !self.same_origin(app) { return Ok(None.into()); }
             use crate::pickers::PickerHost as _;
             let sel = app.selection();
             let found = app
@@ -157,16 +173,17 @@ impl binding::Service for ComposerServiceHost {
     fn picker(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<spec::ComposerPicker>> {
         cx::read(Dep::Composer);
         with_app("Composer.Picker", |app| {
-            Ok(app.composer_ext.pickers.open().and_then(|k| spec::ComposerPicker::parse(k.key())))
+            Ok(self.same_origin(app).then(|| app.composer_ext.pickers.open().and_then(|k| spec::ComposerPicker::parse(k.key()))).flatten())
         })
     }
 
     fn text(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
         cx::read(Dep::ComposerText);
-        with_app("Composer.Text", |app| Ok(app.composer.text.clone().into()))
+        with_app("Composer.Text", |app| Ok(if self.same_origin(app) { app.composer.text.clone() } else { String::new() }.into()))
     }
 
     fn set_text(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<()> {
+        self.check_origin("Composer.SetText")?;
         edit_composer_later("Composer.SetText", false, move |s| {
             // Replace via select-all + insert to preserve undo history rather than wiping it.
             let len = s.composer.text.len();
@@ -179,10 +196,12 @@ impl binding::Service for ComposerServiceHost {
     }
 
     fn insert_text(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<()> {
+        self.check_origin("Composer.InsertText")?;
         edit_composer_later("Composer.InsertText", false, move |s| s.composer.insert(&text))
     }
 
     fn focus(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+        self.check_origin("Composer.Focus")?;
         composer_later("Composer.Focus", |s, tx| {
             tx.instant();
             focus_composer(s, tx);
@@ -196,6 +215,7 @@ impl binding::Service for ComposerServiceHost {
         model_id: String,
         variant: Option<String>,
     ) -> JsResult<()> {
+        self.check_origin("Composer.SetModel")?;
         composer_later("Composer.SetModel", move |s, tx| {
             use crate::pickers::{Effort, PickerHost as _};
             if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() == provider_id && m.id() == model_id) {
@@ -223,10 +243,11 @@ impl binding::Service for ComposerServiceHost {
 
     fn quotable(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Composer);
-        with_app("Composer.Quotable", |app| Ok(crate::quote::QuoteHost::quote_session(app).is_some()))
+        with_app("Composer.Quotable", |app| Ok(self.same_origin(app) && crate::quote::QuoteHost::quote_session(app).is_some()))
     }
 
     fn attach_quote(&self, _ctx: &mut HostCtx<'_>, q: spec::ComposerQuoteSpec) -> JsResult<()> {
+        self.check_origin("Composer.AttachQuote")?;
         composer_later("Composer.AttachQuote", move |s, tx| {
             if crate::quote::QuoteHost::quote_session(s).is_none() {
                 return;
@@ -270,7 +291,7 @@ impl binding::Service for ComposerServiceHost {
     ) -> JsResult<()> {
         let kind = opts.and_then(|o| o.kind).unwrap_or(spec::GhostTextKind::Suggestion);
         let text = text.filter(|s| !s.trim().is_empty());
-        let Some(route_key) = cx::with_app(composer_state::current_route_key) else {
+        let Some(route_key) = cx::with_app(|app| self.same_origin(app).then(|| composer_state::current_route_key(app))).flatten() else {
             return Ok(());
         };
         cx::ask(
@@ -287,18 +308,19 @@ impl binding::Service for ComposerServiceHost {
     fn focused(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::ComposerFocus);
         with_app("Composer.Focused", |app| {
-            Ok(composer_editable(app) && rune::Tracked::untracked(&app.composer).focused)
+            Ok(self.same_origin(app) && composer_editable(app) && rune::Tracked::untracked(&app.composer).focused)
         })
     }
 
     fn composing(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::ComposerFocus);
         with_app("Composer.Composing", |app| {
-            Ok(composer_editable(app) && rune::Tracked::untracked(&app.composer).is_composing())
+            Ok(self.same_origin(app) && composer_editable(app) && rune::Tracked::untracked(&app.composer).is_composing())
         })
     }
 
     fn set_variant(&self, _ctx: &mut HostCtx<'_>, variant: Option<String>) -> JsResult<bool> {
+        self.check_origin("Composer.SetVariant")?;
         with_app("Composer.SetVariant", |app| {
             use crate::pickers::{Effort, PickerHost as _};
             if !composer_editable(app) {
@@ -346,7 +368,7 @@ impl binding::Service for ComposerServiceHost {
         cx::read(Dep::Composer);
         cx::read(Dep::Routed);
         with_app("Composer.Delivery", |app| {
-            if !composer_editable(app) {
+            if !self.same_origin(app) || !composer_editable(app) {
                 return Ok(None);
             }
             if app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
@@ -398,6 +420,76 @@ impl binding::Service for ComposerServiceHost {
     fn send_attachment(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
         self.vmx.half.require(spec::Capability::ServerWrite, "Composer.SendAttachment")?;
         self.mutate_attachment("Composer.SendAttachment", id, true, crate::quote::QuoteHost::can_send_comment, |id| Request::ComposerSendAttachment { id })
+    }
+
+    fn is_empty(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(Dep::ComposerEmpty);
+        with_app("Composer.IsEmpty", |app| Ok(!self.same_origin(app) || app.composer_draft_is_empty()))
+    }
+
+    fn agent(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        cx::read(Dep::ComposerAgent);
+        with_app("Composer.Agent", |app| {
+            if !self.same_origin(app) { return Ok(None); }
+            use crate::pickers::PickerHost as _;
+            let a = app.selection().agent;
+            Ok((!a.is_empty()).then_some(a))
+        })
+    }
+
+    fn set_agent(&self, _ctx: &mut HostCtx<'_>, agent: String) -> JsResult<bool> {
+        self.check_origin("Composer.SetAgent")?;
+        let exists = with_app("Composer.SetAgent", |app| {
+            Ok(app.composer_ext.pickers.catalog.agents.iter().any(|a| a == &agent))
+        })?;
+        if !exists {
+            return Ok(false);
+        }
+        composer_later("Composer.SetAgent", move |s, tx| {
+            use crate::pickers::PickerHost as _;
+            tx.instant();
+            let scope = s.picker_scope();
+            let mut selection = s.selection();
+            selection.agent = agent;
+            commit_picker(s, scope, selection);
+        })?;
+        Ok(true)
+    }
+
+    fn selection(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::EditorSelection>> {
+        cx::read(Dep::ComposerSelection);
+        with_app("Composer.Selection", |app| {
+            if !self.same_origin(app) { return Ok(spec::EditorSelection { start: 0, stop: 0 }.into()); }
+            let (s, e) = app.composer.range();
+            let start = crate::plugin_host::editors::utf8_to_utf16(&app.composer.text, s) as i64;
+            let stop = crate::plugin_host::editors::utf8_to_utf16(&app.composer.text, e) as i64;
+            Ok(spec::EditorSelection { start, stop }.into())
+        })
+    }
+
+    fn set_selection(&self, _ctx: &mut HostCtx<'_>, anchor: i64, focus: i64) -> JsResult<bool> {
+        let a = usize::try_from(anchor.max(0)).unwrap_or(usize::MAX);
+        let b = usize::try_from(focus.max(0)).unwrap_or(usize::MAX);
+        self.check_origin("Composer.SetSelection")?;
+        composer_later("Composer.SetSelection", move |s, tx| {
+            let ba = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, a);
+            let bb = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, b);
+            if s.composer.anchor != ba || s.composer.focus != bb {
+                s.composer.set_selection(ba, bb);
+                tx.instant();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
+            }
+        })?;
+        Ok(true)
+    }
+
+    fn reveal_caret(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+        self.check_origin("Composer.RevealCaret")?;
+        composer_later("Composer.RevealCaret", |s, tx| {
+            focus_composer(s, tx);
+            tx.focus("prompt", false);
+            tx.scroll_into_view("prompt");
+        })
     }
 }
 

@@ -130,6 +130,7 @@ pub struct OverlayRegistration<S> {
     pub after_key: Vec<&'static str>,
     pub on_dismiss: Option<OverlayDismissFn<S>>,
     pub on_key: Option<OverlayKeyFn<S>>,
+    pub is_open: Option<EscapePredicateFn<S>>,
     pub render: Option<OverlayRenderFn<S>>,
     pub(super) dismiss_only: bool,
 }
@@ -144,6 +145,7 @@ impl<S> Clone for OverlayRegistration<S> {
             after_key: self.after_key.clone(),
             on_dismiss: self.on_dismiss,
             on_key: self.on_key,
+            is_open: self.is_open,
             render: self.render,
             dismiss_only: self.dismiss_only,
         }
@@ -162,6 +164,7 @@ impl<S> OverlayRegistration<S> {
             after_key: Vec::new(),
             on_dismiss: None,
             on_key: None,
+            is_open: None,
             render: None,
             dismiss_only: false,
         }
@@ -184,6 +187,7 @@ impl<S> OverlayRegistration<S> {
             after_key: Vec::new(),
             on_dismiss,
             on_key,
+            is_open: None,
             render: Some(render),
             dismiss_only: false,
         }
@@ -193,6 +197,17 @@ impl<S> OverlayRegistration<S> {
     pub fn with_render(mut self, layer: OverlayLayer, render: OverlayRenderFn<S>) -> Self {
         self.layer = Some(layer);
         self.render = Some(render);
+        self
+    }
+
+    /// Attaches an optional fast-path predicate checked before [`Self::render`] runs.
+    ///
+    /// When `is_open(state)` returns `false`, [`OverlayDispatcher::render_layer`] and
+    /// [`OverlayDispatcher::render_all`] skip invoking `render` so closed overlays avoid per-frame
+    /// palette or layout lookups. Leave unset when `render` must always run (for example, to
+    /// perform closed-state cleanup).
+    pub fn with_is_open(mut self, is_open: EscapePredicateFn<S>) -> Self {
+        self.is_open = Some(is_open);
         self
     }
 
@@ -240,6 +255,7 @@ impl<S> OverlayRegistration<S> {
 pub(super) struct RenderedEntry<S> {
     pub(super) id: &'static str,
     pub(super) layer: &'static str,
+    pub(super) is_open: Option<EscapePredicateFn<S>>,
     pub(super) render: OverlayRenderFn<S>,
 }
 
@@ -522,6 +538,9 @@ impl<S> OverlayDispatcher<S> {
         };
         let mut out = Vec::new();
         for entry in &table.rendered[range] {
+            if entry.is_open.is_some_and(|open| !open(state)) {
+                continue;
+            }
             out.extend((entry.render)(state, cx));
         }
         out
@@ -539,6 +558,9 @@ impl<S> OverlayDispatcher<S> {
         );
         let mut out = Vec::new();
         for entry in &table.rendered {
+            if entry.is_open.is_some_and(|open| !open(state)) {
+                continue;
+            }
             out.extend((entry.render)(state, cx));
         }
         out

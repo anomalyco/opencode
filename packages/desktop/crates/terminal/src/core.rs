@@ -8,7 +8,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::compress::StepOutcome;
-use crate::ffi::{GHOSTTY_MODE_COLOR_SCHEME_REPORT, GhosttyMode, GhosttySizeReportSize};
+use crate::ffi::{
+    GHOSTTY_MODE_COLOR_SCHEME_REPORT, GHOSTTY_MODE_DECLRMM, GHOSTTY_MODE_DECOM, GhosttyMode,
+    GhosttySizeReportSize,
+};
 use crate::ghostty::encode::{KeyEncoder, MouseEncoder};
 use crate::ghostty::render::RenderScratch;
 use crate::ghostty::{self, CallbackState, OwnedTerminal, TerminalString};
@@ -25,6 +28,14 @@ pub(crate) enum SnapshotDirty {
     Clean,
     /// Terminal output, theme, resize, selection, or search changed since the last snapshot.
     Dirty,
+}
+
+#[derive(Clone, Copy)]
+struct ClearAnchor {
+    cursor_y: u16,
+    rows: u16,
+    keep_from: u16,
+    erase_from: u16,
 }
 
 /// Cached viewport [`HyperlinkView`] matching the linked rows in [`VtCore::last_viewport_rows`]
@@ -71,6 +82,7 @@ pub struct VtCore {
     pub(crate) has_selection: bool,
     pub(crate) snapshot_dirty: SnapshotDirty,
     pub(crate) row_cache: rune_core::HashMap<u128, Arc<TerminalRow>>,
+    pub(crate) row_cache_bytes: usize,
     pub(crate) row_lru: VecDeque<u128>,
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
     /// Reused across snapshots when no linked viewport row moved or changed; shared with the snapshot.
@@ -126,6 +138,7 @@ impl VtCore {
             has_selection: false,
             snapshot_dirty: SnapshotDirty::Dirty,
             row_cache: rune_core::HashMap::default(),
+            row_cache_bytes: 0,
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
             last_hyperlinks: None,
@@ -169,6 +182,7 @@ impl VtCore {
         self.theme = theme;
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
+        self.row_cache_bytes = 0;
         self.row_lru.clear();
         self.last_viewport_rows.clear();
         self.last_hyperlinks = None;
@@ -314,6 +328,7 @@ impl VtCore {
         self.mouse.reset();
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
+        self.row_cache_bytes = 0;
         self.row_lru.clear();
         self.last_viewport_rows.clear();
         self.last_hyperlinks = None;
@@ -330,7 +345,8 @@ impl VtCore {
         self.term.compress_incremental()
     }
 
-    /// Row IDs currently visible in the viewport (used to preserve surviving screen marks on ED 3).
+    /// Row IDs currently visible in the viewport (used to preserve surviving screen marks when
+    /// `clear_screen` falls back to scrollback-only `ED 3`).
     #[cold]
     #[inline(never)]
     fn viewport_row_ids(&mut self) -> Vec<u128> {
@@ -343,24 +359,135 @@ impl VtCore {
         ids
     }
 
-    /// Clears scrollback (`ED 3`), and when on the primary screen resets the high-water byte cap
-    /// back to the current pane size and drops cleared scrollback OSC 133 marks while preserving
-    /// the in-flight prompt and surviving visible screen marks.
-    pub(crate) fn clear_scrollback(&mut self) {
-        let alt_screen = self.term.is_alt_screen();
-        self.feed(b"\x1b[3J");
-        if !alt_screen {
-            let size = self.cb().size;
-            let target = scrollback_max_bytes(self.scrollback_lines, size.columns, size.rows);
-            if target != self.scrollback_max_bytes {
-                self.scrollback_max_bytes = target;
-                self.term.set_scrollback_max_bytes(target);
+    /// Computes `(cursor_y, rows, keep_from, erase_from)` after snapping to the bottom of the
+    /// primary screen: `keep_from` starts at the idle OSC 133 prompt row or the start of the
+    /// cursor's soft-wrapped line (whichever is earlier), and `erase_from` starts after the last
+    /// soft-wrapped continuation row of the cursor's line so editing an earlier wrapped row does
+    /// not erase its continuations.
+    #[cold]
+    #[inline(never)]
+    fn clear_anchor(&mut self) -> Option<ClearAnchor> {
+        let prompt_id = self.marks.idle_prompt_row();
+        let mut frame = self.render.update(&self.term);
+        let meta = frame.meta();
+        if !meta.cursor.viewport_has_value || meta.rows == 0 || meta.cursor.viewport_y >= meta.rows {
+            return None;
+        }
+        let cursor_y = meta.cursor.viewport_y;
+        let mut rows = frame.rows_iter();
+        let mut row_idx = 0u16;
+        let mut prompt_y = None;
+        let mut wrap_start = 0u16;
+        let mut erase_from = cursor_y.saturating_add(1);
+        while row_idx < meta.rows
+            && let Some(mut row) = rows.next_row()
+        {
+            if row_idx <= cursor_y
+                && prompt_y.is_none()
+                && let Some(target_id) = prompt_id
+                && row.id_and_dirty().0 == target_id
+            {
+                prompt_y = Some(row_idx);
             }
-            if !self.marks.is_empty() {
+            let wrapped = row.open_cells().0.wrapped;
+            if row_idx < cursor_y {
+                if !wrapped {
+                    wrap_start = row_idx.saturating_add(1);
+                }
+            } else {
+                if row_idx > cursor_y {
+                    erase_from = row_idx.saturating_add(1);
+                }
+                if !wrapped {
+                    break;
+                }
+            }
+            row_idx = row_idx.saturating_add(1);
+        }
+        let keep_from = prompt_y.map_or(wrap_start, |py| py.min(wrap_start)).min(cursor_y);
+        Some(ClearAnchor {
+            cursor_y,
+            rows: meta.rows,
+            keep_from,
+            erase_from: erase_from.min(meta.rows),
+        })
+    }
+
+    /// Clears the visible primary screen (moving the active prompt or soft-wrapped cursor line to
+    /// the top so shells keep their prompt and cursor column) and all scrollback (`ED 3`), resets
+    /// the high-water scrollback byte cap back to the current pane size, and drops cleared OSC 133
+    /// command marks. No-op on the alternate screen so full-screen programs remain intact.
+    ///
+    /// Falls back to scrollback-only `ED 3` when `DECOM` (`?6`) or `DECLRMM` (`?69`) is active.
+    /// Pinned `libghostty-vt` v1.4.0 does not expose `DECSTBM` top/bottom margins, the saved
+    /// cursor slot, SGR style, a `pending_wrap` setter, or VT parser ground-state inspection via
+    /// `ghostty_terminal_get`: when shifting or erasing rows, `DECSC`/`DECRC` overwrites any
+    /// app-saved cursor, a trailing `CUU` clears `pending_wrap` (preserved by `DECRC` when
+    /// `keep_from == 0`), and a custom `DECSTBM` region with `DECOM`/`DECLRMM` off is not
+    /// reset (since `CSI r` would jump the cursor to `(1, 1)` and discard the region).
+    pub(crate) fn clear_screen(&mut self) {
+        use std::fmt::Write as _;
+
+        if self.term.is_alt_screen() {
+            return;
+        }
+        if self.has_selection {
+            self.select(crate::types::SelectionOp::Clear);
+        }
+        self.term.scroll_viewport(ScrollOp::Bottom);
+        let margin_mode = self.term.mode_enabled(GHOSTTY_MODE_DECOM)
+            || self.term.mode_enabled(GHOSTTY_MODE_DECLRMM);
+        let mut cleared_viewport = false;
+        let mut seq = String::with_capacity(48);
+        if !margin_mode && let Some(anchor) = self.clear_anchor() {
+            let erase_below = anchor.erase_from < anchor.rows;
+            // Skip DECSC/DECRC entirely when already at row 0 with nothing below to erase so an
+            // app's saved cursor and pending-wrap state stay untouched.
+            if anchor.keep_from > 0 || erase_below {
+                cleared_viewport = true;
+                // Save cursor and SGR (`DECSC`), reset SGR so `SU` and `ED 0` fill with the
+                // default background, shift `keep_from..` to row 0, erase strictly below the
+                // cursor's wrapped line (keeping text right of the cursor and wrapped
+                // continuations), then restore cursor and SGR (`DECRC`) and move up by the
+                // number of scrolled rows.
+                seq.push_str("\x1b7\x1b[m");
+                if anchor.keep_from > 0 {
+                    write!(&mut seq, "\x1b[{}S", anchor.keep_from).ok();
+                }
+                if erase_below {
+                    if anchor.keep_from > 0 {
+                        write!(&mut seq, "\x1b[{}A", anchor.keep_from).ok();
+                    }
+                    let step_down = anchor.erase_from.saturating_sub(anchor.cursor_y);
+                    write!(&mut seq, "\x1b[{step_down}B\x1b[1G\x1b[0J").ok();
+                }
+                seq.push_str("\x1b8");
+                if anchor.keep_from > 0 {
+                    write!(&mut seq, "\x1b[{}A", anchor.keep_from).ok();
+                }
+            }
+        }
+        seq.push_str("\x1b[3J");
+        // Feed via `feed_vt` to bypass the desktop OSC 133 scanner, not `libghostty-vt`'s active
+        // VT parser (same as the prior `ED 3` clear): a split PTY escape sequence arriving
+        // concurrently during active streaming output can still be interrupted by the injected ESC.
+        self.written = self.written.saturating_add(seq.len() as u64);
+        self.feed_vt(seq.as_bytes());
+        let size = self.cb().size;
+        let target = scrollback_max_bytes(self.scrollback_lines, size.columns, size.rows);
+        if target != self.scrollback_max_bytes {
+            self.scrollback_max_bytes = target;
+            self.term.set_scrollback_max_bytes(target);
+        }
+        if !self.marks.is_empty() {
+            if cleared_viewport {
+                self.marks.clear_history(&[]);
+            } else {
                 let visible_ids = self.viewport_row_ids();
                 self.marks.clear_history(&visible_ids);
             }
         }
+        self.last_viewport_rows.clear();
         self.trim_row_cache();
     }
 
@@ -386,6 +513,7 @@ impl VtCore {
         if !self.row_cache.is_empty() || self.row_cache.capacity() > 0 {
             self.row_cache.clear();
             self.row_cache.shrink_to(0);
+            self.row_cache_bytes = 0;
         }
         if !self.row_lru.is_empty() || self.row_lru.capacity() > 0 {
             self.row_lru.clear();
@@ -458,12 +586,15 @@ impl VtCore {
             )
             .saturating_add(self.text_scratch.capacity())
             .saturating_add(self.grapheme_overflow.capacity());
-        for row in self.row_cache.values() {
-            if !self.last_viewport_rows.iter().any(|v| Arc::ptr_eq(v, row)) {
-                total = total.saturating_add(row.estimated_bytes());
-            }
-        }
-        total
+        debug_assert_eq!(
+            self.row_cache_bytes,
+            self.row_cache
+                .values()
+                .map(|r| r.estimated_bytes())
+                .fold(0, usize::saturating_add),
+        );
+        let shared = shared_row_bytes(&self.row_cache, &self.last_viewport_rows);
+        total.saturating_add(self.row_cache_bytes.saturating_sub(shared))
     }
 
     pub fn scroll(&mut self, op: ScrollOp) {
@@ -483,4 +614,45 @@ impl VtCore {
     pub(crate) fn reset_mouse(&mut self) {
         self.mouse.reset();
     }
+}
+
+fn shared_row_bytes(
+    map: &rune_core::HashMap<u128, Arc<TerminalRow>>,
+    rows: &[Arc<TerminalRow>],
+) -> usize {
+    if map.is_empty() || rows.is_empty() {
+        return 0;
+    }
+    let mut shared = 0usize;
+    let mut first: Option<u128> = None;
+    let mut seen: Option<rune_core::HashMap<u128, ()>> = None;
+    for row in rows {
+        let Some(cached) = map.get(&row.id) else {
+            continue;
+        };
+        if !Arc::ptr_eq(cached, row) {
+            continue;
+        }
+        let fresh = if let Some(set) = seen.as_mut() {
+            set.insert(row.id, ()).is_none()
+        } else if let Some(prev) = first {
+            if prev == row.id {
+                false
+            } else {
+                let mut set: rune_core::HashMap<u128, ()> = rune_core::HashMap::default();
+                set.reserve(rows.len());
+                set.insert(prev, ());
+                set.insert(row.id, ());
+                seen = Some(set);
+                true
+            }
+        } else {
+            first = Some(row.id);
+            true
+        };
+        if fresh {
+            shared = shared.saturating_add(cached.estimated_bytes());
+        }
+    }
+    shared
 }

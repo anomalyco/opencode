@@ -3,7 +3,7 @@
 # Uses the `dev-fast` profile (`debug = 0` on workspace crates, 64 codegen units, `rune` at `-O2`),
 # skips optional stories and the office feature crate via `--no-default-features --features knobs`,
 # externalizes non-English locales via `OPENCODE_RUNE_BUNDLE_I18N=1` (~8 MiB less `.rodata` per
-# relink while keeping all 63 locales available at runtime), and enables plugin hot reload.
+# relink while keeping all locales available at runtime), and enables plugin hot reload.
 #
 # Usage:
 #   scripts/dev-fast.sh [app args...]
@@ -21,6 +21,12 @@ export OPENCODE_RUNE_BUNDLE_I18N="${OPENCODE_RUNE_BUNDLE_I18N:-1}"
 FEATURES="knobs"
 if [ "${OPENCODE_DEV_OFFICE:-0}" = "1" ]; then
   FEATURES="knobs,office"
+fi
+# Keep build-time plugin embedding available when an env override requires it (matches dev.sh).
+if [ "${OPENCODE_RUNE_EMBED_PLUGINS:-}" = "1" ] \
+  || [ "${OPENCODE_RUNE_PACKAGED:-}" = "1" ] \
+  || [ "${OPENCODE_RUNE_BUILD_CHANNEL:-local}" != "local" ]; then
+  FEATURES="${FEATURES},embed-plugins"
 fi
 
 CARGO_ARGS=(run --profile dev-fast -p opencode-desktop --no-default-features --features "$FEATURES")

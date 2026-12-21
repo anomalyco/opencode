@@ -11,7 +11,9 @@
 //! at rest costs the app's thread nothing.
 //!
 //! Each process's life is one explicit machine ([`Life`]) behind one lock that the app's thread
-//! (a kill), the timeout thread and the supervisor's threads (start, exit) all step.
+//! (a kill), the shared lazy timeout thread and the supervisor's threads (start, exit) all step.
+//! Lock order is strictly `stdin -> life`, and the process-wide timeout wheel lock is never nested
+//! with either.
 // Windows job objects and process handles; each block says what it relies on.
 #![allow(unsafe_code)]
 
@@ -21,7 +23,7 @@ mod worker;
 use std::ops::ControlFlow;
 use std::process::Child;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// Maximum buffered stdout/stderr output retained per `RunAsync`, `StderrFile`, or `Procs` inbox
@@ -94,6 +96,7 @@ pub struct Spec {
 pub enum Encoding {
     Utf8,
     Utf16Le,
+    Bytes,
 }
 
 /// Why a process that ended was stopped, when it was.
@@ -158,16 +161,34 @@ impl Life {
     }
 }
 
+/// Unique entry key in the shared timeout wheel (`seq` keeps equal deadlines distinct).
+type TimeoutKey = (rune::time::Instant, u64);
+
+struct CtlState {
+    life: Life,
+    timeout: Option<TimeoutKey>,
+}
+
 /// What the supervisor's threads and the app's thread share about one process.
 struct Ctl {
-    life: Mutex<Life>,
-    done: Condvar,
+    life: Mutex<CtlState>,
     stdin: Mutex<Option<Sender<Vec<u8>>>>,
 }
 
 impl Default for Ctl {
     fn default() -> Ctl {
-        Ctl { life: Mutex::new(Life::Queued), done: Condvar::new(), stdin: Mutex::new(None) }
+        Ctl {
+            life: Mutex::new(CtlState { life: Life::Queued, timeout: None }),
+            stdin: Mutex::new(None),
+        }
+    }
+}
+
+impl Drop for Ctl {
+    fn drop(&mut self) {
+        if let Some(key) = self.life.get_mut().unwrap_or_else(PoisonError::into_inner).timeout.take() {
+            timeout::cancel(key);
+        }
     }
 }
 
@@ -212,7 +233,7 @@ impl Control {
 
     /// It hasn't exited (queued counts: it will run).
     pub fn running(&self) -> bool {
-        self.0.life.lock().is_ok_and(|l| l.running())
+        self.0.life.lock().is_ok_and(|s| s.life.running())
     }
 
     /// Why it was stopped, once a kill or its timeout stopped it.
@@ -224,6 +245,7 @@ impl Control {
 /// What a process sends its sink.
 pub enum Event {
     Output { stream: u8, text: String },
+    OutputBytes { stream: u8, bytes: Vec<u8> },
     Exit { code: Option<i64>, error: String },
 }
 
@@ -352,65 +374,265 @@ pub fn warm() {
 }
 
 impl Ctl {
-    /// Steps the process's life, kills it under the lock when the step asks, and notifies any
-    /// waiting timeout thread immediately when the process stops or exits.
+    /// Steps the process's life, kills it under the lock when the step asks, and cancels any
+    /// scheduled timeout once the process stops or exits.
     fn step(&self, event: LifeEvent) {
-        let notify = {
-            let Ok(mut life) = self.life.lock() else { return };
-            let (next, effect) = std::mem::replace(&mut *life, Life::Queued).step(event);
+        self.step_inner(event, None);
+    }
+
+    /// Applies an expired entry already popped from the shared timeout wheel without re-locking it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn expire(&self, key: TimeoutKey) {
+        self.step_inner(LifeEvent::Stop(End::TimedOut), Some(key));
+    }
+
+    fn step_inner(&self, event: LifeEvent, fired: Option<TimeoutKey>) {
+        let cancel_key = {
+            let Ok(mut state) = self.life.lock() else { return };
+            let (next, effect) = std::mem::replace(&mut state.life, Life::Queued).step(event);
             let finished = !next.active();
-            *life = next;
+            state.life = next;
+            let taken = if finished { state.timeout.take() } else { None };
             if let Some(LifeEffect::Terminate(k)) = effect {
                 k.kill();
             }
-            finished
+            taken.filter(|k| fired != Some(*k))
         };
-        if notify {
-            self.done.notify_all();
+        if let Some(key) = cancel_key {
+            timeout::cancel(key);
         }
     }
 
     pub(super) fn is_active(&self) -> bool {
-        self.life.lock().is_ok_and(|l| l.active())
+        self.life.lock().is_ok_and(|s| s.life.active())
     }
 
-    /// Waits up to `after` until the process exits or is stopped; if it is still active when the
-    /// deadline expires, stops it with [`End::TimedOut`]. Wakes immediately on `LifeEvent::Exited`
-    /// or `LifeEvent::Stop` so timeout threads exit without sleeping out the full timeout.
-    pub(super) fn wait_timeout(&self, after: Duration) {
-        let deadline = rune::time::Instant::now() + after;
-        let Ok(mut life) = self.life.lock() else { return };
-        while life.active() {
-            let now = rune::time::Instant::now();
-            let rem = deadline.saturating_duration_since(now);
-            if rem.is_zero() {
-                break;
-            }
-            let Ok((guard, wait_res)) =
-                self.done.wait_timeout_while(life, rem, |l| l.active())
-            else {
-                return;
-            };
-            life = guard;
-            if wait_res.timed_out() {
-                break;
-            }
+    /// Schedules a timeout on the shared lazy wheel so the process stops with [`End::TimedOut`] if
+    /// still active after `after`. Zero-duration timeouts fire immediately; `Instant` overflow
+    /// leaves the process un-timed instead of panicking.
+    pub(super) fn arm_timeout(self: &Arc<Self>, after: Duration) {
+        if after.is_zero() {
+            self.step(LifeEvent::Stop(End::TimedOut));
+            return;
         }
-        if life.active() {
-            let (next, effect) =
-                std::mem::replace(&mut *life, Life::Queued).step(LifeEvent::Stop(End::TimedOut));
-            *life = next;
-            if let Some(LifeEffect::Terminate(k)) = effect {
-                k.kill();
-            }
-            drop(life);
-            self.done.notify_all();
+        let Some(deadline) = rune::time::Instant::now().checked_add(after) else {
+            return;
+        };
+        if !self.is_active() {
+            return;
+        }
+        let Some(key) = timeout::schedule(deadline, Arc::downgrade(self)) else {
+            return;
+        };
+        let (keep, prev) = match self.life.lock() {
+            Ok(mut state) if state.life.active() => (true, state.timeout.replace(key)),
+            _ => (false, None),
+        };
+        if let Some(old) = prev {
+            timeout::cancel(old);
+        }
+        if !keep {
+            timeout::cancel(key);
         }
     }
 
     fn end(&self) -> Option<End> {
-        self.life.lock().ok().and_then(|l| l.end())
+        self.life.lock().ok().and_then(|s| s.life.end())
     }
+}
+
+/// Process-wide lazy `Condvar`-parked timeout wheel (`0` OS threads at boot; retires back to `0`
+/// threads after [`IDLE_EXIT`] with no armed deadlines).
+#[cfg(not(target_arch = "wasm32"))]
+mod timeout {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
+    use std::time::Duration;
+
+    use rune::time::Instant;
+
+    use super::{Ctl, TimeoutKey};
+
+    /// Idle lifetime after which the single timer thread exits back to `0` OS threads.
+    const IDLE_EXIT: Duration = Duration::from_secs(30);
+
+    /// Shrink the reused expiry scratch buffer after a large simultaneous timeout burst.
+    const EXPIRED_SHRINK_THRESHOLD: usize = 64;
+    const EXPIRED_SHRINK_TARGET: usize = 16;
+
+    struct WheelState {
+        entries: BTreeMap<TimeoutKey, Weak<Ctl>>,
+        next_seq: u64,
+        running: bool,
+    }
+
+    struct TimeoutWheel {
+        state: Mutex<WheelState>,
+        cv: Condvar,
+    }
+
+    impl TimeoutWheel {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(WheelState {
+                    entries: BTreeMap::new(),
+                    next_seq: 0,
+                    running: false,
+                }),
+                cv: Condvar::new(),
+            }
+        }
+    }
+
+    static WHEEL: OnceLock<TimeoutWheel> = OnceLock::new();
+
+    /// Clears `running` on unexpected unwind so a panic cannot wedge the wheel with no live thread.
+    struct WorkerRunningGuard {
+        wheel: &'static TimeoutWheel,
+        armed: bool,
+    }
+
+    impl Drop for WorkerRunningGuard {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            let mut state = self.wheel.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.running = false;
+        }
+    }
+
+    pub(super) fn schedule(deadline: Instant, ctl: Weak<Ctl>) -> Option<TimeoutKey> {
+        let w = WHEEL.get_or_init(TimeoutWheel::new);
+        let (key, spawn, notify) = {
+            let mut state = w.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let key = (deadline, state.next_seq);
+            state.next_seq = state.next_seq.wrapping_add(1);
+            state.entries.insert(key, ctl);
+            if !state.running {
+                state.running = true;
+                (key, true, false)
+            } else {
+                let earliest = state.entries.keys().next() == Some(&key);
+                (key, false, earliest)
+            }
+        };
+        if spawn {
+            if std::thread::Builder::new()
+                .name("plugin-process-timeout".into())
+                .spawn(move || run(w))
+                .is_err()
+            {
+                let stranded = {
+                    let mut state = w.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.running = false;
+                    std::mem::take(&mut state.entries)
+                };
+                drop(stranded);
+                return None;
+            }
+            return Some(key);
+        }
+        if notify {
+            w.cv.notify_one();
+        }
+        Some(key)
+    }
+
+    pub(super) fn cancel(key: TimeoutKey) {
+        let Some(w) = WHEEL.get() else {
+            return;
+        };
+        let (removed, notify) = {
+            let mut state = w.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let was_earliest = state.entries.keys().next() == Some(&key);
+            let removed = state.entries.remove(&key);
+            let notify = removed.is_some() && (was_earliest || state.entries.is_empty());
+            (removed, notify)
+        };
+        drop(removed);
+        if notify {
+            w.cv.notify_one();
+        }
+    }
+
+    fn run(w: &'static TimeoutWheel) {
+        // Declared before `expired` and `state` so reverse-order unwind drops the lock and any
+        // upgraded `Arc<Ctl>` before `WorkerRunningGuard` re-acquires `w.state`.
+        let mut running = WorkerRunningGuard { wheel: w, armed: true };
+        let mut expired: Vec<(TimeoutKey, Arc<Ctl>)> = Vec::new();
+        let mut idle_deadline: Option<Instant> = None;
+        let mut state = w.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let now = Instant::now();
+            while state
+                .entries
+                .first_key_value()
+                .is_some_and(|(key, weak)| weak.strong_count() == 0 || key.0 <= now)
+            {
+                if let Some((popped_key, popped_weak)) = state.entries.pop_first()
+                    && popped_key.0 <= now
+                    && let Some(ctl) = popped_weak.upgrade()
+                {
+                    expired.push((popped_key, ctl));
+                }
+            }
+            if !expired.is_empty() {
+                idle_deadline = None;
+                drop(state);
+                for (key, ctl) in expired.drain(..) {
+                    ctl.expire(key);
+                }
+                if expired.capacity() > EXPIRED_SHRINK_THRESHOLD {
+                    expired.shrink_to(EXPIRED_SHRINK_TARGET);
+                }
+                state = w.state.lock().unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            if let Some(&(next_deadline, _)) = state.entries.keys().next() {
+                idle_deadline = None;
+                let wait = next_deadline.saturating_duration_since(now);
+                let (guard, _) =
+                    w.cv.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner);
+                state = guard;
+                continue;
+            }
+            let rem = match idle_deadline {
+                Some(exit_at) => exit_at.saturating_duration_since(now),
+                None => match now.checked_add(IDLE_EXIT) {
+                    Some(exit_at) => {
+                        idle_deadline = Some(exit_at);
+                        IDLE_EXIT
+                    }
+                    None => Duration::ZERO,
+                },
+            };
+            if rem.is_zero() {
+                state.running = false;
+                running.armed = false;
+                drop(state);
+                return;
+            }
+            let (guard, _) =
+                w.cv.wait_timeout(state, rem).unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod timeout {
+    use std::sync::Weak;
+
+    use rune::time::Instant;
+
+    use super::{Ctl, TimeoutKey};
+
+    pub(super) fn schedule(_deadline: Instant, _ctl: Weak<Ctl>) -> Option<TimeoutKey> {
+        None
+    }
+
+    pub(super) fn cancel(_key: TimeoutKey) {}
 }
 
 /// Kills a process the waiter thread owns.

@@ -95,10 +95,6 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         s.settings.model_roles = Some(true);
         on(s, Page::Roles);
     }),
-    ("settings-secrets", |s| {
-        crate::session::meta::flags::set_fixture(s, None, "env_secrets", true);
-        on(s, Page::Secrets);
-    }),
     ("settings-extensions", |s| on(s, Page::Extensions)),
     // Extensions > Plugins matching official `app-dialog-settings--plugins` story (#64511).
     ("settings-extensions-plugins", |s| {
@@ -130,7 +126,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-new-session-directory", |s| {
         on(s, Page::General);
         s.settings.start_in = crate::settings::StartIn::Directory;
-        crate::start_location::answered(s, "/home/me".into());
+        crate::start_location::seed_for_story(s, "/home/me".into());
     }),
     ("settings-appearance", |s| on(s, Page::Appearance)),
     // Appearance with Renderer changed to CPU (shows the inline "Restart to apply" button).

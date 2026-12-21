@@ -3,7 +3,7 @@
 use opencode_code_view::KeyMatch;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::popup::Menu;
 use rune::{DragItem, El, KeyEvent, PopupAnchor, Tx};
 use rune_kit::diff::FileStatus;
@@ -18,11 +18,11 @@ pub struct FilesKeyMatch;
 
 impl KeyMatch for FilesKeyMatch {
     fn is_find(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::Find.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::Find.matches_tx(ev, tx)
     }
 
     fn is_copy_selection(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::CopySelection.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::CopySelection.matches_tx(ev, tx)
     }
 }
 
@@ -360,6 +360,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// (wide Files tab with its sidebar open or `file:open` launcher, or narrow Files tree view).
     fn files_tree_shown_session(&self) -> Option<String> {
         None
+    }
+    /// Returns whether `sid`'s workspace file tree is currently visible on screen (built-in Files
+    /// panel or any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_for(&self, sid: &str) -> bool {
+        self.files_tree_shown_session().as_deref() == Some(sid)
+    }
+    /// Appends every distinct session ID whose workspace file tree is currently visible on screen
+    /// (built-in Files panel and any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_sessions(&self, out: &mut Vec<String>) {
+        if let Some(sid) = self.files_tree_shown_session() {
+            out.push(sid);
+        }
     }
     /// Returns `(opened_tab_ids, active_tab_id)` of concrete `file:` tabs (excluding `file:open`)
     /// in session `sid`'s side panel strip, for the narrow Files view.

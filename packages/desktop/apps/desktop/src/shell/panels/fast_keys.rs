@@ -428,7 +428,7 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u32) -> WatchedFa
             (0, 0)
         },
         sessions: sessions_watched_stamp(app, signal_mask),
-        projects: if watch_sessions { tracked_stamp(&app.projects) } else { (0, 0) },
+        projects: if watch_sessions { crate::session_cost::projects_structural_version(app) } else { (0, 0) },
         running: if signal_mask & (WATCH_SESSIONS | WATCH_TIMELINE) != 0 {
             tracked_stamp(&app.running)
         } else {
@@ -603,7 +603,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
     }
     if mask & WATCH_SESSIONS != 0 {
         (
-            tracked_stamp(&app.projects),
+            crate::session_cost::projects_structural_version(app),
             tracked_stamp(&app.context_windows),
             tracked_stamp(&app.requests),
             tracked_stamp(&app.pending),

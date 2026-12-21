@@ -1,87 +1,95 @@
 //! Plugin startup and parallel async readiness (`stores::load`, `psbc_web::ensure_loaded`, and the
 //! lazy `psychoscript` Wasm chunk), split from `lifecycle.rs` to stay below the 800-line cap.
+//!
+//! All startup orchestration runs behind [`PluginLifecycleHost`] / [`PluginLifecycleVmHost`]; only
+//! the three 1-line `engine::PsychoscriptEngine` function-pointer forwarders at the bottom accept
+//! concrete `App`.
 
-use rune_psychoscript::{ErrorKind, Script};
+#![forbid(unsafe_code)]
 
-use super::super::{app_half, dormant, engine, plugin, poll_state, precompile, sources, vm};
-use super::{drive, reap, restart_later, sync};
+use std::sync::Arc;
+
+use opencode_plugin_runtime::machines::LifeEvent;
+use opencode_plugin_runtime::sources::{Found, Origin};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::Tx;
+use rune_psychoscript::{Compiled, Sources};
+use serde_json::{Map, Value};
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::host::{PluginLifeKind, RoAction as R};
+use super::host::{
+    AppHalfEnsure, FindPlugin, HostAction as A, HostBoolAction as B, HostQuery as Q,
+    PluginLifecycleHost, PluginLifecycleVmHost, StartInputs, VmOptU64, VmQuery as VQ,
+    VmRoAction as VR,
+};
+use super::{drive_host, reap, restart_later, sync};
 use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Origin, bump, cx, services, stores};
 
 /// [`LifeEffect::Start`]: plugin `i`'s stores, `.psbcpack` (on `wasm32`), lazy `psychoscript`
 /// engine chunk, app half, and window half; then `Started` or `StartFailed`.
-pub(super) fn start(app: &mut App, i: usize) {
+pub(super) fn start(host: &mut dyn PluginLifecycleHost, i: usize) {
     // Its first read has its saved value: its values come into memory first.
-    let needs_store = !app.plugins.list[i].manifest.stores.is_empty()
-        && !stores::answers_for(&app.plugins.list[i].manifest.id);
+    let needs_store = host.plugin_summary(i).is_some_and(|s| s.has_stores)
+        && !host.query(Q::StoreAnswersForAt(i));
     #[cfg(target_arch = "wasm32")]
     {
-        let needs_pack = super::super::psbc_web::needs_pack(app, i);
-        let ready_engine = engine::ensure_ready(app, None);
-        if needs_store || needs_pack || ready_engine.is_none() {
-            let id = app.plugins.list[i].manifest.id.clone();
-            let activation_gen = super::super::psbc_web::begin_load(app, &id);
-            if ready_engine.is_none() {
-                engine::request_load(app, None);
+        let needs_pack = host.query(Q::NeedsPsbcPackAt(i));
+        let engine_ready = host.run_bool(B::EnsureEngineReady);
+        if needs_store || needs_pack || !engine_ready {
+            let id = host.plugin_id(i).to_owned();
+            let activation_gen = host.begin_psbc_load(&id);
+            if !engine_ready {
+                host.run(A::RequestEngineLoad);
             }
             if needs_store {
-                let sid = id.clone();
-                stores::load(app, vec![id.clone()], false, move |app, tx| {
-                    super::super::psbc_web::on_async_ready(app, &sid, activation_gen, None, tx);
-                });
+                host.load_store_wasm_async(id.clone(), activation_gen);
             }
             if needs_pack {
-                let (pid, deliver) = (id.clone(), app.deliverer());
-                let _ = super::super::psbc_web::ensure_loaded(&id, move |res| {
-                    deliver(Box::new(move |app, tx| {
-                        super::super::psbc_web::on_async_ready(
-                            app,
-                            &pid,
-                            activation_gen,
-                            res.err(),
-                            tx,
-                        );
-                    }));
-                });
+                host.ensure_psbc_loaded_async(id, activation_gen);
             }
             return;
         }
-        if let Some(eng) = ready_engine {
-            (eng.start_loaded)(app, i);
+        host.run(A::StartLoadedIfReady(i));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if needs_store {
+            let id = host.plugin_id(i).to_owned();
+            host.load_store_native_async(id);
+            return;
         }
+        host.run(A::EnsureEngineAndStartLoaded { index: i, tx: None });
+    }
+}
+
+/// Resumes native plugin startup once `stores::load` (and any overlapped off-thread precompile or
+/// its bounded wait timeout) has settled for plugin `id`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
+    let Some(i) = host.find_plugin_by(FindPlugin::Id(id)) else {
+        return;
+    };
+    let Some(summary) = host.plugin_summary(i) else {
+        return;
+    };
+    if !matches!(summary.life, PluginLifeKind::Loading) {
         return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if needs_store {
-        let id = app.plugins.list[i].manifest.id.clone();
-        stores::load(app, vec![id.clone()], false, move |app, tx| {
-            if let Some(i) = app.plugins.find(&id).filter(|&i| matches!(app.plugins.list[i].life, Life::Loading)) {
-                if app.plugins.disabled.contains(&id) || sync::has_pending_teardown(&id) {
-                    app.plugins.list[i].life = Life::Disabled;
-                    crate::plugin_host::contrib::bump();
-                    bump();
-                    poll_state::mark_dirty(app);
-                    if id == crate::surfaces::browser::PLUGIN {
-                        crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-                    }
-                } else if !app.plugins.list[i].trust.allows() {
-                    app.plugins.list[i].life = Life::AwaitingTrust;
-                    crate::plugin_host::contrib::bump();
-                    bump();
-                    poll_state::mark_dirty(app);
-                } else if let Some(eng) = engine::ensure_ready(app, Some(tx)) {
-                    (eng.start_loaded)(app, i);
-                }
-                rune::Tracked::touch(&app.plugins);
-                tx.instant();
-            }
-        });
-        return;
+    if host.query(Q::IsDisabled(id)) || sync::has_pending_teardown(id) {
+        host.run(A::SetLifeDisabled(i));
+        host.run_ro(R::ClearPrecompile(id));
+        host.run(A::MarkLifecycleDirty);
+        host.run(A::NotifyBrowserPluginChanged(id));
+    } else if !summary.trust_allows {
+        host.run(A::SetLifeAwaitingTrust(i));
+        host.run_ro(R::ClearPrecompile(id));
+        host.run(A::MarkLifecycleDirty);
+    } else {
+        host.run(A::EnsureEngineAndStartLoaded { index: i, tx: Some(tx) });
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(eng) = engine::ensure_ready(app, None) {
-        (eng.start_loaded)(app, i);
-    }
+    host.run_ro(R::TouchPlugins);
+    tx.instant();
 }
 
 /// Folder name passed to `Sources::folder` for stack traces (disk directory name or plugin id).
@@ -92,180 +100,174 @@ pub(in crate::plugin_host::runtime) fn plugin_folder(origin: &Origin, id: &str) 
         .map_or_else(|| id.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Compiles `sources`, reusing `prev` when present and decoding `.psbc` lazily for embedded plugins.
+/// Compiles `sources` lazily (entry module immediately, secondary modules on first `require()`),
+/// reusing unchanged compiled or lazy module slots from `prev` when present.
 pub(in crate::plugin_host::runtime) fn compile_sources(
-    sources: &rune_psychoscript::Sources,
-    embedded: bool,
-    prev: Option<&rune_psychoscript::Compiled>,
-) -> Option<rune_psychoscript::Compiled> {
-    match (embedded, prev) {
-        (true, Some(p)) => sources.compile_lazy_from(p).ok(),
-        (true, None) => sources.compile_lazy().ok(),
-        (false, Some(p)) => sources.compile_from(p).ok(),
-        (false, None) => sources.compile().ok(),
+    sources: &Sources,
+    _embedded: bool,
+    prev: Option<&Compiled>,
+) -> Option<Compiled> {
+    match prev {
+        Some(p) => sources.compile_lazy_from(p).ok(),
+        None => sources.compile_lazy().ok(),
     }
 }
 
 /// The first piece of a dormant built-in's start in idle time (`dormant::poll`): its app half,
 /// when it has one that doesn't run yet and its values are in memory. True when it started it.
-pub(in crate::plugin_host::runtime) fn start_app_half(app: &mut App, id: &str) -> bool {
-    let Some(eng) = engine::ensure_ready(app, None) else { return false };
-    (eng.start_app_half)(app, id)
+pub(in crate::plugin_host::runtime) fn start_app_half(
+    host: &mut dyn PluginLifecycleHost,
+    id: &str,
+) -> bool {
+    host.run_bool(B::StartAppHalfEngine(id))
 }
 
-pub(in crate::plugin_host::runtime) fn start_app_half_impl(app: &mut App, id: &str) -> bool {
-    let Some(i) = app.plugins.find(id) else { return false };
-    let p = &app.plugins.list[i];
-    if !p.life.listed()
-        || !opencode_plugin_runtime::boot::runs_here(&p.manifest, services::app::channel())
-    {
+fn start_app_half_host(host: &mut dyn PluginLifecycleVmHost, id: &str) -> bool {
+    let Some(i) = host.find_plugin_by(FindPlugin::Id(id)) else {
+        return false;
+    };
+    if !host.vm_query(VQ::CanStartAppHalf(i)) {
         return false;
     }
-    let Some(entry) = p.manifest.app.clone() else { return false };
+    let Some(entry) = host.plugin_app_entry(i) else {
+        return false;
+    };
     #[cfg(target_arch = "wasm32")]
-    if super::super::psbc_web::needs_pack(app, i) {
+    if host.query(Q::NeedsPsbcPackAt(i)) {
         return false;
     }
-    if app_half::runs(id) || !stores::answers_for(id) {
+    if host.query(Q::AppHalfRuns(id)) || !host.query(Q::StoreAnswersFor(id)) {
         return false;
     }
-    super::super::first_screen::migrate_pairing_keep_screen_active(app, id);
-    let precompiled = p.precompiled.as_ref().and_then(engine::clone_compiled);
-    let (manifest, origin, tier, opts, prov) = (
-        p.manifest.clone(),
-        p.origin.clone(),
-        p.tier,
-        p.half.options.borrow().clone(),
-        p.half.provenance.borrow().clone(),
-    );
-    let (catalogs, sources, compiled) =
-        precompile::resolve_app_half(app, id, &origin, precompiled, &entry);
-    app_half::ensure(app, tier, &manifest, catalogs, &origin, sources, compiled, opts, prov);
+    super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), id);
+    let StartInputs { manifest, origin, tier, precompiled, options, provenance, server } =
+        host.clone_start_inputs(i, false);
+    let (catalogs, sources, compiled) = host.resolve_app_half(id, &origin, precompiled, &entry);
+    host.ensure_app_half(AppHalfEnsure {
+        tier,
+        manifest: &manifest,
+        catalogs,
+        origin: &origin,
+        sources,
+        compiled,
+        options,
+        provenance,
+        server,
+    });
     true
 }
 
 /// Both first-frame boot and the last macOS window can start a plugin before its window half.
-pub(in crate::plugin_host::runtime) fn start_deferred_app_half_impl(
-    app: &App,
-    found: &sources::Found,
-    entry: &str,
-) {
+fn start_deferred_app_half_host(host: &dyn PluginLifecycleVmHost, found: &Found, entry: &str) {
     let catalogs = found.origin.own_catalogs();
     let folder = plugin_folder(&found.origin, &found.manifest.id);
-    let sources = precompile::origin_scripts(&found.manifest.id, &found.origin, &folder, entry);
-    let opts = std::sync::Arc::new(
-        found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())),
-    );
-    app_half::ensure(
-        app,
-        found.tier,
-        &found.manifest,
+    let sources = host.origin_scripts(&found.manifest.id, &found.origin, &folder, entry);
+    let options = Arc::new(found.options.clone().unwrap_or_else(|| Value::Object(Map::new())));
+    host.ensure_app_half(AppHalfEnsure {
+        tier: found.tier,
+        manifest: &found.manifest,
         catalogs,
-        &found.origin,
+        origin: &found.origin,
         sources,
-        None,
-        opts,
-        found.provenance.clone(),
-    );
+        compiled: None,
+        options,
+        provenance: found.provenance.clone(),
+        server: found.server.as_deref().map(Arc::from),
+    });
 }
 
 /// [`start`] once plugin `i`'s values, `.psbcpack`, and the `psychoscript` engine are ready.
-pub(in crate::plugin_host::runtime) fn start_loaded_impl(app: &mut App, i: usize) {
-    let id = app.plugins.list[i].manifest.id.clone();
-    if app.plugins.disabled.contains(&id) || sync::has_pending_teardown(&id) {
-        app.plugins.list[i].life = Life::Disabled;
-        crate::plugin_host::contrib::bump();
-        bump();
-        poll_state::mark_dirty(app);
+fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
+    let id = host.plugin_id(i).to_owned();
+    if host.query(Q::IsDisabled(&id)) || sync::has_pending_teardown(&id) {
+        host.run(A::SetLifeDisabled(i));
+        host.run(A::MarkLifecycleDirty);
         #[cfg(not(target_arch = "wasm32"))]
-        if id == crate::surfaces::browser::PLUGIN {
-            crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-        }
+        host.run(A::NotifyBrowserPluginChanged(&id));
         return;
     }
-    if !app.plugins.list[i].trust.allows() {
-        app.plugins.list[i].life = Life::AwaitingTrust;
-        crate::plugin_host::contrib::bump();
-        bump();
-        poll_state::mark_dirty(app);
+    if !host.plugin_summary(i).is_some_and(|s| s.trust_allows) {
+        host.run(A::SetLifeAwaitingTrust(i));
+        host.run(A::MarkLifecycleDirty);
         return;
     }
-    super::super::first_screen::migrate_pairing_keep_screen_active(app, &id);
-    let precompiled = app.plugins.list[i].precompiled.take().and_then(|c| engine::clone_compiled(&c));
-    let (manifest, origin, tier, opts, prov) = {
-        let p = &app.plugins.list[i];
-        (
-            p.manifest.clone(),
-            p.origin.clone(),
-            p.tier,
-            p.half.options.borrow().clone(),
-            p.half.provenance.borrow().clone(),
-        )
-    };
+    super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), &id);
+    let StartInputs { manifest, origin, tier, precompiled, options, provenance, server } =
+        host.clone_start_inputs(i, true);
     let folder = plugin_folder(&origin, &id);
     let (catalogs, sources, precompiled) =
-        precompile::take_for_start(app, &id, &origin, precompiled, &folder, &manifest.entry);
-    *app.plugins.list[i].half.catalogs.borrow_mut() = catalogs.clone();
-    sources::intern_origin_icons(&id, &origin);
+        host.take_precompiled_for_start(&id, &origin, precompiled, &folder, &manifest.entry);
+    host.set_half_catalogs_and_intern_icons(i, catalogs.clone(), &origin);
     let compiled = precompiled.or_else(|| {
-        let prev = app_half::compiled_for(&id, &origin);
+        let prev = host.app_half_compiled_for(&id, &origin);
         compile_sources(&sources, matches!(origin, Origin::Embedded { .. }), prev.as_ref())
     });
     if let Some(entry) = &manifest.app {
-        let already_running = compiled
-            .as_ref()
-            .map_or_else(|| app_half::runs(&id), |c| app_half::upgrade_compiled(&id, &origin, c));
+        let already_running = {
+            let ro: &dyn PluginLifecycleVmHost = &*host;
+            compiled.as_ref().map_or_else(
+                || ro.query(Q::AppHalfRuns(&id)),
+                |c| ro.app_half_upgrade_compiled(&id, &origin, c),
+            )
+        };
         if !already_running {
             let app_compiled = compiled.as_ref().and_then(|c| c.with_entry(entry).ok());
             let app_sources = if app_compiled.is_some() {
                 sources.clone().entry(entry)
             } else {
-                precompile::origin_scripts(&id, &origin, &folder, entry)
+                host.origin_scripts(&id, &origin, &folder, entry)
             };
-            app_half::ensure(
-                app,
+            host.ensure_app_half(AppHalfEnsure {
                 tier,
-                &manifest,
+                manifest: &manifest,
                 catalogs,
-                &origin,
-                app_sources,
-                app_compiled,
-                opts,
-                prov,
-            );
+                origin: &origin,
+                sources: app_sources,
+                compiled: app_compiled,
+                options,
+                provenance,
+                server,
+            });
         }
     }
-    let options = vm::options(app.plugins.list[i].half.clone());
-    let script = cx::enter(app, || match compiled {
-        Some(c) => Script::with_compiled(&id, sources, c, options),
-        None => Script::with_options(&id, sources, options),
-    });
-    if let Some(w) = app.plugins.waker.clone() {
-        script.set_waker(w);
-    }
-    let half: std::rc::Rc<plugin::Half> = app.plugins.list[i].half.clone();
-    let vm = script.vm_id();
-    let adopted = half.adopt(vm);
-    reap::reap_vm_resources(app, &id, &half, vm);
-    let err = script.error();
-    let timed_out = err.as_ref().is_some_and(|e| e.kind == ErrorKind::Timeout);
-    let boxed = engine::box_script(script);
-    let event = match (err, adopted) {
-        (None, true) => LifeEvent::Started(boxed),
+    let spawned = host.spawn_plugin_script(i, &id, sources, compiled);
+    let keep_vm = if spawned.err_message.is_none() && spawned.adopted { spawned.vm } else { None };
+    reap::reap_vm_resources(host, i, &id, keep_vm);
+    let event = match (spawned.err_message, spawned.adopted) {
+        (None, true) => LifeEvent::Started(spawned.boxed),
         (error, _) => LifeEvent::StartFailed(
-            Some(boxed),
-            error.map_or_else(|| "its setup contributed nothing".to_owned(), |e| e.message),
+            Some(spawned.boxed),
+            error.unwrap_or_else(|| "its setup contributed nothing".to_owned()),
         ),
     };
-    drive(app, i, event);
-    if timed_out {
-        restart_later(app, &id);
+    drive_host(host.as_lifecycle_mut(), i, event);
+    if let Some(started_vm) = keep_vm
+        && host.vm_opt_u64(VmOptU64::ScriptVmId(i)) != Some(started_vm)
+    {
+        host.vm_run_ro(VR::WithdrawWindowStoreVm { id: &id, vm: started_vm });
     }
-    if app.plugins.list[i].running() {
-        dormant::note_started(app, i);
+    if spawned.timed_out {
+        restart_later(host.as_lifecycle_mut(), &id);
+    }
+    if host.plugin_summary(i).is_some_and(|s| s.life.is_running()) {
+        host.run(A::DormantNoteStarted(i));
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if id == crate::surfaces::browser::PLUGIN {
-        crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-    }
+    host.run(A::NotifyBrowserPluginChanged(&id));
+}
+
+pub(in crate::plugin_host::runtime) fn start_app_half_impl(app: &mut App, id: &str) -> bool {
+    start_app_half_host(app, id)
+}
+
+pub(in crate::plugin_host::runtime) fn start_deferred_app_half_impl(
+    app: &App,
+    found: &Found,
+    entry: &str,
+) {
+    start_deferred_app_half_host(app, found, entry);
+}
+
+pub(in crate::plugin_host::runtime) fn start_loaded_impl(app: &mut App, i: usize) {
+    start_loaded_host(app, i);
 }

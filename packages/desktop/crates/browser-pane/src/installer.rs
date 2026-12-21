@@ -13,7 +13,7 @@ use net_trust::sidecar::{
 };
 use rune::time::Instant;
 #[cfg(feature = "engine")]
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 pub use crate::ended::Ended;
 #[cfg(feature = "engine")]
@@ -23,7 +23,7 @@ pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_
 /// revision (`158.0.7.49`). Bump it when the app needs an engine built from newer engine code (a
 /// protocol change); a release of a newer CEF with the same revision is an update for every app
 /// that accepts it.
-pub const ENGINE_REVISION: u32 = 67;
+pub const ENGINE_REVISION: u32 = 76;
 pub const ENGINE_BUNDLE_NAME: &str = if cfg!(any(windows, target_os = "linux")) {
     "OpenCode Browser Engine"
 } else {
@@ -617,9 +617,9 @@ pub fn try_socket_path() -> Result<PathBuf, &'static str> {
     }
     #[cfg(target_os = "linux")]
     {
-        let path = default_linux_socket_path()?;
-        crate::socket_dir::validate(&path, user_id()).map_err(|_| {
-            "The browser IPC directory must be owned by you with mode 0700 and have secure parent directories."
+        resolve_linux_socket().map_err(|fault| match fault {
+            Fault::Dirs(msg) => msg,
+            _ => "The browser IPC directory must be owned by you with mode 0700 and have secure parent directories (or set XDG_RUNTIME_DIR / XDG_CACHE_HOME; OPENCODE_BROWSER_SOCKET in debug builds).",
         })
     }
     #[cfg(not(target_os = "linux"))]
@@ -635,19 +635,21 @@ pub fn try_socket_path() -> Result<PathBuf, &'static str> {
 pub(crate) fn socket_path_or_fault(override_path: Option<&Path>) -> Result<PathBuf, Fault> {
     #[cfg(target_os = "linux")]
     {
-        let path = match override_path {
-            Some(p) => p.to_owned(),
-            None => match dev_override("OPENCODE_BROWSER_SOCKET") {
-                Some(custom) => PathBuf::from(custom),
-                None => default_linux_socket_path().map_err(Fault::Dirs)?,
-            },
-        };
-        crate::socket_dir::validate(&path, user_id()).map_err(Fault::Launch)
+        if let Some(path) = override_path.map(Path::to_path_buf).or_else(|| dev_override("OPENCODE_BROWSER_SOCKET").map(PathBuf::from)) {
+            return crate::socket_dir::validate(&path, user_id()).map_err(Fault::Launch);
+        }
+        resolve_linux_socket()
     }
     #[cfg(not(target_os = "linux"))]
     {
         override_path.map_or_else(try_socket_path, custom_socket).map_err(Fault::Dirs)
     }
+}
+
+#[cfg(all(feature = "engine", target_os = "linux"))]
+fn resolve_linux_socket() -> Result<PathBuf, Fault> {
+    let path = default_linux_socket_path().map_err(Fault::Dirs)?;
+    crate::socket_dir::validate_or_xdg_runtime(&path, &socket_name(), user_id(), fit_socket).map_err(Fault::Launch)
 }
 
 #[cfg(all(feature = "engine", target_os = "linux"))]
@@ -678,9 +680,9 @@ fn fit_socket(path: PathBuf) -> Result<PathBuf, &'static str> {
     #[cfg(not(target_os = "linux"))]
     let candidate = tmp.join("opencode-browser");
     let dir = if candidate.as_os_str().len() + SHORT_SOCKET_LEAF <= SOCKET_PATH_MAX { candidate } else { short_socket_dir(&tmp) };
-    create_private_dir(&dir).map_err(|_| ERR)?;
     #[cfg(target_os = "linux")]
-    let dir = dir.canonicalize().unwrap_or(dir);
+    if !crate::socket_dir::is_symlink_free(&dir) { return Err(ERR); }
+    create_private_dir(&dir).map_err(|_| ERR)?;
     let short = dir.join(format!("s-{hash}.sock"));
     if short.as_os_str().len() > SOCKET_PATH_MAX { return Err(ERR); }
     Ok(short)

@@ -6,15 +6,18 @@
 //! The paths come from the server's `/api/fs/list`, listed under the session's folder
 //! (`listPickerDirectory`, `workspaces/selection/domain.ts:422-437`).
 
-use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::servers::fs::{Kind, completion_exact, completion_matches, completion_search};
 use rune::machine::{Attempt, Effects, Seq};
-use rune::{Tx, Waker};
+use rune::{Tx, WakeKey, Waker};
 
-use crate::search;
 use crate::MentionsHost;
+use crate::search;
+use crate::search_runtime::FetchSlot;
+
+/// Unique even ASCII `WakeKey` (`b"mntn_dir"`, LSB `0`) for `/cd` directory search debounce and timeout wakes.
+const MENTIONS_DIR_WAKE_KEY: WakeKey = WakeKey::new(0x6d6e_746e_5f64_6972);
 
 type DirectoryReply = (ServerKey, String, Attempt, Option<Vec<String>>);
 
@@ -26,7 +29,7 @@ pub struct State {
     seq: Seq,
     server: Option<ServerKey>,
     directory: Option<String>,
-    fetch: AsyncLatest<DirectoryReply>,
+    fetch: FetchSlot<DirectoryReply>,
 }
 
 impl State {
@@ -101,6 +104,7 @@ fn matches_host(host: &dyn MentionsHost) -> bool {
 pub fn sync(host: &mut dyn MentionsHost, query: Option<&str>, tx: &mut Tx) {
     let Some(query) = query else {
         close(host);
+        host.mentions().directory.fetch.disarm_wake(MENTIONS_DIR_WAKE_KEY, tx);
         return;
     };
     let now = tx.clock();
@@ -138,22 +142,20 @@ pub fn sync(host: &mut dyn MentionsHost, query: Option<&str>, tx: &mut Tx) {
 fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Effect>, tx: &mut Tx) {
     let Some(server) = host.live_server() else {
         let mut cancelled_files = false;
-        let mut wakes = Vec::new();
         for effect in effects {
             match effect {
-                search::Effect::WakeAt(due) => wakes.push(due),
+                search::Effect::WakeAt(_) | search::Effect::SearchSessions { .. } => {}
                 search::Effect::SearchFiles { .. } => cancelled_files = true,
-                search::Effect::SearchSessions { .. } => {}
             }
         }
         if cancelled_files {
             let d = &mut host.mentions_mut().directory;
             d.fetch.cancel();
             search::step(&mut d.seq, &mut d.search, search::Event::Cancelled { files: true, sessions: false });
+            d.fetch.sync_wake(MENTIONS_DIR_WAKE_KEY, d.search.next_due(), tx);
         } else {
-            for due in wakes {
-                tx.wake_at(due);
-            }
+            let d = &host.mentions().directory;
+            d.fetch.sync_wake(MENTIONS_DIR_WAKE_KEY, d.search.next_due(), tx);
         }
         return;
     };
@@ -162,7 +164,7 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
     let home = host.directory_home(&directory);
     for effect in effects {
         match effect {
-            search::Effect::WakeAt(due) => tx.wake_at(due),
+            search::Effect::WakeAt(_) | search::Effect::SearchSessions { .. } => {}
             search::Effect::SearchFiles { attempt, query, .. } => {
                 let (server, server_key, directory, home) = (server.clone(), server_key.clone(), directory.clone(), home.clone());
                 host.mentions_mut().directory.fetch.request(query, move |query| async move {
@@ -170,31 +172,41 @@ fn run(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Ef
                     (server_key, directory, attempt, found)
                 });
             }
-            // A directory list never searches sessions.
-            search::Effect::SearchSessions { .. } => {}
         }
     }
+    let d = &host.mentions().directory;
+    d.fetch.sync_wake(MENTIONS_DIR_WAKE_KEY, d.search.next_due(), tx);
 }
 
 /// Takes in what the directory search answered and the timers that came due; whether anything
 /// changed. The open list's rows land with this frame, without fading in or sliding.
 pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
-    let now = tx.clock();
-    let (fetched, due, open) = {
+    let (fetched, due, open, now) = {
         let d = &host.mentions().directory;
+        let open = !matches!(d.search, search::Search::Closed);
+        if !open && !d.fetch.is_armed() {
+            d.fetch.disarm_wake(MENTIONS_DIR_WAKE_KEY, tx);
+            return false;
+        }
+        let now = tx.clock();
         (
             d.fetch.take(),
-            d.search.next_due().is_some_and(|due| now + 1e-9 >= due),
-            !matches!(d.search, search::Search::Closed),
+            open && d.search.next_due().is_some_and(|due| now + 1e-9 >= due),
+            open,
+            now,
         )
     };
     if fetched.is_none() && !due {
         if open && !matches_host(host) {
-            host.mentions_mut().directory.reset();
+            let d = &mut host.mentions_mut().directory;
+            d.reset();
+            d.fetch.disarm_wake(MENTIONS_DIR_WAKE_KEY, tx);
             tx.instant();
             host.refresh_suggestions(tx);
             return true;
         }
+        let d = &host.mentions().directory;
+        d.fetch.sync_wake(MENTIONS_DIR_WAKE_KEY, d.search.next_due(), tx);
         return false;
     }
     let active_server = host.server_key();
@@ -213,14 +225,19 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     };
     if !scope_matches {
         if open {
-            host.mentions_mut().directory.reset();
+            let d = &mut host.mentions_mut().directory;
+            d.reset();
+            d.fetch.disarm_wake(MENTIONS_DIR_WAKE_KEY, tx);
             tx.instant();
             host.refresh_suggestions(tx);
             return true;
         }
+        host.mentions().directory.fetch.disarm_wake(MENTIONS_DIR_WAKE_KEY, tx);
         return false;
     }
     if !reply_matches && !due {
+        let d = &host.mentions().directory;
+        d.fetch.sync_wake(MENTIONS_DIR_WAKE_KEY, d.search.next_due(), tx);
         return false;
     }
     let (changed, effects) = {

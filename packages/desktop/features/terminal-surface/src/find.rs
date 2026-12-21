@@ -5,7 +5,7 @@
 //! Enter / ⌘G goes to the next older match, Shift+Enter / ⇧⌘G to the newer one, Escape closes.
 
 use opencode_ui::find_bar::{chrome, close_button_shell, input_base, step_button_shell};
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::palette::Pal;
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
 use terminal::TerminalSnapshot;
@@ -57,6 +57,10 @@ fn key(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, ev: &KeyEvent, t
     let Some(t) = ops::terminal_tab_mut(host, wk, tid) else { return false };
     if t.find.as_ref().is_some_and(TextEdit::is_composing) {
         return false;
+    }
+    if is_bare_escape(ev, tx) {
+        close(host, wk, tid, tx);
+        return true;
     }
     if Bind::FindNext.matches_tx(ev, tx) {
         tx.instant();

@@ -13,6 +13,7 @@
 //! window hides, closes or quits. A streamed token or a scroll step never writes it.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -24,7 +25,7 @@ use crate::{RestoreHost, RestoreRoute, RestoreVersions};
 
 mod previews;
 
-pub use previews::Previews;
+pub use previews::{Previews, save_departed_session};
 use previews::{EncodeGuard, EncodedPreview, KeptOlder, KeptPreview, PreviewEncodeEffect, PreviewEncodeEvent, WorkerOutcome};
 
 /// A preview stays inside the boot record's first read (64 KiB pages).
@@ -76,13 +77,12 @@ fn turn_of(messages: &[Message], at: usize) -> usize {
 /// never clones thousands of messages on the UI thread.
 const MAX_ASYNC_PREVIEW_CLONE_MESSAGES: usize = 128;
 
-/// Clones bounded `Arc`-backed message slice(s) for [`write_preview_async`]: the `place` prefix
-/// (when `turn` precedes the last two turns and its own turn fits within
-/// [`MAX_ASYNC_PREVIEW_CLONE_MESSAGES`]) plus the bounded trailing tail fallback.
-fn bounded_async_preview_slices(
-    messages: &[Message],
-    turn: Option<usize>,
-) -> (Option<(Vec<Message>, usize)>, Vec<Message>) {
+type PreviewPrefix = (Arc<[Message]>, Range<usize>, usize);
+
+/// Returns the bounded `place` prefix range `(base, end, min_count)` (when `turn` precedes the
+/// last two turns and its own turn fits within [`MAX_ASYNC_PREVIEW_CLONE_MESSAGES`]) plus the
+/// bounded trailing `tail_start` index.
+fn bounded_async_preview_ranges(messages: &[Message], turn: Option<usize>) -> (Option<(usize, usize, usize)>, usize) {
     let start = messages
         .iter()
         .enumerate()
@@ -90,30 +90,43 @@ fn bounded_async_preview_slices(
         .filter_map(|(i, m)| matches!(m, Message::User { .. }).then_some(i))
         .nth(1)
         .unwrap_or(0);
-    let tail_start = messages
-        .len()
-        .saturating_sub(MAX_ASYNC_PREVIEW_CLONE_MESSAGES)
-        .max(start);
-    let tail = messages[tail_start..].to_vec();
+    let tail_start = messages.len().saturating_sub(MAX_ASYNC_PREVIEW_CLONE_MESSAGES).max(start);
     let prefix = turn.filter(|&t| t < start).and_then(|place| {
-        let base = messages[..place]
-            .iter()
-            .rposition(|m| matches!(m, Message::User { .. }))
-            .unwrap_or(place);
-        let own = messages[place + 1..]
-            .iter()
-            .position(|m| matches!(m, Message::User { .. }))
-            .map_or(messages.len(), |off| place + 1 + off);
+        let base = messages[..place].iter().rposition(|m| matches!(m, Message::User { .. })).unwrap_or(place);
+        let own = messages[place + 1..].iter().position(|m| matches!(m, Message::User { .. })).map_or(messages.len(), |off| place + 1 + off);
         let min_count = own - base;
-        if min_count > MAX_ASYNC_PREVIEW_CLONE_MESSAGES {
-            return None;
-        }
-        let end = base
-            .saturating_add(MAX_ASYNC_PREVIEW_CLONE_MESSAGES)
-            .min(messages.len());
-        Some((messages[base..end].to_vec(), min_count))
+        (min_count <= MAX_ASYNC_PREVIEW_CLONE_MESSAGES)
+            .then(|| (base, base.saturating_add(MAX_ASYNC_PREVIEW_CLONE_MESSAGES).min(messages.len()), min_count))
     });
-    (prefix, tail)
+    (prefix, tail_start)
+}
+
+/// Clones bounded `Arc<[Message]>` slice(s) for [`write_preview_async`], reusing `shared_suffix`
+/// (a trailing suffix of `messages`, e.g. from an offline copy scheduled on the same tick) and
+/// merging overlapping `prefix`/`tail` ranges without cloning disjoint middle messages.
+fn shared_async_preview_slices(
+    messages: &[Message],
+    turn: Option<usize>,
+    shared_suffix: Option<&Arc<[Message]>>,
+) -> (Option<PreviewPrefix>, (Arc<[Message]>, usize)) {
+    let (prefix_range, tail_start) = bounded_async_preview_ranges(messages, turn);
+    let len = messages.len();
+    let (tail_arc, tail_base) =
+        match shared_suffix.and_then(|s| len.checked_sub(s.len()).filter(|&b| tail_start >= b).map(|b| (s, b))) {
+            Some((s, b)) => (Arc::clone(s), b),
+            None => {
+                let start = prefix_range.filter(|&(_, end, _)| end >= tail_start).map_or(tail_start, |(base, _, _)| base);
+                (Arc::from(&messages[start..]), start)
+            }
+        };
+    let prefix = prefix_range.map(|(base, end, min_count)| {
+        if base >= tail_base {
+            (Arc::clone(&tail_arc), (base - tail_base)..(end - tail_base), min_count)
+        } else {
+            (Arc::from(&messages[base..end]), 0..(end - base), min_count)
+        }
+    });
+    (prefix, (tail_arc, tail_start - tail_base))
 }
 
 /// Serializes the preview's uncompressed wire payload directly from borrowed `messages` (zero
@@ -362,7 +375,7 @@ fn write_preview_sync(host: &mut dyn RestoreHost, server: &str, id: &str, msg_st
 /// `payload_sig` off the UI thread on `host.run_background` (used on settled turns, scroll-place
 /// dwell, and window hide when `now == false`). Synchronous `encode_raw` stays strictly in
 /// [`write_preview_sync`] for close/quit durability.
-fn write_preview_async(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: u64, turn: Option<usize>) {
+fn write_preview_async(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: u64, turn: Option<usize>, shared_suffix: Option<&Arc<[Message]>>) {
     let norm = previews::normalize_server(host, server);
     if host.restore().previews.get(host, norm.as_str(), id).is_some_and(|p| p.matches(msg_stamp, turn)) {
         host.restore().previews.cancel_pending(host, server, id);
@@ -374,7 +387,7 @@ fn write_preview_async(host: &mut dyn RestoreHost, server: &str, id: &str, msg_s
     }
     let (prefix, tail, total_messages, more_above, updated) = {
         let Some(t) = host.transcript(id) else { return };
-        let (prefix, tail) = bounded_async_preview_slices(&t.messages, turn);
+        let (prefix, tail) = shared_async_preview_slices(&t.messages, turn, shared_suffix);
         let more_above = host.more_above(id);
         (prefix, tail, t.messages.len(), more_above, host.session_updated(id).unwrap_or(0))
     };
@@ -384,8 +397,8 @@ fn write_preview_async(host: &mut dyn RestoreHost, server: &str, id: &str, msg_s
     let guard = EncodeGuard { server: server_owned.clone(), id: id_owned.clone(), token, completed: false, outcomes, has_outcomes, wake };
     host.run_background(Box::new(move || {
         let raw = prefix
-            .and_then(|(msgs, min_count)| preview::encode_prefix_raw_within(&msgs, min_count, PLACE_BYTES, BYTES))
-            .unwrap_or_else(|| preview::encode_suffix_raw_within(&tail, BYTES));
+            .and_then(|(msgs, range, min_count)| preview::encode_prefix_raw_within(&msgs[range], min_count, PLACE_BYTES, BYTES))
+            .unwrap_or_else(|| preview::encode_suffix_raw_within(&tail.0[tail.1..], BYTES));
         let older = raw.count() < total_messages || more_above;
         let bytes = finish_preview(raw);
         let sig = payload_sig(&server_owned, &bytes);
@@ -433,12 +446,12 @@ pub fn preview_place(host: &mut dyn RestoreHost) {
         }
         (msg_stamp, turn)
     };
-    write_preview_async(host, server.as_str(), &id, msg_stamp, turn);
+    write_preview_async(host, server.as_str(), &id, msg_stamp, turn, None);
 }
 
 enum CopyWork {
     Sync(Vec<u8>),
-    Async(Vec<Message>),
+    Async(Arc<[Message]>),
 }
 
 fn flush_open_tab_previews(host: &mut dyn RestoreHost, skip: Option<(&ServerKey, &str)>) {
@@ -494,7 +507,7 @@ fn flush_live_session_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &
             rune::marks::mark("state.copy.encoded");
             (msg_stamp, CopyWork::Sync(bytes))
         } else {
-            (msg_stamp, CopyWork::Async(crate::copies::encode_slice(&t.messages).to_vec()))
+            (msg_stamp, CopyWork::Async(Arc::from(crate::copies::encode_slice(&t.messages))))
         }
     };
     match work.1 {
@@ -538,19 +551,6 @@ fn active_preview_work(
     // A transcript that's still the boot record's two turns would overwrite a fuller copy.
     let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies::MESSAGES);
     let route_server = current_route.filter(|(_, rid)| rid == id).map(|(s, _)| s);
-    let copy = (!busy
-        && !cold
-        && route_server.is_some_and(|srv| crate::copies::copy_due(host, srv, id, msg_stamp, now)))
-    .then(|| {
-        if now {
-            rune::marks::mark("state.copy.encode");
-            let bytes = crate::copies::encode(&t.messages);
-            rune::marks::mark("state.copy.encoded");
-            CopyWork::Sync(bytes)
-        } else {
-            CopyWork::Async(crate::copies::encode_slice(&t.messages).to_vec())
-        }
-    });
     // The place is read as the messages change and as the window hides, closes or quits; as
     // it moves, `preview_place` keeps up.
     let kept = route_server.and_then(|srv| host.restore().previews.get(host, srv.as_str(), id));
@@ -567,6 +567,29 @@ fn active_preview_work(
         && !matches_kept
         && route_server.is_some_and(|srv| host.restore().previews.is_encoding(host, srv.as_str(), id, msg_stamp, turn));
     let needs_preview = route_server.is_some() && !matches_kept && !pending;
+    let copy = (!busy
+        && !cold
+        && route_server.is_some_and(|srv| crate::copies::copy_due(host, srv, id, msg_stamp, now)))
+    .then(|| {
+        if now {
+            rune::marks::mark("state.copy.encode");
+            let bytes = crate::copies::encode(&t.messages);
+            rune::marks::mark("state.copy.encoded");
+            CopyWork::Sync(bytes)
+        } else {
+            let slice = if needs_preview {
+                let copy_start = t.messages.len().saturating_sub(crate::copies::MESSAGES);
+                let start = bounded_async_preview_ranges(&t.messages, turn)
+                    .0
+                    .filter(|&(_, end, _)| end >= copy_start)
+                    .map_or(copy_start, |(base, _, _)| base.min(copy_start));
+                &t.messages[start..]
+            } else {
+                crate::copies::encode_slice(&t.messages)
+            };
+            CopyWork::Async(Arc::from(slice))
+        }
+    });
     if !needs_preview && copy.is_none() {
         return None;
     }
@@ -751,7 +774,8 @@ fn poll_preview_inner(
             if now {
                 write_preview_sync(host, server.as_str(), &id, msg_stamp, turn);
             } else {
-                write_preview_async(host, server.as_str(), &id, msg_stamp, turn);
+                let shared = match &copy { Some(CopyWork::Async(m)) => Some(m), _ => None };
+                write_preview_async(host, server.as_str(), &id, msg_stamp, turn, shared);
             }
         }
         match copy {

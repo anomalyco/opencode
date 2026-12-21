@@ -14,6 +14,7 @@ use opencode_plugin_runtime::js::{
 use opencode_plugin_spec::{
     self as spec, Capability, ContributionKind, Half as SpecHalf, ServiceName,
 };
+use opencode_ui::virtual_key::with_stack_key_parts;
 
 use crate::plugin_host::icons::intern;
 use crate::plugin_host::plugin::{Contribs, Kind};
@@ -311,7 +312,7 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
     if id.is_empty() {
         return Err(JsError::runtime(format!("{}: the spec needs an id", kind.method())));
     }
-    let key = intern(&format!("{}.{id}", half.id));
+    let key = with_stack_key_parts(&[half.id.as_ref(), ".", id.as_str()], intern);
     let added_slot = vmx.with_contribs(|c| {
         c.add(ctx, kind, spec_val, key, &|msg| vmx.warn(msg))?;
         JsResult::Ok((kind == ContributionKind::Slot).then(|| c.slots.last().map(|s| s.spec.at)).flatten())

@@ -182,6 +182,10 @@ impl PanelsHost for App {
         }
     }
 
+    fn panel_header_window_drag(&self) -> bool {
+        crate::view::chrome().sidebar_header()
+    }
+
     fn composer_focused_untracked(&self) -> bool {
         rune::Tracked::untracked(&self.composer).focused
     }
@@ -250,9 +254,11 @@ impl PanelsHost for App {
         )
     }
 
-    fn panel_tabs_stamp(&self) -> u64 {
-        tabs_stamp::panel_tabs_stamp(self)
-    }
+    fn panel_tabs_stamp(&self) -> u64 { tabs_stamp::panel_tabs_stamp(self) }
+    fn panel_end_slots_version(&self) -> u64 { crate::plugin_host::panel_end_slots_version(self) }
+    fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> { crate::plugin_host::panel_end_slots(self, p, sid, pane) }
+    fn panel_new_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_slots(self, p, sid, pane, w) }
+    fn panel_new_list_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_list_slots(self, p, sid, pane, w) }
 
     fn ensure_panel_plugin(&mut self, plugin: &str) {
         if plugin == crate::surfaces::mcp_apps::PLUGIN {
@@ -551,11 +557,9 @@ impl App {
             }
         }
         let _guard = Guard(POLL_SURFACES.replace(PollSurfaces::Empty));
-        let changed = opencode_feature_panels::keys::poll_panels_deferred(
-            self,
-            tx,
-            defer_route_settle,
-        );
+        let changed = crate::plugin_host::with_surface_version_cache(|| {
+            opencode_feature_panels::keys::poll_panels_deferred(self, tx, defer_route_settle)
+        });
         let next = if !changed && !defer_route_settle && side_quiet(self) {
             match self.panel_session_id() {
                 None => None,
@@ -702,6 +706,7 @@ impl App {
     }
 
     fwd_panels! {
+        pub fn panels_escape_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         pub fn panels_ime(&mut self, ime: &Ime) -> bool;
         pub fn panels_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         pub(crate) fn bottom_has_candidate(&self) -> bool = dock;
@@ -736,6 +741,7 @@ impl Feature<App> for PanelsFeature {
             .register_slot(&crate::session_cost::COST_BUMPS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_menus")
+                .with_is_open(|s| !matches!(s.kernel.slots.get(&SIDE).menu, SideMenu::Closed))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view::context_menus(s, p)
@@ -744,6 +750,7 @@ impl Feature<App> for PanelsFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_drag")
+                .with_is_open(|s| matches!(s.kernel.slots.get(&SIDE).pane_drag.state, drag::PaneDragState::Dragging { .. }))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     drag::layer(s, p).into_iter().collect()

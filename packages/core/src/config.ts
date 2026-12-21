@@ -14,6 +14,7 @@ import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { EnvironmentHost } from "./environment/host.js"
 import { Location } from "./location.js"
 import { AbsolutePath } from "./schema.js"
 import { ConfigVariable } from "./config/variable.js"
@@ -146,6 +147,7 @@ export const layer = (options?: Options) =>
     Service,
     Effect.gen(function* () {
       const fs = yield* FSUtil.Service
+      const host = yield* EnvironmentHost.Service
       const location = yield* Location.Service
       const watcher = yield* Watcher.Service
       const bus = yield* Bus.Service
@@ -457,6 +459,12 @@ export const layer = (options?: Options) =>
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
       const watched = yield* FiberMap.make<string>()
       const reconcile = Effect.fn("Config.reconcileWatches")(function* (sources: ConfigDiscovery.Sources) {
+        // Config.node builds concurrently with FileSystem.node; skip watching ancestor/global roots when a local
+        // location directory is missing so failed Location boots do not subscribe before FileSystem rejects them.
+        if (location.workspaceID === undefined && host.available && !(yield* fs.isDir(location.directory))) {
+          yield* FiberMap.clear(watched)
+          return
+        }
         const plan = ConfigWatch.plan(sources)
         for (const key of Array.from(watched, ([key]) => key)) {
           if (!plan.has(key)) yield* FiberMap.remove(watched, key)
@@ -623,6 +631,7 @@ export function configured(options?: Options) {
     deps: [
       Watcher.node,
       Bus.node,
+      EnvironmentHost.node,
       FSUtil.node,
       Global.node,
       Location.node,
@@ -645,12 +654,8 @@ function applyPatch(text: string, patch: Patch) {
         withShell,
       )
     : withShell
-  const withMcpApps =
-    patch.experimental?.mcp_apps === undefined
-      ? withAgents
-      : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
-  if (patch.experimental?.env_secrets === undefined) return withMcpApps
-  return editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
+  if (patch.experimental?.mcp_apps === undefined) return withAgents
+  return editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {
@@ -681,7 +686,8 @@ function applyAgentModelPatch(text: string, id: string, model: string | null) {
           : withoutModel
       return pruneEmptyObjectPath(withoutVariant, [root, id])
     }, text)
-    if (id === "title" && typeof parsed.small_model === "string") return editConfigJson(cleared, ["agents", "title"], {})
+    if (id === "title" && typeof parsed.small_model === "string")
+      return editConfigJson(cleared, ["agents", "title"], {})
     return cleared
   }
 
@@ -734,5 +740,15 @@ function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [strin
 }
 
 function editConfigJson(text: string, jsonPath: string[], value: unknown) {
+  if (value === undefined && !hasConfigPath(text, jsonPath)) return text
   return applyEdits(text, modify(text, jsonPath, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }))
+}
+
+function hasConfigPath(text: string, jsonPath: string[]) {
+  let current: unknown = parse(text, [], { allowTrailingComma: true })
+  for (const segment of jsonPath) {
+    if (!isRecord(current) || !Object.hasOwn(current, segment)) return false
+    current = current[segment]
+  }
+  return true
 }

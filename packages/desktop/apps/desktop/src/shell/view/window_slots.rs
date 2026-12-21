@@ -19,6 +19,13 @@ pub(super) fn has_right_edge(s: &App) -> bool {
 /// Resolves both global edge slots (`window.bottom` and `window.right`) plus the native
 /// `PerfPanel`, reading layout sizes strictly when a running plugin or visible native panel
 /// occupies that edge (zero resize cost while closed/dormant).
+/// Resolves the global `window.top` strip slot without reading layout sizes when dormant/empty.
+pub fn resolve_window_top(s: &App, p: &Pal, cx: &mut Cx<App>, include_route_session: bool) -> WindowSlotRender {
+    let want = crate::plugin_host::has_running_slot(s, SlotName::WindowTop);
+    let dims = want.then(|| cx.layout_size("zoom")).flatten().map(|[w, h]| [w.round(), h.round()]);
+    crate::plugin_host::window_slot(s, p, SlotName::WindowTop, include_route_session, dims, col().key("plugin-window-top").w_full())
+}
+
 pub fn resolve_window_slots(
     s: &App,
     p: &Pal,

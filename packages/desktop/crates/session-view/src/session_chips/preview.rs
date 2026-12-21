@@ -213,9 +213,57 @@ pub(crate) fn abbreviate_id(id: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+mod ops {
+    use super::ChipPreview;
+    use crate::TimelineHost;
+
+    pub(super) trait ChipPreviewOps: 'static {
+        fn clock(&self) -> f64;
+        fn has_chip_preview(&self) -> bool;
+        fn active_session_id(&self) -> Option<&str>;
+        fn chip_preview_untracked(&self) -> Option<&ChipPreview>;
+        fn chip_preview_mut(&mut self) -> Option<&mut ChipPreview>;
+    }
+
+    const _: Option<&dyn ChipPreviewOps> = None;
+
+    impl<S: TimelineHost> ChipPreviewOps for S {
+        fn clock(&self) -> f64 {
+            <S as TimelineHost>::clock(self)
+        }
+
+        fn has_chip_preview(&self) -> bool {
+            <S as TimelineHost>::HAS_CHIP_PREVIEW
+        }
+
+        fn active_session_id(&self) -> Option<&str> {
+            <S as TimelineHost>::active_session_id(self)
+        }
+
+        fn chip_preview_untracked(&self) -> Option<&ChipPreview> {
+            <S as TimelineHost>::chip_preview_untracked(self)
+        }
+
+        fn chip_preview_mut(&mut self) -> Option<&mut ChipPreview> {
+            <S as TimelineHost>::chip_preview_mut(self)
+        }
+    }
+}
+
 /// Handles `on_link_hover` for Markdown and plain-text session chips.
+#[inline]
 pub fn on_link_hover<S: TimelineHost>(
     s: &mut S,
+    url: Option<&str>,
+    rect: Option<[f32; 4]>,
+    tx: &mut Tx,
+) {
+    on_link_hover_inner(s, url, rect, tx);
+}
+
+#[inline(never)]
+fn on_link_hover_inner(
+    s: &mut dyn ops::ChipPreviewOps,
     url: Option<&str>,
     rect: Option<[f32; 4]>,
     tx: &mut Tx,
@@ -229,7 +277,7 @@ pub fn on_link_hover<S: TimelineHost>(
         (Some(preview), Some((id, rect))) => preview.state.hover_is_noop(id, rect, s.active_session_id(), now),
         (Some(preview), None) => matches!(preview.state, State::Idle | State::Warm { .. }),
         (None, None) => true,
-        (None, Some(_)) => !S::HAS_CHIP_PREVIEW,
+        (None, Some(_)) => !s.has_chip_preview(),
     };
     if noop {
         return;
@@ -250,7 +298,13 @@ pub fn on_link_hover<S: TimelineHost>(
 }
 
 /// Immediately closes any open or pending session-chip hover card.
+#[inline]
 pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+    dismiss_inner(s, tx);
+}
+
+#[inline(never)]
+fn dismiss_inner(s: &mut dyn ops::ChipPreviewOps, tx: &mut Tx) {
     if s.chip_preview_untracked().is_none_or(|p| matches!(p.state, State::Idle)) {
         return;
     }
@@ -261,7 +315,13 @@ pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
 }
 
 /// Advances the hover-dwell timer and dismisses stale cards after a session switch.
+#[inline]
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    poll_inner(s, now, tx)
+}
+
+#[inline(never)]
+fn poll_inner(s: &mut dyn ops::ChipPreviewOps, now: f64, tx: &mut Tx) -> bool {
     let session_matches = {
         let Some(preview) = s.chip_preview_untracked() else {
             return false;
@@ -320,29 +380,12 @@ fn status_row(p: &Pal, info: &SessionRef, now_ms: i64) -> Option<El> {
     )
 }
 
-/// Renders the V2 session hover card anchored to the hovered chip, when open.
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
-    let State::Shown(target) = &s.chip_preview()?.state else {
-        return None;
-    };
-    if target.session.as_deref() != s.active_session_id() {
-        return None;
-    }
-    let info = s.session_ref(&target.id).or_else(|| {
-        s.session_title(&target.id).map(|title| SessionRef {
-            title,
-            parent: None,
-            busy: false,
-            updated: 0,
-        })
-    })?;
-    let title = info.label(&target.id).replace('\n', " ");
-    let eyebrow = eyebrow_text(&info);
-    let status = status_row(p, &info, s.now_minute_ms());
-    let short_id = abbreviate_id(&target.id).into_owned();
-    let max_w = cx
-        .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
-        .unwrap_or(CARD_W);
+#[inline(never)]
+fn view_card(p: &Pal, id: &str, info: &SessionRef, now_minute_ms: i64, rect: [f32; 4], max_w: f32) -> El {
+    let title = info.label(id).replace('\n', " ");
+    let eyebrow = eyebrow_text(info);
+    let status = status_row(p, info, now_minute_ms);
+    let short_id = abbreviate_id(id).into_owned();
 
     let mut footer = row()
         .key("meta")
@@ -357,7 +400,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
     }
     footer = footer.child(text(short_id).key("sid").font(SID).color(p.faint));
 
-    let card = col()
+    col()
         .key("session-chip-preview")
         .a11y_hidden()
         .inert()
@@ -390,10 +433,31 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
         )
         .child(el().key("rule").mt(2.0).h(1.0).w_full().fill(p.border_muted))
         .child(footer)
-        .anchored_rect(target.rect, Side::Bottom, Align::Start, ANCHOR_GAP)
+        .anchored_rect(rect, Side::Bottom, Align::Start, ANCHOR_GAP)
         .anchored_round()
         .w(CARD_W)
         .max_w(max_w)
-        .elevate(p.floating);
-    Some(card)
+        .elevate(p.floating)
+}
+
+/// Renders the V2 session hover card anchored to the hovered chip, when open.
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
+    let State::Shown(target) = &s.chip_preview()?.state else {
+        return None;
+    };
+    if target.session.as_deref() != s.active_session_id() {
+        return None;
+    }
+    let info = s.session_ref(&target.id).or_else(|| {
+        s.session_title(&target.id).map(|title| SessionRef {
+            title,
+            parent: None,
+            busy: false,
+            updated: 0,
+        })
+    })?;
+    let max_w = cx
+        .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
+        .unwrap_or(CARD_W);
+    Some(view_card(p, &target.id, &info, s.now_minute_ms(), target.rect, max_w))
 }

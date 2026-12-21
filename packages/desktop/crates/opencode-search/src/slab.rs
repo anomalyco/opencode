@@ -74,7 +74,13 @@ impl SlabFind {
         }
     }
 
+    #[inline]
     pub fn find(&self, query: &str, mut sink: impl FnMut(SlabMatch)) {
+        self.find_dyn(query, &mut sink);
+    }
+
+    #[inline(never)]
+    fn find_dyn(&self, query: &str, sink: &mut dyn FnMut(SlabMatch)) {
         let mode = SearchFold::for_query(query);
         let needle = mode.fold(query);
         if needle.is_empty() {

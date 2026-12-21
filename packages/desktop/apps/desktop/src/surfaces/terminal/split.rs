@@ -254,7 +254,7 @@ fn request_load_inner(s: &mut App, action: Option<PendingTerminalAction>, allow_
     {
         let settled = s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT)
             .is_some_and(|st| st.slot.value().is_some() || st.slot.is_failed());
-        if settled { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+        if settled { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
     }
 }
 
@@ -513,6 +513,7 @@ pub(crate) fn load_persisted(s: &mut App, server_base: &str) {
 pub(crate) fn flush_persisted() { if let Some(f) = PERSIST_FLUSH.get() { f(); } }
 pub(crate) fn set_custom_font_hook(name: &str) { if let Some(f) = SET_CUSTOM_FONT.get() { f(name); } }
 pub(crate) fn invalidate_server_shell(s: &App, base: Option<&str>) { if let Some(m) = ready_module(s) { (m.invalidate_server_shell)(s, base); } }
+pub(crate) fn clear_held_keys(s: &App) { if let Some(m) = ready_module(s) { (m.clear_held_keys)(s); } }
 pub(crate) fn render_overlay(s: &App, cx: &mut Cx<App>, which: TerminalOverlay) -> Vec<El> {
     ready_module(s).map_or_else(Vec::new, |m| (m.render_overlay)(s, &crate::palette::pal(s.dark(cx)), cx, which))
 }

@@ -10,15 +10,15 @@ use crate::review::{ChangeMode, SessionReview};
 fn bundled_review_running(app: &App) -> bool {
     app.plugins
         .running()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
-/// Whether the bundled `review` plugin is active (running or dormant, not disabled or shadowed
-/// by a third-party plugin), so cold sessions read its saved change mode even while it sleeps.
+/// Whether the bundled `review` plugin (or its explicit override) is active (running or dormant,
+/// not disabled or shadowed by a third-party plugin), so cold sessions read its saved change mode.
 fn bundled_review_listed(app: &App) -> bool {
     app.plugins
         .listed()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
 pub(super) fn live_review_base_of(source: &crate::Source) -> Option<&str> {
@@ -85,12 +85,32 @@ fn saved_review_mode(app: &App, sid: &str) -> ChangeMode {
 
 /// The source the bundled Review keeps for session `sid` in its store, when it kept one.
 fn stored_mode(app: &App, sid: &str) -> Option<ChangeMode> {
+    use std::borrow::Cow;
+
     use crate::plugin_host::{services::store, stores};
-    let ns = opencode_storage::plugin_namespace("review");
+
+    // Matches `opencode_storage::plugin_namespace("review")` without allocating.
+    const REVIEW_NS: &str = "plugin.review";
+
+    // Wrap `Cow<'a, str>` in a newtype so `serde_derive`'s `#[serde(borrow)]` routes through
+    // `borrow_cow_str` (it only special-cases direct `Cow` fields, not `Option<Cow<...>>`).
+    #[derive(serde::Deserialize)]
+    struct BorrowedMode<'a>(#[serde(borrow)] Cow<'a, str>);
+
+    #[derive(serde::Deserialize)]
+    struct StoredReviewMode<'a> {
+        #[serde(borrow, default)]
+        mode: Option<BorrowedMode<'a>>,
+    }
+
     let key = stores::key("session", &store::scope_session(app, sid));
-    store::session_text("review", &ns, "session", sid, &key)
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| ChangeMode::parse(v.get("mode")?.as_str()?))
+    let text = store::session_text("review", REVIEW_NS, "session", sid, &key)?;
+    if !text.trim_ascii_start().starts_with('{') {
+        return None;
+    }
+    let stored: StoredReviewMode<'_> = serde_json::from_str(&text).ok()?;
+    let mode = stored.mode?;
+    ChangeMode::parse(&mode.0)
 }
 
 /// [`stored_mode`] for the review engine (`ReviewHost::saved_mode`): reads the bundled Review's

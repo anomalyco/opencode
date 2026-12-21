@@ -163,7 +163,7 @@ module.exports = plugin.defineWindow((ctx) => {
         keybind: "file.browse",
         order: 30,
         when(sid) {
-            return Sessions.Get(sid) != null;
+            return Boolean(sid) && Sessions.Get(sid) != null;
         },
         run(sid) {
             browse(sid ?? null);

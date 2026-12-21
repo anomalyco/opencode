@@ -15,6 +15,7 @@ use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI, UI_SMALL};
+use opencode_ui::virtual_key::with_u64_key;
 use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
 use rune::{Cx, El, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
@@ -201,7 +202,7 @@ fn build_card_shell(pending: &Pending, p: &Pal, cancel: El, paste: El) -> El {
         .box_shadow(Pal::ring_in(p.border_muted))
         .clip_soft(0.0);
     for (i, line) in lines.iter().enumerate() {
-        preview = preview.child(text(line.clone()).key(format!("terminal-paste-line-{i}")).font(CODE).color(p.text).truncate());
+        preview = preview.child(with_u64_key("terminal-paste-line-", i as u64, |k| text(line.clone()).key(k)).font(CODE).color(p.text).truncate());
     }
     if count > SHOWN_LINES {
         preview = preview.child(

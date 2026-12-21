@@ -1207,8 +1207,9 @@ export class RunFooter implements FooterApi {
   }
 }
 
+// A `!` command the user ran (`commit.shell`) is not the model's tool call, so hiding tools keeps it.
 function toolTranscript(commit: StreamCommit) {
-  return commit.kind === "tool" || commit.partID?.startsWith("skill:")
+  return (commit.kind === "tool" && !commit.shell) || commit.partID?.startsWith("skill:")
 }
 
 /** @internal Exported for queue identity regression tests. */

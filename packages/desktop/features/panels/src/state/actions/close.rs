@@ -9,7 +9,7 @@ use crate::host::PanelsHost;
 use crate::keys::run_closing;
 use crate::state::resolve::resolve_side_region_for;
 use crate::state::{
-    CloseTabGuardEvent, ResolvedRegion, SideMenu, find_panel, flight, panes_shown,
+    CloseTabGuardEvent, ResolvedEntry, ResolvedRegion, SideMenu, find_panel, flight, panes_shown,
     release_strip_width_holds, resolve_side_region, session_side_mut, side_open, side_stored_open,
 };
 use crate::tabs::{ClosedSideTab, close_session_tab, push_closed_tab, session_tab_pane, split_panel_key, take_closed_tab};
@@ -131,25 +131,8 @@ pub fn close_side_tab_for_session(
         return;
     }
     if strip_empty && !side_new && side_stored_open(host) {
-        // The side region slides shut on its spring; restore animation in case the closing tab's
-        // provider or poll caller requested `tx.instant()`, and keep the closed tab on screen until it lands.
-        tx.animated();
-        flight::note_moved(host);
-        let at = host.clock();
-        let shared = host.shared_side_panel();
-        let effects = {
-            let side = host.side_mut();
-            set_side_open(side, shared, &sid, false);
-            side.menu = SideMenu::Closed;
-            entry
-                .filter(|_| was_pane != SessionPane::Bottom)
-                .map(|entry| side.closing.step(ClosingEvent::LastTabClosed { session_id: sid.clone(), entry: Box::new(entry), at }))
-        };
-        reconcile_pane_focus_after_close(host, &sid, was_pane, next_reg.as_deref(), Some(&mut *tx));
-        if let Some(effects) = effects {
-            run_closing(effects, tx);
-        }
-        host.on_side_visibility_changed(tx);
+        let held = entry.filter(|_| was_pane != SessionPane::Bottom);
+        shut_side_region(host, &sid, held, was_pane, next_reg.as_deref(), tx);
         return;
     }
     reconcile_pane_focus_after_close(host, &sid, was_pane, next_reg.as_deref(), Some(&mut *tx));
@@ -161,6 +144,58 @@ pub fn close_side_tab_for_session(
     tx.instant();
     if let Some(active) = next_reg.as_ref().and_then(|r| r.active.as_deref()) {
         focus_panel_tab(host, &view, active, false);
+    }
+    host.on_side_visibility_changed(tx);
+}
+
+/// Shuts the routed session's side region once its strip has emptied with no New tab left in its
+/// side pane, as closing its last tab does. Covers the last tab leaving on its own: a transient
+/// tab whose plugin stopped listing it, such as a terminal whose shell exited. The official app
+/// left the region open on a New tab there; it shuts here so `exit` matches the tab's close button.
+pub(crate) fn shut_side_region_left_empty(
+    host: &mut dyn PanelsHost,
+    sid: &str,
+    left: ResolvedEntry,
+    tx: &mut Tx,
+) -> bool {
+    if host.panel_session_id() != Some(sid) || !side_stored_open(host) {
+        return false;
+    }
+    if host.side().adding.iter().any(|n| n.session_id == sid && n.pane != SessionPane::Bottom) {
+        return false;
+    }
+    let reg = resolve_side_region(host);
+    if reg.as_ref().is_some_and(|r| !r.strip.is_empty()) {
+        return false;
+    }
+    shut_side_region(host, sid, Some(left), SessionPane::Side, reg.as_deref(), tx);
+    true
+}
+
+/// Slides `sid`'s side region shut on its spring, drawing `held` (the tab that left it) until it
+/// lands, and moves focus off the panel when nothing populated remains.
+fn shut_side_region(
+    host: &mut dyn PanelsHost,
+    sid: &str,
+    held: Option<ResolvedEntry>,
+    was_pane: SessionPane,
+    next_reg: Option<&ResolvedRegion>,
+    tx: &mut Tx,
+) {
+    // Restore animation in case the closing tab's provider or poll caller requested `tx.instant()`.
+    tx.animated();
+    flight::note_moved(host);
+    let at = host.clock();
+    let shared = host.shared_side_panel();
+    let effects = {
+        let side = host.side_mut();
+        set_side_open(side, shared, sid, false);
+        side.menu = SideMenu::Closed;
+        held.map(|entry| side.closing.step(ClosingEvent::LastTabClosed { session_id: sid.to_owned(), entry: Box::new(entry), at }))
+    };
+    reconcile_pane_focus_after_close(host, sid, was_pane, next_reg, Some(&mut *tx));
+    if let Some(effects) = effects {
+        run_closing(effects, tx);
     }
     host.on_side_visibility_changed(tx);
 }

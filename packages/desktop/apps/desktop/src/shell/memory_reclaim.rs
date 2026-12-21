@@ -10,6 +10,8 @@ mod soak;
 mod sweep;
 pub(crate) mod trim;
 
+use std::collections::HashSet;
+
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 
@@ -87,14 +89,11 @@ fn run_periodic_sweep(s: &mut App, tx: &mut rune::Tx, now: f64, input_waiting: b
     if slice::is_active(s) {
         return;
     }
-    match take_periodic_mode(s, now, input_waiting) {
-        SweepMode::Maintenance => slice::start_maintenance(s, tx, now, input_waiting),
-        mode => {
-            sweep_all(s, mode, now, input_waiting);
-            #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
-            linux_purge::run_active_purge(linux_purge::SweepKind::Periodic);
-        }
-    }
+    let kind = match take_periodic_mode(s, now, input_waiting) {
+        SweepMode::Maintenance => slice::SliceKind::Maintenance,
+        _ => slice::SliceKind::Active,
+    };
+    slice::start(s, tx, now, input_waiting, kind);
 }
 
 /// `App::on_active_trim`: bounded periodic sweep wired to Rune's 30 s `SUSTAINED_TRIM_AFTER`
@@ -134,14 +133,46 @@ fn win_compact_event(s: &mut App, clock: f64, rest: bool) -> bool {
     win_compact::on_event(&sl.win_compact, &Tracked::untracked(&s.window).id, clock, rest)
 }
 
+/// Earliest clock deadline before [`poll`] needs to run when `!changed && !input_waiting`, or
+/// `None` when an incremental slice, deferred trim, unscheduled run, or due sweep is active.
+#[inline]
+pub(crate) fn fast_exit_next_due(s: &App, now: f64) -> Option<f64> {
+    if slice::is_active(s) {
+        return None;
+    }
+    let Some(sl) = s.kernel.slots.try_untracked(&SWEEP) else {
+        return Tracked::untracked(&s.running)
+            .is_empty()
+            .then_some(f64::INFINITY);
+    };
+    let due = match sl.phase {
+        MemorySweep::Rested => {
+            if !Tracked::untracked(&s.running).is_empty() {
+                return None;
+            }
+            match sl.maintenance {
+                MaintenanceState::Rested => f64::INFINITY,
+                MaintenanceState::Armed { due } => due - 1e-6,
+                MaintenanceState::Deferred => return None,
+            }
+        }
+        MemorySweep::Scheduled { due } | MemorySweep::DropScheduled { due, .. } => due - 1e-6,
+        MemorySweep::DeferredTrim => return None,
+    };
+    (due > now + 1e-4).then_some(due)
+}
+
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     let now = *s.clock;
     #[cfg(target_os = "windows")]
     let _ = win_compact_event(s, now, false);
     let input_waiting = tx.input_waiting();
+    if input_waiting || (tx.window_visible() && (changed || !s.running.is_empty())) {
+        crate::rune_mcp::on_active(s);
+    }
     let slice_active = slice::is_active(s);
     // O(1) steady-state short-circuit when nothing changed, no input is waiting, no incremental
-    // maintenance slice is in flight, and the active sweep deadline has not arrived.
+    // reclaim slice is in flight, and the active sweep deadline has not arrived.
     let quiet_scheduled = (!changed && !input_waiting && !slice_active)
         .then(|| {
             s.kernel.slots.try_untracked(&SWEEP).and_then(|sl| {
@@ -177,7 +208,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     maintenance::poll_windows_post_boot(s, now, input_waiting);
     if slice_active {
-        slice::poll_maintenance(s, tx, now, input_waiting);
+        slice::poll(s, tx, now, input_waiting);
     }
     let prev = s.kernel.slots.try_untracked(&SWEEP).map_or(MemorySweep::Rested, |sl| sl.phase);
     let mut next = prev;
@@ -204,16 +235,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
                 && !slice_active
                 && take_rested_due(s, now, tx) =>
         {
-            slice::start_maintenance(s, tx, now, false);
+            slice::start(s, tx, now, false, slice::SliceKind::Maintenance);
         }
         SweepEffect::None => {}
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::Schedule(due) => tx.wake_at(due),
         SweepEffect::Run => run_periodic_sweep(s, tx, now, input_waiting),
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
-        SweepEffect::RunFastDrop { epoch } if linux_purge::claim_fast_sweep(epoch) => {
-            sweep_all(s, SweepMode::Active, now, input_waiting);
-            linux_purge::run_active_purge(linux_purge::SweepKind::FastDrop);
+        SweepEffect::RunFastDrop { epoch }
+            if !slice::is_active(s) && linux_purge::claim_fast_sweep(epoch) =>
+        {
+            slice::start(s, tx, now, input_waiting, slice::SliceKind::ActiveFastDrop);
         }
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::RunFastDrop { .. } => {}
@@ -241,6 +273,7 @@ fn is_window_hidden(s: &App) -> bool {
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let _ = record_input_activity(s, InputEvent::Rested);
     slice::cancel_on_rest(s, tx);
+    crate::rune_mcp::on_rest(s, tx);
     reset_on_rest(s);
     #[cfg(target_arch = "wasm32")]
     let mode = if is_window_hidden(s) {
@@ -253,7 +286,9 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
     trim_view_tls_and_web_fetch(s);
+    opencode_kit::servers::fs::clear_cache();
     opencode_storage::trim_cold();
+    clear_server_etag_caches(s);
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -396,13 +431,13 @@ fn review_selected_in_mounted_side(s: &App) -> bool {
         return false;
     };
     let sid = reg.session_id.as_str();
-    let empty = SessionTabs::default();
-    let stored = s
-        .kernel
-        .slots
-        .try_untracked(&SIDE)
-        .and_then(|side| side.sessions.get(sid))
-        .map_or(&empty, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) =
+        s.kernel.slots.try_untracked(&SIDE).and_then(|side| side.sessions.get(sid))
+    {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     [SessionPane::Side, SessionPane::Split].into_iter().any(|pane| {
         reg.pane_active(pane, stored).is_some_and(|key| {
             key == crate::review::REVIEW_KEY && s.shown_new_tab(sid, pane, Some(&key)).is_none()
@@ -460,27 +495,46 @@ pub(crate) fn on_tab_closed(
         let mut dropped_transcripts = Vec::new();
         let active_server = crate::servers::runtime::active(s).clone();
         let other_shown = windows::other_windows_shown(&s.window.id, &active_server);
-        let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
-        let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
-            Route::Session { server: srv, id: rid } if same_srv(srv) => Some(rid.as_str()),
-            _ => None,
-        });
-        let kept_here = |sid: &str| {
-            s.tabs.iter().any(|t| !t.is_draft() && same_srv(&t.server) && t.id == sid)
-                || matches!(&*s.route, Route::Session { server: srv, id: rid } if same_srv(srv) && rid == sid)
-                || held_opening == Some(sid)
-                || s.running.iter().any(|r| r == sid)
-                || s.queue.starts.has(sid)
-                || other_shown.iter().any(|r| r == sid)
+        let to_drop = {
+            let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
+            let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
+                Route::Session { server: srv, id: rid } if same_srv(srv) => Some(rid.as_str()),
+                _ => None,
+            });
+            let tabs = &*s.tabs;
+            let open_tabs: Option<HashSet<&str>> = (tabs.len() > 16).then(|| {
+                tabs.iter()
+                    .filter(|t| !t.is_draft() && same_srv(&t.server))
+                    .map(|t| t.id.as_str())
+                    .collect()
+            });
+            let other_shown_set: Option<HashSet<&str>> = (other_shown.len() > 16)
+                .then(|| other_shown.iter().map(String::as_str).collect());
+            let kept_here = |sid: &str| {
+                open_tabs.as_ref().map_or_else(
+                    || tabs.iter().any(|t| !t.is_draft() && same_srv(&t.server) && t.id == sid),
+                    |set| set.contains(sid),
+                ) || matches!(&*s.route, Route::Session { server: srv, id: rid } if same_srv(srv) && rid == sid)
+                    || held_opening == Some(sid)
+                    || s.running.contains(sid)
+                    || s.queue.starts.has(sid)
+                    || other_shown_set.as_ref().map_or_else(
+                        || other_shown.iter().any(|r| r == sid),
+                        |set| set.contains(sid),
+                    )
+            };
+            (!kept_here(&id)).then(|| {
+                let mut subagents: Vec<String> = s.transcripts.keys()
+                    .chain(Tracked::untracked(&s.services.session_states).ids(active_server.as_str()))
+                    .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
+                    .cloned()
+                    .collect();
+                subagents.sort_unstable();
+                subagents.dedup();
+                subagents
+            })
         };
-        if !kept_here(&id) {
-            let mut subagents: Vec<String> = s.transcripts.keys()
-                .chain(Tracked::untracked(&s.services.session_states).ids(active_server.as_str()))
-                .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
-                .cloned()
-                .collect();
-            subagents.sort_unstable();
-            subagents.dedup();
+        if let Some(subagents) = to_drop {
             for sid in std::iter::once(id.clone()).chain(subagents) {
                 crate::restore::clear_boot_preview(s, &active_server, &sid);
                 if Tracked::untracked(&s.services.session_states).get(active_server.as_str(), &sid).is_some() {
@@ -530,6 +584,15 @@ pub(crate) fn on_tab_closed(
     } else {
         Vec::new()
     };
+    let open_tabs: Option<HashSet<String>> = (dropped_ids.len() > 2 && Tracked::untracked(&s.tabs).len() > 16).then(|| {
+        Tracked::untracked(&s.tabs)
+            .iter()
+            .filter(|t| !t.is_draft())
+            .map(|t| t.id.clone())
+            .collect()
+    });
+    let other_shown_set: Option<HashSet<&str>> = (dropped_ids.len() > 2 && other_all_shown.len() > 16)
+        .then(|| other_all_shown.iter().map(String::as_str).collect());
     let mut forget_tls = Vec::new();
     for sid in &dropped_ids {
         let same = crate::servers::runtime::same_peer_key;
@@ -540,7 +603,11 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(server, sid, same);
         }
-        let open_elsewhere = s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid)
+        let in_tabs = match &open_tabs {
+            Some(set) => set.contains(sid.as_str()),
+            None => s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid),
+        };
+        let open_elsewhere = in_tabs
             || matches!(&*s.route, Route::Session { id: rid, .. } if rid == sid)
             || matches!(s.opening.as_ref().map(|o| &o.from), Some(Route::Session { id: rid, .. }) if rid == sid);
         if open_elsewhere {
@@ -564,8 +631,11 @@ pub(crate) fn on_tab_closed(
             let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).forget_session(sid);
         }
         let parent_open = s.ancestors(sid).skip(1).any(|anc| {
-            s.tabs.iter().any(|t| !t.is_draft() && t.id == anc)
-                || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
+            let anc_in_tabs = match &open_tabs {
+                Some(set) => set.contains(anc),
+                None => s.tabs.iter().any(|t| !t.is_draft() && t.id == anc),
+            };
+            anc_in_tabs || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
         });
         if !parent_open
             && s.kernel
@@ -583,7 +653,11 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::panels::SIDE).forget_transient_session(sid);
         }
-        if !other_unreported && !other_all_shown.iter().any(|r| r == sid) {
+        if !other_unreported
+            && !other_shown_set
+                .as_ref()
+                .map_or_else(|| other_all_shown.iter().any(|r| r == sid), |set| set.contains(sid.as_str()))
+        {
             forget_tls.push(sid.clone());
         }
     }
@@ -616,6 +690,20 @@ pub(crate) fn on_tab_closed(
         // (and all-windows-idle compaction runs on `on_rest`); macOS relies on `libmalloc`
         // auto-scavenging. On Linux this runs `mi_collect(true)` on explicit tab close.
         reclaim_heap_on_close();
+    }
+}
+
+fn clear_server_etag_caches(s: &App) {
+    crate::servers::runtime::with_runtime_listed(|listed, own| {
+        for item in listed {
+            item.server.clear_etag_cache();
+        }
+        if let Some(own) = own {
+            own.clear_etag_cache();
+        }
+    });
+    if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+        server.clear_etag_cache();
     }
 }
 
@@ -672,7 +760,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     let initial_active = crate::servers::runtime::active(s).clone();
     let keys = s.checkout.keys();
     let candidates = (!full_keep).then(|| collect_active_candidates(s));
-    let mut acc = SweepAccum { keep_servers: keys.clone(), ..Default::default() };
+    let mut acc = SweepAccum::new(keys.clone());
     if full_keep {
         soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     }

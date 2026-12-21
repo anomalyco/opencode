@@ -99,10 +99,20 @@ impl ChunkState {
 
     /// Feeds raw HTTP body bytes through the transfer decoder, passing decoded payload slices
     /// to `on_bytes` (`Ok(false)` stops immediately without error).
+    #[inline]
     pub(in crate::client) fn feed(
         &mut self,
-        mut input: &[u8],
+        input: &[u8],
         on_bytes: &mut impl FnMut(&[u8]) -> Result<bool, WireError>,
+    ) -> Result<ChunkStep, WireError> {
+        self.feed_in(input, on_bytes)
+    }
+
+    #[inline(never)]
+    fn feed_in(
+        &mut self,
+        mut input: &[u8],
+        on_bytes: &mut dyn FnMut(&[u8]) -> Result<bool, WireError>,
     ) -> Result<ChunkStep, WireError> {
         loop {
             match self {
@@ -256,10 +266,20 @@ impl SseLineBuffer {
 
     /// Splits `bytes` on `\n`, calling `on_line` for each complete line (with trailing `\r`
     /// stripped) and enforcing [`FRAME_LIMIT`] (`32 MiB`) per line.
+    #[inline]
     pub(in crate::client) fn feed(
         &mut self,
-        mut bytes: &[u8],
+        bytes: &[u8],
         on_line: &mut impl FnMut(&str) -> Result<bool, WireError>,
+    ) -> Result<bool, WireError> {
+        self.feed_in(bytes, on_line)
+    }
+
+    #[inline(never)]
+    fn feed_in(
+        &mut self,
+        mut bytes: &[u8],
+        on_line: &mut dyn FnMut(&str) -> Result<bool, WireError>,
     ) -> Result<bool, WireError> {
         while !bytes.is_empty() {
             match bytes.iter().position(|&b| b == b'\n') {
@@ -306,7 +326,7 @@ impl SseLineBuffer {
     }
 }
 
-pub(in crate::client) use crate::client::{DeltaKind, PartLifecycleKind};
+pub(in crate::client) use crate::client::{DeltaKind, PartLifecycleKind, ToolEventKind};
 
 /// Zero-DOM borrowed representation of top-level `"location"` (`packages/schema/src/location.ts`).
 pub(in crate::client) struct BorrowedLocation<'a> {
@@ -370,15 +390,6 @@ pub(in crate::client) struct BorrowedUsageUpdated<'a> {
     pub session_id: Cow<'a, str>,
     pub cost: Option<serde_json::Number>,
     pub tokens: Option<crate::model::Tokens>,
-}
-
-/// Tool lifecycle SSE event kind decoded without a `serde_json::Value` DOM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::client) enum ToolEventKind {
-    InputStarted,
-    Called,
-    Success,
-    Failed,
 }
 
 /// Zero-DOM borrowed representation of a standard `session.tool.input.started`,

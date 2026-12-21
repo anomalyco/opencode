@@ -402,7 +402,6 @@ extensions.renderAddDialog = function (env, view) {
                 hover: env.profileMenuOpen ? undefined : "surface-hover",
                 press: "surface-press",
                 hoverTransition: "instant",
-                menuTrigger: true,
                 onPress: () => {
                     env.onOpenProfileMenu();
                 },

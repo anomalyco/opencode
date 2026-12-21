@@ -14,6 +14,7 @@ use crate::knobs::agent::{self, Change};
 use crate::settings::{Settings, TerminalMarkShell};
 
 const PERMISSIONS_REFUSAL: &str = "permissions: permission approval policy (permissions.autoApprove, permissions.projects) is strictly user-controlled and cannot be modified by agents.";
+const KEYBINDS_REFUSAL: &str = "keybinds: keyboard shortcuts (keybinds, terminal.leaderKey) are strictly user-controlled and cannot be modified by agents. Change them in Settings › Shortcuts.";
 
 /// A settings-patch refusal, outlined so the validation and merge paths keep only a call on each error edge.
 #[cold]
@@ -97,7 +98,7 @@ pub fn tools() -> Vec<McpTool> {
         ),
         McpTool::new(
             "settings_set",
-            "Change OpenCode (Rune)'s settings with a JSON merge patch of settings_get's writable keys, through the same path Settings' pages use, so saving and live window updates follow. Pass null for \"language\" to reset to system default or for individual \"keybinds\" entries to remove an override. Permission approval policy (\"permissions\"), credentials, and remote server addresses cannot be written.",
+            "Change OpenCode (Rune)'s settings with a JSON merge patch of settings_get's writable keys, through the same path Settings' pages use, so saving and live window updates follow. Pass null for \"language\" to reset to system default. Permission approval policy (\"permissions\"), keyboard shortcuts (\"keybinds\", \"terminal.leaderKey\"), credentials, and remote server addresses cannot be written.",
             json!({
                 "type": "object",
                 "properties": {
@@ -258,10 +259,16 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
     if patch.contains_key("permissions") {
         return Err(PERMISSIONS_REFUSAL.to_owned());
     }
+    if patch.contains_key("keybinds") {
+        return Err(KEYBINDS_REFUSAL.to_owned());
+    }
     if let Some(terminal) = patch.get("terminal") {
         let Some(term_obj) = terminal.as_object() else {
             return Err("terminal: expected an object with optionAsMeta and/or marks.".to_owned());
         };
+        if term_obj.contains_key("leaderKey") {
+            return Err(KEYBINDS_REFUSAL.to_owned());
+        }
         if let Some(marks) = term_obj.get("marks") {
             let Some(items) = marks.as_array() else {
                 return Err("terminal.marks: expected an array of shell ids.".to_owned());
@@ -276,28 +283,6 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
                 }
                 if items[..i].iter().any(|prev| prev.as_str() == Some(id)) {
                     return Err(refused(format_args!("terminal.marks: duplicate shell {id:?}.")));
-                }
-            }
-        }
-    }
-    if let Some(keybinds) = patch.get("keybinds") {
-        let Some(entries) = keybinds.as_object() else {
-            return Err("keybinds: expected an object mapping command ids to shortcut strings, \"none\", or null.".to_owned());
-        };
-        for (id, value) in entries {
-            if id.trim().is_empty() {
-                return Err("keybinds: command id cannot be empty.".to_owned());
-            }
-            match value {
-                Value::Null => {}
-                Value::String(spec)
-                    if spec == "none"
-                        || rune::KeyBindings::parse_alternatives(spec).is_ok_and(|kb| !kb.sequences().is_empty()) => {}
-                Value::String(spec) => {
-                    return Err(refused(format_args!("keybinds.{id}: {spec:?} isn't a valid keybind (use a chord like \"mod+k\", \"none\" to unbind, or null to reset).")));
-                }
-                _ => {
-                    return Err(refused(format_args!("keybinds.{id}: expected a keybind string, \"none\", or null.")));
                 }
             }
         }
@@ -328,7 +313,11 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
-        let mut valid: Vec<&str> = allowlist.keys().map(String::as_str).filter(|&k| k != "permissions").collect();
+        let mut valid: Vec<&str> = allowlist
+            .keys()
+            .map(String::as_str)
+            .filter(|&k| k != "permissions" && k != "keybinds")
+            .collect();
         valid.sort_unstable();
         return Err(refused(format_args!("Unknown settings key(s): {}. Writable keys: {}.", unknown.join(", "), valid.join(", "))));
     }
@@ -369,8 +358,8 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
 }
 
 /// Merges `patch` into `target` as RFC 7396 JSON Merge Patch does (allowing `null` to reset
-/// `"language"` to system default and to delete individual `"keybinds"` entries, while rejecting
-/// `null` on non-nullable fields), recording every touched leaf as `(pointer, expected_value)`.
+/// `"language"` to system default, while rejecting `null` on non-nullable fields), recording every
+/// touched leaf as `(pointer, expected_value)`.
 fn merge(
     target: &mut Map<String, Value>,
     patch: &Map<String, Value>,
@@ -385,14 +374,17 @@ fn merge(
         if path == "/permissions" || path.starts_with("/permissions/") {
             return Err(PERMISSIONS_REFUSAL.to_owned());
         }
+        if path == "/keybinds"
+            || path.starts_with("/keybinds/")
+            || path == "/terminal/leaderKey"
+            || path.starts_with("/terminal/leaderKey/")
+        {
+            return Err(KEYBINDS_REFUSAL.to_owned());
+        }
         match value {
             Value::Null if path == "/language" => {
                 target.insert(key.clone(), Value::Null);
                 leaves.push((path, Some(Value::Null)));
-            }
-            Value::Null if pointer == "/keybinds" => {
-                target.remove(key);
-                leaves.push((path, None));
             }
             Value::Null => {
                 return Err(refused(format_args!("{}: null isn't a settings value; set the default instead.", label(&path))));

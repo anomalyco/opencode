@@ -125,6 +125,7 @@ pub fn read_firefox_hosts(
 }
 
 /// Reads cookies from Firefox's `cookies.sqlite`, optionally restricted to hosts accepted by `keep`.
+#[inline]
 pub fn read_firefox_cookies<F>(
     profile_dir: &Path,
     scratch: &SnapshotScratch,
@@ -133,6 +134,19 @@ pub fn read_firefox_cookies<F>(
 where
     F: FnMut(&str) -> bool,
 {
+    read_firefox_cookies_in(
+        profile_dir,
+        scratch,
+        keep.as_mut().map(|f| f as &mut dyn FnMut(&str) -> bool),
+    )
+}
+
+#[inline(never)]
+fn read_firefox_cookies_in(
+    profile_dir: &Path,
+    scratch: &SnapshotScratch,
+    mut keep: Option<&mut dyn FnMut(&str) -> bool>,
+) -> Result<CookieRead, ImportFailure> {
     let db = profile_dir.join("cookies.sqlite");
     let columns = "SELECT host, name, value, path, expiry, isSecure, isHttpOnly, sameSite \
                    FROM moz_cookies WHERE originAttributes = ''";

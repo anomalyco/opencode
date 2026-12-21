@@ -60,6 +60,7 @@ const ADDRESS_BLANK_EPOCH = Object.freeze({ url: "", loading: false, settled: 0,
 const CLOSED_FIND = Object.freeze({ status: "closed", query: "" });
 const INITIAL_SITE_STATE = Object.freeze({ status: "closed", attempt: 0, detailed: false });
 const DEFAULT_PREFS = Object.freeze({
+    linksInOpenCode: false,
     agentPages: true,
     advanced: false,
     welcomed: false,
@@ -73,6 +74,7 @@ function normalizePreferences(raw) {
         return { ...DEFAULT_PREFS };
     }
     return {
+        linksInOpenCode: raw.linksInOpenCode === true,
         agentPages: raw.agentPages !== false,
         advanced: raw.advanced === true,
         welcomed: raw.welcomed === true,
@@ -84,6 +86,12 @@ function normalizePreferences(raw) {
 
 function settingsEntries(i18n, caps) {
     const out = [
+        {
+            id: "settings-browser-links",
+            title: i18n.T("settings.links.title"),
+            description: i18n.T("settings.links.description"),
+            keywords: "links open system default browser opencode's browser web shift click",
+        },
         {
             id: "settings-browser-mute-agent",
             title: i18n.T("settings.sound.muteAgent.title"),
@@ -325,7 +333,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const extLinkEditor = ctx.CreateEditor("");
     const siteSearch = ctx.CreateEditor("");
     const stored = Store.Value("history", { visits: [] });
-    const prefsStore = Store.Value("preferences", { agentPages: true, advanced: false, welcomed: false });
+    const prefsStore = Store.Value("preferences", { linksInOpenCode: false, agentPages: true, advanced: false, welcomed: false });
     const sitePermsStore = Store.Value("rune.sitePermissions", []);
     const extensionsStore = Store.Value("extensions", []);
     const extContract = Contracts.Use("browser.extensions");
@@ -427,9 +435,74 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function decodePercent(s) {
-        return s.replace(/%([0-9a-fA-F]{2})/g, (match, hex) => {
-            const byte = parseInt(hex, 16);
-            return Number.isFinite(byte) && byte >= 32 ? String.fromCharCode(byte) : match;
+        if (!s.includes("%")) {
+            return s;
+        }
+        return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+            const bytes = [];
+            for (let i = 0; i < run.length; i += 3) {
+                bytes.push(parseInt(run.slice(i + 1, i + 3), 16));
+            }
+            let out = "";
+            let i = 0;
+            while (i < bytes.length) {
+                const b0 = bytes[i];
+                if (b0 < 0x80) {
+                    out += b0 >= 32 ? String.fromCharCode(b0) : run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xe0) === 0xc0 &&
+                    i + 1 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80
+                ) {
+                    const cp = ((b0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f);
+                    if (cp >= 0x80) {
+                        out += String.fromCodePoint(cp);
+                        i += 2;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xf0) === 0xe0 &&
+                    i + 2 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80 &&
+                    (bytes[i + 2] & 0xc0) === 0x80
+                ) {
+                    const cp =
+                        ((b0 & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f);
+                    if (cp >= 0x800 && (cp < 0xd800 || cp > 0xdfff)) {
+                        out += String.fromCodePoint(cp);
+                        i += 3;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xf8) === 0xf0 &&
+                    i + 3 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80 &&
+                    (bytes[i + 2] & 0xc0) === 0x80 &&
+                    (bytes[i + 3] & 0xc0) === 0x80
+                ) {
+                    const cp =
+                        ((b0 & 0x07) << 18) |
+                        ((bytes[i + 1] & 0x3f) << 12) |
+                        ((bytes[i + 2] & 0x3f) << 6) |
+                        (bytes[i + 3] & 0x3f);
+                    if (cp >= 0x10000 && cp <= 0x10ffff) {
+                        out += String.fromCodePoint(cp);
+                        i += 4;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else {
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                }
+            }
+            return out;
         });
     }
 
@@ -1392,7 +1465,6 @@ module.exports = plugin.defineWindow((ctx) => {
         Browser,
         Server,
         System,
-        menuTrigger: true,
         editor,
         findEditor,
         state: () => state,
@@ -1842,7 +1914,7 @@ module.exports = plugin.defineWindow((ctx) => {
         keybind: "browser.open",
         order: 15,
         when(sid) {
-            return Sessions.Get(sid) != null && Browser.Available();
+            return Boolean(sid) && Browser.Available() && Sessions.Get(sid) != null;
         },
         hover() {
             Browser.Prepare();

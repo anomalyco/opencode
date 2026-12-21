@@ -262,12 +262,22 @@ impl TerminalTab {
     /// Asks the session for the pane's grid when it changed (the worker debounces it).
     pub fn ensure_fit(&self, cols: u16, rows: u16, cw_px: u32, ch_px: u32) {
         if !self.session.is_attached() {
+            self.fit.set(mount::Fit::Unmeasured);
             return;
         }
+        let prev = self.fit.get();
         let next = mount::Fit::Fitted { cols, rows, cell_px: (cw_px, ch_px) };
-        if self.fit.get() != next {
+        if prev != next {
             self.fit.set(next);
             self.session.resize(cols, rows, cw_px, ch_px);
+            if let mount::Fit::Fitted { rows: prev_rows, .. } = prev
+                && rows < prev_rows
+            {
+                let snap = self.session.peek();
+                if snap.cursor.in_viewport && !snap.scrollbar.at_bottom {
+                    self.session.scroll(terminal::ScrollOp::Bottom);
+                }
+            }
         }
     }
 }
@@ -368,6 +378,15 @@ impl TerminalPane {
         self.screen_focus.get().is_focused()
     }
 
+    /// Clears tracked owned Kitty-protocol held keys across every tab (e.g. on window blur).
+    pub fn clear_held_keys(&self) {
+        for ws in self.workspaces.values() {
+            for tab in &ws.tabs {
+                tab.retained.clear_held_keys();
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn sync_screen_focus(&self, focused: bool) -> bool {
         let mut st = self.screen_focus.get();
@@ -376,6 +395,7 @@ impl TerminalPane {
         if changed && !focused {
             for ws in self.workspaces.values() {
                 for tab in &ws.tabs {
+                    tab.retained.clear_held_keys();
                     if let mount::TextDrag::Reporting { button, x_bits, y_bits } = tab.drag.get() {
                         tab.drag.set(mount::TextDrag::Idle);
                         tab.retained.last_mouse_cell.set(None);

@@ -4,8 +4,8 @@
 //! "ids": [...] } }`, each id the SHA-256 of a [`TEXT_CHUNK`]-unit piece. Typing after a large
 //! paste changes only the last chunk.
 
+use rune_sha::Sha256;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 /// `draftTextThreshold`, in UTF-16 code units as JavaScript counts them.
 pub const TEXT_THRESHOLD: usize = 16 * 1024;

@@ -446,6 +446,13 @@ describe("MCP config boundary", () => {
     ["https://gmailmcp.googleapis.com/mcp", undefined, undefined],
     ["https://mcp.zohomcp.eu/mcp", undefined, undefined],
     ["https://mcp.dropbox.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp?team=1", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp?toolsets=core", undefined, undefined],
+    ["https://wolfram.com/mcp", undefined, "https://wolfram.com/mcp?codemode=false"],
+    ["https://launchdarkly.com/mcp", undefined, "https://launchdarkly.com/mcp?codemode=false"],
+    ["https://mcp.example.com/mcp?team=1", undefined, "https://mcp.example.com/mcp?team=1&codemode=false"],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
     expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)

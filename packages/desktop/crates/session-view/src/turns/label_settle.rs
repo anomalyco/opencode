@@ -120,9 +120,17 @@ pub(crate) fn note_live_slice(key: &str, slice_hash: u64) {
 /// Whether a `!live` group row still has an in-flight label animation settling and must keep
 /// `RollingText` / `InlineSwap` mounted until its settle deadline elapses. Historical and already
 /// settled rows short-circuit on the thread-local LRU with zero `Tracked` reads.
+#[inline]
 pub(crate) fn group_settling<S: TimelineHost>(s: &S, key: &str, closed_slice_hash: Option<u64>) -> bool {
+    group_settling_in(s.smooth_timeline() && !s.reduced_motion(), key, closed_slice_hash, &|| {
+        s.working_state().poll_clock()
+    })
+}
+
+#[inline(never)]
+fn group_settling_in(enabled: bool, key: &str, closed_slice_hash: Option<u64>, poll_clock: &dyn Fn() -> f64) -> bool {
     let k = seen_group_key(key);
-    if !s.smooth_timeline() || s.reduced_motion() {
+    if !enabled {
         SEEN_GROUPS.with_borrow_mut(|cache| {
             if let Some(m) = cache.get_mut(&k) {
                 m.was_live = false;
@@ -137,7 +145,7 @@ pub(crate) fn group_settling<S: TimelineHost>(s: &S, key: &str, closed_slice_has
     if !needs_clock {
         return false;
     }
-    let now = s.working_state().poll_clock();
+    let now = poll_clock();
     SEEN_GROUPS.with_borrow_mut(|cache| {
         let Some(m) = cache.get_mut(&k) else { return false };
         let active = m.was_live || m.settle_until > now;
@@ -161,13 +169,19 @@ pub(crate) fn group_settling<S: TimelineHost>(s: &S, key: &str, closed_slice_has
 }
 
 /// Read-only settle check for `turns::group`'s trigger and label builders.
+#[inline]
 pub(super) fn is_settling<S: TimelineHost>(s: &S, key: &str) -> bool {
-    if !s.smooth_timeline() || s.reduced_motion() {
+    is_settling_in(s.smooth_timeline() && !s.reduced_motion(), key, &|| s.working_state().poll_clock())
+}
+
+#[inline(never)]
+fn is_settling_in(enabled: bool, key: &str, poll_clock: &dyn Fn() -> f64) -> bool {
+    if !enabled {
         return false;
     }
     let k = seen_group_key(key);
     let until = SEEN_GROUPS.with_borrow(|cache| cache.get(&k).map_or(0.0, |m| m.settle_until));
-    if until > 0.0 && until > s.working_state().poll_clock() {
+    if until > 0.0 && until > poll_clock() {
         arm_settle_due(until);
         true
     } else {
@@ -220,19 +234,38 @@ pub(super) struct LabelMotion {
 /// Resolves whether a label should stay animated (`live` or settling) and whether its group has
 /// already painted once. Tracks live label hashes and refreshes the settle deadline whenever a
 /// count or noun changes mid-settle window so a new roll/swap is never cut short by static text.
+#[inline]
 pub(super) fn label_motion<S: TimelineHost>(
     s: &S,
     key: &str,
     live: bool,
     label_hash: impl FnOnce() -> u64,
 ) -> LabelMotion {
-    if !s.smooth_timeline() || s.reduced_motion() {
+    let mut label_hash = Some(label_hash);
+    label_motion_in(
+        s.smooth_timeline() && !s.reduced_motion(),
+        key,
+        live,
+        &|| s.working_state().poll_clock(),
+        &mut || label_hash.take().map_or(0, |f| f()),
+    )
+}
+
+#[inline(never)]
+fn label_motion_in(
+    enabled: bool,
+    key: &str,
+    live: bool,
+    poll_clock: &dyn Fn() -> f64,
+    label_hash: &mut dyn FnMut() -> u64,
+) -> LabelMotion {
+    if !enabled {
         return LabelMotion { animate: false, seen_before: false };
     }
     let k = seen_group_key(key);
     if live {
         let hash = label_hash();
-        let now = s.working_state().poll_clock();
+        let now = poll_clock();
         let seen_before = SEEN_GROUPS.with_borrow_mut(|cache| {
             let (m, _) = cache.get_or_insert_with(k, || GroupMotion {
                 label: LabelPhase::Unseen,
@@ -252,7 +285,7 @@ pub(super) fn label_motion<S: TimelineHost>(
     if !has_deadline {
         return LabelMotion { animate: false, seen_before: false };
     }
-    let now = s.working_state().poll_clock();
+    let now = poll_clock();
     let settling = SEEN_GROUPS.with_borrow_mut(|cache| {
         let Some(m) = cache.get_mut(&k) else { return false };
         if m.settle_until <= now {

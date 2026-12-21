@@ -173,6 +173,13 @@ export interface TranscriptionRequest extends Schema.Schema.Type<typeof Transcri
 export const TranscriptionRequest = Schema.Struct({
   model: Model.Ref,
   audio: File,
+  images: Schema.Array(ImageFile)
+    .pipe(optional)
+    .annotate(
+      description(
+        "Images that provide visual context for the transcript, in order. Fails on models without image input",
+      ),
+    ),
   language: Schema.String.pipe(optional).annotate(
     description("Language spoken in the audio, such as en; unset lets the model detect it"),
   ),

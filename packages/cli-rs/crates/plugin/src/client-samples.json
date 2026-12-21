@@ -7,7 +7,7 @@
 "agent.list":{"location":{"directory":"s3"}},
 "agent.get":{"agentID":"s0","location":{"directory":"s3"}},
 "plugin.list":{"location":{"directory":"s3"}},
-"plugin.gui":{"location":{"directory":"s3"},"id":"s0"},
+"plugin.gui":{"location":{"directory":"s3"},"id":"s0","include":"files","revision":"s1"},
 "plugin.check":{"location":{"directory":"s3"},"target":"s1"},
 "plugin.update":{"location":{"directory":"s3"},"targets":["s1"]},
 "session.list":{"limit":2,"order":"asc","search":"s1","parentID":"s2","archived":true,"directory":"s1","project":"s1","subpath":"s1","cursor":"s1"},
@@ -62,7 +62,7 @@
 "experimental.generate.text":{"prompt":"s0","model":{"id":"s2","providerID":"s2","variant":"s2"}},
 "experimental.generate.image":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"prompt":"s0","images":[{"data":"s2","mime":"s2","name":"s2"}],"n":2,"aspect":"s0","resolution":"1K"},
 "experimental.generate.speech":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"text":"s0","voice":"s0","format":"s0","speed":1.5,"language":"s0","instructions":"s0"},
-"experimental.generate.transcription":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"audio":{"data":"s1","mime":"s1","name":"s1"},"language":"s0","prompt":"s0","timestamps":"segment"},
+"experimental.generate.transcription":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"audio":{"data":"s1","mime":"s1","name":"s1"},"images":[{"data":"s2","mime":"s2","name":"s2"}],"language":"s0","prompt":"s0","timestamps":"segment"},
 "experimental.generate.video.create":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"prompt":"s0","start":{"data":"s1","mime":"s1","name":"s1"},"end":{"data":"s1","mime":"s1","name":"s1"},"references":[{"data":"s2","mime":"s2","name":"s2"}],"duration":2,"aspect":"s1","resolution":"480p","sound":true},
 "experimental.generate.video.get":{"id":"s0"},
 "experimental.generate.decisions":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"input":[{"type":"text","text":"s3"}],"questions":[{"type":"predicate","name":"s3","instructions":"s3","criteria":{"true":"s4","false":"s4"}}]},
@@ -157,9 +157,6 @@
 "experimental.artifacts.update":{"artifactID":"s0","location":{"directory":"s3"},"title":"s0","files":{"key":"s1"},"entry":"s0","sessionID":"s0"},
 "experimental.artifacts.delete":{"artifactID":"s0","location":{"directory":"s3"}},
 "experimental.artifacts.view":{"artifactID":"s0","location":{"directory":"s3"},"path":"a/b c"},
-"experimental.secret.list":{"projectID":"s1","scope":"global"},
-"experimental.secret.set":{"name":"s0","value":"s0","scope":"global","projectID":"s0"},
-"experimental.secret.remove":{"name":"s0","scope":"global","projectID":"s1"},
 "experimental.job.list":{"sessionID":"s1","kind":"shell","status":"running","descendants":true},
 "experimental.job.cancel":{"id":"s0","quiet":true},
 "experimental.machine.list":{},
@@ -210,5 +207,5 @@
 "experimental.flag.get":{"location":{"directory":"s3"}},
 "config.get":{"location":{"directory":"s3"}},
 "config.shells":{},
-"experimental.config.update":{"shell":"s1","agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true,"env_secrets":true}}
+"experimental.config.update":{"shell":"s1","agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true}}
 }

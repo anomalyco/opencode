@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 
-use opencode_kit::model::{Message, ModelRef, NoticeKind, ProseText, ToolStatus, Transcript};
+use opencode_kit::model::{Message, ModelRef, NoticeKind, Part, ProseText, ToolStatus, Transcript};
 
 use super::super::group_hash::{self, BaseStamp, SubagentRowStamp};
 use super::super::{Projection, RowContent, RowSpec, TurnRowKind};
@@ -32,6 +32,7 @@ struct SpecSigHost<'a> {
     now_minute_ms: &'a dyn Fn() -> i64,
     model_name: &'a dyn Fn(&ModelRef) -> String,
     model_speed_switch: &'a dyn Fn(&ModelRef, &ModelRef) -> Option<Option<String>>,
+    code_blocks_version: &'a dyn Fn() -> u64,
 }
 
 /// Returns `true` when a subagent step is still running or awaiting user attention.
@@ -63,65 +64,68 @@ pub(in super::super) fn is_subagent_running<S: TimelineHost>(
     false
 }
 
+mod ops {
+    use opencode_kit::model::Transcript;
+    use rune_knobs::Knobs;
+
+    use super::super::inner::{SigHashOps, TailHashCall};
+    use super::super::super::{parts, tail};
+    use crate::TimelineHost;
+    use crate::detail::Detail;
+    use crate::session_chips::SessionRef;
+    use crate::sources_chip::Chip;
+    use crate::working::{Fades, Working};
+
+    impl<S: TimelineHost> SigHashOps for S {
+        fn can_open_session(&self) -> bool { <S as TimelineHost>::can_open_session(self) }
+        fn session_ref(&self, id: &str) -> Option<SessionRef> { <S as TimelineHost>::session_ref(self, id) }
+        fn session_title(&self, id: &str) -> Option<String> { <S as TimelineHost>::session_title(self, id) }
+        fn now_minute_ms(&self) -> i64 { <S as TimelineHost>::now_minute_ms(self) }
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn lane_state(&self, c: &TailHashCall<'_>, tk: &str) -> tail::Lane {
+            tail::lane_state(self, c.t, tk, c.reply, c.anchor, c.tail_detail)
+        }
+        fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
+        fn live_tracks(&self, session: &str, f: &Fades, on: bool, landing: bool) -> bool {
+            tail::live_tracks(self, session, f, on, landing)
+        }
+        fn extra_stamp(&self, session: &str, row_key: &str) -> u64 { tail::extra_stamp(self, session, row_key) }
+        fn sources_of(&self, t: &Transcript, i: usize) -> Option<Chip> { parts::sources_of(self, t, i) }
+        fn markdown_media_version(&self) -> u64 { <S as TimelineHost>::media_store(self).markdown.version() }
+        fn reply_meta_stamp(&self, t: &Transcript, i: usize) -> u64 { parts::reply_meta_stamp(self, t, i) }
+        fn is_copied_prefixed(&self, prefix: &str, suffix: &str) -> bool { crate::copied::is_copied_prefixed(self, prefix, suffix) }
+        fn message_footer_version(&self) -> u64 { <S as TimelineHost>::message_footer_version(self) }
+        fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
+        fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64 {
+            crate::media::turn::turn_media_stamp(self, t, idx, media_cfg, detail)
+        }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+    }
+}
+
 /// Content fingerprint of recorded `@` mentions and resolved session references on user prompt
 /// `id` (`0` when the prompt has neither recorded mentions nor `"ses_"` tokens).
-pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
-    s: &S,
-    id: &str,
-    text: &ProseText,
-) -> u64 {
-    let mentions = opencode_kit::mention::user_mentions(id);
-    let has_ses = text.may_have_session_id();
-    if mentions.is_empty() && !has_ses {
-        return 0;
+#[inline]
+pub(in super::super) fn user_mentions_hash<S: TimelineHost>(s: &S, id: &str, text: &ProseText) -> u64 {
+    inner::user_mentions_hash(s, id, text)
+}
+
+#[inline]
+fn msg_id(id: &str, i: usize) -> Result<&str, usize> {
+    if id.is_empty() { Err(i) } else { Ok(id) }
+}
+
+#[inline]
+fn msg_key(t: &Transcript, i: usize) -> Option<Result<&str, usize>> {
+    Some(msg_id(t.messages.get(i)?.id(), i))
+}
+
+#[inline]
+fn opt_msg_key(t: &Transcript, i: Option<u32>) -> Option<Option<Result<&str, usize>>> {
+    match i {
+        Some(idx) => Some(Some(msg_key(t, idx as usize)?)),
+        None => Some(None),
     }
-    let mut h = DefaultHasher::new();
-    mentions.len().hash(&mut h);
-    for m in mentions.iter() {
-        (m.range.start, m.range.end, m.kind).hash(&mut h);
-    }
-    if has_ses {
-        s.can_open_session().hash(&mut h);
-        text.with_str(|body| {
-            let resolve = |sid: &str| {
-                let info = s.session_ref(sid);
-                let title = info
-                    .as_ref()
-                    .map(|i| i.title.as_str())
-                    .filter(|t| !t.trim().is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| s.session_title(sid));
-                (info, title)
-            };
-            let mut has_md_ses = false;
-            for (r, sid) in opencode_kit::mention::session_tokens(body) {
-                let (_, title) = resolve(sid);
-                (0u8, r.start, r.end, sid, title).hash(&mut h);
-            }
-            for (r, sid) in opencode_kit::mention::find_session_ids(body) {
-                has_md_ses = true;
-                let (info, title) = resolve(sid);
-                (
-                    1u8,
-                    r.start,
-                    r.end,
-                    sid,
-                    title,
-                    info.as_ref()
-                        .map(|i| (i.parent.as_deref(), i.busy, i.updated)),
-                )
-                    .hash(&mut h);
-            }
-            for (r, sid) in opencode_kit::mention::plain_session_ids(body) {
-                let (_, title) = resolve(sid);
-                (2u8, r.start, r.end, sid, title).hash(&mut h);
-            }
-            if has_md_ses && crate::user_markdown::active_on_prose(text) {
-                s.now_minute_ms().hash(&mut h);
-            }
-        });
-    }
-    h.finish().max(1)
 }
 
 fn hash_notice_spec(
@@ -137,6 +141,9 @@ fn hash_notice_spec(
     if (host.expanded)().get_prefixed("ev-", &n.id).is_some() {
         return None;
     }
+    let msg_k = msg_id(&n.id, message as usize);
+    let along_k = opt_msg_key(t, alongside)?;
+    let from_k = opt_msg_key(t, from)?;
     match &n.kind {
         NoticeKind::Finished(_)
         | NoticeKind::Job {
@@ -175,16 +182,7 @@ fn hash_notice_spec(
                 };
                 ((host.model_name)(m), speed)
             });
-            (
-                TAG_NOTICE,
-                message,
-                alongside,
-                from,
-                run,
-                pt.to_bits(),
-                model_key,
-            )
-                .hash(h);
+            (TAG_NOTICE, msg_k, along_k, from_k, run, pt.to_bits(), model_key).hash(h);
         }
         NoticeKind::Idle(_)
         | NoticeKind::Moved { .. }
@@ -192,7 +190,7 @@ fn hash_notice_spec(
         | NoticeKind::Restart
         | NoticeKind::Job { script: None, .. }
         | NoticeKind::Text(_) => {
-            (TAG_NOTICE, message, alongside, from, run, pt.to_bits()).hash(h);
+            (TAG_NOTICE, msg_k, along_k, from_k, run, pt.to_bits()).hash(h);
         }
     }
     Some(())
@@ -205,7 +203,24 @@ fn disc_open(expanded: &Disclosures, key: &str, default: bool) -> bool {
 
 #[inline]
 fn disc_shutting(expanded: &Disclosures, key: &str) -> bool {
-    matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+    expanded.has_timed() && matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+}
+
+/// Formats `"-{n}"` into `buf` (at most 21 ASCII bytes for 64-bit `usize::MAX`).
+#[inline]
+fn fmt_dash_usize(mut n: usize, buf: &mut [u8; 24]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    i -= 1;
+    buf[i] = b'-';
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 
 #[inline]
@@ -328,12 +343,14 @@ fn spec_sig_inner(
     if !skips_dynamic {
         ctx.dynamic_hash.hash(&mut h);
     }
+    (ctx.assistive && r.is_reply_head()).hash(&mut h);
     match &r.content {
         RowContent::TurnText {
             message,
             part,
             live: false,
             pt,
+            ..
         } => {
             if (host.is_turn_text_settling)(&r.key) {
                 return None;
@@ -342,18 +359,22 @@ fn spec_sig_inner(
                 return None;
             };
             let part_gen: NonZeroU64 = a.part_gen(*part)?;
+            let Some(Part::Text { text: body }) = a.parts.get(*part) else {
+                return None;
+            };
             let hold = (host.line_hold)();
             if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() {
                 return None;
             }
             (
                 TAG_TURN_TEXT,
-                *message,
+                msg_id(&a.id, *message),
                 *part,
                 pt.to_bits(),
                 part_gen,
                 ctx.last_text_part == Some((*message, *part)),
                 (host.expanded)().stamp(&r.key),
+                body.may_have_fence().then(|| (host.code_blocks_version)()),
             )
                 .hash(&mut h);
         }
@@ -388,14 +409,19 @@ fn spec_sig_inner(
                     || crate::user_markdown::scan_prose(text).has_newline());
             (
                 TAG_USER,
-                *message,
+                msg_id(id, *message),
                 *above,
                 *below,
                 top.to_bits(),
                 (host.user_status_version)(id),
                 (host.prompt_footer)(id),
                 p_state,
-                quotes,
+                (
+                    quotes,
+                    (crate::user_markdown::enabled()
+                        && crate::user_markdown::scan_prose(text).has_code_block())
+                        .then(|| (host.code_blocks_version)()),
+                ),
                 (p_state.is_some() || quotes != 0 || may_fold).then_some(ctx.springing),
                 (host.user_mentions_hash)(id, text),
             )
@@ -411,13 +437,17 @@ fn spec_sig_inner(
             if turn_live && (row.live || row.shimmers) {
                 return None;
             }
+            let start_key = msg_key(t, *start)?;
             match &row.kind {
                 TurnRowKind::Group {
                     after_changes,
                     group,
                     ..
-                } if !group.is_empty() && !(ctx.tiles() && r.disclosure().contains(":events:")) => {
+                } if !group.is_empty() => {
                     let disc = r.disclosure();
+                    if disc.contains(":events:") {
+                        return None;
+                    }
                     let expanded = (host.expanded)();
                     if expanded.is_settling_tail(&disc) {
                         return None;
@@ -432,7 +462,7 @@ fn spec_sig_inner(
                     let hdr_stamp = (host.group_header_stamp)(&disc, open || shutting);
                     (
                         TAG_GROUP,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *after_changes,
                         group.digest,
@@ -458,18 +488,39 @@ fn spec_sig_inner(
                         else {
                             return None;
                         };
-                        let rkey = format!("r-{msg}-{index}");
-                        let o = disc_open(expanded, &rkey, default_open);
-                        (o, !o && disc_shutting(expanded, &rkey))
+                        let mut idx_buf = [0u8; 24];
+                        let idx_s = fmt_dash_usize(index, &mut idx_buf);
+                        match expanded.get_parts("r-", msg, idx_s) {
+                            None => (default_open, false),
+                            Some(Disclosure::Shutting { .. }) => (false, true),
+                            Some(d) => (d.is_open(), false),
+                        }
+                    };
+                    let thought_cbv = if open || shutting {
+                        let slice = t.messages.get(*start..)?;
+                        let mut has_fence = false;
+                        for loc in group.iter() {
+                            let step = loc.step(slice, ctx.script_diffs)?;
+                            if let Step::Thought { body, .. } = step
+                                && body.may_have_fence()
+                            {
+                                has_fence = true;
+                                break;
+                            }
+                        }
+                        has_fence.then(|| (host.code_blocks_version)())
+                    } else {
+                        None
                     };
                     (
                         TAG_THOUGHT,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *thinking,
                         group.as_ref(),
                         [open, shutting],
                         (open || shutting).then_some(ctx.springing),
+                        thought_cbv,
                     )
                         .hash(&mut h);
                 }
@@ -485,7 +536,7 @@ fn spec_sig_inner(
                     });
                     (
                         TAG_CALLS,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *kind,
                         *after_changes,
@@ -507,7 +558,7 @@ fn spec_sig_inner(
                     let open_shutting = expanded.open_and_shutting_prefixed("question-", id, true);
                     (
                         TAG_QUESTION,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *loc,
                         open_shutting,
@@ -520,14 +571,19 @@ fn spec_sig_inner(
                     let expanded = (host.expanded)();
                     let open = expanded.contains(&r.key);
                     let shutting = !open && disc_shutting(expanded, &r.key);
-                    (
-                        TAG_EVENTS,
-                        *start,
-                        pt.to_bits(),
-                        group.as_ref(),
-                        [open, shutting],
-                        (open || shutting).then_some(ctx.springing),
-                    )
+                    let sub_stamp = expanded.stamp_parts(&r.key, ":", "");
+                    if open
+                        || shutting
+                        || sub_stamp != 0
+                        || expanded.any_shutting_parts(&r.key, ":item-", "")
+                        || expanded.any_shutting_parts(&r.key, ":solo:", "")
+                        || t.messages.get(*start..).is_none_or(|m| {
+                            group_hash::has_started_shell(m, group.as_ref(), ctx.script_diffs)
+                        })
+                    {
+                        return None;
+                    }
+                    (TAG_EVENTS, start_key, pt.to_bits(), group.as_ref(), [open, shutting], sub_stamp)
                         .hash(&mut h);
                 }
                 TurnRowKind::Subagent { loc } if !turn_live => {
@@ -539,7 +595,7 @@ fn spec_sig_inner(
                     }
                     (
                         TAG_SUBAGENT,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *loc,
                         row.block,
@@ -557,6 +613,9 @@ fn spec_sig_inner(
             sources,
             extra,
         } => {
+            if ctx.assistive {
+                return None;
+            }
             let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
             if reply.is_some_and(|i| {
                 (host.line_hold)().is_draining(&t.session, t.messages[i as usize].id())
@@ -566,10 +625,12 @@ fn spec_sig_inner(
             if (host.working_sealed_footer)(&r.key) {
                 return None;
             }
+            let reply_key = opt_msg_key(t, *reply)?;
+            let anchor_key = msg_key(t, *anchor as usize)?;
             (
                 TAG_TURN_FOOTER,
-                *reply,
-                *anchor,
+                reply_key,
+                anchor_key,
                 *interrupted,
                 *sources,
                 keep_copy,
@@ -650,10 +711,12 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             now_minute_ms: &|| s.now_minute_ms(),
             model_name: &|m| s.model_name(m),
             model_speed_switch: &|m, pr| s.model_speed_switch(m, pr),
+            code_blocks_version: &|| s.code_blocks_version(),
         },
     )
 }
 
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn turn_tail_ver_hash<S: TimelineHost>(
     s: &S,
@@ -665,76 +728,8 @@ pub(in super::super) fn turn_tail_ver_hash<S: TimelineHost>(
     anchor: usize,
     tail_detail: &super::super::TurnTailDetail,
 ) -> u64 {
-    let run = &tail_detail.run;
-    let session = t.session.as_str();
-    let copy_id = t.messages[reply.unwrap_or(anchor)].id();
-    let is_active = s.active_session_id() == Some(session);
-    let (mut tk_buf, mut tk_owned) = ([0u8; 160], String::new());
-    let tk = super::super::row_build::stack_turn_key(&mut tk_buf, &mut tk_owned, session, run);
-    let lane = super::super::tail::lane_state(s, t, tk, reply, anchor, tail_detail);
-    let interrupted = lane.state == crate::run_state::TurnTailState::Interrupted;
-    let shown = lane.copy;
-    let footer_vis = lane.mask.is_some_and(|m| m[1] || m[2]);
-    let w = s.working_state();
-    let fade_ver = lane.mask.map(|[drawn, _, _]| {
-        let f = &w.fades;
-        let landing = row_key
-            .strip_prefix("tail-")
-            .is_some_and(|turn| f.launched(turn));
-        let status = super::super::tail::live_tracks(s, session, f, lane.working || drawn, landing);
-        let footer =
-            super::super::tail::live_tracks(s, session, f, lane.state.status().is_some(), landing);
-        (
-            landing,
-            status,
-            footer,
-            f.working.id(),
-            f.interrupted.id(),
-            f.footer.id(),
-        )
-    });
-    let hint = super::super::tail::extra_stamp(s, session, row_key);
-    let sources = (ctx.sources_enabled && !interrupted)
-        .then(|| reply.and_then(|i| super::super::parts::sources_of(s, t, i)))
-        .flatten();
-    let favicons =
-        (sources.is_some() && ctx.sources_icons).then(|| s.media_store().markdown.version());
-    let meta = reply
-        .filter(|_| shown || interrupted || footer_vis)
-        .map(|i| super::super::parts::reply_meta_stamp(s, t, i));
-    let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
-    let footer_ver = s.message_footer_version();
-    let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| {
-        crate::media::turn::turn_media_stamp(
-            s,
-            t,
-            reply.unwrap_or(anchor),
-            ctx.media_cfg,
-            ctx.detail,
-        )
-    });
-    super::inner::hash_turn_tail_ver(
-        t,
-        super::inner::TurnTailHashInputs {
-            ctx,
-            base,
-            run,
-            copy_id,
-            tail_detail,
-            reply,
-            anchor,
-            is_active,
-            copied,
-            lane,
-            fade_ver,
-            sources,
-            favicons,
-            meta,
-            hint,
-            footer_ver,
-            turn_media_ver,
-            working: w,
-            knobs: s.knobs(),
-        },
+    inner::turn_tail_ver_hash(
+        s,
+        &inner::TailHashCall { t, ctx, base, row_key, reply, anchor, tail_detail },
     )
 }

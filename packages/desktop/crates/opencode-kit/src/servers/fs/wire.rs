@@ -9,7 +9,7 @@ use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, Seq
 
 use super::{Entry, Kind, Listing};
 use crate::json::lenient::{
-    DataList, KeyStr, OptDataList, SeqElement, StrictIgnored, StrictLenientStr,
+    KeyStr, OptDataList, SeqElement, StrictIgnored, StrictLenientStr,
     StrictLenientString, StrictOptSeq, lenient_arms, strict_drain_map, strict_drain_seq,
     strict_map,
 };
@@ -23,10 +23,20 @@ pub(super) struct RawListing {
 }
 
 impl RawListing {
-    pub(super) fn into_listing(self) -> Result<Listing, RequestError> {
+    pub(super) fn into_listing(mut self) -> Result<Listing, RequestError> {
         let location = self
             .location
+            .take()
             .ok_or_else(|| RequestError::body("no location"))?;
+        self.finish_listing(location)
+    }
+
+    pub(super) fn into_listing_or(mut self, fallback: &str) -> Result<Listing, RequestError> {
+        let location = self.location.take().unwrap_or_else(|| fallback.to_owned());
+        self.finish_listing(location)
+    }
+
+    fn finish_listing(self, location: String) -> Result<Listing, RequestError> {
         let raw = self.entries.ok_or_else(|| RequestError::body("no data"))?;
         let entries = raw
             .into_iter()
@@ -172,11 +182,11 @@ impl<'de, const FILES_ONLY: bool> Deserialize<'de> for FindItem<FILES_ONLY> {
 pub(super) fn parse_find_paths_bytes(
     bytes: &[u8],
     files_only: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Option<Vec<String>>, String> {
     let paths = if files_only {
-        crate::json::from_slice::<DataList<FindItem<true>>>(bytes).map(|r| r.0)
+        crate::json::from_slice::<OptDataList<FindItem<true>>>(bytes).map(|r| r.0)
     } else {
-        crate::json::from_slice::<DataList<FindItem<false>>>(bytes).map(|r| r.0)
+        crate::json::from_slice::<OptDataList<FindItem<false>>>(bytes).map(|r| r.0)
     };
     paths.map_err(|e| e.to_string())
 }

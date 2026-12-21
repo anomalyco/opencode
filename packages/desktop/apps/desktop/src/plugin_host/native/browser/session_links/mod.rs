@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use opencode_kit::model::Message;
 use opencode_plugin_runtime::js::{Data, HostCtx, JsResult, Val, arg_str, arg_val, data_to_val, map};
+use rustc_hash::FxHashMap;
 use url::Url;
 
 use self::classify::{
@@ -40,7 +41,7 @@ struct CachedSession {
 #[derive(Default)]
 struct SessionLinksCache {
     order: VecDeque<String>,
-    entries: HashMap<String, CachedSession>,
+    entries: FxHashMap<String, CachedSession>,
 }
 
 static CACHE: OnceLock<Mutex<SessionLinksCache>> = OnceLock::new();

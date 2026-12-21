@@ -385,6 +385,17 @@ impl Catalogs {
             }
         }
     }
+
+    /// Drops only the server-default (`""`) integrations and providers slots for `server`,
+    /// keeping explicit-directory entries intact.
+    pub(crate) fn invalidate_default(&mut self, server: &ServerKey) {
+        if let Some(s) = self.integrations.get_mut(server) {
+            s.entries.remove("");
+        }
+        if let Some(s) = self.providers.get_mut(server) {
+            s.entries.remove("");
+        }
+    }
 }
 
 /// What one catalog sync read from the server; a part the server didn't answer stays as it was.

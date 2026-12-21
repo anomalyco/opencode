@@ -2,16 +2,16 @@
 //!
 //! Open tabs keep their hot tail (`Transcript::messages`) uncompressed in RAM for `0.00 ms`
 //! instant tab switching. Older **complete turns** (cut strictly on `Message::User` boundaries)
-//! transition explicitly via [`Packing`] into `~64 KiB` compressed [`ColdChunk`]s (`zstd -1` on
+//! transition explicitly via [`Packing`] into `~64 KiB` compressed [`ColdChunk`]s (`zstd --fast=1` on
 //! native, `rune-deflate` fast deflate on `wasm32`, falling back to uncompressed bytes when a chunk does
 //! not shrink).
 //!
-//! Packing splits cleanly into two steps so UI frames never block on zstd compression:
-//! 1. [`Transcript::prepare_pack_prefix`] snapshots and binary-encodes one complete-turn prefix
-//!    on the UI thread (`< 25 µs`) into a `Send` [`PreparedColdPack`].
-//! 2. [`PreparedColdPack::compress`] runs pure CPU compression off-thread (releasing compressor
-//!    state on return) and [`Transcript::apply_compressed_chunk`] validates and commits the chunk
-//!    in O(1) on the UI thread (discarding stale chunks harmlessly if the transcript mutated).
+//! Packing splits cleanly into two steps so UI frames never block on encoding or compression:
+//! 1. [`Transcript::stage_pack_prefix`] (native async) or [`Transcript::prepare_pack_prefix`]
+//!    snapshots one complete-turn prefix on the UI thread using zero-decompression sizing.
+//! 2. [`PendingColdPack::encode_and_compress`] / [`PreparedColdPack::compress`] finishes off-UI,
+//!    and [`Transcript::apply_compressed_chunk_returning`] validates via zero-decompression hash
+//!    and returns drained messages so callers can drop them off the UI thread.
 //!
 //! Global per-user stores (`USER_FILES`, `user_created`, `user_mentions`, `user_path_attachments`,
 //! `user_comments`, `inbox_payloads`) stay untouched while a `Message::User` is cold-packed: every
@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 mod codec;
+mod unpack;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,11 +34,11 @@ pub(super) use self::codec::{
     read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
     write_notice_core,
 };
-use self::codec::{decode_messages, encode_turns_prefix, hash_exact_prefix};
-use super::preview::{R, W, compress_smaller, hash_raw_bytes};
+use self::codec::{encode_exact_prefix, encode_turns_prefix, hash_exact_prefix, plan_turns_prefix};
+use super::preview::{R, W, compress_smaller};
 use super::{Message, Transcript};
 
-/// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd -1` decompress on native).
+/// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd --fast=1` decompress on native).
 pub const COLD_CHUNK_TARGET_BYTES: usize = 64 * 1024;
 /// Soft cap when appending a 2nd+ turn so single chunks stay sub-millisecond to unpack.
 const COLD_CHUNK_MAX_MULTI_BYTES: usize = COLD_CHUNK_TARGET_BYTES * 2;
@@ -159,13 +160,6 @@ impl ColdChunk {
         let mut r = R::new(&self.0.ids_packed);
         while let Some(raw) = r.raw() { if let Ok(id) = std::str::from_utf8(raw) { f(id); } }
     }
-
-    fn decode(&self) -> Option<Vec<Message>> {
-        match &self.0.payload {
-            ChunkPayload::Raw(bytes) => decode_messages(bytes),
-            ChunkPayload::Compressed(bytes) => decode_messages(&decompress(bytes, self.0.raw_len as usize)?),
-        }
-    }
 }
 
 /// Owned binary snapshot of one complete-turn prefix prepared on the UI thread for off-UI
@@ -193,25 +187,35 @@ impl PreparedColdPack {
     #[inline] pub fn last_id(&self) -> &str { &self.last_id }
     #[inline] pub fn raw_hash(&self) -> u64 { self.raw_hash }
 
-    /// Pure CPU compression (`zstd -1` on native, `rune-deflate` on `wasm32`) producing a live
-    /// [`ColdChunk`]. Safe to run on any background worker thread; allocates no persistent TLS
-    /// zstd context and registers `user_ids` atomically with `ColdChunkInner` ownership.
-    pub fn compress(self) -> ColdChunk {
-        let payload = compress_or_raw(self.raw);
-        Self::finish(self.first_id, self.last_id, self.min_id, self.max_id, self.min_created, self.max_created, self.has_untimestamped, self.ids_packed, self.user_ids, self.msg_count, self.raw_len, self.raw_hash, payload)
-    }
+    /// Pure CPU compression (`zstd --fast=1` on native, `rune-deflate` on `wasm32`) producing a live
+    /// [`ColdChunk`]; registers `user_ids` atomically with `ColdChunkInner` ownership.
+    pub fn compress(mut self) -> ColdChunk { let p = compress_or_raw(std::mem::take(&mut self.raw)); self.finish(p) }
 
-    /// Stores the binary-encoded payload directly as `ChunkPayload::Raw` with zero UI-thread
-    /// compression cost while registering `user_ids` atomically with `ColdChunkInner` ownership.
-    fn into_raw_chunk(self) -> ColdChunk {
-        let payload = ChunkPayload::Raw(self.raw.into_boxed_slice());
-        Self::finish(self.first_id, self.last_id, self.min_id, self.max_id, self.min_created, self.max_created, self.has_untimestamped, self.ids_packed, self.user_ids, self.msg_count, self.raw_len, self.raw_hash, payload)
-    }
+    /// Stores the encoded payload directly as `ChunkPayload::Raw`, registering `user_ids`.
+    fn into_raw_chunk(mut self) -> ColdChunk { let p = ChunkPayload::Raw(std::mem::take(&mut self.raw).into_boxed_slice()); self.finish(p) }
 
-    #[allow(clippy::too_many_arguments)]
-    fn finish(first_id: Box<str>, last_id: Box<str>, min_id: Box<str>, max_id: Box<str>, min_created: i64, max_created: i64, has_untimestamped: bool, ids_packed: Box<[u8]>, user_ids: Box<[Box<str>]>, msg_count: u16, raw_len: u32, raw_hash: u64, payload: ChunkPayload) -> ColdChunk {
-        register_user_ids(&user_ids);
+    fn finish(self, payload: ChunkPayload) -> ColdChunk {
+        register_user_ids(&self.user_ids);
+        let Self { first_id, last_id, min_id, max_id, min_created, max_created, has_untimestamped, ids_packed, user_ids, msg_count, raw_len, raw_hash, .. } = self;
         ColdChunk(Arc::new(ColdChunkInner { first_id, last_id, min_id, max_id, min_created, max_created, has_untimestamped, ids_packed, user_ids, msg_count, raw_len, raw_hash, payload }))
+    }
+}
+
+/// Cloned complete-turn prefix staged on the UI thread (zero encode/decompression) for off-UI
+/// encoding and compression via [`Self::encode_and_compress`].
+#[derive(Debug)]
+pub struct PendingColdPack { messages: Vec<Message>, measured_len: usize }
+
+impl PendingColdPack {
+    #[inline] pub fn count(&self) -> usize { self.messages.len() }
+    #[inline] pub fn first_id(&self) -> &str { self.messages.first().map_or("", Message::id) }
+    #[inline] pub fn last_id(&self) -> &str { self.messages.last().map_or("", Message::id) }
+    /// Encodes, builds metadata, drops cloned messages, and compresses off-UI.
+    pub fn encode_and_compress(self) -> Option<ColdChunk> {
+        let raw = encode_exact_prefix(&self.messages, self.measured_len);
+        let prepared = build_prepared_chunk(&self.messages, raw)?;
+        drop(self.messages);
+        Some(prepared.compress())
     }
 }
 
@@ -507,18 +511,20 @@ impl Transcript {
         (1..=raw_avail).rev().find(|&i| matches!(self.messages[i], Message::User { .. }))
     }
 
-    /// Exact encoded-byte `(len, hash)` of `self.messages[..count]` streamed directly into a stack
-    /// FNV-1a hasher (`0 B` heap allocation), verifying every field of every `Message` variant
-    /// before committing an off-UI [`ColdChunk`].
+    /// Logical wire-byte length and storage-representation hash of `self.messages[..count]`
+    /// (`0 B` heap allocation, `0` decompressions) for verifying commits against in-flight edits.
     pub fn prefix_exact_hash(&self, count: usize, _cap_hint: usize) -> Option<(usize, u64)> {
-        if count == 0 || count > self.messages.len() || count > usize::from(u16::MAX) {
-            return None;
-        }
-        Some(hash_exact_prefix(&self.messages[..count]))
+        (count > 0 && count <= self.messages.len() && count <= usize::from(u16::MAX)).then(|| hash_exact_prefix(&self.messages[..count]))
     }
 
-    /// Step 1 of two-phase off-UI cold packing: snapshots and binary-encodes one `~64 KiB`
-    /// complete-turn prefix leaving at least `keep_tail` hot messages uncompressed (`< 25 µs`).
+    /// Stages one complete-turn prefix for off-UI encoding and compression (zero decompression).
+    pub fn stage_pack_prefix(&self, keep_tail: usize) -> Option<PendingColdPack> {
+        let avail = self.packable_turn_prefix(keep_tail)?;
+        let (count, measured_len) = plan_turns_prefix(&self.messages[..avail]);
+        (count > 0 && u32::try_from(measured_len).is_ok()).then(|| PendingColdPack { messages: self.messages[..count].to_vec(), measured_len })
+    }
+
+    /// Plans and binary-encodes one `~64 KiB` complete-turn prefix leaving at least `keep_tail` hot.
     pub fn prepare_pack_prefix(&self, keep_tail: usize) -> Option<PreparedColdPack> {
         let avail = self.packable_turn_prefix(keep_tail)?;
         let (count, raw) = encode_turns_prefix(&self.messages[..avail]);
@@ -565,54 +571,40 @@ impl Transcript {
         true
     }
 
-    /// Step 3 of two-phase off-UI cold packing: validates `(count, first_id, last_id)`, turn
-    /// boundary, settled status, and exact encoded-byte `(raw_len, raw_hash)` against every field
-    /// of `self.messages[..count]`, then commits `chunk`, updates `append_proofs`, drains
-    /// `..count`, and trims excess `Vec` capacity down to `cushion`. Discards stale `chunk`
-    /// harmlessly if any message in the prefix mutated in flight.
+    /// Validates and commits `chunk` against `self.messages[..count]`, dropping drained messages inline.
     pub fn apply_compressed_chunk(&mut self, chunk: ColdChunk, first_id: &str, last_id: &str, count: usize, cushion: usize) -> bool {
-        if count == 0
-            || count >= self.messages.len()
-            || chunk.msg_count() != count
-            || chunk.first_id() != first_id
-            || chunk.last_id() != last_id
-            || self.messages[0].id() != first_id
-            || self.messages[count - 1].id() != last_id
-            || !matches!(self.messages[count], Message::User { .. })
-            || self.has_unsettled_work(0..count)
+        self.apply_compressed_chunk_returning(chunk, first_id, last_id, count, cushion).is_some()
+    }
+
+    /// Validates `(count, first_id, last_id)`, turn boundary, settled status, and zero-decompression
+    /// `(raw_len, raw_hash)`, commits `chunk`, updates `append_proofs`, shrinks excess capacity to
+    /// `cushion`, and returns drained messages so callers can drop them off-UI. Discards stale chunks.
+    pub fn apply_compressed_chunk_returning(&mut self, chunk: ColdChunk, first_id: &str, last_id: &str, count: usize, cushion: usize) -> Option<Vec<Message>> {
+        if count == 0 || count >= self.messages.len() || chunk.msg_count() != count
+            || chunk.first_id() != first_id || chunk.last_id() != last_id
+            || self.messages[0].id() != first_id || self.messages[count - 1].id() != last_id
+            || !matches!(self.messages[count], Message::User { .. }) || self.has_unsettled_work(0..count)
             || self.prefix_exact_hash(count, chunk.raw_len()) != Some((chunk.raw_len(), chunk.raw_hash()))
-        {
-            return false;
-        }
+        { return None; }
         let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
         self.cold.step(PackEvent::PushChunk(chunk));
         self.append_proofs.step(super::transcript::AppendEvent::InvalidateMessages(&self.messages[..count]));
-        self.messages.drain(..count);
+        let drained: Vec<Message> = self.messages.drain(..count).collect();
         self.advance_structural_rev();
         super::transcript::shrink_messages_slack(&mut self.messages, cushion);
         self.index.get_mut().on_drain_prefix(was_synced, count, &self.messages, self.structural_rev);
-        true
+        Some(drained)
     }
 
-    /// Packs **at most one** `~64 KiB` chunk of **complete turns** from the oldest end of
-    /// `self.messages`, snapping every cut strictly to a `Message::User` boundary so a turn is
-    /// never split across cold/hot and the entire newest turn plus at least `keep_tail` hot
-    /// messages remain uncompressed for `0.00 ms` instant tab switching.
-    ///
-    /// Returns `true` if a chunk was packed (shifting `self.messages` indices from `0`).
-    pub fn pack_older_one_chunk(&mut self, keep_tail: usize) -> bool {
-        self.pack_older_one_chunk_with_cushion(keep_tail, 0)
-    }
+    /// Packs at most one `~64 KiB` complete-turn chunk from the oldest end of `self.messages`,
+    /// leaving the newest turn and at least `keep_tail` hot messages uncompressed.
+    pub fn pack_older_one_chunk(&mut self, keep_tail: usize) -> bool { self.pack_older_one_chunk_with_cushion(keep_tail, 0) }
 
-    /// Like [`Self::pack_older_one_chunk`], keeping `slack_cushion` spare slots in `self.messages`
-    /// when shrinking post-pack capacity (`0` for idle background tabs, small cushion for active).
+    /// Like [`Self::pack_older_one_chunk`], keeping `slack_cushion` spare slots when shrinking.
     pub fn pack_older_one_chunk_with_cushion(&mut self, keep_tail: usize, slack_cushion: usize) -> bool {
         let Some(prepared) = self.prepare_pack_prefix(keep_tail) else { return false };
-        let count = prepared.count();
-        let first_id = prepared.first_id().to_owned();
-        let last_id = prepared.last_id().to_owned();
-        let chunk = prepared.compress();
-        self.apply_compressed_chunk(chunk, &first_id, &last_id, count, slack_cushion)
+        let (count, first_id, last_id) = (prepared.count(), prepared.first_id().to_owned(), prepared.last_id().to_owned());
+        self.apply_compressed_chunk(prepared.compress(), &first_id, &last_id, count, slack_cushion)
     }
 
     /// Prepends the newest cold chunk back into `self.messages` (`< 0.5 ms` for `64 KiB`).
@@ -692,8 +684,17 @@ impl Transcript {
         use super::transcript::order;
         let chunks = self.cold.chunks();
         if chunks.is_empty() || fresh.is_empty() { return 0; }
-        let cold_all_stamped = chunks.iter().all(|c| !c.0.has_untimestamped && c.0.max_created > 0);
-        let cold_max_ts = if cold_all_stamped { chunks.iter().map(ColdChunk::max_created).max().unwrap_or(0) } else { 0 };
+        // Check stamp coverage and non-decreasing `max_created` in one pass so clock-skewed chunks
+        // fall back to the linear scan instead of breaking `partition_point`.
+        let (mut cold_all_stamped, mut cold_max_sorted, mut cold_max_ts) = (true, true, 0i64);
+        for c in chunks {
+            if c.0.has_untimestamped || c.0.max_created <= 0 {
+                cold_all_stamped = false;
+                cold_max_sorted = false;
+                break;
+            }
+            if c.0.max_created < cold_max_ts { cold_max_sorted = false; } else { cold_max_ts = c.0.max_created; }
+        }
         let hot_head_stamped = self.messages.first().and_then(order::own_created).is_some();
         let mut anchored_hot = false;
         let mut earliest: Option<usize> = None;
@@ -709,6 +710,7 @@ impl Transcript {
                     anchored_hot |= hot_head_stamped || self.messages.is_empty();
                 } else {
                     let idx = match m_ts {
+                        Some(ts) if cold_max_sorted => chunks.partition_point(|c| c.0.max_created < ts).min(chunks.len() - 1),
                         Some(ts) => chunks.iter().position(|c| c.0.has_untimestamped || c.0.max_created == 0 || ts <= c.0.max_created || (c.0.min_created > 0 && ts < c.0.min_created)).unwrap_or(chunks.len() - 1),
                         None => 0,
                     };
@@ -718,38 +720,13 @@ impl Transcript {
         }
         earliest.map_or(0, |idx| self.unpack_from(idx))
     }
-
-    /// Decodes `self.cold[from_idx..]` **before** mutating `self.cold` or `self.messages`, so a
-    /// decode failure never discards chunks or unregisters `LIVE_COLD_USERS`.
-    fn unpack_suffix(&mut self, from_idx: usize, event: PackEvent) -> usize {
-        let chunks = self.cold.chunks();
-        if from_idx >= chunks.len() { return 0; }
-        let target = &chunks[from_idx..];
-        let expected: usize = target.iter().map(ColdChunk::msg_count).sum();
-        let mut restored = Vec::with_capacity(expected.saturating_add(self.messages.len()));
-        for c in target {
-            let Some(msgs) = c.decode() else { return 0; };
-            restored.extend(msgs);
-        }
-        let added = restored.len();
-        if added == 0 { return 0; }
-        let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
-        restored.append(&mut self.messages);
-        self.messages = restored;
-        self.advance_structural_rev();
-        self.index.get_mut().on_prepend(was_synced, added, &self.messages, self.structural_rev);
-        // Release chunks AFTER `self.messages` holds the restored `Message::User` entries.
-        let released = self.cold.step(event);
-        drop(released);
-        added
-    }
 }
 
 fn build_prepared_chunk(slice: &[Message], raw: Vec<u8>) -> Option<PreparedColdPack> {
     let count = slice.len();
     if count == 0 || count > usize::from(u16::MAX) { return None; }
     let raw_len = u32::try_from(raw.len()).ok()?;
-    let raw_hash = hash_raw_bytes(&raw);
+    let raw_hash = hash_exact_prefix(slice).1;
     let (mut min_s, mut max_s) = (slice[0].id(), slice[0].id());
     let (mut min_created, mut max_created, mut has_untimestamped) = (0i64, 0i64, false);
     let mut ids_w = W::with_capacity(count.saturating_mul(32));
@@ -778,15 +755,4 @@ fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
         Some((_, c)) => ChunkPayload::Compressed(c.into_boxed_slice()),
         None => ChunkPayload::Raw(raw.into_boxed_slice()),
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    zstd::bulk::decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    let out = rune_deflate::decompress_raw_limit(bytes, raw_len).ok()?;
-    (out.len() == raw_len).then_some(out)
 }

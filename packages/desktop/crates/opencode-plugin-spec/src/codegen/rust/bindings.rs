@@ -11,7 +11,6 @@ use super::super::sig::{self, Param};
 use super::service_meta::{CollectionTy, unwrap_collection_ty};
 use super::types::{self, RustField, snake};
 
-pub(super) use emit::DESKTOP_ONLY_SERVICES;
 pub use emit::runtime_files;
 
 /// Validates `rust: true` / `rustRepr` metadata on opaque handle types.

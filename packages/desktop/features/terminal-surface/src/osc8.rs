@@ -10,7 +10,7 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI, UI_SMALL};
 use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
 use rune::{Cx, Direction, El, TextStyle, Tx, col, row, text};
-use rune_kit::ButtonVariant;
+use rune_kit::{Button, ButtonVariant};
 
 use crate::{FocusClaimEvent, TerminalSurfaceHost, ops};
 
@@ -81,22 +81,51 @@ pub fn answer(host: &mut dyn TerminalSurfaceHost, open: bool, tx: &mut Tx) {
     }
 }
 
+trait Osc8DialogOps {
+    fn window(&self, zoom: f32) -> [f32; 2];
+    fn wire_answer_btn(&self, btn: Button, open: bool) -> Button;
+    fn wire_modal(&self, card: El) -> El;
+}
+
+const _: Option<&dyn Osc8DialogOps> = None;
+
+struct HostOsc8<'a, H>(&'a Cx<H>);
+
+impl<H: TerminalSurfaceHost + 'static> Osc8DialogOps for HostOsc8<'_, H> {
+    fn window(&self, zoom: f32) -> [f32; 2] {
+        dialog_window(self.0, zoom)
+    }
+
+    fn wire_answer_btn(&self, btn: Button, open: bool) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| answer(s, open, tx))
+    }
+
+    fn wire_modal(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx: &mut Tx| answer(s, false, tx))
+    }
+}
+
 /// Renders the OSC 8 confirmation modal while open (`DialogSize::Normal`, `Fit::Content`).
 pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    dialog_inner(s, p, &HostOsc8(cx))
+}
+
+#[inline(never)]
+fn dialog_inner(s: &dyn TerminalSurfaceHost, p: &Pal, ops: &dyn Osc8DialogOps) -> Vec<El> {
     let Some(pending) = &s.terminal().pending_osc8 else { return Vec::new() };
     if !matches_routed_server(s, &pending.ws) {
         return Vec::new();
     }
-    let win = dialog_window(cx, s.zoom());
+    let win = ops.window(s.zoom());
     let k = &kit(p);
-    let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press(|s: &mut H, tx: &mut Tx| answer(s, false, tx))
+    let cancel = ops
+        .wire_answer_btn(button(t!("common.cancel"), ButtonVariant::Ghost), false)
         .build(k)
         .key("terminal-osc8-cancel")
         .focus_default(p)
         .autofocus();
-    let confirm = button(t!("rune.terminal.link.open"), ButtonVariant::Contrast)
-        .on_press(|s: &mut H, tx: &mut Tx| answer(s, true, tx))
+    let confirm = ops
+        .wire_answer_btn(button(t!("rune.terminal.link.open"), ButtonVariant::Contrast), true)
         .build(k)
         .key("terminal-osc8-confirm")
         .focus_default(p);
@@ -146,7 +175,7 @@ pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> V
         .child(text(t!("rune.terminal.link.confirm")).font(TITLE).color(p.text))
         .child(text(t!("rune.terminal.link.description")).font(BODY).color(p.muted).wrap())
         .child(target_box)
-        .child(row().w_full().justify_end().gap(8.0).pt(4.0).child(cancel).child(confirm))
-        .modal_tx(true, |s: &mut H, tx: &mut Tx| answer(s, false, tx));
+        .child(row().w_full().justify_end().gap(8.0).pt(4.0).child(cancel).child(confirm));
+    let card = ops.wire_modal(card);
     sized_modal("terminal-osc8", p, DialogSize::Normal, Fit::Content, win, card)
 }

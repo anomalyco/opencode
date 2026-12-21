@@ -648,7 +648,8 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, main
             // leaves the toggle 46: at its start, or at its end with the sidebar on the end edge.
             // When `mainWidth` cannot fit one row (`minSingleRowW` above), stack onto two rows with
             // `wrap: true` on the action row so totals, counters, arrows, and Open in stay visible and
-            // clickable; `clip: true` remains a last-resort guard on ultra-tiny panes (< 144 pt).
+            // clickable; `clip: true` remains a last-resort guard on ultra-tiny panes (< 144 pt). The
+            // action row's `pt: 1` keeps the segmented controls' 0.5 pt outer ring inside that clip.
             const shutEnd = !opened && side === "end";
             if (stacked) {
                 const startRow = ui.row({ key: "review-toolbar-start", align: "center", shrink: false }, start);
@@ -678,6 +679,7 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, main
                             key: "review-toolbar-actions",
                             w: "full",
                             px: 8,
+                            pt: 1,
                             pb: 8,
                             gap: 6,
                             align: "center",

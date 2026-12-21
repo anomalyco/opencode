@@ -4,8 +4,12 @@
 //! (`FileTree.List`). Rows are 28 tall, a level 22 in; a file's row runs the plugin's `onSelect`,
 //! a folder's opens or shuts, and a secondary click offers the apps that open the path.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustc_hash::FxHashMap;
 
 use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, method};
 use rune::{Color, El, GrowthSpec, Tx, col, el, icon, row, text};
@@ -26,6 +30,136 @@ const ROW_H: f32 = chrome::ROW_H;
 const LIST_ROW_H: f32 = 28.0;
 const MONO_COUNT: rune::TextStyle = rune::TextStyle::new(11.0, 450.0).mono().lh(15.0).features("'tnum' 1");
 
+static NEXT_TREE_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+/// Per-handle active filter state for `FileTreeModel.SetFilter`.
+///
+/// Populated lazily only when a handle carries a non-empty filter so ephemeral handles created on
+/// each render (such as `DiffDocument.Tree()` or `Workspace.OpenTree()`) never allocate host state
+/// or consume entries against the cap.
+#[derive(Default)]
+pub struct TreeHandleState {
+    pub owner: String,
+    pub vm: Option<u64>,
+    pub filter: String,
+}
+
+/// Maximum concurrent non-empty `FileTreeModel.SetFilter` entries retained per live plugin VM.
+///
+/// Follows the non-evicting per-plugin cap convention in `plugin_host` (e.g. `services/ui.rs`):
+/// once full, new distinct filter entries are ignored rather than silently dropping active filters.
+const MAX_ACTIVE_TREE_FILTERS_PER_VM: usize = 1024;
+
+/// Compact set of explicitly closed `FileTreeModel` handle IDs for a single plugin VM.
+///
+/// Adjacent IDs coalesce into inclusive `[start, end]` ranges so repeated open/close sequences
+/// stay O(1) in memory while preserving exact membership (never reopening a closed handle and
+/// never closing an older handle left open out of order) until [`reap_plugin`] tears down the VM.
+#[derive(Default)]
+struct ClosedHandles {
+    ranges: BTreeMap<u64, u64>,
+}
+
+impl ClosedHandles {
+    fn contains(&self, id: u64) -> bool {
+        self.ranges.range(..=id).next_back().is_some_and(|(_, &end)| id <= end)
+    }
+
+    fn insert(&mut self, id: u64) {
+        if self.contains(id) {
+            return;
+        }
+        let prev_start = id.checked_sub(1).and_then(|prev| {
+            self.ranges
+                .range(..=prev)
+                .next_back()
+                .filter(|&(_, &end)| end == prev)
+                .map(|(&start, _)| start)
+        });
+        let next_end = id.checked_add(1).and_then(|next| self.ranges.remove(&next));
+        self.ranges.insert(prev_start.unwrap_or(id), next_end.unwrap_or(id));
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        self.ranges.len().saturating_mul(std::mem::size_of::<(u64, u64)>() * 2)
+    }
+}
+
+fn caller_owner(ctx: &HostCtx<'_>) -> Option<(String, u64, u64)> {
+    let vmx = vmx_of(ctx)?;
+    let vm = vmx.vm.get();
+    (vm != 0).then(|| (vmx.half.id.to_string(), vmx.half.instance_id, vm))
+}
+
+fn is_owner_vm_live(app: &App, plugin: &str, half_instance: u64, vm: u64) -> bool {
+    rune::Tracked::untracked(&app.plugins).list.iter().any(|pl| {
+        pl.half.id.as_ref() == plugin
+            && pl.half.instance_id == half_instance
+            && pl.running()
+            && pl.adopted_script().is_some_and(|sc| sc.vm_id() == Some(vm))
+    })
+}
+
+fn active_count_for_vm(map: &FxHashMap<u64, TreeHandleState>, owner: &str, vm: u64) -> usize {
+    map.values().filter(|st| st.vm == Some(vm) && st.owner == owner).count()
+}
+
+fn is_reaped_vm(owner: &str, vm: Option<u64>, plugin: &str, keep_vm: Option<u64>) -> bool {
+    owner == plugin && keep_vm.is_none_or(|k| vm != Some(k))
+}
+
+pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
+    let has_match = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES).is_some_and(|slot| {
+        slot.handles.borrow().values().any(|v| is_reaped_vm(&v.owner, v.vm, plugin, keep_vm))
+            || slot.closed.keys().any(|(owner, vm)| is_reaped_vm(owner, Some(*vm), plugin, keep_vm))
+    });
+    if !has_match {
+        return;
+    }
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
+    let handles = slot.handles.get_mut();
+    handles.retain(|_, v| !is_reaped_vm(&v.owner, v.vm, plugin, keep_vm));
+    if handles.is_empty() {
+        handles.shrink_to_fit();
+    }
+    slot.closed.retain(|(owner, vm), _| !is_reaped_vm(owner, Some(*vm), plugin, keep_vm));
+    if slot.closed.is_empty() {
+        slot.closed.shrink_to_fit();
+    }
+}
+
+pub fn estimated_bytes(app: &App) -> usize {
+    let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES) else { return 0 };
+    let map = slot.handles.borrow();
+    let mut total = map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<TreeHandleState>() + 1);
+    for st in map.values() {
+        total = total.saturating_add(st.owner.capacity()).saturating_add(st.filter.capacity());
+    }
+    total = total.saturating_add(slot.closed.capacity().saturating_mul(
+        std::mem::size_of::<(String, u64)>() + std::mem::size_of::<ClosedHandles>() + 1,
+    ));
+    for ((owner, _), set) in &slot.closed {
+        total = total.saturating_add(owner.capacity()).saturating_add(set.estimated_bytes());
+    }
+    total
+}
+
+/// Per-window slot holding `FileTreeModel` active filter and closed state (zero `struct App` fields).
+#[derive(Default)]
+pub struct PluginTreeHandles {
+    pub handles: RefCell<FxHashMap<u64, TreeHandleState>>,
+    closed: FxHashMap<(String, u64), ClosedHandles>,
+}
+
+impl PluginTreeHandles {
+    fn is_closed(&self, id: u64) -> bool {
+        self.closed.values().any(|set| set.contains(id))
+    }
+}
+
+/// Kernel slot storing per-handle `FileTreeModel` filter and closed state.
+pub static PLUGIN_TREE_HANDLES: opencode_kernel::Slot<PluginTreeHandles> = opencode_kernel::Slot::new();
+
 /// Backing target of a `FileTreeModel` handle.
 #[derive(Clone)]
 pub(super) enum TreeKind {
@@ -36,7 +170,10 @@ pub(super) enum TreeKind {
 
 /// Builds a `FileTreeModel` JS handle for `kind`.
 pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&str>) -> Val {
-    let obj = ctx.new_object(12);
+    let handle_id = NEXT_TREE_HANDLE.fetch_add(1, Ordering::Relaxed);
+    let obj = ctx.new_object(14);
+    let hk = ctx.key("handleId");
+    ctx.obj_set(obj, hk, Val::from(handle_id as i64));
     match &kind {
         TreeKind::Workspace { sid } => {
             set_str_field(ctx, obj, "kind", "workspace");
@@ -162,9 +299,84 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         Ok(Val::UNDEFINED)
     });
 
-    for name in ["SetFilter", "Close"] {
-        method(ctx, obj, name, |_, _| Ok(Val::UNDEFINED));
-    }
+    method(ctx, obj, "SetFilter", move |ctx, args| {
+        let query = arg_str(ctx, args, 0).unwrap_or_default();
+        let Some((owner, half_instance, vm)) = caller_owner(ctx) else {
+            return Ok(Val::UNDEFINED);
+        };
+        let _ok = with_app("FileTreeModel.SetFilter", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if !is_owner_vm_live(s, &owner, half_instance, vm) {
+                    return;
+                }
+                let no_op = s.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES).is_none_or(|slot| {
+                    if slot.is_closed(handle_id) {
+                        return true;
+                    }
+                    let map = slot.handles.borrow();
+                    match map.get(&handle_id) {
+                        Some(entry) => entry.filter == query,
+                        None => {
+                            query.is_empty()
+                                || (map.len() >= MAX_ACTIVE_TREE_FILTERS_PER_VM
+                                    && active_count_for_vm(&map, &owner, vm)
+                                        >= MAX_ACTIVE_TREE_FILTERS_PER_VM)
+                        }
+                    }
+                });
+                if no_op {
+                    return;
+                }
+                let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
+                let map = slot.handles.get_mut();
+                if query.is_empty() {
+                    map.remove(&handle_id);
+                    if map.is_empty() {
+                        map.shrink_to_fit();
+                    }
+                } else if let Some(entry) = map.get_mut(&handle_id) {
+                    entry.filter = query;
+                } else {
+                    map.insert(handle_id, TreeHandleState { owner, vm: Some(vm), filter: query });
+                }
+                tx.instant();
+                crate::plugin_host::bump();
+            }));
+            Ok(())
+        });
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "Close", move |ctx, _| {
+        let Some((owner, half_instance, vm)) = caller_owner(ctx) else {
+            return Ok(Val::UNDEFINED);
+        };
+        let _ok = with_app("FileTreeModel.Close", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if !is_owner_vm_live(s, &owner, half_instance, vm) {
+                    return;
+                }
+                let already_closed = s
+                    .kernel
+                    .slots
+                    .try_untracked(&PLUGIN_TREE_HANDLES)
+                    .is_none_or(|slot| slot.is_closed(handle_id));
+                if already_closed {
+                    return;
+                }
+                let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
+                let handles = slot.handles.get_mut();
+                handles.remove(&handle_id);
+                if handles.is_empty() {
+                    handles.shrink_to_fit();
+                }
+                slot.closed.entry((owner, vm)).or_default().insert(handle_id);
+                tx.instant();
+                crate::plugin_host::bump();
+            }));
+            Ok(())
+        });
+        Ok(Val::UNDEFINED)
+    });
     obj
 }
 
@@ -182,7 +394,24 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let kinds = Rc::new(string_map(a.data("kinds")));
         let selected = a.string("selectedPath").map(str::to_owned);
         let highlighted = a.string("highlightedPath").map(str::to_owned);
-        let filter = a.string("filter").unwrap_or_default().trim().to_owned();
+        let handle_id = a
+            .data("tree")
+            .and_then(|d| d.get("handleId").as_i64())
+            .and_then(|n| u64::try_from(n).ok());
+        let handle_filter = if let Some(id) = handle_id
+            && let Some(slot) = app.kernel.slots.try_get(&PLUGIN_TREE_HANDLES)
+        {
+            if slot.is_closed(id) {
+                return Ok(el());
+            }
+            slot.handles.borrow().get(&id).map(|st| st.filter.clone())
+        } else {
+            None
+        };
+        let filter = match a.string("filter") {
+            Some(f) => f.trim().to_owned(),
+            None => handle_filter.map_or_else(String::new, |f| f.trim().to_owned()),
+        };
         if handle_field(a, "tree", "kind").as_deref() == Some("custom-diff") {
             let owner = cx::rendering().unwrap_or_default();
             let cid = a
@@ -229,7 +458,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let narrow = a.flag("narrow");
         let width = a.number("width").unwrap_or(0.0) as f32;
         if is_workspace {
-            if narrow { cx::read(Dep::Files(sid.clone())); } else { cx::read(Dep::FilesTree(sid.clone())); }
+            if narrow { cx::read(Dep::Files(sid.clone())); }
+            cx::read(Dep::FilesTreeView(sid.clone()));
         }
         let pick = a.press_later("onSelect").map(|press| {
             Rc::new(move |r: El, path: String| press.attach(r, vec![("path", Data::String(path))]))
@@ -255,7 +485,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 
 pub(crate) fn expand_workspace_impl(s: &mut App, sid: &str, path: &str, open: bool) {
     if s.kernel.slots.get(&crate::files::FILES).sessions.get(sid).is_some_and(|w| w.expanded_dirs.contains(path)) != open {
-        s.toggle_workspace_dir(path);
+        crate::files::ops::toggle_workspace_dir_in(s, sid, path);
     }
 }
 
@@ -274,7 +504,7 @@ pub(crate) fn reveal_impl(s: &mut App, sid: &str, path: &str, workspace: bool, t
 
 pub(crate) fn view_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeArgs) -> El {
     if args.workspace {
-        return workspace(app, p, &args.sid, args.narrow, args.width, args.kinds, args.selected, &args.filter);
+        return workspace(app, p, &args.sid, args.narrow, args.width, args.kinds, args.selected, &args.filter, args.pick);
     }
     if args.filter.is_empty() {
         change_tree(app, p, &args.sid, args.kinds, args.selected, args.pick)
@@ -283,7 +513,17 @@ pub(crate) fn view_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeA
     }
 }
 
-fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str) -> El {
+fn queue_clear_deferred(app: &App, sid: &str, expected: &str) {
+    let (id, q) = (sid.to_owned(), expected.to_owned());
+    app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+        if s.kernel.slots.try_untracked(&crate::files::FILES).is_some_and(|f| f.has_deferred_search(&id, &q)) {
+            s.kernel.slots.get_mut(&crate::files::FILES).clear_deferred_search_if(&id, &q);
+        }
+    }));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str, pick: Option<crate::files::split::TreePickAttach>) -> El {
     if narrow {
         let project = app.session(sid).map(|s| s.project.clone()).unwrap_or_default();
         let server = app.comment_server_for_session(sid);
@@ -291,12 +531,16 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
             crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
-    let empty = crate::files::SessionFiles::default();
-    let ws = app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).unwrap_or(&empty);
+    let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
+    super::files::queue_tree_load_if_needed(app, sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);
     }
+    let deferred_q = app.kernel.slots.untracked(&crate::files::FILES).deferred_search_query(sid);
     if filter.is_empty() {
+        if let Some(expected) = deferred_q {
+            queue_clear_deferred(app, sid, expected);
+        }
         // Probe installed external apps off-thread as soon as the tree mounts, matching
         // Desktop's `PierreFileTree` (`pierre-tree.tsx:162` -> `open-in-app.tsx:86-89`), so
         // the first right-click already lists VS Code, PowerShell, etc.
@@ -335,15 +579,27 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
         let width_bits = crate::files::view::tree_width_bits("files-tree", sid);
         return rune::memo(
             "files-workspace-tree",
-            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash, width_bits),
-            || crate::files::view::workspace_tree_view::<App>(p, sid, ws, selected.as_deref(), Some(kinds)),
+            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash, width_bits, pick.is_some()),
+            || crate::files::view::workspace_tree_view_with_pick::<App>(p, sid, ws, selected.as_deref(), Some(kinds), pick),
         );
     }
-    if ws.search.asked() != Some(filter) {
-        let (id, q) = (sid.to_owned(), filter.to_owned());
-        app.later(Box::new(move |s: &mut App, _: &mut Tx| s.request_file_search(&id, &q)));
+    let trimmed = filter.trim();
+    if trimmed.is_empty() || ws.search.asked() == Some(trimmed) {
+        if let Some(expected) = deferred_q {
+            queue_clear_deferred(app, sid, expected);
+        }
+    } else if deferred_q != Some(trimmed) {
+        let (id, q) = (sid.to_owned(), trimmed.to_owned());
+        let route_driven = app.active_session_id() == Some(sid);
+        app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+            if route_driven {
+                crate::files::ops::request_tree_file_search(s, &id, &q);
+            } else {
+                s.request_file_search(&id, &q);
+            }
+        }));
     }
-    crate::files::view::filtered_files_view(app, p, sid, selected.as_deref(), filter, Some(kinds))
+    crate::files::view::filtered_files_view_with_pick(app, p, sid, selected.as_deref(), filter, Some(kinds), pick)
 }
 
 /// The change letter of `kind` (`add`, `del`, `mix`) at a row's end.
@@ -497,7 +753,6 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .radius(5.0)
                 .fill(if on { pal.row_active } else { Color::TRANSPARENT })
                 .hover(pal.hover)
-                .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
                 .role("option")
                 .checked(is_highlighted)
                 .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))

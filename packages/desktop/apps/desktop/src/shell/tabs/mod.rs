@@ -8,7 +8,10 @@
 //! process) so the two show the same tabs; without Desktop it starts with none.
 
 pub mod actions;
-#[cfg(not(target_arch = "wasm32"))]
+// Omit `tab-badges` (and its 57,479 B `STRAY_ICON`) from shipped bundled macOS builds, while
+// keeping it registered for unbundled native runs, `stories` (`exports::tab_badges`), and
+// instrumented PGO training builds (`pgo-train-macos.sh` runs `--scene tab-badges`).
+#[cfg(all(not(target_arch = "wasm32"), any(not(bundle_assets), pgo_generate, feature = "stories")))]
 pub mod badges;
 pub mod hints;
 pub(crate) mod navigation;
@@ -19,6 +22,7 @@ pub mod snooze;
 pub mod strip_motion;
 pub(crate) mod undo_history;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use opencode_servers::tabs as doc;
@@ -283,12 +287,19 @@ pub fn draft_title(raw: Option<&str>) -> String {
 /// a missing or timestamped fallback title does (`sessionTabTitle`). Any embedded line breaks or
 /// non-space whitespace are collapsed to single spaces so sidebar rows stay single-line.
 pub fn tab_title(title: &str) -> String {
+    tab_title_cow(title).into_owned()
+}
+
+/// Borrowed counterpart to [`tab_title`], returning `Cow::Borrowed` unless embedded non-space
+/// whitespace must be collapsed.
+pub(crate) fn tab_title_cow(title: &str) -> Cow<'_, str> {
     let trimmed = title.trim();
     let fallback = ["New session - ", "Child session - "].iter().any(|p| trimmed.strip_prefix(p).is_some_and(is_iso_stamp));
+    let fallback_title = opencode_i18n::t!("session.tab.session");
     if trimmed.is_empty() || fallback {
-        opencode_i18n::t!("session.tab.session").into()
+        Cow::Borrowed(fallback_title)
     } else {
-        opencode_ui::style::single_line_title(trimmed, opencode_i18n::t!("session.tab.session")).into_owned()
+        opencode_ui::style::single_line_title(trimmed, fallback_title)
     }
 }
 
@@ -758,11 +769,19 @@ fn scope(server: &str) -> String {
 /// Desktop's tabs for its own sidecar server (the local `:4096` service) from the window it
 /// wrote last, read once into a fresh profile's first window after the first frame. Read-only
 /// and in process (`opencode_storage::native::seed`): the newest of Desktop's databases (its
-/// production, Beta and Dev builds).
+/// production, Beta and Dev builds). Always returns `None` on `wasm32`.
+#[cfg_attr(target_arch = "wasm32", inline)]
 pub fn from_beta() -> Option<Vec<Tab>> {
-    let (tabs, info) = opencode_storage::desktop_recent_tabs(&crate::dirs::official())?;
-    // Desktop's rows are already in the mixed-server shape; its own sidecar's tabs are this app's.
-    let beta = opencode_servers::migration::window::from_beta(&tabs, &info);
-    let list = beta.tabs.iter().flatten().filter(|t| matches!(t, doc::Tab::Session(s) if s.server.is_sidecar())).map(|t| Tab::from_doc(t, beta.info(&t.key()))).collect();
-    Some(list)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (tabs, info) = opencode_storage::desktop_recent_tabs(&crate::dirs::official())?;
+        // Desktop's rows are already in the mixed-server shape; its own sidecar's tabs are this app's.
+        let beta = opencode_servers::migration::window::from_beta(&tabs, &info);
+        let list = beta.tabs.iter().flatten().filter(|t| matches!(t, doc::Tab::Session(s) if s.server.is_sidecar())).map(|t| Tab::from_doc(t, beta.info(&t.key()))).collect();
+        Some(list)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }

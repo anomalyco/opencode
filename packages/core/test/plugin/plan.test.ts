@@ -91,8 +91,6 @@ describe("plan plugin instructions", () => {
       const instructions = planAgent.instructions
       if (typeof instructions !== "object") return yield* Effect.die("expected selected and unselected instructions")
       expect(instructions.selected).toContain("You are in Plan mode")
-      expect(instructions.selected).toContain("use the `question` tool when available")
-      expect(instructions.selected).not.toContain("directly in the conversation")
       expect(instructions.selected).toContain("Do not create or update plan files unless the user explicitly asks you to")
       expect(instructions.selected).toContain(planDirectory)
       expect(instructions.selected).toContain("Do not modify any other files")

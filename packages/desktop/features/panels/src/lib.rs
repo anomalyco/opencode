@@ -18,6 +18,9 @@ pub mod keys;
 pub mod menus;
 pub mod persist;
 pub mod resize;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod split_bridge;
 pub mod state;
 pub mod tabs;
 pub mod view;
@@ -29,8 +32,8 @@ use opencode_ui::palette::Pal;
 
 pub use host::{PanelChrome, PanelsHost};
 pub use keys::{
-    close_side_tab_from_key, closing_side_entry, panels_ime, panels_key, poll_panels, select_adjacent_side_tab,
-    try_close_side_tab,
+    close_side_tab_from_key, closing_side_entry, panels_escape_key, panels_ime, panels_key,
+    poll_panels, select_adjacent_side_tab, try_close_side_tab,
 };
 pub use menus::{
     LAUNCHER_POSE_SCROLL, PosePaneTarget, designated_pose_pane, launcher_pose_scroll, };
@@ -354,11 +357,19 @@ pub struct PanelRegistration {
     pub default_pane: SessionPane,
     /// Stored tab keys leave the strip automatically once `list` stops returning them.
     pub transient: bool,
+    /// Optional preferred default side-panel width in points.
+    pub default_width: Option<f32>,
 }
 
 impl PanelRegistration {
     pub const fn new(plugin: &'static str, order: i32, default_pane: SessionPane, transient: bool) -> Self {
-        Self { plugin, order, default_pane, transient }
+        Self { plugin, order, default_pane, transient, default_width: None }
+    }
+
+    /// Sets the preferred default side-panel width in points.
+    pub const fn with_default_width(mut self, width: f32) -> Self {
+        self.default_width = Some(width);
+        self
     }
 
     /// Its tabs for the routed session.

@@ -2,22 +2,58 @@
 //! (`packages/desktop/src/main/lifecycle/onboarding-machine.ts`, `onboarding.ts`,
 //! `packages/desktop/src/renderer/onboarding/index.tsx`).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU8, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use rune::Tx;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::machine::Effects;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
 
-use crate::{App, Route};
+use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Route;
 
+// Browser (`wasm32`) windows never launch fresh against a local sidecar or create `Documents`
+// directories, so keep inert stubs here (`eligible_for_splash` stays native-only because its sole
+// caller is native `shell/view/splash.rs`).
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn initialize_from_launch(_had_saved_windows: bool) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn eligible_for_onboarding(_s: &App) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn is_pending() -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn poll(_s: &mut App, _tx: &mut Tx) -> bool { false }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn first_launch(_s: &mut App, _tx: &mut Tx) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 const SETTINGS_NS: &str = "opencode.settings";
+#[cfg(not(target_arch = "wasm32"))]
 const COMPLETE_KEY: &str = "firstLaunchOnboardingComplete";
 /// Bounded cap for waiting on deferred/pending plugin server discovery so onboarding never stalls.
+#[cfg(not(target_arch = "wasm32"))]
 const PLUGIN_SOURCES_WAIT_CAP: Duration = Duration::from_millis(1_500);
 
 /// Whether a pending onboarding run is waiting for deferred/active plugin server discovery.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PendingWait {
     Idle,
@@ -27,6 +63,7 @@ enum PendingWait {
 
 /// Process-wide first-launch onboarding state machine
 /// (`packages/desktop/src/main/lifecycle/onboarding-machine.ts`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
     /// Startup has not yet decided whether this profile needs first-launch onboarding.
@@ -40,6 +77,7 @@ enum State {
     Completed,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Event {
     Initialized { complete: bool },
     SyncedComplete,
@@ -50,13 +88,54 @@ enum Event {
     FinishFailed { attempt: u32 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Effect {
     MakeDirectory { attempt: u32, directory: PathBuf },
     PersistComplete,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const STATE_UNKNOWN: u8 = 0;
+#[cfg(not(target_arch = "wasm32"))]
+const STATE_PENDING: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
+const STATE_COMPLETED: u8 = 2;
+#[cfg(not(target_arch = "wasm32"))]
+const STATE_FINISHING: u8 = 3;
+
+/// Lock-free mirror of [`STATE`]; [`STATE_COMPLETED`] is strictly terminal once observed.
+#[cfg(not(target_arch = "wasm32"))]
+static ONBOARDING_STATE: AtomicU8 = AtomicU8::new(STATE_UNKNOWN);
+#[cfg(not(target_arch = "wasm32"))]
 static STATE: Mutex<State> = Mutex::new(State::Unknown);
 
+#[cfg(not(target_arch = "wasm32"))]
+fn mark_completed() {
+    ONBOARDING_STATE.store(STATE_COMPLETED, Ordering::Release);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_state_tag(state: State) {
+    let tag = match state {
+        State::Unknown => STATE_UNKNOWN,
+        State::Pending { .. } => STATE_PENDING,
+        State::Finishing { .. } => STATE_FINISHING,
+        State::Completed => {
+            mark_completed();
+            return;
+        }
+    };
+    let mut cur = ONBOARDING_STATE.load(Ordering::Relaxed);
+    while cur != STATE_COMPLETED && cur != tag {
+        match ONBOARDING_STATE.compare_exchange_weak(cur, tag, Ordering::Release, Ordering::Relaxed)
+        {
+            Ok(_) => break,
+            Err(next) => cur = next,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn step(state: &mut State, event: Event) -> Effects<Effect> {
     match (*state, event) {
         (State::Unknown, Event::Initialized { complete }) => {
@@ -99,24 +178,36 @@ fn step(state: &mut State, event: Event) -> Effects<Effect> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn dispatch(event: Event) -> Effects<Effect> {
     let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    step(&mut guard, event)
+    let effects = step(&mut guard, event);
+    sync_state_tag(*guard);
+    effects
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn current_state() -> State {
     *STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stored_complete() -> Option<bool> {
-    crate::storage::json(SETTINGS_NS, COMPLETE_KEY).and_then(|v| v.as_bool())
+    let complete = crate::storage::json(SETTINGS_NS, COMPLETE_KEY).and_then(|v| v.as_bool());
+    if complete == Some(true) {
+        mark_completed();
+    }
+    complete
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_stored_from(st: &opencode_storage::Storage) -> Option<bool> {
     st.state().json::<bool>(SETTINGS_NS, COMPLETE_KEY)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn persist_complete() {
+    mark_completed();
     crate::storage::set_json(SETTINGS_NS, COMPLETE_KEY, &serde_json::Value::Bool(true));
 }
 
@@ -126,6 +217,7 @@ fn persist_complete() {
 /// Persists `firstLaunchOnboardingComplete = false` on a truly fresh profile once Stage B confirms
 /// no Official Desktop seed is deferred, so an early close, sidecar failure, or `create_dir_all`
 /// error on Launch #1 still retries onboarding on Launch #2.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn initialize_from_launch(had_saved_windows: bool) {
     if let Some(complete) = stored_complete() {
         for _ in dispatch(Event::Initialized { complete }) {}
@@ -151,6 +243,7 @@ pub(crate) fn initialize_from_launch(had_saved_windows: bool) {
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn ensure_initialized(had_saved_windows: bool) {
     if current_state() != State::Unknown {
         return;
@@ -159,19 +252,14 @@ fn ensure_initialized(had_saved_windows: bool) {
     for _ in dispatch(Event::Initialized { complete }) {}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn drive_requested() -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        super::drive::requested()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        false
-    }
+    super::drive::requested()
 }
 
 /// Shared launch eligibility for first-launch onboarding: persisting main window attached to the
 /// local sidecar, outside stories, Drive runs, disabled local server, and non-local `--server`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn eligible_for_onboarding(s: &App) -> bool {
     s.persists()
         && !s.window.is_settings()
@@ -182,18 +270,23 @@ pub(crate) fn eligible_for_onboarding(s: &App) -> bool {
 }
 
 /// Real-time harness windows exercise the same first-launch splash as native windows.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn eligible_for_splash(s: &App) -> bool {
     (!crate::headless() || crate::realtime()) && eligible_for_onboarding(s)
 }
 
 /// Whether first-launch onboarding is still pending and not suppressed by a deferred Desktop seed.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn is_pending() -> bool {
-    if crate::storage::seed_deferred() || stored_complete() == Some(true) {
+    if ONBOARDING_STATE.load(Ordering::Acquire) != STATE_PENDING
+        || crate::storage::seed_deferred()
+    {
         return false;
     }
-    matches!(current_state(), State::Pending { .. })
+    !(crate::storage::is_ready() && stored_complete() == Some(true))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn non_empty_server_list(v: &serde_json::Value) -> bool {
     v.get("servers")
         .and_then(serde_json::Value::as_array)
@@ -203,6 +296,7 @@ fn non_empty_server_list(v: &serde_json::Value) -> bool {
 
 /// Non-blocking in-memory check for remembered or hydrated SSH/WSL plugin server inventories
 /// before those plugin halves finish booting.
+#[cfg(not(target_arch = "wasm32"))]
 fn has_saved_plugin_servers() -> bool {
     crate::plugin_host::server_sources::remembers("ssh")
         || crate::plugin_host::server_sources::remembers("wsl")
@@ -213,6 +307,7 @@ fn has_saved_plugin_servers() -> bool {
 
 /// True while built-in server plugins are still queued in deferred post-first-frame boot or any
 /// registered plugin server source has not finished its initial listing yet.
+#[cfg(not(target_arch = "wasm32"))]
 fn plugin_server_discovery_pending(s: &App) -> bool {
     let plugins = rune::Tracked::untracked(&s.plugins);
     plugins.is_deferred("ssh")
@@ -222,6 +317,7 @@ fn plugin_server_discovery_pending(s: &App) -> bool {
 
 /// Resumes deferred first-launch evaluation once plugin server discovery settles or hits
 /// [`PLUGIN_SOURCES_WAIT_CAP`].
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let State::Pending { wait: PendingWait::PluginSources { since }, .. } = current_state() else {
         return false;
@@ -241,6 +337,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// A new profile's first window, on Home with no tabs and only the built-in sidecar server:
 /// Desktop's first launch (`lifecycle/onboarding.ts`, `renderer/onboarding/index.tsx`) makes
 /// `Documents/Default Project`, adds it as a project, and opens a new session draft there.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
     if !eligible_for_onboarding(s) {
         crate::view::splash::reveal_now(s, tx);
@@ -336,6 +433,7 @@ pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
 
 /// The user's Documents folder, as Electron's `app.getPath("documents")` finds it; under the run's
 /// own root when `RUNE_DIRS_ROOT` moves every folder the app writes.
+#[cfg(not(target_arch = "wasm32"))]
 fn documents_dir() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("RUNE_DIRS_ROOT").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(root).join("Documents"));

@@ -163,10 +163,10 @@ fn parse_flags_bytes(bytes: &[u8]) -> Result<RawFlags, String> {
 }
 
 impl Server {
-    /// `GET /api/plugin` (`plugin.list`).
+    /// `GET /api/plugin` (`plugin.list`), waiting out startup 503 while plugins load.
     pub async fn list_plugins(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
         let path = format!("/api/plugin{}", location_query(dir));
-        match self.get_json_with(&path, PluginInfo::parse_plugins_bytes).await {
+        match self.get_ready_json_with(&path, PluginInfo::parse_plugins_bytes).await {
             Ok(plugins) => Ok(PluginEndpoint::Supported(plugins)),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
@@ -183,10 +183,20 @@ impl Server {
         &self,
         dir: Option<&str>,
         id: &str,
+        include_files: bool,
+        known_revision: Option<&str>,
     ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
-        let base = format!("/api/plugin/gui?id={}", encode_component(id));
+        let mut base = format!("/api/plugin/gui?id={}", encode_component(id));
+        if include_files {
+            base.push_str("&include=files");
+            if let Some(rev) = known_revision.filter(|r| !r.is_empty()) {
+                base.push_str("&revision=");
+                base.push_str(&encode_component(rev));
+            }
+        }
         let path = with_location_query(&base, dir);
-        match self.get(&path).await {
+        let timeout = if include_files { Duration::from_secs(180) } else { Duration::from_secs(15) };
+        match self.ready(|| async { self.get_json(&path, None, timeout).await.map(|(v, _)| v) }).await {
             Ok(v) => match parse_plugin_gui(&v) {
                 Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
                 None => Err(WireError::new(
@@ -263,8 +273,9 @@ impl Server {
     /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
     /// `packages/protocol/src/groups/flag.ts`, `packages/client/src/solid/data.ts:244-252`).
     /// Distinguishes an older server without the endpoint (404/405/501 without
-    /// `LocationNotFoundError` -> `Unsupported`) from transient/location/malformed errors
-    /// (`Failed`), and preserves the canonical `location.directory` returned by the server.
+    /// `LocationNotFoundError` -> `Unsupported`) and an absent directory (404
+    /// `LocationNotFoundError` -> `LocationNotFound`) from transient/malformed errors (`Failed`),
+    /// preserving the canonical `location.directory` returned by the server.
     pub async fn flags(&self, directory: Option<&str>) -> super::FlagsOutcome {
         let path = format!("/api/experimental/flag{}", location_query(directory));
         match self.get_json_with(&path, parse_flags_bytes).await {
@@ -273,10 +284,12 @@ impl Server {
             }
             Ok(RawFlags { flags: None, .. }) => super::FlagsOutcome::Failed,
             Err(err) => match err.kind {
-                WireKind::Status { status: 404, ref tag, .. }
-                    if tag.as_deref() != Some("LocationNotFoundError") =>
-                {
-                    super::FlagsOutcome::Unsupported
+                WireKind::Status { status: 404, ref tag, .. } => {
+                    if tag.as_deref() == Some("LocationNotFoundError") {
+                        super::FlagsOutcome::LocationNotFound
+                    } else {
+                        super::FlagsOutcome::Unsupported
+                    }
                 }
                 WireKind::Status { status: 405 | 501, .. }
                 | WireKind::NotOpenCode { status: 404 | 405 | 501, .. } => {

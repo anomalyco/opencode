@@ -10,6 +10,7 @@ use rune::{El, KeyEvent, Tx, col};
 use rune_psychoscript::NodeArgs;
 
 use super::super::commands::{CallerTarget, ToolScopeSnapshot, in_flight_caller_target};
+pub(crate) use super::super::feature::surface_key_session;
 use super::super::cx::{self, Dep};
 use super::super::services::with_app;
 use super::{handle_field, p, set_str_field, vmx_of};
@@ -126,7 +127,7 @@ pub(crate) fn open_file_spec(
     });
     let preview = o.preview == Some(true);
     with_app("Workspace.OpenFile", |app| {
-        let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_plugin(id));
+        let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_or_override_plugin(id));
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
         let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope)?;
         let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
@@ -173,7 +174,7 @@ pub(crate) fn open_file_spec(
         }
         app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
-            let builtin_now = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_plugin(id));
+            let builtin_now = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));
             if !builtin_now {
                 // Third-party plugins always open workspace files in the Files source viewer
                 // on the allowed session only — never minting an `oc-preview://` grant
@@ -335,6 +336,42 @@ fn queue_doc_load_if_needed(
     }));
 }
 
+fn tree_live_target<'a>(app: &'a App, sid: &str) -> (bool, Option<&'a str>, Option<&'a str>, bool) {
+    let (live, base) = match rune::Tracked::untracked(&app.source) {
+        crate::Source::Live { server, .. } => (true, Some(server.base.as_str()).filter(|b| !b.trim_end_matches('/').is_empty())),
+        crate::Source::Fixture => (false, None),
+    };
+    let dir = app.session_untracked(sid).map(|i| i.directory.as_str()).filter(|d| !d.is_empty());
+    let fixture = !live && !rune::Tracked::untracked(&app.fixture_run.fixture).is_null();
+    (live, base, dir, fixture)
+}
+
+fn tree_needs_load(app: &App, sid: &str, live: Option<(&str, &str)>, fixture: bool) -> bool {
+    (live.is_some() || fixture) && app.kernel.slots.try_untracked(&crate::files::FILES).is_some_and(|f| {
+        f.sessions.get(sid).is_none_or(|ws| ws.tree_load.is_idle() || live.is_some_and(|(b, d)| !ws.matches_live_dir(b, d)))
+    })
+}
+
+/// Queues `ensure_workspace_files` when a rendered `ui.fileTree` is `Idle` or bound to a stale dir.
+pub(super) fn queue_tree_load_if_needed(app: &App, sid: &str) {
+    if sid.is_empty() { return; }
+    let (is_live, base, dir, fixture) = tree_live_target(app, sid);
+    if !tree_needs_load(app, sid, base.zip(dir), fixture) { return; }
+    let (id, expected_base) = (sid.to_owned(), base.map(str::to_owned));
+    let expected_key = is_live.then(|| app.checkout.active_untracked().clone());
+    app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+        let (cur_live, cur_base, cur_dir, cur_fixture) = tree_live_target(s, &id);
+        if cur_live != is_live || cur_base != expected_base.as_deref()
+            || expected_key.as_ref().is_some_and(|k| !crate::servers::runtime::same_peer_key(k, s.checkout.active_untracked()))
+            || !tree_needs_load(s, &id, cur_base.zip(cur_dir), cur_fixture)
+        { return; }
+        let snap = |a: &App| a.kernel.slots.try_untracked(&crate::files::FILES).and_then(|f| f.sessions.get(&id)).map(|w| (w.tree_load, w.tree_rev));
+        let before = snap(s);
+        s.ensure_workspace_files(&id);
+        if snap(s) != before { tx.instant(); }
+    }));
+}
+
 /// Contract-bound body of `Workspace.OpenDocument(path)`: constructs a lazy `CodeDocument`
 /// handle without eagerly queueing `ensure_file_loaded`, so `panel.tabs`'s `.Missing()` stays a
 /// pure O(1) read and hidden background tabs never eager-load on startup.
@@ -348,7 +385,7 @@ pub(crate) fn open_document_spec(ctx: &mut HostCtx<'_>, path: String) -> JsResul
         // outside the folder keeps the `/` its absolute path starts at, and a skill's virtual
         // file its `skill://<id>/<file>` whole.
         let path = crate::files::data::document_path(&path);
-        let tab_scoped = caller.as_deref() == Some(PLUGIN) && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(PLUGIN);
+        let tab_scoped = caller.as_deref() == Some(PLUGIN) && rune::Tracked::untracked(&app.plugins).is_builtin_or_override_plugin(PLUGIN);
         Ok((sid, path, tab_scoped))
     })?;
     Ok(document(ctx, &sid, &path, tab_scoped))
@@ -360,13 +397,18 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "OpenFileSource", |ctx, args| {
         let sid = arg_str(ctx, args, 0)?;
         let path = arg_str(ctx, args, 1)?;
-        let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
+        let caller_vmx = vmx_of(ctx);
+        super::super::services::require_active_server(
+            caller_vmx.as_ref().and_then(|v| v.half.server.as_deref()),
+            "Workspace.OpenFileSource",
+        )?;
+        let caller = caller_vmx.map(|v| v.half.id.to_string());
         let scope = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
             let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;
             let tool_sid = scope.target;
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_plugin(id));
+                let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));
                 if !is_builtin && tool_sid.is_none() && s.active_session_id() != Some(sid.as_str()) {
                     return;
                 }
@@ -448,22 +490,26 @@ fn document(ctx: &mut HostCtx<'_>, sid: &str, path: &str, tab_scoped: bool) -> V
 /// The session a tree of `directory` reads: the routed one when it's there (or no folder is
 /// given), else the first session open in it.
 fn session_for(app: &App, directory: &str) -> Option<String> {
+    let same = |d: &str| opencode_kit::path::same_directory(d, directory);
     let page = app.active_session_id();
     let routed = page.and_then(|id| app.session(id));
-    if let Some(s) = routed.filter(|s| directory.is_empty() || s.directory == directory) {
+    if let Some(s) = routed.filter(|s| directory.is_empty() || same(s.directory.as_str())) {
         return Some(s.id.to_string());
     }
     // The page's session before the server has listed it (a launch on a subagent's page, a slow or
-    // absent server): its panel is drawn with no folder yet. The tree is that session's, and
-    // lists once its folder is known.
-    if routed.is_none() && directory.is_empty() {
+    // absent server): its panel is drawn with no folder yet, or from its restored tab's folder.
+    if directory.is_empty() {
         return page.map(str::to_owned);
     }
-    app.tabs
-        .iter()
-        .filter_map(|t| app.session(&t.id))
-        .find(|s| s.directory == directory)
-        .map(|s| s.id.to_string())
+    let active = crate::servers::runtime::active(app);
+    page.filter(|_| routed.is_none())
+        .filter(|&id| app.tabs.iter().any(|t| !t.is_draft() && t.id.as_str() == id && (!app.live() || crate::servers::runtime::same_peer_key(&t.server, active)) && same(&t.directory)))
+        .map(str::to_owned)
+        .or_else(|| {
+            app.tabs.iter().filter_map(|t| app.session(&t.id)).find(|s| same(s.directory.as_str()))
+                .or_else(|| app.sessions.iter().find(|s| same(s.directory.as_str())))
+                .map(|s| s.id.to_string())
+        })
 }
 
 /// Streams `StageZoom`'s `Debug` output directly into `h` without heap allocation (its `zoom`,
@@ -660,6 +706,7 @@ pub(crate) fn doc_version_impl(app: &App, session: &str, path: &str) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
     (opencode_ui::style::a11y_active(), plugins.plugin_available(crate::surfaces::browser::PLUGIN)).hash(&mut h);
     let files = app.kernel.slots.get(&crate::files::FILES);
+    files.read_width.hash(&mut h);
     if let Some(w) = matching_session(app, files, session) {
         if let Some(d) = w.docs.get(path) {
             hash_doc_state(w, path, d, &mut h);
@@ -715,8 +762,7 @@ pub(crate) fn view_impl(app: &App, pal: &crate::palette::Pal, sid: &str, path: &
     } else if ws_opt.is_none_or(|w| !w.docs.contains_key(path) && !w.images.contains_key(path) && !w.videos.contains_key(path) && !w.pdfs.contains_key(path)) {
         return col().key(format!("file-doc-{sid}-{path}")).w_full().grow(1.0).min_h(0.0).fill(pal.bg_base);
     }
-    let empty = crate::files::SessionFiles::default();
-    let ws = ws_opt.unwrap_or(&empty);
+    let ws = ws_opt.unwrap_or_else(|| files.empty_session());
     let server = app.comment_server_for_session(sid);
     let notes: std::rc::Rc<dyn crate::code_view::notes::LineNotes<App>> =
         crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);

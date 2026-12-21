@@ -51,7 +51,6 @@ pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>,
         .shrink()
         .min_w(0.0)
         .hover_group()
-        .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
         .menu_button(TRIGGER, |s: &mut App, tx: &mut Tx| super::location_card::open_card(s, tx))
         .child(crumb(badge.key("location-icon"), launch, 0));
     if !projectless && collapse < 2 {

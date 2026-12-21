@@ -159,6 +159,7 @@ fn route_session_id(app: &App) -> Option<&str> {
 
 fn region_key_for(at: SlotName) -> &'static str {
     match at {
+        SlotName::WindowTop => "region-window-top",
         SlotName::WindowBottom => "region-window-bottom",
         SlotName::WindowRight => "region-window-right",
         _ => "region-window-slot",
@@ -239,6 +240,7 @@ fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
     }
     if any_live {
         let tip_prefix = match at {
+            SlotName::WindowTop => "slot:window.top:",
             SlotName::WindowBottom => "slot:window.bottom:",
             SlotName::WindowRight => "slot:window.right:",
             _ => "slot:window.",
@@ -294,7 +296,7 @@ fn render_window_slot_inner(
     let mut any_visible = scan.any_visible;
     let built = rune::region_with(region_key, inputs_hash, || {
         let found = find_slots(app, name);
-        let is_bottom = at == SlotName::WindowBottom;
+        let is_bottom = matches!(at, SlotName::WindowTop | SlotName::WindowBottom);
         let base_ph = hash_of(&(is_bottom, dims_key));
         let ctx_ph =
             ctx_refs.map(|(srv, dir_ref, sid)| hash_of(&(srv, dir_ref, sid, is_bottom, dims_key)));
@@ -409,7 +411,7 @@ pub fn window_slot(
             {
                 apply_edge(state, EdgeEvent::NoLive);
             }
-            let box_el = if at == SlotName::WindowBottom { col().w_full() } else { row().h_full() };
+            let box_el = if matches!(at, SlotName::WindowTop | SlotName::WindowBottom) { col().w_full() } else { row().h_full() };
             return box_el.key(region_key);
         }
         let (built, inputs, any_visible) = render_window_slot_inner(s, p, at, sid, dims, &scan);

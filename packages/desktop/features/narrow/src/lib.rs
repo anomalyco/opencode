@@ -16,9 +16,9 @@ pub mod sheet;
 pub mod tabs;
 
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use rune::{Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, Tx, WakeKey};
 
 pub use host::{NarrowChrome, NarrowHost, NarrowTab, NarrowTabStatus, TabStatus};
 pub use machine::{
@@ -28,6 +28,33 @@ pub use machine::{
 };
 pub use session::{Kind, MORE_SHEET, NarrowView};
 pub use tabs::SHEET as TABS_SHEET;
+
+/// Per-instance even `WakeKey` allocator (`0x0700_0800_...`, stride `+8` for 4 independent keys:
+/// `view`, `tabs`, `tabs_presence`, and `more_presence`).
+static NEXT_NARROW_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0800_0000_0000);
+
+#[derive(Debug)]
+struct WakeKeys(u64);
+
+impl WakeKeys {
+    fn fresh() -> Self { Self(NEXT_NARROW_WAKE_KEY.fetch_add(8, Ordering::Relaxed)) }
+    fn view(&self) -> WakeKey { WakeKey::new(self.0) }
+    fn tabs(&self) -> WakeKey { WakeKey::new(self.0 + 2) }
+    fn tabs_presence(&self) -> WakeKey { WakeKey::new(self.0 + 4) }
+    fn more_presence(&self) -> WakeKey { WakeKey::new(self.0 + 6) }
+}
+
+impl Default for WakeKeys {
+    fn default() -> Self { Self::fresh() }
+}
+
+impl Clone for WakeKeys {
+    fn clone(&self) -> Self { Self::fresh() }
+}
+
+impl PartialEq for WakeKeys {
+    fn eq(&self, _other: &Self) -> bool { true }
+}
 
 /// The window's narrow layout: its mode and the views and drawers it shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,6 +73,9 @@ pub struct Narrow {
     pub view: View,
     /// The route key the narrow shell last heard of.
     routed: RefCell<Option<String>>,
+    /// Reusable scratch buffer for formatting the current route key in [`follow_route`];
+    /// always cleared before storing back so `PartialEq` and `Clone` stay unaffected.
+    route_scratch: RefCell<String>,
     /// The active server key the narrow shell last heard of (for cross-server cleanup).
     routed_server: RefCell<Option<String>>,
     pub tabs: TabsDrawer,
@@ -55,6 +85,7 @@ pub struct Narrow {
     pub more: MoreDrawer,
     pub more_presence: Presence,
     pub(crate) pull: sheet::Pull,
+    wakes: WakeKeys,
 }
 
 impl Narrow {
@@ -109,12 +140,11 @@ pub fn shows_sidebar(host: &dyn NarrowHost) -> bool {
     host.layout_has_sidebar() && !narrow(host)
 }
 
-fn schedule_wake(tx: &mut Tx, at: f64, now: f64) {
-    if !at.is_finite() || !now.is_finite() {
-        return;
-    }
-    if let Ok(delay) = Duration::try_from_secs_f64((at - now).max(0.0)) {
-        tx.wake_after(delay);
+fn schedule_wake(tx: &mut Tx, key: WakeKey, at: f64) {
+    if at.is_finite() {
+        tx.wake_at_key(key, at);
+    } else {
+        tx.cancel_wake(key);
     }
 }
 
@@ -140,11 +170,19 @@ pub fn select_narrow_view(host: &mut dyn NarrowHost, session: &str, view: &str, 
         routed,
         now,
     };
+    let was_pending = matches!(host.narrow_state().view, View::Pending { .. });
     let prev = std::mem::take(&mut host.narrow_state_mut().view);
     let (next, effect) = prev.step_with(event, &|a, b| host.same_server_key(a, b));
-    host.narrow_state_mut().view = next;
-    if let Some(ViewEffect::WakeAt(at)) = effect {
-        schedule_wake(tx, at, now);
+    let is_pending = matches!(next, View::Pending { .. });
+    let view_key = {
+        let narrow = host.narrow_state_mut();
+        narrow.view = next;
+        narrow.wakes.view()
+    };
+    match effect {
+        Some(ViewEffect::WakeAt(at)) => schedule_wake(tx, view_key, at),
+        None if was_pending && !is_pending => tx.cancel_wake(view_key),
+        None => {}
     }
 }
 
@@ -182,16 +220,24 @@ pub fn place_narrow(host: &mut dyn NarrowHost, session: &str, key: &str) -> bool
 
 /// The tabs drawer hears `event`.
 pub fn tabs_drawer(host: &mut dyn NarrowHost, event: TabsEvent, tx: &mut Tx) {
-    let effect = {
+    let (was_closing, effect, is_closing, tabs_key) = {
         let narrow = host.narrow_state_mut();
+        let was_closing = matches!(narrow.tabs, TabsDrawer::ClosingToSettings { .. });
         let (next, effect) = narrow.tabs.step(event, &mut narrow.tab_attempts);
+        let is_closing = matches!(next, TabsDrawer::ClosingToSettings { .. });
         narrow.tabs = next;
-        effect
+        (was_closing, effect, is_closing, narrow.wakes.tabs())
     };
     let now = host.clock();
     match effect {
-        Some(TabsEffect::WakeAt(at)) => tx.wake_after(Duration::from_secs_f64((at - now).max(0.0))),
-        Some(TabsEffect::OpenSettings) => host.open_settings(),
+        Some(TabsEffect::WakeAt(at)) => schedule_wake(tx, tabs_key, at),
+        Some(TabsEffect::OpenSettings) => {
+            if was_closing && !is_closing {
+                tx.cancel_wake(tabs_key);
+            }
+            host.open_settings();
+        }
+        None if was_closing && !is_closing => tx.cancel_wake(tabs_key),
         None => {}
     }
     let narrow = host.narrow_state_mut();
@@ -199,7 +245,8 @@ pub fn tabs_drawer(host: &mut dyn NarrowHost, event: TabsEvent, tx: &mut Tx) {
     if !open {
         narrow.pull.clear(tabs::SHEET);
     }
-    present(&mut narrow.tabs_presence, open, now, tx);
+    let presence_key = narrow.wakes.tabs_presence();
+    present(&mut narrow.tabs_presence, presence_key, open, now, tx);
 }
 
 /// The More drawer hears `event`.
@@ -214,18 +261,22 @@ pub fn more_drawer(host: &mut dyn NarrowHost, event: MoreEvent, tx: &mut Tx) {
     if !open {
         narrow.pull.clear(session::MORE_SHEET);
     }
-    present(&mut narrow.more_presence, open, now, tx);
+    let presence_key = narrow.wakes.more_presence();
+    present(&mut narrow.more_presence, presence_key, open, now, tx);
 }
 
 /// A drawer's presence follows its machine's open state.
-fn present(presence: &mut Presence, open: bool, now: f64, tx: &mut Tx) {
+fn present(presence: &mut Presence, key: WakeKey, open: bool, now: f64, tx: &mut Tx) {
+    let was_leaving = matches!(*presence, Presence::Leaving { .. });
     let (next, effect) = presence.step(PresenceEvent::Open { open, now });
     if next != *presence {
         tx.animated();
     }
     *presence = next;
     if let Some(PresenceEffect::WakeAt(at)) = effect {
-        tx.wake_after(Duration::from_secs_f64((at - now).max(0.0)));
+        schedule_wake(tx, key, at);
+    } else if was_leaving && !matches!(next, Presence::Leaving { .. }) {
+        tx.cancel_wake(key);
     }
 }
 
@@ -244,12 +295,15 @@ pub fn settle(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
 }
 
 /// Expires a pending view once its deadline passes, borrowing mutably only when due.
-fn expire_pending(host: &mut dyn NarrowHost, now: f64) {
+fn expire_pending(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) {
     let pending_due = matches!(host.narrow_state().view, View::Pending { due_at, .. } if now + 1e-9 >= due_at);
     if pending_due {
         let narrow = host.narrow_state_mut();
         let view = std::mem::take(&mut narrow.view);
         let (view, _) = view.step(ViewEvent::Tick { now });
+        if !matches!(view, View::Pending { .. }) {
+            tx.cancel_wake(narrow.wakes.view());
+        }
         narrow.view = view;
     }
 }
@@ -257,11 +311,29 @@ fn expire_pending(host: &mut dyn NarrowHost, now: f64) {
 /// Deliver a route change with the navigation that caused it. Remembering the route is
 /// bookkeeping, not a change to what the shell draws.
 pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
-    let route_key = host.route_key();
-    if host.narrow_state().routed.borrow().as_deref() == Some(route_key.as_str()) {
+    let state = host.narrow_state();
+    let mut scratch = state.route_scratch.take();
+    scratch.clear();
+    host.write_route_key(&mut scratch);
+    let changed = {
+        let mut routed = state.routed.borrow_mut();
+        match &mut *routed {
+            Some(prev) if *prev == scratch => false,
+            Some(prev) => {
+                std::mem::swap(prev, &mut scratch);
+                true
+            }
+            slot => {
+                *slot = Some(std::mem::take(&mut scratch));
+                true
+            }
+        }
+    };
+    scratch.clear();
+    state.route_scratch.replace(scratch);
+    if !changed {
         return false;
     }
-    host.narrow_state().routed.replace(Some(route_key));
     let server = host.active_server_key();
     let prev_server = host.narrow_state().routed_server.replace(Some(server.clone()));
     if prev_server.as_deref().is_some_and(|prev| !host.same_server_key(prev, &server)) {
@@ -269,16 +341,22 @@ pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     }
     if matches!(host.narrow_state().view, View::Pending { .. }) {
         let now = host.clock();
-        expire_pending(host, now);
+        expire_pending(host, now, tx);
     }
     let routed = host.active_session_id().map(str::to_owned);
     let view = !matches!(host.narrow_state().view, View::Conversation);
     let tabs = host.narrow_state().tabs != TabsDrawer::Closed;
     let more = host.narrow_state().more.is_open();
     if view {
+        let was_pending = matches!(host.narrow_state().view, View::Pending { .. });
         let prev = std::mem::take(&mut host.narrow_state_mut().view);
         let (next, _) = prev.step_with(ViewEvent::RouteChanged { server, routed }, &|a, b| host.same_server_key(a, b));
-        host.narrow_state_mut().view = next;
+        let is_pending = matches!(next, View::Pending { .. });
+        let narrow = host.narrow_state_mut();
+        narrow.view = next;
+        if was_pending && !is_pending {
+            tx.cancel_wake(narrow.wakes.view());
+        }
     }
     if tabs {
         tabs_drawer(host, TabsEvent::RouteChanged, tx);
@@ -296,14 +374,14 @@ pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
     // The clock moves only a pending view and a drawer sliding out: polls borrow the shell to
     // write only then, so regions that read it stay reused. Expire a due pending view before
     // `follow_route` so a matching route arriving at or after `due_at` cannot promote it.
-    expire_pending(host, now);
+    expire_pending(host, now, tx);
     changed |= follow_route(host, tx);
     // Keep the expiry wake armed directly from `View::Pending` (covering views queued without
     // a `Tx` via `place_narrow`, which only wakes the host) once expiry and routing settle.
     if let View::Pending { due_at, .. } = host.narrow_state().view
         && now + 1e-9 < due_at
     {
-        schedule_wake(tx, due_at, now);
+        schedule_wake(tx, host.narrow_state().wakes.view(), due_at);
     }
     let cur_tabs_drawer = host.narrow_state().tabs;
     if let TabsDrawer::ClosingToSettings { attempt, due_at } = cur_tabs_drawer
@@ -316,7 +394,11 @@ pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
     if matches!(cur_more, Presence::Leaving { .. }) {
         let (more, _) = cur_more.step(PresenceEvent::Tick { now });
         if more != cur_more {
-            host.narrow_state_mut().more_presence = more;
+            let narrow = host.narrow_state_mut();
+            narrow.more_presence = more;
+            if !matches!(more, Presence::Leaving { .. }) {
+                tx.cancel_wake(narrow.wakes.more_presence());
+            }
             changed = true;
         }
     }
@@ -324,7 +406,11 @@ pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
     if matches!(cur_tabs, Presence::Leaving { .. }) {
         let (tabs, effect) = cur_tabs.step(PresenceEvent::Tick { now });
         if tabs != cur_tabs {
-            host.narrow_state_mut().tabs_presence = tabs;
+            let narrow = host.narrow_state_mut();
+            narrow.tabs_presence = tabs;
+            if !matches!(tabs, Presence::Leaving { .. }) {
+                tx.cancel_wake(narrow.wakes.tabs_presence());
+            }
             changed = true;
         }
         if effect == Some(PresenceEffect::Gone) {

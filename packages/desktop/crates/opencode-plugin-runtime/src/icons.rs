@@ -16,6 +16,9 @@
 //! immediately; already-mounted views holding a cloned `OwnedIcon` (`Arc`) keep rendering safely
 //! until frame teardown and free deterministically on drop.
 
+mod theme;
+
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -23,23 +26,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use rune::{
-    DynamicIconCache, DynamicIconError, DynamicIconId, DynamicIconLimits, Icon, IconSource,
-    OwnedIcon,
+    DynamicIconCache, DynamicIconError, DynamicIconId, DynamicIconLimits, IconSource, OwnedIcon,
 };
 
-/// Desktop's `clock` icon (`packages/ui/src/icons/catalog.ts`), as the Automations page draws it.
-pub static CLOCK_ICON: Icon = Icon {
-    name: "clock",
-    view: 16.0,
-    body: r#"<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+#[cfg(target_arch = "wasm32")]
+pub use theme::register_theme_icon_lookup;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use theme::{
+    ThemeIconLoadState, has_theme_icon_lookup, has_theme_icon_request, register_theme_icon_waker,
+    set_theme_icon_load_state, take_theme_icon_request,
 };
-
-/// Desktop's `terminal` icon (`additional-icons.ts`): a prompt in a box.
-pub static TERMINAL_ICON: Icon = Icon {
-    name: "terminal-tab",
-    view: 20.0,
-    body: r#"<path d="M6.5 8L8.64286 10L6.5 12M10.9286 12H13.5M2 18H18V2H2V18Z" stroke="currentColor" stroke-linecap="square" fill="none"/>"#,
-};
+pub use theme::{CLOCK_ICON, TERMINAL_ICON, lookup_all_theme_icons, panel_icon};
 
 /// Hard cap on distinct icon files one plugin may register.
 pub const MAX_ICONS_PER_PLUGIN: usize = 64;
@@ -67,7 +65,48 @@ const EPHEMERAL_ICON_LIMITS: DynamicIconLimits = DynamicIconLimits {
 /// Per-thread `resolve` lookup cache capacity.
 const MAX_TLS_RESOLVED: usize = 128;
 
-type ResolvedCache = (u64, Vec<(Box<str>, Box<str>, IconSource)>);
+#[derive(Eq, PartialEq, Hash)]
+struct ResolvedKey(Box<str>, Box<str>);
+
+trait ResolvedKeyRef {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl PartialEq for dyn ResolvedKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn ResolvedKeyRef + '_ {}
+
+impl Hash for dyn ResolvedKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (plugin, name) = self.parts();
+        plugin.hash(state);
+        name.hash(state);
+    }
+}
+
+impl ResolvedKeyRef for ResolvedKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl ResolvedKeyRef for (&str, &str) {
+    fn parts(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn ResolvedKeyRef + 'a> for ResolvedKey {
+    fn borrow(&self) -> &(dyn ResolvedKeyRef + 'a) {
+        self
+    }
+}
+
+type ResolvedCache = (u64, HashMap<ResolvedKey, IconSource>);
 
 thread_local! {
     static RESOLVED: RefCell<ResolvedCache> = RefCell::default();
@@ -339,10 +378,12 @@ pub fn estimated_bytes() -> usize {
                 resolved
                     .1
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<(Box<str>, Box<str>, IconSource)>()),
+                    .saturating_mul(std::mem::size_of::<(ResolvedKey, IconSource)>() + 1),
             );
-            for (plugin, name, _) in &resolved.1 {
-                total = total.saturating_add(plugin.len()).saturating_add(name.len());
+            for key in resolved.1.keys() {
+                total = total
+                    .saturating_add(key.0.len())
+                    .saturating_add(key.1.len());
             }
         }
     });
@@ -350,7 +391,7 @@ pub fn estimated_bytes() -> usize {
 }
 
 fn clear_tls_resolved() {
-    let named = NAMED.load(Ordering::Relaxed);
+    let named = NAMED.load(Ordering::Acquire);
     RESOLVED.with_borrow_mut(|(at, seen)| {
         *at = named;
         seen.clear();
@@ -457,8 +498,13 @@ pub fn intern_icon(plugin: &str, name: &str, body: &str, view: f32) -> Option<Dy
 pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut rejected = Vec::new();
     let mut sanitized: Vec<(&str, crate::svg::SanitizedIcon)> = Vec::new();
+    let mut by_name: Option<HashMap<&str, usize>> = (entries.len() > 16)
+        .then(|| HashMap::with_capacity(entries.len().min(MAX_ICONS_PER_PLUGIN)));
     for &(name, svg) in entries {
-        let existing = sanitized.iter().position(|(n, _)| *n == name);
+        let existing = by_name.as_ref().map_or_else(
+            || sanitized.iter().position(|(n, _)| *n == name),
+            |map| map.get(name).copied(),
+        );
         if existing.is_none() && sanitized.len() >= MAX_ICONS_PER_PLUGIN {
             let why = format!("plugin exceeds {MAX_ICONS_PER_PLUGIN} icon limit");
             log_rejected(plugin, name, &why);
@@ -479,6 +525,9 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
                     if let Some(idx) = existing {
                         sanitized[idx].1 = clean;
                     } else {
+                        if let Some(map) = by_name.as_mut() {
+                            map.insert(name, sanitized.len());
+                        }
                         sanitized.push((name, clean));
                     }
                 }
@@ -645,45 +694,26 @@ pub fn resolve(plugin: &str, name: &str) -> IconSource {
     }
     // A render resolves the same few names many times: each thread remembers them until a
     // plugin or host names, withdraws, or evicts a named dynamic icon.
-    let named = NAMED.load(Ordering::Relaxed);
+    let named = NAMED.load(Ordering::Acquire);
     let hit = RESOLVED.with_borrow_mut(|(at, seen)| {
         if *at != named {
             *at = named;
             seen.clear();
         }
-        seen.iter()
-            .find(|(p, n, _)| **n == *name && **p == *plugin)
-            .map(|(_, _, icon)| icon.clone())
+        seen.get(&(plugin, name) as &dyn ResolvedKeyRef).cloned()
     });
     if let Some(icon) = hit {
         return icon;
     }
     let found = resolve_fresh(plugin, name);
-    if NAMED.load(Ordering::Relaxed) == named {
+    if NAMED.load(Ordering::Acquire) == named {
         RESOLVED.with_borrow_mut(|(_, seen)| {
             if seen.len() < MAX_TLS_RESOLVED {
-                seen.push((plugin.into(), name.into(), found.clone()));
+                seen.insert(ResolvedKey(plugin.into(), name.into()), found.clone());
             }
         });
     }
     found
-}
-
-/// Fallback icon lookup for standard panel icon names (matching `opencode-feature-panels`'s
-/// `icon_by_name`).
-pub fn panel_icon(name: &str) -> &'static Icon {
-    use rune_theme_opencode::icons as ic;
-    match name {
-        "globe" => &ic::GLOBE,
-        // Desktop's `terminal` icon: the prompt in its box, as the terminal tabs draw it.
-        "terminal" => &TERMINAL_ICON,
-        "console" => &ic::CONSOLE,
-        "review" => &ic::REVIEW,
-        "code" => &ic::CODE_LINES,
-        "file-tree" => &ic::FILE_TREE,
-        "clock" => &CLOCK_ICON,
-        _ => &ic::FOLDER,
-    }
 }
 
 fn resolve_fresh(plugin: &str, name: &str) -> IconSource {
@@ -715,23 +745,7 @@ fn resolve_fresh(plugin: &str, name: &str) -> IconSource {
     }
     IconSource::Static(
         crate::native_icons::named(name)
-            .or_else(|| theme_icon(name))
+            .or_else(|| theme::theme_icon(name))
             .unwrap_or_else(|| panel_icon(name)),
     )
-}
-
-/// Desktop's icon named `name`, from a map built on first use.
-fn theme_icon(name: &str) -> Option<&'static Icon> {
-    static BY_NAME: std::sync::OnceLock<HashMap<&'static str, &'static Icon>> =
-        std::sync::OnceLock::new();
-    BY_NAME
-        .get_or_init(|| {
-            rune_theme_opencode::icons::ALL
-                .iter()
-                .rev()
-                .map(|i| (i.name, *i))
-                .collect()
-        })
-        .get(name)
-        .copied()
 }

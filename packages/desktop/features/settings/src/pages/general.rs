@@ -45,7 +45,11 @@ fn worktree_description(st: &Settings, _: &dyn SettingsHost) -> Cow<'static, str
 }
 
 fn follow_up_description(_: &Settings, _: &dyn SettingsHost) -> Cow<'static, str> {
-    let alternate = Bind::SubmitAlternate.chord().map_or_else(String::new, opencode_ui::keymap::base::sentence);
+    let strokes = Bind::SubmitAlternate.strokes();
+    if strokes.is_empty() {
+        return Cow::Borrowed(t!("rune.settings.followUp.unbound"));
+    }
+    let alternate = opencode_ui::keymap::sequence::sentence(&strokes);
     Cow::Owned(t!("settings.general.row.followUpBehavior.description", keybind = alternate))
 }
 

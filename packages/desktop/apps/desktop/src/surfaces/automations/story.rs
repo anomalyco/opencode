@@ -11,7 +11,7 @@ use crate::{App, Route};
 
 use super::source;
 
-pub(in crate::surfaces) const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6)];
+pub(in crate::surfaces) const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6), ("Edit", 7)];
 
 pub(in crate::surfaces) const KEYS: &[Trigger] = &[
     replay(open),
@@ -79,7 +79,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
         ),
         sample_automation(
             "aut_docs", "Documentation review", lumen, AutomationTrigger::Every { every: "1 day".into(), tz: None },
-            AutomationAction::Prompt { prompt: "Review the documentation changes.".into(), to: AutomationTarget::Subagent("reviewer".into()) },
+            AutomationAction::Prompt { prompt: "Review the documentation changes.".into(), to: AutomationTarget::Subagent { agent: "reviewer".into(), model: None } },
             AutomationStatus::Paused, None, (0, None, None, None), (now_ms - 345_600_000, now_ms - 240_000),
         ),
         sample_automation(
@@ -167,14 +167,26 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
         4 => setup_long_open(s),
         5 => setup_failed(s),
         6 => setup_workbench(s),
+        7 => setup_edit(s),
         _ => setup_default(s),
+    }
+}
+
+/// The edit dialog open on the morning brief, a cron prompt.
+pub(in crate::surfaces) fn setup_edit(s: &mut App) {
+    setup_default(s);
+    let key = source::entry_key(crate::servers::runtime::active(s), "aut_brief");
+    let entry = source::entries(s).iter().find(|e| e.key == key).map(std::rc::Rc::clone);
+    s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(key);
+    if let Some(entry) = entry {
+        super::edit::open(s, &entry);
     }
 }
 
 /// Selects the paused-after-failure automation to show the failure alert card and Fix in session.
 pub(in crate::surfaces) fn setup_failed(s: &mut App) {
     setup_default(s);
-    if let Some(entry) = source::entries(s).into_iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
-        s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key);
+    if let Some(entry) = source::entries(s).iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
+        s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key.clone());
     }
 }

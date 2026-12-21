@@ -37,13 +37,28 @@ module.exports = plugin.defineWindow((ctx) => {
     let disposed = false;
     // Attempt numbers are unique across snapshots, retries, and independent user commands.
     const timers = new Map();
+    // `machine.goal` is only ever non-null for `state.target.key` (detached entries become
+    // `stale` or `empty`), so `hasGoal` tracks `shown()[1] != null` across every `dispatch`.
+    let hasGoal = false;
+    // Write-through cache kept fresh by `Server.Connected` (sorted ahead of
+    // `Sessions.RoutedChanged` in `fire_watched`) when that signal exists.
+    const tracksServer = Server.Connected != null;
+    let cachedServer = null;
+
+    function readServer() {
+        const server = Servers && typeof Servers.Current === "function" ? Servers.Current() || "" : "";
+        if (tracksServer) {
+            cachedServer = server;
+        }
+        return server;
+    }
 
     function currentServer() {
-        return Servers && typeof Servers.Current === "function" ? Servers.Current() || "" : "";
+        return cachedServer !== null ? cachedServer : readServer();
     }
 
     function keyFor(sessionId) {
-        return machine.sessionKey(currentServer(), sessionId);
+        return machine.sessionKey(readServer(), sessionId);
     }
 
     function cancelTimer(attempt) {
@@ -203,6 +218,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const [previous, oldGoal, oldBusy] = shown();
         const effects = machine.step(state, event);
         const [key, goal, busy] = shown();
+        hasGoal = goal != null;
         const moved =
             goal != null &&
             oldGoal != null &&
@@ -241,7 +257,7 @@ module.exports = plugin.defineWindow((ctx) => {
     Sessions.RoutedChanged.Connect(attach);
     if (Server.Connected != null) {
         Server.Connected.Connect((up) => {
-            const server = currentServer();
+            const server = readServer();
             const routed = Sessions.Routed();
             dispatch({
                 type: "server.connected",
@@ -259,7 +275,7 @@ module.exports = plugin.defineWindow((ctx) => {
     attach(Sessions.Routed());
 
     Server.OnEvent("rpc.opencode.goal.changed").Connect((event) => {
-        const srv = typeof event.serverId === "string" ? event.serverId : currentServer();
+        const srv = typeof event.serverId === "string" ? event.serverId : readServer();
         const payload = event.data;
         const data =
             payload !== null && typeof payload === "object" && payload.sessionID == null
@@ -285,6 +301,9 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddComposerPill({
         id: "goal",
         show(props) {
+            if (!hasGoal || !props.sessionId || state.target.session !== props.sessionId) {
+                return null;
+            }
             const goal = machine.goal(state, keyFor(props.sessionId));
             if (goal == null) {
                 return null;
@@ -298,7 +317,7 @@ module.exports = plugin.defineWindow((ctx) => {
         // waiting while one runs.
         renderMenu(view, props) {
             const sid = props.sessionId;
-            const server = currentServer();
+            const server = readServer();
             const skey = machine.sessionKey(server, sid);
             return view.Memo(`goal-menu-${sid}`, `${changed.Version()}:${I18n.Locale().id}:${server}`, () => {
                 const goal = machine.goal(state, skey);
@@ -371,10 +390,16 @@ module.exports = plugin.defineWindow((ctx) => {
         section: "session",
         requiresSession: true,
         hidden: () => {
+            if (!hasGoal) {
+                return true;
+            }
             const session = Sessions.Routed();
             return session == null || machine.goal(state, keyFor(session.id)) == null;
         },
         enabled: () => {
+            if (!hasGoal) {
+                return false;
+            }
             const session = Sessions.Routed();
             if (session == null) {
                 return false;
@@ -383,6 +408,9 @@ module.exports = plugin.defineWindow((ctx) => {
             return machine.goal(state, skey) != null && !machine.busy(state, skey);
         },
         run: () => {
+            if (!hasGoal) {
+                return false;
+            }
             const session = Sessions.Routed();
             if (session == null) {
                 return false;

@@ -61,14 +61,26 @@ fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
     match serde_json::from_str(text) {
         Ok(value) => Ok(value),
-        Err(first_err) => match sanitize_lone_surrogates(text.as_bytes()) {
-            Some(sanitized) => match std::str::from_utf8(&sanitized) {
-                Ok(clean) => serde_json::from_str(clean),
-                Err(_) => Err(first_err),
-            },
-            None => Err(first_err),
-        },
+        Err(err) => retry_from_str_sanitized(text, err),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn retry_from_str_sanitized<T: DeserializeOwned>(
+    text: &str,
+    err: serde_json::Error,
+) -> Result<T, serde_json::Error> {
+    match sanitize_for_retry(text) {
+        Some(clean) => serde_json::from_str(&clean),
+        None => Err(err),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn sanitize_for_retry(text: &str) -> Option<String> {
+    String::from_utf8(sanitize_lone_surrogates(text.as_bytes())?).ok()
 }
 
 /// Decodes UTF-8 JSON `bytes` through `parse` (allowing zero-copy `&str` / `&RawValue`
@@ -78,25 +90,36 @@ pub fn parse_utf8_with<T>(
     bytes: &[u8],
     mut parse: impl FnMut(&str) -> Result<T, serde_json::Error>,
 ) -> Result<T, serde_json::Error> {
-    if let Some(sanitized) = sanitize_lone_surrogates(bytes) {
-        let clean = std::str::from_utf8(&sanitized).map_err(serde::de::Error::custom)?;
-        return parse(clean);
-    }
-    let text = std::str::from_utf8(bytes).map_err(serde::de::Error::custom)?;
-    parse(text)
+    let text = prepare_utf8_cow(bytes)?;
+    parse(&text)
+}
+
+#[inline(never)]
+fn prepare_utf8_cow(bytes: &[u8]) -> Result<Cow<'_, str>, serde_json::Error> {
+    let utf8_err = match sanitize_lone_surrogates(bytes) {
+        Some(sanitized) => match String::from_utf8(sanitized) {
+            Ok(clean) => return Ok(Cow::Owned(clean)),
+            Err(err) => err.utf8_error(),
+        },
+        None => match std::str::from_utf8(bytes) {
+            Ok(text) => return Ok(Cow::Borrowed(text)),
+            Err(err) => err,
+        },
+    };
+    Err(serde::de::Error::custom(utf8_err))
 }
 /// Fast-path precheck: every UTF-16 surrogate escape (`\uD800`–`\uDFFF`) begins with `\ud` or
-/// `\uD`. Advancing by 1 byte after each `\` ensures an escaped backslash before `\ud800`
-/// (`"\\\ud800"`) is never missed while skipping buffers with no `\ud`/`\uD` in one SIMD pass.
+/// `\uD`. Scanning for `\u` and advancing by 2 bytes after each match ensures an escaped
+/// backslash before `\ud800` (`"\\\ud800"`) is never missed while skipping other escapes.
 fn may_contain_surrogate_escape(bytes: &[u8]) -> bool {
-    let mut rest = bytes;
-    while let Some(pos) = rest.iter().position(|&b| b == b'\\') {
-        if let Some(&[b'u', hi]) = rest.get(pos + 1..pos + 3)
-            && matches!(hi, b'd' | b'D')
-        {
+    let mut pos = 0;
+    while let Some(off) = memchr::memmem::find(&bytes[pos..], b"\\u") {
+        let i = pos + off;
+        if bytes.get(i + 2).is_some_and(|&hi| matches!(hi, b'd' | b'D')) {
             return true;
         }
-        rest = &rest[pos + 1..];
+        // Byte `i + 1` is `b'u'`, so advancing by 2 cannot skip a following `\u`.
+        pos = i + 2;
     }
     false
 }
@@ -134,7 +157,7 @@ fn is_low_surrogate(code: u16) -> bool {
 /// Operates directly on raw bytes: multi-byte UTF-8 sequences only contain bytes `>= 0x80`, so
 /// they never collide with `"`, `\`, `u`, or ASCII hex digits. Returns `None` without allocating
 /// when no unpaired surrogate escape is present.
-fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
     if !may_contain_surrogate_escape(bytes) {
         return None;
     }
@@ -145,14 +168,14 @@ fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
     while i < bytes.len() {
         match state {
             ScanState::Outside => {
-                let Some(offset) = bytes[i..].iter().position(|&b| b == b'"') else {
+                let Some(offset) = memchr::memchr(b'"', &bytes[i..]) else {
                     break;
                 };
                 state = ScanState::InString;
                 i += offset + 1;
             }
             ScanState::InString => {
-                let Some(offset) = bytes[i..].iter().position(|&b| matches!(b, b'"' | b'\\')) else {
+                let Some(offset) = memchr::memchr2(b'"', b'\\', &bytes[i..]) else {
                     break;
                 };
                 i += offset;

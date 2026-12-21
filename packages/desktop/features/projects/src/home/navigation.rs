@@ -11,7 +11,22 @@ use rune::machine::Effects;
 
 use super::{Adding, STORE, ServerView, StoreTarget, ensure_hydrated_host, visible_servers, write_store};
 use crate::host::{ProjectsHost, on_server};
-use crate::{try_open_project_dir, unique_projects, used_projects};
+use crate::{cmp_projects, try_open_project_dir, unique_projects, used_projects};
+
+/// Borrows `(server, directory)` from steady-state selection variants without cloning, falling
+/// back to [`machine::State::selection`] only while [`machine::State::Hydrating`].
+#[inline]
+pub(super) fn with_selection<R>(state: &machine::State, f: impl FnOnce(Option<&ServerKey>, Option<&str>) -> R) -> R {
+    match state {
+        machine::State::Disposed => f(None, None),
+        machine::State::Verifying { server, directory, .. } => f(Some(server), Some(directory.as_str())),
+        machine::State::Ready { server, project, .. } => f(Some(server), project.as_ref().map(|p| p.worktree.as_str())),
+        machine::State::Hydrating { .. } => {
+            let sel = state.selection();
+            f(sel.server.as_ref(), sel.directory.as_deref())
+        }
+    }
+}
 
 /// What Home shows as selected (`selectHomeSelection`).
 pub fn selection(host: &dyn ProjectsHost) -> Selection {
@@ -30,24 +45,139 @@ pub fn server(host: &dyn ProjectsHost) -> ServerKey {
 /// this client's `usedProjectIDs` resolves instead of returning `None` and redirecting New
 /// session to the last used folder.
 pub fn selected(host: &dyn ProjectsHost) -> Option<&Project> {
-    let sel = selection(host);
-    if sel.server.as_ref() != Some(&host.active_server()) {
+    with_selection(&host.home_state().machine, |sel_server, raw_dir| {
+        let raw_dir = raw_dir?;
+        if sel_server.is_none_or(|s| *s != host.active_server()) {
+            return None;
+        }
+        selected_in_dir(host, raw_dir)
+    })
+}
+
+/// Resolves `raw_dir` with the exact precedence of checking [`used_projects`] then
+/// [`unique_projects`] (exact directory before worktree, ordered by [`cmp_projects`], breaking
+/// exact ties by earliest slice index) without allocating temporary project `Vec`s or sets.
+fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a Project> {
+    let projects = host.projects();
+    if projects.is_empty() {
         return None;
     }
-    let raw_dir = sel.directory.as_deref()?;
-    let trimmed = opencode_kit::path::trim(raw_dir.trim());
-    let dir = machine::same_directory_key(raw_dir);
-    let used = used_projects(host);
-    if let Some(p) = used.iter().copied().find(|p| machine::same_directory_key(&p.directory) == dir) {
-        return Some(p);
+    // `used_projects` is a subsequence of `unique_projects`, so at most one deduplicated winner
+    // exists for `raw_dir`: checking `used` then `unique` for an exact directory always returns
+    // the earliest project rooted at `raw_dir` under [`cmp_projects`] (earliest-index on tie).
+    let mut exact: Option<&'a Project> = None;
+    for p in projects {
+        if exact.is_some_and(|b| cmp_projects(p, b).is_ge()) {
+            continue;
+        }
+        if same_directory(&p.directory, raw_dir) {
+            exact = Some(p);
+        }
     }
-    let unique = unique_projects(host);
-    unique
-        .iter()
-        .copied()
-        .find(|p| machine::same_directory_key(&p.directory) == dir)
-        .or_else(|| used.into_iter().find(|p| host.has_worktree_at(p, trimmed)))
-        .or_else(|| unique.into_iter().find(|p| host.has_worktree_at(p, trimmed)))
+    if exact.is_some() {
+        return exact;
+    }
+    let trimmed = opencode_kit::path::trim(raw_dir.trim());
+    let used_ids: &[String] = &host.project_state().used;
+    let mut best_used: Option<&'a Project> = None;
+    let mut best_any: Option<&'a Project> = None;
+    for (i, p) in projects.iter().enumerate() {
+        if best_used.is_some_and(|b| cmp_projects(p, b).is_ge()) {
+            continue;
+        }
+        if !host.has_worktree_at(p, trimmed) || !is_directory_winner(projects, i, p) {
+            continue;
+        }
+        if is_used_directory(projects, used_ids, &p.directory) {
+            best_used = Some(p);
+        } else if best_used.is_none() && best_any.is_none_or(|b| cmp_projects(p, b).is_lt()) {
+            best_any = Some(p);
+        }
+    }
+    best_used.or(best_any)
+}
+
+/// Whether `candidate` at `index` is the entry [`unique_projects`] keeps for its directory
+/// (ordered by [`cmp_projects`], breaking exact ties by earliest index).
+fn is_directory_winner(projects: &[Project], index: usize, candidate: &Project) -> bool {
+    !projects.iter().enumerate().any(|(j, other)| {
+        cmp_projects(other, candidate).then_with(|| j.cmp(&index)).is_lt()
+            && same_directory(&other.directory, &candidate.directory)
+    })
+}
+
+/// Whether `directory` belongs to [`used_projects`]'s directory set (matching each used ID to the
+/// first project with that ID, matching [`used_projects`]).
+fn is_used_directory(projects: &[Project], used_ids: &[String], directory: &str) -> bool {
+    used_ids.iter().any(|id| {
+        projects
+            .iter()
+            .find(|p| p.id == *id)
+            .is_some_and(|p| same_directory(&p.directory, directory))
+    })
+}
+
+/// Borrowed view matching [`machine::same_directory_key`] for POSIX paths and ASCII Windows/UNC
+/// paths; returns `None` when Unicode case folding is required.
+struct NormPath<'a> {
+    bytes: &'a [u8],
+    drive_slash: bool,
+    norm_sep: bool,
+    fold_ascii: bool,
+}
+
+impl<'a> NormPath<'a> {
+    fn parse(path: &'a str) -> Option<Self> {
+        let b = path.as_bytes();
+        let norm_sep = b.get(1) == Some(&b':') || path.starts_with("\\\\");
+        let trimmed = if norm_sep { path.trim_end_matches(['/', '\\']) } else { path.trim_end_matches('/') };
+        let starts_slash = path.starts_with('/') || (norm_sep && path.starts_with('\\'));
+        let (bytes, drive_slash) = if trimmed.is_empty() && starts_slash {
+            (b"/".as_slice(), false)
+        } else {
+            let tb = trimmed.as_bytes();
+            let bare_drive = tb.len() == 2 && tb[0].is_ascii_alphabetic() && tb[1] == b':';
+            (tb, bare_drive)
+        };
+        let is_sep = |c: u8| c == b'/' || (norm_sep && c == b'\\');
+        let windows_drive = bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (drive_slash || bytes.get(2).copied().is_some_and(is_sep));
+        let unc = bytes.len() >= 2 && is_sep(bytes[0]) && is_sep(bytes[1]);
+        let fold_ascii = windows_drive || unc;
+        if fold_ascii && !bytes.is_ascii() {
+            return None;
+        }
+        Some(Self { bytes, drive_slash, norm_sep, fold_ascii })
+    }
+
+    fn len(&self) -> usize {
+        self.bytes.len() + usize::from(self.drive_slash)
+    }
+
+    fn byte_at(&self, i: usize) -> u8 {
+        let mut c = self.bytes.get(i).copied().unwrap_or(b'/');
+        if self.norm_sep && c == b'\\' {
+            c = b'/';
+        }
+        if self.fold_ascii {
+            c = c.to_ascii_lowercase();
+        }
+        c
+    }
+
+    fn eq_norm(&self, other: &Self) -> bool {
+        self.len() == other.len() && (0..self.len()).all(|i| self.byte_at(i) == other.byte_at(i))
+    }
+}
+
+/// Compares two paths by [`machine::same_directory_key`] without allocating on the common path.
+fn same_directory(a: &str, b: &str) -> bool {
+    match (NormPath::parse(a), NormPath::parse(b)) {
+        (Some(na), Some(nb)) => na.eq_norm(&nb),
+        _ => machine::same_directory_key(a) == machine::same_directory_key(b),
+    }
 }
 
 /// Whether Home's active server has a persisted/provisional directory still awaiting verification

@@ -53,7 +53,7 @@ impl QuestionHost for App {
     }
 
     fn question_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        session_view::dock::question::key(self, ev, tx)
+        session_view::dock::question_key(self, ev, tx)
     }
 
     fn fixture_question(&self) -> Option<&Value> {
@@ -93,10 +93,68 @@ impl App {
     pub fn question_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         opencode_feature_timeline_extras::question::key(self, ev, tx)
     }
+
+    /// Moves focus onto the opened session or draft's active dock (question or permission) or
+    /// prompt composer, leaving roving keyboard focus in a `tablist` untouched when requested.
+    pub(crate) fn focus_opened_entry(&mut self, can_compose: bool, keep_tablist_focus: bool, tx: &mut Tx) {
+        let on_active = !matches!(
+            &*self.route,
+            crate::Route::Session { server, .. }
+                if self.live() && !crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self))
+        );
+        let dock = on_active && self.dock_shown();
+        if keep_tablist_focus || !crate::auto_focus_composer(tx) || (!dock && (!can_compose || !self.has_composer())) {
+            if rune::Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            if !keep_tablist_focus && tx.focused() == Some("prompt") {
+                tx.blur();
+            }
+            return;
+        }
+        if self.fixture_run.stage.is_some() {
+            if (!can_compose || dock) && rune::Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            return;
+        }
+        if rune::Tracked::untracked(&self.search).focused {
+            self.search.focused = false;
+        }
+        if self.kernel.slots.untracked(&crate::find::FIND).input.focused {
+            self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+        }
+        let side = self.kernel.slots.untracked(&crate::panels::SIDE);
+        if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
+            let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
+            side.focus.blur();
+            side.active_pane_focus = crate::panels::SessionPane::Side;
+        }
+        crate::plugin_host::blur_fields(self);
+        if dock {
+            session_view::dock::focus(self, tx);
+        } else {
+            if !rune::Tracked::untracked(&self.composer).focused {
+                self.composer.focused = true;
+            }
+            if tx.focused() != Some("prompt") {
+                tx.focus("prompt", tx.focus_visible());
+            }
+        }
+    }
 }
 
 pub fn face_transition(s: &App) -> Transition {
     opencode_feature_timeline_extras::question::face_transition(s)
+}
+
+/// Advances or submits an armed single-select confirmation beat once its 120 ms hold elapses.
+pub fn poll_confirm(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&QUESTION)
+        .is_some_and(|d| d.confirm_armed())
+        && session_view::dock::question::poll(s, now, tx)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]

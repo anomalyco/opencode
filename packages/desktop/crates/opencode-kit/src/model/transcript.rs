@@ -14,8 +14,9 @@ pub use self::order::message_created;
 pub(super) use self::append_proof::{AppendEvent, TextAppendTracker};
 pub(super) use self::retained::shrink_messages_slack;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 use self::streaming::{
@@ -177,19 +178,19 @@ impl Transcript {
     /// earliest modified message index when changed, and whether the step ended without its whole
     /// text (its page should be read again).
     pub fn apply_caught_from(&mut self, ty: &str, d: &Value, now: i64, gapped: &mut HashSet<String>) -> (Option<usize>, bool) {
-        let mid = s(&d["assistantMessageID"]);
+        let mid = d["assistantMessageID"].as_str().unwrap_or("");
         // A step heard of only after the drop, mid-text, may have started in the gap: its start
         // is gone, so it's gapped too. One whose start is heard now began after it.
-        if gapped.contains(UNSEEN) && !mid.is_empty() && !self.contains_id(&mid) && matches!(ty, "session.text.delta" | "session.reasoning.delta") {
-            gapped.insert(mid.clone());
+        if gapped.contains(UNSEEN) && !mid.is_empty() && !self.contains_id(mid) && matches!(ty, "session.text.delta" | "session.reasoning.delta") {
+            gapped.insert(mid.to_owned());
         }
-        if !gapped.contains(&mid) {
+        if !gapped.contains(mid) {
             return (self.apply_from(ty, d, now), false);
         }
         match ty {
             "session.text.delta" | "session.reasoning.delta" => (None, false),
             "session.step.ended" | "session.step.failed" => {
-                gapped.remove(&mid);
+                gapped.remove(mid);
                 (self.apply_from(ty, d, now), true)
             }
             _ => (self.apply_from(ty, d, now), false),
@@ -303,73 +304,56 @@ impl Transcript {
         }
         self.index.get_mut().ensure_synced(&self.messages, self.structural_rev);
         let mut changed = if unpacked { 0 } else { usize::MAX };
-        let mut prev_idx: Option<usize> = None;
+        let (mut cursor, mut pos, mut batch) = (None::<usize>, 0usize, DeferredMerge::default());
         let mut iter = fresh.into_iter();
         while let Some(mut m) = iter.next() {
-            let is_assistant = matches!(m, Message::Assistant(_));
-            let after = prev_idx;
-            let hit_idx = after
-                .map(|a| a + 1)
+            let cached_hit = batch.take_anchor(pos);
+            pos += 1;
+            let mut hit_idx = cursor
                 .filter(|&next| self.messages.get(next).is_some_and(|o| o.id() == m.id()))
-                .or_else(|| self.index.get_mut().hot_index_of(m.id()));
+                .or_else(|| cached_hit.unwrap_or_else(|| self.index.get_mut().hot_index_of(m.id())));
             if let Some(index) = hit_idx {
-                prev_idx = Some(index);
-                let slot = &mut self.messages[index];
-                let mut keep_streaming: Vec<(bool, usize)> = Vec::new();
-                // Keep live-streamed text when the fetched copy is behind.
-                if let (Message::Assistant(old), Message::Assistant(new)) = (&*slot, &mut m)
-                    && new.completed.is_none()
-                    && !merge_open_assistant_parts(old, new, &mut keep_streaming)
-                {
+                if batch.pending.last().is_some_and(|&(slot, _)| index < slot) {
+                    hit_idx = batch.flush_and_find(m.id(), &mut self.messages, self.index.get_mut(), self.structural_rev);
+                }
+            } else if let Some(p) = batch.pending_index(m.id()) {
+                if p + 1 == batch.pending.len() && cursor == Some(batch.pending[p].0) {
+                    replace_message(&mut batch.pending[p].1, m, &mut self.append_proofs);
                     continue;
                 }
-                // Nor rewind a compaction that ended to a copy read while it ran.
-                if let (Message::Compaction(old), Message::Compaction(new)) = (&*slot, &m)
-                    && old.status != CompactionStatus::Running
-                    && new.status == CompactionStatus::Running
-                {
-                    continue;
+                hit_idx = batch.flush_and_find(m.id(), &mut self.messages, self.index.get_mut(), self.structural_rev);
+            }
+            if let Some(index) = hit_idx {
+                cursor = Some(index + 1);
+                if let Some(old) = replace_message(&mut self.messages[index], m, &mut self.append_proofs) {
+                    if batch.pending.len() <= 1 { self.index.get_mut().on_replace(index, &old, &self.messages, self.structural_rev); }
+                    changed = changed.min(index);
                 }
-                if is_assistant || matches!(*slot, Message::Assistant(_)) {
-                    retain_streaming_parts(m.id(), &keep_streaming);
-                }
-                if message_eq(slot, &m) { continue; }
-                restamp_message(&mut m);
-                if is_assistant || matches!(*slot, Message::Assistant(_)) {
-                    self.append_proofs.step(AppendEvent::Refresh { old: slot, new: &m });
-                }
-                let old = std::mem::replace(&mut self.messages[index], m);
-                self.index.get_mut().on_replace(index, &old, &self.messages, self.structural_rev);
-                changed = changed.min(index);
             } else {
-                if is_assistant {
+                if matches!(m, Message::Assistant(_)) {
                     clear_streaming_message(m.id());
                     self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: m.id() });
                 }
                 // Place chronologically between the page's previous anchor and the earliest
                 // loaded subsequent neighbor in this page (O(1) fast path for tail appends).
-                let lower = after.map_or(0, |a| a + 1);
-                let at = if lower >= self.messages.len() {
-                    self.messages.len()
-                } else {
-                    let upper = {
-                        let idx = self.index.get_mut();
-                        iter.as_slice()
-                            .iter()
-                            .filter_map(|next| idx.hot_index_of(next.id()))
-                            .filter(|&i| i >= lower)
-                            .min()
-                            .unwrap_or(self.messages.len())
-                    };
-                    order::insert_pos_between(&m, &self.messages, lower, upper)
+                let (lower, len) = (cursor.unwrap_or(0), self.messages.len());
+                let at = if lower >= len { len } else {
+                    let upper = batch.upper_bound(pos, m.id(), iter.as_slice(), lower, self.index.get_mut()).unwrap_or(len);
+                    insert_pos_merged(&m, &self.messages, &batch.pending, lower, upper)
                 };
                 restamp_message(&mut m);
-                self.messages.insert(at, m);
-                self.index.get_mut().on_insert(at, &self.messages, self.structural_rev);
-                prev_idx = Some(at);
+                if batch.pending.is_empty() && at == len && !matches!(batch.dups, DupTracker::Tracked(_)) {
+                    self.messages.push(m);
+                    self.index.get_mut().on_push(true, &self.messages, self.structural_rev);
+                    cursor = Some(at + 1);
+                } else {
+                    batch.push(at, m);
+                    cursor = Some(at);
+                }
                 changed = changed.min(at);
             }
         }
+        if !batch.pending.is_empty() { batch.flush(&mut self.messages, self.index.get_mut(), self.structural_rev); }
         if changed != usize::MAX {
             self.advance_structural_rev();
         }
@@ -698,4 +682,109 @@ impl Transcript {
             _ => None,
         }
     }
+}
+
+/// Matches `order::PREDECESSOR_SCAN_LIMIT` for untimestamped base messages looking across deferred inserts.
+const PREDECESSOR_SCAN_LIMIT: usize = 64;
+
+/// Remaining initial hot-index anchors in `fresh`, built lazily on the first non-tail miss with
+/// at least two following messages so `upper` queries stay `O(log A)` instead of `O(F²)`.
+struct SuffixAnchors { entries: Vec<(usize, usize)>, head: usize, active: BTreeSet<(usize, usize)> }
+#[derive(Default)] enum DupTracker { #[default] Unique, Tracked(FxHashMap<Box<str>, usize>) }
+#[derive(Default)] struct DeferredMerge { pending: Vec<(usize, Message)>, dups: DupTracker, anchors: Option<SuffixAnchors> }
+
+impl DeferredMerge {
+    fn pending_index(&self, id: &str) -> Option<usize> {
+        match &self.dups { DupTracker::Unique => None, DupTracker::Tracked(ids) => ids.get(id).copied() }
+    }
+    fn push(&mut self, slot: usize, msg: Message) {
+        if let DupTracker::Tracked(ids) = &mut self.dups { ids.insert(Box::from(msg.id()), self.pending.len()); }
+        self.pending.push((slot, msg));
+    }
+    fn take_anchor(&mut self, pos: usize) -> Option<Option<usize>> {
+        let a = self.anchors.as_mut()?;
+        Some(match a.entries.get(a.head).copied() {
+            Some((ej, hot)) if ej == pos => { a.active.remove(&(hot, ej)); a.head += 1; Some(hot) }
+            _ => None,
+        })
+    }
+    fn upper_bound(&mut self, next_pos: usize, id: &str, rem: &[Message], lower: usize, idx: &super::turn::TranscriptIndex) -> Option<usize> {
+        if let Some(a) = &self.anchors { return a.active.range((lower, 0)..).next().map(|&(h, _)| h); }
+        let (first, rest) = rem.split_first()?;
+        if rest.is_empty() {
+            let hot = idx.hot_index_of(first.id());
+            if hot.is_none() && first.id() == id { self.dups = DupTracker::Tracked(FxHashMap::default()); }
+            return hot.filter(|&i| i >= lower);
+        }
+        let (mut entries, mut active, mut has_dup) = (Vec::new(), BTreeSet::new(), false);
+        let mut seen = FxHashSet::with_capacity_and_hasher(rem.len() + 1, Default::default());
+        seen.insert(id);
+        for (off, msg) in rem.iter().enumerate() {
+            if let Some(hot) = idx.hot_index_of(msg.id()) { entries.push((next_pos + off, hot)); active.insert((hot, next_pos + off)); }
+            else if !has_dup { has_dup = !seen.insert(msg.id()); }
+        }
+        if has_dup { self.dups = DupTracker::Tracked(FxHashMap::default()); }
+        let upper = active.range((lower, 0)..).next().map(|&(h, _)| h);
+        self.anchors = Some(SuffixAnchors { entries, head: 0, active });
+        upper
+    }
+    fn flush_and_find(&mut self, id: &str, messages: &mut Vec<Message>, idx: &mut super::turn::TranscriptIndex, rev: u64) -> Option<usize> { self.flush(messages, idx, rev); idx.hot_index_of(id) }
+    fn flush(&mut self, messages: &mut Vec<Message>, idx: &mut super::turn::TranscriptIndex, rev: u64) {
+        if self.pending.len() == 1 && let Some((at, msg)) = self.pending.pop() {
+            messages.insert(at, msg);
+            idx.on_insert(at, messages, rev);
+        } else if self.pending.len() > 1 {
+            let old = std::mem::take(messages);
+            let mut merged = Vec::with_capacity(old.len().saturating_add(self.pending.len()));
+            let (mut old_iter, mut old_pos) = (old.into_iter(), 0usize);
+            for (slot, msg) in self.pending.drain(..) { merged.extend(old_iter.by_ref().take(slot - old_pos)); old_pos = slot; merged.push(msg); }
+            merged.extend(old_iter);
+            *messages = merged;
+            idx.rebuild(messages, rev);
+        }
+        self.dups = DupTracker::Unique;
+        self.anchors = None;
+    }
+}
+
+fn replace_message(slot: &mut Message, mut m: Message, append_proofs: &mut TextAppendTracker) -> Option<Message> {
+    let is_assistant = matches!(m, Message::Assistant(_)) || matches!(*slot, Message::Assistant(_));
+    let mut keep_streaming: Vec<(bool, usize)> = Vec::new();
+    // Keep live-streamed text when the fetched copy is behind.
+    if let (Message::Assistant(old), Message::Assistant(new)) = (&*slot, &mut m)
+        && new.completed.is_none() && !merge_open_assistant_parts(old, new, &mut keep_streaming) { return None; }
+    // Nor rewind a compaction that ended to a copy read while it ran.
+    if let (Message::Compaction(old), Message::Compaction(new)) = (&*slot, &m)
+        && old.status != CompactionStatus::Running && new.status == CompactionStatus::Running { return None; }
+    if is_assistant { retain_streaming_parts(m.id(), &keep_streaming); }
+    if message_eq(slot, &m) { return None; }
+    restamp_message(&mut m);
+    if is_assistant { append_proofs.step(AppendEvent::Refresh { old: slot, new: &m }); }
+    Some(std::mem::replace(slot, m))
+}
+
+fn insert_pos_merged(m: &Message, base: &[Message], pending: &[(usize, Message)], lower: usize, upper: usize) -> usize {
+    if pending.is_empty() { return order::insert_pos_between(m, base, lower, upper); }
+    let (low, mut at) = (lower.min(base.len()), upper.min(base.len()));
+    if at <= low { return low; }
+    let mt = order::own_created(m);
+    while at > low {
+        let idx = at - 1;
+        let ot = mt.and_then(|_| order::own_created(&base[idx]).or_else(|| effective_created_merged(base, pending, idx)));
+        let precedes = if let (Some(m_ts), Some(o_ts)) = (mt, ot) && m_ts != o_ts { m_ts < o_ts }
+        else { order::synthetic_family(m.id()) == order::synthetic_family(base[idx].id()) && m.id() < base[idx].id() };
+        if !precedes { break; }
+        at = idx;
+    }
+    at
+}
+
+fn effective_created_merged(base: &[Message], pending: &[(usize, Message)], idx: usize) -> Option<i64> {
+    let (mut b, mut p, mut steps) = (idx, pending.len(), PREDECESSOR_SCAN_LIMIT);
+    while steps > 0 {
+        let msg = if p > 0 && pending[p - 1].0 == b { p -= 1; &pending[p].1 } else if b > 0 { b -= 1; &base[b] } else { break };
+        steps -= 1;
+        if let Some(ts) = order::own_created(msg) { return Some(ts); }
+    }
+    None
 }

@@ -6,12 +6,12 @@
 //! the same Git repository never overwrite each other.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 mod wire;
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::model::{Project, ProjectIcon};
@@ -68,11 +68,11 @@ fn str_of(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
 }
 
-fn int_of(v: &Value) -> i64 {
-    v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)
+fn opt_int_of(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))
 }
 
-type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
+type ScopedMap<V> = FxHashMap<String, FxHashMap<String, V>>;
 
 thread_local! {
     static PROJECT_SCOPE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -88,24 +88,34 @@ pub fn set_project_scope(scope: &str) {
     });
 }
 
-/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
-/// on exit or unwind.
-pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
-    struct Guard(String);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            PROJECT_SCOPE.with_borrow_mut(|s| *s = std::mem::take(&mut self.0));
+struct ProjectScopeGuard(Option<String>);
+
+impl Drop for ProjectScopeGuard {
+    #[inline(never)]
+    fn drop(&mut self) {
+        if let Some(prev) = self.0.take() {
+            PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
         }
     }
+}
+
+#[inline(never)]
+fn enter_project_scope(scope: &str) -> ProjectScopeGuard {
     let prev = PROJECT_SCOPE.with_borrow_mut(|s| {
-        let old = s.clone();
-        if s != scope {
-            s.clear();
-            s.push_str(scope);
+        if s.as_str() == scope {
+            None
+        } else {
+            Some(std::mem::replace(s, scope.to_owned()))
         }
-        old
     });
-    let _guard = Guard(prev);
+    ProjectScopeGuard(prev)
+}
+
+/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
+/// on exit or unwind.
+#[inline]
+pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
+    let _guard = enter_project_scope(scope);
     f()
 }
 
@@ -113,11 +123,19 @@ fn with_scope<R>(f: impl FnOnce(&str) -> R) -> R {
     PROJECT_SCOPE.with_borrow(|s| f(if s.is_empty() { ServerKey::SIDECAR } else { s.as_str() }))
 }
 
-fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut HashMap<String, V> {
-    outer.entry(scope.to_owned()).or_default()
+fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut FxHashMap<String, V> {
+    if outer.contains_key(scope) {
+        let Some(map) = outer.get_mut(scope) else {
+            unreachable!();
+        };
+        map
+    } else {
+        outer.entry(scope.to_owned()).or_default()
+    }
 }
 
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
+static GIT_VERSION: AtomicU64 = AtomicU64::new(0);
 
 static SANDBOX_STORE: OnceLock<Mutex<ScopedMap<crate::path::Directories>>> = OnceLock::new();
 static GIT_STORE: OnceLock<Mutex<ScopedMap<bool>>> = OnceLock::new();
@@ -129,15 +147,24 @@ fn sandbox_store() -> &'static Mutex<ScopedMap<crate::path::Directories>> {
     SANDBOX_STORE.get_or_init(Default::default)
 }
 
+#[inline]
 fn scoped_map_bytes<V>(
     cell: &OnceLock<Mutex<ScopedMap<V>>>,
     val_bytes: impl Fn(&V) -> usize,
+) -> usize {
+    scoped_map_bytes_inner(cell, &val_bytes)
+}
+
+#[inline(never)]
+fn scoped_map_bytes_inner<V>(
+    cell: &OnceLock<Mutex<ScopedMap<V>>>,
+    val_bytes: &dyn Fn(&V) -> usize,
 ) -> usize {
     let Some(lock) = cell.get() else { return 0 };
     let outer = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut total = outer
         .capacity()
-        .saturating_mul(size_of::<String>() + size_of::<HashMap<String, V>>() + 1);
+        .saturating_mul(size_of::<String>() + size_of::<FxHashMap<String, V>>() + 1);
     for (scope, map) in outer.iter() {
         total = total
             .saturating_add(scope.capacity())
@@ -163,6 +190,12 @@ pub(crate) fn estimated_bytes() -> usize {
 /// a project's worktree list.
 pub fn project_sandboxes_version() -> u64 {
     SANDBOX_VERSION.load(Ordering::Acquire)
+}
+
+/// Monotonic version bumped whenever a project's cached Git flag changes in [`parse_project`] or
+/// [`commit_projects`].
+pub fn project_git_version() -> u64 {
+    GIT_VERSION.load(Ordering::Acquire)
 }
 
 /// Non-canonical worktree directories the server reported on project `id` (`sandboxes`).
@@ -208,31 +241,61 @@ pub fn set_project_sandboxes(id: &str, sandboxes: Vec<String>) {
     if id.is_empty() {
         return;
     }
-    let dirs_for_vcs = sandboxes.clone();
-    let changed = with_scope(|scope| {
-        let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-        if sandboxes.is_empty() {
+    if sandboxes.is_empty() {
+        let changed = with_scope(|scope| {
+            let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
             outer.get_mut(scope).is_some_and(|m| m.remove(id).is_some())
-        } else {
-            let store = scoped_entry(&mut outer, scope);
-            if store.get(id).is_some_and(|old| old.as_slice() == sandboxes) {
-                false
-            } else {
-                store.insert(id.to_owned(), sandboxes.into());
-                true
-            }
+        });
+        if changed {
+            SANDBOX_VERSION.fetch_add(1, Ordering::Release);
         }
+        return;
+    }
+    let unchanged = with_scope(|scope| {
+        sandbox_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|m| m.get(id))
+            .is_some_and(|old| old.as_slice() == sandboxes)
     });
-    if !dirs_for_vcs.is_empty() {
-        let has_vcs = project_vcs(id).unwrap_or(true);
+    let has_vcs = project_vcs(id).unwrap_or(true);
+    if unchanged {
         with_scope(|scope| {
             let mut outer = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
             let vcs = scoped_entry(&mut outer, scope);
-            for dir in dirs_for_vcs {
+            for dir in sandboxes {
                 vcs.insert(dir, has_vcs);
             }
         });
+        return;
     }
+    with_scope(|scope| {
+        let mut outer = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+        let vcs = scoped_entry(&mut outer, scope);
+        for dir in &sandboxes {
+            if let Some(slot) = vcs.get_mut(dir) {
+                *slot = has_vcs;
+            } else {
+                vcs.insert(dir.clone(), has_vcs);
+            }
+        }
+    });
+    let changed = with_scope(|scope| {
+        let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+        let store = scoped_entry(&mut outer, scope);
+        if let Some(slot) = store.get_mut(id) {
+            if slot.as_slice() == sandboxes {
+                false
+            } else {
+                *slot = sandboxes.into();
+                true
+            }
+        } else {
+            store.insert(id.to_owned(), sandboxes.into());
+            true
+        }
+    });
     if changed {
         SANDBOX_VERSION.fetch_add(1, Ordering::Release);
     }
@@ -246,11 +309,16 @@ pub fn add_project_sandbox(id: &str, sandbox: String) {
     }
     let added = with_scope(|scope| {
         let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = scoped_entry(&mut outer, scope).entry(id.to_owned()).or_default();
-        if entry.contains(&sandbox) {
-            false
+        let store = scoped_entry(&mut outer, scope);
+        if let Some(entry) = store.get_mut(id) {
+            if entry.contains(&sandbox) {
+                false
+            } else {
+                entry.push(sandbox.clone());
+                true
+            }
         } else {
-            entry.push(sandbox.clone());
+            store.entry(id.to_owned()).or_default().push(sandbox.clone());
             true
         }
     });
@@ -283,16 +351,14 @@ pub fn project_git(id: &str) -> bool {
 pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
-    let mut dirs: Vec<String> = Vec::new();
+    let mut dirs = crate::path::directories::PathDedup::default();
     for d in items.iter().filter_map(|i| i["directory"].as_str()) {
         let dt = crate::path::trim(d);
-        if !crate::path::same(dt, root_trimmed)
-            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
-        {
-            dirs.push(d.to_owned());
+        if !crate::path::same(dt, root_trimmed) {
+            dirs.insert_with(dt, || d.to_owned());
         }
     }
-    dirs
+    dirs.into_vec()
 }
 
 /// The worktrees of a `GET /api/worktree` reply that OpenCode made (those with a `strategy`), the
@@ -301,20 +367,18 @@ pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
 pub fn parse_managed_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
-    let mut dirs: Vec<String> = Vec::new();
+    let mut dirs = crate::path::directories::PathDedup::default();
     for d in items
         .iter()
         .filter(|i| i["strategy"].is_string())
         .filter_map(|i| i["directory"].as_str())
     {
         let dt = crate::path::trim(d);
-        if !crate::path::same(dt, root_trimmed)
-            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
-        {
-            dirs.push(d.to_owned());
+        if !crate::path::same(dt, root_trimmed) {
+            dirs.insert_with(dt, || d.to_owned());
         }
     }
-    dirs
+    dirs.into_vec()
 }
 
 /// Parses one `Location.PublicInfo` reply from `GET /api/location`.
@@ -463,10 +527,16 @@ pub fn parse_project(p: &Value) -> Option<Project> {
             let mut outer = project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
             scoped_entry(&mut outer, scope).insert(id.clone(), has_vcs);
         });
-        with_scope(|scope| {
+        let git_changed = with_scope(|scope| {
             let mut outer = git_store().lock().unwrap_or_else(PoisonError::into_inner);
-            scoped_entry(&mut outer, scope).insert(id.clone(), is_git);
+            scoped_entry(&mut outer, scope)
+                .insert(id.clone(), is_git)
+                .unwrap_or(false)
+                != is_git
         });
+        if git_changed {
+            GIT_VERSION.fetch_add(1, Ordering::Release);
+        }
         with_scope(|scope| {
             let mut outer = meta_store().lock().unwrap_or_else(PoisonError::into_inner);
             scoped_entry(&mut outer, scope).insert(id.clone(), meta);
@@ -476,15 +546,14 @@ pub fn parse_project(p: &Value) -> Option<Project> {
     let name = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(fallback).to_owned();
     if let Some(items) = p["sandboxes"].as_array() {
         let dir_trimmed = crate::path::trim(&dir);
-        let mut sandboxes: Vec<String> = Vec::new();
+        let mut sandboxes = crate::path::directories::PathDedup::default();
         for s in items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
             let st = crate::path::trim(s);
-            if !crate::path::same(st, dir_trimmed)
-                && !sandboxes.iter().any(|x| crate::path::same(crate::path::trim(x), st))
-            {
-                sandboxes.push(s.to_owned());
+            if !crate::path::same(st, dir_trimmed) {
+                sandboxes.insert_with(st, || s.to_owned());
             }
         }
+        let sandboxes = sandboxes.into_vec();
         // Official `sync.tsx:130-134`: wire project payloads carry empty `sandboxes: []` and
         // supply worktrees via `/api/worktree`, so an empty array must not erase a loaded list.
         if !sandboxes.is_empty() {
@@ -495,9 +564,12 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         id,
         name,
         directory: dir,
-        // `time.active`, the order the server lists projects in (`desc(time_active), asc(id)`); a
-        // server from before it had one has `time.updated`.
-        active: Some(int_of(&p["time"]["active"])).filter(|a| *a > 0).unwrap_or_else(|| int_of(&p["time"]["updated"])),
+        // `time.active`, the order the server lists projects in (`desc(time_active), asc(id)`); keep
+        // an explicit `0` and fall back to `time.updated` only when absent, null, or invalid.
+        active: opt_int_of(&p["time"]["active"])
+            .filter(|a| *a >= 0)
+            .or_else(|| opt_int_of(&p["time"]["updated"]))
+            .unwrap_or(0),
         icon: ProjectIcon::parse(&p["icon"]),
     })
 }
@@ -512,6 +584,7 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
     let any_id = raw.iter().any(|w| !w.project.id.is_empty());
     let any_sandboxes = raw.iter().any(|w| !w.project.id.is_empty() && !w.sandboxes.is_empty());
     with_scope(|scope| {
+        let mut git_changed = false;
         if any_id {
             {
                 let mut outer = project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
@@ -526,8 +599,13 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                 let mut outer = git_store().lock().unwrap_or_else(PoisonError::into_inner);
                 let store = scoped_entry(&mut outer, scope);
                 for w in &raw {
-                    if !w.project.id.is_empty() {
-                        store.insert(w.project.id.clone(), w.is_git);
+                    if !w.project.id.is_empty()
+                        && store
+                            .insert(w.project.id.clone(), w.is_git)
+                            .unwrap_or(false)
+                            != w.is_git
+                    {
+                        git_changed = true;
                     }
                 }
             }
@@ -566,6 +644,9 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                     }
                 }
             }
+        }
+        if git_changed {
+            GIT_VERSION.fetch_add(1, Ordering::Release);
         }
         if changed > 0 {
             SANDBOX_VERSION.fetch_add(changed, Ordering::Release);

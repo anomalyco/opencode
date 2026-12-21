@@ -78,11 +78,11 @@ impl EngineManager {
     }
 
     pub fn poll_extensions(&mut self) -> bool {
-        let effects = match &mut self.extensions {
+        let (effects, hit_cap) = match &mut self.extensions {
             Some(ext) => ext.drain_inbound(),
             None => return false,
         };
-        let had = !effects.is_empty();
+        let had = !effects.is_empty() || hit_cap;
         self.run_ext_effects(effects);
         had
     }
@@ -510,7 +510,7 @@ impl EngineManager {
             #[cfg(target_os = "linux")]
             None,
             #[cfg(target_os = "macos")]
-            Arc::new(Mutex::new(crate::frame_crop::RepaintNeed::Idle)),
+            Arc::new(Mutex::new(crate::mac_popup::TabFrames::new(false))),
             Arc::new(Mutex::new(crate::popup_paint::CpuPopupState::default())),
             #[cfg(target_os = "linux")]
             self.events.clone(),

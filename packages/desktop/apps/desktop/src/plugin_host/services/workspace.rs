@@ -1,6 +1,8 @@
 //! Desktop `Workspace` service parity (`1.14`): workspace-confined atomic writes, directory
 //! listing, stat, file search, native file/folder pickers, and workspace-confined file watching.
 
+pub(super) mod remote_fs;
+
 use std::path::Path;
 use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -8,16 +10,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::UNIX_EPOCH;
 
-use opencode_plugin_runtime::bindings::{
-    Bytes, EncodeData, Encoded, HostHandle, TypedCompleter, services::workspace as binding,
-};
+use opencode_plugin_runtime::bindings::{EncodeData, HostHandle, TypedCompleter};
+use opencode_plugin_runtime::js::{HostCtx, JsError, JsFn, JsResult};
+use opencode_plugin_runtime::watcher::Watchers;
 use opencode_plugin_spec as spec;
 
-use super::{Data, HostCtx, JsError, JsResult, JsVal, Val, lazy_signals, spec_half};
-use crate::App;
-use crate::plugin_host::cx;
-use crate::plugin_host::plugin::{Half, Kind};
-use crate::plugin_host::vm::Vmx;
+pub(super) use super::fs_net_adapter::raw_workspace_dir;
+pub use super::fs_net_adapter::{
+    build_workspace as build, drain_watchers as drain, reap_watchers as reap,
+};
+use super::fs_net_adapter::{fs_net_env, with_host_opt};
+use super::fs_net_host::{FsNetRequest, PluginFsNetHost};
 
 #[cfg(not(target_arch = "wasm32"))]
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -28,161 +31,39 @@ const MAX_LOCAL_WALK_FILES: usize = 20_000;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_LIST_ENTRIES: usize = 10_000;
 
-struct WorkspaceHost {
-    vmx: Rc<Vmx>,
+pub(super) fn watch_path(
+    ctx: &mut HostCtx<'_>,
+    watchers: &Rc<Watchers>,
+    vm: u64,
+    script_signal: &JsFn,
+    path: String,
+) -> JsResult<HostHandle<spec::WatchHandle>> {
+    let root = resolve_local_workspace_root()
+        .map_err(|e| JsError::runtime(format!("Workspace.WatchPath: {e}")))?;
+    let waker = with_host_opt(|host| host.plugin_waker()).flatten();
+    watchers.watch(ctx, vm, script_signal, waker, &root, &path).map(HostHandle::new)
 }
 
-impl WorkspaceHost {
-    #[inline]
-    fn is_window(&self) -> bool {
-        self.vmx.half.kind == Kind::Window
-    }
-}
-
-impl binding::Service for WorkspaceHost {
-    fn read_file_async(&self, _ctx: &mut HostCtx<'_>, path: String, done: TypedCompleter<spec::ReadResult>) -> JsResult<()> {
-        super::workspace_fs::read_file_spec(path, done);
-        Ok(())
-    }
-
-    fn save_download_async(&self, _ctx: &mut HostCtx<'_>, name: String, content: String, done: TypedCompleter<spec::SaveResult>) -> JsResult<()> {
-        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.SaveDownloadAsync")?;
-        super::net::save_download_spec(name, content, done);
-        Ok(())
-    }
-
-    fn open_document(&self, ctx: &mut HostCtx<'_>, path: String) -> JsResult<HostHandle<spec::CodeDocument>> {
-        super::super::native::files::open_document_spec(ctx, path).map(HostHandle::new)
-    }
-
-    fn open_tree(&self, ctx: &mut HostCtx<'_>, directory: String) -> JsResult<HostHandle<spec::FileTreeModel>> {
-        super::super::native::files::open_tree_spec(ctx, directory).map(HostHandle::new)
-    }
-
-    fn open_in_apps(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::OpenInApp>>> {
-        super::net::open_in_apps().map(Into::into)
-    }
-
-    fn open_in(&self, _ctx: &mut HostCtx<'_>, app_id: String, path: String) -> JsResult<()> {
-        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.OpenIn")?;
-        cx::ask(&self.vmx.half.id, cx::Request::OpenIn { app: app_id, path });
-        Ok(())
-    }
-
-    fn relative(&self, _ctx: &mut HostCtx<'_>, path: String, directory: String) -> JsResult<Option<String>> {
-        super::net::relative_path(path, directory)
-    }
-
-    fn open_file(&self, ctx: &mut HostCtx<'_>, session_id: String, path: String, options: Option<spec::OpenFileOptions>) -> JsResult<()> {
-        super::super::native::files::open_file_spec(ctx, session_id, path, options)
-    }
-
-    fn list_dir_async(&self, _ctx: &mut HostCtx<'_>, path: Option<String>, done: TypedCompleter<Vec<spec::DirEntry>>) -> JsResult<()> {
-        list_dir(path.unwrap_or_default(), done);
-        Ok(())
-    }
-
-    fn stat_async(&self, _ctx: &mut HostCtx<'_>, path: String, done: TypedCompleter<spec::StatResult>) -> JsResult<()> {
-        stat_path(path, done);
-        Ok(())
-    }
-
-    fn search_files_async(&self, _ctx: &mut HostCtx<'_>, query: String, opts: Option<spec::SearchFilesOptions>, done: TypedCompleter<Vec<String>>) -> JsResult<()> {
-        search_files(query, opts.unwrap_or_default(), done);
-        Ok(())
-    }
-
-    fn pick_file_async(&self, _ctx: &mut HostCtx<'_>, opts: Option<spec::PickFileOptions>, done: TypedCompleter<Option<Vec<String>>>) -> JsResult<()> {
-        pick_file(opts.unwrap_or_default(), done, &self.vmx.half.id, self.is_window());
-        Ok(())
-    }
-
-    fn write_file_async(&self, _ctx: &mut HostCtx<'_>, path: String, content: Vec<u8>, opts: Option<spec::WriteFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.WriteFileAsync")?;
-        write_file(path, content, opts.unwrap_or_default(), done);
-        Ok(())
-    }
-
-    fn pick_directory_async(&self, _ctx: &mut HostCtx<'_>, opts: Option<spec::PickDirectoryOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()> {
-        pick_directory(opts.unwrap_or_default(), done, &self.vmx.half.id, self.is_window());
-        Ok(())
-    }
-
-    fn watch_path(&self, ctx: &mut HostCtx<'_>, path: String) -> JsResult<HostHandle<spec::WatchHandle>> {
-        let root = resolve_local_workspace_root()
-            .map_err(|e| JsError::runtime(format!("Workspace.WatchPath: {e}")))?;
-        let waker = cx::with_app(|app| app.plugins.waker.clone()).flatten();
-        self.vmx
-            .half
-            .watchers
-            .watch(ctx, self.vmx.vm.get(), &self.vmx.script_signal, waker, &root, &path)
-            .map(HostHandle::new)
-    }
-
-    fn create_dir_async(&self, _ctx: &mut HostCtx<'_>, path: String, opts: Option<spec::CreateDirOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.CreateDirAsync")?;
-        super::workspace_fs::create_dir_spec(&self.vmx.half, path, opts.and_then(|o| o.recursive) == Some(true), done);
-        Ok(())
-    }
-
-    fn delete_file_async(&self, _ctx: &mut HostCtx<'_>, path: String, opts: Option<spec::DeleteFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.DeleteFileAsync")?;
-        super::workspace_fs::delete_file_spec(&self.vmx.half, path, opts.and_then(|o| o.recursive) == Some(true), done);
-        Ok(())
-    }
-
-    fn rename_file_async(&self, _ctx: &mut HostCtx<'_>, from: String, to: String, opts: Option<spec::RenameFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
-        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.RenameFileAsync")?;
-        super::workspace_fs::rename_file_spec(&self.vmx.half, from, to, opts.and_then(|o| o.overwrite) == Some(true), done);
-        Ok(())
-    }
-
-    fn read_bytes_async(&self, _ctx: &mut HostCtx<'_>, path: String, done: TypedCompleter<Option<Bytes>>) -> JsResult<()> {
-        super::workspace_fs::read_bytes_spec(path, done);
-        Ok(())
-    }
-
-    fn save_file_as_async(&self, _ctx: &mut HostCtx<'_>, name: String, content: Vec<u8>, done: TypedCompleter<bool>) -> JsResult<()> {
-        self.vmx.half.require(spec::Capability::WorkspaceWrite, "Workspace.SaveFileAsAsync")?;
-        super::workspace_fs::save_file_as_spec(&self.vmx.half, name, content, done);
-        Ok(())
-    }
-}
-
-/// Registers all contract-bound `Workspace` methods and lazy signals (`FileChanged`, `Removed`).
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(WorkspaceHost { vmx: vmx.clone() }))?;
-    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
-}
-
-pub fn drain(half: &Half, vm: u64) -> (Vec<(JsVal, Data)>, bool) {
-    half.watchers.drain(vm)
-}
-
-pub fn reap(half: &Half, keep_vm: Option<u64>) {
-    half.watchers.reap(keep_vm);
-}
-
-/// Active workspace directory for the current route: delegates to [`App::composer_directory`] so
+/// Active workspace directory for the current route: delegates to `App::composer_directory` so
 /// sessions never fall back to `draft_dir()`, while `Home`/`Automations` keep `draft_dir()`
 /// locally (non-live or local sidecar) and return empty on remote live servers.
-pub(super) fn raw_workspace_dir(app: &App) -> String {
-    app.composer_directory()
+pub(super) fn raw_workspace_dir_host(host: &dyn PluginFsNetHost) -> String {
+    host.composer_directory()
 }
 
 /// Resolves the active workspace's verified local physical root, refusing remote servers
 /// (`!app.can_reveal_outside()`), `$HOME`, broad roots, and symlinked/UNC roots (matching
 /// `surfaces/files/mod.rs` `pinned_local_root`).
 pub(super) fn resolve_local_workspace_root() -> Result<String, String> {
-    cx::with_app(|app| {
-        if !app.can_reveal_outside() {
+    with_host_opt(|host| {
+        if !host.can_reveal_outside() {
             return Err("local filesystem access is unavailable for remote workspaces".into());
         }
-        let dir = raw_workspace_dir(app);
+        let dir = raw_workspace_dir_host(host);
         if dir.is_empty() {
             return Err("no active workspace directory".into());
         }
-        app.pinned_local_root(&dir)
+        host.pinned_local_root(&dir)
             .ok_or_else(|| "active workspace root is not a confined local directory".to_owned())
     })
     .unwrap_or_else(|| Err("no active window".into()))
@@ -203,7 +84,7 @@ fn run_confined<T: EncodeData + Send + 'static>(
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]
-    crate::plugin_host::tasks::run(move || done.resolve(work(root)));
+    opencode_plugin_runtime::tasks::run(move || done.resolve(work(root)));
     #[cfg(target_arch = "wasm32")]
     {
         let _ = root;
@@ -211,14 +92,14 @@ fn run_confined<T: EncodeData + Send + 'static>(
     }
 }
 
-fn write_file(
+pub(super) fn write_file(
     path: String,
     bytes: Vec<u8>,
     opts: spec::WriteFileOptions,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
     let create_dirs = opts.create_dirs == Some(true);
-    if !cx::with_app(App::persists).unwrap_or(false) {
+    if !with_host_opt(|host| host.persists()).unwrap_or(false) {
         done.resolve(write_err("this window does not persist workspace writes"));
         return;
     }
@@ -230,7 +111,7 @@ fn write_file(
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    crate::plugin_host::tasks::run(move || {
+    opencode_plugin_runtime::tasks::run(move || {
         done.resolve(match write_confined_atomic(&root, &path, &bytes, create_dirs) {
             Ok(()) => spec::WriteFileResult { ok: true, error: None },
             Err(e) => write_err(e),
@@ -305,15 +186,35 @@ fn ensure_confined_parent(canon_root: &Path, dir: &Path, create_dirs: bool) -> R
             if !to_create.starts_with(canon_root) {
                 return Err("parent directory escapes the active workspace".into());
             }
+            if !std::fs::metadata(&to_create).is_ok_and(|m| m.is_dir()) {
+                return Err("parent path is not a directory".into());
+            }
             for part in missing.into_iter().rev() {
                 to_create.push(part);
+                if !to_create.starts_with(canon_root) {
+                    return Err("parent directory escapes the active workspace".into());
+                }
+                if let Err(e) = std::fs::create_dir(&to_create)
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(io_fail("failed to create directories", &e));
+                }
+                let meta = std::fs::symlink_metadata(&to_create)
+                    .map_err(|e| io_fail("cannot inspect parent directory", &e))?;
+                if super::workspace_fs::is_symlink_or_reparse(&meta) {
+                    return Err("parent directory must not be a symlink".into());
+                }
+                if !meta.is_dir() {
+                    return Err("parent path is not a directory".into());
+                }
+                let canon = std::fs::canonicalize(&to_create)
+                    .map_err(|e| io_fail("cannot resolve parent directory", &e))?;
+                if !canon.starts_with(canon_root) {
+                    return Err("parent directory escapes the active workspace".into());
+                }
+                to_create = canon;
             }
-            if !to_create.starts_with(canon_root) {
-                return Err("parent directory escapes the active workspace".into());
-            }
-            std::fs::create_dir_all(&to_create).map_err(|e| io_fail("failed to create directories", &e))?;
-            let canon = std::fs::canonicalize(&to_create).map_err(|e| io_fail("cannot resolve parent directory", &e))?;
-            canon.starts_with(canon_root).then_some(canon).ok_or_else(|| "parent directory escapes the active workspace".into())
+            Ok(to_create)
         }
         Err(e) => Err(io_fail("cannot resolve parent directory", &e)),
     }
@@ -378,7 +279,7 @@ fn resolve_write_target(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool) -> Result<(), String> {
+pub(super) fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool) -> Result<(), String> {
     use std::io::Write as _;
     opencode_plugin_runtime::watcher::validate_raw_path(path.trim(), true)?;
     let (canon_root, initial_target) = opencode_plugin_runtime::watcher::confine_parent(root, path, true)
@@ -492,19 +393,19 @@ fn cmp_ascii_icase(a: &str, b: &str) -> std::cmp::Ordering {
         .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
-fn list_dir(rel: String, done: TypedCompleter<Vec<spec::DirEntry>>) {
+pub(super) fn list_dir(rel: String, done: TypedCompleter<Vec<spec::DirEntry>>) {
+    let done = if resolve_local_workspace_root().is_err() {
+        match remote_fs::try_list_dir(&rel, done) { Ok(()) => return, Err(d) => d }
+    } else { done };
     #[cfg(not(target_arch = "wasm32"))]
     let work = move |root: String| list_dir_confined(&root, &rel);
     #[cfg(target_arch = "wasm32")]
-    let work = move |_: String| {
-        let _ = rel;
-        Vec::new()
-    };
+    let work = move |_: String| { let _ = rel; Vec::new() };
     run_confined(done, Vec::new, work);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
+pub(super) fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
     let Ok((canon_root, target)) = opencode_plugin_runtime::watcher::confine_path(root, rel, false)
     else {
         return Vec::new();
@@ -545,7 +446,10 @@ fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
     items
 }
 
-fn stat_path(path: String, done: TypedCompleter<spec::StatResult>) {
+pub(super) fn stat_path(path: String, done: TypedCompleter<spec::StatResult>) {
+    let done = if resolve_local_workspace_root().is_err() {
+        match remote_fs::try_stat(&path, done) { Ok(()) => return, Err(d) => d }
+    } else { done };
     #[cfg(not(target_arch = "wasm32"))]
     let work = move |root: String| stat_confined(&root, &path);
     #[cfg(target_arch = "wasm32")]
@@ -593,23 +497,13 @@ async fn try_live_find(
     query: &str,
     limit: usize,
 ) -> Option<Vec<String>> {
-    let url = format!(
-        "/api/fs/find?location%5Bdirectory%5D={}&query={}&type=file&limit={limit}",
-        opencode_search::query::percent_encode(directory),
-        opencode_search::query::percent_encode(query)
-    );
-    let v = server.get(&url).await.ok()?;
-    let arr = v["data"].as_array().or_else(|| v.as_array())?;
-    let mut seen = std::collections::HashSet::with_capacity(arr.len());
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        if item["type"].as_str() == Some("directory") {
-            continue;
-        }
-        let Some(raw) = item["path"].as_str().or_else(|| item.as_str()) else {
-            continue;
-        };
-        let norm = crate::files::data::normalize_path(raw);
+    let raw = opencode_kit::servers::fs::find_paths_opt(server, directory, query, true, Some(limit))
+        .await
+        .ok()??;
+    let mut seen = std::collections::HashSet::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
+    for path in raw {
+        let norm = opencode_search::file_rank::normalize_path(&path);
         if !norm.is_empty() && !seen.contains(&norm) {
             seen.insert(norm.clone());
             out.push(norm);
@@ -630,33 +524,34 @@ fn search_local_or_empty(root: Option<&str>, query: &str, limit: usize) -> Vec<S
     }
 }
 
-fn search_files(query: String, opts: spec::SearchFilesOptions, done: TypedCompleter<Vec<String>>) {
+pub(super) fn search_files(query: String, opts: spec::SearchFilesOptions, done: TypedCompleter<Vec<String>>) {
     let limit = opts.limit.unwrap_or(100).clamp(1, 1000) as usize;
     let local_root = resolve_local_workspace_root().ok();
     let mut done = Some(done);
-    cx::with_app(|app| {
-        if !app.live() {
+    with_host_opt(|host| {
+        if !host.live() {
             return;
         }
-        let server_dir = raw_workspace_dir(app);
+        let server_dir = raw_workspace_dir_host(host);
         if server_dir.is_empty() {
             return;
         }
         let Some(done) = done.take() else { return };
         let fallback_root = local_root.clone();
         let query_live = query.clone();
-        app.job_async(move |srv| async move {
-            let found = try_live_find(&srv, &server_dir, &query_live, limit)
-                .await
-                .unwrap_or_else(|| search_local_or_empty(fallback_root.as_deref(), &query_live, limit));
-            done.resolve(found);
-            Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
-        });
+        host.spawn_server_job(Box::new(move |srv| {
+            Box::pin(async move {
+                let found = try_live_find(&srv, &server_dir, &query_live, limit)
+                    .await
+                    .unwrap_or_else(|| search_local_or_empty(fallback_root.as_deref(), &query_live, limit));
+                done.resolve(found);
+            })
+        }));
     });
     if let Some(done) = done {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(root) = local_root {
-            crate::plugin_host::tasks::run(move || {
+            opencode_plugin_runtime::tasks::run(move || {
                 done.resolve(search_local_workspace(&root, &query, limit));
             });
         } else {
@@ -725,10 +620,12 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
         files.sort_unstable();
         return files;
     }
-    let mut ranked =
-        opencode_search::file_rank::rank_file_query_with(&files, q, rune::text::compare_names);
-    ranked.truncate(limit);
-    ranked
+    opencode_search::file_rank::rank_file_query_top_k_with(
+        &files,
+        q,
+        limit,
+        rune::text::compare_names,
+    )
 }
 
 fn picker_dialog_options(title: Option<String>) -> rune::FileDialogOptions {
@@ -740,7 +637,7 @@ fn picker_dialog_options(title: Option<String>) -> rune::FileDialogOptions {
     }
 }
 
-fn pick_file(
+pub(super) fn pick_file(
     opts: spec::PickFileOptions,
     done: TypedCompleter<Option<Vec<String>>>,
     plugin: &Rc<str>,
@@ -761,9 +658,9 @@ fn pick_file(
             dialog.filters.push(("Files".into(), clean));
         }
     }
-    cx::ask(
+    (fs_net_env().ask)(
         plugin,
-        cx::Request::PickFile {
+        FsNetRequest::PickFile {
             options: dialog,
             multiple: opts.multiple == Some(true),
             done: done.into_raw(),
@@ -771,7 +668,7 @@ fn pick_file(
     );
 }
 
-fn pick_directory(
+pub(super) fn pick_directory(
     opts: spec::PickDirectoryOptions,
     done: TypedCompleter<Option<String>>,
     plugin: &Rc<str>,
@@ -781,9 +678,9 @@ fn pick_directory(
         done.resolve(None);
         return;
     }
-    cx::ask(
+    (fs_net_env().ask)(
         plugin,
-        cx::Request::PickDirectory {
+        FsNetRequest::PickDirectory {
             options: picker_dialog_options(opts.title),
             done: done.into_raw(),
         },

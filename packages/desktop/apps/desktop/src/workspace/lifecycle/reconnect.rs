@@ -108,6 +108,10 @@ impl<P: Default> FetchSync<P> {
         }
     }
 
+    fn is_armed(&self) -> bool {
+        !matches!(self, Self::Idle { .. })
+    }
+
     fn is_due(&self, now: Instant) -> bool {
         match *self {
             Self::Retry { due, .. } => now >= due,
@@ -176,6 +180,10 @@ impl ActiveSync {
         self.active.release_owner(token, now)
             | self.sessions.release_owner(token, now)
             | self.projects.release_owner(token, now)
+    }
+
+    fn any_armed(&self) -> bool {
+        self.active.is_armed() || self.sessions.is_armed() || self.projects.is_armed()
     }
 
     fn any_due(&self, now: Instant) -> bool {
@@ -275,6 +283,8 @@ pub struct Links {
     /// Servers whose `/api/event` SSE stream has genuinely completed a handshake and has not
     /// dropped, gone unauthorized, or gone unanswered.
     stream_open: HashSet<ServerId>,
+    /// Earliest `/api/event` drop timestamp per server (cleared on `StreamUp`) for the 30 s catalog refresh.
+    stream_down_since: HashMap<ServerId, f64>,
     /// Last reported server version per server, to detect restarts on reconnect.
     server_versions: HashMap<ServerId, String>,
     /// What the launch and the health probe last said of each server, as the link last heard it.
@@ -282,8 +292,8 @@ pub struct Links {
     catch_up: HashMap<ServerId, CatchUp>,
     /// Subagents whose pages were asked for again after a reconnect, by server.
     refreshing: HashMap<ServerId, HashSet<String>>,
-    /// Cached `(health_ver, runtime_ver, checkout_ver, launch_ver, links_ver)` for `probed()`.
-    probe_stamp: Cell<Option<(u64, u64, u64, u64, u64)>>,
+    /// Cached `(health_ver, healthy_probe_ver, runtime_ver, checkout_ver, launch_ver, links_ver)` for `probed()`.
+    probe_stamp: Cell<Option<(u64, u64, u64, u64, u64, u64)>>,
 }
 
 impl Links {
@@ -296,6 +306,7 @@ impl Links {
     pub fn forget(&mut self, server: &str) {
         self.states.remove(server);
         self.stream_open.remove(server);
+        self.stream_down_since.remove(server);
         self.server_versions.remove(server);
         self.heard.remove(server);
         self.catch_up.remove(server);
@@ -313,49 +324,49 @@ fn server_of(s: &App) -> Option<ServerId> {
 pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::Event, tx: &mut Tx) -> bool {
     use opencode_kit::servers::link::Effect;
     let mut state = s.services.server_links.state(server);
-    let was_streaming = state == Link::Online && s.services.server_links.stream_open.contains(server);
+    let was_online = state == Link::Online;
+    let was_streaming = was_online && s.services.server_links.stream_open.contains(server);
     let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
     let stream_down = matches!(event, Event::StreamDown { .. });
     let call_intercepted = matches!(event, Event::CallIntercepted { .. });
-    let stream_closed = matches!(
-        event,
-        Event::StreamDown { .. } | Event::Unanswered { .. } | Event::Unauthorized | Event::Unreachable { .. }
-    );
+    let probe_failed = matches!(event, Event::Unauthorized | Event::Unreachable { .. });
+    let link_failed = stream_down || call_intercepted || matches!(event, Event::Unanswered { .. } | Event::NetworkChanged | Event::CallFailed { .. } | Event::FirstReadsSlow { .. });
+    let stream_closed = probe_failed || matches!(event, Event::StreamDown { .. } | Event::Unanswered { .. });
     let effects = state.step(event);
     let signed_out = matches!(state, Link::SignedOut);
     if opened {
         s.services.server_links.stream_open.insert(server.to_owned());
+        s.services.server_links.stream_down_since.remove(server);
     } else if stream_closed
         || (!call_intercepted
             && matches!(state, Link::Connecting | Link::Offline { .. } | Link::SignedOut | Link::Incompatible | Link::Intercepted { .. }))
     {
         s.services.server_links.stream_open.remove(server);
     }
-    let streaming_now = state == Link::Online && s.services.server_links.stream_open.contains(server);
-    if state == Link::Online {
+    if !opened && !call_intercepted && let Link::Reopening { since, .. } | Link::Offline { since, .. } | Link::Intercepted { since } = state { s.services.server_links.stream_down_since.entry(server.to_owned()).or_insert(since); }
+    let key = opencode_kit::servers::ServerKey::new(server);
+    let online_now = state == Link::Online;
+    let streaming_now = online_now && s.services.server_links.stream_open.contains(server);
+    if online_now {
         s.services.server_links.states.remove(server);
     } else {
-        s.services.server_links.states.insert(server.to_owned(), state);
+        if (link_failed || probe_failed) && let Some(b) = crate::servers::health::settled_healthy(&key) {
+            let cur = s.services.server_links.heard.get(server).copied().unwrap_or(Probe::Unknown);
+            if !matches!(cur, Probe::Answering(a) if a >= b) && (link_failed || matches!(cur, Probe::Unknown | Probe::Answering(_))) { s.services.server_links.heard.insert(server.to_owned(), Probe::Answering(b)); }
+        }
+        if s.services.server_links.states.get(server) != Some(&state) { s.services.server_links.states.insert(server.to_owned(), state); }
     }
     // `health::streaming` is strictly true iff a real `/api/event` SSE stream is open AND `Link`
     // is `Online` (never on `Offline -> Connecting` or probe-only `Healthy`, and always cleared on
     // `StreamDown`, `Offline`, or `SignedOut`), so periodic `/api/info` polling never stands down
     // without a live SSE stream.
-    let key = opencode_kit::servers::ServerKey::new(server);
-    if opened || stream_closed || was_streaming != streaming_now {
-        crate::servers::health::streaming(s, &key, streaming_now, tx);
-    }
-    if stream_down && signed_out && !was_signed_out && !was_streaming {
-        crate::servers::health::nudge(s, &key, tx);
-    }
+    if opened || stream_closed || was_streaming != streaming_now { crate::servers::health::streaming(s, &key, streaming_now, tx); }
+    if stream_down && signed_out && !was_signed_out && !was_streaming { crate::servers::health::nudge(s, &key, tx); }
     let mut changed = false;
     for effect in effects {
         match effect {
-            Effect::Repaint => {
-                tx.instant();
-                changed = true;
-            }
+            Effect::Repaint => { tx.instant(); changed = true; }
             Effect::WakeAt(at) => tx.wake_after(Duration::from_secs_f64((at - *s.clock).max(0.0))),
             Effect::Reconnect => {
                 opencode_kit::client::Server::wake_reconnects();
@@ -363,6 +374,7 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
             }
         }
     }
+    if !was_online && online_now && crate::servers::runtime::active(s).as_str() == server { s.pump_outbox(); }
     changed
 }
 
@@ -397,7 +409,8 @@ pub fn should_refresh_catalogs(s: &mut App, server: &opencode_kit::servers::Serv
     let prolonged_or_hard = matches!(
         link,
         Link::Offline { .. } | Link::SignedOut | Link::Intercepted { .. } | Link::Incompatible
-    ) || matches!(link, Link::Reopening { since, .. } if *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS);
+    ) || matches!(link, Link::Reopening { since, .. } if *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS)
+        || s.services.server_links.stream_down_since.get(server.as_str()).is_some_and(|&since| *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS);
     let version_changed = match opencode_servers::health::version(crate::servers::health::get(server).as_ref()) {
         Some(ver) => {
             let prev = s.services.server_links.server_versions.insert(server.as_str().to_owned(), ver.to_owned());
@@ -412,6 +425,7 @@ pub fn should_refresh_catalogs(s: &mut App, server: &opencode_kit::servers::Serv
 
 /// The event stream dropped or failed to open (`Incoming::StreamDown`), with its typed error.
 pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    crate::start_location::cancel_pending_new_session_for_current(s);
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
@@ -424,6 +438,7 @@ pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut
 /// After a network change or a wake, the server didn't answer a check (`client::streams`):
 /// offline now, said at once.
 pub fn unanswered(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    crate::start_location::cancel_pending_new_session_for_current(s);
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
@@ -514,13 +529,13 @@ pub fn back(s: &mut App) {
     step_link(s, &server, Event::StreamUp, &mut Tx::default());
 }
 
-/// The server answered something: a suspect, slow, or call-intercepted link is fine. True when
-/// the header changed.
+/// The server answered something: a connecting, suspect, slow, or call-intercepted link is fine.
+/// True when the header changed.
 pub fn heard(s: &mut App) -> bool {
     let Some(server) = server_of(s) else { return false };
     if !matches!(
         s.services.server_links.state(&server),
-        Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }
+        Link::Connecting | Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }
     ) {
         return false;
     }
@@ -538,15 +553,32 @@ pub fn down(s: &App) -> bool {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = *s.clock;
     let mut changed = probed(s, tx);
-    let ticking: Vec<ServerId> = s.services.server_links.states.iter().filter(|(_, l)| l.ticks()).map(|(k, _)| k.clone()).collect();
-    for server in ticking {
-        changed |= step_link(s, &server, Event::Tick { now }, tx);
+    if rune::Tracked::untracked(&s.services.server_links)
+        .states
+        .values()
+        .any(Link::ticks)
+    {
+        let ticking: Vec<ServerId> = rune::Tracked::untracked(&s.services.server_links)
+            .states
+            .iter()
+            .filter(|(_, l)| l.ticks())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for server in ticking {
+            changed |= step_link(s, &server, Event::Tick { now }, tx);
+        }
     }
     // A `&mut` borrow of `stops` is a write that rebuilds every region reading it (the composer
-    // dock): borrow it only when a retry armed by `active_failed` or `shared_failed` is due.
-    let now_inst = Instant::now();
-    if matches!(&*s.source, Source::Live { requests: Some(_), .. })
-        && rune::Tracked::untracked(&s.stops).active_sync.any_due(now_inst)
+    // dock): skip `Instant::now()` unless a live sync slot is armed, and borrow mutably only when
+    // a retry or in-flight lease is due.
+    let armed = matches!(
+        rune::Tracked::untracked(&s.source),
+        Source::Live { requests: Some(_), .. }
+    ) && rune::Tracked::untracked(&s.stops).active_sync.any_armed();
+    if let Some(now_inst) = armed.then(Instant::now)
+        && rune::Tracked::untracked(&s.stops)
+            .active_sync
+            .any_due(now_inst)
     {
         let owner = crate::windows::peer::token(s);
         let sync = &mut s.stops.active_sync;
@@ -571,7 +603,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Probe {
     Unknown,
-    Answering,
+    Answering(u64),
     SignedOut,
     Incompatible,
     Unreachable,
@@ -582,11 +614,12 @@ enum Probe {
 fn probed(s: &mut App, tx: &mut Tx) -> bool {
     use crate::view::server_unavailable::{self as unavailable, Cover};
     let health_ver = crate::servers::health::version();
+    let healthy_ver = crate::servers::health::healthy_probe_version();
     let runtime_ver = crate::servers::runtime::version();
     let checkout_ver = s.checkout.version();
     let launch_ver = rune::Tracked::version(&s.launch);
     let links_ver = rune::Tracked::version(&s.services.server_links);
-    let stamp = (health_ver, runtime_ver, checkout_ver, launch_ver, links_ver);
+    let stamp = (health_ver, healthy_ver, runtime_ver, checkout_ver, launch_ver, links_ver);
     if rune::Tracked::untracked(&s.services.server_links).probe_stamp.get() == Some(stamp) {
         return false;
     }
@@ -595,7 +628,7 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
     let active_key = crate::servers::runtime::active(s).clone();
     for key in s.checkout.keys() {
         let server = key.as_str().to_owned();
-        let healthy = crate::servers::health::get(&key).is_some_and(|h| opencode_servers::health::is_healthy(Some(&h)));
+        let healthy = crate::servers::health::settled_healthy(&key);
         // Only treat launch's Offline phase as authoritative over a healthy probe for the active
         // server (or when the server is Unlisted); a parked server's healthy probe clears it.
         let launch_offline = s.launch.phase(&server).is_some_and(|p| {
@@ -605,29 +638,25 @@ fn probed(s: &mut App, tx: &mut Tx) -> bool {
             Some(Cover::SignedOut) => Probe::SignedOut,
             Some(Cover::Incompatible) => Probe::Incompatible,
             None if launch_offline || unavailable::unreachable(&key) => Probe::Unreachable,
-            None if healthy => Probe::Answering,
-            None => Probe::Unknown,
+            None => healthy.map_or(Probe::Unknown, Probe::Answering),
         };
-        if s.services.server_links.heard.get(&server).copied().unwrap_or(Probe::Unknown) == probe {
-            continue;
-        }
+        let prev = s.services.server_links.heard.get(&server).copied().unwrap_or(Probe::Unknown);
+        if prev == probe { continue; }
         let event = match probe {
             Probe::SignedOut => Event::Unauthorized,
             Probe::Incompatible => Event::Healthy { compatible: false },
-            Probe::Answering => Event::Healthy { compatible: true },
+            Probe::Answering(_) => Event::Healthy { compatible: true },
             // Heard only once the stream is down too, so asked again each poll until then.
             Probe::Unreachable if matches!(link_of(s, &server), Link::Online | Link::Suspect { .. }) => continue,
             Probe::Unreachable => Event::Unreachable { now },
-            Probe::Unknown => {
-                s.services.server_links.heard.insert(server, probe);
-                continue;
-            }
+            Probe::Unknown => { if !matches!(prev, Probe::Answering(_)) { s.services.server_links.heard.insert(server, probe); } continue; }
         };
         s.services.server_links.heard.insert(server.clone(), probe);
         changed |= step_link(s, &server, event, tx);
     }
     let after = (
         crate::servers::health::version(),
+        crate::servers::health::healthy_probe_version(),
         crate::servers::runtime::version(),
         s.checkout.version(),
         rune::Tracked::version(&s.launch),
@@ -695,6 +724,7 @@ fn refresh(s: &mut App, server: &str, id: String) {
     if s.pages.has_pool() {
         s.reload_session(&id);
     } else if let Source::Live { requests: Some(r), .. } = &*s.source {
+        crate::windows::peer::watch_session(s, &id);
         r.send(Request::Session(id)).ok();
     }
 }

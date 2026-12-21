@@ -11,17 +11,18 @@
 //! for Home's rows, so a row waiting on a person shows its unread dot as Desktop's does. The
 //! `permission.*` and `form.*` events keep them current (`session::events`).
 
+use std::collections::HashMap;
+
 use opencode_kit::client::Request;
 use opencode_kit::model::{Pending, SessionInfo};
+pub use opencode_runtime::machines::request_reads::RequestReads;
+use opencode_runtime::machines::request_reads::{
+    ReadEffect, ReadEvent, ReadKey, StatusPollCache, StatusPollStamp, read_key,
+};
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{App, Route, Source};
-
-mod reads;
-
-pub use reads::RequestReads;
-use reads::{ReadEffect, ReadEvent, ReadKey, StatusPollCache, StatusPollStamp, read_key};
 
 /// A session's marks wherever it's listed (`useSessionTabAvatarState` for a root).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,7 +70,7 @@ impl<'a> MarksSnapshot<'a> {
     pub(crate) fn marks_for_root(&self, root_id: &str) -> Marks {
         let (permission, form) = self.family_requests(root_id);
         let attention = permission.is_some() || form.is_some();
-        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some());
+        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some() || self.app.run_expected(root_id));
         Marks {
             attention,
             busy,
@@ -120,6 +121,40 @@ fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>)
     }
 }
 
+pub(crate) const PENDING_INDEX_MIN: usize = 8;
+pub(crate) const PENDING_INDEX_LOOKUP: usize = 3;
+
+#[inline]
+pub(crate) fn pending_kind_of(p: &Pending) -> (bool, bool) {
+    match p {
+        Pending::Form { .. } => (true, false),
+        Pending::Permission { required, .. } => (false, *required),
+    }
+}
+
+/// Looks up `id` in `pending`, preserving first-match [`Iterator::find`] semantics and lazily
+/// building a SipHash index on the 3rd lookup when `pending.len() > 8` (`0 B` otherwise).
+pub(crate) fn lookup_pending_indexed<'a, V: Copy>(
+    pending: &'a [Pending],
+    id: &str,
+    lookups: &mut usize,
+    index: &mut Option<HashMap<&'a str, V>>,
+    mut value: impl FnMut(&'a Pending) -> V,
+) -> Option<V> {
+    *lookups += 1;
+    if *lookups == PENDING_INDEX_LOOKUP && pending.len() > PENDING_INDEX_MIN {
+        let mut map = HashMap::with_capacity(pending.len());
+        for p in pending {
+            map.entry(p.id()).or_insert_with(|| value(p));
+        }
+        *index = Some(map);
+    }
+    match index.as_ref() {
+        Some(map) => map.get(id).copied(),
+        None => pending.iter().find(|p| p.id() == id).map(value),
+    }
+}
+
 impl App {
     /// Pre-indexes per-root oldest waiting `(permission, form)` request ids, busy roots, and
     /// queued prompt counts in one linear pass over `running`, `inboxes`, `pending`, and `requests`.
@@ -145,25 +180,25 @@ impl App {
         }
         let pending = &*self.pending;
         let requests = &*self.requests;
-        let mut pending_kind: Option<FxHashMap<&str, (bool, bool)>> =
-            (!requests.is_empty() && pending.len() > 8).then(|| FxHashMap::with_capacity_and_hasher(pending.len(), Default::default()));
+        let mut pending_kind: Option<HashMap<&str, (bool, bool)>> =
+            (!requests.is_empty() && pending.len() > PENDING_INDEX_MIN).then(|| HashMap::with_capacity(pending.len()));
         for p in pending {
             if matches!(p, Pending::Permission { .. }) {
                 busy_roots.insert(self.root_of(p.session()));
             }
             if let Some(map) = pending_kind.as_mut() {
-                let kind = match p {
-                    Pending::Form { .. } => (true, false),
-                    Pending::Permission { required, .. } => (false, *required),
-                };
-                map.entry(p.id()).or_insert(kind);
+                map.entry(p.id()).or_insert_with(|| pending_kind_of(p));
             }
         }
         let mut requests_by_root: FxHashMap<&str, (Option<&str>, Option<&str>)> = FxHashMap::default();
         if !requests.is_empty() {
             let mut sent = None;
             for (session, id) in requests {
-                let Some(form) = self.waiting_request_kind(session, id, pending, pending_kind.as_ref(), &mut sent) else {
+                let kind = pending_kind.as_ref().map_or_else(
+                    || pending.iter().find(|p| p.id() == id.as_str()).map(pending_kind_of),
+                    |map| map.get(id.as_str()).copied(),
+                );
+                let Some(form) = self.waiting_request_kind(session, id, kind, &mut sent) else {
                     continue;
                 };
                 let root = self.root_of(session);
@@ -211,7 +246,7 @@ impl App {
         let (permission, form) = if root { self.family_requests(id) } else { self.subtree_requests(id) };
         let attention = permission.is_some() || form.is_some();
         let active = || if root { self.family_busy(id) } else { self.own_busy(id) };
-        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some());
+        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some() || self.run_expected(id));
         Marks {
             attention,
             busy,
@@ -233,6 +268,33 @@ impl App {
         self.has_live_family(root)
             || self.inboxes.iter().any(|(id, inbox)| crate::stop::resuming(inbox) && self.root_of(id) == root)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
+    }
+
+    /// Untracked set of root session IDs with active execution (running, resuming steer/compaction
+    /// inbox work via [`crate::stop::resuming`], or a pending permission request), matching
+    /// [`Self::family_busy`] without counting parked queued-only prompts as busy.
+    pub(crate) fn busy_roots_untracked(&self) -> FxHashSet<&str> {
+        let running = rune::Tracked::untracked(&self.running);
+        let inboxes = rune::Tracked::untracked(&self.inboxes);
+        let pending = rune::Tracked::untracked(&self.pending);
+        if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
+            return FxHashSet::default();
+        }
+        let mut roots = FxHashSet::default();
+        for id in running {
+            roots.insert(self.root_of(id));
+        }
+        for (id, inbox) in inboxes {
+            if crate::stop::resuming(inbox) {
+                roots.insert(self.root_of(id));
+            }
+        }
+        for p in pending {
+            if matches!(p, Pending::Permission { .. }) {
+                roots.insert(self.root_of(p.session()));
+            }
+        }
+        roots
     }
 
     /// Ordinary queued prompts stay parked after interrupt (packages/core/src/session/execution.ts).
@@ -274,18 +336,10 @@ impl App {
         &'a self,
         session: &str,
         id: &str,
-        pending: &[Pending],
-        pending_kind: Option<&FxHashMap<&str, (bool, bool)>>,
+        kind: Option<(bool, bool)>,
         sent: &mut Option<&'a crate::permission::Sent>,
     ) -> Option<bool> {
-        let (form, required) = match pending_kind {
-            Some(map) => map.get(id).copied().unwrap_or_else(|| (!id.starts_with("per"), false)),
-            None => match pending.iter().find(|p| p.id() == id) {
-                Some(Pending::Form { .. }) => (true, false),
-                Some(Pending::Permission { required, .. }) => (false, *required),
-                None => (!id.starts_with("per"), false),
-            },
-        };
+        let (form, required) = kind.unwrap_or_else(|| (!id.starts_with("per"), false));
         if !form {
             let perm_sent = sent.get_or_insert_with(|| {
                 self.kernel
@@ -315,11 +369,16 @@ impl App {
     fn requests_matching(&self, matches: impl Fn(&str) -> bool) -> (Option<&str>, Option<&str>) {
         let mut found: (Option<&str>, Option<&str>) = (None, None);
         let mut sent = None;
+        let mut pending_slice = None;
+        let mut pending_kind = None;
+        let mut matched = 0usize;
         for (session, id) in &*self.requests {
             if !matches(session) {
                 continue;
             }
-            let Some(form) = self.waiting_request_kind(session, id, &self.pending, None, &mut sent) else {
+            let pending = *pending_slice.get_or_insert_with(|| self.pending.as_slice());
+            let kind = lookup_pending_indexed(pending, id, &mut matched, &mut pending_kind, pending_kind_of);
+            let Some(form) = self.waiting_request_kind(session, id, kind, &mut sent) else {
                 continue;
             };
             let slot = if form { &mut found.1 } else { &mut found.0 };
@@ -449,8 +508,13 @@ fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {
         return false;
     }
     open_id.is_none_or(|id| {
-        !rune::Tracked::untracked(&s.pages).is_fetching_newest(id)
-            && rune::Tracked::untracked(&s.request_reads).is_settled(id)
+        // Check `request_reads` first (zero-alloc) so unsettled tabs skip the page-queue lock.
+        // Call `is_fetching_newest` directly rather than caching it or gating on
+        // `has_in_flight_work`: `SharedQueue` mutates outside `StatusPollStamp`, and
+        // `PageFlight` can drop before `Queue::active` clears on a duplicate `early::claim` or
+        // worker panic unwind.
+        rune::Tracked::untracked(&s.request_reads).is_settled(id)
+            && !rune::Tracked::untracked(&s.pages).is_fetching_newest(id)
     })
 }
 
@@ -506,19 +570,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
         return false;
     }
-    let (deferring, settled) = {
-        let active_srv = crate::servers::runtime::active(s);
-        let active_open = match &*s.route {
-            Route::Session { id, server } if server == active_srv && !s.queue.starts.has(id) => Some(id.as_str()),
-            _ => None,
-        };
-        let deferring = active_open.is_some_and(|id| {
-            crate::session::meta::open::is_side_effects_armed(s, active_srv, id)
-        });
-        let settled = !deferring && active_tab_settled(s, active_open);
-        (deferring, settled)
-    };
-    let stamp_of = |s: &App, settled: bool| -> StatusPollStamp {
+    let stamp_of = |s: &App, deferring: bool, settled: bool| -> StatusPollStamp {
         let (sessions_id, sessions_ver) = crate::session_cost::sessions_lineage_version(s);
         let flags = u8::from(needs_inbox_requests(s))
             | (u8::from(settled) << 1)
@@ -552,13 +604,30 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             s.settings_open(),
         )
     };
-    let rr = rune::Tracked::untracked(&s.request_reads);
-    if let Some(cached) = rr.poll_stamp.get()
-        && cached.stamp == stamp_of(s, settled)
-        && (!settled || cached.next_due.is_none_or(|at| now + 1e-9 < at))
-    {
-        return false;
-    }
+    let deferring = {
+        let active_srv = crate::servers::runtime::active(s);
+        let active_open = match &*s.route {
+            Route::Session { id, server } if server == active_srv && !s.queue.starts.has(id) => Some(id.as_str()),
+            _ => None,
+        };
+        let deferring = active_open.is_some_and(|id| {
+            crate::session::meta::open::is_side_effects_armed(s, active_srv, id)
+        });
+        if let Some(cached) = rune::Tracked::untracked(&s.request_reads).poll_stamp.get() {
+            let cached_settled = (cached.stamp.2 & (1 << 1)) != 0;
+            // Verify the due timer and tracked stamp before `active_tab_settled` so cache misses
+            // skip it; `reconnect::down` and `Pages::is_fetching_newest` sit outside
+            // `StatusPollStamp` and can flip without bumping tracked cells, so re-check `settled`
+            // on a matching stamp instead of assuming `cached_settled`.
+            if (!cached_settled || cached.next_due.is_none_or(|at| now + 1e-9 < at))
+                && cached.stamp == stamp_of(s, deferring, cached_settled)
+                && (!deferring && active_tab_settled(s, active_open)) == cached_settled
+            {
+                return false;
+            }
+        }
+        deferring
+    };
     let active_srv = crate::servers::runtime::active(s).clone();
     let active_open = match &*s.route {
         Route::Session { id, server } if *server == active_srv && !s.queue.starts.has(id) => Some(id.clone()),
@@ -604,7 +673,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 for tab_id in ordered.iter().filter(|id| shown != Some(id.as_str())) {
                     if let Some(cands) = by_ancestor.remove(tab_id.as_str()) {
                         for sid in owned_unique(cands) {
-                            push((sid, None));
+                            push(ReadKey(sid, None));
                         }
                     }
                 }
@@ -614,19 +683,19 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             let rr = rune::Tracked::untracked(&s.request_reads);
             for sid in s.inbox_request_ids() {
                 if !rr.is_read_or_active(&sid) {
-                    push((sid, None));
+                    push(ReadKey(sid, None));
                 }
             }
         }
         let rr = rune::Tracked::untracked(&s.request_reads);
-        for key in s
-            .pending
-            .iter()
-            .map(|p| read_key(p.session(), p.directory()))
-            .chain(s.requests.iter().filter(|(sid, _)| sid != "global").map(|(sid, _)| (sid.clone(), None)))
-        {
-            if !rr.is_key_read_or_active(&key) {
-                push(key);
+        for p in &*s.pending {
+            if !rr.is_key_read_or_active(p.session(), p.directory()) {
+                push(read_key(p.session(), p.directory()));
+            }
+        }
+        for (sid, _) in &*s.requests {
+            if sid != "global" && !rr.is_read_or_active(sid) {
+                push(ReadKey(sid.clone(), None));
             }
         }
         if !keys.is_empty() || rune::Tracked::untracked(&s.request_reads).has_due_timer(now) {
@@ -642,7 +711,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let rr = rune::Tracked::untracked(&s.request_reads);
     let final_settled = !deferring && active_tab_settled(s, active_open.as_deref());
     let cache = (!(final_settled && rr.has_due_timer(now))).then(|| StatusPollCache {
-        stamp: stamp_of(s, final_settled),
+        stamp: stamp_of(s, deferring, final_settled),
         next_due: final_settled.then(|| rr.next_wake_due(now)).flatten(),
     });
     rr.poll_stamp.set(cache);

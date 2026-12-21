@@ -23,6 +23,18 @@ pub struct Target {
     pub directories: Vec<String>,
 }
 
+/// Borrowed result of checking whether [`ProjectSessions`] needs a sync for a selected project
+/// before fetching its server key or checkout directories from the host.
+pub(crate) enum SyncNeed<'a> {
+    No,
+    Yes,
+    /// `State::Idle` with `can_fetch`: sync only when `directories` is non-empty.
+    IfNonEmptyDirs,
+    /// Active/loaded/failed state with matching `scope` and non-empty cached directories: sync
+    /// unless `server` and `directories` (including order) match this target.
+    UnlessMatches(&'a Target),
+}
+
 /// Explicit state machine for Home's selected-project session fetch.
 #[derive(Clone, Debug, Default)]
 pub enum State {
@@ -360,18 +372,43 @@ impl ProjectSessions {
         self.fetch.take()
     }
 
+    /// Classifies whether syncing a selected project (`target: Some(...)`) needs work, letting
+    /// callers skip fetching `server` and `directories` (and skip constructing an owned [`Target`])
+    /// when already settled.
+    pub(crate) fn sync_need(&self, scope: &str, can_fetch: bool) -> SyncNeed<'_> {
+        if !can_fetch {
+            return match &self.state {
+                State::Idle => SyncNeed::No,
+                State::Stale { target: cur, .. } if cur.scope == scope => SyncNeed::No,
+                _ => SyncNeed::Yes,
+            };
+        }
+        match &self.state {
+            State::Idle => SyncNeed::IfNonEmptyDirs,
+            State::Stale { .. } => SyncNeed::Yes,
+            State::Loading { target: cur, .. }
+            | State::Refreshing { target: cur, .. }
+            | State::Loaded { target: cur, .. }
+            | State::Failed { target: cur } => {
+                if cur.scope != scope || cur.directories.is_empty() {
+                    SyncNeed::Yes
+                } else {
+                    SyncNeed::UnlessMatches(cur)
+                }
+            }
+        }
+    }
+
     /// True when `Event::Synced` for `(target, can_fetch)` would change state or trigger an effect.
     pub fn needs_sync(&self, target: Option<&Target>, can_fetch: bool) -> bool {
-        match (target, can_fetch) {
-            (None, _) => !matches!(self.state, State::Idle),
-            (Some(t), false) => !matches!(&self.state, State::Idle)
-                && !matches!(&self.state, State::Stale { target: cur, .. } if cur.scope == t.scope),
-            (Some(t), true) if t.directories.is_empty() => !matches!(self.state, State::Idle),
-            (Some(t), true) => !matches!(
-                &self.state,
-                State::Loading { .. } | State::Refreshing { .. } | State::Loaded { .. } | State::Failed { .. }
-                    if self.state.target() == Some(t)
-            ),
+        let Some(t) = target else {
+            return !matches!(self.state, State::Idle);
+        };
+        match self.sync_need(&t.scope, can_fetch) {
+            SyncNeed::No => false,
+            SyncNeed::Yes => true,
+            SyncNeed::IfNonEmptyDirs => !t.directories.is_empty(),
+            SyncNeed::UnlessMatches(cur) => cur.server != t.server || cur.directories != t.directories,
         }
     }
 

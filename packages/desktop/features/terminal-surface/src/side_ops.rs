@@ -4,7 +4,8 @@
 //! `pty.*` events.
 
 use opencode_kit::persistent_pty::parse_persistent_pty_info;
-use opencode_ui::keymap::{Bind, sequence};
+use opencode_ui::keymap::{Bind, overrides, sequence};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, El, Ime, Key, KeyEvent, KeyPlatform, PointerPress, Tx, icon, row, text};
 use serde_json::Value;
 use opencode_ui::palette::Pal;
@@ -31,8 +32,7 @@ pub fn tab_label<H: TerminalSurfaceHost + 'static>(
     let (rename_id, menu_id) = (id.to_owned(), id.to_owned());
     let (drag_key, drag_title) = (panel_key(id), title.to_owned());
     let shown = active && s.is_side_focused();
-    row()
-        .key(format!("terminal-label-{id}"))
+    with_prefixed_key("terminal-label-", id, |k| row().key(k))
         .gap(6.0)
         .center_y()
         .min_w(0.0)
@@ -86,6 +86,7 @@ pub fn on_focus(host: &mut dyn TerminalSurfaceHost, session_id: &str, tab_id: &s
         .is_some_and(|ws| ws.tabs.iter().any(|t| t.id == tab_id) && ws.active.as_deref() != Some(tab_id));
     if needs_select {
         if let Some(ws) = host.terminal_mut().workspaces.get_mut(&wk) {
+            ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
             ws.active = Some(tab_id.to_owned());
         }
         let _ = touch_keys::reset_ctrl_latch(host);
@@ -125,7 +126,9 @@ pub fn dispatch_terminal_leader_chrome(
     }
     let m = ev.mods;
     let primary = input::primary_mod(m, tx.key_platform());
-    if primary && !m.alt && ev.is_command('f') {
+    let find_shift_fallback =
+        !overrides::is_overridden(Bind::Find) && primary && !m.alt && m.shift && ev.is_command('f');
+    if Bind::Find.matches_tx(ev, tx) || find_shift_fallback {
         tx.instant();
         find::open(host, &wk, &id);
         return true;
@@ -217,7 +220,7 @@ pub(crate) fn key_terminal_in(
         let Some(tab) = ws.tabs.iter().find(|t| t.id == id) else { return false };
         let rows = tab.session.snapshot().rows.max(1);
         input::dispatch_key(
-            &tab.session,
+            tab,
             tab.backend.fixture_stream().map(|st| (st, ws.directory.as_str())),
             ev,
             input::DispatchCtx {
@@ -254,6 +257,64 @@ pub(crate) fn key_terminal_in(
             true
         }
     }
+}
+
+fn ws_active_matches(host: &dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str) -> bool {
+    host.terminal_untracked()
+        .workspaces
+        .get(ws_key)
+        .and_then(|ws| ws.active.as_deref().or_else(|| ws.tabs.first().map(|t| t.id.as_str())))
+        == Some(tab_id)
+}
+
+/// Forwards a key-up event as Kitty `KeyAction::Release` when `(ws_key, tab_id)` still owns the
+/// press, retains keyboard focus, and has `report_event_types` enabled. Never touches scroll,
+/// selection, blink, speech, or the touch-bar `Ctrl` latch, and returns `false` when unhandled so
+/// ancestor release listeners (such as dictation hold-to-talk) still observe the event.
+pub(crate) fn key_up_terminal_in(
+    host: &mut dyn TerminalSurfaceHost,
+    ws_key: &str,
+    tab_id: &str,
+    narrow: bool,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> bool {
+    if ops::terminal_tab_untracked(host, ws_key, tab_id)
+        .is_none_or(|tab| tab.retained.held_keys_empty())
+    {
+        return false;
+    }
+    let focused_here = tx.focused() == Some(grid::SCREEN_KEY)
+        && !host.is_window_blurred()
+        && if host.is_story_stage() {
+            host.terminal_untracked().story.is_focused()
+                && ws_key == host.story_workspace_key()
+                && ws_active_matches(host, ws_key, tab_id)
+        } else if narrow {
+            host.narrow_terminal_active()
+                && !host.is_composer_focused()
+                && ops::active_terminal_workspace_key(host).as_deref() == Some(ws_key)
+                && ws_active_matches(host, ws_key, tab_id)
+        } else {
+            terminal_focus(host).is_some_and(|(wk, id)| wk == ws_key && id == tab_id)
+        };
+    if !focused_here {
+        if let Some(tab) = ops::terminal_tab_untracked(host, ws_key, tab_id) {
+            tab.retained.clear_held_keys();
+        }
+        return false;
+    }
+    let option_meta = host.terminal_option_meta();
+    let platform = tx.key_platform();
+    let Some(tab) = ops::terminal_tab_untracked(host, ws_key, tab_id) else {
+        return false;
+    };
+    let Some(ki) = input::take_release_key(tab, ev, option_meta, platform, tx) else {
+        return false;
+    };
+    tab.session.send_key(ki);
+    tx.live_only();
+    true
 }
 
 pub fn ime_terminal(host: &mut dyn TerminalSurfaceHost, ime: &Ime) -> bool {

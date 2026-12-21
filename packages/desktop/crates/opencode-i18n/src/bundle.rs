@@ -1,7 +1,8 @@
 //! A language's messages loaded on demand from external files beside the binary
-//! (`Contents/Resources/i18n/<id>.{txt,spans}` in packaged macOS `.app` bundles, or
-//! `i18n/<id>.{txt,spans}` beside the executable on Windows, Linux, and non-bundled macOS
-//! builds such as `dev-fast`), whose binary embeds English only (`build.rs`).
+//! (`Contents/Resources/i18n/<id>.{txt,spans}` in packaged macOS `.app` bundles,
+//! `<prefix>/share/<slug>/i18n/<id>.{txt,spans}` in packaged Linux installs, or
+//! `i18n/<id>.{txt,spans}` beside the executable on Windows and non-packaged builds such as
+//! `dev-fast`), whose binary embeds English only (`build.rs`).
 //!
 //! Files are the build's own blobs, verified against the build's compiled-in length and 128-bit
 //! FNV-1a manifest before leaking into the catalog. Each chosen locale is read once with bounded
@@ -47,12 +48,21 @@ fn find_i18n_dir() -> Option<PathBuf> {
         {
             return Some(bundle_dir);
         }
-        // Holds for `target/[<triple>/]<profile>/i18n` (`dev-fast`, `cargo run`), thin exe +
-        // `opencode-desktop.dll`, one-file exe, portable zips, and Linux installs: `current_exe()`
-        // returns the host executable's path beside `i18n/`.
+        // Holds for `target/[<triple>/]<profile>/i18n` (`dev-fast`, `cargo run`, and build-tree
+        // packaging checks), thin exe + `opencode-desktop.dll`, one-file exe, portable zips, and
+        // flat Linux installs: `current_exe()` returns the host executable's path beside `i18n/`.
         let beside = exe_dir.join("i18n");
         if beside.is_dir() {
             return Some(beside);
+        }
+        // Packaged Linux installs (`.deb`, `.rpm`, `.tar.zst`, AppImage) place the executable at
+        // `<prefix>/bin/<slug>` and externalized locales at `<prefix>/share/<slug>/i18n`.
+        #[cfg(target_os = "linux")]
+        if let Some(exe_name) = exe.file_name()
+            && let Some(share_dir) = exe_dir.parent().map(|p| p.join("share").join(exe_name).join("i18n"))
+            && share_dir.is_dir()
+        {
+            return Some(share_dir);
         }
         // Standalone examples and `deps/` binaries live one directory below
         // `target/[<triple>/]<profile>/i18n`.
@@ -66,7 +76,7 @@ fn find_i18n_dir() -> Option<PathBuf> {
         }
     }
     // Fallback for `OPENCODE_RUNE_BUNDLE_I18N=1` dev builds using split Cargo
-    // `build.build-dir` (unset in `OPENCODE_RUNE_BUNDLE_ASSETS=1` packaged builds).
+    // `build.build-dir` (unset in `OPENCODE_RUNE_BUNDLE_ASSETS=1` and packaged builds).
     option_env!("OPENCODE_I18N_DEV_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())
@@ -110,33 +120,6 @@ fn read_verified(path: &Path, expected_len: usize, expected_h1: u64, expected_h2
     Ok(buf)
 }
 
-fn validate_spans(text: &str, spans: &[u8]) -> Result<(), String> {
-    let key_count = crate::CATALOG.keys().len();
-    let Some(expected) = key_count.checked_mul(8) else {
-        return Err("catalog key count overflow".to_owned());
-    };
-    if spans.len() != expected {
-        return Err(format!("span table has {} bytes, expected {expected} ({key_count} keys)", spans.len()));
-    }
-    let (chunks, _) = spans.as_chunks::<8>();
-    for (key, chunk) in chunks.iter().enumerate() {
-        let start = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-        let valid = if start == u32::MAX {
-            len == 0
-        } else {
-            start
-                .checked_add(len)
-                .and_then(|end| text.get(start as usize..end as usize))
-                .is_some()
-        };
-        if !valid {
-            return Err(format!("invalid span ({start}, {len}) at key {key}"));
-        }
-    }
-    Ok(())
-}
-
 fn load_once(index: usize, id: &str) -> LoadState {
     let Ok(entry_idx) = BUNDLE_MANIFEST.binary_search_by_key(&id, |entry| entry.0) else {
         writeln!(std::io::stderr(), "i18n: {id}: missing from build bundle manifest").ok();
@@ -168,12 +151,8 @@ fn load_once(index: usize, id: &str) -> LoadState {
             return LoadState::Unavailable;
         }
     };
-    if let Err(e) = validate_spans(&text, &spans) {
-        writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();
-        return LoadState::Unavailable;
-    }
-    // The catalog hands out `&'static str`s into the text.
-    match crate::CATALOG.load_blob(index, Box::leak(text.into_boxed_str()), Box::leak(spans.into_boxed_slice())) {
+    // `load_blob_owned` validates legacy and packed spans in `rune-i18n` without leaking on error.
+    match crate::CATALOG.load_blob_owned(index, text, spans) {
         Ok(()) => LoadState::Loaded,
         Err(e) => {
             writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();

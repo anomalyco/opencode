@@ -80,7 +80,7 @@ impl binding::Service for VideoHost {
         }
         let vm_id = Some(self.vmx.vm.get());
         with_app("Video.Open", |app| {
-            let source = resolve_video_source(app, &self.vmx.half.id, &src);
+            let source = resolve_video_source(app, &self.vmx.half.id, self.vmx.half.server.as_deref(), &src);
             let id = app.plugins.shared.videos.borrow_mut().open(&self.vmx.half.id, vm_id, source, intent);
             Ok(id.map(spec::VideoId))
         })
@@ -96,6 +96,10 @@ impl binding::Service for VideoHost {
 
     fn seek(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, seconds: f64) -> JsResult<()> {
         self.edit("Video.Seek", |v, p| v.seek(p, video.0, seconds))
+    }
+
+    fn set_rate(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, rate: f64) -> JsResult<()> {
+        self.edit("Video.SetRate", |v, p| v.set_rate(p, video.0, rate as f32))
     }
 
     fn set_muted(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, on: bool) -> JsResult<()> {
@@ -134,6 +138,7 @@ impl binding::Service for VideoHost {
                         muted: info.muted,
                         r#loop: info.looping,
                         volume: f64::from(info.volume),
+                        rate: f64::from(info.rate),
                         time: info.time,
                         duration: info.duration,
                         width: i64::from(info.width),
@@ -147,6 +152,7 @@ impl binding::Service for VideoHost {
                     muted: false,
                     r#loop: false,
                     volume: 0.0,
+                    rate: 1.0,
                     time: 0.0,
                     duration: 0.0,
                     width: 0,
@@ -191,7 +197,7 @@ fn is_safe_api_path(src: &str) -> bool {
 /// Resolves `src` safely for `plugin`: `http://`/`https://` URL, live server `/api/...` path,
 /// plugin-relative file inside the plugin directory, or local workspace-confined file inside the
 /// active session/composer directory (only on local servers).
-pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia {
+pub(crate) fn resolve_media(app: &App, plugin: &str, origin: Option<&str>, src: &str) -> ResolvedMedia {
     let src = src.trim();
     if src.is_empty() || src.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return ResolvedMedia::Invalid("invalid media source".into());
@@ -206,6 +212,9 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
     if src.starts_with("/api/") {
         if !is_safe_api_path(src) {
             return ResolvedMedia::Invalid("invalid server media path".into());
+        }
+        if !super::origin_matches_app(origin, app) {
+            return ResolvedMedia::Invalid("remote plugin cannot load media from another server".into());
         }
         let server = match &*app.source {
             crate::Source::Live { server, .. } => Some(server.clone()),
@@ -251,8 +260,12 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
 
         // 1. Plugin-relative file inside the plugin's own folder.
         if is_relative
-            && let Some(Origin::Dir { dir, .. }) =
-                app.plugins.list.iter().find(|p| *p.half.id == *plugin).map(|p| &p.origin)
+            && let Some(Origin::Dir { dir, .. }) = app
+                .plugins
+                .list
+                .iter()
+                .find(|p| *p.half.id == *plugin && p.half.server.as_deref() == origin)
+                .map(|p| &p.origin)
         {
             let candidate = dir.join(&normalized);
             let root = dir.to_string_lossy();
@@ -264,7 +277,7 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
 
         // 2. Local workspace-confined file (strictly gated on local servers so remote sessions
         //    never probe local disk; accepts both relative and Unix/Windows absolute paths within root).
-        if app.can_reveal_outside() {
+        if super::origin_matches_app(origin, app) && app.can_reveal_outside() {
             let root = super::workspace::raw_workspace_dir(app);
             if !root.is_empty() {
                 let candidate = if is_relative {
@@ -279,12 +292,12 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
         }
     }
 
-    let _ = (app, plugin);
+    let _ = (app, plugin, origin);
     ResolvedMedia::Invalid(format!("unresolved or disallowed media source: {src}"))
 }
 
-pub fn resolve_video_source(app: &App, plugin: &str, src: &str) -> VideoSource {
-    match resolve_media(app, plugin, src) {
+pub fn resolve_video_source(app: &App, plugin: &str, origin: Option<&str>, src: &str) -> VideoSource {
+    match resolve_media(app, plugin, origin, src) {
         ResolvedMedia::Url(u) => VideoSource::Url(u),
         #[cfg(not(target_arch = "wasm32"))]
         ResolvedMedia::File(p) => VideoSource::File(p),
@@ -344,7 +357,7 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
                     &plugin,
                     vm,
                     &src,
-                    || resolve_video_source(app, &plugin, &src),
+                    || resolve_video_source(app, &plugin, super::window_plugin_origin(app, &plugin), &src),
                     defaults,
                 );
                 if let Some(id) = opened {

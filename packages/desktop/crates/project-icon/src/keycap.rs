@@ -10,9 +10,9 @@ use crate::pixels::enc;
 use crate::styles::{RADIUS, lerp, round_box};
 
 /// What a tile holds at rest.
-pub(crate) enum Body {
+pub(crate) enum Body<'a> {
     /// A monogram's uppercase letter and an optional explicitly chosen non-gray avatar colour (`0..8`).
-    Letter(String, Option<usize>),
+    Letter(&'a str, Option<usize>),
     /// A full-bleed custom image (raster or vector) filling the rounded squircle.
     Full(El),
     /// A transparent logo mark centred at 75% of the tile.
@@ -65,7 +65,7 @@ fn dome_layer(size: f32, radius: f32, peak: Color) -> El {
 }
 
 /// A resting project tile (`Body::Letter`, `Body::Full`, or `Body::Mark`).
-pub(crate) fn tile(pal: &Palette, body: Body, size: f32) -> El {
+pub(crate) fn tile(pal: &Palette, body: Body<'_>, size: f32) -> El {
     let radius = size * RADIUS;
     if pal.forced {
         let (fill, border, content) = match body {
@@ -324,6 +324,44 @@ pub(crate) fn unread_rgba(
     out
 }
 
+/// Uppercased monogram initial stored inline on the stack (zero heap allocation for `None`,
+/// ASCII, and Unicode `to_uppercase()` expansions up to 12 UTF-8 bytes), falling back to an owned
+/// `String` only if a future Unicode expansion exceeds 12 bytes.
+pub(crate) enum InitialLetter {
+    Inline([u8; 12], u8),
+    Owned(String),
+}
+
+impl InitialLetter {
+    pub(crate) fn from_opt(first: Option<char>) -> Self {
+        let c = first.unwrap_or('?');
+        let mut buf = [0u8; 12];
+        if c.is_ascii() {
+            buf[0] = c.to_ascii_uppercase() as u8;
+            return Self::Inline(buf, 1);
+        }
+        let mut len = 0;
+        for ch in c.to_uppercase() {
+            let n = ch.len_utf8();
+            if len + n > buf.len() {
+                return Self::Owned(c.to_uppercase().to_string());
+            }
+            len += ch.encode_utf8(&mut buf[len..]).len();
+        }
+        Self::Inline(buf, len as u8)
+    }
+
+    #[inline]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Inline(buf, len) => {
+                std::str::from_utf8(&buf[..usize::from(*len).min(buf.len())]).unwrap_or("?")
+            }
+            Self::Owned(s) => s.as_str(),
+        }
+    }
+}
+
 /// Single-character ASCII monogram supported by the pre-baked `Style::Desktop` raster path.
 /// Maps `None` to `'?'` and folds ASCII lowercase to uppercase without allocating a `String`.
 pub(crate) fn desktop_monogram_char(first: Option<char>) -> Option<char> {
@@ -344,7 +382,7 @@ pub(crate) fn desktop_pad_px(dark: bool, pt: f32, scale: f32) -> u32 {
 
 /// Inter Variable (`wght = 560, opsz = 14`) glyph outlines in a `16×16` viewBox, centred on the
 /// exact line box of `TextStyle::new(11.0, 560.0).lh(16.0)` (`baseline = 12.0015 pt`).
-const DESKTOP_GLYPHS: [&str; 37] = [
+static DESKTOP_GLYPHS: [&str; 37] = [
     r#"<path d="M4.31 12L7.13 4L8.82 4L11.69 12L10.22 12L8.74 7.73Q8.54 7.12 8.32 6.34Q8.1 5.56 7.82 4.52L8.1 4.52Q7.83 5.57 7.61 6.36Q7.39 7.15 7.21 7.73L5.78 12ZM5.9 9.97L5.9 8.87L10.1 8.87L10.1 9.97Z" fill="currentColor"/>"#, // A
     r#"<path d="M5.22 12L5.22 4L8.24 4Q9.09 4 9.66 4.27Q10.23 4.55 10.51 5.02Q10.79 5.49 10.79 6.08Q10.79 6.58 10.61 6.92Q10.42 7.27 10.11 7.48Q9.8 7.69 9.41 7.79L9.41 7.86Q9.83 7.88 10.22 8.12Q10.6 8.36 10.85 8.79Q11.1 9.22 11.1 9.83Q11.1 10.45 10.81 10.94Q10.51 11.43 9.91 11.72Q9.31 12 8.39 12ZM6.57 10.86L8.2 10.86Q9.02 10.86 9.38 10.54Q9.74 10.23 9.74 9.74Q9.74 9.37 9.56 9.08Q9.38 8.78 9.04 8.6Q8.71 8.43 8.25 8.43L6.57 8.43ZM6.57 7.43L8.08 7.43Q8.47 7.43 8.78 7.28Q9.09 7.14 9.27 6.87Q9.45 6.6 9.45 6.24Q9.45 5.76 9.12 5.45Q8.78 5.13 8.11 5.13L6.57 5.13Z" fill="currentColor"/>"#, // B
     r#"<path d="M8.17 12.11Q7.12 12.11 6.3 11.62Q5.48 11.13 5 10.21Q4.53 9.29 4.53 8.01Q4.53 6.71 5.01 5.79Q5.48 4.87 6.3 4.38Q7.13 3.89 8.17 3.89Q8.82 3.89 9.38 4.08Q9.95 4.26 10.39 4.61Q10.84 4.97 11.12 5.48Q11.41 5.98 11.51 6.63L10.15 6.63Q10.08 6.26 9.9 5.98Q9.73 5.7 9.46 5.5Q9.2 5.31 8.88 5.21Q8.55 5.11 8.19 5.11Q7.52 5.11 7 5.45Q6.47 5.78 6.18 6.43Q5.88 7.07 5.88 8.01Q5.88 8.94 6.18 9.59Q6.48 10.23 7 10.56Q7.52 10.89 8.18 10.89Q8.55 10.89 8.87 10.79Q9.2 10.69 9.46 10.49Q9.73 10.3 9.9 10.02Q10.08 9.73 10.15 9.37L11.52 9.37Q11.43 9.95 11.16 10.45Q10.88 10.94 10.45 11.32Q10.01 11.69 9.43 11.9Q8.86 12.11 8.17 12.11Z" fill="currentColor"/>"#, // C

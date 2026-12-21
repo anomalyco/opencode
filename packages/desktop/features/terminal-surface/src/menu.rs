@@ -1,5 +1,5 @@
 //! The terminal's context menu (right-click on its output, when the program doesn't read the
-//! mouse): copy, paste, select all, find, quote into the composer, clear the scrollback. Desktop's
+//! mouse): copy, paste, select all, find, quote into the composer, clear the screen. Desktop's
 //! terminal has none; every native terminal does.
 
 use opencode_i18n::t;
@@ -10,7 +10,9 @@ use crate::{ContextMenuEntry, ContextMenuSpec, TerminalSurfaceHost, find, input,
 
 pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, tx: &mut Tx) {
     tx.instant();
-    let Some(selected) = ops::terminal_tab_mut(host, wk, tid).map(|t| t.session.selected_text()) else {
+    let Some((selected, alt_screen)) = ops::terminal_tab_mut(host, wk, tid)
+        .map(|t| (t.session.selected_text(), t.session.peek().alt_screen))
+    else {
         return;
     };
     let quotable = match selected.as_deref() {
@@ -27,7 +29,7 @@ pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: Poin
             ContextMenuEntry::Item { id: "find", label: t!("rune.terminal.find"), enabled: true },
             ContextMenuEntry::Item { id: "quote", label: t!("plugin.terminal.quote.add"), enabled: quotable },
             ContextMenuEntry::Separator,
-            ContextMenuEntry::Item { id: "clear", label: t!("common.clear"), enabled: true },
+            ContextMenuEntry::Item { id: "clear", label: t!("common.clear"), enabled: !alt_screen },
         ],
     };
     let (wk, tid) = (wk.to_owned(), tid.to_owned());
@@ -58,11 +60,11 @@ pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: Poin
                     host.quote_terminal_selection(&text, None, tx);
                 }
             }
-            // The screen stays; what scrolled off it goes (ED 3), as Windows Terminal's
-            // "Clear buffer" and macOS Terminal's "Clear Scrollback" do.
+            // Clear the visible primary screen (keeping the active prompt row) and scrollback;
+            // disabled and ignored on the alternate screen so full-screen programs stay intact.
             Some("clear") => {
                 if let Some(t) = ops::terminal_tab_mut(host, &wk, &tid) {
-                    t.session.clear_scrollback();
+                    t.session.clear_screen();
                 }
             }
             _ => {}

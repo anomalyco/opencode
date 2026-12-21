@@ -19,10 +19,15 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::key_sequence::window_key(s, ev, tx) {
         return true;
     }
+    if s.settings_is_capturing() && s.settings_key(ev, tx) {
+        return true;
+    }
     crate::tab_hints::key_down(s, ev, tx);
     // A key before the after-frame turn still finds the dormant built-ins' shortcuts.
     crate::plugin_host::doze_owed(s);
-    crate::status_toast::hotkey(s, ev, tx);
+    if !yields_to_layout_text(ev, tx) {
+        crate::status_toast::hotkey(s, ev, tx);
+    }
     // A key from inside the side region (something there has the keyboard) wakes its tab's label.
     if s.kernel.slots.get(&crate::panels::SIDE).focus.is_quiet() && tx.focused().is_some() && !s.composer.focused {
         s.kernel.slots.get_mut(&crate::panels::SIDE).focus.wake_on_key();
@@ -35,7 +40,10 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
-        return crate::escape::key(s, ev, tx);
+        return !is_bare_escape(ev, tx) && crate::escape::key(s, ev, tx);
+    }
+    if handoff_turn_heading_caret_key(s, ev, tx) {
+        return true;
     }
     match &ev.key {
         // Unmodified Page Up and Page Down page the timeline wherever the pointer and focus are,
@@ -57,6 +65,35 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// Hands native caret-navigation keys from a focused assistive `turn-heading` to the enclosing
+/// `timeline` caret-browsing host, placing the caret on the heading's mounted `text` child so
+/// focus does not escape to an unrelated control and the caret does not reset to the top.
+fn handoff_turn_heading_caret_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if cfg!(target_arch = "wasm32")
+        || !tx.assistive_technology()
+        || tx.key_modifier_state().hyper()
+        || tx.key_modifier_state().xkb_meta()
+        || tx.focused() != Some("turn-heading")
+        || covers_input(s)
+    {
+        return false;
+    }
+    let cmd = ev.edit_command_on(tx.key_platform());
+    if cmd == Some('a') {
+        tx.select_all_text("timeline");
+        tx.focus("timeline", true);
+        return true;
+    }
+    if !is_caret_key(ev, tx) || cmd == Some('c') || matches!(&ev.key, Key::Command('c')) {
+        return false;
+    }
+    if let Some(text_path) = tx.focused_path().map(|p| format!("{p}/text")) {
+        tx.select_text(text_path, 0..0);
+    }
+    tx.focus("timeline", true);
+    true
+}
+
 /// Runs on the timeline's scroll viewport ahead of Rune's `caret_browse_key` when the chat
 /// timeline holds focus (`tx.focused() == Some("timeline")`). Intercepts only keys that
 /// `caret_browse_key` would otherwise consume so active overlays and window shortcuts (such as
@@ -73,6 +110,9 @@ pub(crate) fn timeline_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some("input.timeline_key"),
         || {
             if crate::key_sequence::window_key(s, ev, tx) {
+                return true;
+            }
+            if s.settings_is_capturing() && s.settings_key(ev, tx) {
                 return true;
             }
             crate::tab_hints::key_down(s, ev, tx);
@@ -113,9 +153,7 @@ fn covers_input_inner(s: &App, allow_settings_overlay: bool) -> bool {
     s.popup.is_open()
         || s.plugins.overlay.is_open()
         || other_overlay
-        || (!s.dock_shown()
-            && (crate::session::composer::secrets::has_open_draft(s)
-                || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()))
+        || (!s.dock_shown() && s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open())
         || s.pickers().open().is_some()
         || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
         || (s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
@@ -145,17 +183,34 @@ fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panels: bool) -> bool {
-    overlay_key(s, ev, tx)
+    let bare_escape = is_bare_escape(ev, tx);
+    if overlay_key(s, ev, tx)
         || (ev.key == Key::Escape && !s.dock_shown() && s.suggest_key(ev, tx))
-        || crate::escape::secret(s, ev, tx)
-        || crate::dictation::key(s, ev, tx)
-        || (include_panels && s.panels_key(ev, tx))
+        || ((!bare_escape || crate::dictation::is_active(s)) && crate::dictation::key(s, ev, tx))
+    {
+        return true;
+    }
+    if bare_escape {
+        // Dismiss open panel menus/find bars and active questions, then page-level escape layers
+        // (including `escape.permission`), strictly before user-overridable panel, add-menu,
+        // draft-location, and window shortcuts. `add_key` still exits shell mode when the composer
+        // is focused (its `file.attach` shortcut ignores bare Escape).
+        return (include_panels && s.panels_escape_key(ev, tx))
+            || (include_panels && s.opening.is_none() && s.question_key(ev, tx))
+            || crate::escape::key(s, ev, tx)
+            || s.add_key(ev, tx);
+    }
+    (include_panels && s.panels_key(ev, tx))
         || (include_panels && s.opening.is_none() && s.question_key(ev, tx))
         || s.add_key(ev, tx)
         || s.draft_location_key(ev, tx)
         || crate::shortcuts::run_window_accelerators(s, ev, tx)
         || s.shortcut_without_dictation(ev, tx)
-        || (s.pickers().open().is_none() && !s.settings_open() && s.has_composer() && s.picker_key(ev, tx))
+        || (!yields_to_layout_text(ev, tx)
+            && s.pickers().open().is_none()
+            && !s.settings_open()
+            && s.has_composer()
+            && s.picker_key(ev, tx))
 }
 
 /// Dispatches a shortcut invoked after the terminal leader key: overlays, panel/window shortcuts,
@@ -166,11 +221,45 @@ pub(crate) fn on_key_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> boo
     overlays_and_shortcuts(s, ev, tx, true) || global(s, ev, tx) || crate::undo::key(s, ev, tx)
 }
 
+/// Whether `ev` is an `Option` (macOS) or `AltGr` (non-macOS) chord producing a printable ASCII
+/// layout character inside a focused text field (for example `Option+2` -> `@` on Spanish macOS,
+/// `Option+5..9` -> `[`/`]`/`|`/`{`/`}` on German macOS, or `AltGr+2` -> `@` / `AltGr+8` -> `[` on
+/// Windows), distinct from the key's unmodified base character.
+///
+/// Mirrors `features/terminal-surface/src/input.rs`'s `layout_text` modifier rules while
+/// restricting to printable ASCII so US macOS `Option+1..9` (`¡™£¢∞§¶•ª`) and `Option+<letter>`
+/// shortcuts remain usable while typing.
+pub(crate) fn yields_to_layout_text(ev: &KeyEvent, tx: &Tx) -> bool {
+    if !tx.text_focused() {
+        return false;
+    }
+    let Key::Text(s) = &ev.key else { return false };
+    let m = ev.mods;
+    let ext = tx.key_modifier_state();
+    if m.logo || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    let layout_mod = if tx.key_platform() == rune::KeyPlatform::Mac {
+        m.alt && !m.ctrl && !m.cmd
+    } else {
+        ext.alt_graph() || (m.ctrl && m.alt)
+    };
+    if !layout_mod || s.is_empty() || !s.chars().all(|c| c.is_ascii_graphic()) {
+        return false;
+    }
+    !tx.key_base().is_some_and(|b| {
+        let mut chars = s.chars();
+        chars.next().is_some_and(|c| c.eq_ignore_ascii_case(&b)) && chars.next().is_none()
+    })
+}
+
+pub(crate) use crate::keymap::is_bare_escape;
+
 /// The window's commands that a focused field doesn't keep for itself, as Desktop matches its
 /// command keybinds on the document before the field (`command.tsx` `handleKeyDown`, capture):
 /// the composer and Home search ask for them first too, so Alt+Home goes Home from them.
 pub(crate) fn global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::shortcuts::run_global(s, ev, tx)
+    !is_bare_escape(ev, tx) && !yields_to_layout_text(ev, tx) && crate::shortcuts::run_global(s, ev, tx)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -211,12 +300,10 @@ fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Some(focused) = tx.focused()
         && (focused == "timeline"
+            || focused == "turn-heading"
             || focused.starts_with("scroll-")
             || focused == "browser-surface"
             || focused == crate::terminal::grid::SCREEN_KEY
-            || focused == "settings-secret-value"
-            || focused.starts_with("secret-dock-input-")
-            || focused.starts_with("secret-input-")
             || tx.input_at_visual_edge(focused, true).is_some())
     {
         return false;

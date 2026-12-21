@@ -1,14 +1,17 @@
 //! Process boot helpers, first server reads (`First::fetch`), probing, and post-connect hydration.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-mod evict;
+pub(crate) mod evict;
 
 use opencode_kit::client::{Request, Server};
+use opencode_kit::project::{WireProject, commit_projects, parse_active_session_ids_bytes, parse_projects_wire_bytes};
 use rune::Tx;
 use rune::time::Instant;
+use rustc_hash::FxHashSet;
 use serde_json::Value;
 
 use crate::{App, Route, Source, session_pages};
@@ -141,7 +144,7 @@ pub fn product() -> win_install::Product {
 /// Debug builds have a folder of their own, and runs with their own `RUNE_DIRS_ROOT` their root.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn instance_id() -> String {
-    use sha2::{Digest, Sha256};
+    use rune_sha::Sha256;
     let data = crate::dirs::data().unwrap_or_default();
     let digest = Sha256::digest(data.display().to_string().to_lowercase().as_bytes());
     let tag: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
@@ -151,7 +154,11 @@ pub fn instance_id() -> String {
 /// Windows: the windows' title bar, taskbar and Alt+Tab icon, from icon resource 1 of the module
 /// this code is linked into: the one-file exe, or a packaged build's library (its `build.rs`).
 #[cfg(target_os = "windows")]
-pub fn apply_app_icon() { rune::set_app_icon_resource(1); }
+pub fn apply_app_icon() {
+    if !crate::headless() {
+        rune::set_app_icon_resource(1);
+    }
+}
 
 /// Sets the Dock icon to the embedded default during `cargo run`. A bundle names its own
 /// (`CFBundleIconFile`: `Contents/Resources/icon.icns`, a PR build's with its badge), and the Dock
@@ -163,12 +170,17 @@ pub fn apply_app_icon() { rune::set_app_icon_resource(1); }
 ///
 /// Linux: the desktop finds the app's icon by the window's application id (Wayland `app_id`, X11
 /// `WM_CLASS`), matched to `<id>.desktop`, as Desktop's `StartupWMClass: appId` does.
+///
+/// Headless runs skip icon and app-id registration: `rune::set_app_icon` eagerly decodes the
+/// embedded `.icns` via `NSImage::with_data` on macOS even when no window will open.
 #[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
 pub fn apply_app_icon() {
     #[cfg(target_os = "linux")]
-    rune::set_app_id(product().linux_id());
+    if !crate::headless() {
+        rune::set_app_id(product().linux_id());
+    }
     #[cfg(all(target_os = "macos", not(bundle_assets)))]
-    {
+    if !crate::headless() {
         let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/icon.icns"))).is_some_and(|icon| icon.is_file());
         if !bundled {
             let icon: &[u8] = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) {
@@ -236,12 +248,12 @@ pub fn start_first_reads() {
     server.start_gets(&TIER0_READS);
 }
 
-/// The first reads: Tier-0 projects, zero-DOM sessions, and running map, plus optional Tier-1
+/// The first reads: zero-DOM Tier-0 projects, sessions, and running set, plus optional Tier-1
 /// staged catalogs (synchronous for headless snapshots; non-blocking after connect otherwise).
 pub struct First {
-    projects: Value,
+    projects: Vec<WireProject>,
     sessions: Option<Vec<opencode_kit::model::SessionInfo>>,
-    active: Option<Value>,
+    active: Option<HashSet<String>>,
     tier1: Option<[Option<Value>; 4]>,
 }
 
@@ -260,15 +272,21 @@ impl First {
     pub async fn fetch(server: &Server) -> Result<First, String> { Self::fetch_with_tier1(server, !deferred()).await }
 
     async fn fetch_with_tier1(server: &Server, include_tier1: bool) -> Result<First, String> {
-        let get = |path: &'static str| async move {
+        let get_projects = |path: &'static str| async move {
             let start = Instant::now();
-            let r = server.get(path).await;
+            let r = server.get_json_with(path, parse_projects_wire_bytes).await;
             crate::telemetry::launch_read(path, start);
             r
         };
         let get_sessions = |path: &'static str| async move {
             let start = Instant::now();
             let r = server.fetch_sessions(path).await;
+            crate::telemetry::launch_read(path, start);
+            r
+        };
+        let get_active = |path: &'static str| async move {
+            let start = Instant::now();
+            let r = server.get_json_with(path, parse_active_session_ids_bytes).await.map(|ids| ids.into_iter().collect::<HashSet<String>>());
             crate::telemetry::launch_read(path, start);
             r
         };
@@ -280,9 +298,9 @@ impl First {
             // On failure, drop only the remaining Tier-0 entries so stale errors never linger across
             // retries while `?session=` `/message` prefetches stay intact.
             server.start_gets(&TIER0_READS);
-            let projects = get(projects_path).await.map_err(|e| { server.drop_started_gets(&[sessions_path, active_path]); e.to_string() })?;
+            let projects = get_projects(projects_path).await.map_err(|e| { server.drop_started_gets(&[sessions_path, active_path]); e.to_string() })?;
             let sessions = optional_index(get_sessions(sessions_path).await).inspect_err(|_| server.drop_started_gets(&[active_path]))?;
-            let active = optional_index(get(active_path).await)?;
+            let active = optional_index(get_active(active_path).await)?;
             (projects, sessions, active, None)
         };
         // Tier-0 reads in parallel (+ zero-DOM Tier-1 catalogs for synchronous headless snapshots).
@@ -294,7 +312,7 @@ impl First {
             fn join<T>(t: std::thread::ScopedJoinHandle<'_, T>) -> Result<T, String> { t.join().map_err(|_| "first read panicked".to_owned()) }
             std::thread::scope(|scope| {
                 let s = scope.spawn(move || block_on_fast(get_sessions(sessions_path)));
-                let ac = scope.spawn(move || block_on_fast(get(active_path)));
+                let ac = scope.spawn(move || block_on_fast(get_active(active_path)));
                 let t1 = include_tier1.then(|| {
                     crate::connect::PickerList::ALL.into_iter().zip(TIER1_TELEMETRY_PATHS).map(|(list, path)| {
                         scope.spawn(move || {
@@ -305,7 +323,7 @@ impl First {
                         })
                     }).collect::<Vec<_>>()
                 });
-                let projects = block_on_fast(get(projects_path)).map_err(|e| e.to_string())?;
+                let projects = block_on_fast(get_projects(projects_path)).map_err(|e| e.to_string())?;
                 let (sessions, active) = (optional_index(join(s)?)?, optional_index(join(ac)?)?);
                 let tier1 = match t1 {
                     Some(handles) => {
@@ -662,10 +680,14 @@ impl App {
         // A window that started in its opener's copy (a torn-out tab's) reads only what it
         // lacks: the copy is live, and newer than these reads.
         let joined = crate::windows::peer::joined(self);
-        if !joined || self.projects.is_empty() { *self.projects = opencode_kit::model::parse_projects(&f.projects); }
-        if let Some(a) = f.active.as_ref().filter(|_| !joined) {
-            let map = a.get("data").unwrap_or(a);
-            *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();
+        if !joined || self.projects.is_empty() {
+            let mut projects = commit_projects(f.projects);
+            crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), &mut projects);
+            *self.projects = projects;
+        }
+        if let Some(mut active) = f.active.filter(|_| !joined) {
+            active.retain(|id| !self.stops.pending(id));
+            *self.running = active;
             self.stops.active_sync.mark_boot_synced();
         }
         if let Some(sessions) = f.sessions {
@@ -703,20 +725,25 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
     missing.dedup();
     // Restored subagent, archived Inbox, or older routed session outside the active-root index:
     // verify via `Lookup` so valid sessions load metadata/ancestors and 404s fall back to Home.
-    let routed_lookup = match &*s.route {
+    let ordered_tabs = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv);
+    let routed_candidate = match &*s.route {
         Route::Session { id, server }
             if *server == active_srv
-                && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == *id)
-                && !s.sessions.iter().any(|x| x.id == *id) =>
+                && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == *id) =>
         {
-            Some(id.clone())
+            Some(id.as_str())
         }
         _ => None,
     };
-    let missing_tabs: Vec<String> = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv)
-        .into_iter()
-        .filter(|id| !s.sessions.iter().any(|x| x.id == *id))
-        .collect();
+    let (routed_lookup, missing_tabs): (Option<String>, Vec<String>) =
+        if routed_candidate.is_none() && ordered_tabs.is_empty() {
+            (None, Vec::new())
+        } else {
+            let known: FxHashSet<&str> = s.sessions.iter().map(|x| x.id.as_str()).collect();
+            let routed_lookup = routed_candidate.filter(|&id| !known.contains(id)).map(str::to_owned);
+            let missing_tabs = ordered_tabs.into_iter().filter(|id| !known.contains(id.as_str())).collect();
+            (routed_lookup, missing_tabs)
+        };
     s.set_media_fetch();
     if crate::windows::peer::is_unjoined(s) {
         s.clear_inbox_list_reads();

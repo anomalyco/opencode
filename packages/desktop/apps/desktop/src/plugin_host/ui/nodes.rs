@@ -2,43 +2,47 @@
 //! `settingsRow`, `settingsList`, `flyoutRow`, `dialogHeader`, `markdown`, `genUi`, `image`,
 //! `video`). `App`-independent UI primitives live in `opencode_plugin_runtime::ui_nodes`.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+pub(in crate::plugin_host) mod field;
+mod markdown;
 
-use opencode_plugin_runtime::ui_nodes::{self, dir, named_icon, text_style};
+pub(crate) use self::field::{filter_candidates_impl, filter_open_review_impl, filter_set_highlight_impl};
+
+use opencode_plugin_runtime::ui_nodes::{self, named_icon, text_style};
 use opencode_ui::popup::MenuButton as _;
 use rune::{El, TextStyle, Tx, el, row, text};
-use rune_psychoscript::{Data, HostNode, LogLevel, NodeArgs};
+use rune_psychoscript::{Data, HostNode, NodeArgs};
 
 use crate::App;
 use crate::palette::{Pal, kit, pal};
-use crate::plugin_host::{FlyoutEvent, SurfaceScope, bump_for_plugin, bump_scope, cx, flyout, input_changed, key_pressed, native, requests, services, submitted};
+use crate::plugin_host::{FlyoutEvent, cx, flyout, native, requests, services};
 
 pub fn all() -> Vec<HostNode> {
-    let mut all = ui_nodes::base_nodes::<App>(
-        |id| cx::with_app(|app| crate::keymap::command_chord(app, id)).flatten(),
-        |command| cx::with_app(|app| app.catalog().into_iter().find(|c| c.id == command).and_then(|c| c.chord)).flatten(),
-    );
+    let mut all = ui_nodes::base_nodes::<App>(|id| {
+        cx::with_app(|app| crate::keymap::active_command_strokes(app, id)).unwrap_or_default()
+    });
     all.extend([
-        ui_nodes::node("image", services::images::node),
-        ui_nodes::node("video", services::video::video_node),
-        ui_nodes::node("surface", super::surface::node),
-        ui_nodes::node("shimmer", shimmer),
-        ui_nodes::node("switch", switch),
-        ui_nodes::node("select", select),
-        ui_nodes::node("field", field),
-        ui_nodes::node("pill", pill),
-        ui_nodes::node("settingsRow", settings_row),
-        ui_nodes::node("settingsList", settings_list),
-        ui_nodes::node("flyoutRow", flyout_row),
-        ui_nodes::node("dialogHeader", dialog_header),
-        ui_nodes::node("tooltip", super::tooltip::node),
-        ui_nodes::node("dragItem", super::dnd::drag_item),
-        ui_nodes::node("dropZone", super::dnd::drop_zone),
-        ui_nodes::node("splitPane", super::split_pane::node),
-        ui_nodes::node("code", super::code_node::node),
-        ui_nodes::node("markdown", markdown),
-        ui_nodes::node("genUi", gen_ui),
+        ui_nodes::node_fn("image", services::images::node),
+        ui_nodes::node_fn("video", services::video::video_node),
+        ui_nodes::node_fn("surface", super::surface::node),
+        ui_nodes::node_fn("canvas", super::canvas::node),
+        ui_nodes::node_fn("shader", super::shader::node),
+        ui_nodes::node_fn("chart", super::widgets::chart),
+        ui_nodes::node_fn("shimmer", shimmer),
+        ui_nodes::node_fn("switch", switch),
+        ui_nodes::node_fn("select", select),
+        ui_nodes::node_fn("field", field::field),
+        ui_nodes::node_fn("pill", pill),
+        ui_nodes::node_fn("settingsRow", settings_row),
+        ui_nodes::node_fn("settingsList", settings_list),
+        ui_nodes::node_fn("flyoutRow", flyout_row),
+        ui_nodes::node_fn("dialogHeader", dialog_header),
+        ui_nodes::node_fn("tooltip", super::tooltip::node),
+        ui_nodes::node_fn("dragItem", super::dnd::drag_item),
+        ui_nodes::node_fn("dropZone", super::dnd::drop_zone),
+        ui_nodes::node_fn("splitPane", super::split_pane::node),
+        ui_nodes::node_fn("code", super::code_node::node),
+        ui_nodes::node_fn("markdown", markdown::markdown),
+        ui_nodes::node_fn("genUi", gen_ui),
     ]);
     all.extend(native::nodes());
     #[cfg(feature = "office")]
@@ -132,422 +136,6 @@ fn switch(a: &mut NodeArgs) -> Result<El, String> {
     Ok(a.on_press_with(s, "onChange", vec![("checked", Data::Bool(!checked))]))
 }
 
-thread_local! {
-    static WARNED_AUX_FIELD: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-}
-
-fn warn_aux_field_once(plugin: &str) {
-    WARNED_AUX_FIELD.with(|seen| {
-        if seen.borrow_mut().insert(plugin.to_owned()) {
-            crate::plugin_host::console::push(
-                plugin,
-                LogLevel::Warn,
-                "ui.field is read-only inside auxiliary plugin windows",
-            );
-        }
-    });
-}
-
-/// Fires both the editor's `Submitted` signal and any `onSubmit` handler prop on `ui.field`.
-pub(super) fn fire_submit(
-    app: &mut App,
-    plugin: &str,
-    index: usize,
-    on_submit: Option<&rune_psychoscript::Press>,
-    tx: &mut Tx,
-) {
-    let text = super::editors::text_in(app, plugin, index);
-    submitted(app, plugin, index, tx);
-    if let Some(cb) = on_submit {
-        cb.run(app, tx, vec![("text", Data::String(text))]);
-    }
-}
-
-fn find_handed_key(handed: &[(rune::Key, bool, &'static str)], ev: &rune::KeyEvent) -> Option<&'static str> {
-    handed
-        .iter()
-        .find(|(key, shift, _)| ev.key == *key && ev.mods.shift == *shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)
-        .map(|&(_, _, name)| name)
-}
-
-/// Desktop's `TextInput` over the plugin's editor (`ctx:CreateEditor`). Enter fires the
-/// editor's `Submitted` signal and any `onSubmit` handler prop.
-fn field(a: &mut NodeArgs) -> Result<El, String> {
-    let editor = a.data("editor").ok_or("ui.field needs an editor from ctx.CreateEditor")?;
-    let raw_id = editor
-        .get("id")
-        .as_i64()
-        .or_else(|| editor.get("id").as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as i64));
-    let (Some(plugin), Some(index)) = (editor.get("plugin").as_str().map(str::to_owned), raw_id.and_then(|n| usize::try_from(n).ok())) else {
-        return Err("ui.field needs an editor from ctx.CreateEditor".into());
-    };
-    let in_aux = crate::plugin_host::aux_windows::aux_render_context().is_some();
-    if in_aux {
-        warn_aux_field_once(&plugin);
-    }
-    // The field draws its editor's text, caret and focus: the render runs again as they change.
-    cx::read(cx::Dep::Editor(plugin.as_str().into(), index));
-    cx::with_app(|app| {
-        let editors = rune::Tracked::untracked(&app.plugins).editors.borrow();
-        let Some(edit) = editors.get(&plugin, index) else { return Ok(el()) };
-        if a.string("variant") == Some("filter") {
-            return Ok(filter_field(a, edit, plugin, index, in_aux));
-        }
-        if a.string("variant") == Some("bare") {
-            return Ok(bare_field(a, edit, plugin, index, in_aux));
-        }
-        if a.flag("multiline") || a.flag("lineNumbers") {
-            return Ok(super::code_field::build(a, edit, plugin, index, handed_keys(a)));
-        }
-        let pal = p(a);
-        let read_only = a.flag("readOnly") || in_aux;
-        let edit_plugin = plugin.clone();
-        let mut input = rune_kit::TextInput::new(edit)
-            .placeholder(a.string("placeholder").unwrap_or_default().to_owned())
-            .selection_style(pal.field_selection)
-            .invalid(a.flag("invalid"))
-            .disabled(a.flag("disabled"));
-        // A read-only field draws as usual and takes no edit.
-        if !read_only {
-            input = input.on_edit(move |app: &mut App| {
-                super::editors::note_side_field(app, &edit_plugin);
-                super::editors::get_mut(app, &edit_plugin, index)
-            });
-        }
-        if a.string("size") == Some("large") {
-            input = input.large();
-        } else if a.string("size") == Some("small") {
-            input = input.height(24.0);
-        }
-        if a.flag("mono") {
-            input = input.text_style(TextStyle::new(13.0, 440.0).mono().lh(20.0));
-        }
-        if a.flag("secure") {
-            input = input.secure();
-        }
-        if let Some(name) = a.string("icon") {
-            match named_icon(name) {
-                rune::IconSource::Static(ic) => input = input.leading_icon(ic),
-                rune::IconSource::Dynamic(ic) => {
-                    let k = kit(&pal);
-                    input = input.leading(rune::icon(ic, k.text_size(16.0)).color(k.c.icon_muted).a11y_hidden());
-                }
-            }
-        }
-        // Desktop's `showClearButton`: the button empties the field, and the editor's watch
-        // reports the change to the plugin.
-        if a.flag("clearable") && !a.flag("disabled") && !read_only {
-            let clear_plugin = plugin.clone();
-            input = input.clear_button().on_action(move |app: &mut App, tx: &mut Tx| {
-                tx.instant();
-                super::editors::get_mut(app, &clear_plugin, index).replace_text("");
-                bump_for_plugin(app, &clear_plugin);
-            });
-        }
-        let handed = handed_keys(a);
-        let focus_down = a.string("focusDown").map(str::to_owned);
-        if !in_aux && (!handed.is_empty() || focus_down.is_some()) {
-            let key_plugin = plugin.clone();
-            input = input.on_key(move |app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
-                // Keys during IME composition belong to the candidate window.
-                if super::editors::is_composing(app, &key_plugin, index) {
-                    return false;
-                }
-                // Down leaves the field for the list under it, as official's site search does
-                // (`site-chooser.tsx:423-428`); the field gives up its focus so the request wins.
-                if let Some(target) = focus_down.as_deref()
-                    && ev.key == rune::Key::Down
-                    && ev.mods == rune::Mods::default()
-                {
-                    tx.instant();
-                    super::editors::get_mut(app, &key_plugin, index).focused = false;
-                    tx.focus(target, true);
-                    bump_for_plugin(app, &key_plugin);
-                    return true;
-                }
-                let Some(name) = find_handed_key(&handed, ev) else { return false };
-                tx.instant();
-                key_pressed(app, &key_plugin, index, name, tx);
-                true
-            });
-        }
-        if let Some(w) = a.number("w").filter(|w| *w > 0.0) {
-            input = input.width(Some(w as f32));
-        } else if a.string("w") == Some("full") {
-            input = input.width(None);
-        }
-        // The node's `dir` reaches the value, not just the frame: `auto` starts an Arabic name at the right.
-        // A plugin's field reads the way its text does unless it says otherwise (`dir="auto"`); a
-        // secret reads left to right.
-        input = input.dir(dir(a).unwrap_or(if a.flag("secure") { rune::Direction::Ltr } else { rune::Direction::Auto }));
-        if !in_aux {
-            let on_submit_cb = a.press_later("onSubmit");
-            input = input.on_submit(move |app: &mut App, tx: &mut Tx| {
-                fire_submit(app, &plugin, index, on_submit_cb.as_ref(), tx);
-            });
-        }
-        Ok(input.build(&kit(&pal)))
-    })
-    .ok_or_else(|| "ui.field draws only in a render".to_owned())?
-}
-
-/// The `bare` variant: the text, caret and selection alone at 13 / 440 (tracking -0.04), on no
-/// box of its own (the browser's address input, `bar.css`). The keys `keys` names go to the
-/// editor's `KeyPressed`.
-fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize, in_aux: bool) -> El {
-    let pal = p(a);
-    let handed = handed_keys(a);
-    let (on_edit, on_change, on_submit, on_key) = (plugin.clone(), plugin.clone(), plugin.clone(), plugin);
-    let font = if a.flag("mono") {
-        TextStyle::new(13.0, 440.0).mono().lh(16.0)
-    } else {
-        TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04)
-    };
-    let mut input = session_view::style::field(edit, font)
-        .single_line()
-        .spellcheck(false)
-        .placeholder(a.string("placeholder").unwrap_or_default().to_owned(), pal.faint)
-        .selection_style(pal.field_selection)
-        .color(pal.text)
-        .read_only(in_aux || a.flag("readOnly"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0);
-    if !in_aux {
-        let on_submit_cb = a.press_later("onSubmit");
-        input = input
-            .on_edit(move |app: &mut App| {
-                super::editors::note_side_field(app, &on_edit);
-                super::editors::get_mut(app, &on_edit, index)
-            })
-            .on_input_change(move |app: &mut App, tx: &mut Tx| input_changed(app, &on_change, index, tx))
-            .on_submit(move |app: &mut App, tx: &mut Tx| {
-                fire_submit(app, &on_submit, index, on_submit_cb.as_ref(), tx);
-            });
-    }
-    // A plugin's field reads the way its text does unless it says otherwise (`dir="auto"`); a
-    // secret reads left to right.
-    input = input.dir(dir(a).unwrap_or(if a.flag("secure") { rune::Direction::Ltr } else { rune::Direction::Auto }));
-    if !in_aux && !handed.is_empty() {
-        input = input.on_input_key(move |app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
-            // Keys during IME composition belong to the candidate window (`panel.tsx:1084`).
-            if super::editors::is_composing(app, &on_key, index) {
-                return false;
-            }
-            // Note Mod+V paste without swallowing it so the next `Changed` cancels inline completion.
-            if ev.key == rune::Key::Command('v') && !ev.mods.shift && !ev.mods.alt {
-                super::editors::mark_pasted(&on_key, index);
-                return false;
-            }
-            let Some(name) = find_handed_key(&handed, ev) else { return false };
-            tx.instant();
-            key_pressed(app, &on_key, index, name, tx);
-            true
-        });
-    }
-    input
-}
-
-/// The keys `keys` names, which the field hands to its editor's `KeyPressed`: the key, whether
-/// Shift is held, and the name the plugin receives.
-fn handed_keys(a: &NodeArgs) -> Vec<(rune::Key, bool, &'static str)> {
-    let Some(Data::List(keys)) = a.data("keys") else { return Vec::new() };
-    keys.iter()
-        .filter_map(|k| match k.as_str()? {
-            "ArrowUp" => Some((rune::Key::Up, false, "ArrowUp")),
-            "ArrowDown" => Some((rune::Key::Down, false, "ArrowDown")),
-            "Escape" => Some((rune::Key::Escape, false, "Escape")),
-            "Tab" => Some((rune::Key::Tab, false, "Tab")),
-            "Shift+Tab" => Some((rune::Key::Tab, true, "Shift+Tab")),
-            "Shift+Delete" => Some((rune::Key::Delete, true, "Shift+Delete")),
-            "Shift+Backspace" => Some((rune::Key::Backspace, true, "Shift+Backspace")),
-            "Shift+Enter" => Some((rune::Key::Enter, true, "Shift+Enter")),
-            _ => None,
-        })
-        .collect()
-}
-
-fn step_filter_highlight(list: &[String], current: Option<&str>, down: bool) -> Option<String> {
-    if list.is_empty() {
-        return None;
-    }
-    let cur = current.and_then(|p| list.iter().position(|x| x == p)).unwrap_or(0);
-    let next = if down { (cur + 1).min(list.len() - 1) } else { cur.saturating_sub(1) };
-    Some(list[next].clone())
-}
-
-#[derive(Clone, Copy)]
-enum FilterTarget {
-    Files,
-    Review,
-}
-
-impl FilterTarget {
-    fn parse(key: &str) -> Option<Self> {
-        match key {
-            "files-filter" => Some(Self::Files),
-            "review-filter" => Some(Self::Review),
-            _ => None,
-        }
-    }
-
-    fn candidates(self, app: &App, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
-        let is_files = matches!(self, Self::Files);
-        crate::files::split::ready_module(app).map_or_else(|| (Vec::new(), None), |m| (m.filter_candidates)(app, is_files, sid, query))
-    }
-
-    fn open_match(self, app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
-        match self {
-            Self::Files => crate::files::split::open_file_or_page(app, path, false, tx),
-            Self::Review => crate::files::split::filter_open_review(app, sid, path, tx),
-        }
-    }
-
-    fn set_highlight(self, app: &mut App, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
-        if let Some(m) = crate::files::split::ready_module(app) {
-            (m.filter_set_highlight)(app, matches!(self, Self::Files), sid, path, tx);
-        }
-    }
-}
-
-pub(crate) fn filter_candidates_impl(app: &App, is_files: bool, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
-    if is_files {
-        let list = app.filtered_files(sid, query);
-        let cur = app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).and_then(|w| w.highlighted_filter_path.clone());
-        return (list, cur);
-    }
-    let sr = native::diff::session_review(app, sid);
-    (sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default(), sr.and_then(|r| r.highlighted_filter_path.clone()))
-}
-
-pub(crate) fn filter_open_review_impl(app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
-    let mut matched = false;
-    native::diff::with_review_mut(app, sid, |sr| { sr.show(path); sr.reveal_in_tree(path, tx); matched = true; });
-    if matched { crate::review::request_missing_file_texts(app, sid); }
-}
-
-pub(crate) fn filter_set_highlight_impl(app: &mut App, is_files: bool, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
-    if is_files {
-        if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
-            ws.highlighted_filter_path.clone_from(&path);
-        }
-        if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("ff:{next}")); }
-        return;
-    }
-    native::diff::with_review_mut(app, sid, |sr| { sr.highlighted_filter_path.clone_from(&path); sr.stamp += 1; });
-    if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("rf:{next}")); }
-}
-
-fn clear_filter_highlight(app: &mut App, field_key: &str) {
-    if let (Some(target), Some(sid)) = (FilterTarget::parse(field_key), app.active_session_id().map(str::to_owned)) {
-        target.set_highlight(app, &sid, None, None);
-    }
-}
-
-/// The `filter` variant: a panel sidebar's filter (`review::chrome::filter_field`). Escape clears
-/// it and keeps the keyboard; Up/Down move the filtered list highlight (`file/list.tsx:25-50`,
-/// `review/panel.tsx:424-430`); Enter opens/selects the highlighted match.
-fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize, in_aux: bool) -> El {
-    let pal = p(a);
-    let placeholder = a.string("placeholder").unwrap_or(opencode_i18n::t!("ui.sessionReviewV2.filterFiles")).to_owned();
-    let key = a.string("key").unwrap_or("filter").to_owned();
-    if in_aux {
-        return rune_kit::TextInput::new(edit)
-            .placeholder(placeholder)
-            .width(None)
-            .height(28.0)
-            .selection_style(pal.field_selection)
-            .build(&kit(&pal))
-            .key(key);
-    }
-    let (key_sub, key_clear, key_k) = (key.clone(), key.clone(), key.clone());
-    let (on_edit, on_submit, on_key, on_clear) = (plugin.clone(), plugin.clone(), plugin.clone(), plugin);
-    let on_submit_cb = a.press_later("onSubmit");
-    crate::review::chrome::filter_field(
-        &pal,
-        &key,
-        edit,
-        &format!("{key}-inner"),
-        &placeholder,
-        move |app: &mut App| super::editors::get_mut(app, &on_edit, index),
-        move |app: &mut App, tx: &mut Tx| {
-            let query = super::editors::get_mut(app, &on_submit, index).text.trim().to_owned();
-            if !query.is_empty()
-                && let Some(target) = FilterTarget::parse(&key_sub)
-                && let Some(sid) = app.active_session_id().map(str::to_owned)
-            {
-                let (list, cur) = target.candidates(app, &sid, &query);
-                if let Some(path) = cur.filter(|p| list.contains(p)).or_else(|| list.into_iter().next()) {
-                    tx.instant();
-                    target.open_match(app, &sid, &path, tx);
-                    bump_scope(SurfaceScope::Panels);
-                    return;
-                }
-            }
-            fire_submit(app, &on_submit, index, on_submit_cb.as_ref(), tx);
-        },
-        move |app: &mut App, tx: &mut Tx| {
-            tx.instant();
-            let edit = super::editors::get_mut(app, &on_clear, index);
-            let focused = edit.focused;
-            edit.replace_text("");
-            edit.focused = focused;
-            clear_filter_highlight(app, &key_clear);
-            bump_scope(SurfaceScope::Panels);
-        },
-        // Desktop's filter (`session-review-v2.tsx`, a `type="search"` input) marks no spelling.
-        false,
-        move |app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
-            // A key in the field is a key inside the side region: its tab's label wakes
-            // (`FocusMode::Quiet`).
-            if app.kernel.slots.get(&crate::panels::SIDE).focus.is_quiet() {
-                app.kernel.slots.get_mut(&crate::panels::SIDE).focus.wake();
-            }
-            // The panel's tab keys from its filter (`file.tab.prev`/`next` act while the side
-            // region has focus), not the field's Tab traversal.
-            use crate::keymap::Bind;
-            if Bind::TabClose.matches_tx(ev, tx) {
-                app.close_tab_key(tx);
-                return true;
-            }
-            if [Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext].iter().any(|b| b.matches_tx(ev, tx)) {
-                return app.panels_key(ev, tx);
-            }
-            if matches!(ev.key, rune::Key::Down | rune::Key::Up) && ev.mods == rune::Mods::default() {
-                if super::editors::is_composing(app, &on_key, index) {
-                    return false;
-                }
-                let query = super::editors::get_mut(app, &on_key, index).text.trim().to_owned();
-                if query.is_empty() {
-                    return false;
-                }
-                let (Some(target), Some(sid)) = (FilterTarget::parse(&key_k), app.active_session_id().map(str::to_owned)) else {
-                    return false;
-                };
-                let (list, cur) = target.candidates(app, &sid, &query);
-                if let Some(next) = step_filter_highlight(&list, cur.as_deref(), ev.key == rune::Key::Down) {
-                    tx.instant();
-                    target.set_highlight(app, &sid, Some(next), Some(tx));
-                    bump_scope(SurfaceScope::Panels);
-                    return true;
-                }
-                return false;
-            }
-            if ev.key != rune::Key::Escape {
-                return false;
-            }
-            // A `type="search"` input: Escape clears it, and on an empty one keeps the keyboard.
-            tx.instant();
-            let edit = super::editors::get_mut(app, &on_key, index);
-            if !edit.text.is_empty() {
-                edit.replace_text("");
-            }
-            clear_filter_highlight(app, &key_k);
-            bump_scope(SurfaceScope::Panels);
-            true
-        },
-    )
-}
 
 fn pill(a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
@@ -672,6 +260,7 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     let (hover, moved, press) = (ask.clone(), ask.clone(), ask);
     let (row_key, laid) = (key.clone(), key.clone());
     Ok(r.key(key)
+        .expanded(expanded)
         .on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
             app.plugins.aim.rows.borrow_mut().insert(laid.clone(), rect);
             tx.live_only();
@@ -707,17 +296,4 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
 
 fn dialog_header(a: &mut NodeArgs) -> Result<El, String> {
     ui_nodes::dialog_header(a, |close| close.on_press(|s: &mut App, tx: &mut Tx| requests::dismiss_dialog(s, tx)))
-}
-
-fn markdown(a: &mut NodeArgs) -> Result<El, String> {
-    let pal = p(a);
-    let source = a.string("source").unwrap_or_default().to_owned();
-    let width = a.number("w").map_or_else(session_view::style::content_w, |w| w as f32);
-    let ink = a.color("color").unwrap_or(pal.text);
-    let mut md = session_view::style::markdown_style(&pal, ink, width);
-    if let Some(lh) = a.number("lineHeight") {
-        md = md.body_font(session_view::style::MD.lh(lh as f32));
-    }
-    let none: Vec<(&[std::ops::Range<usize>], rune_kit::Highlight)> = Vec::new();
-    Ok(session_view::style::markdown_styled::<App, _>(&pal, &source, 0.0, a.flag("streaming"), md, none, Vec::new(), None, &[], None, None))
 }

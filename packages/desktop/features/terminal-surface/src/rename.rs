@@ -175,8 +175,8 @@ pub fn menu(host: &mut dyn TerminalSurfaceHost, id: &str, press: PointerPress, t
 }
 
 /// The label menu's Close (`terminal().close(id)`, `terminal/model.ts:551-553`): ends the shell on
-/// the server and the tab leaves as an exited terminal's does, so the panel stays open on a New
-/// tab when it was the last, where closing the panel's tab would shut the panel.
+/// the server and the tab leaves as an exited terminal's does, which shuts the side panel when it
+/// was its last tab, as closing the panel's tab does.
 fn close(host: &mut dyn TerminalSurfaceHost, id: &str, tx: &mut Tx) {
     let active_ws = ops::active_terminal_workspace_key(host);
     let ws = {

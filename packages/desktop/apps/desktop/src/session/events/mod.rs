@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::{App, Route, Source, pickers, servers};
 
+mod adopt;
 mod child_summary;
 mod edits;
 pub mod incoming;
@@ -28,6 +29,8 @@ pub mod stream;
 mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tool_progress::PluginWantsStamp;
 pub(crate) use tool_progress::{EventDataWants, RawPreparedTool, RawToolProgress};
 #[cfg(feature = "perf-monitor")]
 pub(crate) use tool_progress::rc_heard_bytes;
@@ -273,16 +276,19 @@ impl App {
 
     fn apply_transcript_event(&mut self, ty: &str, data: &Value, sid: &str, now: i64) -> (bool, bool) {
         let is_running = rune::Tracked::untracked(&self.running).contains(sid);
-        let Some(((applied, reread), child_summary)) = self.transcript_edits.edit_event_with_gap(&mut self.transcripts, sid, ty, data, is_running, |t, gapped| {
+        let Some(((applied, reread, structural), child_summary)) = self.transcript_edits.edit_event_with_gap(&mut self.transcripts, sid, ty, data, is_running, |t, gapped| {
+            let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
             let (dirty, reread) = match gapped {
                 Some(gapped) => t.apply_caught_from(ty, data, now, gapped),
                 None => (t.apply_from(ty, data, now), false),
             };
-            (dirty, (dirty.is_some(), reread))
+            let structural = t.messages.len() != len_before || t.cold_chunks().len() != cold_before;
+            (dirty, (dirty.is_some(), reread, structural))
         }) else {
             return (false, false);
         };
         if reread { self.reload_session(sid); }
+        let child_summary = child_summary && (ty != "session.tool.progress" || structural);
         (applied, child_summary)
     }
 
@@ -391,8 +397,21 @@ impl App {
             if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
         }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
-        if ty == "project.updated" && let Some(updated) = opencode_kit::model::parse_project(data) {
-            match self.projects.iter_mut().find(|p| p.id == updated.id && updated.id != "global") {
+        // A fork is a new root (`projectFork`, `packages/core/src/session/projector.ts`, stores no
+        // parent; `parentID` names the source), so it lands like a root `session.created`, through
+        // the Recent reload. This window's own fork lands through `fork::settled` instead.
+        if ty == "session.forked" && !sid.is_empty() && self.session_index(sid).is_none() {
+            let source = data["parentID"].as_str();
+            let own = self.kernel.slots.try_untracked(&crate::fork::FORK).and_then(|f| f.forking_session());
+            if source.is_none() || own != source { self.schedule_recent_reload(); }
+        }
+        if ty == "worktree.resolved" && self.apply_worktree_resolved(data) {
+            done.info = true;
+            done.project = true;
+        }
+        if ty == "project.updated" && let Some(mut updated) = opencode_kit::model::parse_project(data) {
+            crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+            match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
                 Some(p) => *p = updated,
                 None => self.projects.push(updated),
             }
@@ -419,7 +438,6 @@ impl App {
     // project the same run, including its Working age and terminal markers.
     fn start_execution(&mut self, sid: &str, started: i64) -> bool {
         self.stops.active_sync.note_execution(sid, true);
-        crate::rewind::take_back::forget(self, sid);
         let mut changed = false;
         if let Some(idx) = self.session_index(sid) {
             let busy = opencode_kit::model::OptTimestamp::some(started);
@@ -460,7 +478,6 @@ impl App {
             // (packages/client/src/solid/data.ts). Some synthetic messages have no visible notice.
             "session.synthetic" if !sid.is_empty() => {
                 if self.stops.has(sid) { return self.resume_delivery(sid, None, event_ms(data, *self.now_ms)); }
-                crate::rewind::take_back::forget(self, sid);
                 false
             }
             "session.step.started" if !sid.is_empty() && !self.stops.pending(sid)
@@ -472,7 +489,6 @@ impl App {
                 self.stops.active_sync.note_execution(sid, false);
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
                 crate::stop::confirmed(self, sid);
-                crate::rewind::take_back::run_ended(self, sid);
                 if is_shutdown_interrupt(ty, data) { return was; }
                 if let Some(idx) = self.session_index(sid) {
                     let idle = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));
@@ -604,7 +620,7 @@ impl App {
             return false;
         }
         let created = event_ms(data, now);
-        self.sessions.push(opencode_kit::model::SessionInfo {
+        self.push_session(opencode_kit::model::SessionInfo {
             id: opencode_kit::model::SharedStr::new(sid),
             parent: opencode_kit::model::intern_parent(parent),
             project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),

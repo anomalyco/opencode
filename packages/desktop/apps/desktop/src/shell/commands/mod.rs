@@ -36,9 +36,11 @@ pub struct Command {
     /// What its `/slash` argument completes as in the composer (`/cd` lists directories).
     pub complete: Option<opencode_kernel::SlashComplete>,
     pub keys: Option<Bind>,
-    /// A command's default chord when it has no static keymap entry (for example a plugin or
+    /// A command's default first chord when it has no static keymap entry (for example a plugin or
     /// `.keybind(...)` feature command).
     pub chord: Option<rune::Chord>,
+    /// Full default keybind (including all alternatives) when a command has no static keymap entry.
+    pub keybind: Option<rune::Keybind>,
     /// Its Settings › Shortcuts group, when it names one.
     pub section: Option<Section>,
     /// Kept out of the palette; its keys and Settings › Shortcuts still have it.
@@ -107,10 +109,12 @@ impl App {
         let mut all: Vec<(i64, usize, Command)> = self
             .kernel
             .commands
-            .iter_with_chords()
+            .iter_with_keybinds()
             .filter(|(c, _)| !offered || c.is_enabled(self))
-            .map(|(c, chord)| {
+            .map(|(c, kb)| {
                 let keys = c.bind_id.and_then(Bind::by_id);
+                let keybind = if keys.is_some() { None } else { kb.cloned() };
+                let chord = keybind.as_ref().and_then(|k| k.chords().first().copied());
                 (
                     i64::from(c.order),
                     Command {
@@ -120,7 +124,8 @@ impl App {
                         slash: c.slash,
                         complete: c.complete,
                         keys,
-                        chord: if keys.is_some() { None } else { chord },
+                        chord,
+                        keybind,
                         section: c.section.and_then(parse_section),
                         hidden: c.hidden,
                         follows: None,
@@ -300,18 +305,6 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             .describe(opencode_i18n::key!("command.config.reload.description"))
             .slash("reload")
             .when(is_live),
-    );
-    b.add_command(
-        CommandEntry::<App>::from_key(
-            "secret.set",
-            opencode_i18n::key!("command.secret.set"),
-            order::SECRET_SET,
-            |s, tx| crate::session::composer::secrets::open_add(s, "", tx),
-        )
-        .describe(opencode_i18n::key!("command.secret.set.description"))
-        .slash("secret")
-        .slash_words(|s, args, tx| crate::session::composer::secrets::open_from_command(s, args, tx))
-        .when(|s| s.has_composer() && crate::session::meta::flags::env_secrets_for_composer(s)),
     );
     b.add_command(
         CommandEntry::<App>::from_key("session.compact", opencode_i18n::key!("command.session.compact"), order::COMPACT, compact)
