@@ -113,37 +113,62 @@ pub fn parse_transcription_result(v: &Value) -> TranscriptionResult {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn transcription_models_path(directory: Option<&str>) -> String {
+    with_location_query("/api/model?types=transcription", directory)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_transcription_models(res: Result<Value, WireError>) -> Result<Vec<TranscriptionModel>, WireError> {
+    res.map(|v| parse_transcription_models(&v))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn transcription_body(req: &TranscriptionRequest) -> Value {
+    let mut body = json!({
+        "model": {
+            "providerID": req.provider_id,
+            "id": req.model_id,
+        },
+        "audio": {
+            "data": STANDARD.encode(&req.audio_bytes),
+            "mime": req.mime,
+        },
+    });
+    if let Some(lang) = req.language.as_deref().filter(|s| !s.is_empty()) {
+        body["language"] = Value::String(lang.to_owned());
+    }
+    if let Some(prompt) = req.prompt.as_deref().filter(|s| !s.is_empty()) {
+        body["prompt"] = Value::String(prompt.to_owned());
+    }
+    body
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_transcription(res: Result<Value, WireError>) -> Result<TranscriptionResult, WireError> {
+    res.map(|v| parse_transcription_result(&v))
+}
+
 impl Server {
     /// Lists enabled transcription models (`GET /api/model?types=transcription`).
     pub async fn list_transcription_models(&self, directory: Option<&str>) -> Result<Vec<TranscriptionModel>, WireError> {
-        let path = with_location_query("/api/model?types=transcription", directory);
-        self.get(&path).await.map(|v| parse_transcription_models(&v))
+        let path = transcription_models_path(directory);
+        let res = self.get(&path).await;
+        drop(path);
+        finish_transcription_models(res)
     }
 
     /// Transcribes inline audio bytes via `POST /api/experimental/generate/transcription`.
     pub async fn transcribe_audio(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, WireError> {
-        let mut body = json!({
-            "model": {
-                "providerID": req.provider_id,
-                "id": req.model_id,
-            },
-            "audio": {
-                "data": STANDARD.encode(&req.audio_bytes),
-                "mime": req.mime,
-            },
-        });
-        if let Some(lang) = req.language.as_deref().filter(|s| !s.is_empty()) {
-            body["language"] = Value::String(lang.to_owned());
-        }
-        if let Some(prompt) = req.prompt.as_deref().filter(|s| !s.is_empty()) {
-            body["prompt"] = Value::String(prompt.to_owned());
-        }
-        let v = self.write_within(
-            "POST",
-            "/api/experimental/generate/transcription",
-            Some(body),
-            TRANSCRIPTION_TIMEOUT,
-        ).await?;
-        Ok(parse_transcription_result(&v))
+        let body = transcription_body(req);
+        let res = self
+            .write_within(
+                "POST",
+                "/api/experimental/generate/transcription",
+                Some(body),
+                TRANSCRIPTION_TIMEOUT,
+            )
+            .await;
+        finish_transcription(res)
     }
 }

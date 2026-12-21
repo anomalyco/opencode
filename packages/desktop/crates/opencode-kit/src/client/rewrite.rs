@@ -35,27 +35,217 @@ pub struct Replace {
     pub moved: HashMap<String, String>,
 }
 
+struct SuffixPlan<'a> {
+    current: Vec<&'a Value>,
+    ordered: Vec<&'a Value>,
+}
+
+#[cold]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn aborted_error() -> WireError {
+    "aborted".into()
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn session_inbox_path(session: &str) -> String {
+    format!("/api/session/{session}/inbox")
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn recent_messages_path(session: &str) -> String {
+    format!("/api/session/{session}/message?limit=20&order=desc")
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_inbox_items(res: Result<Value, WireError>) -> Result<Vec<Value>, WireError> {
+    res.map(|v| list(&v))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn inbox_has_id(res: Result<Vec<Value>, WireError>, id: &str) -> bool {
+    res.is_ok_and(|items| items.iter().any(|i| i["id"] == id))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn page_has_stub_id(
+    res: Result<(crate::model::WireMessagePage, super::ReadTiming), WireError>,
+    id: &str,
+) -> bool {
+    res.is_ok_and(|(p, _)| p.stubs.iter().any(|s| s.id == id))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn prepare_admit(session: &str, id: &str, body: &Value) -> (String, Value) {
+    let mut payload = body.clone();
+    payload["id"] = id.into();
+    (format!("/api/session/{session}/prompt"), payload)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_unit(res: Result<Value, WireError>) -> Result<(), WireError> {
+    res.map(|_| ())
+}
+
+fn is_queued_user(item: &Value) -> bool {
+    item["type"] == "user" && item["delivery"] == "queue"
+}
+
+fn has_queued_control(pending: &[Value]) -> bool {
+    pending.iter().any(|i| i["delivery"] == "queue" && i["type"] != "user")
+}
+
+fn queued_user_items(pending: &[Value]) -> Vec<&Value> {
+    pending.iter().filter(|i| is_queued_user(i)).collect()
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn plan_rewrite_queue<'a>(
+    pending: &'a [Value],
+    order: Option<&[String]>,
+    replace: Option<&Replace>,
+    abort: &AtomicBool,
+) -> Result<Option<SuffixPlan<'a>>, WireError> {
+    if abort.load(Ordering::SeqCst) {
+        return Err(aborted_error());
+    }
+    if has_queued_control(pending) {
+        return Err("Queued control items block reordering".into());
+    }
+    let mut current = queued_user_items(pending);
+    let mut ordered: Vec<&'a Value> = match order {
+        Some(ids) => ids.iter().filter_map(|id| current.iter().find(|i| i["id"] == id.as_str()).copied()).collect(),
+        None => current.clone(),
+    };
+    let original = replace.map(|r| r.original.as_str());
+    // An edited prompt delivered meanwhile is no longer queued; fail so the edit draft stays.
+    if ordered.len() != current.len() || original.is_some_and(|o| !current.iter().any(|i| i["id"] == o)) {
+        return Err("Queued prompts changed before reordering".into());
+    }
+    let Some(changed) = ordered.iter().enumerate().position(|(k, i)| i["id"] != current[k]["id"] || original.is_some_and(|o| i["id"] == o)) else {
+        return Ok(None);
+    };
+    Ok(Some(SuffixPlan { current: current.split_off(changed), ordered: ordered.split_off(changed) }))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn plan_restore_order(pending: &[Value], id: &str, at: usize) -> Option<Vec<String>> {
+    let mut order: Vec<String> = pending
+        .iter()
+        .filter(|i| is_queued_user(i))
+        .filter_map(|i| i["id"].as_str().map(str::to_owned))
+        .collect();
+    // Delivered already, or already where it was.
+    let now = order.iter().position(|q| q == id)?;
+    if at >= now {
+        return None;
+    }
+    let restored = order.remove(now);
+    order.insert(at, restored);
+    Some(order)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn plan_rewrite_queue_first<'a>(
+    pending: &'a [Value],
+    id: &str,
+    after: &[String],
+    abort: &AtomicBool,
+) -> Result<Option<SuffixPlan<'a>>, WireError> {
+    if abort.load(Ordering::SeqCst) {
+        return Err(aborted_error());
+    }
+    if has_queued_control(pending) {
+        return Err("Queued control items block reordering".into());
+    }
+    let mut current = queued_user_items(pending);
+    let Some(pos) = current.iter().position(|i| i["id"] == id) else {
+        // Already delivered or cancelled on the server: nothing left to reorder.
+        return Ok(None);
+    };
+    let insert_at = current
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|&(k, i)| k != pos && after.iter().any(|a| i["id"] == a.as_str()))
+        .map_or(0, |(k, _)| if k < pos { k + 1 } else { k });
+    if insert_at == pos {
+        return Ok(None);
+    }
+    let mut ordered = current.clone();
+    let target = ordered.remove(pos);
+    ordered.insert(insert_at, target);
+    let Some(changed) = ordered.iter().enumerate().position(|(k, i)| i["id"] != current[k]["id"]) else {
+        return Ok(None);
+    };
+    Ok(Some(SuffixPlan { current: current.split_off(changed), ordered: ordered.split_off(changed) }))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn build_moved_pairs(ordered: &[&Value], replace: Option<&Replace>) -> Vec<(String, String)> {
+    ordered
+        .iter()
+        .map(|i| {
+            let id = id_of(i);
+            let next = replace.and_then(|r| r.moved.get(&id).cloned()).unwrap_or_else(message_id);
+            (id, next)
+        })
+        .collect()
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn suffix_admission(item: &Value, old: &str, replace: Option<&Replace>) -> Value {
+    match replace.filter(|r| r.original == old) {
+        Some(r) => with_delivery(&r.admission, "queue"),
+        None => copy(&item["payload"]),
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn suffix_cancel_ids(current: &[&Value], reverse: bool) -> Vec<String> {
+    if reverse {
+        current.iter().rev().copied().map(id_of).collect()
+    } else {
+        current.iter().copied().map(id_of).collect()
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn validate_steer_edit(pending: &[Value], original: &str, abort: &AtomicBool) -> Result<(), WireError> {
+    if !pending.iter().any(|i| i["id"] == original && is_queued_user(i)) {
+        return Err("Queued prompt was delivered before the edit".into());
+    }
+    if abort.load(Ordering::SeqCst) {
+        return Err(aborted_error());
+    }
+    Ok(())
+}
+
 impl Server {
     /// The session's inbox as the server lists it now, raw.
     pub async fn inbox_items(&self, session: &str) -> Result<Vec<Value>, WireError> {
-        self.read_media_refs(&format!("/api/session/{session}/inbox")).await.map(|v| list(&v))
+        let path = session_inbox_path(session);
+        let res = self.read_media_refs(&path).await;
+        drop(path);
+        finish_inbox_items(res)
     }
 
     /// Whether the server holds prompt `id`: in the inbox, or delivered among the newest messages.
     async fn holds_prompt(&self, session: &str, id: &str) -> bool {
-        if self.inbox_items(session).await.is_ok_and(|items| items.iter().any(|i| i["id"] == id)) {
+        if inbox_has_id(self.inbox_items(session).await, id) {
             return true;
         }
-        self.read_message_page(&format!("/api/session/{session}/message?limit=20&order=desc"), true, false)
-            .await
-            .is_ok_and(|(p, _)| p.stubs.iter().any(|s| s.id == id))
+        let path = recent_messages_path(session);
+        let page = self.read_message_page(&path, true, false).await;
+        drop(path);
+        page_has_stub_id(page, id)
     }
 
     /// Admits `body` under `id` (`data.session.prompt`).
     async fn admit(&self, session: &str, id: &str, body: &Value) -> Result<(), WireError> {
-        let mut body = body.clone();
-        body["id"] = id.into();
-        self.write("POST", &format!("/api/session/{session}/prompt"), Some(body)).await.map(|_| ())
+        let (path, payload) = prepare_admit(session, id, body);
+        let res = self.write("POST", &path, Some(payload)).await;
+        drop(path);
+        finish_unit(res)
     }
 
     /// Re-admits the session's queued prompts from the first that moves, in `order` (the server's
@@ -70,31 +260,14 @@ impl Server {
         abort: &AtomicBool,
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), WireError> {
-        let aborted = || abort.load(Ordering::SeqCst);
-        if aborted() {
-            return Err("aborted".into());
+        if abort.load(Ordering::SeqCst) {
+            return Err(aborted_error());
         }
         let pending = self.inbox_items(session).await?;
-        if aborted() {
-            return Err("aborted".into());
-        }
-        if pending.iter().any(|i| i["delivery"] == "queue" && i["type"] != "user") {
-            return Err("Queued control items block reordering".into());
-        }
-        let current: Vec<&Value> = pending.iter().filter(|i| i["type"] == "user" && i["delivery"] == "queue").collect();
-        let ordered: Vec<&Value> = match order {
-            Some(ids) => ids.iter().filter_map(|id| current.iter().find(|i| i["id"] == id.as_str()).copied()).collect(),
-            None => current.clone(),
-        };
-        let original = replace.map(|r| r.original.as_str());
-        // An edited prompt delivered meanwhile is no longer queued; fail so the edit draft stays.
-        if ordered.len() != current.len() || original.is_some_and(|o| !current.iter().any(|i| i["id"] == o)) {
-            return Err("Queued prompts changed before reordering".into());
-        }
-        let Some(changed) = ordered.iter().enumerate().position(|(k, i)| i["id"] != current[k]["id"] || original.is_some_and(|o| i["id"] == o)) else {
+        let Some(plan) = plan_rewrite_queue(&pending, order, replace, abort)? else {
             return Ok(());
         };
-        self.rewrite_suffix(session, &current, &ordered, changed, replace, abort, progress).await
+        self.rewrite_suffix(session, &plan, replace, abort, progress).await
     }
 
     /// Puts a removed prompt back (the "Removed from queue" toast's Undo): `body` admitted under
@@ -123,16 +296,10 @@ impl Server {
             return Ok(());
         }
         let pending = self.inbox_items(session).await?;
-        let queued: Vec<String> =
-            pending.iter().filter(|i| i["type"] == "user" && i["delivery"] == "queue").filter_map(|i| i["id"].as_str().map(str::to_owned)).collect();
-        // Delivered already, or already where it was.
-        let Some(now) = queued.iter().position(|q| q == id) else { return Ok(()) };
-        if at >= now {
+        let Some(order) = plan_restore_order(&pending, id, at) else {
             return Ok(());
-        }
-        let mut order = queued;
-        let restored = order.remove(now);
-        order.insert(at, restored);
+        };
+        drop(pending);
         // In and kept even if the move fails: last in the queue beats lost.
         self.rewrite_queue(session, Some(&order), None, &AtomicBool::new(false), progress).await.or(Ok(()))
     }
@@ -149,36 +316,13 @@ impl Server {
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), WireError> {
         if abort.load(Ordering::SeqCst) {
-            return Err("aborted".into());
+            return Err(aborted_error());
         }
         let pending = self.inbox_items(session).await?;
-        if abort.load(Ordering::SeqCst) {
-            return Err("aborted".into());
-        }
-        if pending.iter().any(|i| i["delivery"] == "queue" && i["type"] != "user") {
-            return Err("Queued control items block reordering".into());
-        }
-        let current: Vec<&Value> = pending.iter().filter(|i| i["type"] == "user" && i["delivery"] == "queue").collect();
-        let Some(pos) = current.iter().position(|i| i["id"] == id) else {
-            // Already delivered or cancelled on the server: nothing left to reorder.
+        let Some(plan) = plan_rewrite_queue_first(&pending, id, after, abort)? else {
             return Ok(());
         };
-        let insert_at = current
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|&(k, i)| k != pos && after.iter().any(|a| i["id"] == a.as_str()))
-            .map_or(0, |(k, _)| if k < pos { k + 1 } else { k });
-        if insert_at == pos {
-            return Ok(());
-        }
-        let mut ordered = current.clone();
-        let target = ordered.remove(pos);
-        ordered.insert(insert_at, target);
-        let Some(changed) = ordered.iter().enumerate().position(|(k, i)| i["id"] != current[k]["id"]) else {
-            return Ok(());
-        };
-        self.rewrite_suffix(session, &current, &ordered, changed, None, abort, progress).await
+        self.rewrite_suffix(session, &plan, None, abort, progress).await
     }
 
     async fn withdraw_replacements(
@@ -197,44 +341,34 @@ impl Server {
     async fn rewrite_suffix(
         &self,
         session: &str,
-        current: &[&Value],
-        ordered: &[&Value],
-        changed: usize,
+        plan: &SuffixPlan<'_>,
         replace: Option<&Replace>,
         abort: &AtomicBool,
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), WireError> {
-        let aborted = || abort.load(Ordering::SeqCst);
-        let moved: Vec<(String, String)> = ordered[changed..]
-            .iter()
-            .map(|i| {
-                let id = id_of(i);
-                let next = replace.and_then(|r| r.moved.get(&id).cloned()).unwrap_or_else(message_id);
-                (id, next)
-            })
-            .collect();
+        let moved = build_moved_pairs(&plan.ordered, replace);
         progress(Progress::Moved(moved.clone()));
         let mut replacements: Vec<String> = Vec::new();
-        for (item, (old, id)) in ordered[changed..].iter().zip(&moved) {
-            let admission = match replace.filter(|r| r.original == *old) {
-                Some(r) => with_delivery(&r.admission, "queue"),
-                None => copy(&item["payload"]),
-            };
+        for (item, (old, id)) in plan.ordered.iter().zip(&moved) {
+            let admission = suffix_admission(item, old, replace);
             // A rewrite stopped by its bound withdraws what it sent, as a failed one does.
-            if aborted() {
+            if abort.load(Ordering::SeqCst) {
+                drop(admission);
                 self.withdraw_replacements(session, &replacements, progress).await;
-                return Err("aborted".into());
+                return Err(aborted_error());
             }
             // Recorded before sending: the server can admit a prompt whose response then fails.
             replacements.push(id.clone());
-            if let Err(e) = self.admit(session, id, &admission).await {
+            let res = self.admit(session, id, &admission).await;
+            drop(admission);
+            if let Err(e) = res {
                 self.withdraw_replacements(session, &replacements, progress).await;
                 return Err(e);
             }
         }
-        if aborted() {
+        if abort.load(Ordering::SeqCst) {
             self.withdraw_replacements(session, &replacements, progress).await;
-            return Err("aborted".into());
+            return Err(aborted_error());
         }
         // Every copy is in, so the originals must go, however long that takes, or the queue
         // holds both.
@@ -242,20 +376,14 @@ impl Server {
         if replace.is_some() {
             progress(Progress::Admitted);
         }
+        drop(replacements);
+        drop(moved);
         // An edit cancels last first: the strip shows each original until it goes, so its copies
         // never show out of order.
-        if replace.is_some() {
-            for item in current[changed..].iter().rev() {
-                let id = id_of(item);
-                self.cancel_inbox(session, &id).await?;
-                progress(Progress::Hidden(id));
-            }
-        } else {
-            for item in &current[changed..] {
-                let id = id_of(item);
-                self.cancel_inbox(session, &id).await?;
-                progress(Progress::Hidden(id));
-            }
+        let cancel_ids = suffix_cancel_ids(&plan.current, replace.is_some());
+        for id in cancel_ids {
+            self.cancel_inbox(session, &id).await?;
+            progress(Progress::Hidden(id));
         }
         Ok(())
     }
@@ -264,21 +392,20 @@ impl Server {
     /// original the server delivered meanwhile keeps the edit draft instead of sending twice.
     pub async fn steer_edit(&self, session: &str, original: &str, id: &str, admission: &Value, abort: &AtomicBool, progress: &mut (dyn FnMut(Progress) + Send)) -> Result<(), WireError> {
         if abort.load(Ordering::SeqCst) {
-            return Err("aborted".into());
+            return Err(aborted_error());
         }
         let pending = self.inbox_items(session).await?;
-        if !pending.iter().any(|i| i["id"] == original && i["type"] == "user" && i["delivery"] == "queue") {
-            return Err("Queued prompt was delivered before the edit".into());
-        }
-        if abort.load(Ordering::SeqCst) {
-            return Err("aborted".into());
-        }
+        validate_steer_edit(&pending, original, abort)?;
         // A steered replacement can be delivered before a withdrawal reaches it, so the bound
         // waits for the admission and the edit returns only if it really did not go out.
         progress(Progress::Committed);
+        drop(pending);
         // An answer can be lost after the server admitted the steer: its receipt decides, so the
         // edit never both goes out and comes back to the composer.
-        if let Err(e) = self.admit(session, id, &with_delivery(admission, "steer")).await
+        let body = with_delivery(admission, "steer");
+        let admitted = self.admit(session, id, &body).await;
+        drop(body);
+        if let Err(e) = admitted
             && !self.holds_prompt(session, id).await
         {
             return Err(e);
@@ -300,6 +427,7 @@ fn id_of(item: &Value) -> String {
 /// Applies `delivery` (`"queue"` or `"steer"`) to an admission body
 /// (`packages/app/src/session/composer/queue.ts:288-295, 308`): only `"queue"` sets `resume: false`;
 /// `"steer"` omits `resume`.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn with_delivery(admission: &Value, delivery: &str) -> Value {
     let mut body = admission.clone();
     body["delivery"] = delivery.into();
