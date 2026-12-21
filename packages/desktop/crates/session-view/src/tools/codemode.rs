@@ -9,7 +9,7 @@
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
 use opencode_kit::model::ToolStatus;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
@@ -397,13 +397,9 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
                 };
-                pills = pills.child(micro_badge(
-                    p,
-                    format!("pill-{idx}"),
-                    whisper_tint(p),
-                    p.border,
-                    text(s).font(CHIP_FONT).color(p.text),
-                ));
+                // `micro_badge` takes `impl Into<String>`; pass `""` and apply `El::key` inline.
+                let badge = micro_badge(p, "", whisper_tint(p), p.border, text(s).font(CHIP_FONT).color(p.text));
+                pills = pills.child(with_u64_key("pill-", idx as u64, |key| badge.key(key)));
             }
             pills
         } else if v.is_array() || v.is_object() {
@@ -425,7 +421,7 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
                 .radius(4.0)
                 .fill(p.bg_base)
                 .clip_soft(0.0)
-                .child(crate::scroller::scroller(format!("json-{k}")).hidden(vp, inner))
+                .child(with_prefixed_key("json-", k.as_str(), |key| crate::scroller::scroller(key).hidden(vp, inner)))
                 .child(
                     el().key("border")
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
