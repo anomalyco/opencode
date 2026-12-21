@@ -541,7 +541,7 @@ impl Driver {
             DriverState::CancelPending => ("idle", None, "cancelPending"),
             DriverState::Dirty | DriverState::Settled { .. } => ("idle", None, "synced"),
             #[cfg(target_arch = "wasm32")]
-            DriverState::AwaitingSplit { .. } => ("idle", None, "synced"),
+            DriverState::AwaitingSplit { .. } => ("awaitingSplit", None, "synced"),
         };
         let mut cooling_tracked_count = 0u64;
         let mut cooling_cooled_count = 0u64;
