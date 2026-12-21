@@ -164,7 +164,10 @@ fn preset_row_inner(
         p.icon_faint
     };
     let star_btn = (hooks.wire_star)(
+        // Hidden from assistive tech: a button can't live inside a listbox option, and Mod+F
+        // toggles the favorite from the keyboard.
         el().key("preset-star")
+            .a11y_hidden()
             .role("button")
             .label_static(fav_label)
             .help(fav_label)

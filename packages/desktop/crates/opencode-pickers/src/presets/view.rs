@@ -15,7 +15,7 @@ use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model, cur
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
 use crate::{Kind, PickerHost, menu};
 
-const MENU_W: f32 = 415.0;
+const MENU_W: f32 = 415.0; // dialog-size: ok (a popover's width, not a modal dialog)
 const LIST_MAX_H: f32 = 358.0;
 
 const BUTTON: TextStyle = UI.lh(20.0);
@@ -143,11 +143,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     }
     let button = crate::chrome::ghost_with(p, Kind::Model.key(), words, chevron, open);
     let mut button = crate::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
-        .has_popup(if s.picker_uses_drawer(Kind::Model) {
-            rune::HasPopup::Dialog
-        } else {
-            rune::HasPopup::Menu
-        })
+        .has_popup(rune::HasPopup::Dialog)
         .expanded(open)
         .motion(Spring::NONE)
         .preserve_focus_on_press(true);
@@ -369,7 +365,8 @@ fn layer_inner(
         .wire_surface(
             col()
                 .key("model-presets")
-                .role("menu")
+                // A search field, a listbox and tuning buttons: a non-modal dialog, not a menu.
+                .role("dialog")
                 .label_static(opencode_i18n::t!("model.presets.label"))
                 .w(menu_w)
                 .radius(8.0)

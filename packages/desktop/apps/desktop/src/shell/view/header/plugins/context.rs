@@ -211,6 +211,12 @@ pub(super) fn context_button(
             let metric_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
             // Light-mode `faint` drops to ~3.1:1 on white; lift metric digits to `muted` (`ui_nodes.rs:311`).
             let faint_digit = if !p.dark { p.muted } else { p.faint };
+            let tokens_text = usage.reading.total().map(|total| {
+                format_number(total as f64, &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() })
+            });
+            // A button's name is all a screen reader gets of it, so it carries the figures it shows.
+            let shown = tokens_text.as_deref().unwrap_or("\u{2014}");
+            let name = if usage.show_cost { format!("{label} ({shown} \u{00b7} {cost_text})") } else { format!("{label} ({shown})") };
 
             let mut btn = row()
                 .key(btn_key)
@@ -222,17 +228,13 @@ pub(super) fn context_button(
                 .radius(6.0)
                 .hover(p.hover)
                 .press(p.pressed)
-                .label(label.as_ref())
+                .label(name)
                 .help(label.as_ref())
                 .on_press(toggle_context_panel)
                 .child(circle);
 
-            let tokens_el = match usage.reading.total() {
-                Some(total) => {
-                    let tokens_text = format_number(
-                        total as f64,
-                        &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() },
-                    );
+            let tokens_el = match (usage.reading.total(), tokens_text) {
+                (Some(total), Some(tokens_text)) => {
                     odometer_end(
                         scoped(scope, &format!("header-ctx-{sid}")),
                         tokens_text,
@@ -241,7 +243,7 @@ pub(super) fn context_button(
                         faint_digit,
                     )
                 }
-                None => text("\u{2014}")
+                _ => text("\u{2014}")
                     .key(scoped(scope, &format!("header-ctx-unmeasured-{sid}")))
                     .font(metric_font)
                     .color(faint_digit),
