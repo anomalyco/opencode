@@ -41,7 +41,7 @@ use self::machine::{ClockSample, PageEvent};
 use super::sse::FrameAccumulator;
 use super::worker::{CONNECT_TIMEOUT, StreamEffect, StreamEvent, StreamState, stream_step};
 use super::{Incoming, Server};
-use crate::async_task::spawn_async;
+use crate::async_task::{BoxFuture, spawn_async};
 use crate::servers::probe::{
     PROBE_RETRIES, PROBE_RETRY_DELAY, ProbeResult, ServerInfo, clear_intercepted, note_intercepted,
 };
@@ -98,7 +98,6 @@ fn notify_page_auth_confirmed(base: &str, auth: Option<&str>) {
     };
     let _ = cb.call2(&window, &JsValue::from_str(base), &JsValue::from_str(auth));
 }
-
 
 /// The event stream, reopened with backoff after each drop, until `inbox` closes: a task on the
 /// page's event loop that waits on the network, never on the main thread.
@@ -429,43 +428,28 @@ const INFO_CACHE_TTL: Duration = Duration::from_millis(750);
 const INFO_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct InfoKey {
-    base: String,
-    auth: Option<String>,
-}
+struct InfoKey { base: String, auth: Option<String> }
 
 impl InfoKey {
-    fn of(server: &Server) -> Self {
-        Self { base: server.base.trim_end_matches('/').to_owned(), auth: server.auth.clone() }
-    }
+    fn of(server: &Server) -> Self { Self { base: server.base.trim_end_matches('/').to_owned(), auth: server.auth.clone() } }
 }
+
+type InfoOutcome = Rc<RefCell<Option<(ProbeResult, Option<u32>)>>>;
+type ProbeFreshOutcome = (ProbeResult, Option<u32>, bool);
 
 /// Explicit single-flight + 750 ms cache state for one server's `/api/info` probe.
 enum InfoSlot {
-    InFlight {
-        done: js_sys::Promise,
-        outcome: Rc<RefCell<Option<(ProbeResult, Option<u32>)>>>,
-    },
-    Cached {
-        result: ProbeResult,
-        pid: Option<u32>,
-        expires_at: Instant,
-    },
+    InFlight { done: js_sys::Promise, outcome: InfoOutcome },
+    Cached { result: ProbeResult, pid: Option<u32>, expires_at: Instant },
 }
 
-enum InfoAttempt {
-    Settled(ProbeResult, Option<u32>),
-    TransportError,
-}
+enum InfoAttempt { Settled(ProbeResult, Option<u32>), TransportError }
 
 thread_local! {
     static INFO_CACHE: RefCell<HashMap<InfoKey, InfoSlot>> = RefCell::new(HashMap::new());
 }
 
-struct ClearAbort {
-    signal: web_sys::AbortSignal,
-    cb: Option<Closure<dyn FnMut()>>,
-}
+struct ClearAbort { signal: web_sys::AbortSignal, cb: Option<Closure<dyn FnMut()>> }
 
 impl Drop for ClearAbort {
     fn drop(&mut self) {
@@ -485,31 +469,15 @@ pub enum ProbePolicy {
     Fresh,
 }
 
-type InfoOutcome = Rc<RefCell<Option<(ProbeResult, Option<u32>)>>>;
-
-enum InfoLookup {
-    Hit(ProbeResult, Option<u32>),
-    Wait(js_sys::Promise, InfoOutcome),
-}
+enum InfoLookup { Hit(ProbeResult, Option<u32>), Wait(js_sys::Promise, InfoOutcome) }
 
 #[inline(never)]
-fn finish_info_probe(
-    key: InfoKey,
-    outcome: &InfoOutcome,
-    result: ProbeResult,
-    pid: Option<u32>,
-    resolve: Option<js_sys::Function>,
-) {
+fn finish_info_probe(key: InfoKey, outcome: &InfoOutcome, result: ProbeResult, pid: Option<u32>, resolve: Option<js_sys::Function>) {
     *outcome.borrow_mut() = Some((result.clone(), pid));
     INFO_CACHE.with(|cache| {
-        cache.borrow_mut().insert(
-            key,
-            InfoSlot::Cached { result, pid, expires_at: Instant::now() + INFO_CACHE_TTL },
-        );
+        cache.borrow_mut().insert(key, InfoSlot::Cached { result, pid, expires_at: Instant::now() + INFO_CACHE_TTL });
     });
-    if let Some(resolve) = resolve {
-        resolve.call0(&JsValue::NULL).ok();
-    }
+    if let Some(resolve) = resolve { resolve.call0(&JsValue::NULL).ok(); }
 }
 
 #[inline(never)]
@@ -539,9 +507,7 @@ fn lookup_or_start_info_probe(server: &Server, timeout: Duration, policy: ProbeP
         }
         let outcome: InfoOutcome = Rc::new(RefCell::new(None));
         let mut resolve_fn: Option<js_sys::Function> = None;
-        let done = js_sys::Promise::new(&mut |resolve, _| {
-            resolve_fn = Some(resolve);
-        });
+        let done = js_sys::Promise::new(&mut |resolve, _| { resolve_fn = Some(resolve); });
         map.insert(key.clone(), InfoSlot::InFlight { done: done.clone(), outcome: Rc::clone(&outcome) });
         Ok((done, outcome, server.clone(), key, timeout.max(INFO_FETCH_TIMEOUT), resolve_fn))
     });
@@ -565,19 +531,31 @@ pub async fn probe_info_fresh(
     policy: ProbePolicy,
     caller_abort: Option<&web_sys::AbortController>,
 ) -> (ProbeResult, Option<u32>, bool) {
-    if caller_abort.is_some_and(|a| a.signal().aborted()) {
-        return (ProbeResult::Unreachable, None, false);
-    }
-    match lookup_or_start_info_probe(server, timeout, policy) {
-        InfoLookup::Hit(result, pid) => (result, pid, false),
-        InfoLookup::Wait(done, outcome) => {
-            if wait_probe_promise(done, timeout, caller_abort).await {
-                outcome.borrow().clone().map_or((ProbeResult::Unreachable, None, false), |(r, p)| (r, p, true))
-            } else {
-                (ProbeResult::Unreachable, None, false)
+    probe_info_fresh_boxed(server, timeout, policy, caller_abort).await
+}
+
+#[inline(never)]
+fn probe_info_fresh_boxed<'a>(
+    server: &'a Server,
+    timeout: Duration,
+    policy: ProbePolicy,
+    caller_abort: Option<&'a web_sys::AbortController>,
+) -> BoxFuture<'a, ProbeFreshOutcome> {
+    Box::pin(async move {
+        if caller_abort.is_some_and(|a| a.signal().aborted()) {
+            return (ProbeResult::Unreachable, None, false);
+        }
+        match lookup_or_start_info_probe(server, timeout, policy) {
+            InfoLookup::Hit(result, pid) => (result, pid, false),
+            InfoLookup::Wait(done, outcome) => {
+                if wait_probe_promise(done, timeout, caller_abort).await {
+                    outcome.borrow().clone().map_or((ProbeResult::Unreachable, None, false), |(r, p)| (r, p, true))
+                } else {
+                    (ProbeResult::Unreachable, None, false)
+                }
             }
         }
-    }
+    })
 }
 
 /// Single-flight + 750 ms cached `GET /api/info` probe shared by `lifecycle.rs` resume probes and
@@ -589,7 +567,7 @@ pub async fn probe_info_cached(
     policy: ProbePolicy,
     caller_abort: Option<&web_sys::AbortController>,
 ) -> (ProbeResult, Option<u32>) {
-    let (result, pid, _) = probe_info_fresh(server, timeout, policy, caller_abort).await;
+    let (result, pid, _) = probe_info_fresh_boxed(server, timeout, policy, caller_abort).await;
     (result, pid)
 }
 
@@ -597,11 +575,7 @@ pub(super) async fn probe_info_ok(server: &Server, timeout: Duration, policy: Pr
     matches!(probe_info_cached(server, timeout, policy, Some(abort)).await.0, ProbeResult::Healthy { .. })
 }
 
-async fn wait_probe_promise(
-    done: js_sys::Promise,
-    timeout: Duration,
-    caller_abort: Option<&web_sys::AbortController>,
-) -> bool {
+async fn wait_probe_promise(done: js_sys::Promise, timeout: Duration, caller_abort: Option<&web_sys::AbortController>) -> bool {
     if caller_abort.is_some_and(|a| a.signal().aborted()) {
         return false;
     }
@@ -626,9 +600,7 @@ async fn wait_probe_promise(
                 resolve.call1(&JsValue::NULL, &JsValue::from_str("abort")).ok();
                 return;
             }
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                resolve.call1(&JsValue::NULL, &JsValue::from_str("abort")).ok();
-            });
+            let cb = Closure::<dyn FnMut()>::new(move || { resolve.call1(&JsValue::NULL, &JsValue::from_str("abort")).ok(); });
             signal.add_event_listener_with_callback("abort", cb.as_ref().unchecked_ref()).ok();
             cb_slot = Some(cb);
         });
