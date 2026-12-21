@@ -11,6 +11,7 @@ use std::sync::Arc;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use super::lenient::{Atom, KeyStr, drain_seq, lenient_arms, map_visitor, seq_visitor};
+use crate::json::lenient::{StrictIgnored, StrictLenientStr, strict_map};
 use crate::model::intern::intern_model_parts_opt;
 use crate::model::{
     BrowserGrant, InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SessionCold,
@@ -68,6 +69,21 @@ map_visitor!('de, WireRevert, WireRevert(None), |map| {
         }
     }
     Ok(WireRevert(message_id))
+});
+
+#[derive(Default)]
+struct WireFork(OptParentId);
+
+strict_map!('de, WireFork, WireFork(OptParentId::NONE), |map| {
+    let mut session_id = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "sessionID" {
+            session_id = map.next_value::<StrictLenientStr<'de>>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(WireFork(intern_parent_opt(session_id.as_deref().filter(|s| !s.is_empty()))))
 });
 
 #[derive(Default)]
@@ -267,7 +283,7 @@ impl SessionFields {
                 self.revert = map.next_value::<WireRevert>()?.0;
             }
             "fork" => {
-                self.fork_source = super::parse_fork_source(&map.next_value::<serde_json::Value>()?);
+                self.fork_source = map.next_value::<WireFork>()?.0;
             }
             "metadata" => {
                 map.next_value::<IgnoredAny>()?;
