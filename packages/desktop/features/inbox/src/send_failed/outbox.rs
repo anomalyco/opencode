@@ -5,13 +5,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Duration;
 
 use opencode_kit::client::Write;
 use opencode_kit::model::{Delivery, InboxItem, Message, Transcript};
 use opencode_ui::prompt_history::Entry;
 
 mod restore;
+mod wake;
 
 use self::restore::{edit_in_composer, matches_restored};
 pub(super) use self::restore::restore_rejection;
@@ -557,36 +557,22 @@ pub(super) fn defer_outbox(host: &mut dyn SendFailedHost) {
 /// Each frame: marks slow sends past [`super::SLOW_SEND`], pumps the outbox when backoff allows,
 /// and arms the next wakeup timer.
 pub fn tick_outbox(host: &mut dyn SendFailedHost, tx: &mut rune::Tx) -> bool {
-    // A prompt sending past `SLOW_SEND` says so whether or not the link is up: a server that
-    // took the POST and holds it is the case it's for.
     let now = host.clock();
-    // Most polls change nothing: asked first, they leave the outbox unwritten, so the regions
-    // that read it (the timeline's footers) keep.
-    let (mut changed, slow_at) = if host.unsent_untracked().slow_writes(now) {
+    let slow_writes = host.unsent_untracked().slow_writes(now);
+    let (mut changed, mut slow_at) = if slow_writes {
         host.unsent_mut().tell_slow(now)
     } else {
         host.unsent_untracked().slow_next()
     };
-    if let Some(at) = slow_at {
-        tx.wake_at(at);
-    }
-    if !host.unsent().waiting_for_link() {
+    let waiting = host.unsent().waiting_for_link();
+    let was_active = slow_writes || slow_at.is_some() || waiting;
+    if !waiting {
         release_lease_if_idle(host);
-        return changed;
-    }
-    let due = match host.unsent().retry {
-        Retry::Ready => now,
-        Retry::Backoff { until, .. } => until,
-    };
-    if now >= due {
-        changed |= pump_outbox(host);
+    } else if now >= match host.unsent().retry { Retry::Ready => now, Retry::Backoff { until, .. } => until } {
+        if pump_outbox(host) { changed = true; slow_at = host.unsent_untracked().slow_next().1; }
         defer_outbox(host);
     }
-    let next = match host.unsent().retry {
-        Retry::Ready => host.clock(),
-        Retry::Backoff { until, .. } => until,
-    };
-    tx.wake_after(Duration::from_secs_f64((next - host.clock()).max(0.01)));
+    wake::sync(host, now, slow_at, waiting, was_active, tx);
     changed
 }
 
