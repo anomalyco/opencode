@@ -364,7 +364,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         root
     };
     let zoomed = if root_document_active(s) {
-        let doc = el().key("app-document").role("root_web_area").label_static(opencode_i18n::t!("desktop.menu.app")).w_full().h_full().child(inner);
+        let doc = if crate::servers::connect_screen::should_show(s) { el().key("app-document").w_full().h_full().child(inner) } else { inner }.role("root_web_area").label_static(opencode_i18n::t!("desktop.menu.app"));
         el().key("zoomed").role("pane").w_full().h_full().child(doc)
     } else { el().key("zoomed").w_full().h_full().child(inner) };
     root
@@ -597,7 +597,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
-    let root = row().key("window").role("window").w_full().h_full();
+    let root = if root_document_active(s) { row().key("window") } else { row().key("window").role("window") }.w_full().h_full();
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer
