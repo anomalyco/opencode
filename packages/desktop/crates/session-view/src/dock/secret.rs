@@ -15,6 +15,15 @@ use super::{DockHost, Variant, button, face_transition, ops};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod split_bridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::{
+    SecretFormsLoadState, has_deferred, has_request, install_split_hooks, register_host,
+    set_load_state, take_deferred, take_requests,
+};
+
 const NAME: TextStyle = TextStyle::new(12.0, 560.0).mono().lh(16.0);
 const REASON: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 const SCOPE: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0);
@@ -496,7 +505,15 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
 }
 
 /// The subagent secret dock's face in the composer slot (`SessionSecretDock`).
-pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> { split_bridge::face(s, p) }
+
+/// The subagent secret dock's face in the composer slot (`SessionSecretDock`).
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> { face_impl(s, p) }
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn face_impl<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let req = asking(s)?;
     let bound = super::BoundRequest::capture(s, &req.form_id, &req.session_id);
     s.dock().set_rendered(Some(super::RenderedDock { kind: super::DockKind::Secret, bound: std::rc::Rc::clone(&bound) }));
