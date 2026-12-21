@@ -18,6 +18,7 @@ const INSTRUCTIONS =
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     const Sessions = ctx.GetService("Sessions");
+    const Servers = ctx.GetService("Servers");
     const Tabs = ctx.GetService("Tabs");
     const Server = ctx.GetService("Server");
     const Layout = ctx.GetService("Layout");
@@ -114,6 +115,24 @@ module.exports = plugin.defineWindow((ctx) => {
         return "";
     }
 
+    function resolveServer(sid, initial) {
+        let serverId = initial || "";
+        let tabs = null;
+        if (!serverId) {
+            const current = Sessions.Routed();
+            if (current && current.id === sid && current.serverId) {
+                serverId = current.serverId;
+            } else {
+                tabs = Tabs.List();
+                serverId = activeTabServer(tabs);
+            }
+        }
+        if (!serverId) {
+            serverId = Servers.Current() || "";
+        }
+        return [serverId, tabs];
+    }
+
     // Anchors a side question to the open tab's root session when asked inside a subagent so the
     // shared side strip keeps listing it across parent/subagent navigation. Falls back to
     // `Tabs.List()` when an open root tab or intermediate ancestor is not yet loaded in `Sessions`.
@@ -121,17 +140,15 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!sid) {
             return sid;
         }
-        let resolvedServer = serverId || "";
-        let tabs = null;
+        let [resolvedServer, tabs] = resolveServer(sid, serverId);
         if (!resolvedServer) {
-            tabs = Tabs.List();
-            resolvedServer = activeTabServer(tabs);
+            return sid;
         }
         const open = Object.create(null);
         const list = Sessions.Open();
         if (Array.isArray(list)) {
             for (const s of list) {
-                if (s && s.id && (!resolvedServer || !s.serverId || s.serverId === resolvedServer)) {
+                if (s && s.id && s.serverId === resolvedServer) {
                     open[s.id] = true;
                 }
             }
@@ -161,7 +178,7 @@ module.exports = plugin.defineWindow((ctx) => {
             let matchedCur = "";
             for (const t of tabs) {
                 const tabSid = t && t.sessionId ? t.sessionId : "";
-                if (!tabSid || (resolvedServer && t.server && t.server !== resolvedServer)) {
+                if (!tabSid || t.server !== resolvedServer) {
                     continue;
                 }
                 if (tabSid === sid) {
@@ -227,24 +244,15 @@ module.exports = plugin.defineWindow((ctx) => {
                 return recordColdOwner(id, cur, deferRefresh);
             }
         }
-        let tabs = null;
-        if (!serverId) {
-            const current = Sessions.Routed();
-            if (current && current.id === session && current.serverId) {
-                serverId = current.serverId;
-            } else {
-                tabs = Tabs.List();
-                serverId = activeTabServer(tabs);
-            }
+        let [resolvedServer, tabs] = resolveServer(session, serverId);
+        if (!resolvedServer) {
+            return session;
         }
         const open = Sessions.Open();
         if (Array.isArray(open)) {
             for (const s of open) {
                 const openId = s && s.id ? s.id : "";
-                if (!openId || hasOwn.call(checked, openId)) {
-                    continue;
-                }
-                if (serverId && s.serverId && s.serverId !== serverId) {
+                if (!openId || hasOwn.call(checked, openId) || s.serverId !== resolvedServer) {
                     continue;
                 }
                 checked[openId] = true;
@@ -260,10 +268,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const rest = [];
             for (const t of tabs) {
                 const tabSid = t && t.sessionId ? t.sessionId : "";
-                if (!tabSid || hasOwn.call(checked, tabSid)) {
-                    continue;
-                }
-                if (serverId && t.server && t.server !== serverId) {
+                if (!tabSid || hasOwn.call(checked, tabSid) || t.server !== resolvedServer) {
                     continue;
                 }
                 if (t.active) {
@@ -502,19 +507,19 @@ module.exports = plugin.defineWindow((ctx) => {
         transient: true,
         list: (session, open) => {
             const canDefer = open.length <= MAX_OWNERS;
-            const keepWarm = canDefer && ownerOrder.length + open.length > MAX_OWNERS;
+            const keepWarm = canDefer && ownerOrder.length + open.length >= MAX_OWNERS;
             const prevPrewarm = prewarmOwners;
-            if (keepWarm) {
-                prewarmOwners = false;
-                for (const id of open) {
-                    if (id && hasOwn.call(owners, id)) {
-                        touchOwner(id);
-                    }
-                }
-            }
+            prewarmOwners = false;
             const bySession = Object.create(null);
             const tabs = [];
             try {
+                if (keepWarm) {
+                    for (const id of open) {
+                        if (id && hasOwn.call(owners, id)) {
+                            touchOwner(id);
+                        }
+                    }
+                }
                 for (const id of open) {
                     const sid = owner(session, id, canDefer);
                     if (!sid) {
