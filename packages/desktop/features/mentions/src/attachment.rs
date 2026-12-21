@@ -127,15 +127,18 @@ pub fn insert_attachment_mention(
     });
 }
 
-/// Removes every `attachment:<attachment_id>` pill in `edit` together with the text it covers,
-/// so a removed attachment no longer leaves its `@name` behind in the prompt (`opencode#74180`).
-/// One neighbouring space goes with the pill so no double space is left; the caret stays put.
+/// Removes the attachment's pills together with one adjacent space, so `@file.png` in
+/// `"see @file.png and more"` does not leave a double space behind (`#74181`, improved: the
+/// previous version sliced the text around the caret and could panic on a non-boundary).
+///
+/// The caret is shifted by exactly the bytes removed before it. The whole removal is one undo
+/// group, so a single Ctrl-Z restores the pill; rune drops the pill marks itself when the
+/// range is cut, so no manual mark list edit is needed.
 pub fn remove_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
     let target = ["attachment:", attachment_id].concat();
     let ranges: Vec<Range<usize>> = edit
         .pills()
-        .filter(|(_, id)| *id == target)
-        .map(|(range, _)| range)
+        .filter_map(|(r, id)| (id == target).then_some(r))
         .collect();
     if ranges.is_empty() {
         return;
