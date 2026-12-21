@@ -6,7 +6,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
-import { Effect } from "effect"
+import { Effect, Struct } from "effect"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
@@ -164,9 +164,9 @@ function configuredProviders(entries: readonly Entry[]) {
 }
 
 /**
- * Applies an integration document's providers. The integration's plugin calls this at its own position in the
- * provider chain, so provider plugins registered after it treat these providers as configured ones rather than
- * as their canonical provider, while user and project config still overlay them in this plugin's late transform.
+ * Applies an integration document's providers without copying local settings or headers from their canonical provider.
+ * The integration's plugin calls this at its own position in the provider chain so later provider plugins treat these
+ * providers as configured ones, while user and project config still overlay them in this plugin's late transform.
  */
 export function integrate(providers: ProviderEditor, document: ConfigIntegration.Document) {
   for (const [providerID, item] of Object.entries(document.info.providers ?? {})) {
@@ -200,11 +200,16 @@ function overlayProvider(
   const source = providers.get(item.canonical ?? current?.provider.canonical ?? providerID)
   const changed = item.canonical !== undefined && item.canonical !== current?.provider.canonical
   providers.update(providerID, (provider) => {
-    if (changed && source && source.provider !== provider)
-      Object.assign(provider, structuredClone(source.provider), {
-        id: provider.id,
-        integrationID: provider.integrationID,
-      })
+    if (changed && source && source.provider !== provider) {
+      const base = structuredClone(source.provider)
+      // Integrated providers copy catalog metadata and models from `canonical`, never local connection settings,
+      // headers, body overlays, or experimental identity added to the canonical provider by earlier plugins.
+      Object.assign(
+        provider,
+        integrationID ? Struct.omit(base, ["settings", "headers", "body", "experimental"]) : base,
+        { id: provider.id, integrationID: provider.integrationID },
+      )
+    }
     if (integrationID) provider.integrationID = integrationID
     provider.activation = "enabled"
     if (item.canonical !== undefined) provider.canonical = item.canonical

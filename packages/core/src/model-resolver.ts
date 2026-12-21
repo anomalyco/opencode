@@ -213,6 +213,7 @@ export const fromCatalogModel = (
   model: RuntimeInfo,
   credential?: Credential.Value,
   dependencies?: Dependencies,
+  providerPackage?: string,
 ): Effect.Effect<
   LanguageModel,
   | UnsupportedPackageError
@@ -221,7 +222,7 @@ export const fromCatalogModel = (
   | UnresolvedProviderVariablesError
   | UnsupportedCompactionError
 > =>
-  resolveCatalogModel(model, credential, dependencies).pipe(
+  resolveCatalogModel(model, credential, dependencies, providerPackage).pipe(
     Effect.flatMap((resolved) => validateProviderVariables(model, resolved)),
     Effect.flatMap((resolved) => {
       // Reject provider compaction policies up front so the misconfiguration surfaces before any step runs.
@@ -241,6 +242,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
   model: RuntimeInfo,
   credential?: Credential.Value,
   dependencies?: Dependencies,
+  providerPackage?: string,
 ) {
   if (Provider.isAISDK(model.package)) {
     const resolved = prepareRuntimeModel(model)
@@ -257,7 +259,12 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
       Effect.mapError((error) => initialization(resolved, "init", error.cause)),
     )
   }
-  const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
+  const { resolved, configured, module, settings } = yield* loadCatalogPackage(
+    model,
+    credential,
+    dependencies,
+    providerPackage,
+  )
   const built = yield* Effect.try({
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
@@ -366,20 +373,31 @@ const defaultEncoding = (
     : undefined
 }
 
-// Connection settings a provider's plugin sets or reads for the whole provider, which only its own package paths take.
+// Connection settings a provider's plugin or config sets for the whole provider, which only its own package paths take.
 // Its models on other packages (Azure's Claude models on anthropic-compatible) would send them as provider options.
-const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray<string> }> = {
-  [Provider.ID.azure]: {
-    package: "@opencode/ai/providers/azure",
-    keys: ["resourceName", "apiVersion", "useDeploymentBasedUrls"],
-  },
-  [Provider.ID.googleVertex]: { package: "@opencode/ai/providers/google-vertex", keys: ["project", "location"] },
-  "cloudflare-workers-ai": { package: "@opencode/ai/providers/cloudflare-workers-ai", keys: ["accountId"] },
+const CONNECTION_SETTINGS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  alibaba: ["region", "workspaceID"],
+  [Provider.ID.amazonBedrock]: ["auth", "credentials", "profile", "region"],
+  [Provider.ID.azure]: ["resourceName", "apiVersion", "queryParams", "useDeploymentBasedUrls"],
+  "cloudflare-ai-gateway": ["accountId", "gatewayId", "gatewayApiKey"],
+  "cloudflare-workers-ai": ["accountId", "gatewayId"],
+  [Provider.ID.gitlab]: ["instanceUrl"],
+  [Provider.ID.googleVertex]: ["project", "location"],
+  [Provider.ID.openai]: ["organization", "project", "queryParams"],
+  venice: ["queryParams"],
 }
 
-const foreignConnectionKeys = (model: RuntimeInfo, specifier: string) => {
-  const connection = CONNECTION_SETTINGS[model.providerID]
-  return connection === undefined || specifier.startsWith(connection.package) ? [] : connection.keys
+const foreignConnectionKeys = (model: RuntimeInfo, specifier: string, providerPackage?: string) => {
+  const owner = ProviderPackages.get(specifier)?.provider
+  // Check both the canonical provider identity and the provider's own package owner so aliases (`canonical`)
+  // and custom providers sharing a provider package without `canonical` get the same exclusions.
+  const sources = [
+    model.canonical ?? model.providerID,
+    ProviderPackages.get(Provider.packageName(providerPackage))?.provider,
+  ]
+  return sources.flatMap((id) =>
+    id !== undefined && id !== owner && Object.hasOwn(CONNECTION_SETTINGS, id) ? CONNECTION_SETTINGS[id] : [],
+  )
 }
 
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */
@@ -387,6 +405,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   model: RuntimeInfo,
   credential?: Credential.Value,
   dependencies?: Dependencies,
+  providerPackage?: string,
 ) {
   const resolved = prepareRuntimeModel(model)
   const configured = resolved.settings ?? {}
@@ -399,7 +418,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   const settings = {
     ...Struct.omit(mapped, [
       ...AISDKNative.sdkSettings,
-      ...foreignConnectionKeys(resolved, specifier),
+      ...foreignConnectionKeys(resolved, specifier, providerPackage),
       ...(credential ? ["accessToken", "apiKey", "authToken"] : []),
     ]),
     ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
@@ -432,8 +451,14 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   is: (model: LanguageModel | MediaModel) => model is Runtime,
   credential?: Credential.Value,
   dependencies?: Dependencies,
+  providerPackage?: string,
 ) {
-  const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
+  const { resolved, configured, module, settings } = yield* loadCatalogPackage(
+    model,
+    credential,
+    dependencies,
+    providerPackage,
+  )
   const timeouts = Provider.timeouts(configured, resolved.family)
   const runtime = yield* Effect.try({
     try: (): LanguageModel | MediaModel => module.model(resolved.modelID ?? resolved.id, settings),
@@ -658,6 +683,7 @@ export const layer = Layer.effect(
         keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
         credential,
         dependencies,
+        provider?.package,
       )
       return {
         model,
@@ -699,6 +725,7 @@ export const layer = Layer.effect(
         byKind(kind),
         credential,
         dependencies,
+        provider?.package,
       )
     })
     const fallback = Effect.fn("ModelResolver.fallback")(function* () {
