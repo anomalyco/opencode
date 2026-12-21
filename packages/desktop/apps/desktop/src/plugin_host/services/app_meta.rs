@@ -550,7 +550,7 @@ fn merge_into(out: &mut BTreeMap<String, Value>, id: &str, val: &Value) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn local_option_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::with_capacity(3);
+    let mut dirs: Vec<PathBuf> = Vec::with_capacity(3);
     // Keep the last occurrence of any duplicate path because `load_all_local_options`
     // merges entries in order with later directories overriding earlier ones.
     let mut push_last = |p: PathBuf| {
