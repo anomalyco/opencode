@@ -12,6 +12,7 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::style::UI;
+use opencode_ui::widgets::{self, DialogKind, Fit};
 use rune::{Align, Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, row, spacer, text};
 use rune_kit::{ButtonVariant, Switch};
 use rune_theme_opencode::icons as ic;
@@ -101,9 +102,13 @@ pub fn layer<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
 /// Builds the MCPs dialog modal sized for `win`.
 pub fn dialog<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: bool) -> Vec<El> {
     let Some(open) = &s.mcp().open else { return Vec::new() };
+    if let Detail::ConfirmSignOut { name } = &open.detail {
+        let card = sign_out_detail(s, p, &open.server, &open.dir, name)
+            .modal_tx(true, |s: &mut H, tx| { crate::close_dialog(s, tx); tx.animated(); });
+        return widgets::sized_modal("mcp", p, DialogSize::Normal, Fit::Content, win, card);
+    }
     let body = match &open.detail {
         Detail::Open { name, error, copied, .. } => detail(s, p, &open.server, &open.dir, name, error, copied.as_deref() == Some(error.as_str())),
-        Detail::ConfirmSignOut { name } => sign_out_detail(s, p, &open.server, &open.dir, name),
         // `max-width: 639px`: each row stands at least 44 tall, 8 in above and below (`search-list.css:291-297`).
         _ => list(s, p, open, win[0] < 640.0 || hover_none),
     };
@@ -259,16 +264,19 @@ fn sign_out_detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir
         .on_press(move |s: &mut H, tx: &mut Tx| crate::confirm_sign_out_from_ui(s, &srv, &dir, &confirm_name, tx))
         .build(&kit(p));
     let title = opencode_i18n::t!("dialog.mcp.signOut.title", name = name);
-    col()
+    widgets::dialog_card(p, DialogKind::Form)
         .key("mcp-sign-out-confirm")
         .role("alertdialog")
         .label(title.clone())
-        .w_full()
-        .padding(16.0)
-        .gap(12.0)
-        .child(text(title).font(TITLE).color(p.text).wrap())
-        .child(text(opencode_i18n::t!("dialog.mcp.signOut.description", name = name)).font(BODY).color(p.muted).wrap())
-        .child(row().w_full().gap(8.0).child(spacer()).child(cancel).child(confirm))
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(4.0)
+                .child(text(title).font(TITLE).color(p.text).wrap().w_full())
+                .child(text(opencode_i18n::t!("dialog.mcp.signOut.description", name = name)).font(BODY).color(p.muted).wrap().w_full()),
+        )
+        .child(row().w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(confirm))
 }
 
 struct DetailButtons {
