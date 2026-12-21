@@ -315,9 +315,10 @@ opt-level = 0
 [profile.dev.package.rune-update]
 opt-level = 0
 
-# Event-only, OS-glue, accessibility, media-wrapper, and WGSL-GPU `rune-*` crates (no pixel or
-# layout inner loops; -O0 avoids rustc 1.99.1's AArch64 -O1 bug). `rune-media-av` delegates
-# decoding to OS backends or `rune-audio`, `rune-media-surface` wraps native surface planes while
+# Event-only, OS-glue, accessibility, media-wrapper, and WGSL-GPU `rune-*` crates (no UI-frame
+# layout or paint inner loops; -O0 avoids rustc 1.99.1's AArch64 -O1 bug). `rune-media-av` delegates
+# decoding to OS backends or `rune-audio` (its CPU pixel loops only run on Linux non-dmabuf fallback
+# frames, video thumbnails/stills, and Windows YUY2 camera capture), `rune-media-surface` wraps native surface planes while
 # GPU upload stays in `rune-gpu`/`rune-render-core`, `rune-preview` serves `rune-devtools`, and
 # `rune-runtime-a11y` builds the tree only on assistive-client queries. Hot `rune-host`,
 # `rune-gpu`, `rune-objc`, `rune-render-*`, `rune-present`, `rune-audio`, `rune-highlights`,
