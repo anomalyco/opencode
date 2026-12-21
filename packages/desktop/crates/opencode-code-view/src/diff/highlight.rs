@@ -79,6 +79,12 @@ impl SeenChunks {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn attach_pending_source(d: &mut DiffSyntaxData, f: usize, src: SharedLines, ea: &mut Vec<(usize, SharedLines)>, ed: &mut Vec<Arc<str>>) {
+    let (a, b) = attach_source(&mut d.attached, &mut d.deferred, f, src, None, MAX_FULL_TEXT_BYTES);
+    ea.extend(a); ed.extend(b);
+}
+
 pub(super) fn source_fingerprint(text: &str) -> (u64, usize) {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);

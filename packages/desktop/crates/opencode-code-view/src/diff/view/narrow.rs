@@ -9,7 +9,7 @@ use opencode_ui::style::UI;
 use rune::{Drag, El, Icon, Key, Phase, Tx, col, el, icon, memo, rich, row, text};
 use rune_kit::diff::{
     DiffHighlightProvider, DiffLabel, DiffRowKind, DiffRowMeta, EXPAND_STEP, Expand, FileDiff,
-    FileStatus, LineKind, LineRef, Side,
+    FileStatus, LineKind, LineRange, LineRef, Side,
 };
 
 use super::super::state::DiffDocState;

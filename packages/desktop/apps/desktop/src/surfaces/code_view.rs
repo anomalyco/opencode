@@ -89,32 +89,26 @@ mod imp {
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         let deferred = split_bridge::install_hooks::<App>();
-        let (mut review_refound, mut custom_refound) = (false, false);
+        let mut refound = false;
         if split_bridge::take_deferred_find() {
-            if let Some(review) = s.kernel.slots.try_get_mut_untracked(&REVIEW) {
-                review_refound |= split_bridge::flush_deferred_find(&mut review.empty_diffs);
+            if let Some(review) = s.kernel.slots.try_get_mut(&REVIEW) {
+                refound |= split_bridge::flush_deferred_find(&mut review.empty_diffs);
                 for sr in review.sessions.values_mut() {
-                    review_refound |= split_bridge::flush_deferred_find(&mut sr.diffs);
+                    refound |= split_bridge::flush_deferred_find(&mut sr.diffs);
                 }
             }
-            if review_refound {
-                s.kernel.slots.touch(&REVIEW);
-            }
-            if let Some(store) = s.kernel.slots.try_get_mut_untracked(&CUSTOM_DIFFS) {
-                custom_refound |= split_bridge::flush_deferred_find(&mut store.empty);
+            if let Some(store) = s.kernel.slots.try_get_mut(&CUSTOM_DIFFS) {
+                refound |= split_bridge::flush_deferred_find(&mut store.empty);
                 for entry in store.entries.values_mut() {
-                    custom_refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
+                    refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
                 }
                 for entry in store.pending.borrow_mut().iter_mut() {
-                    custom_refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
+                    refound |= split_bridge::flush_deferred_find(&mut entry.diffs);
                 }
-            }
-            if custom_refound {
-                s.kernel.slots.touch(&CUSTOM_DIFFS);
             }
         }
         split_bridge::set_load_state(WorkspaceDiffLoadState::Ready);
-        if deferred || review_refound || custom_refound {
+        if deferred || refound {
             crate::plugin_host::bump();
             tx.invalidate_memos_by_prefix("");
         }

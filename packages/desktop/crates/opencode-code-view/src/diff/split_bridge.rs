@@ -25,7 +25,7 @@ use rune_kit::diff::{FileDiff, LineRef, Mark, Side};
 
 use super::find::DiffFind;
 use super::highlight::{
-    DiffSyntax, DiffSyntaxData, MAX_FULL_TEXT_BYTES, SharedLines, source_fingerprint,
+    DiffSyntax, DiffSyntaxData, MAX_FULL_TEXT_BYTES, SharedLines, attach_pending_source, source_fingerprint,
 };
 use super::overview::DiffOverview;
 use super::state::{DiffDocState, ExpandMode};
@@ -42,14 +42,21 @@ pub enum WorkspaceDiffLoadState {
     Failed { stale: bool },
 }
 
+type BuildDiffFn = fn(&mut dyn Any, &dyn Any, &Pal) -> El;
+type NarrowRowFn = fn(&dyn Any, &dyn Any, usize) -> El;
 type FindMarksFn = fn(&DiffDocState, usize, LineRef) -> Vec<(Range<usize>, Mark)>;
+type AttachSharedTextFn = fn(&mut DiffDocState, usize, Arc<str>, Option<usize>) -> bool;
+type DataSourceTextFn = fn(&DiffSyntaxData, usize) -> Option<&Arc<str>>;
 type ExtractSourcesFn = fn(&mut DiffSyntaxData, &[FileDiff], Option<usize>, usize);
+type DataPrewarmFn = fn(&mut DiffSyntaxData, &[FileDiff], Option<usize>);
+type AttachedTextsFn = fn(&DiffSyntaxData) -> Vec<(usize, Arc<str>)>;
 type AttachedMatchesFn = fn(&DiffSyntax, &DiffSyntaxData, Option<usize>, bool) -> bool;
+type ChunkOfFn = fn(&DiffSyntax, usize, Side, u32) -> Option<Arc<HighlightChunk>>;
 
 #[derive(Clone, Copy)]
 struct WorkspaceDiffHooks {
-    build_diff: fn(&mut dyn Any, &dyn Any, &Pal) -> El,
-    narrow_row: fn(&dyn Any, &dyn Any, usize) -> El,
+    build_diff: BuildDiffFn,
+    narrow_row: NarrowRowFn,
     overview_clear: fn(&mut DiffOverview),
     overview_estimated_bytes: fn(&DiffOverview) -> usize,
     find_estimated_bytes: fn(&DiffFind) -> usize,
@@ -58,21 +65,21 @@ struct WorkspaceDiffHooks {
     find_refind: fn(&mut DiffDocState),
     trim_inactive_full_texts: fn(&mut DiffDocState, usize) -> bool,
     show_only: fn(&mut DiffDocState, Option<usize>),
-    attach_shared_text: fn(&mut DiffDocState, usize, Arc<str>, Option<usize>) -> bool,
+    attach_shared_text: AttachSharedTextFn,
     poll_highlights: fn(&mut DiffDocState) -> bool,
-    data_source_text: fn(&DiffSyntaxData, usize) -> Option<&Arc<str>>,
+    data_source_text: DataSourceTextFn,
     data_attached_bytes: fn(&DiffSyntaxData) -> usize,
     data_extract_sources: ExtractSourcesFn,
     data_attach_prepared_single: fn(&mut DiffSyntaxData, Arc<str>),
-    data_prewarm: fn(&mut DiffSyntaxData, &[FileDiff], Option<usize>),
-    data_attached_texts: fn(&DiffSyntaxData) -> Vec<(usize, Arc<str>)>,
+    data_prewarm: DataPrewarmFn,
+    data_attached_texts: AttachedTextsFn,
     syntax_materialize: fn(&DiffSyntax),
     syntax_has_pending: fn(&DiffSyntax) -> bool,
     syntax_adopt_attached: fn(&DiffSyntax, DiffSyntaxData),
     syntax_reset: fn(&DiffSyntax, usize),
     syntax_clear_attached: fn(&DiffSyntax),
     syntax_attached_matches: AttachedMatchesFn,
-    syntax_chunk_of: fn(&DiffSyntax, usize, Side, u32) -> Option<Arc<HighlightChunk>>,
+    syntax_chunk_of: ChunkOfFn,
     syntax_chunks_bytes: fn(&DiffSyntax) -> usize,
     syntax_fingerprints_bytes: fn(&DiffSyntax) -> usize,
 }
@@ -210,17 +217,31 @@ fn record_fingerprint(d: &mut DiffSyntaxData, f: usize, src: &str) -> usize {
 
 pub(super) fn materialize_pending_impl(d: &mut DiffSyntaxData) {
     if d.pending_texts.is_empty() && d.pending_deferred.is_empty() { return; }
+    let (mut evicted_attached, mut evicted_deferred) = (Vec::new(), Vec::new());
     for (f, src) in std::mem::take(&mut d.pending_texts) {
         let _len = record_fingerprint(d, f, &src);
         let lines = SharedLines::new(src);
-        let bytes = lines.bytes();
-        d.attached.insert(f, lines, bytes);
+        attach_pending_source(d, f, lines, &mut evicted_attached, &mut evicted_deferred);
     }
     for (f, src) in std::mem::take(&mut d.pending_deferred) {
         let len = record_fingerprint(d, f, &src);
-        d.deferred.insert(f, src, len);
+        if d.attached.contains(f) {
+            evicted_deferred.push(src);
+            continue;
+        }
+        if let Some(old) = d.deferred.remove(f) { evicted_deferred.push(old); }
+        let total = d.attached.bytes().saturating_add(d.deferred.bytes());
+        if total.saturating_add(len) > MAX_FULL_TEXT_BYTES {
+            evicted_deferred.push(src);
+            continue;
+        }
+        if let Some(old) = d.deferred.insert(f, src, len) { evicted_deferred.push(old); }
     }
+    d.deferred.shrink_if_empty();
     d.source_fingerprints.shrink_to_fit();
+    if !evicted_attached.is_empty() || !evicted_deferred.is_empty() {
+        drop_off_ui((evicted_attached, evicted_deferred));
+    }
 }
 
 pub(super) fn materialize_self_impl(syntax: &DiffSyntax) {
@@ -329,12 +350,21 @@ pub(super) fn attach_shared_text(doc: &mut DiffDocState, f: usize, shared: Arc<s
     attach_shared_text_deferred(doc, f, shared, active)
 }
 
-fn pending_bytes(d: &DiffSyntaxData) -> usize {
-    d.pending_texts.iter().chain(d.pending_deferred.iter()).fold(0usize, |acc, (_, t)| acc.saturating_add(t.len()))
+/// Matches `SharedLines::bytes()` (1x `Arc<str>` + 2x `u32` line-start tables) without pulling
+/// `SharedLines::new` into eager code.
+fn indexed_text_bytes(src: &str) -> usize {
+    let bytes = src.as_bytes();
+    let lines = if bytes.is_empty() { 0 } else { 1 + bytes[..bytes.len() - 1].iter().filter(|&&b| b == b'\n').count() };
+    bytes.len().saturating_add(lines.saturating_mul(size_of::<u32>() * 2))
 }
 
-fn remove_pending(list: &mut Vec<(usize, Arc<str>)>, f: usize, dropped: &mut Vec<Arc<str>>) {
-    if let Some(pos) = list.iter().position(|(i, _)| *i == f) { dropped.push(list.remove(pos).1); }
+fn pending_bytes(d: &DiffSyntaxData) -> usize {
+    let attached = d.pending_texts.iter().fold(0usize, |acc, (_, t)| acc.saturating_add(indexed_text_bytes(t)));
+    d.pending_deferred.iter().fold(attached, |acc, (_, t)| acc.saturating_add(t.len()))
+}
+
+fn take_pending(list: &mut Vec<(usize, Arc<str>)>, f: usize) -> Option<Arc<str>> {
+    list.iter().position(|(i, _)| *i == f).map(|pos| list.remove(pos).1)
 }
 
 fn has_pending_text(syntax: &DiffSyntax, f: usize) -> bool {
@@ -342,25 +372,30 @@ fn has_pending_text(syntax: &DiffSyntax, f: usize) -> bool {
 }
 
 fn take_pending_deferred(syntax: &DiffSyntax, f: usize) -> Option<Arc<str>> {
-    let def = &mut syntax.0.borrow_mut().1.pending_deferred;
-    def.iter().position(|(i, _)| *i == f).map(|pos| def.remove(pos).1)
+    take_pending(&mut syntax.0.borrow_mut().1.pending_deferred, f)
 }
 
 fn attach_shared_text_deferred(doc: &mut DiffDocState, f: usize, shared: Arc<str>, active: Option<usize>) -> bool {
-    let budget = doc.active_full_text_budget();
+    let (budget, new_bytes) = (doc.active_full_text_budget(), indexed_text_bytes(&shared));
     let (evicted_ids, mut dropped) = {
         let d = &mut doc.syntax.0.borrow_mut().1;
-        let active_bytes = active.filter(|&a| a != f).and_then(|a| d.pending_texts.iter().find(|(i, _)| *i == a).map(|(_, t)| t.len())).unwrap_or(0);
-        if active_bytes.saturating_add(shared.len()) > budget { return false; }
-        let (mut dropped, mut evicted_ids) = (Vec::new(), Vec::new());
-        remove_pending(&mut d.pending_deferred, f, &mut dropped);
-        remove_pending(&mut d.pending_texts, f, &mut dropped);
+        let active_bytes = active.filter(|&a| a != f)
+            .and_then(|a| d.pending_texts.iter().find(|(i, _)| *i == a).map(|(_, t)| indexed_text_bytes(t)))
+            .unwrap_or(0);
+        if active_bytes.saturating_add(new_bytes) > budget { return false; }
+        let (mut dropped, mut evicted_ids, mut total) = (Vec::new(), Vec::new(), pending_bytes(d));
+        if let Some(old) = take_pending(&mut d.pending_deferred, f) { total = total.saturating_sub(old.len()); dropped.push(old); }
+        if let Some(old) = take_pending(&mut d.pending_texts, f) { total = total.saturating_sub(indexed_text_bytes(&old)); dropped.push(old); }
         d.pending_texts.push((f, Arc::clone(&shared)));
-        while pending_bytes(d) > budget {
+        total = total.saturating_add(new_bytes);
+        while total > budget {
             if let Some(pos) = d.pending_deferred.iter().position(|(i, _)| *i != f && active != Some(*i)) {
-                dropped.push(d.pending_deferred.remove(pos).1);
+                let src = d.pending_deferred.remove(pos).1;
+                total = total.saturating_sub(src.len());
+                dropped.push(src);
             } else if let Some(pos) = d.pending_texts.iter().position(|(i, _)| *i != f && active != Some(*i)) {
                 let (ev, src) = d.pending_texts.remove(pos);
+                total = total.saturating_sub(indexed_text_bytes(&src));
                 evicted_ids.push(ev);
                 dropped.push(src);
             } else { break; }
@@ -395,8 +430,9 @@ pub(super) fn data_extract_sources(d: &mut DiffSyntaxData, files: &[FileDiff], o
         let Some(src) = files[f].text(Side::New) else { continue };
         let (len, total) = (src.len(), attached_b.saturating_add(def_b));
         if only.is_none() || only == Some(f) {
-            if !d.pending_texts.is_empty() && total.saturating_add(len) > MAX_FULL_TEXT_BYTES { continue; }
-            attached_b = attached_b.saturating_add(len);
+            let bytes = indexed_text_bytes(src);
+            if !d.pending_texts.is_empty() && total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
+            attached_b = attached_b.saturating_add(bytes);
             d.pending_texts.push((f, Arc::from(src)));
         } else if def_b.saturating_add(len) <= deferred_cap && total.saturating_add(len) <= MAX_FULL_TEXT_BYTES {
             def_b = def_b.saturating_add(len);
