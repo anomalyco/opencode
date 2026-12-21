@@ -4,8 +4,9 @@
 //! RGBA tables without fetching `themes.json`, while bundled non-default theme `(id, name)`
 //! headers keep saved theme preferences and Settings › Appearance swatches intact. The full
 //! `themes.json` catalog is fetched asynchronously on demand via an explicit state machine and
-//! wakes the window once parsed. Under `cfg(rune_wasm_split)`, [`split_bridge`] also defers
-//! `BUNDLED_HEADERS`, the fetch/parse pipeline, and token overlaying into `theme_catalog.wasm`.
+//! wakes the window once parsed. Under `cfg(rune_wasm_split)`, [`split_bridge`] keeps
+//! `BUNDLED_HEADERS` eager for header/index lookups and defers the fetch/parse pipeline,
+//! `default_oc2` JSON, contrast generation, and token overlaying into `theme_catalog.wasm`.
 
 use std::ops::Range;
 use std::sync::atomic::Ordering;
@@ -77,11 +78,13 @@ fn default_oc2_tokens() -> Tokens {
     Tokens::Asset { json: AssetJson::Static(crate::palette::default_oc2::oc2_json()), read: RwLock::new(None) }
 }
 
-pub(super) fn initial_desktop() -> Vec<Arc<Info>> {
-    std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), source: ThemeSource::Bundled, tokens: default_oc2_tokens() }))
+fn bundled_info_list(default_tokens: Tokens) -> Vec<Arc<Info>> {
+    std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), source: ThemeSource::Bundled, tokens: default_tokens }))
         .chain(BUNDLED_HEADERS.iter().map(|&(id, name)| Arc::new(Info { id: id.into(), name: name.into(), source: ThemeSource::Bundled, tokens: Tokens::Pending })))
         .collect()
 }
+
+pub(super) fn initial_desktop() -> Vec<Arc<Info>> { bundled_info_list(default_oc2_tokens()) }
 
 pub(super) fn raw_bytes() -> usize {
     CATALOG.try_lock().ok().map_or(0, |s| match &*s {
@@ -210,8 +213,8 @@ pub mod split_bridge {
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
     use serde_json::Value;
     use super::super::{
-        ACTIVE, CONTRAST, DEFAULT, GENERATION, Info, PluginThemeEntry, ThemeEntry, ThemeSource,
-        TokenMaps, Tokens, all_impl, base_theme_value_impl, contrast_impl, default_palette_bytes,
+        ACTIVE, CONTRAST, DEFAULT, GENERATION, Info, PluginThemeEntry, ThemeEntry, TokenMaps,
+        Tokens, all_impl, base_theme_value_impl, contrast_impl, default_palette_bytes,
         estimated_bytes_impl, index_impl, is_bundled_impl, json_impl, prune_except_active_impl,
         prune_except_impl, prune_inactive_on_rest_impl, register_impl, set_active_impl,
         sync_custom_themes_impl, sync_plugin_themes_impl, token_map_bytes, unregister_plugin_impl,
@@ -231,13 +234,22 @@ pub mod split_bridge {
         estimated_bytes: fn() -> usize,
     }
 
-    /// Explicit handshake mirrored with `opencode-desktop`'s `HookSplitDriver`.
-    /// Invariant: `Requested { retry: true }` is entered strictly from `Failed { stale: false }`.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LoadKind { Initial, Retry }
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
-    enum Handshake { #[default] Idle, Requested { retry: bool }, Claimed, Failed { stale: bool }, Ready }
-
+    enum FetchIntent { #[default] None, Load, Retry }
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    enum DeferredRead { #[default] None, Pending }
+    #[derive(Default)]
+    enum ActiveSelection { #[default] Unset, Named(String) }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum PendingSync { Plugin, Custom }
+
+    impl FetchIntent {
+        fn merge(self, next: Self) -> Self {
+            match (self, next) { (Self::Retry, _) | (_, Self::Retry) => Self::Retry, (Self::Load, _) | (_, Self::Load) => Self::Load, _ => Self::None }
+        }
+    }
 
     enum PendingOp {
         Register { id: String, name: String, tokens: TokenMaps },
@@ -245,85 +257,170 @@ pub mod split_bridge {
         UnregisterPlugin(String),
     }
 
+    #[derive(Default)]
     struct Pending {
-        active: Option<String>, contrast: Option<rune::SystemContrast>, ops: Vec<PendingOp>,
-        fetch: bool, retry_fetch: bool, deferred_read: bool,
+        active: ActiveSelection, contrast: Option<rune::SystemContrast>, ops: Vec<PendingOp>,
+        fetch: FetchIntent, deferred_read: DeferredRead,
     }
 
     impl Pending {
-        const fn new() -> Self {
-            Self { active: None, contrast: None, ops: Vec::new(), fetch: false, retry_fetch: false, deferred_read: false }
-        }
         fn is_empty(&self) -> bool {
-            self.active.is_none() && self.contrast.is_none() && self.ops.is_empty()
-                && !self.fetch && !self.retry_fetch && !self.deferred_read
+            matches!(self.active, ActiveSelection::Unset) && self.contrast.is_none()
+                && self.ops.is_empty() && self.fetch == FetchIntent::None && self.deferred_read == DeferredRead::None
         }
-        fn take(&mut self) -> Self { std::mem::replace(self, Self::new()) }
+
+        fn apply_sync(&mut self, kind: PendingSync, entries: Vec<ThemeEntry>) {
+            let same = |op: &PendingOp| matches!(op, PendingOp::Sync(k, _) if *k == kind);
+            if entries.is_empty() && !self.ops.iter().any(same) { return; }
+            if has_register(&self.ops) { self.ops.push(PendingOp::Sync(kind, entries)); return; }
+            while self.ops.last().is_some_and(|op| same(op) || (kind == PendingSync::Plugin && matches!(op, PendingOp::UnregisterPlugin(_)))) {
+                self.ops.pop();
+            }
+            if !entries.is_empty() || self.ops.iter().any(same) { self.ops.push(PendingOp::Sync(kind, entries)); }
+        }
+
+        fn apply_unregister(&mut self, plugin_id: &str) {
+            if !self.ops.iter().any(is_plugin_sync) { return; }
+            let can_coalesce = !has_register(&self.ops);
+            let empty_tail = if can_coalesce && let Some(PendingOp::Sync(PendingSync::Plugin, entries)) = self.ops.last_mut() {
+                entries.retain(|(id, _, _)| !id.strip_prefix(plugin_id).is_some_and(|r| r.starts_with(':')));
+                entries.is_empty()
+            } else {
+                self.ops.push(PendingOp::UnregisterPlugin(plugin_id.to_owned()));
+                false
+            };
+            if empty_tail && !self.ops[..self.ops.len().saturating_sub(1)].iter().any(is_plugin_sync) { self.ops.pop(); }
+        }
+
+        /// Applies `op` and returns `true` when it should retry a `FailedRetryable` load.
+        fn apply(&mut self, op: QueueOp<'_>) -> bool {
+            match op {
+                QueueOp::DeferRead => { self.deferred_read = DeferredRead::Pending; false }
+                QueueOp::Fetch(intent) => { self.fetch = self.fetch.merge(intent); intent == FetchIntent::Retry }
+                QueueOp::Register { id, name, tokens } => {
+                    // Never coalesce `register`: `register_impl` skips matching `(name, tokens)` without
+                    // promoting `ThemeSource::Plugin` to `Host`, so `B -> A` must replay both writes in order.
+                    self.ops.push(PendingOp::Register { id: id.to_owned(), name: name.to_owned(), tokens });
+                    false
+                }
+                QueueOp::Sync(kind, entries) => { self.apply_sync(kind, entries); false }
+                QueueOp::UnregisterPlugin(plugin_id) => { self.apply_unregister(plugin_id); false }
+                QueueOp::ClearActive => { self.active = ActiveSelection::Unset; false }
+                QueueOp::SetActive(id) => {
+                    let diff = !matches!(&self.active, ActiveSelection::Named(cur) if cur.as_str() == id);
+                    if diff { self.active = ActiveSelection::Named(id.to_owned()); }
+                    diff
+                }
+                QueueOp::Contrast(c) => {
+                    let diff = self.contrast.as_ref() != Some(&c);
+                    if diff { self.contrast = Some(c); }
+                    diff
+                }
+            }
+        }
     }
+
+    /// Explicit request phase and pre-load replay buffer mirrored with `HookSplitDriver`.
+    /// Invariants: `Requested { kind: Retry, .. }` is entered strictly from `FailedRetryable`;
+    /// `Requested` always carries a non-empty `Pending`; `Idle`, `FailedStale`, and `Ready` carry none.
+    #[derive(Default)]
+    enum BridgeState { #[default] Idle, Requested { kind: LoadKind, pending: Pending }, Claimed(Pending), FailedRetryable(Pending), FailedStale, Ready }
+
+    enum QueueOp<'a> {
+        DeferRead, Fetch(FetchIntent), Register { id: &'a str, name: &'a str, tokens: TokenMaps },
+        Sync(PendingSync, Vec<ThemeEntry>), UnregisterPlugin(&'a str), ClearActive, SetActive(&'a str), Contrast(rune::SystemContrast),
+    }
+
+    enum BridgeEvent<'a> { Queue(QueueOp<'a>), TakeRequests, SetLoading, SetFailed { stale: bool }, Install }
+    enum BridgeEffect { None, Wake, Discard(Option<Pending>), Replay(Option<Pending>), Claimed(LoadKind) }
 
     static HOOKS: OnceLock<ThemeCatalogHooks> = OnceLock::new();
     static HOST_WAKE: OnceLock<fn()> = OnceLock::new();
-    static PENDING: Mutex<Pending> = Mutex::new(Pending::new());
-    static DEFAULT_ONLY: OnceLock<Arc<[Arc<Info>]>> = OnceLock::new();
-    thread_local! {
-        static HANDSHAKE: Cell<Handshake> = const { Cell::new(Handshake::Idle) };
-        static HAS_PENDING_ACTIVE: Cell<bool> = const { Cell::new(false) };
-    }
+    static BRIDGE: Mutex<BridgeState> = Mutex::new(BridgeState::Idle);
+    static BUNDLED_ONLY: OnceLock<Arc<[Arc<Info>]>> = OnceLock::new();
 
-    fn lock_pending() -> MutexGuard<'static, Pending> { PENDING.lock().unwrap_or_else(PoisonError::into_inner) }
-    fn is_stale() -> bool { HANDSHAKE.get() == Handshake::Failed { stale: true } }
+    fn lock_bridge() -> MutexGuard<'static, BridgeState> { BRIDGE.lock().unwrap_or_else(PoisonError::into_inner) }
     fn is_plugin_sync(op: &PendingOp) -> bool { matches!(op, PendingOp::Sync(PendingSync::Plugin, _)) }
     fn has_register(ops: &[PendingOp]) -> bool { ops.iter().any(|op| matches!(op, PendingOp::Register { .. })) }
 
-    fn request(retry: bool) {
-        if HOOKS.get().is_some() { return; }
-        let wake = match (HANDSHAKE.get(), retry) {
-            (Handshake::Idle, _) => { HANDSHAKE.set(Handshake::Requested { retry: false }); true }
-            (Handshake::Failed { stale: false }, true) => { HANDSHAKE.set(Handshake::Requested { retry: true }); true }
-            _ => false,
-        };
-        if wake && let Some(&trigger) = HOST_WAKE.get() { trigger(); }
+    fn take_pending(state: BridgeState) -> Option<Pending> {
+        match state {
+            BridgeState::Requested { pending, .. } | BridgeState::Claimed(pending) | BridgeState::FailedRetryable(pending) => Some(pending),
+            BridgeState::Idle | BridgeState::FailedStale | BridgeState::Ready => None,
+        }
     }
 
-    fn release_if_empty(empty: bool) {
-        if !empty { return; }
-        match HANDSHAKE.get() {
-            Handshake::Requested { retry: false } => HANDSHAKE.set(Handshake::Idle),
-            Handshake::Requested { retry: true } => HANDSHAKE.set(Handshake::Failed { stale: false }),
-            _ => {}
+    fn step_bridge(state: &mut BridgeState, event: BridgeEvent<'_>) -> BridgeEffect {
+        match event {
+            BridgeEvent::Queue(op) => match state {
+                BridgeState::Idle => {
+                    let mut pending = Pending::default();
+                    let _retry = pending.apply(op);
+                    if pending.is_empty() { return BridgeEffect::None; }
+                    *state = BridgeState::Requested { kind: LoadKind::Initial, pending };
+                    BridgeEffect::Wake
+                }
+                BridgeState::Requested { kind, pending } => {
+                    let _retry = pending.apply(op);
+                    if !pending.is_empty() { return BridgeEffect::None; }
+                    let next = match *kind { LoadKind::Initial => BridgeState::Idle, LoadKind::Retry => BridgeState::FailedRetryable(Pending::default()) };
+                    *state = next;
+                    BridgeEffect::None
+                }
+                BridgeState::Claimed(pending) => { let _retry = pending.apply(op); BridgeEffect::None }
+                BridgeState::FailedRetryable(pending) => {
+                    if !pending.apply(op) { return BridgeEffect::None; }
+                    let moved = std::mem::take(pending);
+                    *state = BridgeState::Requested { kind: LoadKind::Retry, pending: moved };
+                    BridgeEffect::Wake
+                }
+                BridgeState::FailedStale | BridgeState::Ready => BridgeEffect::None,
+            },
+            BridgeEvent::TakeRequests => {
+                if !matches!(state, BridgeState::Requested { .. }) { return BridgeEffect::None; }
+                match std::mem::take(state) {
+                    BridgeState::Requested { kind, pending } => { *state = BridgeState::Claimed(pending); BridgeEffect::Claimed(kind) }
+                    other => { *state = other; BridgeEffect::None }
+                }
+            }
+            BridgeEvent::SetLoading => {
+                if matches!(state, BridgeState::Idle | BridgeState::Requested { .. } | BridgeState::FailedRetryable(_)) {
+                    *state = BridgeState::Claimed(take_pending(std::mem::take(state)).unwrap_or_default());
+                }
+                BridgeEffect::None
+            }
+            BridgeEvent::SetFailed { stale } => {
+                if matches!(state, BridgeState::Ready) { return BridgeEffect::None; }
+                let pending = take_pending(std::mem::take(state));
+                if stale { *state = BridgeState::FailedStale; return BridgeEffect::Discard(pending); }
+                *state = BridgeState::FailedRetryable(pending.unwrap_or_default());
+                BridgeEffect::None
+            }
+            BridgeEvent::Install => BridgeEffect::Replay(take_pending(std::mem::replace(state, BridgeState::Ready))),
+        }
+    }
+
+    fn step_locked(event: BridgeEvent<'_>) -> BridgeEffect { step_bridge(&mut lock_bridge(), event) }
+    fn dispatch(event: BridgeEvent<'_>) {
+        match step_locked(event) {
+            BridgeEffect::Wake => { if let Some(&trigger) = HOST_WAKE.get() { trigger(); } }
+            BridgeEffect::Discard(pending) => drop(pending),
+            BridgeEffect::None | BridgeEffect::Replay(_) | BridgeEffect::Claimed(_) => {}
         }
     }
 
     /// Registers the host loader wake trigger once before Frame 0.
     pub fn register_host(wake: fn()) { let _set = HOST_WAKE.set(wake); }
     /// Returns `true` when an initial load or retry is awaiting `HookSplitDriver`.
-    pub fn has_request() -> bool { matches!(HANDSHAKE.get(), Handshake::Requested { .. }) }
-
+    pub fn has_request() -> bool { matches!(*lock_bridge(), BridgeState::Requested { .. }) }
     /// Drains and returns `(load_requested, retry_requested)` for `HookSplitDriver`.
     pub fn take_requests() -> (bool, bool) {
-        match HANDSHAKE.get() {
-            Handshake::Requested { retry } => { HANDSHAKE.set(Handshake::Claimed); (true, retry) }
-            _ => (false, false),
-        }
+        if let BridgeEffect::Claimed(kind) = step_locked(BridgeEvent::TakeRequests) { (true, kind == LoadKind::Retry) } else { (false, false) }
     }
-
     /// Records that `HookSplitDriver` has started loading or retrying `theme_catalog`.
-    pub fn set_loading() {
-        if matches!(HANDSHAKE.get(), Handshake::Idle | Handshake::Requested { .. } | Handshake::Failed { stale: false }) {
-            HANDSHAKE.set(Handshake::Claimed);
-        }
-    }
-
+    pub fn set_loading() { dispatch(BridgeEvent::SetLoading); }
     /// Records a terminal (`stale = true`) or retryable (`stale = false`) chunk load failure.
-    pub fn set_failed(stale: bool) {
-        if HOOKS.get().is_some() { return; }
-        HANDSHAKE.set(Handshake::Failed { stale });
-        if stale {
-            HAS_PENDING_ACTIVE.set(false);
-            let dropped = lock_pending().take();
-            drop(dropped);
-        }
-    }
+    pub fn set_failed(stale: bool) { if HOOKS.get().is_none() { dispatch(BridgeEvent::SetFailed { stale }); } }
 
     /// Installs the deferred hook table and replays queued mutations in order.
     /// Returns `true` when any replayed state or deferred read requires an instant repaint.
@@ -340,9 +437,7 @@ pub mod split_bridge {
             value_for_mode: value_for_mode_impl, json: json_impl, contrast: contrast_impl,
             estimated_bytes: estimated_bytes_impl,
         });
-        HANDSHAKE.set(Handshake::Ready);
-        HAS_PENDING_ACTIVE.set(false);
-        let pending = lock_pending().take();
+        let BridgeEffect::Replay(Some(pending)) = step_locked(BridgeEvent::Install) else { return false };
         if pending.is_empty() { return false; }
         let gen_before = GENERATION.load(Ordering::Acquire);
         let active_before = ACTIVE.with(Cell::get);
@@ -355,10 +450,14 @@ pub mod split_bridge {
             }
         }
         if let Some(c) = pending.contrast { let _id = contrast_impl(&c); }
-        if pending.retry_fetch { super::retry_load_impl(); } else if pending.fetch { super::ensure_loaded_impl(); }
-        if let Some(id) = pending.active { set_active_impl(&id); }
+        match pending.fetch {
+            FetchIntent::Retry => super::retry_load_impl(),
+            FetchIntent::Load => super::ensure_loaded_impl(),
+            FetchIntent::None => {}
+        }
+        if let ActiveSelection::Named(id) = pending.active { set_active_impl(&id); }
         let gen_changed = GENERATION.load(Ordering::Acquire) != gen_before;
-        let needs_repaint = pending.deferred_read || ACTIVE.with(Cell::get) != active_before || gen_changed;
+        let needs_repaint = pending.deferred_read == DeferredRead::Pending || ACTIVE.with(Cell::get) != active_before || gen_changed;
         if needs_repaint && !gen_changed {
             GENERATION.fetch_add(1, Ordering::Release);
             crate::palette::prune_stale();
@@ -366,155 +465,68 @@ pub mod split_bridge {
         needs_repaint
     }
 
-    fn defer_read() {
-        if !is_stale() { lock_pending().deferred_read = true; request(false); }
-    }
-
-    fn defer_load(retry: bool) {
-        if is_stale() { return; }
-        { let mut p = lock_pending(); if retry { p.retry_fetch = true; } else { p.fetch = true; } }
-        request(retry);
-    }
-
-    fn defer_sync(kind: PendingSync, entries: Vec<ThemeEntry>) {
-        if is_stale() { return; }
-        let (should_request, empty) = {
-            let mut p = lock_pending();
-            let same = |op: &PendingOp| matches!(op, PendingOp::Sync(k, _) if *k == kind);
-            if entries.is_empty() && !p.ops.iter().any(same) { return; }
-            if has_register(&p.ops) {
-                p.ops.push(PendingOp::Sync(kind, entries));
-            } else {
-                while p.ops.last().is_some_and(|op| same(op) || (kind == PendingSync::Plugin && matches!(op, PendingOp::UnregisterPlugin(_)))) {
-                    p.ops.pop();
-                }
-                if !entries.is_empty() || p.ops.iter().any(same) { p.ops.push(PendingOp::Sync(kind, entries)); }
-            }
-            (!p.ops.is_empty(), p.is_empty())
-        };
-        if should_request { request(false); } else { release_if_empty(empty); }
-    }
-
-    fn default_only_list() -> Arc<[Arc<Info>]> {
-        Arc::clone(DEFAULT_ONLY.get_or_init(|| Arc::<[Arc<Info>]>::from([Arc::new(Info {
-            id: DEFAULT.into(), name: "OpenCode".into(), source: ThemeSource::Bundled, tokens: Tokens::Pending,
-        })])))
+    fn queue(op: QueueOp<'_>) { dispatch(BridgeEvent::Queue(op)); }
+    fn bundled_only_list() -> Arc<[Arc<Info>]> {
+        Arc::clone(BUNDLED_ONLY.get_or_init(|| Arc::from(super::bundled_info_list(Tokens::Pending).into_boxed_slice())))
     }
 
     pub(in crate::themes) fn is_bundled(id: &str) -> bool {
         if id == DEFAULT { return true; }
         if id.is_empty() { return false; }
-        // Sole `wasm32` caller (`appearance::may_need_custom_themes`) only guards a no-op disk scan
-        // (`custom_themes::ensure_initial_loaded`); saved ids are validated syntactically first.
-        HOOKS.get().is_some_and(|h| (h.is_bundled)(id))
+        HOOKS.get().map_or_else(|| super::BUNDLED_HEADERS.iter().any(|&(b, _)| b == id), |h| (h.is_bundled)(id))
     }
 
-    pub(in crate::themes) fn all() -> Arc<[Arc<Info>]> { if let Some(h) = HOOKS.get() { return (h.all)(); } defer_read(); default_only_list() }
-    pub(in crate::themes) fn info_token<'a>(info: &'a Info, dark: bool, key: &str) -> Option<&'a str> { if let Some(h) = HOOKS.get() { return (h.info_token)(info, dark, key); } defer_read(); None }
-
-    pub(in crate::themes) fn register(id: &str, name: &str, tokens: TokenMaps) {
-        if let Some(h) = HOOKS.get() { (h.register)(id, name, tokens); return; }
-        if is_stale() { return; }
-        // Never coalesce `register`: `register_impl` skips matching `(name, tokens)` without
-        // promoting `ThemeSource::Plugin` to `Host`, so `B -> A` must replay both writes in order.
-        lock_pending().ops.push(PendingOp::Register { id: id.to_owned(), name: name.to_owned(), tokens });
-        request(false);
-    }
-
-    pub(in crate::themes) fn sync_plugin_themes(entries: Vec<PluginThemeEntry>) { if let Some(h) = HOOKS.get() { (h.sync_plugin_themes)(entries); return; } defer_sync(PendingSync::Plugin, entries); }
-    pub(in crate::themes) fn sync_custom_themes(entries: Vec<ThemeEntry>) -> bool { if let Some(h) = HOOKS.get() { return (h.sync_custom_themes)(entries); } defer_sync(PendingSync::Custom, entries); false }
-
-    pub(in crate::themes) fn unregister_plugin(plugin_id: &str) {
-        if let Some(h) = HOOKS.get() { (h.unregister_plugin)(plugin_id); return; }
-        if is_stale() { return; }
-        let empty = {
-            let mut p = lock_pending();
-            if !p.ops.iter().any(is_plugin_sync) { return; }
-            let can_coalesce = !has_register(&p.ops);
-            let empty_tail = if can_coalesce && let Some(PendingOp::Sync(PendingSync::Plugin, entries)) = p.ops.last_mut() {
-                let list: &mut Vec<PluginThemeEntry> = entries;
-                list.retain(|(id, _, _)| !id.strip_prefix(plugin_id).is_some_and(|r| r.starts_with(':')));
-                list.is_empty()
-            } else {
-                p.ops.push(PendingOp::UnregisterPlugin(plugin_id.to_owned()));
-                false
-            };
-            if empty_tail && !p.ops[..p.ops.len().saturating_sub(1)].iter().any(is_plugin_sync) {
-                p.ops.pop();
-            }
-            p.is_empty()
-        };
-        release_if_empty(empty);
-    }
+    pub(in crate::themes) fn all() -> Arc<[Arc<Info>]> { HOOKS.get().map_or_else(bundled_only_list, |h| (h.all)()) }
+    pub(in crate::themes) fn info_token<'a>(info: &'a Info, dark: bool, key: &str) -> Option<&'a str> { if let Some(h) = HOOKS.get() { return (h.info_token)(info, dark, key); } queue(QueueOp::DeferRead); None }
+    pub(in crate::themes) fn register(id: &str, name: &str, tokens: TokenMaps) { if let Some(h) = HOOKS.get() { (h.register)(id, name, tokens); } else { queue(QueueOp::Register { id, name, tokens }); } }
+    pub(in crate::themes) fn sync_plugin_themes(entries: Vec<PluginThemeEntry>) { if let Some(h) = HOOKS.get() { (h.sync_plugin_themes)(entries); } else { queue(QueueOp::Sync(PendingSync::Plugin, entries)); } }
+    pub(in crate::themes) fn sync_custom_themes(entries: Vec<ThemeEntry>) -> bool { if let Some(h) = HOOKS.get() { return (h.sync_custom_themes)(entries); } queue(QueueOp::Sync(PendingSync::Custom, entries)); false }
+    pub(in crate::themes) fn unregister_plugin(plugin_id: &str) { if let Some(h) = HOOKS.get() { (h.unregister_plugin)(plugin_id); } else { queue(QueueOp::UnregisterPlugin(plugin_id)); } }
 
     pub(in crate::themes) fn index(id: &str) -> usize {
         if id.is_empty() || id == DEFAULT { return 0; }
-        if let Some(h) = HOOKS.get() { return (h.index)(id); }
-        if !is_stale() {
-            { let mut p = lock_pending(); p.deferred_read = true; if !id.contains(':') { p.fetch = true; } }
-            request(false);
-        }
-        0
+        HOOKS.get().map_or_else(|| super::BUNDLED_HEADERS.iter().position(|&(b, _)| b == id).map_or(0, |i| i + 1), |h| (h.index)(id))
     }
 
     pub(in crate::themes) fn set_active(id: &str) {
         if let Some(h) = HOOKS.get() { (h.set_active)(id); return; }
-        if id.is_empty() || id == DEFAULT {
-            if HAS_PENDING_ACTIVE.replace(false) {
-                let empty = { let mut p = lock_pending(); p.active = None; p.is_empty() };
-                release_if_empty(empty);
-            }
-            return;
-        }
-        if is_stale() { return; }
-        let changed = {
-            let mut p = lock_pending();
-            let diff = p.active.as_deref() != Some(id);
-            if diff { p.active = Some(id.to_owned()); }
-            diff
-        };
-        HAS_PENDING_ACTIVE.set(true);
-        request(changed);
+        queue(if id.is_empty() || id == DEFAULT { QueueOp::ClearActive } else { QueueOp::SetActive(id) });
     }
 
     pub(in crate::themes) fn contrast(c: &rune::SystemContrast) -> &'static str {
         if let Some(h) = HOOKS.get() { return (h.contrast)(c); }
-        if !is_stale() {
-            let changed = {
-                let mut p = lock_pending();
-                let diff = p.contrast.as_ref() != Some(c);
-                if diff { p.contrast = Some(*c); }
-                diff
-            };
-            request(changed);
-        }
+        queue(QueueOp::Contrast(*c));
         CONTRAST
     }
 
-    pub(in crate::themes) fn ensure_loaded() { if let Some(h) = HOOKS.get() { (h.ensure_loaded)(); } else { defer_load(false); } }
-    pub(in crate::themes) fn retry_load() { if let Some(h) = HOOKS.get() { (h.retry_load)(); } else { defer_load(true); } }
+    pub(in crate::themes) fn ensure_loaded() { if let Some(h) = HOOKS.get() { (h.ensure_loaded)(); } else { queue(QueueOp::Fetch(FetchIntent::Load)); } }
+    pub(in crate::themes) fn retry_load() { if let Some(h) = HOOKS.get() { (h.retry_load)(); } else { queue(QueueOp::Fetch(FetchIntent::Retry)); } }
     pub(in crate::themes) fn loaded_len() -> usize { HOOKS.get().map_or(0, |h| (h.all)().len()) }
     pub(in crate::themes) fn prune_inactive_on_rest() { if let Some(h) = HOOKS.get() { (h.prune_inactive_on_rest)(); } }
     pub(in crate::themes) fn prune_except(id: &str) { if let Some(h) = HOOKS.get() { (h.prune_except)(id); } }
     pub(in crate::themes) fn prune_except_active() { if let Some(h) = HOOKS.get() { (h.prune_except_active)(); } }
-    pub(in crate::themes) fn base_theme_value() -> Option<&'static Value> { if let Some(h) = HOOKS.get() { return (h.base_theme_value)(); } defer_read(); None }
-    pub(in crate::themes) fn value_for_mode(i: usize, dark: bool) -> Option<Value> { if let Some(h) = HOOKS.get() { return (h.value_for_mode)(i, dark); } defer_read(); None }
-    pub(in crate::themes) fn json(i: usize, base: &str) -> Option<String> { if let Some(h) = HOOKS.get() { return (h.json)(i, base); } defer_read(); None }
+    pub(in crate::themes) fn base_theme_value() -> Option<&'static Value> { if let Some(h) = HOOKS.get() { return (h.base_theme_value)(); } queue(QueueOp::DeferRead); None }
+    pub(in crate::themes) fn value_for_mode(i: usize, dark: bool) -> Option<Value> { if let Some(h) = HOOKS.get() { return (h.value_for_mode)(i, dark); } queue(QueueOp::DeferRead); None }
+    pub(in crate::themes) fn json(i: usize, base: &str) -> Option<String> { if let Some(h) = HOOKS.get() { return (h.json)(i, base); } queue(QueueOp::DeferRead); None }
     fn maps_bytes(tokens: &TokenMaps) -> usize {
         token_map_bytes(&tokens[0]).saturating_add(token_map_bytes(&tokens[1]))
     }
 
-    fn default_only_bytes() -> usize {
-        let Some(list) = DEFAULT_ONLY.get() else { return 0 };
+    fn bundled_only_bytes() -> usize {
+        let Some(list) = BUNDLED_ONLY.get() else { return 0 };
         list.iter().fold(list.len().saturating_mul(size_of::<Arc<Info>>()), |acc, info| {
             acc.saturating_add(size_of::<Info>()).saturating_add(info.id.capacity()).saturating_add(info.name.capacity())
         })
     }
 
     fn pending_bytes() -> usize {
-        let Ok(p) = PENDING.try_lock() else { return 0 };
-        let base = p.active.as_ref().map_or(0, String::capacity)
-            .saturating_add(p.ops.capacity().saturating_mul(size_of::<PendingOp>()));
+        let Ok(state) = BRIDGE.try_lock() else { return 0 };
+        let p = match &*state {
+            BridgeState::Requested { pending, .. } | BridgeState::Claimed(pending) | BridgeState::FailedRetryable(pending) => pending,
+            BridgeState::Idle | BridgeState::FailedStale | BridgeState::Ready => return 0,
+        };
+        let active_cap = match &p.active { ActiveSelection::Unset => 0, ActiveSelection::Named(id) => id.capacity() };
+        let base = active_cap.saturating_add(p.ops.capacity().saturating_mul(size_of::<PendingOp>()));
         p.ops.iter().fold(base, |acc, op| acc.saturating_add(match op {
             PendingOp::Register { id, name, tokens } => id.capacity().saturating_add(name.capacity()).saturating_add(maps_bytes(tokens)),
             PendingOp::Sync(_, entries) => entries.iter().fold(
@@ -528,6 +540,6 @@ pub mod split_bridge {
     fn unloaded_bytes() -> usize { default_palette_bytes().saturating_add(pending_bytes()) }
 
     pub(in crate::themes) fn estimated_bytes() -> usize {
-        HOOKS.get().map_or_else(unloaded_bytes, |h| (h.estimated_bytes)()).saturating_add(default_only_bytes())
+        HOOKS.get().map_or_else(unloaded_bytes, |h| (h.estimated_bytes)()).saturating_add(bundled_only_bytes())
     }
 }
