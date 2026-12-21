@@ -1,8 +1,7 @@
 //! Safe `Copy` function-pointer hook table and unloaded `wasm32` fast paths for lazy
 //! `#[rune::split("cold_pack")]` loading.
 //!
-//! Compiled strictly under `target_arch = "wasm32"` (this feature crate has no `build.rs`
-//! `rustc-check-cfg` for `rune_wasm_split`). Native builds bypass this module completely.
+//! Compiled strictly under `target_arch = "wasm32"`. Native builds bypass this module completely.
 //! `opencode-desktop` calls [`install_hooks`] synchronously on unsplit `wasm32` and exclusively
 //! inside `#[rune::split("cold_pack")]` on split `wasm32` so active packing, cold-chunk unpacking,
 //! and `Transcript::prepare_pack_prefix` compression stay off Frame 0 (plus `ColdPackInspector`
