@@ -21,9 +21,14 @@ pub const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04
 /// `Normal` size keeps exactly these metrics; its `ControlSize` ones are AppKit's. Its label sets
 /// figures at one width (`button.css:21`, `font-variant-numeric: tabular-nums`), which in Inter moves
 /// some letters too (`Check now` 69.375 against 69.281).
-#[allow(deprecated)]
+#[inline]
 pub fn button(label: impl Into<String>, variant: ButtonVariant) -> Button {
-    let label: String = label.into();
+    button_inner(label.into(), variant)
+}
+
+#[inline(never)]
+#[allow(deprecated)]
+fn button_inner(label: String, variant: ButtonVariant) -> Button {
     Button::new(label.clone())
         .variant(variant)
         .size(rune_kit::ButtonSize::Normal)

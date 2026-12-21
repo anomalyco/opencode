@@ -459,6 +459,7 @@ impl<'a> KeepMaskBuilder<'a> {
     /// family closure, newest `max_roots` unarchived roots, bounded unread roots (manual first),
     /// and remaining `max_sessions` capacity filled with archived roots, expanded children, and
     /// (when `!prune_orphan_subagents`) completed subagents.
+    #[inline]
     pub fn finish<'b>(
         self,
         recent_page: &Page,
@@ -466,6 +467,25 @@ impl<'a> KeepMaskBuilder<'a> {
         archived_limit: usize,
         is_manual_unread: impl Fn(&str) -> bool,
         expanded_parents: impl FnOnce() -> HashSet<&'b str>,
+    ) -> Vec<bool> {
+        let mut expanded_parents = Some(expanded_parents);
+        self.finish_inner(
+            recent_page,
+            policy,
+            archived_limit,
+            &is_manual_unread,
+            &mut || expanded_parents.take().map_or_else(HashSet::new, |f| f()),
+        )
+    }
+
+    #[inline(never)]
+    fn finish_inner<'b>(
+        self,
+        recent_page: &Page,
+        policy: PrunePolicy,
+        archived_limit: usize,
+        is_manual_unread: &dyn Fn(&str) -> bool,
+        expanded_parents: &mut dyn FnMut() -> HashSet<&'b str>,
     ) -> Vec<bool> {
         let Self { list, id_to_idx, mut protected, family_seeds, mut family_seed_ids } = self;
         let len = list.len();
