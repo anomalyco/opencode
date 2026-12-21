@@ -6,21 +6,29 @@ use std::rc::Rc;
 
 use opencode_plugin_runtime::js::{Data, JsError, JsFn, JsResult, Val};
 use opencode_plugin_runtime::server_sources::{Registry, ServerRec};
-use opencode_plugin_spec::ServerEntry;
+use opencode_plugin_spec::{ServerEntry, ServerState};
 use rune::Tx;
 use opencode_plugin_runtime::machines::LiveVm;
 
 use crate::App;
 
+type CoverEntry = (String, i64, ServerRec);
+
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::default();
     static CACHED_VERSION: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Whether `Registry::ensure_known` has already loaded persisted inventories into `REGISTRY`.
+    static KNOWN_LOADED: Cell<bool> = const { Cell::new(false) };
+    /// Cached non-`Ready` `(plugin, order, rec)` entries from `all()`, invalidated on mutation.
+    static COVER_ENTRIES: RefCell<Option<Vec<CoverEntry>>> = const { RefCell::new(None) };
 }
 
 fn with_registry_mut<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     CACHED_VERSION.set(None);
+    COVER_ENTRIES.with_borrow_mut(|slot| *slot = None);
     let out = REGISTRY.with_borrow_mut(f);
     CACHED_VERSION.set(None);
+    COVER_ENTRIES.with_borrow_mut(|slot| *slot = None);
     out
 }
 
@@ -71,7 +79,39 @@ pub fn set_entries(plugin: &str, source: &str, entries: Vec<ServerEntry>, ready:
 /// Every listed server as `(plugin, source order, record)`: a plugin with a complete list lists
 /// its sources' servers; one without lists what it has so far, else its last launch's, stopped.
 pub fn all() -> Vec<(String, i64, ServerRec)> {
-    with_registry_mut(|r| r.all(load_stored))
+    // `Registry::all` only mutates on the first call when loading persisted inventories; once
+    // loaded, keep `CACHED_VERSION` and `COVER_ENTRIES` intact.
+    if KNOWN_LOADED.get() {
+        return REGISTRY.with_borrow_mut(|r| r.all(load_stored));
+    }
+    let out = with_registry_mut(|r| r.all(load_stored));
+    KNOWN_LOADED.set(true);
+    out
+}
+
+/// Returns the first non-`Ready` server record whose `<plugin>:<id>` key equals `server_key` at
+/// the lowest source `order` (matching a stable sort by `order`). Cached until the next registry
+/// mutation so repeated `cover` checks skip cloning other records and preserve `CACHED_VERSION`.
+pub(super) fn find_non_ready(server_key: &str) -> Option<ServerRec> {
+    if let Some(found) = COVER_ENTRIES.with_borrow(|slot| slot.as_deref().map(|entries| select_non_ready(entries, server_key))) {
+        return found;
+    }
+    let entries: Vec<CoverEntry> = all().into_iter().filter(|(_, _, rec)| rec.state != ServerState::Ready).collect();
+    let found = select_non_ready(&entries, server_key);
+    COVER_ENTRIES.with_borrow_mut(|slot| *slot = Some(entries));
+    found
+}
+
+fn select_non_ready(entries: &[CoverEntry], server_key: &str) -> Option<ServerRec> {
+    let mut best: Option<(i64, &ServerRec)> = None;
+    for (plugin, order, rec) in entries {
+        if server_key.strip_prefix(plugin.as_str()).and_then(|rest| rest.strip_prefix(':')) == Some(rec.id.as_str())
+            && best.is_none_or(|(best_order, _)| *order < best_order)
+        {
+            best = Some((*order, rec));
+        }
+    }
+    best.map(|(_, rec)| rec.clone())
 }
 
 /// Keys (`<plugin>:<id>`) of servers whose source may still list them: those of sources whose

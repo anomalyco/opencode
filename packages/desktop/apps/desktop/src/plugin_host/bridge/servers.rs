@@ -649,21 +649,13 @@ pub fn cover(app: &App, p: &crate::palette::Pal) -> Option<rune::El> {
         crate::Route::Home | crate::Route::Automations => return None,
     };
     let server_key = server.as_str();
-    // Sidecar and HTTP servers never come from plugin sources (matches `on_stream_up`/`on_stream_down`).
-    if server.is_sidecar() || server_key.starts_with("http://") || server_key.starts_with("https://") {
+    // Plugin server keys are always `<plugin>:<id>`, so `sidecar` and colon-less keys never match.
+    if server.is_sidecar() || !server_key.contains(':') {
         return None;
     }
-    // Strict `<` keeps the first match at the lowest `order`, matching `all`'s stable sort + `find`.
-    let mut best: Option<(i64, ServerRec)> = None;
-    for (plugin, order, rec) in super::server_sources::all() {
-        if rec.state != ServerState::Ready
-            && server_key.strip_prefix(plugin.as_str()).and_then(|rest| rest.strip_prefix(':')) == Some(rec.id.as_str())
-            && best.as_ref().is_none_or(|(best_order, _)| order < *best_order)
-        {
-            best = Some((order, rec));
-        }
-    }
-    let (_, rec) = best?;
+    // Check `http://`/`https://` keys too: manifests allow plugin IDs `"http"`/`"https"` and entry
+    // IDs starting with `"//"`. `find_non_ready` serves a cached list, cloning only a match.
+    let rec = super::server_sources::find_non_ready(server_key)?;
     if is_session {
         let tab = format!("{server_key}:{id}");
         crate::plugin_host::surfaces::server_cover(app, p, server_key, &rec, &tab)
