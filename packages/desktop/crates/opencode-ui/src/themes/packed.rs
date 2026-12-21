@@ -42,7 +42,7 @@ fn val_str(idx: usize) -> Option<&'static str> {
 }
 
 fn pair_val(idx: usize) -> Option<usize> {
-    let (head, _) = PAIR_VALS.get(idx.checked_mul(2)..)?.split_first_chunk::<2>()?;
+    let (head, _) = PAIR_VALS.get(idx.checked_mul(2)?..)?.split_first_chunk::<2>()?;
     Some(usize::from(u16::from_le_bytes(*head)))
 }
 
@@ -64,15 +64,18 @@ fn key_index(needle: &str) -> Option<u16> {
 fn mode_map(theme: usize, dark: bool) -> Map<String, Value> {
     let Some(mode) = mode_index(theme, dark) else { return Map::new(); };
     let Some(key_set) = MODE_KEY_SET.get(mode).copied().map(usize::from) else { return Map::new(); };
-    let Some(keys) = range_at(&KEY_SET_OFFS, 0, key_set).and_then(|r| KEY_SETS.get(r)) else {
-        return Map::new();
-    };
+    let Some(key_range) = range_at(&KEY_SET_OFFS, 0, key_set) else { return Map::new(); };
+    let Some(keys) = KEY_SETS.get(key_range.clone()) else { return Map::new(); };
+    let Some(order) = KEY_SET_ORDER.get(key_range) else { return Map::new(); };
     let Some(pairs) = range_at(&PAIR_OFFS, 0, mode) else { return Map::new(); };
-    let count = keys.len().min(pairs.end - pairs.start);
+    let count = keys.len().min(order.len()).min(pairs.end - pairs.start);
     let mut out = Map::with_capacity(count);
-    for (offset, &key_idx) in keys.iter().take(count).enumerate() {
+    for &slot in order.iter().take(count) {
+        let sorted_slot = usize::from(slot);
+        if sorted_slot >= count { continue; }
+        let Some(&key_idx) = keys.get(sorted_slot) else { continue; };
         let Some(key) = pool_str(&KEY_POOL, &KEY_OFFS, 0, usize::from(key_idx)) else { continue; };
-        let Some(val) = pair_val(pairs.start + offset).and_then(val_str) else { continue; };
+        let Some(val) = pair_val(pairs.start + sorted_slot).and_then(val_str) else { continue; };
         out.insert(key.to_owned(), Value::String(val.to_owned()));
     }
     out

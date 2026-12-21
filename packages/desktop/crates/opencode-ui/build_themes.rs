@@ -118,6 +118,7 @@ struct PackedTables {
     meta_pool: Vec<u8>,
     meta_offs: Vec<u16>,
     key_sets: Vec<u16>,
+    key_set_order: Vec<u16>,
     key_set_offs: Vec<u16>,
     mode_key_set: Vec<u16>,
     pair_vals: Vec<u8>,
@@ -257,8 +258,9 @@ fn pack_themes(themes: &[ParsedTheme]) -> Result<PackedTables, String> {
     }
 
     let mut key_sets: Vec<u16> = Vec::new();
+    let mut key_set_order: Vec<u16> = Vec::new();
     let mut key_set_offs: Vec<u16> = vec![0];
-    let mut key_set_map: BTreeMap<Vec<u16>, u16> = BTreeMap::new();
+    let mut key_set_map: BTreeMap<(Vec<u16>, Vec<u16>), u16> = BTreeMap::new();
     let mut mode_key_set: Vec<u16> = Vec::with_capacity(mode_count);
     let mut pair_vals: Vec<u8> = Vec::with_capacity(pair_count * 2);
     let mut pair_offs: Vec<u16> = Vec::with_capacity(mode_count + 1);
@@ -267,30 +269,33 @@ fn pack_themes(themes: &[ParsedTheme]) -> Result<PackedTables, String> {
 
     for theme in themes {
         for mode in &theme.modes {
-            let mut pairs: Vec<(u16, u16)> = Vec::with_capacity(mode.len());
-            for (key, val) in mode {
-                let &ki = key_to_idx
-                    .get(key.as_str())
-                    .ok_or_else(|| format!("missing key {key:?}"))?;
-                let &vi = val_to_idx
-                    .get(val.as_str())
-                    .ok_or_else(|| format!("missing value for {key:?}"))?;
-                pairs.push((ki, vi));
+            let mut pairs: Vec<(u16, u16, u16)> = Vec::with_capacity(mode.len());
+            for (orig_pos, (key, val)) in mode.iter().enumerate() {
+                let &ki = key_to_idx.get(key.as_str()).ok_or_else(|| format!("missing key {key:?}"))?;
+                let &vi = val_to_idx.get(val.as_str()).ok_or_else(|| format!("missing value for {key:?}"))?;
+                pairs.push((ki, vi, to_u16(orig_pos, "KEY_SET_ORDER position")?));
             }
-            pairs.sort_unstable_by_key(|&(ki, _)| ki);
-            let mode_keys: Vec<u16> = pairs.iter().map(|&(ki, _)| ki).collect();
+            pairs.sort_unstable_by_key(|&(ki, _, _)| ki);
+            let mut mode_keys: Vec<u16> = Vec::with_capacity(pairs.len());
+            let mut mode_order: Vec<u16> = vec![0; pairs.len()];
+            for (sorted_slot, &(ki, _, orig_pos)) in pairs.iter().enumerate() {
+                mode_keys.push(ki);
+                mode_order[usize::from(orig_pos)] = to_u16(sorted_slot, "KEY_SET_ORDER slot")?;
+            }
             let next_set = key_set_map.len();
-            let set_idx = match key_set_map.entry(mode_keys) {
+            let set_idx = match key_set_map.entry((mode_keys, mode_order)) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
                     let idx = to_u16(next_set, "KEY_SETS count")?;
-                    key_sets.extend_from_slice(entry.key());
+                    let (keys_vec, order_vec) = entry.key();
+                    key_sets.extend_from_slice(keys_vec);
+                    key_set_order.extend_from_slice(order_vec);
                     key_set_offs.push(to_u16(key_sets.len(), "KEY_SETS length")?);
                     *entry.insert(idx)
                 }
             };
             mode_key_set.push(set_idx);
-            for &(_, vi) in &pairs {
+            for &(_, vi, _) in &pairs {
                 pair_vals.extend_from_slice(&vi.to_le_bytes());
             }
             written_pairs += pairs.len();
@@ -310,6 +315,7 @@ fn pack_themes(themes: &[ParsedTheme]) -> Result<PackedTables, String> {
         meta_pool,
         meta_offs,
         key_sets,
+        key_set_order,
         key_set_offs,
         mode_key_set,
         pair_vals,
@@ -356,6 +362,7 @@ fn render_packed_rs(tables: &PackedTables) -> String {
     emit_u16_static(&mut code, "VAL_OFFS", &tables.val_offs);
     emit_u16_static(&mut code, "META_OFFS", &tables.meta_offs);
     emit_u16_static(&mut code, "KEY_SETS", &tables.key_sets);
+    emit_u16_static(&mut code, "KEY_SET_ORDER", &tables.key_set_order);
     emit_u16_static(&mut code, "KEY_SET_OFFS", &tables.key_set_offs);
     emit_u16_static(&mut code, "MODE_KEY_SET", &tables.mode_key_set);
     emit_u16_static(&mut code, "PAIR_OFFS", &tables.pair_offs);
