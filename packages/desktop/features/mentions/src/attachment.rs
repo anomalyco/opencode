@@ -1,13 +1,13 @@
 //! Composer `@`-mention helpers for attached prompt media (`opencode#68157`):
 //! unique label assignment (`attachmentMentionLabels`), inline pill insertion with space
-//! handling (`insertAttachmentMention`), open `@query` range detection, and pill demotion on
-//! attachment removal.
+//! handling (`insertAttachmentMention`), open `@query` range detection, and removing the
+//! mention when its attachment goes away.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use opencode_ui::palette::Pal;
-use rune::{El, Mark, SurfaceFit, TextEdit, el, icon};
+use rune::{El, SurfaceFit, TextEdit, el, icon};
 
 /// One prompt attachment surfaced by the host for `@` mention suggestions (`opencode#68157`).
 #[derive(Clone)]
@@ -127,20 +127,47 @@ pub fn insert_attachment_mention(
     });
 }
 
-/// Converts any `attachment:<attachment_id>` pills in `edit` back into plain text without moving
-/// the caret (`removeAttachment`, `packages/app/src/composer/editor/actions.ts`, `opencode#68157`).
-pub fn demote_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
+/// Removes every `attachment:<attachment_id>` pill in `edit` together with the text it covers,
+/// so a removed attachment no longer leaves its `@name` behind in the prompt (`opencode#74180`).
+/// One neighbouring space goes with the pill so no double space is left; the caret stays put.
+pub fn remove_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
     let target = ["attachment:", attachment_id].concat();
-    if !edit.marks().iter().any(|m| matches!(&m.mark, Mark::Pill(id) if id == &target)) {
+    let ranges: Vec<Range<usize>> = edit
+        .pills()
+        .filter(|(_, id)| *id == target)
+        .map(|(range, _)| range)
+        .collect();
+    if ranges.is_empty() {
         return;
     }
-    let kept = edit
-        .marks()
-        .iter()
-        .filter(|m| !matches!(&m.mark, Mark::Pill(id) if id == &target))
-        .cloned()
-        .collect();
-    edit.set_marks(kept);
+    let (anchor, focus) = (edit.anchor, edit.focus);
+    let mut deleted: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    edit.undo_group(|e| {
+        for range in ranges.into_iter().rev() {
+            let mut start = range.start;
+            let mut end = range.end;
+            if e.text[end..].starts_with(' ') {
+                end += 1;
+            } else if start > 0 && e.text[..start].ends_with(' ') {
+                start -= 1;
+            }
+            e.set_selection(start, end);
+            e.insert("");
+            deleted.push(start..end);
+        }
+    });
+    let shift = |pos: usize| {
+        let mut new_pos = pos;
+        for range in &deleted {
+            if range.end <= pos {
+                new_pos -= range.end - range.start;
+            } else if range.start < pos {
+                new_pos -= pos - range.start;
+            }
+        }
+        new_pos
+    };
+    edit.set_selection(shift(anchor), shift(focus));
 }
 
 /// `outline-photo` fallback icon for image attachment suggestions before thumbnail decode lands.

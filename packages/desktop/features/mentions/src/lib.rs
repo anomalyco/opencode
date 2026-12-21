@@ -32,7 +32,7 @@ pub mod search;
 mod search_runtime;
 pub mod wire;
 
-pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, demote_attachment_pills, insert_attachment_mention};
+pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, insert_attachment_mention, remove_attachment_pills};
 pub use badge::{bubble, bubble_text, echo, echo_mentions, echo_wire_mentions, kind_of, mention_title, open_mentioned};
 pub use index::{SessionsStamp, mention_items, mention_items_shared, mention_sessions, merged_roots, shown_mention};
 pub use popover::view;
