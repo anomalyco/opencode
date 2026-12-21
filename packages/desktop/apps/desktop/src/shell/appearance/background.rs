@@ -40,8 +40,8 @@ const HINT_H: f32 = 24.0;
 /// fades in over [`FADE_IN`], and a call that ends between 300 and 1000 would flash it for a
 /// frame or two half drawn, so it waits 1000.
 const HINT_DELAY_MS: i64 = 1000;
-const HINT_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f68_696e_7473);
-const ROW_HANDOFF_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f72_6f77_686f);
+const HINT_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f68_696e_7430);
+const ROW_HANDOFF_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f72_6f77_6830);
 const ROW_HANDOFF_TIMEOUT_MS: i64 = 10_000;
 /// The hint's fade in and out, in seconds.
 const FADE_IN: f32 = 0.18;
