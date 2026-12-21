@@ -22,7 +22,8 @@ use rune::{Tx, Waker};
 use super::split::CONNECT_SPLIT;
 use crate::App;
 
-/// Process-wide loaded vtable for `camera.rs` JS frame callbacks.
+/// Process-wide loaded vtable and terminal failure high-water mark for `camera.rs` JS frame
+/// callbacks (invoked without `&App`).
 static LOADED_QR: OnceLock<QrDecoderModule> = OnceLock::new();
 static QR_FAILED_GEN: AtomicU64 = AtomicU64::new(0);
 static QR_FAILED_STALE: AtomicBool = AtomicBool::new(false);
@@ -33,16 +34,36 @@ pub(crate) struct QrDecoderModule {
     decode_qr_rgba: fn(u32, u32, &[u8]) -> Option<String>,
 }
 
+/// Explicit waiter phase for the `connect_qr` split slot, pairing every active request with its
+/// non-zero scan generation so a request without a generation is unrepresentable.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum QrPhase {
+    #[default]
+    Idle,
+    /// A scan requested loading or retrying `connect_qr`; the slot has not yet become active.
+    PendingStart(u64),
+    /// A scan is waiting on an active load or retry in [`QrSplit::slot`].
+    Waiting(u64),
+}
+
+impl QrPhase {
+    const fn scan_gen(self) -> Option<u64> {
+        match self {
+            Self::Idle => None,
+            Self::PendingStart(scan_gen) | Self::Waiting(scan_gen) => Some(scan_gen),
+        }
+    }
+}
+
 /// Per-window loader slot and active generation waiter stored in [`CONNECT_SPLIT`].
 pub(super) struct QrSplit {
     slot: SplitSlot<QrDecoderModule>,
-    scan_gen: Option<u64>,
-    requested: bool,
+    phase: QrPhase,
 }
 
 impl Default for QrSplit {
     fn default() -> Self {
-        Self { slot: slot(load_qr_decoder_module), scan_gen: None, requested: false }
+        Self { slot: slot(load_qr_decoder_module), phase: QrPhase::Idle }
     }
 }
 
@@ -56,17 +77,23 @@ impl QrSplit {
     }
 
     fn needs_poll(&self) -> bool {
-        self.is_active() || self.requested || self.scan_gen.is_some()
+        self.is_active() || self.phase != QrPhase::Idle
     }
 
-    fn start(&mut self, tx: &mut Tx) -> bool {
-        if self.slot.is_idle() {
+    fn kick(&mut self, scan_gen: u64, tx: &mut Tx) -> bool {
+        let started = if self.slot.is_idle() {
             self.slot.load(tx)
         } else if self.slot.is_failed() {
             self.slot.retry(tx)
         } else {
             false
-        }
+        };
+        self.phase = if started || self.is_active() {
+            QrPhase::Waiting(scan_gen)
+        } else {
+            QrPhase::PendingStart(scan_gen)
+        };
+        started
     }
 }
 
@@ -86,7 +113,7 @@ pub(crate) enum QrDecoderState {
 enum PollOutcome {
     Pending,
     Ready(QrDecoderModule),
-    Failed { stale: bool, scan_gen: Option<u64> },
+    Failed { stale: bool, scan_gen: u64 },
 }
 
 #[inline]
@@ -127,14 +154,13 @@ fn finish_request(s: &mut App, _changed: bool, tx: &mut Tx) {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-fn notify_failed(s: &mut App, scan_gen: Option<u64>, stale: bool, tx: &mut Tx) -> bool {
-    scan_gen.is_some_and(|gen_id| super::split::notify_qr_decoder_failed(s, gen_id, stale, tx))
+fn notify_failed(s: &mut App, scan_gen: u64, stale: bool, tx: &mut Tx) -> bool {
+    super::split::notify_qr_decoder_failed(s, scan_gen, stale, tx)
 }
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-fn notify_failed(s: &mut App, scan_gen: Option<u64>, stale: bool, tx: &mut Tx) -> bool {
-    let Some(gen_id) = scan_gen else { return false };
-    crate::servers::connect_screen::on_qr_decoder_failed(s, gen_id, stale, tx);
+fn notify_failed(s: &mut App, scan_gen: u64, stale: bool, tx: &mut Tx) -> bool {
+    crate::servers::connect_screen::on_qr_decoder_failed(s, scan_gen, stale, tx);
     true
 }
 
@@ -145,7 +171,7 @@ pub(super) fn needs_poll(s: &App) -> bool {
 /// Polls the `connect_qr` split slot, publishes the loaded vtable to [`LOADED_QR`], and notifies
 /// `connect_screen` when an active scan generation settles in failure.
 ///
-/// If a scan was cancelled while loading or awaiting retry backoff (`!requested && scan_gen.is_none()`),
+/// If a scan was cancelled while loading or awaiting retry backoff (`QrPhase::Idle`),
 /// resets the active slot with the real `tx` before calling `slot.poll(tx)` so no automatic retry
 /// fires and any armed wake timer is cancelled (preserving the attached `app_waker` and leaving
 /// `Idle`, `Ready`, and `Failed` slots untouched).
@@ -157,38 +183,29 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else {
             return false;
         };
-        if !st.qr.requested && st.qr.scan_gen.is_none() {
-            if st.qr.is_active() {
-                st.qr.slot.reset(tx);
+        let (scan_gen, mut changed) = match st.qr.phase {
+            QrPhase::Idle => {
+                if st.qr.is_active() {
+                    st.qr.slot.reset(tx);
+                }
+                return false;
             }
-            return false;
-        }
-        let mut changed = false;
-        if st.qr.requested {
-            changed |= st.qr.start(tx);
-        }
+            QrPhase::PendingStart(scan_gen) => (scan_gen, st.qr.kick(scan_gen, tx)),
+            QrPhase::Waiting(scan_gen) => (scan_gen, false),
+        };
         changed |= st.qr.slot.poll(tx);
         let outcome = match st.qr.slot.state() {
             LazyState::Ready(m) => {
                 let module = *m;
-                if st.qr.requested || st.qr.scan_gen.is_some() {
-                    st.qr.requested = false;
-                    st.qr.scan_gen = None;
-                    changed = true;
-                }
+                st.qr.phase = QrPhase::Idle;
+                changed = true;
                 PollOutcome::Ready(module)
             }
             LazyState::Failed(err) => {
                 let stale = matches!(err, LazyError::Load(SplitError::Stale { .. }));
-                if st.qr.requested {
-                    st.qr.requested = false;
-                    changed = true;
-                }
-                let scan_gen = st.qr.scan_gen.take();
-                if let Some(gen_id) = scan_gen {
-                    record_failed(gen_id, stale);
-                    changed = true;
-                }
+                st.qr.phase = QrPhase::Idle;
+                record_failed(scan_gen, stale);
+                changed = true;
                 PollOutcome::Failed { stale, scan_gen }
             }
             LazyState::Idle | LazyState::Loading => PollOutcome::Pending,
@@ -217,8 +234,7 @@ pub(crate) fn request_qr_decoder(s: &mut App, scan_gen: u64, tx: &mut Tx) {
     if let Some(module) = ready_module(s) {
         cache_module(module);
         if let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) {
-            st.qr.scan_gen = None;
-            st.qr.requested = false;
+            st.qr.phase = QrPhase::Idle;
         }
         return;
     }
@@ -227,14 +243,12 @@ pub(crate) fn request_qr_decoder(s: &mut App, scan_gen: u64, tx: &mut Tx) {
     }
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
-        if st.qr.scan_gen.is_some_and(|cur| scan_gen <= cur) {
+        if st.qr.phase.scan_gen().is_some_and(|cur| scan_gen <= cur) {
             return;
         }
-        st.qr.scan_gen = Some(scan_gen);
-        let was_requested = st.qr.requested;
-        st.qr.requested = true;
-        let started = st.qr.start(tx);
-        started || !was_requested
+        let was_idle = st.qr.phase == QrPhase::Idle;
+        let started = st.qr.kick(scan_gen, tx);
+        started || was_idle
     };
     finish_request(s, changed, tx);
 }
@@ -245,11 +259,10 @@ pub(crate) fn request_qr_decoder(s: &mut App, scan_gen: u64, tx: &mut Tx) {
 pub(crate) fn cancel_qr_scan(s: &mut App, scan_gen: u64) {
     let active = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return };
-        if st.qr.scan_gen != Some(scan_gen) {
+        if st.qr.phase.scan_gen() != Some(scan_gen) {
             return;
         }
-        st.qr.scan_gen = None;
-        st.qr.requested = false;
+        st.qr.phase = QrPhase::Idle;
         st.qr.is_active()
     };
     if active {

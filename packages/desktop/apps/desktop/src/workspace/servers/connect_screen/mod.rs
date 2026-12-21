@@ -88,6 +88,15 @@ struct Open {
     redeemed: Option<(String, pairing::Pairing)>,
 }
 
+impl Open {
+    /// True while `attempt` owns an active (non-terminal) scanner view, excluding terminal camera
+    /// and decoder error states so a late failure cannot overwrite an already-surfaced error.
+    fn is_scanning_attempt(&self, attempt: u64) -> bool {
+        self.scan_attempt == attempt
+            && matches!(self.mode, Mode::Scanning(ScanState::Starting | ScanState::Active { error: None | Some(ScanError::Invalid) }))
+    }
+}
+
 enum ScreenEvent {
     Open { state: State, support: CameraSupport },
     Form(Event),
@@ -222,13 +231,14 @@ impl ScreenSession {
                 Vec::new()
             }
             (Self::Open(open), ScreenEvent::ScanCameraFailed { attempt }) => {
-                if open.scan_attempt == attempt && matches!(open.mode, Mode::Scanning(_)) {
+                if open.is_scanning_attempt(attempt) {
                     open.mode = Mode::Scanning(ScanState::Active { error: Some(ScanError::Camera) });
+                    return vec![ScreenEffect::StopScanner { attempt }];
                 }
                 Vec::new()
             }
             (Self::Open(open), ScreenEvent::ScanDecodeFailed { attempt, stale }) => {
-                if open.scan_attempt == attempt && matches!(open.mode, Mode::Scanning(_)) {
+                if open.is_scanning_attempt(attempt) {
                     open.mode = Mode::Scanning(ScanState::Active { error: Some(ScanError::Decode { stale }) });
                 }
                 Vec::new()
@@ -506,8 +516,8 @@ fn submit_form(s: &mut App, tx: &mut Tx) {
     step_screen(s, tx, |c| c.password.expose_secret(|pw| c.session.submit(pw)));
 }
 
-/// Stops the active QR scanner and surfaces a decode failure when the lazy `connect` chunk fails
-/// to load; stale or already-closed scan generations are ignored.
+/// Stops the active QR scanner and surfaces a decode failure when the lazy `connect_qr` chunk
+/// fails to load; stale, already-failed, or closed scan generations are ignored.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn on_qr_decoder_failed(s: &mut App, attempt: u64, stale: bool, tx: &mut Tx) {
     let active = s
@@ -515,7 +525,7 @@ pub(crate) fn on_qr_decoder_failed(s: &mut App, attempt: u64, stale: bool, tx: &
         .slots
         .try_untracked(&CONNECT_SCREEN)
         .and_then(|c| c.session.open_ref())
-        .is_some_and(|o| o.scan_attempt == attempt && matches!(o.mode, Mode::Scanning(_)));
+        .is_some_and(|o| o.is_scanning_attempt(attempt));
     if !active {
         return;
     }
@@ -617,7 +627,7 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
                             .slots
                             .try_untracked(&CONNECT_SCREEN)
                             .and_then(|c| c.session.open_ref())
-                            .is_some_and(|o| o.scan_attempt == attempt && matches!(o.mode, Mode::Scanning(_)));
+                            .is_some_and(|o| o.is_scanning_attempt(attempt));
                         if active {
                             crate::connect::request_qr_decoder(s, attempt, tx);
                         }
