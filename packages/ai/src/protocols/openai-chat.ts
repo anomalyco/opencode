@@ -1232,7 +1232,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       return yield* new AIError({
         reason: classifyProviderFailure({
           message: typeof error === "string" ? error : (error.message ?? "OpenAI Chat stream error"),
-          status: typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 65535 ? code : undefined,
+          status: typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined,
           rawBody: body,
         }),
       })

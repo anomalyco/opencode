@@ -2251,7 +2251,8 @@ impl ParserState {
                 .as_object()
                 .and_then(|o| o.get("code"))
                 .and_then(Value::as_u64)
-                .and_then(|c| u16::try_from(c).ok());
+                .and_then(|c| u16::try_from(c).ok())
+                .filter(|c| (100..=599).contains(c));
             return Err(classify_provider_failure(ProviderFailureInput {
                 message: msg.to_owned(),
                 status,
@@ -3039,11 +3040,14 @@ there"));
         assert_eq!(message_less_error.body(), Some(message_less_frame));
         assert!(message_less_error.is_retryable());
 
-        let overflow_frame = r#"{"error":{"code":400003,"type":"context_length_exceeded"}}"#;
-        let overflow_error = stream_error(overflow_frame);
-        assert!(overflow_error.is_context_overflow());
-        assert!(!overflow_error.is_retryable());
-        assert_eq!(overflow_error.body(), Some(overflow_frame));
+        for code in [0, 1261, 400003] {
+            let overflow_frame =
+                format!(r#"{{"error":{{"code":{code},"type":"context_length_exceeded"}}}}"#);
+            let overflow_error = stream_error(&overflow_frame);
+            assert!(overflow_error.is_context_overflow(), "code {code}");
+            assert!(!overflow_error.is_retryable(), "code {code}");
+            assert_eq!(overflow_error.body(), Some(overflow_frame.as_str()));
+        }
 
         let normal_frame =
             r#"{"error":{"code":429,"message":"Slow down","details":{"opaque":true}}}"#;

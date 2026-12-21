@@ -699,11 +699,13 @@ describe("OpenAI-compatible Chat route", () => {
       expect(messageLessError.isRetryable).toBe(true)
       expect(decodeJson(messageLessError.reason.body ?? "")).toEqual({ error: messageLess })
 
-      const overflow = { code: 400003, type: "context_length_exceeded" }
-      const overflowError = yield* streamError(overflow)
-      expect(overflowError.reason._tag).toBe("ContextOverflow")
-      expect(overflowError.isRetryable).toBe(false)
-      expect(decodeJson(overflowError.reason.body ?? "")).toEqual({ error: overflow })
+      for (const code of [0, 1261, 400003]) {
+        const overflow = { code, type: "context_length_exceeded" }
+        const overflowError = yield* streamError(overflow)
+        expect(overflowError.reason._tag).toBe("ContextOverflow")
+        expect(overflowError.isRetryable).toBe(false)
+        expect(decodeJson(overflowError.reason.body ?? "")).toEqual({ error: overflow })
+      }
 
       const normalError = { code: 429, message: "Slow down", details: { opaque: true } }
       const normal = yield* streamError(normalError)
