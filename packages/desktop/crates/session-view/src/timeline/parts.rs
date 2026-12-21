@@ -16,6 +16,7 @@ use crate::focus::FocusExt as _;
 use crate::fold::Fold;
 use crate::palette::Pal;
 use crate::working::{COPY, COPY_GLYPH};
+use crate::style::INSTANT;
 pub use crate::style::{
     BUBBLE_MAX, markdown_style, markdown_tinted, markdown_with_highlights, readable,
 };
@@ -422,6 +423,23 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
     ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold, definite_width)
+}
+
+/// Give the delivered file-only prompt `id` in transcript `t` the same history
+/// controls as a text prompt. Host `s` supplies the actions and `p` the palette.
+/// The attachment `cards` are the entire message, so there is no text to copy.
+pub(super) fn file_prompt<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, id: &str, cards: El) -> El {
+    let hover = prompt_hover(id);
+    let footer = ui::prompt_footer(
+        p,
+        None,
+        s.user_actions(p, &t.session, id),
+        sent_label(id, s.now_minute_ms()),
+        hover.clone(),
+        s.user_menu_open_on(id),
+        prompt_run(t, id).is_some_and(|(_, compact)| compact),
+    );
+    cards.hover_group_shared(hover).hover_group_focus().hover_motion(INSTANT, INSTANT).children(footer)
 }
 
 /// The hover group a run of prompts shares with the footer under its last bubble (`end`), which

@@ -56,12 +56,12 @@ fn user_images_has_words(s: &dyn ops::RowBuildOps, t: &Transcript, id: &str) -> 
 
 fn build_user_images(s: &dyn ops::RowBuildOps, p: &Pal, t: &Transcript, proj: &Projection, id: &str, pt: f32) -> El {
     let images = s.attachments_view(p, id).map_or_else(col, |a| col().w_full().child(a)).pt(pt);
-    if let Some(status) = s.user_status(p, id)
-        && parts::pending_tail(proj) != Some(id)
-        && model::user_comments(id).is_empty()
-        && !user_images_has_words(s, t, id)
-    {
+    if parts::pending_tail(proj) == Some(id) || !model::user_comments(id).is_empty() || user_images_has_words(s, t, id) {
+        images
+    } else if let Some(status) = s.user_status(p, id) {
         images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
+    } else if matches!(t.hot_index_of(id).and_then(|i| t.messages.get(i)), Some(Message::User { .. })) {
+        s.file_prompt(p, t, id, images)
     } else {
         images
     }
@@ -502,6 +502,7 @@ mod ops {
         fn turn_error(&self, p: &Pal, a: &Assistant) -> El;
         fn step_error(&self, p: &Pal, err: Option<&StepError>, fallback: &str, ms: i64) -> El;
         fn pending_footer_row(&self, p: &Pal, id: Option<&str>) -> El;
+        fn file_prompt(&self, p: &Pal, t: &Transcript, id: &str, cards: El) -> El;
         fn attachments_view(&self, p: &Pal, id: &str) -> Option<El>;
         fn inbox_for(&self, session: &str) -> Option<&Inbox>;
         fn user_status(&self, p: &Pal, id: &str) -> Option<El>;
@@ -577,6 +578,9 @@ mod ops {
         fn turn_error(&self, p: &Pal, a: &Assistant) -> El { crate::turn_errors::error(self, p, a) }
         fn step_error(&self, p: &Pal, err: Option<&StepError>, fallback: &str, ms: i64) -> El { crate::turn_errors::step_error(self, p, err, fallback, ms) }
         fn pending_footer_row(&self, p: &Pal, id: Option<&str>) -> El { parts::pending_footer_row(self, p, id) }
+        fn file_prompt(&self, p: &Pal, t: &Transcript, id: &str, cards: El) -> El {
+            parts::file_prompt(self, p, t, id, cards)
+        }
         fn attachments_view(&self, p: &Pal, id: &str) -> Option<El> { attachments::view(self, p, id) }
         fn inbox_for(&self, session: &str) -> Option<&Inbox> { <S as TimelineHost>::inbox_for(self, session) }
         fn user_status(&self, p: &Pal, id: &str) -> Option<El> { <S as TimelineHost>::user_status(self, p, id) }

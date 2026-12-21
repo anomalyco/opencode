@@ -220,7 +220,7 @@ pub fn draft_from_message_with(
     let paths = mention::user_path_attachments(id).to_vec();
     let mut clean = body;
     for p in paths.iter().rev() {
-        let line = format!("Attached file: `{}`", p.path);
+        let line = opencode_kit::prompt::format_attachment_reference(p);
         if let Some(head) = clean.strip_suffix(&line) {
             clean = head.strip_suffix('\n').unwrap_or(head);
         }
@@ -530,10 +530,10 @@ pub fn inbox_changed(host: &mut dyn RewindHost, sid: &str) {
 /// The key of message `id`'s footer actions, which its menu opens from.
 fn menu_key(id: &str) -> String { format!("user-menu-{id}") }
 
-/// A delivered prompt's actions after Copy in its hover footer (`message-content.tsx:440-498`'s
-/// items as buttons): Fork from here, then Undo on the newest prompt or Revert to here on an older
-/// one, where the session can rewind (a subagent's can't fork or rewind). The row carries the menu's
-/// key, so [`toggle_message_menu`] opens the menu from it. Its right-click menu has the rest.
+/// Draw the footer for prompt `id` in `session` using palette `p` when `host` permits history
+/// changes. The actions follow Copy (`message-content.tsx:440-498`): Fork from here, then Undo
+/// on the newest prompt or Revert to here on an older one. The row carries the menu's key,
+/// so [`toggle_message_menu`] opens the menu from it. Its right-click menu has the rest.
 pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, id: &str) -> Option<El> {
     if session.is_empty() || !can_rewind_session(host, session) { return None; }
     let busy = host.rewind().busy_on(host.rewind_server(), session);
@@ -541,24 +541,32 @@ pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, i
     let turn = host.assistive()
         .then(|| host.transcript(session).and_then(|t| t.hot_index_of(id).map(|i| session_view::timeline::turn_of(t, i).0)))
         .flatten();
-    let button = |key: &str, label: &'static str, glyph: &'static rune::Icon, item: &'static str| {
+    Some(prompt_actions(p, session, id, turn, latest, busy, |s: &mut H, sid, mid, a, tx| run_message_item(s, sid, mid, a, tx)))
+}
+
+/// Draw the history controls with palette `p` for prompt `id` in `session`.
+/// `turn` distinguishes repeated controls for screen readers, `latest` chooses
+/// Undo, `busy` disables changes, and `run` addresses an
+/// action to this exact host, conversation and prompt in the input transaction.
+pub fn prompt_actions<H: 'static>(
+    p: &Pal, session: &str, id: &str, turn: Option<usize>, latest: bool, busy: bool,
+    run: fn(&mut H, &str, &str, &'static str, &mut Tx),
+) -> El {
+    let button = |action: &'static str, label: &'static str, glyph: &'static rune::Icon| {
         let (sid, mid) = (session.to_owned(), id.to_owned());
-        let b = session_view::timeline::user_action_button(p, format!("{key}-{id}"), label);
+        let b = session_view::timeline::user_action_button(p, format!("{action}-{id}"), label);
         let b = match turn { Some(n) => b.label(format!("{label} ({n})")), None => b }
             .child(icon(glyph, 14.0).color(p.icon_muted));
-        if busy {
-            b.inert().opacity(0.5)
-        } else {
-            b.on_press(move |s: &mut H, tx: &mut Tx| run_message_item(s, &sid, &mid, item, tx))
-        }
+        if busy { b.disabled(true).inert().opacity(0.5) }
+        else { b.on_press(move |s: &mut H, tx: &mut Tx| run(s, &sid, &mid, action, tx)) }
     };
-    let fork = button("fork", opencode_i18n::t!("ui.message.forkMessage"), &ic::FORK, "fork");
+    let fork = button("fork", opencode_i18n::t!("ui.message.forkMessage"), &ic::FORK);
     let revert = if latest {
-        button("revert", opencode_i18n::t!("ui.message.undoMessage"), &ic::OUTLINE_UNDO, "revert")
+        button("revert", opencode_i18n::t!("ui.message.undoMessage"), &ic::OUTLINE_UNDO)
     } else {
-        button("revert", opencode_i18n::t!("ui.message.revertMessage"), &ic::RESET, "revert")
+        button("revert", opencode_i18n::t!("ui.message.revertMessage"), &ic::RESET)
     };
-    Some(rune::row().key(menu_key(id)).gap(4.0).center_y().child(fork).child(revert))
+    rune::row().key(menu_key(id)).gap(4.0).center_y().child(fork).child(revert)
 }
 
 /// What [`user_actions`] shows for prompt `id`, for its row's memo key.

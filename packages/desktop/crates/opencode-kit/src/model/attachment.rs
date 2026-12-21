@@ -531,16 +531,22 @@ pub(super) fn record_user_files(id: &str, list: &Value) {
     }
 }
 
-/// Inline attachment keys by UTF-16 mention start.
+/// Inline and path attachment keys for prompt `id`, by UTF-16 mention start.
 pub fn user_file_mentions(id: &str) -> HashMap<usize, String> {
-    if USER_FILE_COUNT.load(Ordering::Acquire) == 0 {
-        return HashMap::new();
+    let mut keys = HashMap::new();
+    for path in crate::mention::user_path_attachments(id).iter() {
+        for mark in &path.mentions {
+            keys.insert(mark.start, crate::prompt::path_attachment_key(&path.path));
+        }
     }
+    if USER_FILE_COUNT.load(Ordering::Acquire) == 0 { return keys; }
     let store = user_file_store().read().unwrap_or_else(PoisonError::into_inner);
-    let Some(entry) = store.get(id) else { return HashMap::new() };
-    entry.mentions.iter().map(|&(start, index)| {
-        (start, crate::prompt::inline_attachment_key(&entry.files[index]))
-    }).collect()
+    if let Some(entry) = store.get(id) {
+        for &(start, index) in &entry.mentions {
+            keys.insert(start, crate::prompt::inline_attachment_key(&entry.files[index]));
+        }
+    }
+    keys
 }
 
 /// Seeds `USER_FILES` for `id` from a cached preview or copy without downgrading an already-loaded

@@ -230,6 +230,8 @@ pub(super) fn prompt_footer(
             .clip_y()
             .center_y()
             .hover_group_shared(hover)
+            .hover_group_focus()
+            .hover_motion(INSTANT, INSTANT)
             .child(items),
     )
 }
