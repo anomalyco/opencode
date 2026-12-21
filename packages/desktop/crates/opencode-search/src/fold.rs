@@ -179,6 +179,58 @@ impl SearchFold {
 }
 
 #[cfg(target_arch = "wasm32")]
+impl SearchFold {
+    #[inline]
+    pub(crate) fn for_query_with(s: &str, use_unicode: bool) -> Self {
+        if s.is_ascii() {
+            return Self::default();
+        }
+        if use_unicode {
+            Self::for_query_unicode_cold(s)
+        } else {
+            for_query_unicode_fallback(s)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_with(self, s: &str, use_unicode: bool) -> String {
+        let mut out = String::with_capacity(s.len());
+        self.fold_into_with(s, &mut out, use_unicode);
+        out
+    }
+
+    #[inline]
+    pub(crate) fn fold_into_with(self, s: &str, out: &mut String, use_unicode: bool) {
+        out.clear();
+        if s.is_ascii() {
+            out.push_str(s);
+            out.make_ascii_lowercase();
+            return;
+        }
+        if use_unicode {
+            self.fold_unicode_into_cold(s, out);
+        } else {
+            fold_unicode_into_fallback(s, out);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn fold_with_map_with(self, s: &str, use_unicode: bool) -> Folded {
+        if s.is_ascii() {
+            return Folded {
+                text: s.to_ascii_lowercase(),
+                spans: Vec::new(),
+            };
+        }
+        if use_unicode {
+            self.fold_with_map_unicode_cold(s)
+        } else {
+            fold_with_map_unicode_fallback(s)
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn for_query_unicode_fallback(s: &str) -> SearchFold {
     let mut f = SearchFold::default();
     for c in s.chars().filter(|c| !c.is_ascii()) {

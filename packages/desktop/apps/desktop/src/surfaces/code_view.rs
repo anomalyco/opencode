@@ -40,6 +40,35 @@ pub(super) use imp::{on_close, setup_waker};
 pub(super) use file_imp::{on_file_close, setup_file_waker};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod workspace_code_unicode {
+    #[allow(unused_braces)]
+    mod loader {
+        use opencode_search::UnicodeOps;
+
+        #[rune::split("workspace_code", symbol = "search_unicode_ops")]
+        pub(super) async fn load_workspace_code_unicode_ops() -> UnicodeOps {
+            opencode_search::default_unicode_ops()
+        }
+    }
+
+    pub(super) use loader::load_workspace_code_unicode_ops;
+}
+
+/// Installs `opencode-search`'s Unicode tables synchronously once `workspace_code` is already
+/// loaded (without starting a fetch or editing `surfaces/files/split.rs`).
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn install_workspace_code_unicode_when_loaded() {
+    if !opencode_search::has_unicode_ops()
+        && rune::split::is_chunk_loaded("workspace_code")
+        && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
+            workspace_code_unicode::load_workspace_code_unicode_ops(),
+        )
+    {
+        opencode_search::install_unicode_ops(ops);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
     use opencode_code_view::diff::split_bridge::{self, WorkspaceDiffLoadState};
     use opencode_kernel::Slot;
@@ -124,6 +153,7 @@ mod imp {
 
         #[rune::split("workspace_diff")]
         pub(super) async fn load_workspace_diff_module() -> HookModule {
+            opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
             HookModule(install_hooks)
         }
     }
@@ -235,6 +265,7 @@ mod file_imp {
 
         #[rune::split("workspace_file")]
         pub(super) async fn load_workspace_file_module() -> HookModule {
+            opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
             HookModule(install_hooks)
         }
     }
