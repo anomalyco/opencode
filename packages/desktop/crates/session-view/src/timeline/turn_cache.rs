@@ -13,7 +13,7 @@ mod chunks;
 
 pub use chunks::turn_rows;
 
-use opencode_kit::model::Transcript;
+use opencode_kit::model::{Message, Transcript};
 
 use super::lru::SessionLru;
 use super::span::SpanBuilder;
@@ -175,6 +175,7 @@ pub(super) fn rows(
     // With grouped/hidden commentary, future calls can change placement before the suffix.
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let tiles = host.tiles;
+    let is_reply = !matches!(t.messages.get(start), Some(Message::Note { .. }));
     let visible = &t.messages[..t.visible_len(host.revert)];
     let stopped = end == visible.len() && host.stopped;
     let phase = turns::Phase::of(steps, live, stopped);
@@ -200,6 +201,7 @@ pub(super) fn rows(
             script_diffs,
             flatten,
             tiles,
+            is_reply,
         );
     };
     let source_id = host.source_id;
@@ -263,6 +265,7 @@ pub(super) fn rows(
             script_diffs,
             flatten,
             tiles,
+            is_reply && blocks == 0,
         );
         blocks += chunk.blocks;
         cursor = next;
@@ -289,6 +292,7 @@ pub(super) fn rows(
         script_diffs,
         flatten,
         tiles,
+        is_reply && blocks == 0,
     );
     turn.version = version;
     let key = OwnedTurnKey(source_id, t.session.clone(), msg_id.to_owned());

@@ -89,19 +89,31 @@ fn relocate_rows(
                     }
                     TurnRowKind::Fallback { .. } => {}
                 }
-                if i == 0 && from > start {
-                    *pt = part_gap(Some(false), true);
+                if from > start {
+                    detail.reply_head = false;
+                    if i == 0 {
+                        *pt = part_gap(Some(false), true);
+                    }
                 }
             }
-            RowContent::TurnText { live, pt, .. } => {
+            RowContent::TurnText {
+                live,
+                reply_head,
+                pt,
+                ..
+            } => {
                 if frozen_prefix {
                     *live = false;
                     row.streaming = false;
                 }
-                if i == 0 && from > start {
-                    *pt = part_gap(Some(false), false);
+                if from > start {
+                    *reply_head = false;
+                    if i == 0 {
+                        *pt = part_gap(Some(false), false);
+                    }
                 }
             }
+            RowContent::Error { reply_head, .. } if from > start => *reply_head = false,
             RowContent::ToolImages { start: at, .. } => *at = start as u32,
             _ => {}
         }
@@ -121,6 +133,7 @@ pub(super) fn project_chunk(
     script_diffs: bool,
     flatten: bool,
     tiles: bool,
+    lead: bool,
 ) -> Chunk {
     let mut rows = Vec::new();
     phase_rows(
@@ -134,6 +147,7 @@ pub(super) fn project_chunk(
         script_diffs,
         flatten,
         tiles,
+        lead,
     );
     let count = relocate_rows(&mut rows, start, from, blocks, true);
     rhythm::space(t, tiles, &mut rows);
@@ -183,6 +197,7 @@ pub(super) fn project_tail(
     script_diffs: bool,
     flatten: bool,
     tiles: bool,
+    lead: bool,
 ) {
     let base = out.len();
     phase_rows(
@@ -196,6 +211,7 @@ pub(super) fn project_tail(
         script_diffs,
         flatten,
         tiles,
+        lead,
     );
     relocate_rows(&mut out[base..], start, from, blocks, false);
 }
@@ -311,6 +327,7 @@ pub fn turn_rows(
         script_diffs,
         flatten_cm,
         tiles,
+        true,
     );
 }
 
@@ -326,6 +343,7 @@ pub(super) fn phase_rows(
     script_diffs: bool,
     flatten_cm: bool,
     tiles: bool,
+    lead: bool,
 ) {
     let live = phase == turns::Phase::Live;
     let blocks = turns::fold_turn(
@@ -341,6 +359,7 @@ pub(super) fn phase_rows(
     let block_count = blocks.len();
     // Whether the row above was a tool; `None` above the turn's first row.
     let mut prev: Option<bool> = None;
+    let mut head = lead;
     let take_locs = |at: &mut Vec<turns::Loc>| Rc::<[turns::Loc]>::from(std::mem::take(at));
     let group_fold = |key: &str, steps: &[Step]| {
         let f = turns::group_disclosure_key(key, steps);
@@ -363,6 +382,7 @@ pub(super) fn phase_rows(
                     message: start + msg,
                     part,
                     live,
+                    reply_head: std::mem::take(&mut head),
                     pt,
                 },
                 key,
@@ -442,6 +462,7 @@ pub(super) fn phase_rows(
                         steps.iter().any(|st| st.tool_ref().is_some_and(|t| t.summary().has_mcp_app())),
                     _ => false,
                 },
+                reply_head: std::mem::take(&mut head),
                 shimmers,
             }),
         };
@@ -513,7 +534,11 @@ pub(super) fn phase_rows(
         // 24 below what's above it (`pt-6`), until `rhythm` respaces it.
         out.push(RowSpec {
             key: format!("e-{}", a.id),
-            content: RowContent::Error { message, pt: 24.0 },
+            content: RowContent::Error {
+                message,
+                pt: 24.0,
+                reply_head: std::mem::take(&mut head),
+            },
             streaming: false,
         });
     }

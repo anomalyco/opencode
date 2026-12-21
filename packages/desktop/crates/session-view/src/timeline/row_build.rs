@@ -206,11 +206,11 @@ impl RowSpec {
         }
         let fade = ctx.fade;
         let find_ver = cache.map_or_else(|| s.host_version(self, &t.session), |c| c.find_ver);
-        let cx = RowMemoContext { base: ctx.base(&t.session, find_ver, self.streaming) };
+        let cx = RowMemoContext { base: ctx.base(&t.session, find_ver, self.streaming, self.is_reply_head()) };
         let mc = MemoCall { spec: self, t, proj, ctx, cx: &cx, shell, cache };
         if !eager {
             match &self.content {
-                RowContent::TurnText { message, part, live, pt } => {
+                RowContent::TurnText { message, part, live, pt, .. } => {
                     if let Some(el) = s.memo_turn_text(p, &mc, (*message, *part, *live, *pt)) { return el; }
                 }
                 RowContent::Turn { start, end, pt, detail: row } => {
@@ -376,7 +376,7 @@ impl RowSpec {
                 _ => unreachable!(),
             },
             RowContent::PendingNotice(id, subagent, pt) => s.pending_notice_el(p, &t.session, &self.key, id, (*subagent, *pt)),
-            RowContent::Error { message, pt } => match &t.messages[*message] {
+            RowContent::Error { message, pt, .. } => match &t.messages[*message] {
                 Message::Assistant(a) => s.turn_error(p, a).pt(*pt),
                 Message::Notice(n) => s.step_error(p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),
                 _ => unreachable!(),
@@ -406,7 +406,7 @@ impl RowSpec {
             RowContent::ToolImages { start, end, tools } => {
                 s.tool_images(p, tool_images_slice(t, proj, *start, *end), tools)
             }
-            RowContent::TurnText { message, part, live, pt } => {
+            RowContent::TurnText { message, part, live, pt, .. } => {
                 return s.build_turn_text_unmemoized(self, p, t, proj, fade, (*message, *part, *live, *pt));
             }
             RowContent::Turn { start, end, pt, detail: row } => {

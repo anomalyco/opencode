@@ -1,11 +1,11 @@
-//! Zero-allocation single-pass line/container scanner for the shallowest `h1`/`h2` heading
+//! Zero-allocation single-pass line/container scanner for the shallowest `h1`..=`h3` heading
 //! emitted by `rune_kit::markdown` under `REPLY_DIALECT`.
 
 const MAX_CONTAINERS: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum HeadingScan {
-    /// Exact minimum heading level relevant to `heading_level_offset` (`1`, `2`, or `u8::MAX`).
+    /// Exact minimum heading level relevant to `heading_level_offset` (`1`..=`3`, or `u8::MAX`).
     Exact(u8),
     /// An ambiguous construct (HTML block, multi-line display math, nesting deeper than
     /// `MAX_CONTAINERS`, potential link reference definition or table delimiter before a Setext
@@ -330,7 +330,7 @@ fn line_has_heading_candidate(line: &[u8], min_level: u8) -> bool {
         let Some(&first) = rest.first() else { return false; };
         if first == b'#' {
             let count = rest.iter().take_while(|&&b| b == b'#').count();
-            return (count == 1 || (count == 2 && min_level > 2))
+            return (1..=3).contains(&count) && (count as u8) < min_level
                 && rest.get(count).is_some_and(|&b| matches!(b, b' ' | b'\t'))
                 && rest[count..].iter().any(|&b| !matches!(b, b' ' | b'\t'));
         }
@@ -470,10 +470,10 @@ pub(super) fn scan_min_heading_level(src: &str) -> HeadingScan {
                     return taint_scan(bytes, line_start, min_level);
                 }
                 st.reset_leaf(matched, ScanLeaf::Empty);
-                if !content.is_empty() && level <= 2 && level < min_level {
+                if !content.is_empty() && level <= 3 && level < min_level {
                     if maybe_empty_inline(content) { return HeadingScan::Fallback; }
                     if level == 1 { return HeadingScan::Exact(1); }
-                    min_level = 2;
+                    min_level = level;
                 }
                 continue 'lines;
             }

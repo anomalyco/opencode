@@ -185,7 +185,7 @@ pub(super) fn project_inner(
                     if has_idle_err {
                         out.push(RowSpec {
                             key: format!("e-{}", n.id),
-                            content: RowContent::Error { message: mi, pt: 24.0 },
+                            content: RowContent::Error { message: mi, pt: 24.0, reply_head: open.last_step.is_none() },
                             streaming: false,
                         });
                     }
