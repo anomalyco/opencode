@@ -561,7 +561,7 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
         match (a.parts.get(pi)?, loc.kind) {
             (Part::Text { .. }, _) if off == 0 && live && is_last && !is_note && a.completed.is_none() && pi + 1 == a.parts.len() => return None,
             (Part::Text { text }, _) => (2u8, text).hash(&mut h),
-            (Part::Reasoning { completed, .. }, LocKind::Thought(_)) if live && completed.is_none() => return None,
+            (Part::Reasoning { started, completed, .. }, LocKind::Thought(_)) if live && (completed.is_none() || *started <= 0) => return None,
             (Part::Reasoning { text, started, completed }, LocKind::Thought(tn)) => {
                 (1u8, text, *started, *completed).hash(&mut h);
                 if off == 0 {
@@ -578,6 +578,9 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
             }
             (Part::Tool(t), kind) => {
                 if (live || is_note) && matches!(t.status, ToolStatus::Pending | ToolStatus::Running) { return None; }
+                if let LocKind::FlattenedCall(idx) = kind
+                    && t.payload.summary().execute().and_then(|e| e.collapsed.as_deref()).and_then(|c| c.get(idx as usize)).is_none_or(|c| matches!(c.status.tool_status(), ToolStatus::Pending | ToolStatus::Running))
+                { return None; }
                 plan::hash_tool_part(t, &mut h);
                 let ok = match kind {
                     LocKind::Direct => hash_tool_id(ctx, items, flags, &t.id, &mut h),
@@ -598,13 +601,12 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
     }
     let body_active = flags & plan::RUN_THOUGHT == 0 || thought_open;
     if flags & plan::RUN_TOOL != 0 { ctx.host.copied_session_stamp(ctx.session).hash(&mut h); }
-    if flags & plan::RUN_THOUGHT != 0 && thought_open { (ctx.host.copied_stamp(), ctx.host.link_stamps(ctx.session).1).hash(&mut h); }
+    // All markdown/thought runs hash wrap, code-blocks, and copied stamps unconditionally so
+    // 4-space-indented `Block::Code` (without fences) stays fresh without decompressing `ColdStr`.
+    if flags & plan::RUN_THOUGHT != 0 && thought_open { (ctx.host.copied_stamp(), ctx.host.link_stamps(ctx.session).1, ctx.host.wrap_and_blocks(ctx.group_key)).hash(&mut h); }
     if flags & plan::RUN_TEXT != 0 {
-        let sf = with_key(format_args!("{}:{row_key}", ctx.group_key), |k| ctx.host.find_row_version(k));
-        (ctx.host.find_row_version(ctx.group_key), sf, ctx.host.link_stamps(ctx.session).1).hash(&mut h);
-    }
-    if flags & plan::RUN_CODE_WRAP != 0 && body_active {
-        if flags & plan::RUN_TEXT != 0 { with_key(format_args!("{}:{row_key}", ctx.group_key), |k| ctx.host.wrap_and_blocks(k)).hash(&mut h); } else { ctx.host.wrap_and_blocks(ctx.group_key).hash(&mut h); }
+        let (sf, wb) = with_key(format_args!("{}:{row_key}", ctx.group_key), |k| (ctx.host.find_row_version(k), ctx.host.wrap_and_blocks(k)));
+        (ctx.host.find_row_version(ctx.group_key), sf, ctx.host.copied_stamp(), ctx.host.link_stamps(ctx.session).1, wb).hash(&mut h);
     }
     if flags & plan::RUN_TEXT_AUX != 0 { (lazy_cell(&ctx.text, || ctx.host.text_stamp(items, ctx.session)), ctx.host.link_stamps(ctx.session).0).hash(&mut h); }
     if flags & plan::RUN_MEDIA != 0 { lazy_cell(&ctx.media, || ctx.host.media_stamp(items, ctx.session)).hash(&mut h); }

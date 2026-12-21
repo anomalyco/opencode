@@ -82,7 +82,6 @@ pub(super) const RUN_DIAGRAM: u16 = 1 << 9;
 pub(super) const RUN_MEDIA: u16 = 1 << 10;
 pub(super) const RUN_TEXT_AUX: u16 = 1 << 11;
 pub(super) const RUN_OUTPUT_AFTER: u16 = 1 << 12;
-pub(super) const RUN_CODE_WRAP: u16 = 1 << 13;
 
 pub(crate) struct GroupPlan {
     pub(super) heading: Heading,
@@ -200,7 +199,7 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
     for st in slice {
         match st {
             Step::Thought { body, .. } => {
-                flags |= RUN_THOUGHT | RUN_CODE_WRAP;
+                flags |= RUN_THOUGHT;
                 if body.may_have_math() || body.may_have_fence() { flags |= RUN_MATH; }
                 if body.may_have_mermaid() { flags |= RUN_DIAGRAM; }
             }
@@ -214,7 +213,6 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
                 flags |= RUN_TEXT;
                 if math || fence || ses { flags |= RUN_MATH; }
                 if body.may_have_mermaid() { flags |= RUN_DIAGRAM; }
-                if fence { flags |= RUN_CODE_WRAP; }
                 if math || fence || url || ses || tick || body.may_have_pipe() { flags |= RUN_TEXT_AUX; }
                 if body.may_have_image() || url || body.may_have_video_link() || tick || ses { flags |= RUN_MEDIA; }
             }
@@ -243,7 +241,7 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
     flags
 }
 
-/// Hashes `n`'s content matching `timeline::group_hash::hash_notice_kind`.
+/// Hashes `n`'s content fields equivalent to `timeline::group_hash::hash_notice_kind`.
 pub(super) fn hash_notice_content(n: &Notice, h: &mut impl Hasher) {
     (&n.id, discriminant(&n.kind)).hash(h);
     match &n.kind {
@@ -258,7 +256,7 @@ pub(super) fn hash_notice_content(n: &Notice, h: &mut impl Hasher) {
     }
 }
 
-/// Hashes `t`'s identity, summary hashes, and attachments matching `group_hash::detail_part_hash`.
+/// Hashes `t`'s identity, summary hashes, and attachments equivalent to `group_hash::detail_part_hash`.
 pub(super) fn hash_tool_part(t: &ToolPart, h: &mut impl Hasher) {
     let files = t.files();
     (0u8, &*t.id, &t.name, discriminant(&t.status), files.len(),
