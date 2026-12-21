@@ -1,4 +1,4 @@
-# OFFICE_ENGINE_REVISION: 14
+# OFFICE_ENGINE_REVISION: 15
 # Inputs: apps/office-engine, crates/office-preview, crates/office-protocol
 
 a636fd393d36e0d1415273c641696a56df0564c5 apps/office-engine/Cargo.lock
@@ -14,8 +14,8 @@ cbe2a3c0ccb0c16aa4042d6584193542452962ed apps/office-engine/src/d3d_lane/dx12.rs
 5353536a6944323ff0116988f6a9f01193e1b700 apps/office-engine/src/d3d_lane/swizzle.rs
 e47da8a7e45e84706be85b43e8aef605d687b00c apps/office-engine/src/d3d_lane/win.rs
 e4e49ab964c74c3745a1b8eaaecd715ede2ec339 apps/office-engine/src/main.rs
-b94082d0e9ddfd2a0bd7357551ee2c5044b66539 apps/office-engine/src/raster.rs
-4d3b00ca34d94a8e5be5ee713b690a17960393ba apps/office-engine/src/worker.rs
+90ab3c89f10832aa84b6e060ebfeb9483b6ee232 apps/office-engine/src/raster.rs
+cafade60df8ea6bb08e10cfdae21adfcb1b81588 apps/office-engine/src/worker.rs
 162dcdd9af628e4f8e3eab125d1af27f79ed359d crates/office-preview/Cargo.toml
 ef6a497dc359065d1c5bcfbc24e017b5bc4e127d crates/office-preview/src/cjk.rs
 64676b9a8d93a845565b03f33fbe915646f1cbe3 crates/office-preview/src/docx/fonts.rs
