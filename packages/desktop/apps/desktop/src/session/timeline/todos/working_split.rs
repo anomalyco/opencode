@@ -4,7 +4,8 @@
 //! unsplit web builds run `working` eagerly with zero hook indirection. `TimelineExtrasFeature`
 //! wires [`setup_waker`] before Frame 0 (`apps/web` never calls `scheduler.run_close`). Transient
 //! failures retain the waker and retry via `SplitSlot::retry` with bounded exponential backoff
-//! (`60–300 s`, up to `8` automatic retries, then on fresh demand once cooldown elapses); only
+//! (`60–300 s`, up to `8` automatic retries, inner `SplitSlot` retries disabled, then on fresh
+//! demand once cooldown elapses); only
 //! `Ready` or `SplitError::Stale` permanently settles the slot and releases its wakers.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` under split `wasm32`.
@@ -13,7 +14,7 @@
 use std::{cell::{Cell, RefCell}, sync::Arc, time::Duration};
 
 use opencode_kernel::Slot;
-use rune::{Tracked, Tx, WakeKey, Waker, split::{SplitSlot, slot}};
+use rune::{Tracked, Tx, WakeKey, Waker, split::{DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot_with}};
 use session_view::working::split_bridge::{
     has_request, is_ready, mark_failed_stale, mark_loading, mark_retry_backoff, mark_retryable,
     register_wake, take_deferred, take_request,
@@ -65,7 +66,7 @@ struct StreamMotionSplit {
 impl Default for StreamMotionSplit {
     fn default() -> Self {
         Self {
-            slot: slot(loader::load_stream_motion_module).with_wake_key(STREAM_MOTION_SPLIT_WAKE_KEY),
+            slot: slot_with(DEFAULT_SPLIT_SLOT_OPTIONS.with_max_retries(0), loader::load_stream_motion_module).with_wake_key(STREAM_MOTION_SPLIT_WAKE_KEY),
             phase: LoadPhase::Idle, schedule_poll: None, stale_waker_set: false,
             wake_gate: Arc::default(), pending_retry: false, retry_after: None, retry_attempt: 0,
         }
@@ -228,7 +229,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Outcome::Ready(module) => {
             settle(s, tx);
             (module.install_hooks)();
-            let (deferred_render, deferred_sync) = take_deferred();
+            let (deferred_render, deferred_sync) = take_deferred(s);
             let synced = (deferred_sync || has_running(s)) && session_view::working::sync(s, tx);
             if synced && let Some(sid) = s.active_session_id().map(str::to_owned) { s.tail_moves(&sid); }
             if deferred_render { tx.invalidate_memos_by_prefix(""); }

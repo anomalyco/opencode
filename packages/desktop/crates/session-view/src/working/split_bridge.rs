@@ -9,8 +9,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::{any::Any, cell::Cell, rc::Rc, sync::OnceLock};
+use std::{any::Any, cell::{Cell, RefCell}, rc::Rc, sync::OnceLock};
 
+use opencode_kit::model::{Message, Transcript};
 use rune::{El, TextStyle, Tracked, Tx, text};
 
 use super::{
@@ -18,20 +19,11 @@ use super::{
 };
 use crate::{TimelineHost, detail::{Category, Placement}, palette::Pal, style::{UI, UI_MED}};
 
-const STATE_IDLE: u8 = 0;
-const STATE_LOADING: u8 = 1;
-const STATE_READY: u8 = 2;
-const STATE_BACKOFF: u8 = 3;
-const STATE_STALE: u8 = 4;
+const STATE_IDLE: u8 = 0; const STATE_LOADING: u8 = 1; const STATE_READY: u8 = 2;
+const STATE_BACKOFF: u8 = 3; const STATE_STALE: u8 = 4;
 
 /// Packed arguments for [`heading_row_edge`] keeping hook signatures within `<= 7` parameters.
-pub(super) struct HeadingArgs<'a> {
-    pub key: &'a str,
-    pub heading: &'a str,
-    pub lead: f32,
-    pub delay: f32,
-    pub edge_x: f32,
-}
+pub(super) struct HeadingArgs<'a> { pub key: &'a str, pub heading: &'a str, pub lead: f32, pub delay: f32, pub edge_x: f32 }
 
 type RowOwnerFn = fn(&dyn Any, &str, &str, &str, usize) -> Option<LandingOwner>;
 type RowFn = fn(&dyn Any, &Pal, &str, bool, &'static str, Option<&str>) -> El;
@@ -59,8 +51,11 @@ thread_local! {
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
-    static DEFERRED_SYNC: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_SYNC: RefCell<DeferredSync> = const { RefCell::new(DeferredSync::None) };
 }
+
+#[derive(Default)] enum DeferredSync { #[default] None, Sync, ActiveTurn { session: String, run_key: String } }
+enum TurnRecord { Missing, Unchanged, Updated(String) }
 
 fn thinking_hook<S: TimelineHost>(h: &dyn Any, sid: &str) -> bool { h.downcast_ref::<S>().is_some_and(|s| ops::thinking(s, sid)) }
 fn row_owner_hook<S: TimelineHost>(h: &dyn Any, sid: &str, rk: &str, msg: &str, part: usize) -> Option<LandingOwner> { h.downcast_ref::<S>().and_then(|s| handoff::row_owner(s, sid, rk, msg, part)) }
@@ -90,8 +85,21 @@ pub fn register_wake(wake: fn()) { HOST_WAKE.set(Some(wake)); }
 #[inline] pub fn has_request() -> bool { LOAD_REQ.get() }
 /// Consumes any pending `stream_motion` chunk load request.
 #[inline] pub fn take_request() -> bool { LOAD_REQ.replace(false) }
-/// Takes and clears `(deferred_rendered, deferred_sync)` flags recorded while unloaded.
-#[inline] pub fn take_deferred() -> (bool, bool) { (DEFERRED_RENDERED.replace(false), DEFERRED_SYNC.replace(false)) }
+/// Restores any tracked active turn into `Handoff::Active` (when `Idle` on the same active session)
+/// and returns `(deferred_rendered, deferred_sync)` for `Outcome::Ready` replay.
+pub fn take_deferred<S: TimelineHost>(s: &mut S) -> (bool, bool) {
+    let sync = match DEFERRED_SYNC.with(RefCell::take) {
+        DeferredSync::None => false,
+        DeferredSync::Sync => true,
+        DeferredSync::ActiveTurn { session, run_key } => {
+            if matches!(s.working_state().handoff, Handoff::Idle) && s.active_session_id() == Some(session.as_str()) {
+                s.working_state_mut().handoff = Handoff::Active { session, run_key };
+            }
+            true
+        }
+    };
+    (DEFERRED_RENDERED.replace(false), sync)
+}
 /// Records that the host split loader has started fetching `stream_motion`.
 #[inline] pub fn mark_loading() { LOAD_STATE.set(STATE_LOADING); }
 /// Records a transient load failure while the host loader holds an armed retry backoff timer.
@@ -99,7 +107,7 @@ pub fn register_wake(wake: fn()) { HOST_WAKE.set(Some(wake)); }
 /// Returns the bridge to idle after retry exhaustion so future demand can trigger another retry.
 #[inline] pub fn mark_retryable() { LOAD_STATE.set(STATE_IDLE); LOAD_REQ.set(false); }
 /// Records a permanent stale-build failure (`SplitError::Stale`); no further fetches will start.
-#[inline] pub fn mark_failed_stale() { LOAD_STATE.set(STATE_STALE); LOAD_REQ.set(false); DEFERRED_RENDERED.set(false); DEFERRED_SYNC.set(false); }
+#[inline] pub fn mark_failed_stale() { LOAD_STATE.set(STATE_STALE); LOAD_REQ.set(false); DEFERRED_RENDERED.set(false); DEFERRED_SYNC.with(|c| *c.borrow_mut() = DeferredSync::None); }
 
 /// Installs the live `StreamMotionHooks` table for host `S` (idempotent). Invoked exclusively
 /// inside `#[rune::split("stream_motion")]` on split `wasm32` builds.
@@ -125,10 +133,40 @@ fn defer_render() {
     request_load();
 }
 
-fn request_sync_load() {
-    if LOAD_STATE.get() == STATE_STALE { return; }
-    DEFERRED_SYNC.set(true);
-    request_load();
+fn mark_sync_needed() {
+    DEFERRED_SYNC.with(|c| if matches!(*c.borrow(), DeferredSync::None) { *c.borrow_mut() = DeferredSync::Sync; });
+}
+fn request_sync_load() { if LOAD_STATE.get() != STATE_STALE { mark_sync_needed(); request_load(); } }
+
+fn resolve_run_key<'a>(t: &'a Transcript, revert: Option<&str>) -> Option<&'a str> {
+    let vis = &t.messages[..t.visible_len(revert)];
+    let anchor = t.prev_turn_boundary_before(vis.len())?;
+    let start = match &vis[anchor] {
+        Message::User { .. } => t.first_user_in(t.prev_idle_before(anchor).map_or(0, |i| i + 1)..anchor + 1).unwrap_or(anchor),
+        _ => anchor,
+    };
+    Some(vis[start].id())
+}
+
+fn prune_deferred_turn(active_sid: Option<&str>) {
+    DEFERRED_SYNC.with(|c| {
+        let mut slot = c.borrow_mut();
+        if matches!(&*slot, DeferredSync::ActiveTurn { session, .. } if active_sid != Some(session.as_str())) { *slot = DeferredSync::Sync; }
+    });
+}
+
+fn record_active_turn<S: TimelineHost>(s: &S, sid: &str) {
+    let revert = s.session_revert(sid);
+    let outcome = s.with_transcript(sid, |t| match resolve_run_key(t, revert) {
+        None => TurnRecord::Missing,
+        Some(rk) if DEFERRED_SYNC.with(|c| matches!(&*c.borrow(), DeferredSync::ActiveTurn { session, run_key } if session == sid && run_key == rk)) => TurnRecord::Unchanged,
+        Some(rk) => TurnRecord::Updated(rk.to_owned()),
+    }).unwrap_or(TurnRecord::Missing);
+    match outcome {
+        TurnRecord::Updated(run_key) => DEFERRED_SYNC.with(|c| *c.borrow_mut() = DeferredSync::ActiveTurn { session: sid.to_owned(), run_key }),
+        TurnRecord::Unchanged => {}
+        TurnRecord::Missing => mark_sync_needed(),
+    }
 }
 
 fn has_unloaded_state(w: &Working, active_sid: Option<&str>) -> bool {
@@ -210,8 +248,10 @@ pub(super) fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut Tx, check_tracked: 
     if check_tracked && !active_live && !active_draining {
         s.for_each_tracked_session(|id| { if !any_tracked_live && active_sid != Some(id) && s.is_session_live(id) { any_tracked_live = true; } });
     }
-    if active_live || active_draining || any_tracked_live || has_unloaded_state(s.working_state(), active_sid) || s.line_hold().next_wake_due().is_some() {
-        request_sync_load();
+    if LOAD_STATE.get() != STATE_STALE {
+        prune_deferred_turn(active_sid);
+        if let Some(sid) = active_sid.filter(|_| active_live || active_draining) { record_active_turn(s, sid); request_load(); }
+        else if any_tracked_live || has_unloaded_state(s.working_state(), active_sid) || s.line_hold().next_wake_due().is_some() { request_sync_load(); }
     }
     if labels_settled {
         let active = active_sid.map(str::to_owned);
