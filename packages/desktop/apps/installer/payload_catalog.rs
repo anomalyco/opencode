@@ -16,7 +16,9 @@ pub(super) fn embed(archive: &Path, have_payload: bool) {
         String::from("&[]")
     };
     let dest = archive.with_file_name("prestage-files.rs");
-    fs::write(&dest, catalog).unwrap_or_else(|e| panic!("{}: {e}", dest.display()));
+    if fs::read(&dest).ok().as_deref() != Some(catalog.as_bytes()) {
+        fs::write(&dest, catalog).unwrap_or_else(|e| panic!("{}: {e}", dest.display()));
+    }
 }
 
 fn entries(archive: &Path) -> Result<String, String> {

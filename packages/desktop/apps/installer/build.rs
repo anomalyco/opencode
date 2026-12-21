@@ -6,6 +6,8 @@
 mod payload_catalog;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=payload_catalog.rs");
     for name in ["OPENCODE_RUNE_SETUP_PAYLOAD", "OPENCODE_RUNE_WINDOW_TITLE", "OPENCODE_RUNE_VERSION", "OPENCODE_RUNE_BUNDLE_ID", "OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_URL_SCHEME"] {
         println!("cargo:rerun-if-env-changed={name}");
     }
@@ -25,6 +27,11 @@ fn main() {
     }
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
+    }
+    // `win_install::resources::embed` reads these on `gnu` targets.
+    if env("CARGO_CFG_TARGET_ENV").as_deref() == Some("gnu") {
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        println!("cargo:rerun-if-env-changed=CROSS_COMPILE");
     }
     // Both setup invocations know the exact archive without paging it in on the restart path.
     let tag = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &b| (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
