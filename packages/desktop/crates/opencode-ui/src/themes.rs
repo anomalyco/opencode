@@ -364,6 +364,12 @@ pub fn load() {
     web::ensure_loaded();
 }
 
+/// Requests the lazy `theme_catalog` WebAssembly chunk without queuing a `themes.json` fetch
+/// (no-op once its hooks are installed), e.g. when plugin themes need the deferred resolver.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub fn request_chunk() { web::split_bridge::request_chunk(); }
+
 /// Ensures Desktop's bundled theme catalog (`themes.json`) is loaded, retrying once if a prior
 /// `wasm32` fetch failed (called on explicit user navigation or non-default theme selection).
 pub fn retry_load() {
