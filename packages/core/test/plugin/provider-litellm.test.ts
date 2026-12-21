@@ -10,6 +10,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
 import { Document, Info } from "@opencode/schema/config"
+import { Money } from "@opencode/schema/money"
 import { describe, expect } from "bun:test"
 import { Clock, Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
@@ -144,6 +145,48 @@ const install = Effect.fn(function* () {
 const installConfig = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+})
+
+// A slice of models.dev.
+const catalog = Effect.fn(function* () {
+  const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+  const model = (provider: string, id: string, patch: Partial<Model.Info>): Model.Info => ({
+    ...Model.Info.default(Provider.ID.make(provider), Model.ID.make(id)),
+    ...patch,
+  })
+  const price = (value: number) => Money.USDPerMillionTokens.make(value)
+  yield* host.provider.transform((editor) => {
+    editor.add({
+      info: { ...Provider.Info.empty(Provider.ID.make("openai")), package: "@opencode/ai/providers/openai" },
+      models: [
+        model("openai", "gpt-6-astra", {
+          name: "GPT-6 Astra",
+          family: Model.Family.make("gpt"),
+          capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"], temperature: true },
+          limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+          cost: [{ input: price(5), output: price(30), cache: { read: price(0.5), write: price(0) } }],
+          time: { released: 1_700_000_000_000 },
+          status: "deprecated",
+          variants: [{ id: Model.VariantID.make("low") }, { id: Model.VariantID.make("high") }],
+        }),
+        model("openai", "text-embedding-3-small", { name: "Embedding", type: "embedding" }),
+        model("openai", "text-embedding-3-large", { name: "Embedding Large", type: "embedding" }),
+      ],
+    })
+    editor.add({
+      info: { ...Provider.Info.empty(Provider.ID.make("anthropic")), package: "@opencode/ai/providers/anthropic" },
+      models: [
+        model("anthropic", "claude-sonnet-4-5-20250929", {
+          name: "Claude Sonnet 4.5",
+          capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
+          limit: { context: 200_000, output: 64_000 },
+          cost: [{ input: price(3), output: price(15), cache: { read: price(0.3), write: price(3.75) } }],
+          time: { released: 1_757_000_000_000 },
+          status: "active",
+        }),
+      ],
+    })
+  })
 })
 
 const modelIDs = Effect.gen(function* () {
@@ -550,6 +593,233 @@ describe("LiteLLMPlugin", () => {
           limit: { context: 200_000, output: 1_000 },
         })
         expect(yield* modelIDs).toEqual(["bare-custom", "claude-sonnet", "hand-listed", "stub-chat"])
+      }),
+    ),
+  )
+
+  it.effect("enriches discovered models from models.dev by exposed ID and underlying target", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            {
+              model_name: "openai/gpt-6-astra",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat" },
+            },
+            {
+              model_name: "team-sonnet",
+              litellm_params: { model: "anthropic/claude-sonnet-4-5-20250929" },
+              model_info: { mode: "chat" },
+            },
+            {
+              model_name: "azure-claude",
+              litellm_params: { model: "azure/my-claude-deployment", base_model: "claude-sonnet-4-5-20250929" },
+              model_info: { mode: "chat" },
+            },
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* catalog()
+        yield* install()
+
+        const gpt = yield* discoveredModel("openai/gpt-6-astra")
+        expect(gpt).toMatchObject({
+          modelID: "openai/gpt-6-astra",
+          name: "GPT-6 Astra",
+          family: "gpt",
+          capabilities: { tools: true, input: ["text", "image"], output: ["text"], temperature: true },
+          limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+          time: { released: 1_700_000_000_000 },
+          status: "deprecated",
+          cost: [],
+        })
+        expect(gpt?.variants.map((variant): string => variant.id)).toEqual(["low", "high"])
+        expect(yield* discoveredModel("team-sonnet")).toMatchObject({
+          name: "Claude Sonnet 4.5",
+          capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+          limit: { context: 200_000, output: 64_000 },
+          cost: [],
+        })
+        expect(yield* discoveredModel("azure-claude")).toMatchObject({
+          name: "Claude Sonnet 4.5",
+          limit: { context: 200_000, output: 64_000 },
+        })
+        expect((yield* discoveredModel("azure-claude"))?.variants).toEqual([])
+        expect(yield* modelIDs).toEqual(["azure-claude", "openai/gpt-6-astra", "team-sonnet"])
+      }),
+    ),
+  )
+
+  it.effect("prefers LiteLLM's upstream target over an exposed ID that matches another model", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const exposed = "anthropic/claude-sonnet-4-5-20250929"
+        litellm.state.info = {
+          data: [
+            {
+              model_name: exposed,
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat" },
+            },
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* catalog()
+        yield* install()
+
+        expect(yield* discoveredModel(exposed)).toMatchObject({
+          name: "GPT-6 Astra",
+          family: "gpt",
+          limit: { context: 1_050_000, output: 128_000 },
+        })
+      }),
+    ),
+  )
+
+  it.effect("keeps LiteLLM's metadata ahead of models.dev and never copies its prices", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            {
+              model_name: "openai/gpt-6-astra",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: {
+                mode: "chat",
+                max_input_tokens: 200_000,
+                max_output_tokens: 64_000,
+                supports_function_calling: false,
+                supports_vision: false,
+                supports_pdf_input: false,
+                supports_reasoning: false,
+                input_cost_per_token: 0.000003,
+                output_cost_per_token: 0.000015,
+                cache_read_input_token_cost: 0.0000003,
+                cache_creation_input_token_cost: 0.00000375,
+              },
+            },
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* catalog()
+        yield* install()
+
+        const model = yield* discoveredModel("openai/gpt-6-astra")
+        expect(model).toMatchObject({
+          name: "GPT-6 Astra",
+          capabilities: { tools: false, input: ["text"], output: ["text"], temperature: true },
+          limit: { context: 200_000, input: 922_000, output: 64_000 },
+          cost: [{ input: 3, output: 15, cache: { read: 0.3, write: 3.75 } }],
+          time: { released: 1_700_000_000_000 },
+          status: "deprecated",
+        })
+        expect(model?.variants).toEqual([])
+      }),
+    ),
+  )
+
+  it.effect("skips models.dev's non-chat models unless the user config lists them", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            {
+              model_name: "text-embedding-3-small",
+              litellm_params: { model: "openai/text-embedding-3-small" },
+              model_info: { mode: "chat" },
+            },
+            {
+              model_name: "text-embedding-3-large",
+              litellm_params: { model: "openai/text-embedding-3-large" },
+              model_info: { mode: "chat" },
+            },
+            {
+              model_name: "openai/gpt-6-astra",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat" },
+            },
+          ],
+        }
+        yield* configure({
+          litellm: {
+            settings: { baseURL: litellm.origin, apiKey: "sk-key" },
+            models: { "text-embedding-3-large": { name: "Configured embedding", limit: { context: 4_096 } } },
+          },
+        })
+        yield* catalog()
+        yield* install()
+        yield* installConfig()
+
+        expect(yield* discoveredModel("text-embedding-3-large")).toMatchObject({
+          name: "Configured embedding",
+          limit: { context: 4_096 },
+        })
+        expect(yield* discoveredModel("openai/gpt-6-astra")).toBeDefined()
+        expect(yield* modelIDs).toEqual(["openai/gpt-6-astra", "text-embedding-3-large"])
+      }),
+    ),
+  )
+
+  it.effect("keeps explicit model overrides ahead of LiteLLM and models.dev", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            {
+              model_name: "openai/gpt-6-astra",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: {
+                mode: "chat",
+                max_input_tokens: 300_000,
+                supports_function_calling: true,
+                supports_vision: true,
+                supports_reasoning: true,
+                input_cost_per_token: 0.000001,
+                output_cost_per_token: 0.000002,
+              },
+            },
+            {
+              model_name: "bare-custom",
+              litellm_params: { model: "openai/bare-custom" },
+              model_info: { mode: "chat" },
+            },
+          ],
+        }
+        yield* configure({
+          litellm: {
+            settings: { baseURL: litellm.origin, apiKey: "sk-key" },
+            models: {
+              "openai/gpt-6-astra": {
+                name: "Team GPT",
+                limit: { context: 4_096, output: 512 },
+                capabilities: {
+                  tools: false,
+                  input: ["text"],
+                  reasoning: { supported: true, effort: ["minimal"] },
+                },
+              },
+            },
+          },
+        })
+        yield* catalog()
+        yield* install()
+        yield* installConfig()
+
+        // Wait for discovery before reading the configured model, which exists as soon as config loads.
+        yield* discoveredModel("bare-custom")
+        const model = yield* discoveredModel("openai/gpt-6-astra")
+        expect(model).toMatchObject({
+          name: "Team GPT",
+          capabilities: { tools: false, input: ["text"], output: ["text"] },
+          limit: { context: 4_096, output: 512 },
+        })
+        expect(model?.variants.map((variant): string => variant.id)).toEqual(["minimal"])
       }),
     ),
   )
