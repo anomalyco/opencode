@@ -562,11 +562,18 @@ const layer = Layer.effect(
             .integrations.get(attempt.integrationID)
             ?.implementations.get(attempt.methodID)
           const shared = implementation?.identity?.integrationID
-          // A shared sign-in has one account: signing in again replaces it.
-          const previous = shared ? yield* credentials.list(shared) : []
+          const integrationID = shared ?? attempt.integrationID
+          // A shared sign-in has one account: signing in again replaces it. Any sign-in replaces the accounts a refused
+          // refresh left unusable (see Credential.invalidated), and takes the name of the one it replaces.
+          const previous = (yield* credentials.list(integrationID)).filter(
+            (credential) => shared !== undefined || Credential.isInvalidated(credential.value),
+          )
           const created = yield* createCredential({
-            integrationID: shared ?? attempt.integrationID,
-            label: attempt.label ?? implementation?.label?.(exit.value),
+            integrationID,
+            label:
+              attempt.label ??
+              implementation?.label?.(exit.value) ??
+              previous.find((credential) => Credential.isInvalidated(credential.value))?.label,
             value: exit.value,
           })
           yield* Effect.forEach(

@@ -200,7 +200,13 @@ fn entry_bytes(key: &FindKey, paths: &[String], paths_cap: usize, use_cap: bool)
 }
 
 impl State {
+    #[inline]
     fn prune(&mut self, keep: impl Fn(&FindKey) -> bool) {
+        self.prune_inner(&keep);
+    }
+
+    #[inline(never)]
+    fn prune_inner(&mut self, keep: &dyn Fn(&FindKey) -> bool) {
         self.epoch = self.epoch.wrapping_add(1);
         if self.entries.is_empty() {
             return;

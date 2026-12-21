@@ -1078,6 +1078,105 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
+  // With tools hidden, live reply text waits for the turn to end before it renders. Settlement may read the finished
+  // reply before or after those live events arrive; either way it renders once, inside the turn.
+  test.each(["before", "after"] as const)(
+    "renders a quiet reply once when settlement reads it %s its live text",
+    async (order) => {
+      const events = feed()
+      events.push(connected())
+      const settled = defer()
+      const messages: SessionMessages = []
+      const client = sdk({ streams: [events], messages: { ses_1: messages }, wait: () => settled.promise })
+      const ui = footer()
+      const titles: string[] = []
+      const transport = await createSessionTransport({
+        sdk: client,
+        sessionID: "ses_1",
+        thinking: false,
+        tools: false,
+        footer: ui.api,
+        onSessionTitle: (title) => titles.push(title),
+      })
+      let admitted = false
+      spyOn(client.session, "prompt").mockImplementation((request) => {
+        admitted = true
+        return ok(promptAdmission(request)) as never
+      })
+      const live: RunV2Event[] = [
+        {
+          id: "evt_text",
+          created: 0,
+          type: "session.text.delta",
+          data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, delta: "Hi there" },
+        },
+        {
+          id: "evt_text_ended",
+          created: 0,
+          type: "session.text.ended",
+          durable: durable("ses_1", 1),
+          data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, text: "Hi there" },
+        },
+      ]
+      const succeeded: RunV2Event = {
+        id: "evt_settled",
+        created: 0,
+        type: "session.execution.succeeded",
+        durable: durable("ses_1", 2),
+        data: { sessionID: "ses_1" },
+      }
+
+      const turn = transport.runPromptTurn({
+        agent: undefined,
+        model: undefined,
+        variant: undefined,
+        prompt: { messageID: "msg_prompt", text: "hello", parts: [] },
+        files: [],
+        includeFiles: true,
+      })
+      while (!admitted) await Bun.sleep(0)
+      events.push({
+        id: "evt_prompted",
+        created: 0,
+        type: "session.inbox.delivered",
+        durable: durable("ses_1"),
+        data: { sessionID: "ses_1", inboxID: "msg_prompt" },
+      })
+      if (order === "after") for (const event of live) events.push(event)
+      while (ui.commits.length === 0) await Bun.sleep(0)
+      await Bun.sleep(0)
+      messages.push(
+        { id: "msg_prompt", type: "user", text: "hello", time: { created: 2 } },
+        {
+          id: "msg_assistant",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "model" },
+          content: [{ type: "text", text: "Hi there" }],
+          time: { created: 3, completed: 4 },
+        },
+      )
+      settled.resolve()
+      await turn
+      const rendered = () => ui.commits.filter((commit) => commit.kind === "assistant").map((commit) => commit.text)
+      expect(rendered()).toEqual(["Hi there"])
+
+      if (order === "before") for (const event of live) events.push(event)
+      events.push(succeeded)
+      // Events apply in order, so once the rename shows, the late events before it have been handled.
+      events.push({
+        id: "evt_renamed",
+        created: 0,
+        type: "session.renamed",
+        durable: durable("ses_1", 3),
+        data: { sessionID: "ses_1", title: "Greeting" },
+      })
+      while (titles.length === 0) await Bun.sleep(0)
+      expect(rendered()).toEqual(["Hi there"])
+      await transport.close()
+    },
+  )
+
   test.each(["queue", "steer"] as const)("keeps pending %s out of scrollback until delivery", async (delivery) => {
     const events = feed()
     events.push(connected())

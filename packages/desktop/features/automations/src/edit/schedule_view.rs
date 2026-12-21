@@ -8,7 +8,7 @@ use opencode_kit::model::AutomationTrigger;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{Direction, El, Tx, row, text};
-use rune_kit::{ButtonVariant, ControlSize, DateTimeField, Kit, NumberField, SegmentedControl, TextInput, TimeField};
+use rune_kit::{Button, ButtonVariant, ControlSize, DateTimeField, Kit, NumberField, SegmentedControl, TextInput, TimeField};
 
 use super::super::AutomationsHost;
 use super::super::format::pending_trigger_label;
@@ -24,8 +24,10 @@ const DAY_KEYS: [&str; 7] = ["auto-edit-day-0", "auto-edit-day-1", "auto-edit-da
 trait ScheduleViewOps {
     fn wire_picker(&self, picker: SegmentedControl) -> SegmentedControl;
     fn wire_once(&self, field: DateTimeField) -> DateTimeField;
-    fn interval(&self, p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El;
-    fn daily(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El;
+    fn wire_every(&self, field: NumberField) -> NumberField;
+    fn wire_unit(&self, picker: SegmentedControl) -> SegmentedControl;
+    fn wire_day(&self, btn: Button, day: usize) -> Button;
+    fn wire_at(&self, field: TimeField) -> TimeField;
     fn wire_cron(&self, input: TextInput) -> TextInput;
 }
 
@@ -38,21 +40,33 @@ impl<H: AutomationsHost + 'static> ScheduleViewOps for PhantomData<H> {
 
     fn wire_once(&self, field: DateTimeField) -> DateTimeField {
         field
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.once)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).once)
             .on_change(|s: &mut H, _| super::touched(s))
     }
 
-    fn interval(&self, p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El {
-        interval::<H>(p, k, f, units, saving)
+    fn wire_every(&self, field: NumberField) -> NumberField {
+        field
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).every)
+            .on_change(|s: &mut H, _| super::touched(s))
     }
 
-    fn daily(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
-        daily::<H>(p, k, f, saving)
+    fn wire_unit(&self, picker: SegmentedControl) -> SegmentedControl {
+        picker.on_pick(|s: &mut H, i: usize, tx: &mut Tx| super::pick_unit(s, i, tx))
+    }
+
+    fn wire_day(&self, btn: Button, day: usize) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| super::toggle_day(s, day, tx))
+    }
+
+    fn wire_at(&self, field: TimeField) -> TimeField {
+        field
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).at)
+            .on_change(|s: &mut H, _| super::touched(s))
     }
 
     fn wire_cron(&self, input: TextInput) -> TextInput {
         input
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.cron)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).cron)
             .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
             .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
     }
@@ -104,8 +118,8 @@ fn view_inner(p: &Pal, form: &Form, f: &Fields, (now, saving): (i64, bool), laye
                     .disabled(saving),
             )
             .build_with_picker(k, layer),
-        Kind::Interval => ops.interval(p, k, f, units, saving),
-        Kind::Daily => ops.daily(p, k, f, saving),
+        Kind::Interval => interval(p, k, f, units, saving, ops),
+        Kind::Daily => daily(p, k, f, saving, ops),
         Kind::Cron => ops
             .wire_cron(
                 TextInput::new(&f.cron)
@@ -128,25 +142,29 @@ fn view_inner(p: &Pal, form: &Form, f: &Fields, (now, saving): (i64, bool), laye
 }
 
 /// "Every [30] [minutes]".
-fn interval<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool) -> El {
+#[inline(never)]
+fn interval(p: &Pal, k: &Kit, f: &Fields, units: &[Unit], saving: bool, ops: &dyn ScheduleViewOps) -> El {
     let labels: Vec<&str> = units.iter().map(|unit| unit.label()).collect();
-    let count = NumberField::new(&f.every)
-        .integer()
-        .min(1.0)
-        .stepper(true)
-        .large()
-        .width(Some(112.0))
-        .label(t!("rune.automations.edit.interval"))
-        .read_only(saving)
-        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.every)
-        .on_change(|s: &mut H, _| super::touched(s))
+    let count = ops
+        .wire_every(
+            NumberField::new(&f.every)
+                .integer()
+                .min(1.0)
+                .stepper(true)
+                .large()
+                .width(Some(112.0))
+                .label(t!("rune.automations.edit.interval"))
+                .read_only(saving),
+        )
         .build(k)
         .key("auto-edit-every");
-    let unit = SegmentedControl::new(&labels, units.iter().position(|unit| *unit == f.unit))
-        .label(t!("rune.automations.edit.interval"))
-        .fit()
-        .aria_disabled(saving)
-        .on_pick(|s: &mut H, i: usize, tx: &mut Tx| super::pick_unit(s, i, tx))
+    let unit = ops
+        .wire_unit(
+            SegmentedControl::new(&labels, units.iter().position(|unit| *unit == f.unit))
+                .label(t!("rune.automations.edit.interval"))
+                .fit()
+                .aria_disabled(saving),
+        )
         .build(k)
         .key("auto-edit-unit");
     row()
@@ -160,24 +178,28 @@ fn interval<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, f: &Fields, units: &
 }
 
 /// A toggle for each weekday and the time on them.
-fn daily<H: AutomationsHost + 'static>(p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
+#[inline(never)]
+fn daily(p: &Pal, k: &Kit, f: &Fields, saving: bool, ops: &dyn ScheduleViewOps) -> El {
     let days = WEEK.map(|day| {
         let on = f.days[day];
-        button(date::weekday_name(day as u32, Width::Short), if on { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
-            .control_size(ControlSize::Small)
-            .pressed(on)
-            .disabled(saving)
-            .on_press(move |s: &mut H, tx: &mut Tx| super::toggle_day(s, day, tx))
-            .build(k)
-            .key(DAY_KEYS[day])
+        ops.wire_day(
+            button(date::weekday_name(day as u32, Width::Short), if on { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
+                .control_size(ControlSize::Small)
+                .pressed(on)
+                .disabled(saving),
+            day,
+        )
+        .build(k)
+        .key(DAY_KEYS[day])
     });
-    let at = TimeField::new(&f.at)
-        .hour_cycle(k.hour_cycle())
-        .large()
-        .label(t!("rune.automations.edit.time"))
-        .disabled(saving)
-        .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.at)
-        .on_change(|s: &mut H, _| super::touched(s))
+    let at = ops
+        .wire_at(
+            TimeField::new(&f.at)
+                .hour_cycle(k.hour_cycle())
+                .large()
+                .label(t!("rune.automations.edit.time"))
+                .disabled(saving),
+        )
         .build(k)
         .key("auto-edit-at");
     row()

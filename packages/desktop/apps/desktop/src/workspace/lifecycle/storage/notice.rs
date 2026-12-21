@@ -132,6 +132,7 @@ pub fn take_notice() -> Option<Notice> {
 }
 
 /// True when an existing draft journal from the previous run attached and replayed cleanly.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn drafts_replayed() -> bool {
     told().boot.0.drafts_replayed()
 }

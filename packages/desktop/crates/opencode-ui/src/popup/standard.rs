@@ -90,7 +90,13 @@ fn row_w(entry: &Entry) -> f32 {
         }
 }
 
+#[inline]
 fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
+    surface_shell(p, key, menu, hair).on_press(|_: &mut S| {})
+}
+
+#[inline(never)]
+fn surface_shell(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
     let shadow = |y, blur, spread, light, dark| Shadow {
         y,
         blur,
@@ -115,7 +121,6 @@ fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
         .transition(rune::Transition::none())
         .motion(rune::Spring::NONE)
         .instant_changes()
-        .on_press(|_: &mut S| {})
 }
 
 /// A row: its label, and a shortcut at its end. A disabled one is faint and neither lights nor

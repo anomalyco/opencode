@@ -200,6 +200,22 @@ pub(super) fn retire_cancelled(host: &mut dyn QueueHost, session: &str, hidden: 
 
 /// Applies a [`QueueReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn QueueHost, reply: QueueReply, tx: &mut Tx) {
+    if let QueueReply::DeferredFailed { session, attempt, now } = reply {
+        super::step_queue(host, &session, Event::Failed { attempt, hidden: Vec::new(), why: None, now });
+        super::sync_queue(host, &session, None);
+        super::transfer::reconcile(host, &session);
+        super::transfer::flush(host, tx);
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    super::rewrite_bridge::apply_reply(host, reply);
+    #[cfg(not(target_arch = "wasm32"))]
+    apply_rewrite_reply_impl(host, reply);
+    super::transfer::flush(host, tx);
+}
+
+#[inline(never)]
+pub(super) fn apply_rewrite_reply_impl(host: &mut dyn QueueHost, reply: QueueReply) {
     match reply {
         QueueReply::Progress { session, attempt, progress } => queue_progress(host, &session, attempt, progress),
         QueueReply::Finished { session, attempt, ok, hidden, why, listed } => {
@@ -214,11 +230,7 @@ pub fn apply_reply(host: &mut dyn QueueHost, reply: QueueReply, tx: &mut Tx) {
             }
             super::transfer::reconcile(host, &session);
         }
-        QueueReply::DeferredFailed { session, attempt, now } => {
-            super::step_queue(host, &session, Event::Failed { attempt, hidden: Vec::new(), why: None, now });
-            super::sync_queue(host, &session, None);
-            super::transfer::reconcile(host, &session);
-        }
+        QueueReply::DeferredFailed { .. } => {}
         QueueReply::Restored { session, id, result, guard, listed, removed } => {
             drop(guard);
             if let Some(sf) = host.send_failed_mut() {
@@ -231,7 +243,6 @@ pub fn apply_reply(host: &mut dyn QueueHost, reply: QueueReply, tx: &mut Tx) {
             }
         }
     }
-    super::transfer::flush(host, tx);
 }
 
 fn item_role(host: &dyn QueueHost, session: &str, id: &str) -> Option<Delivery> {
@@ -246,7 +257,10 @@ fn item_role(host: &dyn QueueHost, session: &str, id: &str) -> Option<Delivery> 
 
 pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Attempt, operation: Operation) {
     if matches!(operation, Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. }) {
-        return run_rewrite(host, session, attempt, operation);
+        #[cfg(target_arch = "wasm32")]
+        return super::rewrite_bridge::run_rewrite(host, session, attempt, operation);
+        #[cfg(not(target_arch = "wasm32"))]
+        return run_rewrite_impl(host, session, attempt, operation);
     }
     let (s, id) = (session.to_owned(), operation.id().to_owned());
     let expected_role = match &operation {
@@ -330,7 +344,8 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
 }
 
 /// An edit or reorder: its chain runs off the app's thread and reports back here.
-fn run_rewrite(host: &mut dyn QueueHost, session: &str, attempt: Attempt, operation: Operation) {
+#[inline(never)]
+pub(super) fn run_rewrite_impl(host: &mut dyn QueueHost, session: &str, attempt: Attempt, operation: Operation) {
     let operation = super::machine::activate(operation, &super::edit::base_rows(host, session));
     match &operation {
         Operation::Edit(e) if item_role(host, session, &e.original) != Some(Delivery::Queue) => {
@@ -520,7 +535,6 @@ fn remap_fixture_queued_edit(inbox: &mut opencode_kit::model::Inbox, e: &EditOp)
         }
         let had_payload = opencode_kit::model::inbox_payload(old).is_some();
         let comments = opencode_kit::model::user_comments(old).to_vec();
-        let secrets = opencode_kit::model::user_secrets(old).to_vec();
         if *old == e.original {
             let _ = opencode_kit::model::parse_inbox_item(&serde_json::json!({
                 "id": next,
@@ -553,14 +567,10 @@ fn remap_fixture_queued_edit(inbox: &mut opencode_kit::model::Inbox, e: &EditOp)
                 opencode_kit::model::set_user_comments(next, comments);
             }
         }
-        if !secrets.is_empty() && opencode_kit::model::user_secrets(next).is_empty() {
-            opencode_kit::model::set_user_secrets(next, secrets);
-        }
         opencode_kit::model::forget_inbox_payload(old);
         opencode_kit::model::set_user_files(old, Vec::new());
         opencode_kit::mention::set_user_path_attachments(old, Vec::new());
         opencode_kit::model::set_user_comments(old, Vec::new());
-        opencode_kit::model::set_user_secrets(old, Vec::new());
     }
 }
 

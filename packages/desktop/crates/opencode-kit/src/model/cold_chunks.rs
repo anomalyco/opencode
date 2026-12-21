@@ -684,8 +684,17 @@ impl Transcript {
         use super::transcript::order;
         let chunks = self.cold.chunks();
         if chunks.is_empty() || fresh.is_empty() { return 0; }
-        let cold_all_stamped = chunks.iter().all(|c| !c.0.has_untimestamped && c.0.max_created > 0);
-        let cold_max_ts = if cold_all_stamped { chunks.iter().map(ColdChunk::max_created).max().unwrap_or(0) } else { 0 };
+        // Check stamp coverage and non-decreasing `max_created` in one pass so clock-skewed chunks
+        // fall back to the linear scan instead of breaking `partition_point`.
+        let (mut cold_all_stamped, mut cold_max_sorted, mut cold_max_ts) = (true, true, 0i64);
+        for c in chunks {
+            if c.0.has_untimestamped || c.0.max_created <= 0 {
+                cold_all_stamped = false;
+                cold_max_sorted = false;
+                break;
+            }
+            if c.0.max_created < cold_max_ts { cold_max_sorted = false; } else { cold_max_ts = c.0.max_created; }
+        }
         let hot_head_stamped = self.messages.first().and_then(order::own_created).is_some();
         let mut anchored_hot = false;
         let mut earliest: Option<usize> = None;
@@ -701,6 +710,7 @@ impl Transcript {
                     anchored_hot |= hot_head_stamped || self.messages.is_empty();
                 } else {
                     let idx = match m_ts {
+                        Some(ts) if cold_max_sorted => chunks.partition_point(|c| c.0.max_created < ts).min(chunks.len() - 1),
                         Some(ts) => chunks.iter().position(|c| c.0.has_untimestamped || c.0.max_created == 0 || ts <= c.0.max_created || (c.0.min_created > 0 && ts < c.0.min_created)).unwrap_or(chunks.len() - 1),
                         None => 0,
                     };

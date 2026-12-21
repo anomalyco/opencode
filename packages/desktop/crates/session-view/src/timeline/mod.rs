@@ -33,6 +33,7 @@ pub mod tail;
 mod tls;
 mod turn_cache;
 mod turn_of;
+mod user_large;
 pub mod user_markdown;
 mod wrap;
 
@@ -704,5 +705,5 @@ fn prompt_dir(t: &Transcript, mi: usize) -> Option<rune::Direction> {
     let Message::User { text, .. } = t.messages.get(idx)? else {
         return None;
     };
-    text.with_str(rune_kit::markdown::prose_dir)
+    text.with_prefix_str(user_large::FOLDED_PREFIX_BYTES, rune_kit::markdown::prose_dir)
 }

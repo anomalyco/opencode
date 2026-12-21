@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use rune::{Anim, Color, Curve, Easing, El, Spring, SpringPair, TextStyle, Transition, Tx, col, el, icon, text};
+use rune::{Anim, Color, Curve, Easing, El, Spring, SpringPair, TextStyle, Transition, Tx, WakeKey, col, el, icon, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
 
@@ -91,6 +91,8 @@ pub trait DropzoneHost: opencode_kernel::AppEnv {
 
 /// `duration-200`.
 const EXIT: f64 = 0.2;
+/// Unique even ASCII `WakeKey` (`b"dropzn_v"`, LSB `0`) for the dropzone overlay's exit timer.
+const DROPZONE_WAKE_KEY: WakeKey = WakeKey::new(0x6472_6f70_7a6e_5f76);
 
 pub fn step(state: &mut Dropzone, event: Event) -> Option<Effect> {
     let leave = |now: f64, input| {
@@ -109,32 +111,48 @@ pub fn step(state: &mut Dropzone, event: Event) -> Option<Effect> {
     Some(effect)
 }
 
-fn apply(effect: Option<Effect>, tx: &mut Tx) -> bool {
+fn apply(was_leaving: bool, effect: Option<Effect>, tx: &mut Tx) -> bool {
     match effect {
-        Some(Effect::Fade) => tx.animated(),
+        Some(Effect::Fade) => {
+            if was_leaving {
+                tx.cancel_wake(DROPZONE_WAKE_KEY);
+            }
+            tx.animated();
+        }
         Some(Effect::FadeUntil(due)) => {
             tx.animated();
-            tx.wake_at(due);
+            if due.is_finite() {
+                tx.wake_at_key(DROPZONE_WAKE_KEY, due);
+            } else if was_leaving {
+                tx.cancel_wake(DROPZONE_WAKE_KEY);
+            }
         }
-        Some(Effect::Instant) => tx.instant(),
+        Some(Effect::Instant) => {
+            if was_leaving {
+                tx.cancel_wake(DROPZONE_WAKE_KEY);
+            }
+            tx.instant();
+        }
         None => return false,
     }
     true
 }
 
 pub fn hover(host: &mut dyn DropzoneHost, over: bool, tx: &mut Tx) {
+    let was_leaving = matches!(host.dropzone(), Dropzone::Leaving { .. });
     let event = if over {
         Event::Enter
     } else {
         Event::Leave { now: tx.clock(), input: host.attachment_input() }
     };
-    apply(step(host.dropzone_mut(), event), tx);
+    apply(was_leaving, step(host.dropzone_mut(), event), tx);
 }
 
 /// The drop's hover ends in the same commit, which lands the chips at once; the overlay keeps
 /// showing through it and fades from [`poll`].
 pub fn drop(host: &mut dyn DropzoneHost, paths: &[PathBuf], tx: &mut Tx) {
-    apply(step(host.dropzone_mut(), Event::Dropped), tx);
+    let was_leaving = matches!(host.dropzone(), Dropzone::Leaving { .. });
+    apply(was_leaving, step(host.dropzone_mut(), Event::Dropped), tx);
     if !paths.is_empty() {
         tx.follow_edge();
     }
@@ -150,11 +168,12 @@ pub fn poll(host: &mut dyn DropzoneHost, tx: &mut Tx) -> bool {
         return false;
     }
     let now = tx.clock();
+    let was_leaving = matches!(zone, Dropzone::Leaving { .. });
     let event = match zone {
         Dropzone::Landed => Event::Settled { now, input: host.attachment_input() },
         _ => Event::Tick { now },
     };
-    apply(step(host.dropzone_mut(), event), tx)
+    apply(was_leaving, step(host.dropzone_mut(), event), tx)
 }
 
 /// The overlay's words for what the model reads (`dropzone.tsx:15-23`).

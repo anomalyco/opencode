@@ -13,7 +13,7 @@ use super::host::TickCadenceHost;
 use super::host::{BrowserProbeMode, BrowserProbeOutcome};
 
 /// Exact O(1) key certifying disconnected, zero-tab browser dormancy.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct BrowserDormancyKey {
     pub browser_ver: (u64, u64),
@@ -29,23 +29,24 @@ pub struct BrowserDormancyKey {
 }
 
 /// Explicit dormancy state machine for disconnected, zero-tab browser fast paths.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum BrowserDormancy {
     #[default]
     Active,
+    #[cfg(not(target_arch = "wasm32"))]
     Dormant {
         key: BrowserDormancyKey,
     },
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy)]
 pub enum BrowserDormancyEvent {
+    #[cfg(not(target_arch = "wasm32"))]
     CertifyDormant(BrowserDormancyKey),
     MarkActive,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn step_browser_dormancy(state: &mut BrowserDormancy, event: BrowserDormancyEvent) {
     *state = match event {
@@ -53,6 +54,10 @@ pub fn step_browser_dormancy(state: &mut BrowserDormancy, event: BrowserDormancy
         BrowserDormancyEvent::MarkActive => BrowserDormancy::Active,
     };
 }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn step_browser_dormancy(_: &mut BrowserDormancy, _: BrowserDormancyEvent) {}
 
 /// Evaluates `"browser.poll"` activity and updates [`BrowserDormancy`], returning
 /// `(browser_active, browser_dormant_certified)`. On a certified dormant hit, the host skips
@@ -96,9 +101,8 @@ pub fn probe(
     _: &dyn TickCadenceHost,
     _: f64,
     _: u64,
-    dormancy: &mut BrowserDormancy,
+    _: &mut BrowserDormancy,
 ) -> (bool, bool) {
-    step_browser_dormancy(dormancy, BrowserDormancyEvent::MarkActive);
     (false, false)
 }
 

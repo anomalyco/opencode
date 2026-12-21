@@ -13,12 +13,14 @@
 //!   cancel springs everything back cleanly; trailing clicks are swallowed only when released over
 //!   the pressed element itself.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
 use super::model::{
-    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, RowPos, SECTION_GAP, SectionStyle,
+    self, BlockPos, Drop, HEAD_H, INDEX_THRESHOLD, Item, Layout, REACH, RowPos, SECTION_GAP,
+    SectionStyle,
 };
 
 const MOUSE_SLOP: f32 = 4.0;
@@ -31,6 +33,8 @@ const RUBBER_DAMPING: f32 = 0.55;
 const RUBBER_CAP: f32 = 24.0;
 /// How long the overlay preview stays gliding on `GLIDE` after release before handing off in-list.
 pub const LAND_SETTLE: f64 = 0.35;
+/// Transient placeholder UID used only while measuring incoming cross-window drop shifts.
+pub const INCOMING_UID: &str = "\0incoming";
 
 /// Post-release overlay glide target carrying only the data valid for that item kind.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +111,8 @@ pub enum DragState {
     Dropped { source: String, settling: Option<Settling>, until: f64 },
     /// Settling after a drag: keeps the overlay preview gliding to its landing slot until `until`.
     Landed { settling: Settling, until: f64 },
+    /// A tab dragged from another window hovering over this sidebar (never hides existing rows).
+    Incoming { raw_zone: Option<Drop>, drop: Option<Drop>, shifts: Shifts, indicator_y: Option<f32> },
 }
 
 pub enum Event {
@@ -291,7 +297,8 @@ pub fn step(state: &mut DragState, event: Event) -> Effect {
             | DragState::PendingSection { .. }
             | DragState::Landed { .. }
             | DragState::Dragging { .. }
-            | DragState::DraggingSection { .. },
+            | DragState::DraggingSection { .. }
+            | DragState::Incoming { .. },
             Event::Press(Some(_)),
         ) => Effect::Click,
         (DragState::Landed { until, .. }, Event::Tick { now }) if now >= until => Effect::Redraw,
@@ -382,7 +389,21 @@ fn fits_group(items: &[Item], uids: &[String], drop: &Drop, g: &model::Grouping)
     match target {
         Some(id) if model::is_group(id) => uids.iter().all(|u| g.group_of(u) == id),
         Some(_) => true,
-        None => uids.iter().all(|u| !holder(u).is_some_and(model::is_group)),
+        None => {
+            let members = model::section_members(items);
+            if uids.len() > INDEX_THRESHOLD && members > INDEX_THRESHOLD {
+                let mut in_group: HashMap<&str, bool> = HashMap::with_capacity(members);
+                for it in items {
+                    if let Item::Section(s) = it {
+                        let grouped = model::is_group(&s.id);
+                        for m in &s.members { in_group.entry(m.as_str()).or_insert(grouped); }
+                    }
+                }
+                uids.iter().all(|u| !in_group.get(u.as_str()).copied().unwrap_or(false))
+            } else {
+                uids.iter().all(|u| !holder(u).is_some_and(model::is_group))
+            }
+        }
     }
 }
 
@@ -561,13 +582,88 @@ fn section_shifts(before: &Layout, after: &Layout, dragged_id: &str) -> Shifts {
     out
 }
 
+/// Fallback drop target when Group by Project rejects a hovered zone: lands at the end of the
+/// incoming tab's own project group, or the sorted group boundary (or list end) if unseen.
+fn fallback_group_drop(items: &[Item], grouping: &model::Grouping, own_id: &str) -> Drop {
+    for it in items {
+        if let Item::Section(s) = it && s.id == own_id {
+            return if !s.collapsed && let Some(last) = s.members.last() {
+                Drop::After(last.clone())
+            } else {
+                Drop::Into { id: s.id.clone(), prepend: false }
+            };
+        }
+    }
+    if let Some(pos) = grouping.groups.iter().position(|(id, _)| id == own_id) {
+        for (next_id, _) in &grouping.groups[pos + 1..] {
+            if items.iter().any(|it| it.is_section(next_id)) {
+                return Drop::BeforeSection(next_id.clone());
+            }
+        }
+    }
+    Drop::End
+}
+
+/// Computes the next [`DragState::Incoming`] for an external tab hovering at content `y`,
+/// returning `None` when a local drag owns `prev` or when the resulting state is unchanged.
+pub fn incoming_state(
+    prev: &DragState,
+    items: &[Item],
+    end: SectionStyle,
+    grouping: &model::Grouping,
+    y: f32,
+) -> Option<DragState> {
+    let prev_raw = match prev {
+        DragState::Idle => None,
+        DragState::Incoming { raw_zone, .. } => raw_zone.clone(),
+        _ => return None,
+    };
+    if items.is_empty() {
+        let shifts = Shifts { end_line: Some(REACH + 1.0), ..Shifts::default() };
+        let next = DragState::Incoming { raw_zone: None, drop: Some(Drop::End), shifts, indicator_y: Some(REACH + 1.0) };
+        return (next != *prev).then_some(next);
+    }
+    let before = model::measure(items, end);
+    let carried = [INCOMING_UID.to_owned()];
+    let next_raw = zone_at(&before, end, &carried, y);
+    let raw_zone = match prev_raw {
+        p if p != next_raw && (zone_at(&before, end, &carried, y - HYST) == p || zone_at(&before, end, &carried, y + HYST) == p) => p,
+        _ => next_raw,
+    };
+    let candidate = raw_zone.clone().filter(|d| fits_group(items, &carried, d, grouping)).unwrap_or_else(|| {
+        if grouping.groups.is_empty() { Drop::End } else { fallback_group_drop(items, grouping, grouping.group_of(INCOMING_UID)) }
+    });
+    let mut after_items = items.to_vec();
+    model::land(&mut after_items, &carried, &candidate);
+    model::regroup(&mut after_items, grouping);
+    let max_y = (before.total_h + 8.0).max(REACH + 1.0);
+    let (shifts, indicator_y) = if after_items.as_slice() != items {
+        let after = model::measure(&after_items, end);
+        let mut shifts = tab_shifts(&before, &after, &carried, &candidate);
+        if let Some(ey) = &mut shifts.end_line { *ey = ey.min(max_y); }
+        if shifts.end_line.is_none() && shifts.tabs.is_empty() && shifts.heads.is_empty() && !matches!(candidate, Drop::Into { .. }) {
+            shifts.end_line = Some(after.tab(INCOMING_UID).map_or(max_y, |ar| (ar.pill[0] - REACH).min(max_y)));
+        }
+        let iy = shifts.end_line.or_else(|| after.tab(INCOMING_UID).map(|ar| ar.pill[0] - REACH)).or_else(|| match &candidate {
+            Drop::Into { id, .. } => before.head_top(id).map(|y| y + HEAD_H * 0.5),
+            _ => after.head_top(grouping.group_of(INCOMING_UID)),
+        });
+        (shifts, iy)
+    } else {
+        let ey = before.total_h.max(REACH + 1.0);
+        (Shifts { end_line: Some(ey), ..Shifts::default() }, Some(ey))
+    };
+    let next = DragState::Incoming { raw_zone, drop: Some(candidate), shifts, indicator_y };
+    (next != *prev).then_some(next)
+}
+
 impl DragState {
     pub fn is_idle(&self) -> bool {
         matches!(self, DragState::Idle)
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. })
+        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. } | DragState::Incoming { .. })
     }
 
     pub fn is_gesture(&self) -> bool {
@@ -591,7 +687,7 @@ impl DragState {
 
     /// Whether the shell overlay layer has an active or settling drag preview right now.
     pub fn shows_preview(&self) -> bool {
-        self.is_active() || self.settling().is_some()
+        matches!(self, DragState::Dragging { .. } | DragState::DraggingSection { .. }) || self.settling().is_some()
     }
 
     /// Whether tab `uid` is currently represented by an active or settling drag preview.
@@ -616,7 +712,23 @@ impl DragState {
 
     pub fn drop(&self) -> Option<&Drop> {
         match self {
-            DragState::Dragging { drop, .. } => drop.as_ref(),
+            DragState::Dragging { drop, .. } | DragState::Incoming { drop, .. } => drop.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Content-local Y of the active incoming drop indicator, if any.
+    pub fn incoming_y(&self) -> Option<f32> {
+        match self { DragState::Incoming { indicator_y, .. } => *indicator_y, _ => None }
+    }
+
+    /// Takes the active cross-window incoming drop target, returning the state to `Idle`.
+    pub fn take_incoming(&mut self) -> Option<Drop> {
+        if !matches!(self, DragState::Incoming { .. }) {
+            return None;
+        }
+        match std::mem::take(self) {
+            DragState::Incoming { drop, .. } => drop,
             _ => None,
         }
     }
@@ -626,6 +738,9 @@ impl DragState {
         match self {
             DragState::Dragging { uids, drop: Some(Drop::Before(u) | Drop::After(u)), .. } => {
                 members.contains(u) && uids.iter().any(|c| !members.contains(c))
+            }
+            DragState::Incoming { drop: Some(Drop::Before(u) | Drop::After(u)), .. } => {
+                members.contains(u)
             }
             _ => false,
         }
@@ -641,7 +756,9 @@ impl DragState {
 
     pub fn shifts(&self) -> Option<&Shifts> {
         match self {
-            DragState::Dragging { shifts, .. } | DragState::DraggingSection { shifts, .. } => Some(shifts),
+            DragState::Dragging { shifts, .. }
+            | DragState::DraggingSection { shifts, .. }
+            | DragState::Incoming { shifts, .. } => Some(shifts),
             _ => None,
         }
     }

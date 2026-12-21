@@ -574,7 +574,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::FilesMissing(session, path) => {
             super::native::files::missing_version(app, session, path).hash(&mut h)
         }
-        Dep::FilesTree(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
+        Dep::FilesTree(session) | Dep::FilesTreeView(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::FilesDoc(session, path) => {
             super::native::files::doc_version(app, session, path).hash(&mut h)
         }

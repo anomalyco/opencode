@@ -340,20 +340,29 @@ pub fn with_location_query(path: &str, dir: Option<&str>) -> String {
     format!("{path}{sep}location%5Bdirectory%5D={}", encode_component(dir))
 }
 
+type PluginResponse = (u16, Option<Value>, String);
+
 impl Server {
     /// A request whose failure says what the server said (`{ message }`), else its status.
     pub async fn call(&self, method: &'static str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        self.call_within(method, path, body, Duration::from_secs(30)).await
+        self.call_within_boxed(method, path, body, Duration::from_secs(30)).await
     }
 
     /// [`Self::call`], waiting up to `timeout` for the answer (a model's reply can take minutes).
     pub async fn call_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, String> {
-        // A DELETE here never carries a body.
-        let body = body.filter(|_| method != "DELETE").map(|b| b.to_string().into_bytes());
-        let answer = self.exchange(method, path, body.as_deref(), Some(timeout), &[]).await.and_then(|a| a.json(method, path));
-        answer.map(|(v, ..)| v).map_err(|e| match e.kind {
-            crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
-            _ => e.to_string(),
+        self.call_within_boxed(method, path, body, timeout).await
+    }
+
+    #[inline(never)]
+    fn call_within_boxed<'a>(&'a self, method: &'static str, path: &'a str, body: Option<Value>, timeout: Duration) -> crate::async_task::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            // A DELETE here never carries a body.
+            let body = body.filter(|_| method != "DELETE").map(|b| b.to_string().into_bytes());
+            let answer = self.exchange(method, path, body.as_deref(), Some(timeout), &[]).await.and_then(|a| a.json(method, path));
+            answer.map(|(v, ..)| v).map_err(|e| match e.kind {
+                crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
+                _ => e.to_string(),
+            })
         })
     }
 
@@ -370,70 +379,86 @@ impl Server {
         headers: &[(String, String)],
         timeout: Option<Duration>,
     ) -> Result<(u16, Option<Value>, String), String> {
-        let path = with_location_query(path, directory);
-        // Match `session_ops.rs` (`write_form`), `packages/client/src/solid/data.ts:201`, and
-        // `packages/server/src/location.ts:94`: percent-encode `x-opencode-directory` so Unicode
-        // and `%`-containing project paths survive HTTP header transport on both Web and native.
-        let encoded_dir = directory.filter(|d| !d.is_empty()).map(encode_component);
-        let mut extra: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + usize::from(encoded_dir.is_some()));
-        if let Some(dir) = encoded_dir.as_deref() {
-            extra.push(("x-opencode-directory", dir));
-        }
-        for (k, v) in headers {
-            let name = k.trim();
-            if name.is_empty()
-                || name.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b':')
-                || v.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f)
-            {
-                continue;
+        self.plugin_request_boxed(method, path, body, directory, headers, timeout).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn plugin_request_boxed<'a>(
+        &'a self,
+        method: &'static str,
+        path: &'a str,
+        body: Option<Value>,
+        directory: Option<&'a str>,
+        headers: &'a [(String, String)],
+        timeout: Option<Duration>,
+    ) -> crate::async_task::BoxFuture<'a, Result<PluginResponse, String>> {
+        Box::pin(async move {
+            let path = with_location_query(path, directory);
+            // Match `session_ops.rs` (`write_form`), `packages/client/src/solid/data.ts:201`, and
+            // `packages/server/src/location.ts:94`: percent-encode `x-opencode-directory` so Unicode
+            // and `%`-containing project paths survive HTTP header transport on both Web and native.
+            let encoded_dir = directory.filter(|d| !d.is_empty()).map(encode_component);
+            let mut extra: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + usize::from(encoded_dir.is_some()));
+            if let Some(dir) = encoded_dir.as_deref() {
+                extra.push(("x-opencode-directory", dir));
             }
-            // Never let plugins overwrite auth, cookies, host, hop-by-hop framing, internal
-            // x-opencode-* headers, or content-type on JSON-sending methods (avoiding duplicates).
-            let lower = name.to_ascii_lowercase();
-            if lower.starts_with("x-opencode-")
-                || matches!(
-                    lower.as_str(),
-                    "authorization"
-                        | "proxy-authorization"
-                        | "cookie"
-                        | "host"
-                        | "content-length"
-                        | "transfer-encoding"
-                        | "connection"
-                        | "proxy-connection"
-                        | "keep-alive"
-                        | "te"
-                        | "trailer"
-                        | "upgrade"
-                        | "expect"
-                )
-            {
-                continue;
+            for (k, v) in headers {
+                let name = k.trim();
+                if name.is_empty()
+                    || name.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b':')
+                    || v.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f)
+                {
+                    continue;
+                }
+                // Never let plugins overwrite auth, cookies, host, hop-by-hop framing, internal
+                // x-opencode-* headers, or content-type on JSON-sending methods (avoiding duplicates).
+                let lower = name.to_ascii_lowercase();
+                if lower.starts_with("x-opencode-")
+                    || matches!(
+                        lower.as_str(),
+                        "authorization"
+                            | "proxy-authorization"
+                            | "cookie"
+                            | "host"
+                            | "content-length"
+                            | "transfer-encoding"
+                            | "connection"
+                            | "proxy-connection"
+                            | "keep-alive"
+                            | "te"
+                            | "trailer"
+                            | "upgrade"
+                            | "expect"
+                    )
+                {
+                    continue;
+                }
+                let sends_json_ct = matches!(method, "POST" | "PUT" | "PATCH") || (method == "DELETE" && body.is_some());
+                if sends_json_ct && lower == "content-type" {
+                    continue;
+                }
+                extra.push((name, v.as_str()));
             }
-            let sends_json_ct = matches!(method, "POST" | "PUT" | "PATCH") || (method == "DELETE" && body.is_some());
-            if sends_json_ct && lower == "content-type" {
-                continue;
-            }
-            extra.push((name, v.as_str()));
-        }
-        let body_bytes = body.filter(|_| method != "GET" && method != "HEAD").map(|b| b.to_string().into_bytes());
-        let base_path = path.split('?').next().unwrap_or(&path);
-        // `/btw` (`POST /api/session/:id/generate`, `opencode#67674`) relies on the server/provider
-        // timeouts rather than a fixed client deadline unless the caller passed one explicitly.
-        let effective_timeout = match timeout {
-            Some(d) => Some(d),
-            None if method == "POST" && base_path.starts_with("/api/session/") && base_path.ends_with("/generate") => None,
-            None if method == "GET" => Some(Duration::from_secs(30)),
-            None => Some(Duration::from_secs(600)),
-        };
-        let answer = self
-            .exchange(method, &path, body_bytes.as_deref(), effective_timeout, &extra)
-            .await
-            .map_err(|e| e.to_string())?;
-        let status = answer.status;
-        let text = String::from_utf8_lossy(&answer.body).into_owned();
-        let json = crate::json::from_slice::<Value>(&answer.body).ok();
-        Ok((status, json, text))
+            let body_bytes = body.filter(|_| method != "GET" && method != "HEAD").map(|b| b.to_string().into_bytes());
+            let base_path = path.split('?').next().unwrap_or(&path);
+            // `/btw` (`POST /api/session/:id/generate`, `opencode#67674`) relies on the server/provider
+            // timeouts rather than a fixed client deadline unless the caller passed one explicitly.
+            let effective_timeout = match timeout {
+                Some(d) => Some(d),
+                None if method == "POST" && base_path.starts_with("/api/session/") && base_path.ends_with("/generate") => None,
+                None if method == "GET" => Some(Duration::from_secs(30)),
+                None => Some(Duration::from_secs(600)),
+            };
+            let answer = self
+                .exchange(method, &path, body_bytes.as_deref(), effective_timeout, &extra)
+                .await
+                .map_err(|e| e.to_string())?;
+            let status = answer.status;
+            let text = String::from_utf8_lossy(&answer.body).into_owned();
+            let json = crate::json::from_slice::<Value>(&answer.body).ok();
+            Ok((status, json, text))
+        })
     }
 
     pub async fn integrations(&self, dir: Option<&str>) -> Result<Vec<Integration>, String> {

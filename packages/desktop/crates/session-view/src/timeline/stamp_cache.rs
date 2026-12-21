@@ -228,8 +228,15 @@ impl TimelineRowCtx {
         session: &'a str,
         find_ver: u64,
         streaming: bool,
+        reply_head: bool,
     ) -> BaseStamp<'a> {
-        (session, self.look, find_ver, self.geom, streaming)
+        (
+            session,
+            self.look,
+            find_ver,
+            self.geom,
+            [streaming, self.assistive && reply_head],
+        )
     }
 
     #[inline]
@@ -375,15 +382,21 @@ pub(super) fn collect_action_ids(steps: &[Step<'_>]) -> Box<[Box<str>]> {
     ids.into_boxed_slice()
 }
 
+#[inline(never)]
+fn action_stamp_inner(ids: &[Box<str>], version: &dyn Fn(&str) -> u64) -> u64 {
+    let mut h = DefaultHasher::new();
+    for id in ids {
+        version(id).hash(&mut h);
+    }
+    h.finish()
+}
+
+#[inline]
 pub(super) fn action_stamp<S: TimelineHost>(s: &S, ids: &[Box<str>]) -> u64 {
     if ids.is_empty() {
         return 0;
     }
-    let mut h = DefaultHasher::new();
-    for id in ids {
-        s.tool_row_action_version(id).hash(&mut h);
-    }
-    h.finish()
+    action_stamp_inner(ids, &|id| s.tool_row_action_version(id))
 }
 
 /// Check the row signature and its referenced host state without resolving transcript steps.

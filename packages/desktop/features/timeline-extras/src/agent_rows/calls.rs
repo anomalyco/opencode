@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use opencode_kit::model::turn::subagent_call_child;
 use opencode_kit::model::{Assistant, Message, NoticeKind, Part, ToolPart, ToolStatus};
 
 static NEXT_LIVE_TIMER_ID: AtomicU64 = AtomicU64::new(1);
@@ -86,12 +87,7 @@ pub struct Window {
 }
 
 fn is_call_to(t: &ToolPart, child: &str) -> bool {
-    if !matches!(t.name.as_str(), "task" | "subagent") {
-        return false;
-    }
-    let summary = t.payload.summary();
-    !(t.status == ToolStatus::Error && summary.meta_session_id().is_none())
-        && summary.subagent_session() == Some(child)
+    subagent_call_child(t) == Some(child)
 }
 
 fn call_began(host: &dyn AgentRowsHost, scope: &str, t: &ToolPart) -> Option<i64> {
@@ -118,34 +114,20 @@ pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> V
 
 /// Call `call`'s window of `child`'s work, including the first call.
 pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -> Option<Window> {
-    let scope = host.server_scope();
-    let finish = |k: usize, began: Option<i64>, next: Option<Option<i64>>| {
-        let from = if k == 0 {
-            began.or_else(|| host.session_info(child).map(|i| i.created).filter(|c| *c > 0))
-        } else {
-            began
-        };
-        Window { from, next }
+    let (scope, t) = (host.server_scope(), host.transcript(parent)?);
+    let (k, loc, next_loc) = t.subagent_call_window(call, child)?;
+    let tool_at = |(mi, pi): (usize, usize)| -> Option<&ToolPart> {
+        let Some(Message::Assistant(a)) = t.messages.get(mi) else { return None };
+        if let Some(Part::Tool(tool)) = a.parts.get(pi) { Some(tool.as_ref()) } else { None }
     };
-    let mut index = 0usize;
-    let mut found: Option<(usize, Option<i64>)> = None;
-    for m in host.transcript(parent).map_or(&[][..], |t| &t.messages[..]) {
-        let Message::Assistant(a) = m else { continue };
-        for p in &a.parts {
-            let Part::Tool(t) = p else { continue };
-            if !is_call_to(t, child) {
-                continue;
-            }
-            if let Some((k, began)) = found {
-                return Some(finish(k, began, Some(call_began(host, scope, t))));
-            }
-            if &*t.id == call {
-                found = Some((index, call_began(host, scope, t)));
-            }
-            index += 1;
-        }
-    }
-    found.map(|(k, began)| finish(k, began, None))
+    let began = call_began(host, scope, tool_at(loc)?);
+    let next = next_loc.map(|nl| tool_at(nl).and_then(|nt| call_began(host, scope, nt)));
+    let from = if k == 0 {
+        began.or_else(|| host.session_info(child).map(|i| i.created).filter(|c| *c > 0))
+    } else {
+        began
+    };
+    Some(Window { from, next })
 }
 
 /// How call `call` in `parent`, which started `child` or sent it more work, is going: only

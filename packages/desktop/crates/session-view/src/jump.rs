@@ -4,7 +4,10 @@
 mod bytes;
 mod controls;
 mod glide;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod split_bridge;
 pub mod styles;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub use glide::{poll_glide, watch_glide};
 
 use std::collections::{HashMap, HashSet};
@@ -251,6 +254,7 @@ impl Ends {
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
         self.clear_glide(id);
+        clear_pending_glide(id);
     }
 
     /// Bounds scroll/recall state to active sessions plus up to `max_closed` closed sessions so
@@ -281,6 +285,7 @@ impl Ends {
         self.held.borrow_mut().retain(|id, _| kept(id));
         self.looks.borrow_mut().retain(|id, _| kept(id));
         self.retain_glide(&kept);
+        retain_pending_glide(&kept);
         self.recall.retain(&kept);
     }
 
@@ -311,13 +316,26 @@ impl Ends {
     /// The row session `id`'s coming place waits for.
     pub fn due_row(&self, id: &str) -> Option<&str> { self.returning.due().filter(|(due, _)| *due == id).map(|(_, row)| row) }
 
+    /// Read-only probe for [`Self::wait_deadline`]: returns `Some(Some(deadline))` while session
+    /// `id` is already waiting strictly before its finite give-up deadline, `Some(None)` when `id`
+    /// has no pending place (no mutation needed), and `None` when [`Self::wait_deadline`] must run
+    /// to transition `returning` (`Due -> Waiting`/`GiveUp` or expired `Waiting -> GiveUp`).
+    pub fn peek_wait(&self, id: &str, now: f64) -> Option<Option<f64>> {
+        self.returning.peek_wait(id, now)
+    }
+
     /// A poll at `now` found session `id`'s row missing: true while its place waits on (read the
-    /// page above, and poll again soon), false once it's given up and the timeline follows its end.
-    pub fn wait(&mut self, id: &str, now: f64) -> bool {
+    /// page above, and wake at the exact give-up deadline), false once it's given up and the
+    /// timeline follows its end.
+    pub fn wait(&mut self, id: &str, now: f64) -> bool { self.wait_deadline(id, now).is_some() }
+
+    /// A poll at `now` found session `id`'s row missing: returns the exact finite give-up deadline
+    /// (`> now`) while its place waits on, or `None` once it is given up or not due.
+    pub fn wait_deadline(&mut self, id: &str, now: f64) -> Option<f64> {
         match returning::step(&mut self.returning, returning::Event::Missing { session: id, now }) {
-            Some(returning::Effect::ReadOn) => true,
-            Some(returning::Effect::GiveUp) => { self.forget(id); false }
-            _ => false,
+            Some(returning::Effect::ReadOn) => self.returning.deadline(),
+            Some(returning::Effect::GiveUp) => { self.forget(id); None }
+            _ => None,
         }
     }
 
@@ -330,6 +348,7 @@ impl Ends {
     /// its timeline mounts afresh on its end and follows it.
     pub fn reopen(&mut self, id: &str) {
         self.clear_glide(id);
+        clear_pending_glide(id);
         let place = self.place(id);
         returning::step(&mut self.returning, returning::Event::Reopen { session: id, place: place.as_ref().map(|(row, at)| (row.as_str(), *at)) });
         if place.is_none() {
@@ -350,6 +369,7 @@ impl Ends {
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
         self.clear_glide(id);
+        clear_pending_glide(id);
         true
     }
 
@@ -372,6 +392,7 @@ impl Ends {
         let (next, effect) = follow::step(cur, event);
         self.sync_far(id, next.far());
         self.clear_glide(id);
+        clear_pending_glide(id);
         if next == Follow::Following {
             self.saved.remove(id);
             self.held.borrow_mut().remove(id);
@@ -489,7 +510,10 @@ fn far<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
 fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     let id = id.to_owned();
     move |s: &mut S, at| {
-        if at { s.ends().clear_glide(&id); }
+        if at {
+            s.ends().clear_glide(&id);
+            clear_pending_glide(&id);
+        }
         if !s.ends().moves(&id, Event::AtEnd(at)) { return false; }
         let was_far = s.ends().is_far_untracked(&id);
         s.ends_mut().set_at_end(&id, at);
@@ -501,9 +525,45 @@ fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static 
     }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn clear_pending_glide(id: &str) { split_bridge::clear_pending_glide(id); }
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+fn clear_pending_glide(_id: &str) {}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn retain_pending_glide(keep: &dyn Fn(&str) -> bool) { split_bridge::retain_pending_glide(keep); }
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+fn retain_pending_glide(_keep: &dyn Fn(&str) -> bool) {}
+
+/// Starts watching `session`'s smooth glide back to its end. Call right after [`return_to_end`]
+/// whenever issuing an animated scroll to the bottom.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub fn watch_glide<S: TimelineHost>(s: &S, session: &str, tx: &mut Tx) {
+    split_bridge::watch_glide(s, session, tx);
+}
+
+/// Polls an active smooth return-to-end glide watch (no-op when idle). If the viewport moved
+/// upward or stalled away from the bottom, re-detaches [`Ends`] at the current position and
+/// refreshes Jump to latest.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub fn poll_glide<S: TimelineHost>(s: &S, now: f64, tx: &mut Tx) {
+    split_bridge::poll_glide(s, now, tx);
+}
+
 /// The default arrow shares the activity capsule's surface and height.
 pub fn face(p: &Pal, knobs: &rune_knobs::Knobs) -> El {
-    styles::face_today(p, knobs)
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::face(p, knobs) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { styles::face_today(p, knobs) }
 }
 
 /// Measure both controls and the lane in the same layout pass. A cold read is
@@ -562,7 +622,10 @@ pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
 }
 
 /// The opaque skirt must reach the composer even with stacked controls.
-pub(crate) fn prompt_cover() -> f32 { styles::crowded_lift() + chip_height() + 8.0 }
+pub(crate) fn prompt_cover() -> f32 {
+    // Matches `styles::crowded_lift()` (`lane(true) + 8.0`) without an eager edge into `styles`.
+    lane(true) + 8.0 + chip_height() + 8.0
+}
 
 /// Height of the linear top fade below the stationary session header (`session-identity-header.tsx:61-64`).
 pub(crate) const TOP_FADE_HEIGHT: f32 = 16.0;
@@ -607,21 +670,40 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     scroll_area(s, p, id, scroll_fade, top).child(jump_lane).children(overlay)
 }
 
+fn older_loading_pill(p: &Pal, sw_quiet: bool) -> Option<El> {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::older_loading_pill(p, sw_quiet) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { Some(styles::older_loading_pill(p, sw_quiet)) }
+}
+
 /// The `"timeline-area"` wrapper holding `scroll_fade` and the top `"older-loading"` indicator,
 /// keeping the bottom overlays separate so callers can mount [`controls_counted`] outside a
 /// cached timeline region.
 pub fn scroll_area<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, top: f32) -> El {
     col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full().child(scroll_fade)
-        .children((s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id)).then(|| {
-            row().key("older-loading").pin(Some(0.0), Some(top + 12.0), Some(0.0), None)
-                .center().inert().child(styles::older_loading_pill(p, s.software_decorative_reduced()))
-        }))
+        .children(
+            (s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id))
+                .then(|| older_loading_pill(p, s.software_decorative_reduced()))
+                .flatten()
+                .map(|pill| {
+                    row().key("older-loading").pin(Some(0.0), Some(top + 12.0), Some(0.0), None)
+                        .center().inert().child(pill)
+                }),
+        )
 }
 
 /// Bottom-pinned `"jump-lane"` (`"activity-lane"` + `pills`) and any stacked or composer-rim
 /// `"jump-latest"` overlay (`"jump-centre"` / `"jump-dock-tab"`).
 #[inline]
 pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: usize, pills: Vec<El>) -> (El, Option<El>) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::controls_counted(s, p, id, pill_count, pills) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { controls_counted_impl(s, p, id, pill_count, pills) }
+}
+
+fn controls_counted_impl<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: usize, pills: Vec<El>) -> (El, Option<El>) {
     controls::controls_counted_inner(
         s.ends(),
         s.knobs(),

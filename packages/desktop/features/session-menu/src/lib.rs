@@ -23,6 +23,7 @@ pub mod delete;
 pub mod export;
 pub mod generate_title;
 pub mod host;
+mod markdown;
 pub mod preferences;
 pub mod rename;
 pub mod rename_dialog;
@@ -207,8 +208,8 @@ pub enum Line {
     Sep,
     /// Host-provided item row (`pin_menu_extra` / `tab_menu_extra`).
     Extra(popup::Item),
-    /// Host-provided submenu row (`Add to group`).
-    Sub { id: String, title: String, menu: Menu },
+    /// Host-provided submenu row (`Add to group`, `Copy`, `Export`).
+    Sub { id: String, title: String, enabled: bool, menu: Menu },
 }
 
 fn item(id: &'static str, title: impl Into<String>, enabled: bool) -> Line {
@@ -380,7 +381,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
-            .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting(host, &t.server, &t.id))])
+            .chain([export::submenu(known && !exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
             .chain([Line::Sep])
             .chain(close)
@@ -395,7 +396,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             ]
             .into_iter()
             .chain(host.pin_menu_extra(&t.server, &t.id))
-            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
+            .chain([export::submenu(!exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
@@ -414,7 +415,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
-            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
+            .chain([export::submenu(!exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
@@ -428,7 +429,7 @@ pub fn menu(lines: &[Line]) -> Menu {
         Line::Item(i) => m.item(popup::Item::new(i.id, i.title.clone()).enabled(i.enabled).danger(i.danger)),
         Line::Sep => m.separator(),
         Line::Extra(i) => m.item(i.clone()),
-        Line::Sub { id, title, menu } => m.submenu(id.clone(), title.clone(), menu.clone()),
+        Line::Sub { id, title, enabled, menu } => m.submenu_enabled(id.clone(), title.clone(), *enabled, menu.clone()),
     })
 }
 
@@ -532,6 +533,10 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
     if copy::run(host, &t.server, &t.id, id, tx) {
         return;
     }
+    if let Some(format) = export::format(id) {
+        export::export_session_as(host, &t.server, &t.id, format);
+        return;
+    }
     if host.run_pin_menu_extra(&t.server, &t.id, id, tx) {
         return;
     }
@@ -579,7 +584,6 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
                 host.close_tab(&g, tx);
             }
         }
-        "export" => export::export_session_on(host, &t.server, &t.id),
         "unarchive" => host.unarchive_session(&t.server, &t.id),
         "duplicate" => host.duplicate_session(&t.server, &t.id, tx),
         "read" | "unread" => {

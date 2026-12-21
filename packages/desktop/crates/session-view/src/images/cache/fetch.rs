@@ -138,13 +138,14 @@ pub struct Media {
     pub(in crate::images) landed: Arc<AtomicBool>,
     pub(in crate::images) version: Arc<AtomicU64>,
     #[cfg(target_arch = "wasm32")]
-    visibility: Arc<Mutex<VisibilityMode>>,
+    pub(in crate::images) visibility: Arc<Mutex<VisibilityMode>>,
 }
 
 impl Media {
     fn lock_state(&self) -> std::sync::MutexGuard<'_, FxHashMap<String, Fetched>> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
 
     /// Monotonic revision bumped whenever a `media:` ref fetch lands, retries, or demotes/evicts.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub fn version(&self) -> u64 { self.version.load(Ordering::Acquire) }
 
     pub(in crate::images) fn bump_version(&self) { self.version.fetch_add(1, Ordering::AcqRel); }
@@ -169,6 +170,13 @@ impl Media {
         *f = step_fetcher(std::mem::take(&mut *f), FetcherEvent::SetFetch(fetch));
         // Clear any in-flight `Loading` markers whose old worker was retired on reconnect so the
         // next ask re-queues them against the new fetch callback instead of stalling forever.
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        self.clear_loading();
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::images::split_bridge::clear_loading(self);
+    }
+
+    pub(in crate::images) fn clear_loading(&self) {
         let cleared = {
             let mut state = self.lock_state();
             let before = state.len();

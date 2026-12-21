@@ -510,6 +510,28 @@ pub(crate) fn primary_link_mod(mods: Mods, platform: KeyPlatform) -> bool {
 /// Plain web URLs route through [`TerminalSurfaceHost::open_web_link`] with `shift` so Shift+click
 /// opens in the system browser (`terminal-key-event.ts:51`) and Ctrl/⌘-click obeys browser policy.
 pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16, row: u16, tx: &mut Tx) {
+    let mods = tx.mods();
+    let primary = primary_link_mod(mods, tx.key_platform());
+    let shift = mods.shift;
+    let shift_only = shift && !primary;
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::links_follow(host, wk, tid, (col, row), (shift, shift_only), tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        follow_with_flags(host, wk, tid, (col, row), (shift, shift_only), tx);
+    }
+}
+
+pub(crate) fn follow_with_flags(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    (col, row): (u16, u16),
+    (shift, shift_only): (bool, bool),
+    tx: &mut Tx,
+) {
     let is_local = crate::ops::live_terminals(host).is_none_or(|(srv, _)| srv.is_local());
     let Some((osc8, osc8_visible, plain, folder)) = crate::ops::terminal_tab_mut(host, wk, tid).map(|t| {
         let snap = t.session.snapshot();
@@ -557,10 +579,6 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
         return;
     };
     let sid = wk.split_once('\0').map_or("", |(_, s)| s).to_owned();
-    let mods = tx.mods();
-    let primary = primary_link_mod(mods, tx.key_platform());
-    let shift = mods.shift;
-    let shift_only = shift && !primary;
     if let Some(url) = osc8 {
         let visible = osc8_visible.unwrap_or_default();
         if browser_policy::is_http_with_credentials(&url) {

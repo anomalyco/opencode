@@ -542,6 +542,20 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const session: { transport?: StreamableHTTPClientTransport; expired?: () => void; reported: boolean } = {
     reported: false,
   }
+  // Closing a connection can still send requests, such as the legacy session's DELETE. They reuse the token last sent
+  // instead of asking for one, which could start a refresh: a refresh that shutdown cuts off loses a rotated refresh
+  // token the server has already committed.
+  const auth = { closing: false, token: undefined as string | undefined }
+  const provider = options.authProvider
+  const unauthorized = provider?.onUnauthorized?.bind(provider)
+  const authProvider: AuthProvider | undefined = provider && {
+    token: async () => (auth.closing ? auth.token : (auth.token = await provider.token())),
+    // Without onUnauthorized the transport answers a 401 with UnauthorizedError itself.
+    ...(unauthorized && {
+      onUnauthorized: (context) =>
+        auth.closing ? Promise.reject(new UnauthorizedError("the connection is closing")) : unauthorized(context),
+    }),
+  }
   const failure = (error: unknown) => {
     // A tool call that relists first can fail with the list's already mapped expiry.
     if (error instanceof SessionExpiredError || error instanceof RequestInterruptedError) return error
@@ -608,7 +622,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
-        authProvider: options.authProvider,
+        authProvider,
         fetch,
       })
       return yield* initialize(session.transport, protocol, startup)
@@ -1112,6 +1126,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         Effect.forkScoped,
       )
     }
+    // Registered last so it runs first: every request closing makes, listens included, sees it.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        auth.closing = true
+      }),
+    )
     return connection
   }
 

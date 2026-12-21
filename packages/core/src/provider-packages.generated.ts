@@ -101,6 +101,12 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     api: "chat-completions",
     auth: "api-key",
   },
+  "@opencode/ai/providers/azure/decisions": {
+    load: () => import("@opencode/ai/providers/azure/decisions"),
+    provider: "azure",
+    api: "openai-decisions",
+    auth: "api-key",
+  },
   "@opencode/ai/providers/azure/embeddings": {
     load: () => import("@opencode/ai/providers/azure/embeddings"),
     provider: "azure",
@@ -291,6 +297,12 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     load: () => import("@opencode/ai/providers/google-vertex/chat"),
     provider: "google-vertex",
     api: "chat-completions",
+    auth: "access-token",
+  },
+  "@opencode/ai/providers/google-vertex/decisions": {
+    load: () => import("@opencode/ai/providers/google-vertex/decisions"),
+    provider: "google-vertex",
+    api: "google-decisions",
     auth: "access-token",
   },
   "@opencode/ai/providers/google-vertex/embeddings": {

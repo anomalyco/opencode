@@ -25,7 +25,6 @@
 //! Explicit lifecycle machine matching Official's
 //! `packages/desktop/src/main/windows/recovery-machine.ts` (`RecoveryIncident` `terminated`).
 #![cfg_attr(not(target_arch = "wasm32"), allow(unsafe_code))]
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 #[cfg(not(target_arch = "wasm32"))]
 mod codec;
@@ -45,21 +44,33 @@ use codec::{decode_raw_fields, hash_session};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use fault_log::format_utc_iso;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const SKIP_MAGIC: u32 = 0x534B_4950; // "SKIP"
+#[cfg(not(target_arch = "wasm32"))]
 pub const RECORD_BYTES: usize = 64;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const SKIP_BYTES: usize = 16;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_CLEAN: u8 = 0;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_RUNNING: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_OUT_OF_MEMORY: u8 = 2;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_STACK_OVERFLOW: u8 = 3;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_FATAL: u8 = 4;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const FLAG_HEAP_ALLOC: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
 pub const FLAG_OS_EXCEPTION: u8 = 2;
+#[cfg(not(target_arch = "wasm32"))]
 pub const FLAG_PANIC: u8 = 3;
 
 /// Why the previous process ended, recorded only when that process observed the cause itself.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     OutOfMemory,
@@ -68,6 +79,7 @@ pub enum Reason {
 }
 
 /// What `<data>/last-exit.bin` held from the previous session when this one opened it.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Previous {
     /// First launch, unreadable record, or the previous session quit cleanly (`tag = 0`).
@@ -91,6 +103,7 @@ pub enum Previous {
 }
 
 /// Session lifecycle of the exit record (`packages/desktop/src/main/windows/recovery-machine.ts`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     /// Before Frame 1 presents: no descriptor kept open, zero pre-frame I/O.
@@ -101,6 +114,7 @@ pub enum State {
     Closed { seq: u64 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Opened { seq: u64, previous: Previous },
@@ -108,12 +122,14 @@ pub enum Event {
     CleanQuit,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     WriteRunning { seq: u64 },
     WriteClean { seq: u64 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn step(state: &mut State, event: Event) -> Option<Effect> {
     match (*state, event) {
         (State::Unopened, Event::Opened { seq, previous }) => {
@@ -137,6 +153,7 @@ pub fn step(state: &mut State, event: Event) -> Option<Effect> {
 }
 
 /// Readiness of `<data>/last-exit.bin` when a window polls for the previous session's outcome.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PollPrevious {
     /// Post-Frame-1 open on the task pool is still in flight.
@@ -152,8 +169,10 @@ pub enum PollPrevious {
 /// Latches `TERMINAL_RECORDED` only when the main thread actually unwinds due to an uncaught
 /// panic, keeping caught main-thread panics (e.g. `catch_unwind` around GPU device-loss recovery)
 /// tentative so clean exit (`mark_clean`) and later fatal OS signals are never blocked.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct MainUnwindGuard(());
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MainUnwindGuard {
     pub fn arm() -> Self {
         Self(())
@@ -170,21 +189,13 @@ impl Drop for MainUnwindGuard {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn init_hooks() {}
-#[cfg(target_arch = "wasm32")]
 pub fn presented() {}
-#[cfg(target_arch = "wasm32")]
-pub fn mark_clean() {}
 #[cfg(target_arch = "wasm32")]
 pub fn note_restoring_session(_id: &str) {}
 #[cfg(target_arch = "wasm32")]
 pub fn take_skip_restore(_id: &str) -> bool { false }
 #[cfg(target_arch = "wasm32")]
 pub fn set_active_session(_id: Option<&str>) {}
-#[cfg(target_arch = "wasm32")]
-pub fn poll_previous() -> PollPrevious { PollPrevious::Taken }
-#[cfg(target_arch = "wasm32")]
-pub fn peek_previous() -> Option<Previous> { None }
 #[cfg(target_arch = "wasm32")]
 pub fn poll_debug_drill() {}
 

@@ -82,6 +82,7 @@ pub struct VtCore {
     pub(crate) has_selection: bool,
     pub(crate) snapshot_dirty: SnapshotDirty,
     pub(crate) row_cache: rune_core::HashMap<u128, Arc<TerminalRow>>,
+    pub(crate) row_cache_bytes: usize,
     pub(crate) row_lru: VecDeque<u128>,
     pub(crate) last_viewport_rows: Vec<Arc<TerminalRow>>,
     /// Reused across snapshots when no linked viewport row moved or changed; shared with the snapshot.
@@ -137,6 +138,7 @@ impl VtCore {
             has_selection: false,
             snapshot_dirty: SnapshotDirty::Dirty,
             row_cache: rune_core::HashMap::default(),
+            row_cache_bytes: 0,
             row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
             last_hyperlinks: None,
@@ -180,6 +182,7 @@ impl VtCore {
         self.theme = theme;
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
+        self.row_cache_bytes = 0;
         self.row_lru.clear();
         self.last_viewport_rows.clear();
         self.last_hyperlinks = None;
@@ -325,6 +328,7 @@ impl VtCore {
         self.mouse.reset();
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
+        self.row_cache_bytes = 0;
         self.row_lru.clear();
         self.last_viewport_rows.clear();
         self.last_hyperlinks = None;
@@ -509,6 +513,7 @@ impl VtCore {
         if !self.row_cache.is_empty() || self.row_cache.capacity() > 0 {
             self.row_cache.clear();
             self.row_cache.shrink_to(0);
+            self.row_cache_bytes = 0;
         }
         if !self.row_lru.is_empty() || self.row_lru.capacity() > 0 {
             self.row_lru.clear();
@@ -581,12 +586,15 @@ impl VtCore {
             )
             .saturating_add(self.text_scratch.capacity())
             .saturating_add(self.grapheme_overflow.capacity());
-        for row in self.row_cache.values() {
-            if !self.last_viewport_rows.iter().any(|v| Arc::ptr_eq(v, row)) {
-                total = total.saturating_add(row.estimated_bytes());
-            }
-        }
-        total
+        debug_assert_eq!(
+            self.row_cache_bytes,
+            self.row_cache
+                .values()
+                .map(|r| r.estimated_bytes())
+                .fold(0, usize::saturating_add),
+        );
+        let shared = shared_row_bytes(&self.row_cache, &self.last_viewport_rows);
+        total.saturating_add(self.row_cache_bytes.saturating_sub(shared))
     }
 
     pub fn scroll(&mut self, op: ScrollOp) {
@@ -606,4 +614,45 @@ impl VtCore {
     pub(crate) fn reset_mouse(&mut self) {
         self.mouse.reset();
     }
+}
+
+fn shared_row_bytes(
+    map: &rune_core::HashMap<u128, Arc<TerminalRow>>,
+    rows: &[Arc<TerminalRow>],
+) -> usize {
+    if map.is_empty() || rows.is_empty() {
+        return 0;
+    }
+    let mut shared = 0usize;
+    let mut first: Option<u128> = None;
+    let mut seen: Option<rune_core::HashMap<u128, ()>> = None;
+    for row in rows {
+        let Some(cached) = map.get(&row.id) else {
+            continue;
+        };
+        if !Arc::ptr_eq(cached, row) {
+            continue;
+        }
+        let fresh = if let Some(set) = seen.as_mut() {
+            set.insert(row.id, ()).is_none()
+        } else if let Some(prev) = first {
+            if prev == row.id {
+                false
+            } else {
+                let mut set: rune_core::HashMap<u128, ()> = rune_core::HashMap::default();
+                set.reserve(rows.len());
+                set.insert(prev, ());
+                set.insert(row.id, ());
+                seen = Some(set);
+                true
+            }
+        } else {
+            first = Some(row.id);
+            true
+        };
+        if fresh {
+            shared = shared.saturating_add(cached.estimated_bytes());
+        }
+    }
+    shared
 }

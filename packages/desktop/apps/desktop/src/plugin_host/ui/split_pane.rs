@@ -4,6 +4,9 @@
 //! registered `opencode_kernel::Slot`, with pointer drag and `Shift+Arrow` keyboard resize
 //! clamped cleanly to `[minSize, maxSize]`.
 
+// `deny` instead of `forbid`: `split` uses `#[rune::split]` which expands `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
+
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -20,6 +23,8 @@ use rustc_hash::FxHashMap;
 use crate::App;
 use crate::palette::{Pal, pal};
 use crate::plugin_host::cx;
+
+mod split;
 
 const DEFAULT_SIZE: f32 = 240.0;
 const DEFAULT_MIN_SIZE: f32 = 80.0;
@@ -233,6 +238,14 @@ impl SplitPaneRuntime {
 /// every enclosing `region_with` hashes its scoped plugin surfaces' deps in its input tuple, so
 /// committing one divider only invalidates the surface that owns `full_key`.
 pub(crate) fn dep_version(app: &App, full_key: &str) -> u64 {
+    crate::plugin_host::runtime::engine::ready(app).map_or(0, |e| (e.split_pane_dep_version)(app, full_key))
+}
+
+pub(in crate::plugin_host) fn dep_version_impl(app: &App, full_key: &str) -> u64 {
+    split::dep_version(app, full_key)
+}
+
+fn dep_version_inner(app: &App, full_key: &str) -> u64 {
     let rt = app.kernel.slots.untracked(&SPLIT_PANE);
     let mut h = DefaultHasher::new();
     rt.is_dragging_key(full_key).hash(&mut h);
@@ -243,6 +256,10 @@ pub(crate) fn dep_version(app: &App, full_key: &str) -> u64 {
 
 /// Cleans up split-pane state owned by `plugin` on stop or hot-reload.
 pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
+    split::clear_plugin(app, plugin);
+}
+
+fn clear_plugin_impl(app: &mut App, plugin: &str) {
     let prefix = format!("{plugin}:");
     let rt = app.kernel.slots.untracked(&SPLIT_PANE);
     let is_dragging_plugin = rt.drag_target.borrow().as_ref().is_some_and(|t| t.plugin.as_ref() == plugin);
@@ -273,6 +290,10 @@ fn finite_f32(a: &NodeArgs, name: &str) -> Option<f32> {
 
 /// `ui.splitPane({ key, dir?, size?, minSize?, maxSize?, onResize? }, { first, second })`.
 pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
+    split::node(a)
+}
+
+fn node_impl(a: &mut NodeArgs) -> Result<El, String> {
     let dir = match a.string("dir") {
         Some("vertical") => SplitDir::Vertical,
         Some("horizontal") | None => SplitDir::Horizontal,

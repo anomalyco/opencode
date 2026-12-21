@@ -179,6 +179,7 @@ pub(super) struct ThoughtVerInputs<'a> {
     pub(super) pt: f32,
     pub(super) fade: f32,
     pub(super) copied: Option<u64>,
+    pub(super) code_blocks_ver: Option<u64>,
     pub(super) math_ver: Option<u64>,
     pub(super) mermaid_ver: Option<(Option<u64>, u64)>,
     pub(super) stream_ver: Option<(bool, bool, u32, (bool, u32, u32))>,
@@ -192,7 +193,7 @@ pub(super) fn hash_thought_ver(v: ThoughtVerInputs<'_>) -> u64 {
         v.group,
         v.flags,
         [v.pt.to_bits(), v.fade.to_bits()],
-        v.copied,
+        (v.copied, v.code_blocks_ver),
         (v.math_ver, v.mermaid_ver, v.stream_ver),
     );
     stamp_cache::hash_content_ver(stamp_cache::TAG_THOUGHT, ver)

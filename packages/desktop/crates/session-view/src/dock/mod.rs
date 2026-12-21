@@ -16,7 +16,15 @@ pub mod knobs;
 mod ops;
 pub mod permission;
 pub mod question;
-pub mod secret;
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::{
+    DockLoadState, has_deferred, has_request, install_split_hooks, register_host,
+    reset_on_close, set_load_state, take_deferred, take_requests,
+};
 
 pub use question::Dock;
 
@@ -36,6 +44,8 @@ pub enum DockPendingStamp {
 }
 
 /// A host that shows the dock: its open requests and where their replies go.
+/// Hosts that render [`question::face`] and route keys through [`question::key`] should also call
+/// [`question::poll`] each tick so a single-select confirmation beat advances.
 pub trait DockHost: ComposerHost {
     fn dock(&self) -> &Dock;
     fn dock_mut(&mut self) -> &mut Dock;
@@ -78,8 +88,6 @@ pub trait DockHost: ComposerHost {
     /// Sends form `id`'s answer (`Dock::answer`).
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
-    /// Saves a write-only environment secret and replies to its waiting `env-secret` form.
-    fn dock_save_secret(&mut self, _req: secret::SaveRequest, _tx: &mut Tx) {}
     /// Whether request `id` still waits.
     fn dock_waiting(&self, id: &str) -> bool;
     /// Whether request `id`'s reply is on its way or taken (Desktop's `isPermissionResponding`,
@@ -113,7 +121,6 @@ pub trait DockHost: ComposerHost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DockKind {
     Question,
-    Secret,
     Permission,
 }
 
@@ -147,12 +154,46 @@ impl BoundRequest {
 }
 
 /// The composer's face while a request waits: the question's form, else the permission.
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let shown = question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p));
+    split_bridge::face(s, p)
+}
+
+/// The composer's face while a request waits: the question's form, else the permission.
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    face_impl(s, p)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn face_impl<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    let shown = question::face(s, p).or_else(|| permission::face(s, p));
     if shown.is_none() {
         s.dock().clear_rendered();
     }
     shown
+}
+
+/// Handles a key event while the question dock is active; returns `false` when unhandled or while
+/// the split approval-dock chunk is still loading.
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn question_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    split_bridge::question_key(s, ev, tx)
+}
+
+/// Handles a key event while the question dock is active; returns `false` when unhandled.
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn question_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    question_key_impl(s, ev, tx)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn question_key_impl<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    question::key(s, ev, tx)
 }
 
 /// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
@@ -175,6 +216,13 @@ pub fn shown<S: DockHost>(s: &S) -> Option<String> {
 #[inline]
 pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     ops::morph(s, tx);
+}
+
+/// Hands keyboard focus to the currently active dock face (question, else permission), or blurs
+/// when landing on a busy question.
+#[inline]
+pub fn focus<S: DockHost>(s: &mut S, tx: &mut Tx) {
+    ops::focus(s, tx);
 }
 
 /// How the composer's face and the dock's swap inside the one surface: the face that leaves

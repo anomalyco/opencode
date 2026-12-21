@@ -274,15 +274,24 @@ pub(super) fn finish_reasoning_body(section: El, top_offset: f32, closing: bool)
     crate::disclosure::body_slot(section, closing)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LinkHelpFns {
+    pub(super) has_chip_preview: bool,
+    pub(super) version: fn() -> Option<u64>,
+    pub(super) lookup: fn(&str) -> Option<String>,
+}
+
 #[inline(never)]
-pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
+pub(super) fn apply_markdown_link_help(
     mut md: Markdown,
     code_links: Option<&CodeLinks>,
     code_key: Option<u64>,
     tips: Rc<[(String, String)]>,
+    host: LinkHelpFns,
 ) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
-    if let Some(ver) = S::reply_link_help_version() {
+    let LinkHelpFns { has_chip_preview, version, lookup } = host;
+    if let Some(ver) = version() {
         md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id()));
     }
     // A verified inline-code path shows its resolved target when workspace suffix search
@@ -290,13 +299,13 @@ pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
     // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
     // NEVER suppress their hover URL.
     if code_links.is_none() && tips.is_empty() {
-        md.link_help(|url| {
+        md.link_help(move |url| {
             if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+                || (has_chip_preview && session_of_link(url).is_some())
             {
                 None
             } else {
-                S::reply_link_help(url)
+                lookup(url)
             }
         })
     } else {
@@ -308,14 +317,14 @@ pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
                 return tip.clone();
             }
             if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+                || (has_chip_preview && session_of_link(url).is_some())
             {
                 return None;
             }
             tips.iter()
                 .find(|(l, _)| l == url)
                 .map(|(_, t)| t.clone())
-                .or_else(|| S::reply_link_help(url))
+                .or_else(|| lookup(url))
         })
     }
 }
@@ -505,7 +514,7 @@ fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
 }
 
 fn offset_for_min_level(min_level: u8) -> u8 {
-    if min_level == u8::MAX { 0 } else { 3u8.saturating_sub(min_level) }
+    if min_level == u8::MAX { 0 } else { 4u8.saturating_sub(min_level) }
 }
 
 fn min_heading_level_cached(src: &str) -> u8 {
@@ -592,9 +601,9 @@ fn compute_settled_heading(settled: &str) -> SettledHeading {
     }
 }
 
-/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
-/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
-/// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
+/// Returns the `Markdown::heading_level_offset` (`0..=3`) that maps the shallowest heading
+/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h4` (under the
+/// session `h1`, turn `h2`, and reply `h3`), avoiding `h3 -> h5` skips on `##` replies.
 /// Scans in a single zero-allocation pass and falls back to `rune_kit::markdown` (shared parse
 /// cache for settled replies, uncached while streaming) only on ambiguous block constructs.
 pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
@@ -642,7 +651,7 @@ pub(crate) fn reply_heading_offset_split_keyed(
         }
     };
     if settled_min <= 1 {
-        return 2;
+        return 3;
     }
     offset_for_min_level(settled_min.min(min_heading_level_uncached(tail)))
 }
@@ -728,9 +737,9 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
             },
         };
         let has_fence = hints.map_or_else(
-            || md_src.contains("```") || md_src.contains("~~~"),
-            |h| h.has_fence,
-        ) && super::wrap::may_have_mermaid_diagram(md_src);
+            || (md_src.contains("```") || md_src.contains("~~~")) && super::wrap::may_have_mermaid_diagram(md_src),
+            |h| h.has_fence && h.has_mermaid,
+        );
         let role = split_opts.table_key.map(|key| key.role);
         let split = matches!(
             role,
@@ -764,7 +773,7 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
                 code_links,
                 code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
                 link_opts,
-                selectable: true,
+                selectable: true, streaming: streaming || split_opts.reply_streaming, diff_index_offset: split_opts.diff_index_offset, diff_src: md_src,
             },
             split_opts.code_index_offset,
         );

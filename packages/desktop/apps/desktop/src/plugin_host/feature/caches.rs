@@ -2,7 +2,7 @@
 
 use super::PluginHostFeature;
 use crate::App;
-use crate::plugin_host::ui;
+use crate::plugin_host::runtime::engine;
 
 fn strip_contrib_id<'a, 'b>(rest: &'a str, ids: impl Iterator<Item = &'b str>) -> Option<&'a str> {
     let mut best: Option<&'a str> = None;
@@ -44,8 +44,9 @@ pub(crate) fn surface_key_session<'a>(
                 .map(|s| s.spec.id.as_str()),
         )?;
         let sid = match slot_name {
-            "session.header" | "session.location.menu" | "session.panel.end" => after,
-            "session.panel.new"
+            "session.header" | "session.location.menu" => after,
+            "session.panel.end"
+            | "session.panel.new"
             | "session.panel.new.list"
             | "session.message.footer"
             | "session.message.menu" => after.split(':').next()?,
@@ -181,7 +182,7 @@ impl PluginHostFeature {
         }
         let clear_code_node =
             full_rest && !s.any_other_live_window() && rune::Tracked::untracked(&s.tabs).is_empty();
-        let mut pruned = ui::code_node::trim_cache(clear_code_node);
+        let mut pruned = engine::ready(s).is_some_and(|eng| (eng.trim_code_node_cache)(clear_code_node));
         pruned |= crate::plugin_host::services::timeline::prune_turns_cache(s, keep, full_rest);
         let mut observers_changed = false;
         {

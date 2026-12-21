@@ -49,7 +49,7 @@ pub struct Shell {
 
 /// A timer the list's machine started, due on the host clock (ms).
 #[derive(Clone, Debug)]
-enum Due {
+pub(super) enum Due {
     Machine { attempt: u64, timer: Timer },
     TailWait { scope: String, panel_attempt: u64, attempt: u64 },
     FollowWait { scope: String, id: String, generation: u64, attempt: u64 },
@@ -473,14 +473,14 @@ fn store_stamp<V>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option
 pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
     let (shells_ver_before, was_open, mut activity_changed) = (host.shells_version(), host.shells().activity.is_open(), false);
     let mut now = None;
+    let visible = tx.window_visible();
     // Every poll comes here: the shells are written only when a timer is due, the work changed,
     // a followed shell shows or one stops showing, or the clock passes a second.
-    if !host.shells().timers.is_empty() {
+    if wake::has_active_timer(&host.shells().timers, visible) {
         let t = host.now_ms();
         now = Some(t);
-        if host.shells().timers.iter().any(|(at, _)| *at <= t) {
-            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut host.shells_mut().timers).into_iter().partition(|(at, _)| *at <= t);
-            host.shells_mut().timers = later;
+        if wake::has_due_timer(&host.shells().timers, t, visible) {
+            let due = wake::take_due_timers(&mut host.shells_mut().timers, t, visible);
             for (_, d) in due {
                 let ev = match d {
                     Due::Machine { attempt, timer: Timer::Stopping } => Some(Event::StopTimedOut { attempt }),

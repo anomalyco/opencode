@@ -11,6 +11,7 @@ mod row;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -18,7 +19,6 @@ use std::rc::Rc;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
 use rune::{El, GrowthSpec, Tx, col, memo};
-use rustc_hash::FxHashSet;
 
 pub(super) use self::copy::format_plain_range;
 use self::copy::truncated_copy_fallback;
@@ -40,7 +40,7 @@ struct SharedRowCtx {
     sid: String,
     path: String,
     base: Rc<str>,
-    found: Rc<FxHashSet<String>>,
+    found: Rc<HashSet<String>>,
     pal: Pal,
     read_w: f32,
     width: ReadWidth,
@@ -149,9 +149,11 @@ fn estimate_virtual_row(
 }
 
 #[inline(never)]
-fn stack_base(vdoc: &VirtualDoc) -> El {
+fn stack_base(vdoc: &VirtualDoc, path: &str) -> El {
     let base = col()
         .key(vdoc.list_key())
+        .role("document")
+        .label(path.to_owned())
         .w_full()
         .selection_group(true)
         .virtual_selection_skip_eager(true)
@@ -293,7 +295,7 @@ fn build_body_inner(ops: &dyn body_ops::BodyOps, a: BodyArgs<'_>) -> El {
     let mount_guard = a.slot.recall.acquire_mount();
     let ctx = prepare_body_ctx(a.p, a.sid, a.path, a.paths, a.slot, a.frame);
     let stack = ops.attach_virtual(
-        stack_base(&vdoc),
+        stack_base(&vdoc, a.path),
         VirtualAttach {
             vdoc: Rc::clone(&vdoc),
             heights: Rc::clone(&a.slot.heights),

@@ -407,7 +407,7 @@ pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl F
 
 fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
-    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).on_press(collapse);
+    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).a11y_hidden().on_press(collapse);
     (strip, line)
 }
 
@@ -511,10 +511,12 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .heading_font(3, h3)
         .heading_font(4, h4);
     let md = apply_task_checkbox(md.list(32.0, 8.0).list_markers_outside(true).list_nested_indent(16.0, 28.0), p, 12.0)
-        // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
-        // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
+        // Wide tables and code scroll sideways (`overflow: auto`) under `scrollbar.css`'s 4 pt
+        // transparent-track overlay thumb. Unwrapped code that runs past the card also fades over
+        // its last 12 pt (the card's right padding) instead of cutting a glyph at the border, so
+        // a clipped line reads as clipped; code that fits shows neither.
         .text_width(width)
-        .wide_fade(0.0)
+        .code_scroll_bar(rune_kit::ScrollBarStyle::table_overlay(p.border_muted, p.q.border_strong))
         .table_scroll_bar(p.border_muted, p.q.border_strong);
     let md = apply_table_look(md, p, k)
         .link_icons(14.0, 4.0)

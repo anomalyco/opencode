@@ -2,9 +2,11 @@
 //! merged added/removed/mixed bands, comment ticks, Find ticks, 180 Hz live viewport lens,
 //! hover crosshair, and floating target preview tooltip (`0` GPU textures, `0` backdrop blur).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, El, Phase, PointerEvent, TextStyle, Tx, col, el, memo, row, text};
 
 use super::index::OverviewIndex;
@@ -20,6 +22,52 @@ use crate::notes::LineNotes;
 
 /// Minimum visual height of a hunk band marker.
 const MIN_BAND_H: f32 = 2.0;
+/// Maximum `root_key` byte length retained by the single-slot `RAIL_KEYS` TLS (`<= ~1.1 KiB`).
+const MAX_CACHED_ROOT_KEY_BYTES: usize = 256;
+
+struct RailKeys {
+    root: Rc<str>,
+    track: Rc<str>,
+    overview: Rc<str>,
+    scroll_target: Rc<str>,
+}
+
+fn build_rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
+    (
+        with_prefixed_key(root_key, "-overview-track", |k| Rc::from(k)),
+        with_prefixed_key(root_key, "-overview", |k| Rc::from(k)),
+        with_prefixed_key(root_key, "/scroll-scroll-area/scroll", |k| Rc::from(k)),
+    )
+}
+
+fn rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
+    if root_key.len() > MAX_CACHED_ROOT_KEY_BYTES {
+        return build_rail_keys(root_key);
+    }
+    thread_local! {
+        static RAIL_KEYS: RefCell<Option<RailKeys>> = const { RefCell::new(None) };
+    }
+    RAIL_KEYS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(entry) = slot.as_ref()
+            && &*entry.root == root_key
+        {
+            return (
+                Rc::clone(&entry.track),
+                Rc::clone(&entry.overview),
+                Rc::clone(&entry.scroll_target),
+            );
+        }
+        let (track, overview, scroll_target) = build_rail_keys(root_key);
+        *slot = Some(RailKeys {
+            root: Rc::from(root_key),
+            track: Rc::clone(&track),
+            overview: Rc::clone(&overview),
+            scroll_target: Rc::clone(&scroll_target),
+        });
+        (track, overview, scroll_target)
+    })
+}
 
 const TIP_PRIMARY: TextStyle = TextStyle::new(11.0, 530.0)
     .lh(16.0)
@@ -34,7 +82,7 @@ type GetDiffMut<S> = Rc<dyn Fn(&mut S) -> &mut DiffDocState>;
 
 trait RailOps {
     fn ensure_index(&self, doc: &DiffDocState);
-    fn wire_track(&self, track: El, drag_target: String) -> El;
+    fn wire_track(&self, track: El, drag_target: Rc<str>) -> El;
 }
 
 const _: Option<&dyn RailOps> = None;
@@ -50,7 +98,7 @@ impl<S: 'static> RailOps for RailHooks<'_, S> {
         doc.overview.ensure_index(self.s, doc, self.notes);
     }
 
-    fn wire_track(&self, track: El, drag_target: String) -> El {
+    fn wire_track(&self, track: El, drag_target: Rc<str>) -> El {
         let (gm_layout, gm_hover, gm_move, gm_drag) = (
             self.get_mut.clone(),
             self.get_mut.clone(),
@@ -145,7 +193,7 @@ fn build_rail_inner(
         return None;
     }
 
-    let rail_key = [root_key, "-overview-track"].concat();
+    let (rail_key, overview_key, scroll_target) = rail_keys(root_key);
     if doc.overview.viewport.rail_h.get() <= 0.0
         && let Some(h) = rune::memo::layout_with(&rail_key, |r| r[3])
         && h.is_finite()
@@ -165,17 +213,19 @@ fn build_rail_inner(
         -1
     };
 
-    let markers = memo(
-        [root_key, "-overview-markers"].concat(),
-        (p.theme, p.generation, key, rail_h_bucket, scrubbing),
-        || {
-            let borrow = doc.overview.cache.borrow();
-            let Some(idx) = borrow.as_ref() else {
-                return el();
-            };
-            build_markers(p, idx, marker_layout_height(rail_h), scrubbing)
-        },
-    );
+    let markers = with_prefixed_key(root_key, "-overview-markers", |k| {
+        memo(
+            k,
+            (p.theme, p.generation, key, rail_h_bucket, scrubbing),
+            || {
+                let borrow = doc.overview.cache.borrow();
+                let Some(idx) = borrow.as_ref() else {
+                    return el();
+                };
+                build_markers(p, idx, marker_layout_height(rail_h), scrubbing)
+            },
+        )
+    });
 
     let (fill_a, border_a) = match (p.dark, scrubbing) {
         (true, true) => (0.14, 0.34),
@@ -204,15 +254,9 @@ fn build_rail_inner(
         _ => None,
     };
 
-    let scroll_target = [root_key, "/scroll-scroll-area/scroll"].concat();
-    let drag_target = scroll_target.clone();
     let files = doc.files();
     let focus_file = doc.only().and_then(|i| files.get(i)).or_else(|| files.first().filter(|_| files.len() == 1));
     let base_label = opencode_i18n::t!("rune.diff.label");
-    let rail_label = match focus_file.map(|f| f.path()).filter(|path| !path.is_empty()) {
-        Some(path) => format!("{base_label}: {path}"),
-        None => base_label.to_owned(),
-    };
     let track = col()
         .key(rail_key)
         .w(RAIL_W)
@@ -221,11 +265,14 @@ fn build_rail_inner(
         .clip_soft(0.0)
         .fill(p.code_bg)
         .border_sides([0.0, 0.0, 0.0, 0.5], p.border_muted)
-        .role("navigation")
-        .label(rail_label)
-        .wheel_scrolls(scroll_target);
+        .role("navigation");
+    let track = match focus_file.map(|f| f.path()).filter(|path| !path.is_empty()) {
+        Some(path) => track.label(format!("{base_label}: {path}")),
+        None => track.label_static(base_label),
+    }
+    .wheel_scrolls(&*scroll_target);
     let track = ops
-        .wire_track(track, drag_target)
+        .wire_track(track, scroll_target)
         .child(markers)
         .child(thumb)
         .children(crosshair);
@@ -239,7 +286,7 @@ fn build_rail_inner(
             .border_layout()
     });
     let rail = col()
-        .key([root_key, "-overview"].concat())
+        .key(overview_key)
         .w(RAIL_W)
         .h_full()
         .children(cap)

@@ -21,9 +21,14 @@ pub const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04
 /// `Normal` size keeps exactly these metrics; its `ControlSize` ones are AppKit's. Its label sets
 /// figures at one width (`button.css:21`, `font-variant-numeric: tabular-nums`), which in Inter moves
 /// some letters too (`Check now` 69.375 against 69.281).
-#[allow(deprecated)]
+#[inline]
 pub fn button(label: impl Into<String>, variant: ButtonVariant) -> Button {
-    let label: String = label.into();
+    button_inner(label.into(), variant)
+}
+
+#[inline(never)]
+#[allow(deprecated)]
+fn button_inner(label: String, variant: ButtonVariant) -> Button {
     Button::new(label.clone())
         .variant(variant)
         .size(rune_kit::ButtonSize::Normal)
@@ -52,12 +57,10 @@ pub fn diagram_frame(card: El) -> El {
 
 /// Let the gesture arena reject drags and scrolls. Only keyboard and accessibility
 /// activation go through `on_press`; a pointer press must not also open the lightbox.
+#[inline]
 pub fn zoomable<S: 'static>(p: &Pal, card: El, open: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static) -> El {
     let tap = open.clone();
-    card.role("button")
-        .focusable(true)
-        .focus_default(p)
-        .cursor(rune::Cursor::ZoomIn)
+    zoomable_card(p, card)
         .on_gesture_arena(
             |arena| {
                 arena.add(rune::TapRecognizer::new());
@@ -73,6 +76,14 @@ pub fn zoomable<S: 'static>(p: &Pal, card: El, open: impl Fn(&mut S, &mut rune::
                 open(s, tx);
             }
         })
+}
+
+#[inline(never)]
+fn zoomable_card(p: &Pal, card: El) -> El {
+    card.role("button")
+        .focusable(true)
+        .focus_default(p)
+        .cursor(rune::Cursor::ZoomIn)
 }
 
 pub fn badge(p: &Pal, label: impl Into<String>) -> El {

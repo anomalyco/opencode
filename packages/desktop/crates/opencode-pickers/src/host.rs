@@ -46,6 +46,7 @@ mod ops {
         fn picker_changed(&mut self, scope: &str);
         fn commit_selection(&mut self, selected: Selection, kind: Kind);
         fn picker_uses_drawer(&self, kind: Kind) -> bool;
+        fn picker_menu_scroll_key(&self) -> &'static str;
         fn picker_uses_presets(&self) -> bool;
         fn picker_agent_enabled(&self) -> bool;
         fn has_effort(&self) -> bool;
@@ -83,6 +84,7 @@ mod ops {
         fn picker_changed(&mut self, scope: &str) { <S as PickerHost>::picker_changed(self, scope); }
         fn commit_selection(&mut self, selected: Selection, kind: Kind) { <S as PickerHost>::commit_selection(self, selected, kind); }
         fn picker_uses_drawer(&self, kind: Kind) -> bool { <S as PickerHost>::picker_uses_drawer(self, kind) }
+        fn picker_menu_scroll_key(&self) -> &'static str { <S as PickerHost>::picker_menu_scroll_key(self) }
         fn picker_uses_presets(&self) -> bool { <S as PickerHost>::picker_uses_presets(self) }
         fn picker_agent_enabled(&self) -> bool { <S as PickerHost>::picker_agent_enabled(self) }
         fn has_effort(&self) -> bool { <S as PickerHost>::has_effort(self) }
@@ -150,7 +152,7 @@ fn apply_menu_effect_ops(s: &mut dyn ops::HostOps, effect: menu::Effect, tx: &mu
         }
         menu::Effect::Focus { key, ring, scroll_option } => {
             s.composer_edit_mut().focused = false;
-            if let Some(opt) = scroll_option { tx.scroll_into_view_in("picker-scroll", format!("option-{opt}")); }
+            if let Some(opt) = scroll_option { tx.scroll_into_view_in(s.picker_menu_scroll_key(), format!("option-{opt}")); }
             tx.focus(key, ring);
         }
         menu::Effect::ReturnTrigger { key, ring } => {
@@ -225,6 +227,14 @@ pub trait PickerHost: Sized + 'static {
     fn picker_uses_drawer(&self, kind: Kind) -> bool {
         kind != Kind::Project
             && (opencode_ui::style::narrow() || (kind == Kind::Agent && self.picker_docked_actions()))
+    }
+    /// Scroll viewport key for the open picker (`drawer::menu_scroll_key` when shown in a drawer).
+    #[inline]
+    fn picker_menu_scroll_key(&self) -> &'static str {
+        match self.pickers().open() {
+            Some(k) if self.picker_uses_drawer(k) => crate::drawer::menu_scroll_key(k),
+            _ => "picker-scroll",
+        }
     }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
@@ -344,10 +354,21 @@ pub trait PickerHost: Sized + 'static {
             Some(cur) => (picked.agent != cur && !picked.agent.is_empty()).then(|| picked.agent.clone()),
             None => (!picked.agent.is_empty() && (has_override || !pk.catalog.agents.is_empty())).then(|| picked.agent.clone()),
         };
-        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &picked.model));
-        let lag = pk.last_switched.get(&scope).is_some_and(|last| !super::same_model(last, &picked.model));
+        // Nothing picked here: the session goes on with its own model and effort. The Model
+        // favorites composer shows a session on its model's default effort at the model's
+        // starting effort (`with_inherited`), which is only a label and never switches it.
+        // A switch awaiting its `session.model.selected` echo (`last_switched`) is preserved when
+        // nothing new is picked, while `model_matches` still compares against `running_model` so a
+        // failed switch (where `last_switched` was recorded before acceptance) is retried.
+        let switched = pk.last_switched.get(&scope);
+        let wanted = match switched.or(running_model) {
+            Some(cur) if !has_override => cur.clone(),
+            _ => picked.model,
+        };
+        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &wanted));
+        let lag = switched.is_some_and(|last| !super::same_model(last, &wanted));
         let model = (agent.is_some() || self.picker_reverted() || !model_matches || lag)
-            .then(|| picked.model.clone())
+            .then_some(wanted)
             .filter(|m| !m.id.is_empty());
         (agent, model)
     }

@@ -15,6 +15,17 @@ use crate::{TerminalSurfaceHost, TerminalTab, ops};
 /// Opens terminal `tid`'s find bar with the keyboard in it, holding the selection as its query
 /// when there's a short one.
 pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::find_open(host, wk, tid);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        open_impl(host, wk, tid);
+    }
+}
+
+pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) {
     let Some(t) = ops::terminal_tab_mut(host, wk, tid) else { return };
     let mut field = t.find.take().unwrap_or_default();
     if let Some(sel) = t.session.selected_text().filter(|s| !s.contains('\n') && s.len() <= 200) {
@@ -90,6 +101,22 @@ fn key(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, ev: &KeyEvent, t
 
 /// The bar over terminal `tab`, while it's open.
 pub fn bar<H: TerminalSurfaceHost + 'static>(
+    p: &Pal,
+    wk: &str,
+    tab: &TerminalTab,
+    snap: &TerminalSnapshot,
+) -> Option<El> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::find_bar::<H>(p, wk, tab, snap)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        bar_impl::<H>(p, wk, tab, snap)
+    }
+}
+
+pub(crate) fn bar_impl<H: TerminalSurfaceHost + 'static>(
     p: &Pal,
     wk: &str,
     tab: &TerminalTab,

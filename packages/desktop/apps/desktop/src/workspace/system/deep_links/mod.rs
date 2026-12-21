@@ -30,7 +30,7 @@ mod session;
 #[cfg(windows)]
 mod task;
 
-pub(crate) use dialog::{asking, decline_current, dialog, key};
+pub(crate) use dialog::{asking, decline_current, decline_current_ready, dialog, dialog_ready, key};
 pub(crate) use session::LOOKUPS;
 use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
@@ -231,6 +231,22 @@ impl DeepLinks {
             DeepLinkConfirm::Idle { .. } => None,
         }
     }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn has_waiting_or_prompt(&self) -> bool {
+        !self.waiting.is_empty() || self.prompt.is_some()
+    }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn decline_pending(&mut self, attempt: u64) {
+        let current = std::mem::take(&mut self.confirm);
+        match current {
+            DeepLinkConfirm::Asking { attempt: cur, queued, .. } if cur == attempt => {
+                self.confirm = advance_confirm(attempt, queued);
+            }
+            other => self.confirm = other,
+        }
+    }
 }
 
 fn advance_confirm(attempt: u64, mut queued: Vec<Queued>) -> DeepLinkConfirm {
@@ -389,6 +405,27 @@ pub(crate) fn has_pending(s: &App) -> bool {
 /// Opens accepted links waiting for a server once it connects (from `poll`), and completes
 /// in-flight cross-server session deep-link probes.
 pub fn drain(s: &mut App, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::location_missing::split::eager_module().deep_links_drain)(s, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if !s.services.deep_links.has_waiting_or_prompt() {
+            return false;
+        }
+        if let Some(m) = crate::location_missing::split::ready_module(s) {
+            if crate::location_missing::split::lazy::has_pending_deep_link(s) {
+                return false;
+            }
+            return (m.deep_links_drain)(s, tx);
+        }
+        crate::location_missing::split::lazy::request_deep_links_drain(s, tx);
+        false
+    }
+}
+
+pub(crate) fn drain_ready(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = type_prompt(s) | poll_session_lookups(s, tx);
     #[cfg(windows)]
     {
@@ -415,8 +452,13 @@ fn run(s: &mut App, effects: Effects<DeepLinkEffect>, tx: &mut Tx) -> bool {
             DeepLinkEffect::Focus if s.live() => rune_notify::bring_to_front(),
             DeepLinkEffect::Focus => {}
             DeepLinkEffect::Open { server, dir, prompt } => {
+                let key = opencode_kit::servers::ServerKey::new(&server);
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                if !crate::location_missing::split::lazy::server_key_allowed(&key) {
+                    continue;
+                }
                 s.close_settings();
-                crate::servers::runtime::switch(s, &opencode_kit::servers::ServerKey::new(&server));
+                crate::servers::runtime::switch(s, &key);
                 let before = match &*s.route {
                     crate::Route::Session { id, .. } => Some(id.clone()),
                     _ => None,

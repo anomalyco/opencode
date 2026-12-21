@@ -10,6 +10,8 @@ mod filter;
 mod inspect;
 mod list;
 mod runtime;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
 
 use opencode_i18n::t;
 use opencode_kit::model::SessionInfo;
@@ -22,10 +24,50 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 
 pub use self::delete::{Effect, Event, Inspection, Machine, Phase, Preflight, Run, Scope, Skip, Target};
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::dialog::dialog;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::inspect::relative_time;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::inspect::inspect_on_server;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::runtime::{dispatch, poll};
+
+/// The confirmation open now, if any (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &rune::Cx<H>) -> Vec<El> {
+    split_bridge::dialog(s, p, cx)
+}
+
+/// `getRelativeTime` (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn relative_time(now: i64, then: i64) -> String {
+    split_bridge::relative_time(now, then)
+}
+
+/// Server-side worktree inspection (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn inspect_on_server(
+    srv: &opencode_kit::client::Server,
+    directory: &str,
+    project_worktree: &str,
+    active: Option<&str>,
+    linked: bool,
+) -> Option<Inspection> {
+    split_bridge::inspect_on_server(srv, directory, project_worktree, active, linked).await
+}
+
+/// Tells the deletes' machine `event` and runs what it asks for (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dispatch(s: &mut dyn SettingsHost, event: Event) {
+    split_bridge::dispatch(s, event);
+}
+
+/// Fires the machine's due timers; true when one fired (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    split_bridge::poll(s, tx)
+}
 
 use self::filter::project_menu;
 use self::inspect::messages;
@@ -48,6 +90,8 @@ pub struct State {
     pub delete: Machine,
     /// Its timers on the app clock (ms).
     timers: Vec<(i64, Due)>,
+    /// Currently armed keyed wake `(target_ms, due_clock)` (`Cell` avoids dirtying the slot).
+    armed_wake: std::cell::Cell<Option<(i64, f64)>>,
     /// The toolbar's project menu (`projectFilter`), back to All projects each time the page opens.
     pub filter: Filter,
 }
@@ -84,8 +128,58 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     view_for(s, p, None)
 }
 
+trait WorktreesOps {
+    fn wire_delete(&self, btn: El, active_dir: Option<String>, target: Target) -> El;
+    fn switcher(&self, p: &Pal) -> Option<El>;
+    fn menu_open(&self, anchor: &str) -> bool;
+    fn wire_bulk_menu(&self, dots: El, unused: Vec<Target>, all: Vec<Target>, active: Option<String>) -> El;
+    fn project_menu(&self, p: &Pal, selected: Option<&str>) -> Option<El>;
+}
+
+const _: Option<&dyn WorktreesOps> = None;
+
+impl<H: SettingsHost + PopupHost + 'static> WorktreesOps for H {
+    fn wire_delete(&self, btn: El, active_dir: Option<String>, target: Target) -> El {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| open_delete_one(s, active_dir.clone(), target.clone(), tx))
+    }
+    fn switcher(&self, p: &Pal) -> Option<El> {
+        super::servers::switcher(self, p)
+    }
+    fn menu_open(&self, anchor: &str) -> bool {
+        self.popup().open_at(anchor)
+    }
+    fn wire_bulk_menu(&self, dots: El, unused: Vec<Target>, all: Vec<Target>, active: Option<String>) -> El {
+        dots.menu_button("settings-workspaces-more", move |s: &mut H, tx: &mut Tx| {
+            let menu = bulk_delete_menu(!unused.is_empty());
+            let (all, unused, active) = (all.clone(), unused.clone(), active.clone());
+            popup::open(s, menu, "settings-workspaces-more", tx, move |s: &mut H, picked, tx| pick_bulk_delete(s, picked, &unused, &all, &active, tx));
+        })
+    }
+    fn project_menu(&self, p: &Pal, selected: Option<&str>) -> Option<El> {
+        project_menu(self, p, selected)
+    }
+}
+
 /// Worktrees, of project `only` alone on its own pages (`SettingsWorkspaces projectID`).
+#[inline]
 pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Option<&str>) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::view_for(s, p, only)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        view_for_impl(s, p, only)
+    }
+}
+
+#[inline]
+fn view_for_impl<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Option<&str>) -> El {
+    view_for_inner(s, s, p, only)
+}
+
+#[inline(never)]
+fn view_for_inner(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, only: Option<&str>) -> El {
     let selected = selection(s, only);
     let list = worktrees(s, selected.as_deref());
     let empty = list.is_empty();
@@ -98,7 +192,7 @@ pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Opt
         .enumerate()
         .map(|(i, w)| {
             let divided = i + 1 < n && !(i + 2 == n && closing(&list[i + 1]));
-            worktree_row(s, p, w, active.as_deref(), i + 1 < n, divided, selected.is_some())
+            worktree_row_inner(s, ops, p, w, active.as_deref(), WorktreeRowFlags { followed: i + 1 < n, divided, filtered: selected.is_some() })
         })
         .collect();
     // Keep the empty-state wrapper mounted so deleting the last worktree smoothly animates it
@@ -127,11 +221,19 @@ pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Opt
     };
     let body = col()
         .w_full()
-        .children((!empty).then(|| toolbar(s, p, &list, active, only.is_none().then_some(selected.as_deref()))))
+        .children((!empty).then(|| toolbar(s, ops, p, &list, active, only.is_none().then_some(selected.as_deref()))))
         .child(inventory);
     let body = if s.narrow_sm() || !s.narrow() { body } else { col().w_full().px(12.0).child(body) };
-    let switcher = if only.is_none() { super::servers::switcher(s, p) } else { None };
+    let switcher = if only.is_none() { ops.switcher(p) } else { None };
     page(p, "settings-workspaces-page", header_with(p, t!("settings.tab.workspaces"), t!("settings.workspaces.description"), switcher), body)
+}
+
+fn bulk_delete_menu(has_unused: bool) -> Menu {
+    let mut menu = Menu::new(t!("common.moreOptions")).align(Align::End).gap(4.0);
+    if has_unused {
+        menu = menu.item(Item::new("unused", t!("settings.workspaces.deleteWithoutSessions"))).separator();
+    }
+    menu.item(Item::new("all", t!("settings.workspaces.deleteAll")).danger(true)).hug()
 }
 
 fn pick_bulk_delete(s: &mut dyn SettingsHost, picked: Option<&str>, unused: &[Target], all: &[Target], active: &Option<String>, tx: &mut Tx) {
@@ -144,11 +246,12 @@ fn pick_bulk_delete(s: &mut dyn SettingsHost, picked: Option<&str>, unused: &[Ta
     dispatch(s, Event::ConfirmOpened { scope, active: active.clone(), targets });
 }
 
-fn toolbar<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, list: &[Worktree], active: Option<String>, filter: Option<Option<&str>>) -> El {
+#[inline(never)]
+fn toolbar(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, list: &[Worktree], active: Option<String>, filter: Option<Option<&str>>) -> El {
     let busy = s.settings_pages().worktrees.delete.busy();
     let all: Vec<Target> = list.iter().map(|w| w.target(s)).collect();
     let unused: Vec<Target> = list.iter().filter(|w| sessions_in(s, &w.dir).is_empty()).map(|w| w.target(s)).collect();
-    let open = s.popup().open_at("settings-workspaces-more");
+    let open = ops.menu_open("settings-workspaces-more");
     let dots = row()
         .key("settings-workspaces-more")
         .role("button")
@@ -162,18 +265,10 @@ fn toolbar<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, list: &[Worktr
         dots.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed)
     } else {
         let dots = if open { dots.fill(p.pressed) } else { dots.hover(p.hover) };
-        dots.press(p.pressed).menu_button("settings-workspaces-more", move |s: &mut H, tx: &mut Tx| {
-            let mut menu = Menu::new(t!("common.moreOptions")).align(Align::End).gap(4.0);
-            if !unused.is_empty() {
-                menu = menu.item(Item::new("unused", t!("settings.workspaces.deleteWithoutSessions"))).separator();
-            }
-            menu = menu.item(Item::new("all", t!("settings.workspaces.deleteAll")).danger(true)).hug();
-            let (all, unused, active) = (all.clone(), unused.clone(), active.clone());
-            popup::open(s, menu, "settings-workspaces-more", tx, move |s: &mut H, picked, tx| pick_bulk_delete(s, picked, &unused, &all, &active, tx));
-        })
+        ops.wire_bulk_menu(dots.press(p.pressed), unused, all, active)
     };
     let count = text(opencode_i18n::plural!("settings.workspaces.count", list.len())).font(NAME).color(p.text);
-    let filter_el = filter.and_then(|f| project_menu(s, p, f));
+    let filter_el = filter.and_then(|f| ops.project_menu(p, f));
     if crate::rows_wrap() {
         let mut actions = row().key("settings-workspaces-toolbar-actions").w_full().gap(4.0).center_y();
         if let Some(f) = filter_el {
@@ -211,21 +306,14 @@ struct WorktreeRowFlags {
     filtered: bool,
 }
 
-fn worktree_row<H: SettingsHost + 'static>(s: &H, p: &Pal, w: &Worktree, active: Option<&str>, followed: bool, divided: bool, filtered: bool) -> El {
-    let wire_delete = |btn: El, active_dir: Option<String>, target: Target| {
-        btn.on_press(move |s: &mut H, tx: &mut Tx| open_delete_one(s, active_dir.clone(), target.clone(), tx))
-    };
-    worktree_row_inner(s, p, w, active, WorktreeRowFlags { followed, divided, filtered }, &wire_delete)
-}
-
 #[inline(never)]
 fn worktree_row_inner(
     s: &dyn SettingsHost,
+    ops: &dyn WorktreesOps,
     p: &Pal,
     w: &Worktree,
     active: Option<&str>,
     flags: WorktreeRowFlags,
-    wire_delete: &dyn Fn(El, Option<String>, Target) -> El,
 ) -> El {
     let WorktreeRowFlags { followed, divided, filtered } = flags;
     let linked = sessions_in(s, &w.dir);
@@ -250,7 +338,7 @@ fn worktree_row_inner(
     let delete = if busy {
         delete.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed)
     } else {
-        wire_delete(delete.hover(p.hover).press(p.pressed), active_dir, target)
+        ops.wire_delete(delete.hover(p.hover).press(p.pressed), active_dir, target)
     };
     let meta = if filtered {
         row().child(text(opencode_i18n::plural!("settings.workspaces.sessions.filtered", linked.len())).font(BODY).color(p.faint))

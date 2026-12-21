@@ -277,11 +277,14 @@ pub(super) fn open_session_menu(
     let muted = crate::session_menu::preferences::muted(server, id);
     // Rename, Copy and Export first, then everything else.
     let mut menu = Menu::new(t!("command.category.session")).item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
-    if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub }) = copy_sub {
-        menu = menu.submenu(sid, title, sub);
+    if let Some(crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub }) = copy_sub {
+        menu = menu.submenu_enabled(sid, title, enabled, sub);
     }
-    menu = menu
-        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)));
+    if let crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub } =
+        crate::session_menu::export::submenu(!s.exporting(server, id))
+    {
+        menu = menu.submenu_enabled(sid, title, enabled, sub);
+    }
     if !plugins.is_empty() {
         menu = menu.separator().items(plugins);
     }

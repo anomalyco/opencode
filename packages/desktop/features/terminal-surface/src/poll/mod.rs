@@ -119,69 +119,54 @@ fn sync_terminal_mounts(
     let active_root = host.active_session_id().map(|id| host.panel_root(id));
     let active_wk = active_workspace_key_untracked(host);
     let mut tab_idx = 0usize;
-    let needs_sync = host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
+    let mut pending = Vec::new();
+    let (mut needs_mount, mut needs_detach) = (false, false);
+    for (wk, ws) in &host.terminal_untracked().workspaces {
         let (on_srv, is_active) = ws_mount_flags(wk, active_srv, active_root, active_wk);
         let active_tab = (is_active && narrow_active).then(|| ws_active_id(ws)).flatten();
-        ws.tabs.iter().any(|t| {
+        for (i, t) in ws.tabs.iter().enumerate() {
             let cached_status = statuses.get(tab_idx);
             tab_idx += 1;
             let narrow_tab = active_tab == Some(t.id.as_str());
-            mount_event(host, vis, on_srv, is_active, narrow_tab, has_live, window_visible, connection, now, t, cached_status).is_some()
-        })
-    });
-    if !needs_sync {
+            let Some(event) = mount_event(host, vis, on_srv, is_active, narrow_tab, has_live, window_visible, connection, now, t, cached_status) else {
+                continue;
+            };
+            let mut next = t.mount;
+            let (mut do_mount, mut do_detach) = (false, false);
+            for effect in next.step(event) {
+                match effect {
+                    mount::MountEffect::Mount => do_mount = true,
+                    mount::MountEffect::Detach => do_detach = true,
+                }
+            }
+            needs_mount |= do_mount;
+            needs_detach |= do_detach && matches!(t.backend, TabBackend::PersistentPty);
+            pending.push((wk.clone(), i, next, do_mount, do_detach));
+        }
+    }
+    if pending.is_empty() {
         return false;
     }
-    let active_root = active_root.map(str::to_owned);
-    let live = ops::live_terminals(host);
-    let has_live = live.is_some();
-    let routed = has_live.then(|| ops::active_terminal_workspace_key(host)).flatten();
-    let mut theme = None;
+    let live = needs_mount.then(|| ops::live_terminals(host)).flatten();
+    let theme = needs_detach.then(|| host.terminal_theme(ops::terminal_dark(host)));
     let mut attach = Vec::new();
     let mut changed = false;
-    let ids: Vec<(String, String)> = host
-        .terminal_untracked()
-        .workspaces
-        .iter()
-        .flat_map(|(wk, ws)| ws.tabs.iter().map(|t| (wk.clone(), t.id.clone())))
-        .collect();
-    for (wk, id) in ids {
-        let (on_srv, is_active) = ws_mount_flags(
-            &wk,
-            live.as_ref().map(|(s, _)| s.base.as_str()),
-            active_root.as_deref(),
-            routed.as_deref(),
-        );
-        let event = host.terminal_untracked().workspaces.get(&wk).and_then(|ws| {
-            let tab = ws.tabs.iter().find(|t| t.id == id)?;
-            let narrow_tab = is_active && narrow_active && ws_active_id(ws) == Some(tab.id.as_str());
-            mount_event(host, vis, on_srv, is_active, narrow_tab, has_live, window_visible, connection, now, tab, None)
-        });
-        let Some(event) = event else {
-            continue;
-        };
-        let mut detach_tab = false;
-        let Some(tab) = ops::terminal_tab_mut(host, &wk, &id) else {
-            continue;
-        };
-        let before = tab.mount;
-        let mut queued_attach = false;
-        for effect in tab.mount.step(event) {
-            match effect {
-                mount::MountEffect::Mount => {
-                    attach.push((wk.clone(), id.clone()));
-                    queued_attach = true;
-                }
-                mount::MountEffect::Detach => detach_tab = true,
+    {
+        let pane = host.terminal_mut();
+        for (wk, i, next, do_mount, do_detach) in pending {
+            let Some(tab) = pane.workspaces.get_mut(&wk).and_then(|ws| ws.tabs.get_mut(i)) else {
+                continue;
+            };
+            let before = tab.mount;
+            tab.mount = next;
+            if !do_mount {
+                changed |= tab.mount != before;
+            } else if live.is_some() {
+                attach.push((wk, tab.id.clone()));
             }
-        }
-        if !queued_attach {
-            changed |= tab.mount != before;
-        }
-        if detach_tab {
-            let t = theme.get_or_insert_with(|| host.terminal_theme(ops::terminal_dark(host)));
-            if let Some(tab) = ops::terminal_tab_mut(host, &wk, &id)
+            if do_detach
                 && matches!(tab.backend, TabBackend::PersistentPty)
+                && let Some(t) = theme.as_ref()
             {
                 if tab.session.detach(t.clone()) {
                     tab.fit.set(mount::Fit::Unmeasured);
@@ -614,6 +599,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
                         });
                     }
                     if !has {
+                        tab.retained.clear_held_keys();
                         let _ = retained::apply_ime_effects(
                             tab.retained.step_ime(ImeSyncEvent::Hidden),
                             tx,

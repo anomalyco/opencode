@@ -47,6 +47,10 @@ pub(in crate::timeline) const FLAG_SES_RAW: u16 = 1 << 11;
 /// `text_scan_bytes`'s private `MONO_INLINE_MATH` helper (stripped by `PUBLIC_MONO_MASK` before
 /// populating `TextScan::flags`).
 pub(in crate::timeline) const FLAG_TABLE: u16 = 1 << 12;
+/// Whether the body contains a bare CR (`\r` not followed by `\n`). Shares bit 13 with
+/// `text_scan_bytes`'s private `MONO_MATH_WORD` helper (stripped by `PUBLIC_MONO_MASK` before
+/// populating `TextScan::flags`).
+pub(super) const FLAG_BARE_CR: u16 = 1 << 13;
 // Bits 12..=14 are internal monotonic helpers in `text_scan_bytes::mono_flags` only.
 pub(in crate::timeline) const FLAG_DISPLAY_MATH: u16 = 1 << 15;
 
@@ -155,12 +159,17 @@ impl TextScan {
     /// Builds [`crate::style::MarkdownHints`] from this scan's pre-computed content flags.
     #[inline]
     pub(in crate::timeline) fn markdown_hints(self) -> crate::style::MarkdownHints {
+        let has_fence = self.has(FLAG_FENCE);
         crate::style::MarkdownHints {
             has_pipe: self.has(FLAG_PIPE),
             has_img: self.has(FLAG_IMG),
             has_link: self.has(FLAG_LINK),
             has_ses_raw: self.has(FLAG_SES_RAW),
-            has_fence: self.has(FLAG_FENCE),
+            has_fence,
+            // `FLAG_DISPLAY_MATH` also latches on `&`/`\`-escaped fence info tags (e.g. `merm&#97;id`),
+            // and `FLAG_BARE_CR` guards bare-CR line endings that `scan_fence_lines` does not split.
+            has_mermaid: self.has(FLAG_MERMAID)
+                || (has_fence && (self.has(FLAG_DISPLAY_MATH) || self.has(FLAG_BARE_CR))),
         }
     }
 }
@@ -171,7 +180,7 @@ struct IncrementalCursor {
     reply: Option<Box<Reply>>,
     hasher: DefaultHasher,
     mono_flags: u16,
-    settled_mermaid: bool,
+    settled_flags: u8,
     table_state: u8,
     line_state: LineState,
     last_nl: usize,
@@ -184,14 +193,14 @@ impl IncrementalCursor {
     }
 
     fn from_full(body: &str) -> Self {
-        let (scan, hasher, mono_flags, settled_mermaid, line_state, table_state, last_nl) =
+        let (scan, hasher, mono_flags, settled_flags, line_state, table_state, last_nl) =
             compute_full_parts(body);
         Self {
             scanned_len: body.len(),
             reply: None,
             hasher,
             mono_flags,
-            settled_mermaid,
+            settled_flags,
             table_state,
             line_state,
             last_nl,
@@ -210,7 +219,7 @@ impl IncrementalCursor {
             self.scanned_len,
             &mut self.hasher,
             &mut self.mono_flags,
-            &mut self.settled_mermaid,
+            &mut self.settled_flags,
             &mut self.line_state,
             &mut self.table_state,
             &mut self.last_nl,

@@ -191,10 +191,6 @@ impl SettingsHost for App {
         crate::start_location::server_directory(self)
     }
 
-    fn env_secrets_flag(&self, server: &ServerKey) -> Option<bool> {
-        crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
-    }
-
     fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -396,6 +392,7 @@ impl SettingsHost for App {
                 keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
+                slash_only: c.slash_only,
             })
             .collect()
     }

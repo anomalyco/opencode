@@ -11,7 +11,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_kit::servers::ServerKey;
@@ -71,6 +71,7 @@ enum Answer {
         attempt: Attempt,
         result: ProbeResult,
         pid: Option<u32>,
+        fresh: bool,
         sidecar_gen: u64,
         notice_gen: u64,
         discovered: Option<(opencode_kit::client::Server, bool)>,
@@ -123,6 +124,8 @@ struct Runtime {
     waiters: u64,
     /// `retry` callers whose every probe answered, until they ask ([`resolved`]).
     resolved: FxHashSet<u64>,
+    /// Monotonic fresh-network healthy probe sequence per resolved server key (excludes 750 ms cache hits).
+    fresh_healthy: FxHashMap<ServerKey, u64>,
     version: u64,
     /// Last `(servers::version, server_sources::version, runtime::sidecar_stamp, source_ver, local_server_version)` synced.
     registry_stamp: Option<(u64, u64, u64, u64, u64)>,
@@ -159,6 +162,7 @@ impl Default for Runtime {
             has_answers: Arc::new(AtomicBool::new(false)),
             waiters: 0,
             resolved: FxHashSet::default(),
+            fresh_healthy: FxHashMap::default(),
             version: 0,
             registry_stamp: None,
             windows: Vec::new(),
@@ -167,41 +171,34 @@ impl Default for Runtime {
     }
 }
 
-thread_local! {
-    static HEALTH: RefCell<Runtime> = RefCell::default();
-}
+static FRESH_HEALTHY_SEQ: AtomicU64 = AtomicU64::new(0);
+thread_local! { static HEALTH: RefCell<Runtime> = RefCell::default(); }
 
 /// Server `key`'s health; None while nothing is known.
-pub fn get(key: &ServerKey) -> Option<Health> {
-    HEALTH.with_borrow(|h| h.state.health(h.resolve(key)))
-}
+pub fn get(key: &ServerKey) -> Option<Health> { HEALTH.with_borrow(|h| h.state.health(h.resolve(key))) }
+
+/// Fresh-network healthy probe sequence for `key` (`None` while refreshing, unhealthy, or unprobed).
+pub fn settled_healthy(key: &ServerKey) -> Option<u64> { HEALTH.with_borrow(|h| { let k = h.resolve(key); matches!(h.state.get(k), Some(health::Slot::Settled { result: ProbeResult::Healthy { .. }, .. })).then(|| h.fresh_healthy.get(k).copied()).flatten() }) }
+
+/// Monotonic counter bumped only when a fresh network probe settles healthy (no view redraw).
+pub(crate) fn healthy_probe_version() -> u64 { FRESH_HEALTHY_SEQ.load(Ordering::Acquire) }
 
 /// The status mark a row shows for server `key` (`selectServerIndicator`).
-pub fn indicator(key: &ServerKey) -> Indicator {
-    health::indicator(get(key).as_ref())
-}
+pub fn indicator(key: &ServerKey) -> Indicator { health::indicator(get(key).as_ref()) }
 
 /// Whether server `key`'s latest health probe answered HTTP 401/403 (`isServerUnauthorized`).
-pub fn is_unauthorized(key: &ServerKey) -> bool {
-    health::is_unauthorized(get(key).as_ref())
-}
+pub fn is_unauthorized(key: &ServerKey) -> bool { health::is_unauthorized(get(key).as_ref()) }
 
 /// The hostname server `key` last reported.
-pub fn hostname(key: &ServerKey) -> Option<String> {
-    HEALTH.with_borrow(|h| h.hostnames.get(h.resolve(key)).cloned())
-}
+pub fn hostname(key: &ServerKey) -> Option<String> { HEALTH.with_borrow(|h| h.hostnames.get(h.resolve(key)).cloned()) }
 
 /// Server `key`'s home folder, as Desktop infers it from where the server runs
 /// (`inferHomeDirectory(location.directory) || inferHomeDirectory(location.project.directory)`);
 /// None until it has answered, or when it runs outside a home.
-pub fn home(key: &ServerKey) -> Option<String> {
-    HEALTH.with_borrow(|h| h.homes.get(h.resolve(key)).cloned()).filter(|h| !h.is_empty())
-}
+pub fn home(key: &ServerKey) -> Option<String> { HEALTH.with_borrow(|h| h.homes.get(h.resolve(key)).cloned()).filter(|h| !h.is_empty()) }
 
 /// Changes whenever any server's health does.
-pub fn version() -> u64 {
-    HEALTH.with_borrow(|h| h.version)
-}
+pub fn version() -> u64 { HEALTH.with_borrow(|h| h.version) }
 
 /// Probes every server now (`retry`), as Home's and Settings' Retry do; [`resolved`] says when
 /// each answered. None without a server.
@@ -329,9 +326,7 @@ fn sync_demand_and_timer(host: &dyn ServerRuntimeHost, visible: bool, now: f64, 
 }
 
 /// Whether `retry` caller `id`'s probes have all answered (it's forgotten once asked).
-pub fn resolved(id: u64) -> bool {
-    HEALTH.with_borrow_mut(|h| h.resolved.remove(&id))
-}
+pub fn resolved(id: u64) -> bool { HEALTH.with_borrow_mut(|h| h.resolved.remove(&id)) }
 
 fn registry_stamp(host: &dyn ServerRuntimeHost) -> (u64, u64, u64, u64, u64) {
     (
@@ -369,6 +364,7 @@ fn sync_entries(
     #[cfg(target_arch = "wasm32")]
     { h.aliases = aliases; }
     h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
+    h.fresh_healthy.retain(|k, _| h.conns.contains_key(k));
     h.inputs.clone_from(&inputs);
     if h.inputs.capacity() > 64 && h.inputs.len() < 16 {
         h.inputs.shrink_to(16);
@@ -406,7 +402,7 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
         Vec::new()
     };
     for a in answers {
-        let (key, attempt, result, pid, sidecar_gen, notice_gen, discovered) = match a {
+        let (key, attempt, result, pid, fresh, sidecar_gen, notice_gen, discovered) = match a {
             Answer::Home { key, home } => {
                 if !(key.is_sidecar() && super::local_server_disabled()) {
                     HEALTH.with_borrow_mut(|h| {
@@ -416,8 +412,8 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
                 }
                 continue;
             }
-            Answer::Probe { key, attempt, result, pid, sidecar_gen, notice_gen, discovered } => {
-                (key, attempt, result, pid, sidecar_gen, notice_gen, discovered)
+            Answer::Probe { key, attempt, result, pid, fresh, sidecar_gen, notice_gen, discovered } => {
+                (key, attempt, result, pid, fresh, sidecar_gen, notice_gen, discovered)
             }
         };
         if key.is_sidecar() && super::local_server_disabled() {
@@ -482,6 +478,10 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
                 h.recent.insert(auth, (result.clone(), now + INFO_CACHE_TTL));
             }
         });
+        if fresh && fresh_sidecar && matches!(result, ProbeResult::Healthy { .. }) {
+            let seq = FRESH_HEALTHY_SEQ.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1);
+            HEALTH.with_borrow_mut(|h| { h.fresh_healthy.insert(key.clone(), seq); });
+        }
         dispatch_in(host, Event::ProbeSettled { key, attempt, result }, true, tx);
     }
     sync_demand_and_timer(host, !page_hidden(tx), tx.clock(), tx);
@@ -614,6 +614,7 @@ const HEALTH_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 /// `checkServerHealth` (`packages/app/src/runtime/server/health.ts:26-143`): 30 s native timeout,
 /// 2 transport retries (100 ms, 200 ms), 401 -> Unauthorized, validated `ServerInfo` JSON.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn deliver(send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>, answer: Answer) {
     if send.send(answer).is_ok() {
         has_answers.store(true, Ordering::Release);
@@ -623,6 +624,7 @@ fn deliver(send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn infer_home_dir(dir: Option<&str>, project_dir: Option<&str>) -> String {
     dir.map(opencode_kit::path::infer_home)
         .filter(|h| !h.is_empty())
@@ -681,6 +683,26 @@ pub(super) fn probe_http(server: &opencode_kit::client::Server, conn: &ServerCon
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn deliver_probe(
+    send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
+    key: ServerKey, attempt: Attempt, (result, pid, fresh): (ProbeResult, Option<u32>, bool),
+) -> bool {
+    let healthy = matches!(result, ProbeResult::Healthy { .. });
+    deliver(send, has_answers, wake, Answer::Probe { key, attempt, result, pid, fresh, sidecar_gen: 0, notice_gen: 0, discovered: None });
+    healthy
+}
+
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn deliver_home(
+    send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
+    key: ServerKey, dir: Option<String>, project_dir: Option<String>,
+) {
+    deliver(send, has_answers, wake, Answer::Home { key, home: infer_home_dir(dir.as_deref(), project_dir.as_deref()) });
+}
+
 /// On `wasm32`, runs `/api/info` through `opencode_kit::client::web::probe_info_cached` (shared
 /// single-flight + 750 ms cache with `client::web::lifecycle` resume probes, using zero JSPI
 /// fibers) and fetches `/api/location` once on first healthy answer to infer the home folder.
@@ -695,34 +717,17 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
     let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
     let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
     let key = key.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        let (result, pid) = opencode_kit::client::web::probe_info_cached(
-            &server,
-            HEALTH_PROBE_TIMEOUT,
-            opencode_kit::client::web::ProbePolicy::Cached,
-            None,
-        )
-        .await;
-        let healthy = matches!(result, ProbeResult::Healthy { .. });
-        deliver(&send, &has_answers, wake.as_ref(), Answer::Probe {
-            key: key.clone(),
-            attempt,
-            result,
-            pid,
-            sidecar_gen: 0,
-            notice_gen: 0,
-            discovered: None,
-        });
-        if ask_home
-            && healthy
-            && let Ok((dir, project_dir)) = server
-                .get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes)
-                .await
+    drop(opencode_kit::async_task::spawn_async("server-health", async move {
+        let outcome = opencode_kit::client::web::probe_info_fresh(
+            &server, HEALTH_PROBE_TIMEOUT, opencode_kit::client::web::ProbePolicy::Cached, None,
+        ).await;
+        let healthy = deliver_probe(&send, &has_answers, wake.as_ref(), key.clone(), attempt, outcome);
+        if ask_home && healthy
+            && let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes).await
         {
-            let home = infer_home_dir(dir.as_deref(), project_dir.as_deref());
-            deliver(&send, &has_answers, wake.as_ref(), Answer::Home { key, home });
+            deliver_home(&send, &has_answers, wake.as_ref(), key, dir, project_dir);
         }
-    });
+    }));
     None
 }
 
@@ -765,6 +770,7 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
             attempt,
             result: outcome.result,
             pid: outcome.pid,
+            fresh: true,
             sidecar_gen: outcome.sidecar_gen,
             notice_gen: outcome.notice_gen,
             discovered: outcome.discovered,

@@ -3,7 +3,7 @@
 //! and bounded server-event buffering while a plugin stays in `Life::Loading`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use opencode_kit::client_mcp::{McpCall, McpResult};
@@ -347,6 +347,7 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
     use crate::plugin_host::bridge::command_flags;
     use crate::plugin_host::icons::intern;
     let plugins = rune::Tracked::untracked(&app.plugins);
+    let mut seen_ids: Option<HashSet<&'static str>> = None;
     for (plugin_id, queue) in &plugins.pending_wakes.queues {
         if queue.commands.is_empty() {
             continue;
@@ -357,7 +358,17 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
         }
         let bundled = p.tier == Tier::Bundled;
         for cmd in &queue.commands {
-            if out.iter().any(|existing| existing.id == cmd.key) {
+            let duplicate = match &mut seen_ids {
+                Some(set) => !set.insert(cmd.key),
+                None if out.len() > 8 => {
+                    let mut set: HashSet<&'static str> = out.iter().map(|existing| existing.id).collect();
+                    let inserted = set.insert(cmd.key);
+                    seen_ids = Some(set);
+                    !inserted
+                }
+                None => out.iter().any(|existing| existing.id == cmd.key),
+            };
+            if duplicate {
                 continue;
             }
             let s = &cmd.spec;
@@ -383,6 +394,7 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
                 order: s.order,
                 section: s.section.map(command_flags::section),
                 hidden: eval_flag("hidden", cmd.has_hidden_fn, s.hidden, false),
+                slash_only: crate::plugin_host::commands::is_slash_only_spec(s, cmd.has_hidden_fn),
                 follows: s.follows.as_deref().map(intern),
                 featured: s.featured == Some(true),
                 editable: s.editable == Some(true),

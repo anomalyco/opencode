@@ -11,6 +11,12 @@
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
 mod viewport;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))] pub(crate) mod split_bridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))] #[doc(hidden)] pub use split_bridge::{PromptFoldsLoadState, has_deferred, has_request, install_split_hooks, register_host, set_load_state, take_deferred, take_requests};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] use self::{compute_fold_bracket_impl as compute_fold_bracket, fold_bracket_cached_impl as fold_bracket_cached, lines_with_scan_impl as lines_with_scan};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] pub(crate) use self::{cache_bytes_impl as cache_bytes, rest_trim_impl as rest_trim};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))] use split_bridge::{compute_fold_bracket, fold_bracket_cached, lines_with_scan};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))] pub(crate) use split_bridge::{cache_bytes, rest_trim};
 
 use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -59,10 +65,13 @@ pub(crate) fn needs_viewport_scan(
     scan: crate::user_markdown::UserMarkdownScan,
     len: usize,
 ) -> bool {
+    if len > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
+        return false;
+    }
     if scan.is_active() {
         return len > 80;
     }
-    scan.plain_needs_viewport()
+    !scan.has_over_lines() && scan.plain_needs_viewport()
 }
 
 /// Whether `text` can change fold state with viewport width (`lines` skips measuring when
@@ -86,17 +95,17 @@ thread_local! {
         std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
 }
 
-fn compute_fold_bracket(
+fn compute_fold_bracket_impl(
     text: &str,
     def: f32,
     wrap_code: bool,
     scan: crate::user_markdown::UserMarkdownScan,
 ) -> Option<(f32, f32)> {
-    if lines_with_scan(text, text_width(def, false), wrap_code, scan) > OVER {
+    if lines_with_scan_impl(text, text_width(def, false), wrap_code, scan) > OVER {
         return None;
     }
     let mut lo = 48.0f32.min(def);
-    if lines_with_scan(text, text_width(lo, false), wrap_code, scan) <= OVER {
+    if lines_with_scan_impl(text, text_width(lo, false), wrap_code, scan) <= OVER {
         return None;
     }
     let mut hi = def;
@@ -105,7 +114,7 @@ fn compute_fold_bracket(
             break;
         }
         let mid = 0.5 * (lo + hi);
-        if lines_with_scan(text, text_width(mid, false), wrap_code, scan) > OVER {
+        if lines_with_scan_impl(text, text_width(mid, false), wrap_code, scan) > OVER {
             lo = mid;
         } else {
             hi = mid;
@@ -116,7 +125,7 @@ fn compute_fold_bracket(
 
 /// Cached `(fold_vp, fit_vp)` bracket where `text` crosses [`OVER`] lines inside `[48.0, def]`,
 /// or `None` when `text` has the same fold state across the entire range.
-fn fold_bracket_cached(
+fn fold_bracket_cached_impl(
     hash: u64,
     len: usize,
     wrap_code: bool,
@@ -146,7 +155,7 @@ fn fold_bracket_cached(
     bracket
 }
 
-pub(crate) fn rest_trim(has_active: bool, full_rest: bool) {
+pub(crate) fn rest_trim_impl(has_active: bool, full_rest: bool) {
     FOLD_THRESHOLDS.with(|c| {
         if let Ok(mut m) = c.try_borrow_mut() {
             m.trim_to(if !has_active {
@@ -160,8 +169,9 @@ pub(crate) fn rest_trim(has_active: bool, full_rest: bool) {
     });
 }
 
-pub(crate) fn cache_bytes() -> usize {
+pub(crate) fn cache_bytes_impl() -> usize {
     FOLD_THRESHOLDS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+        .saturating_add(crate::user_quotes::cache_bytes())
 }
 
 /// Like [`viewport_for`] for settled [`opencode_kit::model::ProseText`], avoiding `ColdStr`
@@ -173,6 +183,8 @@ pub(crate) fn viewport_for_prose<S: TimelineHost>(
     text: &opencode_kit::model::ProseText,
     scan: crate::user_markdown::UserMarkdownScan,
 ) -> f32 {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !split_bridge::is_loaded() { return viewport::viewport(s, session); }
     viewport::viewport_for_prose(s, session, text, scan)
 }
 
@@ -183,6 +195,8 @@ pub(crate) fn viewport_for_scan<S: TimelineHost>(
     text: &str,
     scan: crate::user_markdown::UserMarkdownScan,
 ) -> f32 {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !split_bridge::is_loaded() { return viewport::viewport(s, session); }
     viewport::viewport_for_scan(s, session, text, scan)
 }
 
@@ -191,6 +205,8 @@ pub(crate) fn viewport_for_scan<S: TimelineHost>(
 /// long prompts rebuild only on the single pixel where they fold or unfold.
 #[inline]
 pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !split_bridge::is_loaded() { return viewport::viewport(s, session); }
     viewport::viewport_for(s, session, text)
 }
 
@@ -393,6 +409,9 @@ fn plain_fold_check(text: &str, width: f32, max_h: f32) -> (usize, f32) {
         let hard = trimmed.split('\n').count();
         return (hard, (hard as f32 * lh).min(max_h));
     }
+    if trimmed.len() > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
+        return (OVER + 1, max_h);
+    }
     let avail = width.max(1.0);
     let max_hard = ((max_h / lh).ceil() as usize).max(OVER + 1);
     let finite_w = width.is_finite();
@@ -449,7 +468,7 @@ pub fn plain_lines(text: &str, width: f32) -> usize {
     plain_fold_check(text, width, (OVER as f32 + 2.0) * lh).0
 }
 
-fn lines_with_scan(
+fn lines_with_scan_impl(
     text: &str,
     width: f32,
     wrap_code: bool,
@@ -611,7 +630,16 @@ fn view_inner(p: &Pal, words: El, scrim: El, toggle_btn: El, open: bool, shuttin
 /// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
 #[allow(clippy::too_many_arguments)]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> (El, bool) {
-    if !s.fold_user_messages() || !should_fold(shown, fold.viewport, quotes, &|| s.wrap_code_blocks()) {
+    view_or_force(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad, false)
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view_or_force<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32, force_overflow: bool) -> (El, bool) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { view_impl(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad, force_overflow) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::view(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad, force_overflow) }
+}
+#[allow(clippy::too_many_arguments)]
+fn view_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32, force_overflow: bool) -> (El, bool) {
+    if !s.fold_user_messages() || (!force_overflow && !should_fold(shown, fold.viewport, quotes, &|| s.wrap_code_blocks())) {
         return (words, false);
     }
     let fold_key = key(id);
@@ -672,7 +700,7 @@ fn toggle<S: TimelineHost>(p: &Pal, session: &str, id: &str, open: bool) -> El {
         .hover_group_focus()
         // The label and the chevron flip in the press's frame.
         .instant_changes()
-        .on_press(move |s: &mut S, tx: &mut Tx| press(s, &session, &id, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| press_impl(s, &session, &id, tx))
         .child(text(label).font(UI_MED).min_w(label_w).color(p.muted).group_color(p.text))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
 }
@@ -681,8 +709,12 @@ fn toggle<S: TimelineHost>(p: &Pal, session: &str, id: &str, open: bool) -> El {
 /// here keeps scrolling from rebuilding an otherwise unchanged prompt.
 #[inline]
 pub fn press<S: TimelineHost>(s: &mut S, session: &str, id: &str, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { press_impl(s, session, id, tx); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::press(s, session, id, tx); }
+}
+fn press_impl<S: TimelineHost>(s: &mut S, session: &str, id: &str, tx: &mut Tx) {
     let past = s.expanded().contains(&key(id)) && viewport::row_past_top(&s.ends().recall, session, id);
-    flip(s, id, past, tx);
+    flip_impl(s, id, past, tx);
 }
 
 /// Opens or closes prompt `id`'s fold on the fold's spring (`Timeline disclosures`); what holds
@@ -691,6 +723,10 @@ pub fn press<S: TimelineHost>(s: &mut S, session: &str, id: &str, tx: &mut Tx) {
 /// follow state goes through `disclosure::anchor` (and `disclosure::anchor_grow` when opening at
 /// the pinned end so the prompt's first line stays put).
 pub fn flip<S: TimelineHost>(s: &mut S, id: &str, past: bool, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { flip_impl(s, id, past, tx); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::flip(s, id, past, tx); }
+}
+fn flip_impl<S: TimelineHost>(s: &mut S, id: &str, past: bool, tx: &mut Tx) {
     let k = key(id);
     let row = format!("u-{id}");
     // Rune matches a contiguous keyed suffix, skipping only unkeyed layout boxes.

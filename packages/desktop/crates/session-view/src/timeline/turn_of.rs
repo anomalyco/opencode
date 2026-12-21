@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use opencode_kit::model::{Message, Transcript};
 
@@ -26,6 +26,8 @@ const MAX_TURN_OF_SESSIONS: usize = 8;
 const MAX_TURN_OF_ENTRIES: usize = 16_384;
 #[cfg(target_arch = "wasm32")]
 const MAX_TURN_OF_ENTRIES: usize = 4_096;
+
+const INDEX_THRESHOLD: usize = 16;
 
 struct TurnOfEntry {
     session: String,
@@ -165,8 +167,14 @@ impl TurnOfLru {
     }
 
     fn rest_trim(&mut self, kept: &[(u64, String)]) {
+        let kept_set: Option<HashSet<&str>> =
+            (kept.len() > INDEX_THRESHOLD && self.entries.len() > 1)
+                .then(|| kept.iter().map(|(_, id)| id.as_str()).collect());
         self.entries.retain_mut(|e| {
-            let keep = kept.iter().any(|(_, id)| id == &e.session);
+            let keep = match &kept_set {
+                Some(set) => set.contains(e.session.as_str()),
+                None => kept.iter().any(|(_, id)| id == &e.session),
+            };
             if keep {
                 e.shrink_excess();
             }
@@ -182,7 +190,12 @@ impl TurnOfLru {
 
     fn forget(&mut self, ids: &[String]) {
         let before = self.entries.len();
-        self.entries.retain(|e| !ids.iter().any(|id| id == &e.session));
+        let id_set: Option<HashSet<&str>> = (ids.len() > INDEX_THRESHOLD && before > 1)
+            .then(|| ids.iter().map(String::as_str).collect());
+        self.entries.retain(|e| match &id_set {
+            Some(set) => !set.contains(e.session.as_str()),
+            None => !ids.iter().any(|id| id == &e.session),
+        });
         if self.entries.len() != before {
             self.recompute_total();
             if self.entries.is_empty() {

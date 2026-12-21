@@ -790,9 +790,9 @@ impl crate::App {
             }
             // Wait one frame for layout/anchoring before reconciling proximity for the next page.
             self.pages.note_page_landed(&id, tx);
-            if self.timeline_fx.ends.due(&id) { tx.wake_after(Duration::ZERO); }
             self.context_window_landed(&id);
         }
+        if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) { tx.wake_after(Duration::ZERO); }
         self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none() || page.stubs.len() < page.asked);
     }
 }

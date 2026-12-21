@@ -191,15 +191,13 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         .label_static(opencode_i18n::t!("ui.promptInput.label"))
         .landmark_entry();
     if spec.assistive {
-        if !spec.shell {
+        if !spec.shell && let Some(listbox) = spec.active_popup {
             prompt = prompt
                 .role("combobox")
                 .has_popup(rune::HasPopup::Listbox)
                 .auto_complete(rune::AutoComplete::List)
-                .expanded(spec.active_popup.is_some());
-            if let Some(listbox) = spec.active_popup {
-                prompt = prompt.controls(listbox);
-            }
+                .expanded(true)
+                .controls(listbox);
         }
         if let Some(active) = spec.active_option {
             prompt = prompt.active_descendant(active);
@@ -374,7 +372,6 @@ fn toolbar_frame(
 #[inline(never)]
 fn finish_composer_box(
     box_el: El,
-    secret: Option<El>,
     chips: Option<El>,
     preview: Option<El>,
     editor: El,
@@ -391,7 +388,6 @@ fn finish_composer_box(
     box_el
         .preserve_focus_on_press(true)
         .press_on_down()
-        .children(secret)
         // Keep a zero-height slot even when empty. Its clip opens on the same
         // layout spring that moves the editor below ComposerAttachments
         // (packages/app/src/composer/editor/editor.tsx), including on reversal.

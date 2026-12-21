@@ -1,9 +1,8 @@
 //! Narrow descendant-subagent activity and metadata stamps for session-page regions.
 
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::Tracked;
-use rustc_hash::FxHasher;
 
 use super::tls::{
     SubagentChildrenEntry, SubagentChildrenKey, TranscriptRefsKey,
@@ -54,6 +53,8 @@ pub(super) struct ChildActivity {
     pub(super) job: bool,
     pub(super) clock: ChildClock,
     pub(super) running: bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    ready: bool,
 }
 
 fn subagent_clock_context_for_tiles(s: &App, shown: &str, tiles: bool) -> ClockContext {
@@ -186,6 +187,8 @@ pub(super) fn child_activity(s: &App, id: &str, ctx: ClockContext) -> ChildActiv
         job,
         clock,
         running,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        ready: crate::todos::split::ready_module(s).is_some(),
     }
 }
 
@@ -300,7 +303,7 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         }
         let t_ver = (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts));
         entry.model_less.clear();
-        let mut h = FxHasher::default();
+        let mut h = DefaultHasher::new();
         entry.indices.len().hash(&mut h);
         for &i in &entry.indices {
             if let Some(info) = sessions.get(i) {

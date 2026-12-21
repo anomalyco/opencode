@@ -1,12 +1,19 @@
 //! Live look-and-feel sliders: ⌥⇧⌘K, pick a region, drag a knob, and Copy puts the values on the
 //! clipboard to paste back to an agent.
 
+#[cfg(feature = "knobs")]
 use opencode_feature_settings::Settings;
+#[cfg(feature = "knobs")]
 use opencode_feature_settings::pages::experimental;
+#[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceControl, PreferenceRow, SwitchControl, SwitchWrite};
+#[cfg(feature = "knobs")]
 use opencode_ui::keymap::{Bind, is_bare_escape};
+#[cfg(feature = "knobs")]
 use rune::{KeyEvent, Tx};
-use rune_knobs::{Group, Knob};
+#[cfg(feature = "knobs")]
+use rune_knobs::Group;
+use rune_knobs::Knob;
 
 #[allow(unused_imports)]
 pub use super::adapter::{CAPSULE_FILL, CAPSULE_RING};
@@ -38,28 +45,38 @@ pub const SLOW: Knob = Knob::choice("Slow motion (0.25x)", &["Off", "On"], 0).ab
 // `experimental::PREFERENCES` plus the host developer `Rewind` row. These knobs are skipped by
 // `persists_knob` and kept in two-way sync via `sync` when `Tracked::version` changes.
 
+#[cfg(feature = "knobs")]
 const EXPERIMENTAL_GROUP: &str = "Experimental";
+#[cfg(feature = "knobs")]
 const ON_OFF: &[&str] = &["Off", "On"];
 
+#[cfg(feature = "knobs")]
 const fn exp_switch(name: &'static str, about: &'static str) -> Knob {
     Knob::choice(name, ON_OFF, 0).about(about).hints(ON_OFF)
 }
 
+#[cfg(feature = "knobs")]
 const EXP_REWIND: Knob = exp_switch("Rewind", "Record the last minute for glitch rewind");
 
+#[cfg(feature = "knobs")]
 const MIRRORED_LEN: usize = experimental::PREFERENCES.len() + 1;
+#[cfg(feature = "knobs")]
 const UNDO_STACK_CAP: usize = 100;
+#[cfg(feature = "knobs")]
 const _: () = assert!(MIRRORED_LEN <= 64);
 
+#[cfg(feature = "knobs")]
 struct Mirror {
     knob: Knob,
     /// `None` for the host developer `Rewind` row (`record_glitches`), outside `PREFERENCES`.
     row: Option<&'static PreferenceRow>,
 }
 
+#[cfg(feature = "knobs")]
 const fn bool_f32(on: bool) -> f32 { if on { 1.0 } else { 0.0 } }
 fn is_on(v: f32) -> bool { v > 0.5 }
 
+#[cfg(feature = "knobs")]
 fn read_pref(row: &PreferenceRow, st: &Settings) -> f32 {
     match row.control {
         PreferenceControl::Switch(sw) => bool_f32((sw.get)(st)),
@@ -67,6 +84,7 @@ fn read_pref(row: &PreferenceRow, st: &Settings) -> f32 {
     }
 }
 
+#[cfg(feature = "knobs")]
 fn pref_knob(row: &PreferenceRow) -> Knob {
     match row.key.target {
         "settings-new-code-mode-timeline" => exp_switch("New Code Mode timeline", "Flatten Code Mode scripts into timeline rows"),
@@ -81,6 +99,7 @@ fn pref_knob(row: &PreferenceRow) -> Knob {
     }
 }
 
+#[cfg(feature = "knobs")]
 impl Mirror {
     fn is_visible(&self, host: &dyn AppearanceHost) -> bool {
         self.row.is_none_or(|row| host.preference_visible(row))
@@ -111,6 +130,7 @@ impl Mirror {
 }
 
 /// Mirror descriptors in `experimental::PREFERENCES` order, followed by `Rewind`.
+#[cfg(feature = "knobs")]
 fn mirrors() -> &'static [Mirror] {
     static ALL: std::sync::OnceLock<Vec<Mirror>> = std::sync::OnceLock::new();
     ALL.get_or_init(|| {
@@ -128,10 +148,12 @@ fn mirrors() -> &'static [Mirror] {
     })
 }
 
+#[cfg(feature = "knobs")]
 fn find_mirror(name: &str) -> Option<&'static Mirror> {
     mirrors().iter().find(|m| m.knob.name == name)
 }
 
+#[cfg(feature = "knobs")]
 fn other_knobs_hash(knobs: &rune_knobs::Knobs) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -144,6 +166,7 @@ fn other_knobs_hash(knobs: &rune_knobs::Knobs) -> u64 {
     h.finish()
 }
 
+#[cfg(feature = "knobs")]
 fn experimental_group() -> Group {
     let mut list = Vec::with_capacity(MIRRORED_LEN + 1);
     list.extend(mirrors().iter().map(|m| m.knob));
@@ -156,6 +179,7 @@ fn experimental_group() -> Group {
 /// `(cell_id, version)` stamps so idle frames do zero work, cross-group Undo guards, and launch
 /// CLI overrides (`--knob`, `--preset`, `--table-look`) so one-shot launch flags never leak to
 /// disk unless the user moves a knob off its CLI value.
+#[cfg(feature = "knobs")]
 #[derive(Default)]
 pub(crate) struct SavedKnobs {
     synced: std::cell::Cell<(u64, u64)>,
@@ -167,23 +191,32 @@ pub(crate) struct SavedKnobs {
     cli: Vec<(&'static str, &'static str, f32)>,
 }
 
+/// Zero-sized placeholder when the `knobs` feature is disabled so `SAVED_KNOBS` remains registered.
+#[cfg(not(feature = "knobs"))]
+#[derive(Default)]
+pub(crate) struct SavedKnobs;
+
 pub(crate) static SAVED_KNOBS: opencode_kernel::Slot<SavedKnobs> = opencode_kernel::Slot::new();
 
 const STORAGE_KEY: &str = "knobs";
 
 /// What the window's animation clock runs at, from Speed and Slow motion.
+#[cfg(feature = "knobs")]
 pub(super) fn time_scale_host(host: &dyn AppearanceHost) -> f32 {
     host.knobs().get(&SPEED) * if host.knobs().get(&SLOW) > 0.5 { 0.25 } else { 1.0 }
 }
 
+#[cfg(feature = "knobs")]
 const TABLES_GROUP: Group =
     Group::new("Tables", "timeline", &[TABLE_SURFACE, TABLE_WIDTH]).under(EXPERIMENTAL_GROUP);
+#[cfg(feature = "knobs")]
 const TILES_GROUP: Group =
     Group::new("Tiles", "timeline", &[TILE_STYLE, TILE_RUNNING]).under(EXPERIMENTAL_GROUP);
 
 /// Core knob groups in canonical panel order. Listing them explicitly instead of using
 /// `rune_register` keeps the registry populated on `wasm32` too, where `linkme` falls back to an
 /// empty slice. Cross-feature groups are appended from `adapter::EXTRA_KNOB_GROUPS`.
+#[cfg(feature = "knobs")]
 const BASE_GROUPS: &[Group] = &[
     Group::new("Global", "window", &[SPEED, SLOW]),
     session_view::jump::GROUP,
@@ -193,6 +226,7 @@ const BASE_GROUPS: &[Group] = &[
     session_view::media::knobs::GROUP,
 ];
 
+#[cfg(feature = "knobs")]
 fn build_groups() -> Vec<Group> {
     let extra = super::adapter::EXTRA_KNOB_GROUPS;
     let mut all = Vec::with_capacity(BASE_GROUPS.len() + 1 + extra.len());
@@ -204,27 +238,32 @@ fn build_groups() -> Vec<Group> {
 }
 
 /// The knob groups the panel shows, in order. Each is defined in the module it tunes.
+#[cfg(feature = "knobs")]
 pub fn groups() -> &'static [Group] {
     static ALL: std::sync::OnceLock<Vec<Group>> = std::sync::OnceLock::new();
     ALL.get_or_init(build_groups)
 }
 
 /// Active knob groups for `host`.
+#[cfg(feature = "knobs")]
 pub(super) fn visible_groups(_: &dyn AppearanceHost) -> &'static [Group] {
     groups()
 }
 
+#[cfg(feature = "knobs")]
 fn persists_knob(group: &Group, knob: &Knob) -> bool {
     group.name != "Global"
         && !super::adapter::NON_PERSISTED_KNOBS.contains(&knob.name)
         && find_mirror(knob.name).is_none()
 }
 
+#[cfg(feature = "knobs")]
 fn read_mirrored(st: &Settings) -> [f32; MIRRORED_LEN] {
     let list = mirrors();
     std::array::from_fn(|i| list[i].read(st))
 }
 
+#[cfg(feature = "knobs")]
 fn mirror_set(host: &mut dyn AppearanceHost, knob: &Knob, want: f32) -> bool {
     let want = want.clamp(knob.min, knob.max);
     if (host.knobs_untracked().get(knob) - want).abs() <= 1e-4 {
@@ -239,10 +278,8 @@ fn mirror_set(host: &mut dyn AppearanceHost, knob: &Knob, want: f32) -> bool {
 }
 
 /// Copies `Settings › Experimental` values into `knobs` without touching disk.
+#[cfg(feature = "knobs")]
 pub(super) fn pull_settings_host(host: &mut dyn AppearanceHost) -> bool {
-    if !cfg!(feature = "knobs") {
-        return false;
-    }
     let vals = read_mirrored(host.settings_untracked());
     let mut changed = false;
     for (entry, val) in mirrors().iter().zip(vals) {
@@ -253,10 +290,8 @@ pub(super) fn pull_settings_host(host: &mut dyn AppearanceHost) -> bool {
     changed
 }
 
+#[cfg(feature = "knobs")]
 fn mark_mirror_synced(host: &dyn AppearanceHost) {
-    if !cfg!(feature = "knobs") {
-        return;
-    }
     let knobs = host.knobs_untracked();
     let saved = host.saved_knobs_untracked();
     saved.mirror_knobs.set(host.knobs_stamp());
@@ -269,10 +304,8 @@ fn mark_mirror_synced(host: &dyn AppearanceHost) {
 /// Restores mirrored `Settings › Experimental` keys from `settings` and updates mirror tracking
 /// without advancing `saved.synced`, so non-mirrored knob edits (e.g. from the playground side
 /// column) still persist.
+#[cfg(feature = "knobs")]
 pub(super) fn reseed_mirrors_host(host: &mut dyn AppearanceHost) -> bool {
-    if !cfg!(feature = "knobs") {
-        return false;
-    }
     let changed = pull_settings_host(host);
     mark_mirror_synced(host);
     changed
@@ -280,10 +313,8 @@ pub(super) fn reseed_mirrors_host(host: &mut dyn AppearanceHost) -> bool {
 
 /// Two-way sync between the `Experimental` knob group and `settings`. Zero idle-frame cost:
 /// returns immediately when neither `knobs` nor `settings` changed version.
+#[cfg(feature = "knobs")]
 pub(super) fn sync_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
-    if !cfg!(feature = "knobs") {
-        return false;
-    }
     let km = host.knobs_stamp();
     let sm = host.settings_stamp();
     let saved = host.saved_knobs_untracked();
@@ -404,14 +435,12 @@ pub(super) fn sync_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     changed
 }
 
+#[cfg(feature = "knobs")]
 fn stored_value(knobs: &rune_knobs::Knobs, knob: &Knob) -> f32 {
-    if cfg!(feature = "knobs") {
-        knobs.get(knob)
-    } else {
-        knobs.values.get(knob.name).copied().unwrap_or(knob.default)
-    }
+    knobs.get(knob)
 }
 
+#[cfg(feature = "knobs")]
 fn note_cli_override(host: &mut dyn AppearanceHost, group: &Group, knob: &Knob) {
     if !persists_knob(group, knob) {
         return;
@@ -425,9 +454,10 @@ fn note_cli_override(host: &mut dyn AppearanceHost, group: &Group, knob: &Knob) 
     }
 }
 
+#[cfg(feature = "knobs")]
 fn set_cli_knob(host: &mut dyn AppearanceHost, group: &Group, knob: &Knob, value: f32) {
     if let Some(entry) = find_mirror(knob.name) {
-        if cfg!(feature = "knobs") && entry.is_visible(host) {
+        if entry.is_visible(host) {
             entry.write_cli(host, value);
             let after = entry.read(host.settings_untracked());
             mirror_set(host, &entry.knob, after);
@@ -438,20 +468,42 @@ fn set_cli_knob(host: &mut dyn AppearanceHost, group: &Group, knob: &Knob, value
     note_cli_override(host, group, knob);
 }
 
+/// Removes any legacy `Sources` entry from `rune.dev` (`knobs`) and migrates valid values into
+/// `settings.sources` when unset, returning `true` if the key was present.
+fn migrate_legacy_sources(
+    host: &mut dyn AppearanceHost,
+    map: &mut serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let legacy_sources = map.remove(SOURCES_ENABLED.name);
+    if let Some(raw) = &legacy_sources
+        && host.settings().sources.is_none()
+        && let Some(v) = raw.as_f64().map(|v| v as f32)
+        && v.is_finite()
+        && (SOURCES_ENABLED.min..=SOURCES_ENABLED.max).contains(&v)
+    {
+        host::change_settings(host, |x| x.sources = Some(is_on(v)));
+    }
+    legacy_sources.is_some()
+}
+
+fn write_or_delete_knobs(
+    host: &dyn AppearanceHost,
+    map: serde_json::Map<String, serde_json::Value>,
+) {
+    if map.is_empty() {
+        host.dev_storage_delete(STORAGE_KEY);
+    } else {
+        host.dev_storage_set_json_owned(STORAGE_KEY, serde_json::Value::Object(map));
+    }
+}
+
 /// Restores saved non-default ⌥⇧⌘K knob overrides from `rune.dev` (`knobs`) on live launches.
 /// Out-of-range choice indices (such as options pruned after a bakeoff) stay at `knob.default`
 /// instead of clamping to the last surviving option.
+#[cfg(feature = "knobs")]
 pub(super) fn restore_host(host: &mut dyn AppearanceHost) {
     if let Some(serde_json::Value::Object(mut map)) = host.dev_storage_json(STORAGE_KEY) {
-        let legacy_sources = map.remove(SOURCES_ENABLED.name);
-        if let Some(raw) = &legacy_sources
-            && host.settings().sources.is_none()
-            && let Some(v) = raw.as_f64().map(|v| v as f32)
-            && v.is_finite()
-            && (SOURCES_ENABLED.min..=SOURCES_ENABLED.max).contains(&v)
-        {
-            host::change_settings(host, |x| x.sources = Some(is_on(v)));
-        }
+        let migrated = migrate_legacy_sources(host, &mut map);
         for g in groups() {
             for knob in g.knobs {
                 if persists_knob(g, knob)
@@ -467,19 +519,27 @@ pub(super) fn restore_host(host: &mut dyn AppearanceHost) {
                 }
             }
         }
-        if legacy_sources.is_some() {
-            if map.is_empty() {
-                host.dev_storage_delete(STORAGE_KEY);
-            } else {
-                host.dev_storage_set_json_owned(STORAGE_KEY, serde_json::Value::Object(map));
-            }
+        if migrated {
+            write_or_delete_knobs(host, map);
         }
     }
     mark_synced_host(host);
 }
 
+/// Migrates any legacy `Sources` entry from `rune.dev` (`knobs`) into `settings.sources` when the
+/// `knobs` feature is disabled, leaving all other stored knob entries untouched.
+#[cfg(not(feature = "knobs"))]
+pub(super) fn restore_host(host: &mut dyn AppearanceHost) {
+    if let Some(serde_json::Value::Object(mut map)) = host.dev_storage_json(STORAGE_KEY)
+        && migrate_legacy_sources(host, &mut map)
+    {
+        write_or_delete_knobs(host, map);
+    }
+}
+
 /// Marks the current `knobs` and `settings` versions as synced so startup CLI overrides
 /// apply only to this run without overwriting saved overrides on disk.
+#[cfg(feature = "knobs")]
 pub(super) fn mark_synced_host(host: &dyn AppearanceHost) {
     host.saved_knobs_untracked().synced.set(host.knobs_stamp());
     mark_mirror_synced(host);
@@ -489,6 +549,7 @@ pub(super) fn mark_synced_host(host: &dyn AppearanceHost) {
 /// skipping Settings-mirrored experimental knobs and any knob still at its launch CLI override
 /// (`--knob`, `--preset`, `--table-look`). `Reset` (returning knobs to defaults) deletes the
 /// stored entry cleanly.
+#[cfg(feature = "knobs")]
 pub(super) fn persist_host(host: &dyn AppearanceHost) {
     let mark = host.knobs_stamp();
     let saved = host.saved_knobs_untracked();
@@ -526,6 +587,7 @@ pub(super) fn persist_host(host: &dyn AppearanceHost) {
 }
 
 /// Applies `--table-look <name>` at launch without persisting the one-shot CLI choice.
+#[cfg(feature = "knobs")]
 pub(super) fn apply_table_look_host(host: &mut dyn AppearanceHost, name: &str) {
     use opencode_ui::readability::TableLook;
     let idx = match TableLook::parse(name) {
@@ -541,7 +603,20 @@ pub(super) fn apply_table_look_host(host: &mut dyn AppearanceHost, name: &str) {
     set_cli_knob(host, &TABLES_GROUP, &TABLE_SURFACE, idx);
 }
 
+#[cfg(all(not(feature = "knobs"), not(target_arch = "wasm32")))]
+pub(super) fn apply_table_look_host(_host: &mut dyn AppearanceHost, name: &str) {
+    use opencode_ui::readability::TableLook;
+    if matches!(TableLook::parse(name), TableLook::LegacyTray) {
+        opencode_ui::readability::set_default_table_look(TableLook::LegacyTray);
+    }
+}
+
+#[cfg(all(not(feature = "knobs"), target_arch = "wasm32"))]
+#[inline]
+pub(super) fn apply_table_look_host(_host: &mut dyn AppearanceHost, _name: &str) {}
+
 /// Applies a preset by name (`--preset` on the command line) when an active group declares one.
+#[cfg(feature = "knobs")]
 pub(super) fn apply_preset_host(host: &mut dyn AppearanceHost, name: &str) {
     let name = if name.eq_ignore_ascii_case("desktop") { "Default" } else { name };
     let Some(g) = groups().iter().find(|g| !g.presets.is_empty() && host.knobs().preset(g, name).is_some()) else {
@@ -555,6 +630,7 @@ pub(super) fn apply_preset_host(host: &mut dyn AppearanceHost, name: &str) {
 
 /// Sets one knob from `--knob <name>=<value>`: `name` is its key (`Sources`) or its panel label,
 /// `value` a choice's label (`On`) or a number. An unknown knob or value changes nothing.
+#[cfg(feature = "knobs")]
 pub(super) fn apply_arg_host(host: &mut dyn AppearanceHost, pair: &str) {
     let Some((name, value)) = pair.split_once('=') else { return };
     let matches_name = |k: &Knob| k.name.eq_ignore_ascii_case(name) || k.label.eq_ignore_ascii_case(name);
@@ -576,16 +652,15 @@ pub(super) fn apply_arg_host(host: &mut dyn AppearanceHost, pair: &str) {
 }
 
 /// Toggles the ⌥⇧⌘K tuning layer when built with the `knobs` feature.
+#[cfg(feature = "knobs")]
 pub(super) fn toggle_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
-    if !cfg!(feature = "knobs") {
-        return false;
-    }
     sync_host(host, tx);
     host.knobs_mut().toggle();
     tx.instant();
     true
 }
 
+#[cfg(feature = "knobs")]
 fn plain_escape(ev: &KeyEvent) -> bool {
     ev.key == rune::Key::Escape && ev.mods == rune::Mods::default()
 }
@@ -594,8 +669,9 @@ fn plain_escape(ev: &KeyEvent) -> bool {
 /// knobs menu first, then the layer, and `⌃⌥[` / `⌃⌥]` (`Ctrl+Alt+Shift+[` /
 /// `Ctrl+Alt+Shift+]` on Windows and Linux) cycles through visible groups. Focused inputs own
 /// their keys, so they call this too.
+#[cfg(feature = "knobs")]
 pub(super) fn open_key_host(host: &mut dyn AppearanceHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !cfg!(feature = "knobs") || !host.knobs().open {
+    if !host.knobs().open {
         return false;
     }
     // `rune_knobs::key` closes the menu or the layer; its slide motion is not wanted here.
@@ -627,10 +703,8 @@ pub(super) fn open_key_host(host: &mut dyn AppearanceHost, ev: &KeyEvent, tx: &m
 
 /// ⌥⇧⌘K (`Ctrl+Alt+Shift+K` on Windows and Linux) toggles the layer; while open it also takes
 /// the keys [`open_key`] handles.
+#[cfg(feature = "knobs")]
 pub(super) fn key_host(host: &mut dyn AppearanceHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !cfg!(feature = "knobs") {
-        return false;
-    }
     if !is_bare_escape(ev, tx) && !tx.key_modifier_state().alt_graph() && Bind::Knobs.matches_tx(ev, tx) {
         return toggle_host(host, tx);
     }

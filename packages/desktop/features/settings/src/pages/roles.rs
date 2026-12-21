@@ -427,9 +427,12 @@ struct RoleTriggerArgs {
 
 trait RoleRowOps {
     fn menu_open(&self, anchor: &str) -> bool;
+    fn switcher(&self, p: &Pal) -> Option<El>;
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El;
     fn wire_reset(&self, reset: El, agent_id: String) -> El;
 }
+
+const _: Option<&dyn RoleRowOps> = None;
 
 fn on_role_pick(s: &mut dyn SettingsHost, agent_id: &str, picked: Option<&str>, tx: &mut Tx) {
     if let Some(val) = picked {
@@ -448,6 +451,10 @@ impl<H: SettingsHost + PopupHost + 'static> RoleRowOps for H {
         self.popup().open_at(anchor)
     }
 
+    fn switcher(&self, p: &Pal) -> Option<El> {
+        super::servers::switcher(self, p)
+    }
+
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El {
         let RoleTriggerArgs { anchor, agent_id, select_label, default_label } = args;
         let anchor_open = anchor.clone();
@@ -463,10 +470,6 @@ impl<H: SettingsHost + PopupHost + 'static> RoleRowOps for H {
     fn wire_reset(&self, reset: El, agent_id: String) -> El {
         reset.on_press(move |s: &mut H, tx: &mut Tx| on_role_reset(s, &agent_id, tx))
     }
-}
-
-fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: RoleRowSpec) -> El {
-    role_model_row_inner(s, s, p, spec)
 }
 
 #[inline(never)]
@@ -573,9 +576,11 @@ fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spe
     revealable(s, p, &spec.target, 20.0, row_el)
 }
 
-fn title_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    role_model_row(
+#[inline(never)]
+fn title_model_row(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
+    role_model_row_inner(
         s,
+        ops,
         p,
         RoleRowSpec {
             agent_id: "title".to_owned(),
@@ -590,14 +595,20 @@ fn title_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El 
     )
 }
 
-/// Fallback title generation card on Settings > Models while the Model roles experiment is off
-/// (`TitleModelPreference`, `roles.tsx`).
-pub fn title_model_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+#[inline(never)]
+fn title_model_section_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
     col()
         .key("settings-models-preferences")
         .w_full()
         .mb(12.0)
-        .child(crate::list(p, "settings-models-title-model-list", vec![title_model_row(s, p)]))
+        .child(crate::list(p, "settings-models-title-model-list", vec![title_model_row(s, ops, p)]))
+}
+
+/// Fallback title generation card on Settings > Models while the Model roles experiment is off
+/// (`TitleModelPreference`, `roles.tsx`).
+#[inline]
+pub fn title_model_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    title_model_section_inner(s, s, p)
 }
 
 fn subagent_title(entry: &SubagentEntry) -> String {
@@ -617,8 +628,8 @@ fn subagent_description(entry: &SubagentEntry) -> String {
     }
 }
 
-/// Settings > Roles (`SettingsRoles`, `roles.tsx`): subagents section + background tasks section.
-pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+#[inline(never)]
+fn view_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
     let server = &s.settings_pages().server.key;
     let subagents = s.settings_pages().roles.subagents(server);
     let mut body = col().key("settings-roles").w_full().gap(32.0);
@@ -630,8 +641,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 let description = subagent_description(entry);
                 let select_label = t!("settings.roles.subagent.selectLabel", agent = name);
                 let reset_label = t!("settings.roles.subagent.resetLabel", agent = name);
-                role_model_row(
+                role_model_row_inner(
                     s,
+                    ops,
                     p,
                     RoleRowSpec {
                         agent_id: entry.id.clone(),
@@ -657,13 +669,19 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         p,
         "settings-roles-background",
         Some(t!("settings.roles.section.background")),
-        crate::list(p, "settings-roles-background-list", vec![title_model_row(s, p)]),
+        crate::list(p, "settings-roles-background-list", vec![title_model_row(s, ops, p)]),
     ));
     let header = header_with(
         p,
         t!("settings.roles.title"),
         t!("settings.roles.description"),
-        super::servers::switcher(s, p),
+        ops.switcher(p),
     );
     page_with(p, "settings-roles-page", header, body, true)
+}
+
+/// Settings > Roles (`SettingsRoles`, `roles.tsx`): subagents section + background tasks section.
+#[inline]
+pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    view_inner(s, s, p)
 }

@@ -33,7 +33,6 @@ pub mod readability;
 pub mod provider_mark;
 pub mod roll;
 pub mod scroller;
-pub mod secret_bar;
 pub mod sheet;
 pub mod style;
 pub mod tab;

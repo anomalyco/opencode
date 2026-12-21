@@ -63,15 +63,23 @@ pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, op
     menu_button_inner(el, anchor.into(), open)
 }
 
+#[inline]
 fn menu_button_inner<S: PopupHost + 'static>(el: El, anchor: String, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
-    let pressed = anchor.clone();
-    menu_button_drag::<S>(el.has_popup(rune::HasPopup::Menu), pressed).on_press(move |s: &mut S, tx: &mut Tx| {
-        if !tx.by_keys() && s.popup().open_at(&anchor) {
-            super::dismiss(s, tx);
-        } else {
+    menu_button_drag::<S>(el, &anchor).on_press(move |s: &mut S, tx: &mut Tx| {
+        if !dismiss_if_open(s, &anchor, tx) {
             open(s, tx);
         }
     })
+}
+
+#[inline(never)]
+fn dismiss_if_open<S: PopupHost + 'static>(s: &mut S, anchor: &str, tx: &mut Tx) -> bool {
+    if !tx.by_keys() && s.popup().open_at(anchor) {
+        super::dismiss(s, tx);
+        true
+    } else {
+        false
+    }
 }
 
 mod ops {
@@ -135,9 +143,15 @@ fn on_menu_drag(s: &mut dyn ops::TriggerOps, pressed: &str, d: &mut Drag, tx: &m
 }
 
 #[inline(never)]
-fn menu_button_drag<S: PopupHost + 'static>(el: El, pressed: String) -> El {
-    let el = if super::PRESS_ON_DOWN { el.press_on_down() } else { el };
-    el.on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_menu_drag(s, &pressed, d, tx))
+fn menu_button_el(el: El) -> El {
+    let el = el.has_popup(rune::HasPopup::Menu);
+    if super::PRESS_ON_DOWN { el.press_on_down() } else { el }
+}
+
+#[inline(never)]
+fn menu_button_drag<S: PopupHost + 'static>(el: El, anchor: &str) -> El {
+    let pressed = anchor.to_owned();
+    menu_button_el(el).on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_menu_drag(s, &pressed, d, tx))
 }
 
 /// [`menu_button`] as a builder step: `.menu_button(key, open)` where a trigger had `.on_press(open)`.

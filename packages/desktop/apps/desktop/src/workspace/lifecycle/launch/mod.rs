@@ -4,7 +4,7 @@
 //! the prefetch start (`boot::connect`). Headless runs have no `on_ready`: they read the server
 //! before the first frame, as a snapshot needs, and connect from `setup`.
 
-mod boot;
+pub(crate) mod boot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drive;
 #[cfg(target_os = "windows")]
@@ -567,6 +567,8 @@ fn engine_fetch(s: &mut App) {
     if (waiting(s) && !late) || !input_ready { return; }
     s.launch.engine_fetch = EngineFetch::Asked;
     crate::surfaces::browser::cookie_import::sweep_left_copies();
+    #[cfg(target_os = "macos")]
+    boot::prewarm::schedule();
     if !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {
         s.workspace_panes.browser.host.fetch_in_background();
     }
@@ -752,11 +754,13 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
 /// thread to normal priority before the process ends itself, so an idle one can't hold it.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn quit_last() {
+    crate::updater::mark_quit_timing_once("quit_last");
     // Clear an armed GPU startup probe marker before teardown so quitting cleanly while background
     // GPU init is still pending is not misclassified as a crash on the next launch.
     crate::appearance::disarm_gpu_probe_on_quit();
     // Run plugin `App.BeforeQuit` / `ctx.Disposing("quit")`, flush detached spawns, and clean temp dirs.
     crate::plugin_host::finish_app_quit();
+    crate::updater::mark_quit_timing_once("plugin_finish");
     // Release waiters on local server startup and stop the local daemon when the user turned
     // off "Keep running in the background" (`opencode#66499`).
     crate::servers::sidecar::shutdown_on_quit(crate::background_notice::should_stop_service_on_quit());
@@ -773,6 +777,7 @@ pub(crate) fn quit_last() {
         10
     };
     rune::exit_deadline(std::time::Duration::from_secs(deadline));
+    crate::updater::mark_quit_timing_once("storage.close.start");
     // Landed and closed: the file's lock goes before the update helper takes over (skipping a
     // full WAL truncate checkpoint on update handoff while keeping WAL frames synced and durable).
     crate::storage::close_with(if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
@@ -781,6 +786,7 @@ pub(crate) fn quit_last() {
         opencode_storage::FlushReason::Quit
     });
     rune::marks::mark("storage.flushed");
+    crate::updater::mark_quit_timing_once("storage.close");
     if !crate::updater::installs_on_quit() {
         rune::release_instance();
     }
@@ -789,4 +795,5 @@ pub(crate) fn quit_last() {
     rune::marks::mark("quit.update_handed_off");
     trace::finish(crate::windows::opened());
     write_profile();
+    crate::updater::flush_quit_timing();
 }

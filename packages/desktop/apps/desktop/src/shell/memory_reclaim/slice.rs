@@ -21,8 +21,8 @@ use rune::{Tracked, WakeKey};
 
 use super::keep::{
     HoldsCoverage, HoldsStamp, ParentScratch, ServerKeep, capture_holds_key,
-    collect_active_candidates, hash_transcript_key, push_surviving_hashes, run_user_retain,
-    stale_slot_keys,
+    collect_active_candidates, hash_transcript_key, push_surviving_hashes, push_unique_str,
+    run_user_retain, stale_slot_keys,
 };
 #[cfg(target_arch = "wasm32")]
 use super::maintenance::drop_transcripts_now as drop_transcripts_sync;
@@ -638,11 +638,14 @@ pub(super) fn sweep_current_server(
         } else { Tracked::untracked(&s.pages).trim_active(&keep_id, !is_initial); }
         if !is_initial || mode.is_rest_or_maintenance() {
             let mut keep_dirs: Vec<&str> = Vec::new();
-            for t in tabs {
-                if same_srv(&t.server) && !t.directory.is_empty() && !keep_dirs.contains(&t.directory.as_str()) {
-                    keep_dirs.push(t.directory.as_str());
+            let mut seen_dirs: Option<HashSet<&str>> = None;
+            for (idx, t) in tabs.iter().enumerate() {
+                let d = t.directory.as_str();
+                if same_srv(&t.server) && !d.is_empty() {
+                    push_unique_str(&mut keep_dirs, &mut seen_dirs, d, tabs.len() - idx > 2);
                 }
             }
+            drop(seen_dirs);
             keep.push_kept_dirs(&mut keep_dirs);
             let default_dir = Tracked::untracked(&s.default_dir).as_str();
             if !default_dir.is_empty() && !keep_dirs.contains(&default_dir) { keep_dirs.push(default_dir); }

@@ -16,7 +16,7 @@ use opencode_ui::popup::PopupHost;
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets;
 use rune::{El, TextStyle, Tx, col, icon, row, rule, text};
-use rune_kit::{ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 
 use super::console_link::{ConsoleSources, console_signed_in, load_failed, mcp_row_parts, skill_name, skills_link};
@@ -250,12 +250,58 @@ fn extensions_page_frame(
     page(p, "settings-extensions-page", header_with(p, t!("settings.tab.extensions"), t!("settings.extensions.description"), switcher), body)
 }
 
+trait ExtensionsOps {
+    fn switcher(&self, p: &Pal) -> Option<El>;
+    fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El;
+    fn wire_check_updates(&self, btn: Button) -> Button;
+    fn wire_update_plugin(&self, btn: Button, target: String) -> Button;
+    fn mcp_row_parts(&self, p: &Pal, dir: &str, sources: &ConsoleSources, server: &McpServer) -> (El, El, Option<El>, El);
+    fn skill_name(&self, p: &Pal, sources: &ConsoleSources, signed_in: bool, key: String, skill: &SkillInfo) -> El;
+    fn skills_link(&self, p: &Pal) -> El;
+    fn load_failed(&self, p: &Pal, key: &str, message: &str, on_retry: fn(&mut dyn SettingsHost, &mut Tx)) -> El;
+}
+
+const _: Option<&dyn ExtensionsOps> = None;
+
+impl<H: SettingsHost + PopupHost + 'static> ExtensionsOps for H {
+    fn switcher(&self, p: &Pal) -> Option<El> {
+        super::servers::switcher(self, p)
+    }
+    fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El {
+        pill.on_press(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx))
+    }
+    fn wire_check_updates(&self, btn: Button) -> Button {
+        btn.on_press(|s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::CheckRequested, tx))
+    }
+    fn wire_update_plugin(&self, btn: Button, target: String) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::UpdateRequested { target: target.clone() }, tx))
+    }
+    fn mcp_row_parts(&self, p: &Pal, dir: &str, sources: &ConsoleSources, server: &McpServer) -> (El, El, Option<El>, El) {
+        mcp_row_parts(self, p, dir, sources, "settings-mcp", server, NAME, true)
+    }
+    fn skill_name(&self, p: &Pal, sources: &ConsoleSources, signed_in: bool, key: String, skill: &SkillInfo) -> El {
+        skill_name::<H>(p, sources, signed_in, key, skill, NAME)
+    }
+    fn skills_link(&self, p: &Pal) -> El {
+        skills_link::<H>(p, LINE)
+    }
+    fn load_failed(&self, p: &Pal, key: &str, message: &str, on_retry: fn(&mut dyn SettingsHost, &mut Tx)) -> El {
+        load_failed::<H>(p, key, message, t!("common.retry"), on_retry)
+    }
+}
+
+#[inline]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    view_inner(s, s, p)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> El {
     let tab = s.settings_pages().tab;
     let (link, content) = match tab {
-        ExtensionsTab::Mcps => (manage(p), mcps::<H>(s, p)),
-        ExtensionsTab::Plugins => (plugins_header_actions::<H>(s, p), plugins_body::<H>(s, p)),
-        ExtensionsTab::Skills => (skills_link::<H>(p, LINE), skills_body::<H>(s, p)),
+        ExtensionsTab::Mcps => (manage(p), mcps(s, ops, p)),
+        ExtensionsTab::Plugins => (plugins_header_actions(s, ops, p), plugins_body(s, ops, p)),
+        ExtensionsTab::Skills => (ops.skills_link(p), skills_body(s, ops, p)),
     };
     let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
     let tab_id = match tab {
@@ -265,8 +311,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     };
     extensions_page_frame(
         p,
-        super::servers::switcher(s, p),
-        tabs::<H>(p, tab),
+        ops.switcher(p),
+        tabs(p, ops, tab),
         tab_id,
         link,
         content,
@@ -327,14 +373,14 @@ fn tabs_bar(pills: Vec<El>) -> El {
 }
 
 /// Pill tabs (`tabs-v2` pill in `.settings-subtabs`).
-fn tabs<H: SettingsHost + 'static>(p: &Pal, on: ExtensionsTab) -> El {
+fn tabs(p: &Pal, ops: &dyn ExtensionsOps, on: ExtensionsTab) -> El {
     let pills = [
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps")),
         (ExtensionsTab::Plugins, "plugins", t!("settings.extensions.tab.plugins")),
         (ExtensionsTab::Skills, "skills", t!("settings.extensions.tab.skills")),
     ]
     .into_iter()
-    .map(|(tab, id, label)| tab_pill_face(p, id, label, tab == on).on_press(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx)))
+    .map(|(tab, id, label)| ops.wire_tab(tab_pill_face(p, id, label, tab == on), tab))
     .collect();
     tabs_bar(pills)
 }
@@ -348,15 +394,13 @@ fn plugins_has_packages(st: &State) -> bool {
     st.plugins.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|list| list.iter().any(|pl| pl.package_source().is_some()))
 }
 
-fn plugins_header_actions<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+#[inline(never)]
+fn plugins_header_actions(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> El {
     let st = &s.settings_pages().extensions;
     let check_btn = (plugins_has_packages(st) && plugin_update::supported(&st.updates)).then(|| {
         let checking = plugin_update::checking(&st.updates);
         let label = if checking { t!("settings.plugins.checking") } else { t!("settings.plugins.check") };
-        widgets::button(label, ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Regular)
-            .disabled(checking)
-            .on_press(|s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::CheckRequested, tx))
+        ops.wire_check_updates(widgets::button(label, ButtonVariant::GhostMuted).control_size(ControlSize::Regular).disabled(checking))
             .build(&kit(p))
             .key("settings-plugins-check")
             .busy(checking)
@@ -378,17 +422,17 @@ fn extension_row(p: &Pal, key: String, lead: El, name: El, badge: Option<El>, tr
     if last { r } else { r.child(rule(0.5, p.border).pin(Some(0.0), None, Some(0.0), Some(0.0))) }
 }
 
-fn finish_with_sources<H: SettingsHost + 'static>(p: &Pal, key: &str, rows: Vec<El>, sources_failed: bool) -> Vec<El> {
+#[inline(never)]
+fn finish_with_sources(p: &Pal, ops: &dyn ExtensionsOps, key: &str, rows: Vec<El>, sources_failed: bool) -> Vec<El> {
     let mut out = Vec::new();
     if !rows.is_empty() {
         out.push(catalog_with(p, key, rows, false));
     }
     if sources_failed {
-        out.push(load_failed::<H>(
+        out.push(ops.load_failed(
             p,
             "settings-extensions-sources-failed",
             t!("settings.extensions.sources.loadFailed"),
-            t!("common.retry"),
             retry_sources,
         ));
     }
@@ -405,16 +449,17 @@ fn sorted_mcps(s: &dyn SettingsHost, dir: &str) -> Vec<McpServer> {
     list
 }
 
-fn mcps<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
+#[inline(never)]
+fn mcps(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<El> {
     let st = &s.settings_pages().extensions;
     let dir = st.active_dir.as_deref().unwrap_or("");
     let list = sorted_mcps(s, dir);
     let n = list.len();
     let rows: Vec<El> = list.iter().enumerate().map(|(k, m)| {
-        let (dot, name_el, badge, trailing) = mcp_row_parts(s, p, dir, &st.sources, "settings-mcp", m, NAME, true);
+        let (dot, name_el, badge, trailing) = ops.mcp_row_parts(p, dir, &st.sources, m);
         extension_row(p, format!("settings-mcp-{}", m.name), dot, name_el, badge, Some(trailing), k + 1 == n)
     }).collect();
-    finish_with_sources::<H>(p, "settings-mcps", rows, st.sources.failed())
+    finish_with_sources(p, ops, "settings-mcps", rows, st.sources.failed())
 }
 
 #[inline(never)]
@@ -422,7 +467,8 @@ fn plugin_row(p: &Pal, label: String, trailing: Option<El>, last: bool) -> El {
     extension_row(p, format!("settings-plugins-{label}"), icon(&ic::CUBE, 16.0).color(p.icon_muted), text(label).font(NAME).color(p.text).shrink().truncate(), None, trailing, last)
 }
 
-fn plugins_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
+#[inline(never)]
+fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<El> {
     let st = &s.settings_pages().extensions;
     let mut out = Vec::new();
     match &st.plugins {
@@ -432,7 +478,7 @@ fn plugins_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
             }
         }
         Some(Err(())) => {
-            out.push(load_failed::<H>(p, "settings-extensions-plugins-failed", t!("settings.extensions.plugins.loadFailed"), t!("common.retry"), retry_plugins));
+            out.push(ops.load_failed(p, "settings-extensions-plugins-failed", t!("settings.extensions.plugins.loadFailed"), retry_plugins));
         }
         Some(Ok(list)) => {
             let listed: Vec<&PluginInfo> = list.iter().filter(|pl| !pl.is_builtin()).collect();
@@ -444,12 +490,14 @@ fn plugins_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
                     let (target, outdated, updating) = pl.package_source()?;
                     let v = plugin_update::view(&st.updates, target, outdated, updating);
                     (v.outdated || v.updating).then(|| {
-                        let target_owned = target.to_owned();
                         let btn_text = if v.updating { t!("settings.plugins.updating") } else { t!("settings.plugins.update") };
-                        let btn = widgets::button(btn_text, ButtonVariant::GhostMuted)
-                            .control_size(ControlSize::Regular)
-                            .disabled(v.updating)
-                            .on_press(move |s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::UpdateRequested { target: target_owned.clone() }, tx))
+                        let btn = ops
+                            .wire_update_plugin(
+                                widgets::button(btn_text, ButtonVariant::GhostMuted)
+                                    .control_size(ControlSize::Regular)
+                                    .disabled(v.updating),
+                                target.to_owned(),
+                            )
                             .build(&kit(p));
                         with_prefixed_key("settings-plugin-update-", target, |k| btn.key(k))
                             .label(t!("settings.plugins.update.label", name = label))
@@ -478,14 +526,15 @@ fn skill_row(p: &Pal, name: &str, name_el: El, last: bool) -> El {
     extension_row(p, format!("settings-skills-{name}"), icon(&ic::POST_SKILL, 16.0).color(p.icon_muted), name_el, None, None, last)
 }
 
-fn skills_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
+#[inline(never)]
+fn skills_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<El> {
     let st = &s.settings_pages().extensions;
     let signed_in = console_signed_in(s, st.active_dir.as_deref());
     let skills = sorted_skills(st);
     let total = skills.len();
     let rows: Vec<El> = skills.iter().enumerate().map(|(k, sk)| {
-        let name_el = skill_name::<H>(p, &st.sources, signed_in, format!("settings-skill-console-{}", sk.name), sk, NAME);
+        let name_el = ops.skill_name(p, &st.sources, signed_in, format!("settings-skill-console-{}", sk.name), sk);
         skill_row(p, &sk.name, name_el, k + 1 == total)
     }).collect();
-    finish_with_sources::<H>(p, "settings-skills", rows, st.sources.failed())
+    finish_with_sources(p, ops, "settings-skills", rows, st.sources.failed())
 }

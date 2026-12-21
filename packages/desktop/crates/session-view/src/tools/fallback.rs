@@ -75,6 +75,24 @@ mod ops {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) struct ViewArgs<'a> {
+    pub(super) session: &'a str,
+    pub(super) msg: &'a str,
+    pub(super) path: &'a str,
+    pub(super) kind: Kind,
+    pub(super) gap: (&'a str, u64),
+    pub(super) bottom_r: f32,
+    pub(super) request_load: bool,
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, a: ViewArgs<'_>) -> El {
+    let can_open = s.can_open_script_file();
+    let fallback = s.script_file_fallback(a.session, a.msg, a.path, a.request_load);
+    view_inner(s, p, a.session, a.path, a.kind, a.gap, a.bottom_r, can_open, fallback)
+}
+
 /// Renders the expanded body for a patchless script file change.
 #[inline]
 #[allow(clippy::too_many_arguments)]
@@ -89,9 +107,20 @@ pub(super) fn view<S: TimelineHost>(
     bottom_r: f32,
     request_load: bool,
 ) -> El {
-    let can_open = s.can_open_script_file();
-    let fallback = s.script_file_fallback(session, msg, path, request_load);
-    view_inner(s, p, session, path, kind, gap, bottom_r, can_open, fallback)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        let can_open = s.can_open_script_file();
+        let fallback = s.script_file_fallback(session, msg, path, request_load);
+        view_inner(s, p, session, path, kind, gap, bottom_r, can_open, fallback)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::files::fallback_view(
+            s,
+            p,
+            ViewArgs { session, msg, path, kind, gap, bottom_r, request_load },
+        )
+    }
 }
 
 /// Capped inline line estimate for a loaded patchless fallback without pinning or queueing a read.

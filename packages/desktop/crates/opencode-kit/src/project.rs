@@ -88,17 +88,19 @@ pub fn set_project_scope(scope: &str) {
     });
 }
 
-/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
-/// on exit or unwind.
-pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
-    struct Guard(Option<String>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            if let Some(prev) = self.0.take() {
-                PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
-            }
+struct ProjectScopeGuard(Option<String>);
+
+impl Drop for ProjectScopeGuard {
+    #[inline(never)]
+    fn drop(&mut self) {
+        if let Some(prev) = self.0.take() {
+            PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
         }
     }
+}
+
+#[inline(never)]
+fn enter_project_scope(scope: &str) -> ProjectScopeGuard {
     let prev = PROJECT_SCOPE.with_borrow_mut(|s| {
         if s.as_str() == scope {
             None
@@ -106,7 +108,14 @@ pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
             Some(std::mem::replace(s, scope.to_owned()))
         }
     });
-    let _guard = Guard(prev);
+    ProjectScopeGuard(prev)
+}
+
+/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
+/// on exit or unwind.
+#[inline]
+pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
+    let _guard = enter_project_scope(scope);
     f()
 }
 
@@ -138,9 +147,18 @@ fn sandbox_store() -> &'static Mutex<ScopedMap<crate::path::Directories>> {
     SANDBOX_STORE.get_or_init(Default::default)
 }
 
+#[inline]
 fn scoped_map_bytes<V>(
     cell: &OnceLock<Mutex<ScopedMap<V>>>,
     val_bytes: impl Fn(&V) -> usize,
+) -> usize {
+    scoped_map_bytes_inner(cell, &val_bytes)
+}
+
+#[inline(never)]
+fn scoped_map_bytes_inner<V>(
+    cell: &OnceLock<Mutex<ScopedMap<V>>>,
+    val_bytes: &dyn Fn(&V) -> usize,
 ) -> usize {
     let Some(lock) = cell.get() else { return 0 };
     let outer = lock.lock().unwrap_or_else(PoisonError::into_inner);

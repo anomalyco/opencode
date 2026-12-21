@@ -1,5 +1,7 @@
 //! Single pane frame (`pane_box`): memoized tab bar, active panel/launcher content, and empty state.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -11,6 +13,8 @@ use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
 use crate::menus::{LauncherPoseInput, launcher_pose_scroll, new_tab_view_in_pane};
 use crate::state::{NewTabEntry, ResolvedEntry, ResolvedRegion, live_new_tabs, routed_unlisted, shown_new_tab};
+#[cfg(target_arch = "wasm32")]
+use crate::split_bridge::{PaneBoxCall, PaneBoxFn, PaneBoxProvider, PaneChromeRegistrar};
 use crate::tabs::SessionTabs;
 use crate::{PanelViewCtx, SessionPane};
 
@@ -212,12 +216,52 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     compact_key: Option<&str>,
     flags: (bool, bool, bool, bool),
 ) -> El {
-    pane_box_inner(
-        host,
-        host,
-        p,
-        PaneBoxArgs { reg, pane, pane_size, env_scale, pose_owner, held, compact_key, flags },
-    )
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pane_box_inner(
+            host,
+            host,
+            p,
+            PaneBoxArgs { reg, pane, pane_size, env_scale, pose_owner, held, compact_key, flags },
+        )
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::pane_box(
+            host,
+            p,
+            PaneBoxCall { reg, pane, pane_size, env_scale, pose_owner, held, compact_key, flags },
+        )
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pane_box_hook<H: PanelsHost + 'static>(host: &dyn Any, p: &Pal, call: PaneBoxCall<'_>) -> El {
+    match host.downcast_ref::<H>() {
+        Some(h) => pane_box_inner(
+            h,
+            h,
+            p,
+            PaneBoxArgs {
+                reg: call.reg,
+                pane: call.pane,
+                pane_size: call.pane_size,
+                env_scale: call.env_scale,
+                pose_owner: call.pose_owner,
+                held: call.held,
+                compact_key: call.compact_key,
+                flags: call.flags,
+            },
+        ),
+        None => col().w_full().min_w(0.0).min_h(0.0),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: PanelsHost + 'static> PaneBoxProvider<H> for PaneChromeRegistrar {
+    fn pane_box_hook() -> PaneBoxFn {
+        pane_box_hook::<H>
+    }
 }
 
 #[inline(never)]

@@ -242,22 +242,7 @@ fn append_raw_value(
             Ok(())
         }
         ScanOutcome::DepthExceeded => Err(de::Error::custom("recursion limit exceeded")),
-        ScanOutcome::NeedMore => match first {
-            b'"' => {
-                dst.push(b'"');
-                src.consume(1);
-                read_string_slow(src, dst)
-            }
-            b'{' | b'[' => {
-                if max_depth == Some(0) {
-                    return Err(de::Error::custom("recursion limit exceeded"));
-                }
-                dst.push(first);
-                src.consume(1);
-                read_container_slow(src, dst, max_depth)
-            }
-            _ => read_primitive_slow(src, dst),
-        },
+        ScanOutcome::NeedMore => read_value_slow(src, dst, first, max_depth),
     }
 }
 
@@ -277,12 +262,34 @@ pub(super) enum ScanOutcome {
     DepthExceeded,
 }
 
+#[inline]
 fn read_parsed_value<T>(
     src: &mut dyn BufRead,
     scratch: &mut Vec<u8>,
     max_depth: Option<usize>,
     mut parse: impl FnMut(&str) -> Result<T, serde_json::Error>,
 ) -> Result<T, serde_json::Error> {
+    let mut out = None;
+    read_parsed_value_dyn(src, scratch, max_depth, &mut |clean| {
+        out = Some(parse(clean)?);
+        Ok(())
+    })?;
+    out.ok_or_else(missing_parsed_value)
+}
+
+#[cold]
+#[inline(never)]
+fn missing_parsed_value() -> serde_json::Error {
+    de::Error::custom("missing parsed JSON value")
+}
+
+#[inline(never)]
+fn read_parsed_value_dyn(
+    src: &mut dyn BufRead,
+    scratch: &mut Vec<u8>,
+    max_depth: Option<usize>,
+    parse: &mut dyn FnMut(&str) -> Result<(), serde_json::Error>,
+) -> Result<(), serde_json::Error> {
     let Some(first) = peek_non_ws(src)? else {
         return Err(de::Error::custom("EOF while parsing JSON value"));
     };
@@ -294,7 +301,7 @@ fn read_parsed_value<T>(
         ScanOutcome::End(end) => {
             let res = {
                 let buf = src.fill_buf().map_err(de::Error::custom)?;
-                crate::json::parse_utf8_with(&buf[..end], &mut parse)
+                crate::json::parse_utf8_with(&buf[..end], parse)
             };
             src.consume(end);
             res
@@ -306,30 +313,41 @@ fn read_parsed_value<T>(
 
 #[cold]
 #[inline(never)]
-fn read_parsed_value_slow<T>(
+fn read_value_slow(
     src: &mut dyn BufRead,
-    scratch: &mut Vec<u8>,
+    dst: &mut Vec<u8>,
     first: u8,
     max_depth: Option<usize>,
-    parse: impl FnMut(&str) -> Result<T, serde_json::Error>,
-) -> Result<T, serde_json::Error> {
-    scratch.clear();
+) -> Result<(), serde_json::Error> {
     match first {
         b'"' => {
-            scratch.push(b'"');
+            dst.push(b'"');
             src.consume(1);
-            read_string_slow(src, scratch)?;
+            read_string_slow(src, dst)
         }
         b'{' | b'[' => {
             if max_depth == Some(0) {
                 return Err(de::Error::custom("recursion limit exceeded"));
             }
-            scratch.push(first);
+            dst.push(first);
             src.consume(1);
-            read_container_slow(src, scratch, max_depth)?;
+            read_container_slow(src, dst, max_depth)
         }
-        _ => read_primitive_slow(src, scratch)?,
+        _ => read_primitive_slow(src, dst),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn read_parsed_value_slow(
+    src: &mut dyn BufRead,
+    scratch: &mut Vec<u8>,
+    first: u8,
+    max_depth: Option<usize>,
+    parse: &mut dyn FnMut(&str) -> Result<(), serde_json::Error>,
+) -> Result<(), serde_json::Error> {
+    scratch.clear();
+    read_value_slow(src, scratch, first, max_depth)?;
     let res = crate::json::parse_utf8_with(scratch, parse);
     scratch.clear();
     if scratch.capacity() > MAX_RETAINED_SCRATCH {

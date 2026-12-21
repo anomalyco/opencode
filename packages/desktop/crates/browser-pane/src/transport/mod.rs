@@ -208,8 +208,8 @@ pub(crate) struct Link {
     pub preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
     /// True when the host window settled on software presentation (`SoftwareCpu` / `SoftwareGpu`).
     pub software_frames: bool,
-    /// Shared pure-CPU `Pixels` toggle inherited by surfaces recreated on `TabList` reconnect.
-    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicBool>,
+    /// Shared presentation mode (`frame::MODE_*`) inherited by surfaces recreated on `TabList` reconnect.
+    pub cpu_pixels_mode: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(target_os = "linux")]
     pub dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
     pub cpu_slots: Arc<Mutex<Option<Arc<SharedCpuSlots>>>>,
@@ -624,11 +624,11 @@ pub(crate) fn wire_stream(
                 #[cfg(unix)]
                 if let HostMsg::CpuShmGrant { tab_id, generation, slots, .. } = &msg {
                     if !raw_buf.is_empty() {
+                        if needs_answer { asked.ask(); needs_answer = false; }
                         if writer.write_all(&raw_buf).is_err() || writer.flush().is_err() {
                             write_failed = true;
                             break;
                         }
-                        if needs_answer { asked.ask(); needs_answer = false; }
                         raw_buf.clear();
                     }
                     let fds = tx_grant_fds.lock().unwrap_or_else(PoisonError::into_inner)
@@ -654,8 +654,8 @@ pub(crate) fn wire_stream(
             if write_failed { break; }
             if batch.capacity() > MAX_TX_BATCH { batch.shrink_to(TX_BATCH_INIT_CAP); }
             if !raw_buf.is_empty() {
-                if writer.write_all(&raw_buf).is_err() || writer.flush().is_err() { break; }
                 if needs_answer { asked.ask(); }
+                if writer.write_all(&raw_buf).is_err() || writer.flush().is_err() { break; }
             }
             raw_buf.clear();
             if raw_buf.capacity() > TX_SHRINK_ABOVE { raw_buf.shrink_to(TX_BUF_CAP); }

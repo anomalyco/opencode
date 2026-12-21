@@ -61,27 +61,41 @@ impl<M: Clone + Default + 'static> RollStore<M> {
         self.entries.remove(key);
     }
 
+    #[inline]
     pub(crate) fn update<R>(&mut self, key: &str, f: impl FnOnce(&mut M) -> R) -> R {
+        let mut f = Some(f);
+        let mut result = None;
+        self.update_inner(key, &mut |next| {
+            if let Some(run) = f.take() {
+                result = Some(run(next));
+            }
+        });
+        let Some(out) = result else {
+            unreachable!("RollStore::update_inner always invokes its closure");
+        };
+        out
+    }
+
+    #[inline(never)]
+    fn update_inner(&mut self, key: &str, f: &mut dyn FnMut(&mut M)) {
         self.tick += 1;
         let tick = self.tick;
-        let apply = |entry: &mut (u64, M)| {
+        let apply = |entry: &mut (u64, M), run: &mut dyn FnMut(&mut M)| {
             entry.0 = tick;
             let previous = rune::memo::snapshot(key, &entry.1);
             let mut next = (*previous).clone();
-            let out = f(&mut next);
+            run(&mut next);
             entry.1 = next;
-            out
         };
         if let Some(entry) = self.entries.get_mut(key) {
-            apply(entry)
+            apply(entry, f);
         } else {
             let entry = self
                 .entries
                 .entry(key.to_owned())
                 .or_insert_with(|| (tick, M::default()));
-            let out = apply(entry);
+            apply(entry, f);
             self.evict(key);
-            out
         }
     }
 

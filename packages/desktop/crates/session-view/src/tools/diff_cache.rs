@@ -31,7 +31,7 @@ use super::diff::DiffEntry;
 pub(super) use chunks::DiffLineHighlights;
 use chunks::{PreparedChunk, PreparedHunk};
 use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
-pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
+pub(super) use key::{GapSpan, Item, file_gaps, with_virtual_row_key};
 use plans::CachedPlans;
 
 /// Active cache limits: up to 32 diff cards or 4 MiB of prepared items and token slices.
@@ -445,7 +445,7 @@ thread_local! {
 }
 
 fn rest_diff_cache() {
-    rest_trim(true);
+    rest_trim_impl(true);
 }
 
 fn promote_hit(cache: &mut VecDeque<CacheEntry>, pos: usize) -> Arc<PreparedDiff> {
@@ -616,6 +616,17 @@ pub(super) fn store_plan(
 /// Evicts cached diff preparations: clears completely on full rest, or trims to maintenance
 /// entry and byte caps during periodic sweeps.
 pub(super) fn rest_trim(full_rest: bool) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        rest_trim_impl(full_rest);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split_bridge::rest_trim(full_rest);
+    }
+}
+
+fn rest_trim_impl(full_rest: bool) {
     DIFF_PREP_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else {
             return;
@@ -637,6 +648,17 @@ pub(super) fn rest_trim(full_rest: bool) {
 
 /// Approximate UI-thread heap bytes retained in `DIFF_PREP_CACHE`.
 pub(super) fn cache_bytes() -> usize {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        cache_bytes_impl()
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split_bridge::cache_bytes()
+    }
+}
+
+fn cache_bytes_impl() -> usize {
     DIFF_PREP_CACHE.with(|cell| {
         cell.try_borrow().map_or(0, |v| {
             v.capacity()
@@ -646,4 +668,42 @@ pub(super) fn cache_bytes() -> usize {
                 }))
         })
     })
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::cell::Cell;
+
+    use super::{cache_bytes_impl, rest_trim_impl};
+    use crate::diagram::DetailsSplitBridge;
+
+    #[derive(Clone, Copy)]
+    struct DiffCacheHooks {
+        cache_bytes: fn() -> usize,
+        rest_trim: fn(bool),
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<DiffCacheHooks>> = const { Cell::new(None) };
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn install_diff_cache_hooks() {
+            HOOKS.set(Some(DiffCacheHooks {
+                cache_bytes: cache_bytes_impl,
+                rest_trim: rest_trim_impl,
+            }));
+        }
+    }
+
+    pub(super) fn rest_trim(full_rest: bool) {
+        if let Some(h) = HOOKS.get() {
+            (h.rest_trim)(full_rest);
+        }
+    }
+
+    pub(super) fn cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.cache_bytes)())
+    }
 }

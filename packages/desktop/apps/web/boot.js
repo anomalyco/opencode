@@ -412,7 +412,8 @@ function dispatchLocale(event) {
     } else if (fx === 'refresh') {
       if (statusState.kind === 'loading' || (statusState.kind === 'error' && statusState.key)) setStatus(statusState);
     } else if (fx === 'fetch') {
-      fetch(`i18n/${state.id}.json`, { credentials: 'same-origin', redirect: 'manual' })
+      const localeUrl = PAGE.build ? `i18n/${state.id}.json?b=${encodeURIComponent(PAGE.build)}` : `i18n/${state.id}.json`;
+      fetch(localeUrl, { credentials: 'same-origin', redirect: 'manual' })
         .then(async r => {
           if (r.type === 'opaqueredirect' || !r.ok) { dispatchLocale({ type: 'fail' }); return; }
           const raw = await r.text();
@@ -421,7 +422,8 @@ function dispatchLocale(event) {
         .catch(() => dispatchLocale({ type: 'fail' }));
     } else if (fx.type === 'install') {
       window.opencodeInitialLocale = [state.id, fx.raw];
-      messages = fx.parsed;
+      const bootMessages = Array.isArray(fx.parsed) ? fx.parsed[1] : fx.parsed;
+      messages = bootMessages && typeof bootMessages === 'object' && !Array.isArray(bootMessages) ? bootMessages : {};
     } else if (fx.type === 'resolve') {
       fx.fn?.();
     }
@@ -1543,18 +1545,64 @@ if (!needsSlash) {
 
     const appPromise = import(appUrl);
     appPromise.catch(() => {});
-    const splitLoaderPromise = PAGE.split === true
-      ? import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href).then(({ createSplitLoader }) => {
-          const loader = createSplitLoader({
-            baseUrl: new URL('.', import.meta.url).href,
-            manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
-            mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
+    // Defer `chunk-loader.js` and `split-manifest.json` past Frame 0; a thin proxy matching
+    // `web-chunk-loader.mjs`'s window globals queues any early split load until it resolves.
+    const isSplit = PAGE.split === true;
+    let splitLoader = null;
+    let splitLoaderPromise = null;
+    let resolveSplitMain;
+    let rejectSplitMain;
+    const splitMainPromise = new Promise((resolve, reject) => {
+      resolveSplitMain = resolve;
+      rejectSplitMain = reject;
+    });
+    splitMainPromise.catch(() => {});
+    const installSplitProxy = () => {
+      if (!isSplit || splitLoader) return;
+      window.__runeSplitLoad = (chunkName, loadOptions) =>
+        ensureSplitLoader().then(loader => loader.load(chunkName, loadOptions));
+      window.__runeSplitPrefetch = (chunkName, loadOptions) => {
+        if (typeof chunkName !== 'string' || !chunkName) return Promise.resolve(null);
+        return ensureSplitLoader().then(
+          loader => loader.prefetch(chunkName, loadOptions),
+          () => null,
+        );
+      };
+      window.__runeSplitChunks = () => (splitLoader ? splitLoader.chunks() : []);
+    };
+    const ensureSplitLoader = () => {
+      if (splitLoader) return Promise.resolve(splitLoader);
+      if (!splitLoaderPromise) {
+        const pending = Promise.all([
+          import(new URL(`chunk-loader.js${buildSuffix}`, import.meta.url).href),
+          splitMainPromise,
+        ])
+          .then(([{ createSplitLoader }, main]) => {
+            let loader = null;
+            try {
+              loader = createSplitLoader({
+                baseUrl: new URL('.', import.meta.url).href,
+                manifestUrl: new URL(`split-manifest.json${buildSuffix}`, import.meta.url).href,
+                mainWasmUrl: new URL(`app_bg.wasm${buildSuffix}`, import.meta.url).href,
+              });
+              loader.bindMain(main.wasm, { mainModule: main.mainModule });
+              loader.getManifest().catch(() => {});
+              splitLoader = loader;
+              return loader;
+            } catch (error) {
+              loader?.destroy?.();
+              installSplitProxy();
+              throw error;
+            }
+          })
+          .catch(error => {
+            if (splitLoaderPromise === pending) splitLoaderPromise = null;
+            throw error;
           });
-          loader.getManifest().catch(() => {});
-          return loader;
-        })
-      : Promise.resolve(null);
-    splitLoaderPromise.catch(() => {});
+        splitLoaderPromise = pending;
+      }
+      return splitLoaderPromise;
+    };
     const checkWasmResponse = response => {
       if (response.headers.get('x-opencode-build-mismatch') === '1') {
         const err = new Error(`Build version mismatch while fetching ${wasmUrl} (${response.status})`);
@@ -1606,12 +1654,11 @@ if (!needsSlash) {
     };
     let bootPhase = 'module';
     try {
-      const [app, mod, splitLoader] = await Promise.all([appPromise, compiledWasm, splitLoaderPromise, localeState.promise]);
+      const [app, mod] = await Promise.all([appPromise, compiledWasm, localeState.promise]);
+      installSplitProxy();
       bootPhase = 'wasm';
       const wasm = await app.default({ module_or_path: mod });
-      if (splitLoader) {
-        splitLoader.bindMain(wasm, { mainModule: mod });
-      }
+      if (isSplit) resolveSplitMain({ wasm, mainModule: mod });
       globalThis.__runeWasm = wasm;
       stopWarming();
       document.addEventListener('runepresent', () => {
@@ -1619,10 +1666,12 @@ if (!needsSlash) {
         safeRemoveItem('sessionStorage', WASM_MISMATCH_KEY);
         setStatus({ kind: 'done' });
         registerWebSw();
+        if (isSplit) ensureSplitLoader().catch(() => {});
       }, { once: true });
       bootPhase = 'start';
       await app.start(pageServer ?? undefined, token ?? undefined);
     } catch (error) {
+      if (isSplit) rejectSplitMain(error);
       stopWarming();
       clearFirstReads();
       if (await recoverWasmMismatch(error, bootPhase, showBootError)) return;

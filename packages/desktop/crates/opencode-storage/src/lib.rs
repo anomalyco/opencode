@@ -126,7 +126,6 @@ pub const IN_USE: &str = "another copy of OpenCode has this profile open";
 
 /// A write's outcome, for [`write_trouble`]: `error` is the failure's words, `full` when it says
 /// the disk is full.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn note_write(error: Option<(String, bool)>) {
     let next = error.map(|(why, full)| {
         if full {
@@ -307,16 +306,21 @@ pub(crate) enum Cmd {
     ShrinkMemory,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BUFFER_STATE: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BUFFER_DOCS: u8 = 2;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BUFFER_WINDOWS: u8 = 4;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BUFFER_PREVIEWS: u8 = 8;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BUFFER_CACHES: u8 = 16;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Cmd {
     /// The write-behind buffer that coalesces this write (`BUFFER_*`), if any: while that buffer's
     /// timer is armed the write waits for it and needs no wake of its own.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn buffer(&self) -> u8 {
         match self {
             Cmd::State { .. } => BUFFER_STATE,

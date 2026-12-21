@@ -4,6 +4,12 @@
 //! its agent, and its task, which opens its session. Marks only (t1582): each status is a bare
 //! glyph whose word is its tooltip and accessible name, with no chip around it.
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::ActivityRowsLoadState;
+
 use opencode_ui::inline::InlineSwap;
 use opencode_ui::roll::SLIDE;
 use opencode_ui::virtual_key::{format_index_key, with_stack_key_parts};
@@ -106,10 +112,23 @@ pub(crate) fn view_in_row<S: TimelineHost>(
     press: impl Fn(&mut S, &mut Tx) + 'static,
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { view_in_row_impl(s, p, (session, key, row_key), events, open, (press, collapse)) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::view_in_row(s, p, (session, key, row_key), events, open, (press, collapse)) }
+}
+
+fn view_in_row_impl<S: TimelineHost, P, C>(
+    s: &S, p: &Pal, ids: (&str, &str, &str), events: &[Event], open: bool, (press, collapse): (P, C),
+) -> El
+where
+    P: Fn(&mut S, &mut Tx) + 'static,
+    C: Fn(&mut S, &mut Tx) + 'static,
+{
     if s.timeline_tiles() {
-        return view_tiles(s, p, (session, key, row_key), events, open, (press, collapse));
+        return view_tiles(s, p, ids, events, open, (press, collapse));
     }
-    grouped_view_in_row(s, p, (session, key, row_key), events, (open, false), (press, collapse))
+    grouped_view_in_row(s, p, ids, events, (open, false), (press, collapse))
 }
 
 /// Compact bare-mark events row used inside an expanded `ContextGroup`'s `14 pt` nested rail
@@ -121,7 +140,10 @@ pub fn grouped_view<S: TimelineHost>(
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let row_key = default_row_key(key);
-    grouped_view_in_row(s, p, (session, key, &row_key), events, (open, true), (press, collapse))
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { grouped_view_in_row(s, p, (session, key, &row_key), events, (open, true), (press, collapse)) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::grouped_view(s, p, (session, key, &row_key), events, open, (press, collapse)) }
 }
 
 fn grouped_view_in_row<S: TimelineHost, P, C>(
@@ -500,6 +522,16 @@ pub fn subagent_with<S: TimelineHost>(
     e: &Event,
     call: Option<(&str, &opencode_kit::model::ToolStatus)>,
     stagger: usize,
+) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { subagent_with_impl(s, p, session, e, call, stagger) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::subagent_with(s, p, session, e, call, stagger) }
+}
+
+fn subagent_with_impl<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, e: &Event,
+    call: Option<(&str, &opencode_kit::model::ToolStatus)>, stagger: usize,
 ) -> El {
     if s.timeline_tiles() {
         return subagent_tile(s, p, session, e, call, stagger);
