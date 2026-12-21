@@ -51,7 +51,7 @@ struct TimelineJumpHooks {
     older_loading_pill: fn(&Pal, bool) -> El,
     watch_glide: fn(&dyn Any, &str, &mut Tx),
     poll_glide: fn(&dyn Any, f64, &mut Tx),
-    copied_mark: fn(&mut dyn Any, &str, &mut Tx),
+    copied_mark: fn(&mut dyn Any, Option<&str>, &str, &mut Tx),
     copied_poll: fn(&mut dyn Any, f64, &mut Tx) -> bool,
     copied_tick_glyph: fn(f32, Color) -> El,
     copied_session_stamp: fn(&Copied, &str) -> u64,
@@ -155,9 +155,10 @@ fn poll_glide_hook<S: TimelineHost>(host: &dyn Any, now: f64, tx: &mut Tx) {
     }
 }
 
-fn copied_mark_hook<S: TimelineHost>(host: &mut dyn Any, key: &str, tx: &mut Tx) {
+/// Route feedback for `session` and `key` to the installed `host` in transaction `tx`.
+fn copied_mark_hook<S: TimelineHost>(host: &mut dyn Any, session: Option<&str>, key: &str, tx: &mut Tx) {
     if let Some(s) = host.downcast_mut::<S>() {
-        crate::copied::mark_copied_split(s, key, tx);
+        crate::copied::mark_copied_split(s, session, key, tx);
     }
 }
 
@@ -414,9 +415,11 @@ pub(super) fn poll_glide<S: TimelineHost>(s: &S, now: f64, tx: &mut Tx) {
     }
 }
 
-pub(crate) fn copied_mark<S: TimelineHost>(s: &mut S, key: &str, tx: &mut Tx) {
+/// Announce a copy of `key` on host `s` through `tx`. Keep the originating
+/// `session` even when the user switches tabs before the browser module loads.
+pub(crate) fn copied_mark<S: TimelineHost>(s: &mut S, session: Option<&str>, key: &str, tx: &mut Tx) {
     if let Some(h) = HOOKS.get() {
-        (h.copied_mark)(s, key, tx);
+        (h.copied_mark)(s, session, key, tx);
         return;
     }
     tx.announce(opencode_i18n::t!("ui.message.copied"), LiveRegion::Polite);
@@ -424,7 +427,7 @@ pub(crate) fn copied_mark<S: TimelineHost>(s: &mut S, key: &str, tx: &mut Tx) {
         return;
     }
     let until = s.clock() + crate::copied::SHOW;
-    let session = s.active_session_id().map(str::to_owned);
+    let session = session.map(str::to_owned);
     PENDING_COPIES.with(|cell| {
         let mut list = cell.borrow_mut();
         if let Some(existing) = list.iter_mut().find(|entry| entry.key == key) {

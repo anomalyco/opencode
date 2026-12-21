@@ -303,13 +303,22 @@ pub fn observe_zone_press<S: TimelineHost>(
     tx.live_only();
 }
 
-/// Shows the tick on copy button `key`.
+/// Show feedback for button `key` in the active session of host `s` through `tx`.
 #[inline]
 pub fn mark_copied<S: TimelineHost>(s: &mut S, key: impl Into<String>, tx: &mut Tx) {
+    let session = s.active_session_id().map(str::to_owned);
+    mark_copied_for(s, session.as_deref(), &key.into(), tx);
+}
+
+/// Show feedback for button `key` on host `s` and schedule its reset through `tx`.
+/// `session` identifies the displayed transcript, which can differ from the active
+/// route. `None` is for buttons without an owning session.
+#[inline]
+pub(crate) fn mark_copied_for<S: TimelineHost>(s: &mut S, session: Option<&str>, key: &str, tx: &mut Tx) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    crate::jump::split_bridge::copied_mark(s, &key.into(), tx);
+    crate::jump::split_bridge::copied_mark(s, session, key, tx);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    ops::mark_copied(s, &key.into(), tx);
+    ops::mark_copied(s, session, key, tx);
 }
 
 /// Whether copy button `key` shows its tick (`poll` evicts expired entries before view, so view
@@ -478,9 +487,10 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     { ops::poll(s, now, tx) }
 }
 
+/// Apply `key`'s feedback for `session` on host `s` through `tx` once the browser code is loaded.
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(crate) fn mark_copied_split<S: TimelineHost>(s: &mut S, key: &str, tx: &mut Tx) {
-    ops::mark_copied(s, key, tx);
+pub(crate) fn mark_copied_split<S: TimelineHost>(s: &mut S, session: Option<&str>, key: &str, tx: &mut Tx) {
+    ops::mark_copied(s, session, key, tx);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -543,7 +553,6 @@ mod ops {
         fn copied_state(&self) -> &Copied;
         fn copied_state_mut(&mut self) -> &mut Copied;
         fn clock(&self) -> f64;
-        fn active_session_id(&self) -> Option<&str>;
     }
 
     const _: Option<&dyn CopiedOps> = None;
@@ -557,9 +566,6 @@ mod ops {
         }
         fn clock(&self) -> f64 {
             <S as TimelineHost>::clock(self)
-        }
-        fn active_session_id(&self) -> Option<&str> {
-            <S as TimelineHost>::active_session_id(self)
         }
     }
 
@@ -581,12 +587,12 @@ mod ops {
         copied_now
     }
 
+    /// Record a copy of `key` for `session` in host `s` and announce it through `tx`.
     #[inline(never)]
-    pub(super) fn mark_copied(s: &mut dyn CopiedOps, key: &str, tx: &mut Tx) {
+    pub(super) fn mark_copied(s: &mut dyn CopiedOps, session: Option<&str>, key: &str, tx: &mut Tx) {
         let event = Event::Copied { now: s.clock(), secs: SHOW };
-        let sid = s.active_session_id().map(str::to_owned);
         let copied = s.copied_state_mut();
-        let _effects = copied.step_for(sid.as_deref(), key, event);
+        let _effects = copied.step_for(session, key, event);
         let next = earliest_finite_due(copied);
         sync_wake(copied, next, tx);
         tx.announce(opencode_i18n::t!("ui.message.copied"), LiveRegion::Polite);

@@ -173,7 +173,8 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
                 .flatten();
             if let Some(body) = copied {
                 tx.copy(body);
-                crate::copied::mark_copied(s, copy_key.clone(), tx);
+                // Cached reply footers read feedback from the transcript they display.
+                crate::copied::mark_copied_for(s, Some(&session), &copy_key, tx);
             }
         })
 }
