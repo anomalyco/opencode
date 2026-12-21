@@ -24,7 +24,7 @@ use crate::palette::Pal;
 use crate::panels::width::quantize_bucket;
 use crate::panels::{ClosedPanelTab, ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane, SessionTabs};
 use crate::plugin_host::icons::{intern, resolve};
-use crate::plugin_host::services::map;
+use crate::plugin_host::{native::side, services::map};
 use crate::plugin_host::bridge::command_flags;
 use crate::plugin_host::{Tier, commands, cx, dormant, epoch};
 
@@ -433,6 +433,8 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
             .filter(|_| more.drawn_view().is_some_and(|v| is_panel_key(v, ctx.plugin, &spec_id)))
             .map(|n| &n.data);
         let mut ph = std::hash::DefaultHasher::new();
+        let chat = ctx.plugin == "btw" && ctx.tab.id.starts_with("sq-") && plugins.is_builtin_plugin("btw") && ctx.visible;
+        if chat { side::stamp(app, ctx, &mut ph); }
         (ctx.session_id, directory, instance_opt, ctx.visible, placement, w_px, h_px).hash(&mut ph);
         if !ctx.mobile {
             (ctx.pane.name(), compact).hash(&mut ph);
@@ -479,6 +481,7 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
                 drop(guard);
             }
         }
+        let body = if chat { side::view(app, p, ctx, body) } else { body };
         let key_parts: [&str; 6] = if instance.is_empty() || shared_file {
             ["plugin-", ctx.plugin, "-", &spec_id, "", ""]
         } else {
@@ -607,6 +610,8 @@ pub fn open_entry(app: &mut App, plugin: &str, id: &str, pane: SessionPane, tx: 
     if !commands::run_menu_item(app, &format!("{plugin}.{id}"), &session, tx) {
         let _ = crate::plugin_host::ensure_plugin_running(app, plugin);
         app.open_side_tab(&crate::panels::panel_key(plugin, id), Some(pane), false, false, tx);
+    } else if (plugin, id) == ("btw", "new") && tx.by_keys() {
+        side::focus_new(app, SessionPane::Side, tx);
     }
 }
 
@@ -639,6 +644,7 @@ pub fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx
     {
         app.workspace_panes.browser.closing_tabs.insert(id);
     }
+    if plugin == "btw" && tab.starts_with("sq-") { side::close(app, session, tab, tx); }
     let Some((i, _, is_instance, f)) = find_panel_fn(app, plugin, tab, "onClose") else { return };
     let data = props(app, is_instance, session, tab, false, "side", (0.0, 0.0));
     commands::spawn(app, i, &f, &[data], tx);

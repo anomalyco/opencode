@@ -179,7 +179,7 @@ impl RewindHost for App {
     fn status_text(&self) -> &str { &self.diag.status }
     fn format_wire_error(&self, err: &WireError) -> String { crate::errors::said(self, "", err) }
     fn touch_peer(&mut self) { crate::windows::peer::touch(self); }
-    fn toast_rewound(&mut self, undo: UndoRewind) -> u64 { crate::status_toast::rewound(self, undo) }
+    fn toast_rewound(&mut self, undo: UndoRewind) -> u64 { crate::status_toast::rewound(self, crate::status_toast::DesktopToastAction::UndoRewind(undo)) }
     fn toast_dismiss_id(&mut self, id: u64) { crate::status_toast::dismiss_id(self, id); }
     fn dismiss_rewound_toast(&mut self, session: &str) { self.dismiss_rewound_toast_inner(session); }
     fn popup_open_at(&self, anchor: &str) -> bool { self.popup.open_at(anchor) }

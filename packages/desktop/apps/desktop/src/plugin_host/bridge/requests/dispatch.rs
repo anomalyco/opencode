@@ -513,6 +513,8 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::CloseTab(tab_id) => services::tabs::apply_close(app, &tab_id, tx),
         Request::MoveTab { tab_id, index } => services::tabs::apply_move(app, &tab_id, index, tx),
         Request::PromptDialog(req) => crate::plugin_host::ui::prompt_dialog::open(app, req, tx),
+        Request::SideFork(req) => req.apply(app, tx),
+        Request::DismissSideDialogs => crate::plugin_host::ui::prompt_dialog::cancel_plugin(app, plugin, Some(tx)),
         #[cfg(not(target_arch = "wasm32"))]
         Request::Embed(action) => crate::plugin_host::native::embeds::apply_action(app, plugin, action, tx),
         Request::Window(action) => crate::plugin_host::aux_windows::apply_action(app, plugin, action, tx),

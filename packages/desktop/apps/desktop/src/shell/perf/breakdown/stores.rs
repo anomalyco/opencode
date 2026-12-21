@@ -62,6 +62,9 @@ pub(super) fn collect(
     if let Some(side) = app.kernel.slots.try_untracked(&crate::panels::SIDE) {
         push("app.panels.side", side_panel_bytes(side));
     }
+    if let Some(panes) = app.kernel.slots.try_untracked(&crate::plugin_host::native::side::PANES) {
+        push("app.panels.side_chats", panes.estimated_bytes());
+    }
     if let Some(root_cache) = app.kernel.slots.try_untracked(&crate::panels::PANEL_ROOT_CACHE) {
         push("app.panels.root_cache", root_cache.retained_bytes());
     }

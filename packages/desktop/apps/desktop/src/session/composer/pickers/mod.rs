@@ -33,6 +33,11 @@ impl PickerHost for App {
     fn picker_docked_actions(&self) -> bool {
         <Self as session_view::composer::ComposerHost>::composer_docked_actions(self)
     }
+    /// Return the chosen `selection` to the side draft identified by `scope`.
+    fn picker_commit_embedded(&mut self, scope: &str, selection: &Selection) {
+        crate::plugin_host::native::side::selected(self, scope, selection);
+    }
+
     fn pickers(&self) -> &Pickers {
         &self.composer_ext.pickers
     }
@@ -150,7 +155,7 @@ impl PickerHost for App {
         // additions in a long-running desktop session. Route all picker-open refreshes (including
         // missing Integrations) through `picker_reads` so in-flight and failure cooldowns apply
         // uniformly without duplicate fetches or empty-picker flicker.
-        let selected = self.selection().model;
+        let selected = self.picker_selection().model;
         let missing_selected = !selected.id.is_empty() && !self.composer_ext.pickers.is_model_available(&selected);
         if self.composer_ext.pickers.catalog.models.is_empty() || missing_selected {
             crate::connect::picker_reads::refresh_if_stale(

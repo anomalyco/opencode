@@ -16,6 +16,10 @@ use crate::state::ResolvedEntry;
 /// A strip's narrowest tab (`tabs.css:503`).
 pub(super) const TAB_MIN_W: f32 = 72.0;
 
+/// A Side Question shares its row with other work even while its draft is
+/// growing. This limit includes the icon, gaps, padding and close control.
+const SIDE_QUESTION_MAX_W: f32 = 160.0;
+
 /// A tab's words: Desktop's trigger sets `font-variant-numeric: tabular-nums` (`tabs.css:554`),
 /// whose `tnum` in Inter changes letters' advances too (`New tab` 50.797 against 50.891).
 pub const TAB_UI: TextStyle = UI.features("\"tnum\"");
@@ -201,7 +205,11 @@ pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     } else {
         10.0
     };
-    start + body + badge + end
+    let width = start + body + badge + end;
+    // Limit the allocation before testing for overflow or prioritizing the
+    // selected tab. The label renderer can then elide just the visible text,
+    // keeping the full name for hover, keyboard navigation and the tab menu.
+    if entry.plugin == "btw" && entry.tab.id.starts_with("sq-") { width.min(SIDE_QUESTION_MAX_W) } else { width }
 }
 
 /// How wide a strip's tabs are, given each one's content width and the room they share (the

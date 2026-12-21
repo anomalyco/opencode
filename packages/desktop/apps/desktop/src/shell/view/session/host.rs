@@ -265,10 +265,22 @@ impl session_view::TimelineHost for App {
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         rune::Tracked::untracked(&self.transcripts).get(session)
     }
+    /// Resolve a virtual row's `session` at draw time, handing its own transcript
+    /// to `f`. A side timeline must never fall back to the routed conversation.
+    fn with_transcript<R>(&self, session: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
+        if session.starts_with("btw:") {
+            return crate::plugin_host::native::side::transcript(self, session).as_deref().map(f);
+        }
+        rune::Tracked::untracked(&self.transcripts).get(session).map(f)
+    }
     fn transcript_version(&self, session: &str) -> Option<u64> {
+        if session.starts_with("btw:") {
+            return crate::plugin_host::native::side::transcript(self, session).map(|t| t.structural_rev());
+        }
         Some(self.own_transcript_version(session))
     }
     fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
+        if session.starts_with("btw:") { return None; }
         App::transcript_changed_from(self, session, since)
     }
     fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
@@ -717,10 +729,12 @@ impl session_view::TimelineHost for App {
     }
     fn user_actions(&self, p: &palette::Pal, session: &str, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
+        if session.starts_with("btw:") { return crate::plugin_host::native::side::actions(self, p, session, id); }
         rewind::user_actions(self, p, session, id)
     }
     fn user_actions_version(&self, session: &str, id: &str) -> u64 {
         let _paused = rune::tracked::Paused::new();
+        if session.starts_with("btw:") { return crate::plugin_host::native::side::action_stamp(self, session, id); }
         rewind::user_actions_version(self, session, id)
     }
     fn user_status(&self, p: &palette::Pal, id: &str) -> Option<rune::El> {

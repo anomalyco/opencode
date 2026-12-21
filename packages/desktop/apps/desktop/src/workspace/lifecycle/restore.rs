@@ -434,6 +434,10 @@ impl RestoreHost for App {
 
     fn has_other_windows(&self) -> bool { crate::windows::has_other_windows(&rune::Tracked::untracked(&self.window).id) }
     fn current_server(&self) -> ServerKey { crate::servers::runtime::current() }
+    /// Resolve a Side Question's draft `key` on `server` before checking its parent.
+    fn attachment_owner<'a>(&self, server: &ServerKey, key: &'a str) -> Option<&'a str> {
+        crate::plugin_host::native::side::attachment_owner(server, key)
+    }
     fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
     fn normalize_peer_key(&self, k: &ServerKey) -> ServerKey {
         if !k.is_sidecar() && cfg!(target_arch = "wasm32") && crate::servers::runtime::same_peer_key(k, &ServerKey::sidecar()) { ServerKey::sidecar() } else { k.clone() }

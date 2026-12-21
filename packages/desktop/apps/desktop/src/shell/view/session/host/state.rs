@@ -207,12 +207,14 @@ pub(super) fn for_each_tracked_session(app: &App, mut f: impl FnMut(&str)) {
 
 #[inline]
 pub(super) fn is_session_live(app: &App, session: &str) -> bool {
+    if session.starts_with("btw:") { return crate::plugin_host::native::side::running(app, session); }
     let _paused = rune::tracked::Paused::new();
     app.timeline_live(session)
 }
 
 #[inline]
 pub(super) fn is_session_executing(app: &App, session: &str) -> bool {
+    if session.starts_with("btw:") { return crate::plugin_host::native::side::running(app, session); }
     let _paused = rune::tracked::Paused::new();
     app.session_executing(session)
 }

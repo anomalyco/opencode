@@ -11,6 +11,7 @@ use rune::{Cx, El, TextEdit, Tx};
 use session_view::palette::Pal;
 
 use crate::suggestions::Suggest;
+use crate::plugin_host::native::side;
 use crate::{App, Source};
 
 fn data_truthy(d: &rune_psychoscript::Data) -> bool {
@@ -154,6 +155,12 @@ impl SlashHost for App {
         matches!(*self.source, Source::Live { .. })
     }
 
+    /// A server command named `name` must obey the same rules as a local
+    /// command in the editor that opened the list.
+    fn allows_server_command(&self, name: &str) -> bool {
+        self.slash_suggest().target.scope().is_none() || side::allows_command(name)
+    }
+
     fn slash_prefetch_ready(&self) -> bool {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
@@ -180,6 +187,9 @@ impl SlashHost for App {
     fn builtin_slash_stamp(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
+        if let Some(key) = self.slash_suggest().target.scope() {
+            side::command_stamp(self, key, &mut h);
+        }
         let route = rune::Tracked::untracked(&self.route);
         let active_server = crate::servers::runtime::active(self);
         let (session_id, scope) = match route {
@@ -273,16 +283,25 @@ impl SlashHost for App {
             args: c.args,
             complete: None,
         }));
+        if let Some(key) = self.slash_suggest().target.scope() {
+            side::catalog(self, key, &mut own);
+        }
         own
     }
 
     fn run_builtin_command(&mut self, id: &str, tx: &mut Tx) {
+        if let Some(key) = self.slash_suggest().target.clone().scope() {
+            return side::run(self, key, id, "", tx);
+        }
         if !crate::plugin_host::run_command(self, id, tx) {
             self.run_command(id, tx);
         }
     }
 
     fn run_slash_command(&mut self, id: &str, args: &str, tx: &mut Tx) {
+        if let Some(key) = self.slash_suggest().target.clone().scope() {
+            return side::run(self, key, id, args, tx);
+        }
         // An app command that takes words, else a plugin's.
         if let Some(words) = self.kernel.commands.get(id).copied().filter(|e| e.is_enabled(self)).and_then(|e| e.words) {
             return words(self, args, tx);

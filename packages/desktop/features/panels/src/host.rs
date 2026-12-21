@@ -26,6 +26,9 @@ pub struct PanelChrome {
 /// Generic `H: PanelsHost + 'static` bounds appear only at `rune::El` view/callback
 /// boundaries, delegating 1-line to non-generic handlers.
 pub trait PanelsHost: opencode_kernel::AppEnv {
+    /// Return a revision for native content in the selected `plugin` panel of
+    /// `session` when that content can change independently of its tab label.
+    fn panel_body_stamp(&self, _plugin: &str, _session: &str) -> u64 { 0 }
     /// Side/split/bottom panel state (tracked read).
     fn side(&self) -> &SideState;
     /// Side/split/bottom panel state without subscribing the caller's tracked region.

@@ -375,6 +375,17 @@ impl App {
     }
 
     pub fn poll_suggestions(&mut self, tx: &mut Tx) -> bool {
+        let list = self.kernel.slots.untracked(&SUGGEST);
+        if let Target::Embedded { scope, editor } = &list.target {
+            if !list.state.is_open()
+                || !crate::plugin_host::native::side::owns_editor(self, scope, *editor)
+                || !crate::plugin_host::editors::focused_in(self, "btw", *editor)
+            {
+                self.suggest_drop();
+                return true;
+            }
+            return false;
+        }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { (crate::attachments::split::eager_module().poll_suggestions)(self, tx) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

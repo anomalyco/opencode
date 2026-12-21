@@ -192,6 +192,10 @@ pub enum Request {
     MoveTab { tab_id: String, index: i64 },
     /// Opens a host confirm/alert/prompt/select modal (`Dialog:*Async`).
     PromptDialog(crate::plugin_host::ui::prompt_dialog::PromptDialogRequest),
+    /// Open a completed Side Question copy in the main conversation editor.
+    SideFork(Box<crate::plugin_host::services::side_fork::SideFork>),
+    /// Leave a Side Question's revert or delete dialog when its origin changes.
+    DismissSideDialogs,
     /// Mutation on a plugin-owned isolated web surface (`Embeds`).
     #[cfg(not(target_arch = "wasm32"))]
     Embed(crate::plugin_host::native::embeds::EmbedAction),
@@ -258,10 +262,13 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
         let drained = std::mem::take(&mut *queue);
         for (owner, req) in drained {
             let drop_it = owner.as_ref() == plugin
-                && (!only_prompts || matches!(req, Request::PromptDialog(_)));
+                && (!only_prompts || matches!(req, Request::PromptDialog(_) | Request::SideFork(_) | Request::DismissSideDialogs));
             if drop_it {
                 match req {
                     Request::PromptDialog(dialog_req) => dialog_req.cancel(),
+                    // Rune resolves the unfinished completer with null on drop, or discards
+                    // it if its plugin instance has already been replaced.
+                    Request::SideFork(req) => drop(req),
                     Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
                     Request::ReadClipboardImage { done } | Request::ReadClipboardText { done }
                     | Request::Menu { done, .. }

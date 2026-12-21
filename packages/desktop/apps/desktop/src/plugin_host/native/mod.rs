@@ -18,6 +18,7 @@ pub mod files;
 pub mod icons;
 pub mod open_in;
 pub mod perf;
+pub(crate) mod side;
 pub mod sidebar;
 pub mod terminal;
 pub mod tree;

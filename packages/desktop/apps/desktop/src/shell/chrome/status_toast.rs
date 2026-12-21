@@ -6,7 +6,7 @@
 pub use opencode_ui::toast::{
     ActionMeta, ComposerClearance, DURATION, FailureNotice, ToastButton, ToastHost, dismiss,
     dismiss_id, fail, fail_details, from_server, hotkey, key, plain, poll, retitle, say, show,
-    succeed, update_id, uploads_shown, view, visibility, waiting, write_title,
+    succeed, update_id, uploads_shown, visibility, waiting, write_title,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use opencode_ui::toast::noted;
@@ -56,6 +56,8 @@ impl std::fmt::Debug for PluginButton {
 #[derive(Clone, Debug)]
 pub enum DesktopToastAction {
     UndoRewind(UndoRewind),
+    /// A side tab retains its prior draft locally. The fresh draft identifies this exact reversal.
+    UndoSideRewind { instance: String, draft: String },
     /// Puts back what the toast says was done (`crate::undo`): its offer goes with the toast.
     Undo,
     /// A tip's Install (`crate::tips`): the tip is done and its page opens.
@@ -78,6 +80,19 @@ pub enum DesktopToastAction {
 pub type StatusToast = opencode_ui::toast::StatusToast<DesktopToastAction>;
 pub type Entry = opencode_ui::toast::Entry<DesktopToastAction>;
 pub type ToastAction = opencode_ui::toast::ToastAction<DesktopToastAction>;
+
+/// Draw notifications for window `app` with palette `p`. Keep the Undo offer
+/// above the restored Side Question so it cannot cover the draft or Send.
+pub(crate) fn view(app: &App, p: &Pal) -> Option<El> {
+    let stack = opencode_ui::toast::view(app, p)?;
+    if let opencode_ui::toast::Shown::Status(entry) = &app.toast.stack.entries().last()?.options
+        && let Some(ToastAction::Custom(DesktopToastAction::UndoSideRewind { instance, draft })) = &entry.action
+        && let Some(key) = crate::plugin_host::native::side::rewind_anchor(app, instance, draft)
+    {
+        return Some(stack.anchored(key, rune::Side::Top, rune::Align::End, 8.0).anchored_margin(16.0));
+    }
+    Some(stack)
+}
 
 impl ToastHost for App {
     type CustomAction = DesktopToastAction;
@@ -144,7 +159,7 @@ impl ToastHost for App {
 
     fn custom_action_meta(&self, action: &DesktopToastAction) -> ActionMeta {
         match action {
-            DesktopToastAction::UndoRewind(_) | DesktopToastAction::Undo => ActionMeta {
+            DesktopToastAction::UndoRewind(_) | DesktopToastAction::UndoSideRewind { .. } | DesktopToastAction::Undo => ActionMeta {
                 key: "toast-undo",
                 label: opencode_i18n::t!("session.rewind.toast.undo").to_owned(),
                 dedup: "undo".to_owned(),
@@ -187,6 +202,10 @@ impl ToastHost for App {
             DesktopToastAction::UndoRewind(undo) => {
                 dismiss_id(self, id);
                 self.undo_rewind(undo, tx);
+            }
+            DesktopToastAction::UndoSideRewind { instance, draft } => {
+                dismiss_id(self, id);
+                crate::plugin_host::native::side::undo_rewind(self, &instance, &draft, tx);
             }
             DesktopToastAction::Tip(tip) => {
                 dismiss_id(self, id);
@@ -315,10 +334,11 @@ pub fn say_copy_file(s: &mut App, title: impl Into<String>, path: PathBuf) -> u6
     show(s, e, Some(DURATION))
 }
 
-/// Shows `"Reverted"` with an `"Undo"` button bound to `undo`.
-pub fn rewound(s: &mut App, undo: UndoRewind) -> u64 {
+/// Show the same temporary notification in window `s` for either conversation.
+/// Only the `undo` action depends on which conversation owns the restored draft.
+pub fn rewound(s: &mut App, undo: DesktopToastAction) -> u64 {
     let e = Entry {
-        action: Some(ToastAction::Custom(DesktopToastAction::UndoRewind(undo))),
+        action: Some(ToastAction::Custom(undo)),
         ..Entry::new(opencode_i18n::t!("session.rewind.toast.title"), None, false)
     };
     show(s, e, Some(DURATION))

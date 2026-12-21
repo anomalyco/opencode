@@ -32,6 +32,7 @@ mod secrets;
 pub(crate) mod shaders;
 pub(crate) mod session;
 pub(crate) mod session_peer;
+pub(crate) mod side_fork;
 pub mod store;
 pub(crate) mod tabs;
 pub mod timeline;

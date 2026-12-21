@@ -240,6 +240,17 @@ pub fn set_text(plugin: &str, index: usize, text: &str) {
     bump();
 }
 
+/// Restore the prompt `entry`, including selected references, to field
+/// `index` of `plugin` when a different draft takes over that editor.
+pub(crate) fn set_entry(plugin: &str, index: usize, entry: &session_view::composer::history::Entry) {
+    with(|e| {
+        if let Some(edit) = e.borrow_mut().get_mut_existing(plugin, index) {
+            entry.put(edit, entry.text.len());
+        }
+    });
+    bump();
+}
+
 pub fn focus(plugin: &str, index: usize) {
     let changed = with(|e| {
         e.borrow_mut().get_mut_existing(plugin, index).is_some_and(|edit| {

@@ -138,6 +138,10 @@ impl sessions_binding::Service for SessionsHost {
 fn sessions(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
     sessions_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(SessionsHost { window, vmx: vmx.clone() }))?;
+    if window && vmx.half.is_builtin("btw") {
+        super::side_fork::attach(ctx, &vmx.half.id, obj)?;
+        crate::plugin_host::native::side::attach(ctx, vmx, obj)?;
+    }
     lazy_signals(ctx, vmx, obj, sessions_binding::SERVICE, sessions_binding::SIGNALS)
 }
 

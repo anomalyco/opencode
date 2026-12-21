@@ -128,6 +128,9 @@ pub(super) fn hash_side_region_stamp(
             .hash(&mut h);
         for e in entries.iter().copied().chain(held) {
             let active = shown_new.is_none() && active_key == Some(e.key.as_str());
+            if active && e.tab.id.starts_with("sq-") {
+                host.panel_body_stamp(e.plugin, &reg.view_session).hash(&mut h);
+            }
             hash_icon_source(e.tab.icon.as_ref(), &mut h);
             (
                 (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title),

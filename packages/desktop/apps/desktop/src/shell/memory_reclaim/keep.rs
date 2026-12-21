@@ -430,6 +430,9 @@ fn collect_live_user_messages(s: &App) -> LiveUserIdSet {
         }
     }
     Tracked::untracked(&s.pages).visit_user_message_ids(&mut |id| live.insert(id));
+    if let Some(panes) = s.kernel.slots.try_untracked(&crate::plugin_host::native::side::PANES) {
+        panes.visit_user_message_ids(&mut |id| live.insert(id));
+    }
     crate::servers::runtime::visit_parked_user_message_ids(s, &mut |id| live.insert(id));
     crate::servers::runtime::visit_other_peer_user_message_ids(&active_server, &mut |id| live.insert(id));
     windows::visit_other_windows_cached_user_messages(&Tracked::untracked(&s.window).id, &mut |id| live.insert(id));

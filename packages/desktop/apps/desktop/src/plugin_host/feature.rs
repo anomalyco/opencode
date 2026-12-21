@@ -165,6 +165,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
     }
 
     fn register(&self, builder: &mut opencode_kernel::KernelBuilder<App>) {
+        builder.register_slot(&super::native::side::PANES);
         builder.register_slot(&runtime::engine::PSYCHOSCRIPT_ENGINE);
         builder.add_setup("plugin_host.engine_waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());

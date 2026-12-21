@@ -255,6 +255,11 @@ impl PanelsHost for App {
     }
 
     fn panel_tabs_stamp(&self) -> u64 { tabs_stamp::panel_tabs_stamp(self) }
+    /// Track changes to an embedded editor in `plugin` for the displayed `session`.
+    fn panel_body_stamp(&self, plugin: &str, session: &str) -> u64 {
+        if plugin != "btw" { return 0; }
+        crate::plugin_host::native::side::body_stamp(self, session)
+    }
     fn panel_end_slots_version(&self) -> u64 { crate::plugin_host::panel_end_slots_version(self) }
     fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> { crate::plugin_host::panel_end_slots(self, p, sid, pane) }
     fn panel_new_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_slots(self, p, sid, pane, w) }
