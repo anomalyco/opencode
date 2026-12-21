@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -32,143 +34,106 @@ pub fn decode_text(conn: &Connection, stored: String) -> String {
         return stored;
     }
     let stored_len = stored.len();
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&stored) else { return stored };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&stored) else { return stored };
     drop(stored);
-    if let Some(text) = decode_to_string(conn, &value, stored_len) {
-        return text;
-    }
-    let mut chunk = |id: &str| read_blob(conn, id).ok().flatten().and_then(|b| String::from_utf8(b).ok());
-    crate::chunk::decode_in_place(&mut value, &mut chunk);
-    value.to_string()
+    decode_to_string(conn, &value, stored_len)
 }
 
-/// Cap speculative output pre-reservation before per-chunk UTF-8 validation so repeated references
-/// to large invalid blobs cannot trigger huge allocations; valid larger documents grow normally.
+/// Cap initial output pre-reservation so oversized stored JSON rows cannot trigger huge
+/// speculative allocations upfront; chunks reserve geometrically after UTF-8 validation.
 const MAX_DECODE_PREALLOC: usize = 16 * 1024 * 1024;
 
-fn decode_to_string(conn: &Connection, value: &serde_json::Value, stored_len: usize) -> Option<String> {
-    let mut cap = stored_len.min(MAX_DECODE_PREALLOC);
-    estimate_chunk_bytes(conn, value, &mut cap);
-    let mut out = Vec::new();
-    out.try_reserve_exact(cap).ok();
-    write_decoded_json(conn, value, &mut out).ok()?;
-    String::from_utf8(out).ok()
+fn decode_to_string(conn: &Connection, value: &serde_json::Value, stored_len: usize) -> String {
+    let mut out = String::new();
+    out.try_reserve_exact(stored_len.min(MAX_DECODE_PREALLOC)).ok();
+    write_decoded_json(conn, value, &mut out);
+    out
 }
 
-fn estimate_chunk_bytes(conn: &Connection, value: &serde_json::Value, total: &mut usize) {
-    if *total >= MAX_DECODE_PREALLOC {
-        return;
-    }
+fn write_decoded_json(conn: &Connection, value: &serde_json::Value, out: &mut String) {
     if let Some(ids) = crate::chunk::text_chunk_array(value) {
-        if let Ok(mut stmt) = conn.prepare_cached("SELECT length(data) FROM blob WHERE id = ?1") {
-            for id in ids.iter().filter_map(serde_json::Value::as_str) {
-                if let Ok(Some(len)) = stmt.query_row([id], |r| r.get::<_, i64>(0)).optional()
-                    && let Ok(n) = usize::try_from(len)
-                {
-                    *total = total.saturating_add(n).min(MAX_DECODE_PREALLOC);
-                    if *total >= MAX_DECODE_PREALLOC {
-                        return;
-                    }
-                }
-            }
-        }
-        return;
-    }
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items {
-                estimate_chunk_bytes(conn, item, total);
-                if *total >= MAX_DECODE_PREALLOC {
-                    return;
-                }
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for v in map.values() {
-                estimate_chunk_bytes(conn, v, total);
-                if *total >= MAX_DECODE_PREALLOC {
-                    return;
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn write_decoded_json(conn: &Connection, value: &serde_json::Value, out: &mut Vec<u8>) -> serde_json::Result<()> {
-    if let Some(ids) = crate::chunk::text_chunk_array(value) {
-        out.push(b'"');
+        out.push('"');
         if let Ok(mut stmt) = conn.prepare_cached("SELECT data FROM blob WHERE id = ?1") {
             for id in ids.iter().filter_map(serde_json::Value::as_str) {
                 drop(stmt.query_row([id], |r| {
                     let bytes = r.get_ref(0)?.as_blob()?;
                     if let Ok(s) = std::str::from_utf8(bytes) {
+                        out.try_reserve(s.len()).ok();
                         write_json_str_body(out, s);
                     }
                     Ok(())
                 }));
             }
         }
-        out.push(b'"');
-        return Ok(());
+        out.push('"');
+        return;
     }
     match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(true) => out.push_str("true"),
+        serde_json::Value::Bool(false) => out.push_str("false"),
+        serde_json::Value::Number(n) => {
+            write!(out, "{n}").ok();
+        }
+        serde_json::Value::String(s) => {
+            out.push('"');
+            write_json_str_body(out, s);
+            out.push('"');
+        }
         serde_json::Value::Array(items) => {
-            out.push(b'[');
+            out.push('[');
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(b',');
+                    out.push(',');
                 }
-                write_decoded_json(conn, item, out)?;
+                write_decoded_json(conn, item, out);
             }
-            out.push(b']');
-            Ok(())
+            out.push(']');
         }
         serde_json::Value::Object(map) => {
-            out.push(b'{');
+            out.push('{');
             for (i, (k, v)) in map.iter().enumerate() {
                 if i > 0 {
-                    out.push(b',');
+                    out.push(',');
                 }
-                out.push(b'"');
+                out.push('"');
                 write_json_str_body(out, k);
-                out.push(b'"');
-                out.push(b':');
-                write_decoded_json(conn, v, out)?;
+                out.push('"');
+                out.push(':');
+                write_decoded_json(conn, v, out);
             }
-            out.push(b'}');
-            Ok(())
+            out.push('}');
         }
-        other => serde_json::to_writer(out, other),
     }
 }
 
-fn write_json_str_body(out: &mut Vec<u8>, s: &str) {
+fn write_json_str_body(out: &mut String, s: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let bytes = s.as_bytes();
     let mut start = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc: &[u8] = match b {
-            b'"' => b"\\\"",
-            b'\\' => b"\\\\",
-            0x08 => b"\\b",
-            0x0c => b"\\f",
-            b'\n' => b"\\n",
-            b'\r' => b"\\r",
-            b'\t' => b"\\t",
+    for (i, &b) in s.as_bytes().iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
             0x00..=0x1f => {
-                out.extend_from_slice(&bytes[start..i]);
-                out.extend_from_slice(&[b'\\', b'u', b'0', b'0', HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]]);
+                out.push_str(&s[start..i]);
+                out.push_str("\\u00");
+                out.push(char::from(HEX[usize::from(b >> 4)]));
+                out.push(char::from(HEX[usize::from(b & 15)]));
                 start = i + 1;
                 continue;
             }
             _ => continue,
         };
-        out.extend_from_slice(&bytes[start..i]);
-        out.extend_from_slice(esc);
+        out.push_str(&s[start..i]);
+        out.push_str(esc);
         start = i + 1;
     }
-    out.extend_from_slice(&bytes[start..]);
+    out.push_str(&s[start..]);
 }
 
 fn parse_chunkable(text: &str) -> Option<serde_json::Value> {
@@ -186,7 +151,11 @@ fn parse_chunkable(text: &str) -> Option<serde_json::Value> {
 pub fn encode_text(text: &str) -> (String, Vec<(String, Vec<u8>)>) {
     let mut chunks = Vec::new();
     let Some(mut value) = parse_chunkable(text) else { return (text.to_owned(), chunks) };
-    if !crate::chunk::encode_in_place(&mut value, &mut chunks) {
+    let encoded: Result<bool, Infallible> = crate::chunk::try_encode_in_place(&mut value, &mut |id, data| {
+        chunks.push((id.to_owned(), data.to_vec()));
+        Ok(())
+    });
+    if !encoded.unwrap_or_else(|never| match never {}) {
         drop(value);
         return (text.to_owned(), chunks);
     }
