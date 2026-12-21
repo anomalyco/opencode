@@ -376,6 +376,8 @@ export const GitLabPlugin = define({
           const language = evt.sdk.workflowChat(gitlab.isWorkflowModel(id) ? id : "duo-workflow", {
             featureFlags,
             workflowDefinition,
+            // The server's own cwd isn't the session's repository, and the provider detects the GitLab project from it.
+            workingDirectory: ctx.location.directory,
           })
           if (workflowRef) language.selectedModelRef = workflowRef
           evt.language = language

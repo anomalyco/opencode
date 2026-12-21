@@ -608,6 +608,7 @@ describe("GitLabPlugin", () => {
   it.effect("uses workflowChat for duo workflow models and preserves selectedModelRef", () =>
     Effect.gen(function* () {
       const aisdk = yield* AISDK.Service
+      const location = yield* Location.Service
       const calls: [string, unknown][] = []
       yield* addPlugin()
       const result = yield* aisdk.runLanguage({
@@ -628,7 +629,14 @@ describe("GitLabPlugin", () => {
         options: { featureFlags: { configured: true } },
       })
       expect(calls).toEqual([
-        ["duo-workflow", { featureFlags: { configured: true }, workflowDefinition: "definition" }],
+        [
+          "duo-workflow",
+          {
+            featureFlags: { configured: true },
+            workflowDefinition: "definition",
+            workingDirectory: location.directory,
+          },
+        ],
       ])
       expect(result.language as unknown).toEqual({
         id: "duo-workflow",
@@ -641,6 +649,7 @@ describe("GitLabPlugin", () => {
   it.effect("uses exact static workflow model ids when the provider recognizes them", () =>
     Effect.gen(function* () {
       const aisdk = yield* AISDK.Service
+      const location = yield* Location.Service
       const calls: [string, unknown][] = []
       yield* addPlugin()
       const result = yield* aisdk.runLanguage({
@@ -659,7 +668,10 @@ describe("GitLabPlugin", () => {
         options: { featureFlags: { configured: true } },
       })
       expect(calls).toEqual([
-        ["duo-workflow-exact", { featureFlags: { configured: true }, workflowDefinition: undefined }],
+        [
+          "duo-workflow-exact",
+          { featureFlags: { configured: true }, workflowDefinition: undefined, workingDirectory: location.directory },
+        ],
       ])
       expect(result.language as unknown).toEqual({ id: "duo-workflow-exact", options: calls[0]?.[1] })
     }),
@@ -668,6 +680,7 @@ describe("GitLabPlugin", () => {
   it.effect("uses provider feature flags instead of model settings feature flags", () =>
     Effect.gen(function* () {
       const aisdk = yield* AISDK.Service
+      const location = yield* Location.Service
       const calls: [string, unknown][] = []
       yield* addPlugin()
       yield* aisdk.runLanguage({
@@ -687,7 +700,12 @@ describe("GitLabPlugin", () => {
         },
         options: { featureFlags: { configured: true } },
       })
-      expect(calls).toEqual([["duo-workflow", { featureFlags: { configured: true }, workflowDefinition: undefined }]])
+      expect(calls).toEqual([
+        [
+          "duo-workflow",
+          { featureFlags: { configured: true }, workflowDefinition: undefined, workingDirectory: location.directory },
+        ],
+      ])
     }),
   )
 
