@@ -19,16 +19,6 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 
 pub use self::view::{picker, trigger};
 
-/// Which checkout Settings › Worktree says a new draft of the current project uses
-/// (`workspaces.worktree`); a draft in the server's default directory uses its folder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DraftWorktree {
-    #[default]
-    Default,
-    New,
-    LastUsed,
-}
-
 /// Object-safe host boundary for new-worktree draft selection, worktree inventory, and the branch picker.
 pub trait NewWorktreeHost {
     fn new_worktree(&self) -> &NewWorktree;
@@ -40,12 +30,13 @@ pub trait NewWorktreeHost {
     fn draft_dir(&self) -> &str;
     /// Updates the draft directory (`App::set_draft_dir`).
     fn set_draft_dir(&mut self, directory: String);
+    /// Set the source of a new worktree without remembering it as a checkout choice.
+    fn update_draft_dir(&mut self, directory: String);
     /// Project owning the active draft, if any.
     fn draft_project(&self) -> Option<&Project>;
 
     fn projects(&self) -> &[Project];
     fn project(&self, id: &str) -> Option<&Project>;
-    fn project_at(&self, dir: &str) -> Option<&Project>;
     fn touch_project(&mut self, id: &str);
 
     fn checkout_branch(&self, _dir: &str) -> Option<&str> { None }
@@ -58,10 +49,6 @@ pub trait NewWorktreeHost {
     fn open_git_location(&mut self, base: bool, tx: &mut Tx);
     fn mark_worktree_onboarding_used(&mut self) {}
     fn invalidate_session_search(&mut self) {}
-
-    fn draft_worktree(&self) -> DraftWorktree { DraftWorktree::Default }
-    fn last_used_destination(&self, _project_id: &str) -> Option<&str> { None }
-    fn set_last_used_destination(&mut self, _project_id: String, _place: &str) {}
 
     /// Dispatches a server read request (`Worktrees`, `Projects`, `Branches`) when live.
     fn send_request(&self, req: Request);
@@ -286,13 +273,9 @@ pub fn set_draft_base(host: &mut dyn NewWorktreeHost, base: Option<String>) {
 /// New worktree in the location dialog: the session will start in a new worktree of
 /// `project`, from its checkout's current branch.
 pub fn choose_new_worktree(host: &mut dyn NewWorktreeHost, project: &str, directory: String) {
-    host.set_draft_dir(directory);
+    host.update_draft_dir(directory);
     host.mark_worktree_onboarding_used();
-    if let Some(id) = host.draft_id().map(str::to_owned) {
-        host.new_worktree_mut().drafts.insert(id, None);
-    }
-    let dir = host.draft_dir().to_owned();
-    note_destination(host, &dir, "workspace");
+    mark_new_worktree(host);
     host.touch_project(project);
 }
 
@@ -361,26 +344,9 @@ pub fn note_existing_worktree(host: &mut dyn NewWorktreeHost, project: &str, dir
     host.new_worktree_mut().existing.insert(project.to_owned(), dir);
 }
 
-/// Remembers where a session of the project at `dir` last started (`workspaces.lastUsed`).
-pub fn note_destination(host: &mut dyn NewWorktreeHost, dir: &str, place: &str) {
-    let Some(id) = host.project_at(dir).map(|p| p.id.clone()) else { return };
-    if host.last_used_destination(&id) != Some(place) {
-        host.set_last_used_destination(id, place);
-    }
-}
-
-/// A new draft starts where Settings › Worktree says: its folder, a new worktree, or wherever
-/// its project's last session started.
-pub fn apply_default_destination(host: &mut dyn NewWorktreeHost) {
-    let Some(id) = host.draft_id().map(str::to_owned) else { return };
-    let dir = host.draft_dir().to_owned();
-    let Some(project_id) = host.project_at(&dir).map(|p| p.id.clone()) else { return };
-    let new = match host.draft_worktree() {
-        DraftWorktree::New => true,
-        DraftWorktree::Default => false,
-        DraftWorktree::LastUsed => host.last_used_destination(&project_id) == Some("workspace"),
-    };
-    if new {
+/// Mark the open draft to create a worktree when the first prompt is sent.
+pub fn mark_new_worktree(host: &mut dyn NewWorktreeHost) {
+    if let Some(id) = host.draft_id().map(str::to_owned) {
         host.new_worktree_mut().drafts.insert(id, None);
     }
 }

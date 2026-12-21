@@ -139,8 +139,8 @@ pub struct Settings {
     pub start_in: StartIn,
     /// Which checkout of the current project a new session uses (`workspaces.worktree`).
     pub worktree: Worktree,
-    /// Where each project's last session started (`workspaces.lastUsed`): `"default"` (its main
-    /// checkout or an existing worktree) or `"workspace"` (a new worktree).
+    /// Where each project's last session started: "default" for main or a worktree directory.
+    /// Older versions recorded only "workspace" for a worktree.
     pub last_used: BTreeMap<String, String>,
     /// What Enter does while the agent works (`general.followUpBehavior`).
     pub follow_up: FollowUp,
@@ -389,6 +389,7 @@ impl Settings {
                         .filter_map(|(k, v)| match v.as_str()? {
                             "default" | "local" => Some((k.clone(), "default".to_owned())),
                             "workspace" => Some((k.clone(), "workspace".to_owned())),
+                            dir if opencode_kit::path::is_absolute(dir) => Some((k.clone(), dir.to_owned())),
                             _ => None,
                         })
                         .collect()
