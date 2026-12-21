@@ -45,17 +45,18 @@ enum Handshake {
     Idle,
     /// Load requested by `poll_watched`, awaiting host consumption via [`take_request`].
     Requested,
-    /// Host loader owns an in-flight attempt, active backoff timer, or post-exhaustion cooldown;
-    /// further live frames stay silent instead of bypassing backoff or waking the host.
+    /// Host loader owns the active load (including `SplitSlot`'s built-in retries); further live
+    /// frames stay silent without emitting duplicate wakes.
     Claimed,
     /// Hook table installed; every call dispatches straight through `HOOKS`.
     Ready,
-    /// Permanent stale-build failure (`SplitError::Stale`); no further loads are requested.
-    Stale,
+    /// Load settled failed (`SplitError::Stale` or exhausted `SplitSlot` retries); streams keep
+    /// rendering unpaced text and no further loads are requested.
+    Failed,
 }
 
 #[derive(Clone, Copy)]
-enum HandshakeEvent { Request, Claim, Release, Install, FailStale }
+enum HandshakeEvent { Request, Claim, Release, Install, Fail }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HandshakeEffect { None, Wake, Claimed }
@@ -66,8 +67,8 @@ fn step_handshake(state: &mut Handshake, event: HandshakeEvent) -> HandshakeEffe
         (Handshake::Requested, HandshakeEvent::Claim) => { *state = Handshake::Claimed; HandshakeEffect::Claimed }
         (Handshake::Requested | Handshake::Claimed, HandshakeEvent::Release) => { *state = Handshake::Idle; HandshakeEffect::None }
         (_, HandshakeEvent::Install) => { *state = Handshake::Ready; HandshakeEffect::None }
-        (Handshake::Ready, HandshakeEvent::FailStale) => HandshakeEffect::None,
-        (_, HandshakeEvent::FailStale) => { *state = Handshake::Stale; HandshakeEffect::None }
+        (Handshake::Ready, HandshakeEvent::Fail) => HandshakeEffect::None,
+        (_, HandshakeEvent::Fail) => { *state = Handshake::Failed; HandshakeEffect::None }
         _ => HandshakeEffect::None,
     }
 }
@@ -118,15 +119,12 @@ fn build_hooks<S: TimelineHost>() -> LineRevealHooks {
     }
 }
 
-/// Returns `true` once the `line_reveal` hook table is installed.
-#[inline] pub fn is_ready() -> bool { HOOKS.get().is_some() }
-
-/// Returns `true` once the `line_reveal` chunk is either installed or permanently `Stale`.
+/// Returns `true` once the `line_reveal` chunk is either installed or settled failed.
 #[inline] pub fn is_settled() -> bool {
-    HOOKS.get().is_some() || matches!(HANDSHAKE.get(), Handshake::Ready | Handshake::Stale)
+    HOOKS.get().is_some() || matches!(HANDSHAKE.get(), Handshake::Ready | Handshake::Failed)
 }
 
-/// Registers the host loader wake callback and constant-time liveness predicate.
+/// Registers the host loader wake callback and bounded, expected-`O(1)` liveness predicate.
 pub fn register_host(wake: fn(), is_live: fn(&dyn Any, &str) -> bool) {
     if !is_settled() { HOST.set(Some(HostCallbacks { wake, is_live })); }
 }
@@ -137,15 +135,15 @@ pub fn register_host(wake: fn(), is_live: fn(&dyn Any, &str) -> bool) {
 /// Transitions `Requested -> Claimed` and returns `true` when a pending load request was consumed.
 #[inline] pub fn take_request() -> bool { apply(HandshakeEvent::Claim) == HandshakeEffect::Claimed }
 
-/// Releases a claimed/requested handshake back to `Idle` once backoff pauses or cooldown elapses,
-/// allowing the next live streaming poll to wake a fresh attempt without leaving `Ready`/`Stale`.
+/// Releases a claimed/requested handshake back to `Idle` when demand ended before loading began,
+/// without leaving `Ready` or `Failed`.
 #[inline] pub fn release_request() { let _effect = apply(HandshakeEvent::Release); }
 
-/// Marks a permanent stale-build failure (`SplitError::Stale`) so no further loads are requested.
-#[inline] pub fn mark_failed_stale() {
+/// Marks a terminal load failure (`HookMode::SilentSettle`) so no further loads are requested.
+#[inline] pub fn mark_failed() {
     if HOOKS.get().is_some() { return; }
     HOST.set(None);
-    let _effect = apply(HandshakeEvent::FailStale);
+    let _effect = apply(HandshakeEvent::Fail);
 }
 
 /// Installs the live `LineRevealHooks` table for host `S` (idempotent). Invoked exclusively inside
