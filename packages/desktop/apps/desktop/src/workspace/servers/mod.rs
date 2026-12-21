@@ -351,9 +351,14 @@ pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, ti
 }
 
 pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Option<&machine::SecretString>, timeout: Duration) -> Health {
-    let http = build_check_http(url, username, expose_secret_password(password));
-    let res = opencode_kit::servers::probe::info(&http, timeout).await;
-    finish_check(http, res)
+    match expose_secret_password(password) {
+        None => check(url, username, None, timeout).await,
+        Some(pw) => {
+            let http = build_check_http(url, username, Some(pw));
+            let res = opencode_kit::servers::probe::info(&http, timeout).await;
+            finish_check(http, res)
+        }
+    }
 }
 
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the

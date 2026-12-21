@@ -29,10 +29,10 @@ fn connect_job_needs_module(job: &ConnectJob) -> bool {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn start_loaded_connect<'a>(
-    srv: &'a Server,
+fn start_loaded_connect(
+    srv: &Server,
     request: ConnectRequest,
-) -> Result<opencode_kit::async_task::BoxFuture<'a, ConnectReply>, ConnectRequest> {
+) -> Result<opencode_kit::async_task::BoxFuture<'_, ConnectReply>, ConnectRequest> {
     match split::loaded_module() {
         Some(m) => Ok((m.execute_connect_request)(srv, request)),
         None => Err(request),
@@ -115,10 +115,10 @@ fn mcp_job_needs_module(job: &McpJob) -> bool {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn start_loaded_mcp<'a>(
-    srv: &'a Server,
+fn start_loaded_mcp(
+    srv: &Server,
     request: McpRequest,
-) -> Result<opencode_kit::async_task::BoxFuture<'a, McpReply>, McpRequest> {
+) -> Result<opencode_kit::async_task::BoxFuture<'_, McpReply>, McpRequest> {
     match split::loaded_module() {
         Some(m) => Ok((m.execute_mcp_request)(srv, request)),
         None => Err(request),
