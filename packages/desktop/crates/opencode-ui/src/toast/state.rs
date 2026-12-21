@@ -4,6 +4,7 @@
 mod inner;
 
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use rune::{KeyEvent, LiveRegion, Tx};
 use rune_kit::{ToastEvent, ToastPage, ToastStack, ToastStackState, ToastTimer};
@@ -58,6 +59,10 @@ impl<S: ToastHost> inner::ToastOps for S {
 
     fn pulse_mut(&mut self) -> &mut Pulse {
         &mut ToastHost::toast_mut(self).pulse
+    }
+
+    fn armed_wake(&self) -> &Cell<Option<f64>> {
+        &ToastHost::toast(self).armed_wake
     }
 
     fn stack_state(&self) -> ToastStackState {
@@ -217,7 +222,14 @@ fn step_stack<S: ToastHost>(
     let (reduced, now) = (s.reduced_motion(), s.clock());
     let toast = s.toast_mut();
     let effects = toast.stack.step(event);
-    apply_toast_effects(effects, &mut toast.pulse, reduced, now, tx, &mut closed);
+    apply_toast_effects(effects, &mut toast.pulse, reduced, now, &mut closed);
+    if toast.stack.entries().is_empty() {
+        toast.pulse = Pulse::Still;
+    }
+    if let Some(tx) = tx {
+        let due = inner::earliest_due(toast.pulse.due(), toast.stack.next_due());
+        inner::sync_wake(&toast.armed_wake, due, tx);
+    }
     closed
 }
 
@@ -297,6 +309,10 @@ pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option
         e.id = id;
     }
     inner::notify_closed(s, closed);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !s.toast().stack.entries().is_empty() {
+        super::split::request_load_or_retry();
+    }
     front.unwrap_or(0)
 }
 
@@ -434,9 +450,40 @@ pub fn dismiss_id<S: ToastHost>(s: &mut S, id: u64) {
     inner::dismiss_id(s, id);
 }
 
+/// Reconciles `TOAST_WAKE_KEY` with the earliest pending pulse or expiry deadline on `s`.
+pub(super) fn sync_wake<S: ToastHost>(s: &S, tx: &mut Tx) {
+    let toast = s.toast();
+    let due = if toast.stack.entries().is_empty() {
+        None
+    } else {
+        inner::earliest_due(toast.pulse.due(), toast.stack.next_due())
+    };
+    inner::sync_wake(&toast.armed_wake, due, tx);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn cancel_wake_host<S: ToastHost>(s: &S, tx: &mut Tx) {
+    inner::disarm_wake(&s.toast().armed_wake, tx);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn pulse_start_ready(pulse: &mut Pulse, id: u64, now: f64) {
+    inner::pulse_start_ready(pulse, id, now);
+}
+
 /// Closes toasts whose time ran out, and the upload toast once no upload is left; wakes for the
 /// next timer.
 pub fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        inner::poll(s, now, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::poll(s, now, tx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn poll_ready<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     inner::poll(s, now, tx)
 }
 
@@ -449,6 +496,14 @@ pub fn visibility<S: ToastHost>(s: &mut S, shown: bool, tx: &mut Tx) {
 /// Sonner's hotkey, Alt+T wherever focus is, spreads the stack and focuses it (its document
 /// `keydown`, which takes nothing from the field typed in).
 pub fn hotkey<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    inner::hotkey(s, ev, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::hotkey(s, ev, tx);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn hotkey_ready<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) {
     inner::hotkey(s, ev, tx);
 }
 
@@ -460,5 +515,15 @@ pub(super) fn stack_key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> 
 
 /// Escape dismisses a persistent failure toast in front when no higher overlay owns the key.
 pub fn key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        inner::key(s, ev, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::key(s, ev, tx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn key_ready<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     inner::key(s, ev, tx)
 }
