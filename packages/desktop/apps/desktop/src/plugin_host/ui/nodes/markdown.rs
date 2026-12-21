@@ -1,15 +1,22 @@
 //! `ui.markdown` host node: body size/preset, line height, string/range highlights,
 //! `selectable`, `onLink` interception, and native Mermaid diagram rendering via `session_view`.
 
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{El, TextStyle, Tx};
+use rune::memo::PairHasher;
+use rune::{Color, El, TextStyle, Tx};
 use rune_kit::Highlight;
-use rune_psychoscript::{Data, NodeArgs};
+use rune_psychoscript::{Data, NodeArgs, Prop};
+use session_view::TimelineHost;
 
 use super::p;
+use crate::palette::Pal;
 use crate::App;
+
+/// Domain tag (`b"plg_mdn1"`) isolating `ui.markdown` subtrees from sibling `rune::memo::cached` callers.
+const MARKDOWN_DIGEST_TAG: u64 = 0x706c_675f_6d64_6e31;
 
 fn resolve_body_font(a: &NodeArgs) -> Option<TextStyle> {
     let base = session_view::style::MD;
@@ -38,8 +45,8 @@ fn as_usize(d: &Data) -> Option<usize> {
         .or_else(|| d.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as usize))
 }
 
-fn collect_highlights(source: &str, a: &NodeArgs) -> Vec<(Range<usize>, Highlight)> {
-    let Some(Data::List(items)) = a.data("highlights") else {
+fn collect_highlights(source: &str, items: Option<&[Data]>) -> Vec<(Range<usize>, Highlight)> {
+    let Some(items) = items else {
         return Vec::new();
     };
     let len = source.len();
@@ -83,39 +90,181 @@ fn collect_highlights(source: &str, a: &NodeArgs) -> Vec<(Range<usize>, Highligh
     out
 }
 
-pub(super) fn markdown(a: &mut NodeArgs) -> Result<El, String> {
-    let pal = p(a);
-    let source = a.string("source").unwrap_or_default().to_owned();
-    let width = a.number("w").map_or_else(session_view::style::content_w, |w| w as f32);
-    let ink = a.color("color").unwrap_or(pal.text);
-    let mut md = session_view::style::markdown_style(&pal, ink, width);
-    if let Some(font) = resolve_body_font(a) {
+type OnLink = Rc<dyn Fn(&mut App, &str, &mut Tx)>;
+
+struct MarkdownInput<'a> {
+    pal: &'a Pal,
+    source: &'a str,
+    width: f32,
+    ink: Color,
+    body_font: Option<TextStyle>,
+    highlights: Option<&'a [Data]>,
+    selectable: bool,
+    streaming: bool,
+}
+
+fn f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0
+    } else if v.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+fn hash_str(s: &str, h: &mut PairHasher) {
+    s.len().hash(h);
+    h.write(s.as_bytes());
+}
+
+fn hash_highlights(items: Option<&[Data]>, h: &mut PairHasher) {
+    let Some(items) = items else {
+        0u8.hash(h);
+        return;
+    };
+    (1u8, items.len()).hash(h);
+    for item in items {
+        match item {
+            Data::String(needle) if !needle.is_empty() => {
+                1u8.hash(h);
+                hash_str(needle, h);
+            }
+            Data::Map(_) => (
+                2u8,
+                as_usize(item.get("start")),
+                as_usize(item.get("end")),
+                item.get("kind").as_str() == Some("current"),
+            )
+                .hash(h),
+            _ => 0u8.hash(h),
+        }
+    }
+}
+
+/// 128-bit `RandomState`-seeded SipHash digest of every input read by [`build_markdown`].
+///
+/// Window environment inputs (`dark`, scale, reduced motion, contrast, sRGB blend) and active
+/// `Provided` values are mixed separately by `rune::memo::cached`.
+fn markdown_digest(
+    input: &MarkdownInput<'_>,
+    link_help_ver: u64,
+    has_fence: bool,
+    code_blocks_ver: u64,
+) -> (u64, u64) {
+    let mut h = PairHasher::new();
+    MARKDOWN_DIGEST_TAG.hash(&mut h);
+    (
+        input.pal.theme,
+        input.pal.generation,
+        input.pal.dark,
+        input.pal.forced,
+        input.pal.readable,
+        opencode_ui::themes::raised_contrast(),
+        opencode_ui::readability::stamp(),
+    )
+        .hash(&mut h);
+    opencode_i18n::locale().id().hash(&mut h);
+    (
+        f32_bits(opencode_ui::scroller::device_scale()),
+        rune::text::font_epoch(),
+        opencode_ui::style::hover_none(),
+        link_help_ver,
+    )
+        .hash(&mut h);
+    (f32_bits(input.width), input.ink, input.body_font, input.selectable, input.streaming)
+        .hash(&mut h);
+    hash_str(input.source, &mut h);
+    hash_highlights(input.highlights, &mut h);
+    if has_fence {
+        (
+            1u8,
+            code_blocks_ver,
+            session_view::diagram::shown_id(),
+            rune_kit::syntax::web_ready_generation(),
+            rune_kit::mermaid::web_ready_generation(),
+            rune_kit::markdown::renderer_generation(),
+        )
+            .hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    h.finish128()
+}
+
+fn build_markdown(input: &MarkdownInput<'_>, on_link: Option<OnLink>) -> El {
+    let mut md = session_view::style::markdown_style(input.pal, input.ink, input.width);
+    if let Some(font) = input.body_font {
         md = md.body_font(font);
     }
-    let raw_highlights = collect_highlights(&source, a);
+    let raw_highlights = collect_highlights(input.source, input.highlights);
     let highlights: Vec<_> = raw_highlights
         .iter()
         .map(|(r, hl)| (std::slice::from_ref(r), hl.clone()))
         .collect();
-    let selectable = match a.data("selectable") {
-        Some(Data::Bool(b)) => b,
+    let has_on_link = on_link.is_some();
+    session_view::style::markdown_plugin::<App>(
+        input.pal,
+        input.source,
+        input.streaming,
+        md,
+        &highlights,
+        input.selectable,
+        has_on_link,
+        on_link,
+    )
+}
+
+pub(super) fn markdown(a: &mut NodeArgs) -> Result<El, String> {
+    let pal = p(a);
+    let source = a.string("source").unwrap_or_default();
+    let width = a.number("w").map_or_else(session_view::style::content_w, |w| w as f32);
+    let ink = a.color("color").unwrap_or(pal.text);
+    let body_font = resolve_body_font(a);
+    let highlights = match a.get("highlights") {
+        Some(Prop::Data(Data::List(items))) => Some(items.as_slice()),
+        _ => None,
+    };
+    let selectable = match a.get("selectable") {
+        Some(Prop::Bool(b) | Prop::Data(Data::Bool(b))) => *b,
         _ => true,
     };
     let on_link_press = a.press_later("onLink");
-    let has_on_link = on_link_press.is_some();
-    let on_link: Option<Rc<dyn Fn(&mut App, &str, &mut Tx)>> = on_link_press.map(|press| {
-        Rc::new(move |app: &mut App, url: &str, tx: &mut Tx| {
-            press.run(app, tx, vec![("href", Data::String(url.to_owned()))]);
-        }) as Rc<dyn Fn(&mut App, &str, &mut Tx)>
-    });
-    Ok(session_view::style::markdown_plugin::<App>(
-        &pal,
-        &source,
-        a.flag("streaming"),
-        md,
-        &highlights,
+    let streaming = a.flag("streaming");
+    let input = MarkdownInput {
+        pal: &pal,
+        source,
+        width,
+        ink,
+        body_font,
+        highlights,
         selectable,
-        has_on_link,
-        on_link,
-    ))
+        streaming,
+    };
+    if let Some(press) = on_link_press {
+        let on_link = Rc::new(move |app: &mut App, url: &str, tx: &mut Tx| {
+            press.run(app, tx, vec![("href", Data::String(url.to_owned()))]);
+        }) as OnLink;
+        return Ok(build_markdown(&input, Some(on_link)));
+    }
+    let has_fence = source.contains("```") || source.contains("~~~");
+    let link_help_ver = (!streaming && !rune_kit::math::may_have_math(source))
+        .then(<App as TimelineHost>::reply_link_help_version)
+        .flatten();
+    // Skip whole-doc memoization while streaming (avoids churning `MemoCache` with one-shot
+    // prefixes), when math may rasterize asynchronously (`rune_kit::math::poll_*`), when link
+    // tooltips have no host version, or when a fenced block can invoke a plugin `AddCodeBlock`
+    // surface (which may capture live `Press` handlers or wake deferred plugins).
+    if let Some(link_help_ver) = link_help_ver
+        && !(has_fence && <App as TimelineHost>::has_markdown_code_blocks())
+    {
+        let code_blocks_ver = if has_fence {
+            <App as TimelineHost>::active_code_blocks_version()
+        } else {
+            0
+        };
+        let digest = markdown_digest(&input, link_help_ver, has_fence, code_blocks_ver);
+        return Ok(rune::memo::cached(digest, || build_markdown(&input, None)));
+    }
+    Ok(build_markdown(&input, None))
 }
