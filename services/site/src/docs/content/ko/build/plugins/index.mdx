@@ -30,10 +30,10 @@ export default Plugin.define({
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
-  "files": ["src", "dist"],
+  "files": ["src", "gui"],
   "dependencies": {
     "@opencode/plugin": "latest"
   }
@@ -44,14 +44,11 @@ export default Plugin.define({
   통합 기능, 명령어, 에이전트를 추가합니다. [서버](/build/plugins/server)를 참고하세요. Effect API는
   [Effect 플러그인](/build/plugins/effect)을 참고하세요.
 - **TUI**(`./tui`)는 `@opencode/plugin/tui`로 터미널 UI에서 실행됩니다. [TUI](/build/plugins/cli)를 참고하세요.
-- **GUI**(`./gui-experimental`)는 모든 OpenCode Desktop 창에서 `setup`을, 데스크톱 앱의 메인 프로세스에서
-  `main`을 `@opencode/plugin/gui`로 실행합니다. [GUI](/build/plugins/gui)를 참고하세요.
+- **GUI**(`./gui-experimental`)는 OpenCode Desktop이 로드하는 `plugin.toml` 매니페스트와 CommonJS 소스입니다. [GUI](/build/plugins/gui)를 참고하세요.
 - **RPC**(`./rpc`)는 서버 파트가 구현하고 다른 파트와 클라이언트가 호출하는 타입 지정 계약입니다.
   [RPC](/build/plugins/rpc)를 참고하세요.
 
-플러그인의 `id`는 서버 파트의 `Plugin.define`에서 나옵니다. GUI 파트가 있고 서버 파트가 없는 패키지는 패키지
-이름(또는 로컬 디렉터리 이름)을 `id`로 사용합니다. TUI 파트는 자체 `id`를 선언하고, GUI 파트는 선언하지 않으며
-플러그인의 ID를 사용합니다.
+플러그인의 `id`는 서버 파트의 `Plugin.define`에서 나옵니다. GUI 파트가 있고 서버 파트가 없는 패키지는 패키지 이름(또는 로컬 디렉터리 이름)을 `id`로 사용합니다. TUI 파트는 자체 `id`를 선언하고, GUI 파트는 `plugin.toml`에서 `id`를 선언합니다.
 
 ## 로드
 
@@ -83,9 +80,7 @@ export default Plugin.define({
 - 하나의 항목이 모든 파트를 로드합니다. TUI는 서버가 로드하는 플러그인의 TUI 파트를 로드하고, OpenCode Desktop은
   전역 `opencode.json(c)`의 플러그인 GUI 파트를 로드합니다.
 - TUI 파트만 있는 패키지는 대신 [`cli.json`](/cli/plugins)에 넣습니다.
-- `package.json`의 `name`과 `exports`가 있는 로컬 플러그인 디렉터리는 게시된 패키지처럼 이를 통해 파트를
-  로드합니다. 없으면 루트의 파일 이름을 사용합니다. `server`(없으면 `index`), `tui`, `rpc`에 `.ts`, `.tsx`, `.js`
-  확장자를 붙인 파일과 `gui-experimental.cjs`(또는 `.js`)입니다.
+- `package.json`의 `name`과 `exports`가 있는 로컬 플러그인 디렉터리는 게시된 패키지처럼 이를 통해 파트를 로드합니다. 없으면 루트의 파일 이름을 사용합니다. `server`(없으면 `index`), `tui`, `rpc`에 `.ts`, `.tsx`, `.js` 확장자를 붙인 파일과 GUI 파트용 `plugin.toml`입니다.
 - 로드와 구성 옵션은 [플러그인 구성](/plugins)을 참고하세요.
 
 ## 게시
@@ -99,8 +94,7 @@ npm publish
 
 - 다른 플러그인과 클라이언트가 구현을 로드하지 않고 [RPC 계약](/build/plugins/rpc)을 가져와야 하면 `./rpc`를
   export하세요.
-- 게시 전에 GUI 번들을 빌드하고 `files`로 포함하세요.
-  [번들 빌드](/build/plugins/gui#build-the-bundle)를 참고하세요.
+- `files`로 GUI 폴더를 포함하세요. [패키지](/build/plugins/gui#package)를 참고하세요.
 - 대상으로 하는 OpenCode 릴리스와 호환되는 버전을 사용하고, 워크스페이스에 링크된 복사본이 아니라 설치된
   패키지를 테스트하세요. 더 새로운 API 계약을 채택하면 호환되는 플러그인 업데이트를 게시하세요.
 

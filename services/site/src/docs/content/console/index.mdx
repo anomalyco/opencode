@@ -17,11 +17,12 @@ using OpenCode, on your own or as a team.
 
 ## Get started
 
-You don't need a team to use the Console. Every account starts with a **Personal** workspace where you are the only
-member.
+You can use the Console on your own. Unless you sign up through an invitation, you start in a
+[personal workspace](/console/workspaces#your-first-workspace).
 
 1. Sign in to the [Console](https://opencode.ai/console).
-2. Subscribe to [Go](/console/go), add [credits](/console/billing#add-credits), or connect a [provider](/console/providers).
+2. In the sidebar, open **Go subscription** to [subscribe](/console/go), **Billing** to [add credits](/console/billing#add-credits),
+   or **API › BYOK** to [connect a provider](/console/providers).
 3. Run `/connect` in OpenCode and choose the workspace.
 4. Optionally, [invite](/console/members#invite-members) your team.
 
@@ -31,8 +32,6 @@ member.
 
 ## Policies
 
-Providers and Tools rules from the Policies page apply to every OpenCode client
-connected to the workspace. They are delivered as [policy](/policies#console)
-statements that outrank the member's user and project configuration and take effect
-within about a minute. Managed preferences and the system configuration file still
-outrank the workspace; see [precedence](/policies#precedence).
+Owners and admins manage provider and tool access in **Rules**. Connected clients receive the rules that apply
+to them as [policy statements](/policies#console) within about a minute. These override user and project settings.
+Managed preferences and the system configuration file still outrank the workspace. See [precedence](/policies#precedence).

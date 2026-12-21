@@ -10,8 +10,20 @@ use opencode_kit::client_mcp::{McpCall, McpResult};
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsFn, JsResult, Val, arg_opt_str, arg_u64, arg_val, json_to_data, map,
 };
-use rune::{KeyEvent, Keybind, Tx};
-use rune_psychoscript::Script;
+use rune::{Keybind, Tx};
+use rustc_hash::FxHashMap;
+use crate::plugin_host::{LiveVm, runtime::engine};
+
+mod key;
+pub(crate) use key::{is_slash_only_spec, slash_only_ids};
+pub use key::{key, panel_key, takes_chord};
+
+mod menus;
+pub use menus::{
+    hover_menu_item, link_handler_exists, menu_items,
+    message_menu_items, panel_menu_items, run_menu_item, run_message_menu_item,
+    composer_add_menu_items, server_row_menu_items, session_row_menu_items,
+};
 
 use super::cx;
 use crate::App;
@@ -25,7 +37,8 @@ pub fn spawn(app: &mut App, i: usize, f: &JsFn, args: &[Data], tx: &mut Tx) {
     let Some(p) = app.plugins.list.get(i) else { return };
     dormant::note_in_use(app, &p.manifest.id);
     let Some(script) = p.adopted_script() else { return };
-    cx::enter(app, || script.spawn_fn(f, args, Some(&mut *tx)).ok());
+    let Some(eng) = engine::ready(app) else { engine::request_load(app, Some(tx)); return };
+    cx::enter(app, || (eng.spawn_fn)(script, f, args, Some(&mut *tx)));
     super::requests::carry_out(app, tx);
 }
 
@@ -38,8 +51,8 @@ fn data_truthy(d: &Data) -> bool {
     }
 }
 
-fn eval_bool(script: &Script, f: &JsFn, args: &[Data], default: bool) -> bool {
-    script.eval_fn(f, args).map_or(default, |d| data_truthy(&d))
+fn eval_bool(script: &dyn LiveVm, f: &JsFn, args: &[Data], default: bool) -> bool {
+    engine::ready_any().and_then(|e| (e.eval_fn)(script, f, args)).map_or(default, |d| data_truthy(&d))
 }
 
 fn wake_and_find_fn(
@@ -62,6 +75,7 @@ pub struct Cmd {
     pub order: Option<i64>,
     pub section: Option<Section>,
     pub hidden: bool,
+    pub slash_only: bool,
     /// `follows`: the command whose keybind it shares.
     pub follows: Option<&'static str>,
     /// Among the palette's opening rows (`featured`, `palette.ts:160-165`).
@@ -73,12 +87,12 @@ pub struct Cmd {
 
 /// Every plugin command, offered here or not.
 pub fn all(app: &App) -> Vec<Cmd> {
-    let listed: Vec<_> = app
-        .plugins
-        .listed()
-        .flat_map(|(i, p)| p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())).collect::<Vec<_>>())
-        .collect();
-    listed
+    let mut listed = Vec::new();
+    for (i, p) in app.plugins.listed() {
+        listed.extend(p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())));
+    }
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
+    let mut out: Vec<Cmd> = listed
         .into_iter()
         .map(|(i, key, s, enabled, hidden)| Cmd {
             id: key,
@@ -86,17 +100,20 @@ pub fn all(app: &App) -> Vec<Cmd> {
             description: intern(s.description.as_deref().unwrap_or_default()),
             slash: s.slash.as_ref().map(|sl| intern(sl.name.trim_start_matches('/'))),
             slash_args: s.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true)),
-            keybind: s.bind.as_deref().and_then(|b| b.parse::<Keybind>().ok()).filter(|k| !k.chords().is_empty()),
+            keybind: s.bind.as_deref().and_then(key::parse_cached_bind),
             order: s.order,
             section: s.section.map(section),
             hidden: flag(app, i, key, "hidden", hidden.as_ref(), s.hidden, false),
+            slash_only: is_slash_only_spec(&s, hidden.is_some()),
             follows: s.follows.as_deref().map(intern),
             featured: s.featured == Some(true),
             editable: s.editable == Some(true),
             needs_session: s.requires_session == Some(true),
             enabled: flag(app, i, key, "enabled", enabled.as_ref(), s.enabled, true),
         })
-        .collect()
+        .collect();
+    #[cfg(target_arch = "wasm32")] crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut out);
+    out
 }
 
 /// Command `key`'s flag `name` (`enabled`, `hidden`): its function's answer ([`cx::answer`]),
@@ -108,7 +125,7 @@ fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&JsFn>, value: Opt
             return value.unwrap_or(default);
         }
         let answer = cx::answer(app, p.half.surface_version(Some(script)), format!("command:{key}:{name}"), || {
-            script.eval_fn(f, &[]).map_or(Data::Nil, |d| Data::Bool(data_truthy(&d)))
+            engine::ready(app).and_then(|e| (e.eval_fn)(script, f, &[])).map_or(Data::Nil, |d| Data::Bool(data_truthy(&d)))
         });
         return match answer {
             Data::Bool(b) => b,
@@ -125,57 +142,108 @@ fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&JsFn>, value: Opt
     value.unwrap_or(default)
 }
 
-pub fn section(s: opencode_plugin_spec::CommandSection) -> Section {
-    use opencode_plugin_spec::CommandSection as C;
-    match s {
-        C::General => Section::General,
-        C::Session => Section::Session,
-        C::Navigation => Section::Navigation,
-        C::Model => Section::Models,
-        C::Terminal => Section::Terminal,
-        C::Prompt => Section::Prompt,
-    }
-}
+pub use super::command_flags::section;
 
 /// Whether a command is offered now.
 pub fn offered(app: &App, c: &Cmd) -> bool {
     c.enabled && (!c.needs_session || app.active_session_id().is_some())
 }
 
+/// Whether plugin command `id` is offered now, matching `all(app)` without building other commands.
+fn is_command_offered(app: &App, id: &str) -> bool {
+    let (has_session, mut candidates) = (app.active_session_id().is_some(), Vec::new());
+    #[cfg(target_arch = "wasm32")] let mut owned_by_listed = false;
+    for (i, p) in app.plugins.listed() {
+        for c in &p.half.contribs.borrow().commands {
+            if c.key != id { continue; }
+            #[cfg(target_arch = "wasm32")] { owned_by_listed = true; }
+            if c.spec.requires_session == Some(true) && !has_session { continue; }
+            match (c.f("enabled"), p.tier == Tier::Bundled && matches!(p.life, Life::Dormant)) {
+                (None, false) => if c.spec.enabled != Some(false) { return true; },
+                (f, _) => candidates.push((i, c.key, c.spec.enabled, f.cloned())),
+            }
+        }
+    }
+    // All `contribs` borrows are dropped before evaluating `enabled` flags.
+    for (i, key, enabled, f) in candidates { if flag(app, i, key, "enabled", f.as_ref(), enabled, true) { return true; } }
+    #[cfg(target_arch = "wasm32")] if !owned_by_listed && app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
+        let mut loading = Vec::new();
+        crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
+        return loading.iter().any(|c| c.id == id && offered(app, c));
+    }
+    false
+}
+
+/// Outcome of dispatching a plugin command or slash command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlashRun {
+    /// Executed synchronously without declining or failing.
+    Ran,
+    /// Queued on `wasm32` while the owning plugin finishes loading.
+    Queued,
+    /// Matched an offered command, but synchronous execution declined or failed.
+    Failed,
+    /// No matching, offered, runnable command was found.
+    NotHandled,
+}
+
 /// Runs plugin command `id` with `input`; false when there is none, it is off, or it declined
-/// (synchronously returned `false`).
+/// or failed synchronously.
 pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
+    matches!(run_with_on_ran(app, id, input, None, tx, None), SlashRun::Ran | SlashRun::Queued)
+}
+
+/// Runs plugin command `id` with `input`, returning the exact [`SlashRun`] outcome and invoking
+/// `on_ran` only once synchronous execution succeeds (including after `wasm32` cold-load replay).
+/// When `restore_input` is `Some`, `wasm32` cold-load cancellation/failure restores that
+/// unexpanded text instead of `input` (avoiding duplicating preserved composer attachments).
+pub(in crate::plugin_host) fn run_with_on_ran(
+    app: &mut App,
+    id: &str,
+    input: Option<&str>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+    restore_input: Option<&str>,
+    tx: &mut Tx,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
+    mut on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
+) -> SlashRun {
     // The palette's and Settings' Check for Updates run the host's own check with its progress
     // toast, as the app menu's does, without waking `updater`'s VM.
     if id == "updater.check" && services::app::channel() != opencode_plugin_spec::Channel::Beta && crate::updater::shared_enabled() {
         crate::updater::check_with_dialog(app);
         // Its toast shows in this frame, not at the worker's next wake.
         tx.animated();
-        return true;
+        if let Some(cb) = on_ran { cb(app); }
+        return SlashRun::Ran;
     }
+    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::command_owner_before_wake(app, id);
     crate::plugin_host::runtime::boot::adopt_later_for_command(app, id);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
-    if !all(app).iter().any(|c| c.id == id && offered(app, c)) {
-        return false;
-    }
+    #[cfg(target_arch = "wasm32")] if crate::plugin_host::runtime::psbc_web::queue_command_if_loading(app, wake_owner, id, input, restore_input, &mut on_ran) { return SlashRun::Queued; }
+    if !is_command_offered(app, id) { return SlashRun::NotHandled; }
     let Some((i, f)) = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().commands.iter().find(|c| c.key == id)?.f("run")?.clone()))) else {
-        return false;
+        return SlashRun::NotHandled;
     };
     dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
-    let Some(script) = app.plugins.list[i].adopted_script() else { return false };
+    if engine::ready(app).is_some_and(|e| (e.run_command_fn)(app, i, &f, input, tx)) {
+        if let Some(cb) = on_ran { cb(app); }
+        SlashRun::Ran
+    } else {
+        SlashRun::Failed
+    }
+}
+
+pub(in crate::plugin_host) fn run_fn_impl(app: &mut App, i: usize, f: &JsFn, input: Option<&str>, tx: &mut Tx) -> bool {
+    let Some(script) = app.plugins.list[i].adopted_script().and_then(engine::as_script) else { return false };
     let Some(Ok(wrap)) = script.with_ctx(command_wrapper) else { return false };
     struct RestoreDeclined(bool);
-    impl Drop for RestoreDeclined {
-        fn drop(&mut self) { DECLINED.set(self.0); }
-    }
+    impl Drop for RestoreDeclined { fn drop(&mut self) { DECLINED.set(self.0); } }
     let restore = RestoreDeclined(DECLINED.replace(false));
-    cx::enter(app, || {
-        script.spawn_fn_with(&wrap, |ctx| vec![f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx)).ok()
-    });
+    let spawned = cx::enter(app, || script.spawn_fn_with(&wrap, |ctx| [f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx))).is_ok();
     let declined = DECLINED.get();
     drop(restore);
     super::requests::carry_out(app, tx);
-    !declined
+    spawned && !declined
 }
 
 thread_local! {
@@ -199,16 +267,17 @@ struct ToolScopeEntry {
 #[derive(Default)]
 struct ToolScopeState {
     active: Vec<u64>,
-    in_flight: HashMap<u64, ToolScopeEntry>,
+    in_flight: FxHashMap<u64, ToolScopeEntry>,
 }
 
 #[derive(Clone, Default)]
 struct ToolScopes(Rc<RefCell<ToolScopeState>>);
 
-/// Runs a command and notes whether it synchronously returned `false`.
+/// Runs a command and notes whether it synchronously returned `false` or threw.
 const COMMAND_JS: &str = r#"return (function(declined) {
   return function(f, input) {
-    const answer = f(input);
+    let answer;
+    try { answer = f(input); } catch (err) { declined(); throw err; }
     if (answer === false) declined();
     return answer;
   };
@@ -217,8 +286,8 @@ const COMMAND_JS: &str = r#"return (function(declined) {
 /// Runs an MCP tool's `call` (sync or async Promise-returning) and answers the call with what it
 /// returns, resolves to, or throws/rejects with, tracking the active and in-flight session scopes.
 const TOOL_JS: &str = r#"return (function(enter, leaveSync, finish) {
-  return function(f, id, args, context, callerId) {
-    const target = (context && typeof context === "object" && typeof context.sessionId === "string") ? context.sessionId : null;
+  return function(f, id, args, context, targetId, callerId) {
+    const target = (typeof targetId === "string") ? targetId : null;
     const caller = (typeof callerId === "string") ? callerId : target;
     enter(id, target, caller);
     let res;
@@ -232,32 +301,75 @@ const TOOL_JS: &str = r#"return (function(enter, leaveSync, finish) {
   };
 });"#;
 
+/// Paired routed `target` and original `caller` session IDs for one live in-flight MCP tool call.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone, Debug)]
+pub struct ToolScope {
+    pub target: Option<String>,
+    pub caller: Option<String>,
+}
+
+/// Active `(target, caller)` scopes and all live in-flight MCP tool scopes from one VM snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct ToolScopeSnapshot {
+    pub target: Option<Option<String>>,
+    pub caller: Option<Option<String>>,
+    pub in_flight: Vec<ToolScope>,
+}
+
+/// Result of resolving a requested session ID against live in-flight MCP tool callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallerTarget<'a> {
+    NoMatch,
+    Unique(&'a str),
+    Conflict,
+}
+
+/// Maps `caller` to its routed target when every live in-flight entry matching `caller` agrees on
+/// one non-null target; returns `Conflict` if a matching entry lacks a target or disagrees.
+pub fn in_flight_caller_target<'a>(in_flight: &'a [ToolScope], caller: &str) -> CallerTarget<'a> {
+    let mut target: Option<&'a str> = None;
+    for entry in in_flight {
+        if entry.caller.as_deref() != Some(caller) {
+            continue;
+        }
+        let Some(entry_target) = entry.target.as_deref() else { return CallerTarget::Conflict };
+        match target {
+            None => target = Some(entry_target),
+            Some(prev) if prev == entry_target => {}
+            Some(_) => return CallerTarget::Conflict,
+        }
+    }
+    target.map_or(CallerTarget::NoMatch, CallerTarget::Unique)
+}
+
+/// Active and live in-flight paired `(target, caller)` MCP tool scopes in this VM, pruned against
+/// `TOOL_TIMEOUT` deadlines in a single snapshot.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_tool_scope(ctx: &HostCtx<'_>, caller_field: bool) -> (Option<Option<String>>, Vec<String>) {
+pub fn current_tool_scope_snapshot(ctx: &HostCtx<'_>) -> ToolScopeSnapshot {
     let Some(scopes) = ctx.get_user_data::<ToolScopes>() else {
-        return (None, Vec::new());
+        return ToolScopeSnapshot::default();
     };
     let now = rune::time::Instant::now();
     let mut state = scopes.0.borrow_mut();
     state.in_flight.retain(|_, entry| entry.deadline > now);
-    let pick = |e: &ToolScopeEntry| if caller_field { e.caller.clone() } else { e.target.clone() };
-    let current = state.active.last().and_then(|id| state.in_flight.get(id)).map(pick);
-    let in_flight = state.in_flight.values().filter_map(pick).collect();
-    (current, in_flight)
+    let active = state.active.last().and_then(|id| state.in_flight.get(id));
+    let target = active.map(|e| e.target.clone());
+    let caller = active.map(|e| e.caller.clone());
+    let in_flight = state
+        .in_flight
+        .values()
+        .map(|e| ToolScope { target: e.target.clone(), caller: e.caller.clone() })
+        .collect();
+    ToolScopeSnapshot { target, caller, in_flight }
 }
 
 /// Target session scope for the running JS execution: `(Some(sid), _)` inside an MCP tool call,
 /// else `(None, in_flight)` with any in-flight MCP tool target session IDs in this VM.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn current_tool_scope(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
-    read_tool_scope(ctx, false)
-}
-
-/// Original calling MCP session ID (which may be a child subagent of the target tab) for the
-/// running JS execution, used for per-session `experimental.browser` suppression checks.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn current_tool_caller(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
-    read_tool_scope(ctx, true)
+    let snap = current_tool_scope_snapshot(ctx);
+    (snap.target, snap.in_flight.into_iter().filter_map(|e| e.target).collect())
 }
 
 fn pin_wrapper(ctx: &mut HostCtx<'_>, chunk: &'static str, src: &'static str, args: &[Val]) -> JsResult<JsFn> {
@@ -368,165 +480,12 @@ pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
     any
 }
 
-/// Whether plugin command `c`'s effective keybind (Settings › Shortcuts override, else default) matches `ev`.
-fn effective_keybind_matches(c: &Cmd, ev: &KeyEvent, tx: &Tx) -> bool {
-    crate::keymap::overrides::command(c.id).as_deref().or(c.keybind.as_ref()).is_some_and(|k| k.matches_tx(ev, tx))
-}
-
-fn run_matching_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx, extra: impl Fn(&Cmd) -> bool) -> bool {
-    let hits: Vec<&'static str> = all(app)
-        .into_iter()
-        .filter(|c| offered(app, c) && effective_keybind_matches(c, ev, tx) && extra(c))
-        .map(|c| c.id)
-        .collect();
-    hits.into_iter().any(|id| run(app, id, None, tx))
-}
-
-/// A plugin command's keybind.
-pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(ev.key, rune::Key::Modifier { .. }) {
-        return false;
-    }
-    crate::plugin_host::runtime::boot::adopt_later_for_key(app, ev, tx);
-    let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
-    let unfocused = tx.focused().is_none();
-    run_matching_key(app, ev, tx, |c| !plain || c.editable || unfocused)
-}
-
-/// Whether `ev` is the chord (with Ctrl, Alt or the primary key) of a command a plugin offers
-/// here: a focused terminal lets it go to the app (New terminal, Toggle terminal), as Desktop's
-/// keymap takes a modified chord on the document's capture phase before the terminal sees it
-/// (`command.tsx` `handleKeyDown`).
-pub fn takes_chord(app: &App, ev: &KeyEvent, tx: &Tx) -> bool {
-    (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt)
-        && all(app).iter().any(|c| offered(app, c) && effective_keybind_matches(c, ev, tx))
-}
-
-/// A chord (with Ctrl, Alt or the primary key) of a command of a plugin with panels, ahead of the
-/// pane that has the keyboard, as the side region's own commands are: Toggle terminal and New
-/// terminal answer inside a focused terminal, Open review inside a focused file.
-pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) || matches!(ev.key, rune::Key::Modifier { .. }) {
-        return false;
-    }
-    crate::plugin_host::runtime::boot::adopt_later_for_panel_key(app, ev, tx);
-    let panels: Vec<&str> = panels::providers(app).iter().map(|p| p.plugin).collect();
-    run_matching_key(app, ev, tx, |c| panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.'))))
-}
+// Keybind dispatch moved to `key.rs`.
 
 // ---- Menu items, links, code blocks, MCP and the app menu ------------------------------------------
 
-pub type MenuItem = (&'static str, String, Option<String>, Option<String>, i64);
+// Menu helpers moved to `menus.rs`.
 
-/// Plugin menu items of host menu `menu` (`session.panel`, `server.add`, `server.row`), as
-/// `(key, title, description, icon, order)`.
-pub fn menu_items(app: &App, menu: &str) -> Vec<MenuItem> {
-    app.plugins
-        .listed()
-        .flat_map(|(_, p)| p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu.as_str() == menu).map(|c| (c.key, c.spec.title.clone(), c.spec.description.clone(), c.spec.icon.clone(), c.spec.order.unwrap_or(0))).collect::<Vec<_>>())
-        .collect()
-}
-
-/// Plugin `i`'s `session.panel` items for session `session`: those whose `when` takes it, each
-/// `opened` and with its `detail` as that session answers them.
-pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels::PanelLauncherDesc> {
-    let p = &rune::Tracked::untracked(&app.plugins).list[i];
-    // A dormant plugin's item that answers `when` waits for it to start; the rest show from its record.
-    let asleep = |key: &str| dormant::recorded_fn(app, &p.manifest.id, "menu_items", key, "when");
-    let items: Vec<_> = p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionPanel && !asleep(c.key)).map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("opened").cloned(), c.f("detail").cloned())).collect();
-    let session_arg = [Data::String(session.to_owned())];
-    items
-        .into_iter()
-        .filter(|(key, _, when, _, _)| when.as_ref().is_none_or(|f| panels::answer(app, i, &format!("when:{key}:{session}"), f, &session_arg) == Some(Data::Bool(true))))
-        .map(|(key, s, _, opened, detail)| {
-            let ask = |what: &str, f: &JsFn| panels::answer(app, i, &format!("{what}:{key}:{session}"), f, &session_arg);
-            let opened = opened.as_ref().and_then(|f| ask("opened", f));
-            let detail = match detail.as_ref().and_then(|f| ask("detail", f)) {
-                Some(Data::String(d)) => Some(d),
-                _ => s.description.clone(),
-            };
-            let icon = crate::plugin_host::icons::resolve(&p.manifest.id, s.icon.as_deref().unwrap_or("plus"));
-            crate::panels::PanelLauncherDesc::new(intern(&s.id), s.title, icon, s.order.unwrap_or(0) as i32)
-                .description(detail)
-                .command(s.keybind.as_deref().map(intern))
-                .opened(opened == Some(Data::Bool(true)))
-        })
-        .collect()
-}
-
-/// One evaluated `session.message` plugin menu item for a timeline message.
-pub struct MessageMenuItem {
-    pub key: &'static str,
-    pub title: String,
-    pub icon: Option<rune::IconSource>,
-    pub enabled: bool,
-}
-
-fn message_ctx_data(session: &str, message_id: &str, role: &str, text: &str) -> Data {
-    map([
-        ("sessionId", Data::String(session.to_owned())),
-        ("messageId", Data::String(message_id.to_owned())),
-        ("role", Data::String(role.to_owned())),
-        ("text", Data::String(text.to_owned())),
-    ])
-}
-
-/// Plugin `session.message` menu items offered for `(session, message_id, role, text)`.
-pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
-    let args = [Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)];
-    let mut out = Vec::new();
-    for (i, p) in app.plugins.listed() {
-        let entries: Vec<_> = p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionMessage).map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("enabled").cloned())).collect();
-        if entries.is_empty() {
-            continue;
-        }
-        if !p.running() {
-            dormant::want_now(app, &p.manifest.id);
-            continue;
-        }
-        let Some(script) = app.plugins.list[i].adopted_script() else { continue };
-        let plugin_id = app.plugins.list[i].manifest.id.as_str();
-        for (key, spec, when, enabled_fn) in entries {
-            if let Some(f) = when
-                && !cx::enter(app, || eval_bool(script, &f, &args, false))
-            {
-                continue;
-            }
-            let enabled = enabled_fn.map_or(true, |f| cx::enter(app, || eval_bool(script, &f, &args, true)));
-            let icon = spec.icon.as_deref().map(|name| crate::plugin_host::icons::resolve(plugin_id, name));
-            out.push((spec.order.unwrap_or(0), MessageMenuItem { key, title: spec.title, icon, enabled }));
-        }
-    }
-    out.sort_by_key(|(order, _)| *order);
-    out.into_iter().map(|(_, item)| item).collect()
-}
-
-fn find_menu_fn(app: &mut App, key: &str, name: &str) -> Option<(usize, JsFn)> {
-    crate::plugin_host::runtime::boot::adopt_later_for_menu(app, key);
-    wake_and_find_fn(app, |c| c.menu_items.iter().any(|c| c.key == key), |c| c.menu_items.iter().find(|c| c.key == key)?.f(name).cloned())
-}
-
-/// Runs plugin `session.message` menu item `key` for `(session, message_id, role, text)`.
-pub fn run_message_menu_item(app: &mut App, key: &str, session: &str, message_id: &str, role: &str, text: &str, tx: &mut Tx) -> bool {
-    let Some((i, f)) = find_menu_fn(app, key, "run") else { return false };
-    spawn(app, i, &f, &[Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)], tx);
-    true
-}
-
-/// Runs plugin menu item `key` for `target`; false when it isn't one.
-pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
-    let Some((i, f)) = find_menu_fn(app, key, "run") else { return false };
-    let args = if target.is_empty() { Vec::new() } else { vec![Data::String(target.to_owned())] };
-    spawn(app, i, &f, &args, tx);
-    true
-}
-
-/// Runs menu item `key`'s `hover`, when it has one, for `target`.
-pub fn hover_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) {
-    if let Some((i, f)) = find_menu_fn(app, key, "hover") {
-        spawn(app, i, &f, &[Data::String(target.to_owned())], tx);
-    }
-}
 
 /// Opens `href` with the first plugin link handler whose `match` takes it, highest priority first.
 pub fn open_link(app: &mut App, href: &str, tx: &mut Tx) -> bool {
@@ -549,7 +508,8 @@ pub fn open_link(app: &mut App, href: &str, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    false
+    #[cfg(target_arch = "wasm32")] { crate::plugin_host::runtime::psbc_web::queue_link_if_loading(app, href) }
+    #[cfg(not(target_arch = "wasm32"))] { false }
 }
 
 pub fn run_code_block_action(app: &mut App, key: &str, code: &str, language: &str, tx: &mut Tx) {
@@ -570,37 +530,46 @@ fn tools(contribs: &plugin::Contribs) -> Vec<(String, String, serde_json::Value)
     contribs.mcp_tools.iter().map(|c| (c.spec.name.clone(), c.spec.description.clone(), serde_json::Value::Object(c.spec.input_schema.clone().into_iter().collect()))).collect()
 }
 
-/// Runs plugin MCP tool `call.name` for the call of session `session` (in `directory`) as a task,
+/// Runs plugin MCP tool `call.name` routed to session `session` (in `directory`) as a task,
 /// which answers the call when it returns or resolves, then carries out what it asked for.
 /// Hands the call back when no plugin has the tool.
 pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx: &mut Tx) -> Option<McpCall> {
+    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::mcp_owner_before_wake(app, &call.name);
     crate::plugin_host::runtime::boot::adopt_later_for_mcp(app, &call.name);
     let Some((i, f)) = wake_and_find_fn(app, |c| c.mcp_tools.iter().any(|t| t.spec.name == call.name), |c| c.mcp_tools.iter().find(|c| c.spec.name == call.name)?.f("call").cloned()) else {
-        return Some(call);
+        #[cfg(target_arch = "wasm32")] return crate::plugin_host::runtime::psbc_web::queue_mcp_if_loading(app, wake_owner.as_deref(), call, session, directory);
+        #[cfg(not(target_arch = "wasm32"))] return Some(call);
     };
     dormant::note_in_use(app, &app.plugins.list[i].manifest.id);
-    let Some(script) = app.plugins.list[i].adopted_script() else { return Some(call) };
+    if app.plugins.list[i].adopted_script().is_none() { return Some(call); }
+    let Some(eng) = engine::ready(app) else { return Some(call) };
+    (eng.run_mcp_call)(app, i, &f, call, session, directory, tx);
+    None
+}
+
+pub(in crate::plugin_host) fn run_mcp_call_impl(app: &mut App, i: usize, f: &JsFn, call: McpCall, session: &str, directory: &str, tx: &mut Tx) {
+    let Some(script) = app.plugins.list[i].adopted_script().and_then(engine::as_script) else {
+        call.respond(McpResult::error("The plugin isn't running")); return;
+    };
     let Some(Ok(wrap)) = script.with_ctx(tool_wrapper) else {
-        call.respond(McpResult::error("The plugin isn't running"));
-        return None;
+        let fatal = script.with_session(|session| session.is_fatal()).unwrap_or(false);
+        call.respond(McpResult::error(if fatal {
+            "The plugin stopped after a fatal error; reload it to use its tools again"
+        } else {
+            "The plugin isn't running"
+        }));
+        return;
     };
     let input = json_to_data(&call.arguments);
     let caller = call.session_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| session.to_owned());
-    let context = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
+    let context = map([("sessionId", Data::String(caller.clone())), ("directory", Data::String(directory.to_owned())), ("targetSessionId", Data::String(session.to_owned()))]);
     let id = app.plugins.next_mcp_call.get() + 1;
     app.plugins.next_mcp_call.set(id);
     app.plugins.mcp_calls.borrow_mut().insert(id, (call, rune::time::Instant::now() + TOOL_TIMEOUT));
-    let spawn_res = cx::enter(app, || {
-        script.spawn_fn_with(&wrap, move |ctx| vec![f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(&caller)], Some(&mut *tx))
-    });
-    if let Err(e) = spawn_res
-        && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id)
-    {
-        call.respond(McpResult::error(e.message));
-    }
+    let spawn_res = cx::enter(app, || script.spawn_fn_with(&wrap, move |ctx| [f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(session), ctx.new_str(&caller)], Some(&mut *tx)));
+    if let Err(e) = spawn_res && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id) { call.respond(McpResult::error(e.message)); }
     super::requests::carry_out(app, tx);
     expire_calls(app, tx);
-    None
 }
 
 thread_local! {
@@ -637,7 +606,7 @@ fn menubar_row(key: &'static str, s: &opencode_plugin_spec::MenubarItemSpec, ena
 /// Evaluates a running app-half menubar item's `enabled` boolean or `() => boolean` predicate,
 /// entering `cx::enter(app, ...)` when `app` is available so predicates can read host services,
 /// and falling back to the last cached value when `app` is `None`.
-pub(crate) fn eval_menubar_enabled(app: Option<&App>, script: &Script, key: &'static str, static_enabled: Option<bool>, enabled_fn: Option<&JsFn>, updater_on: bool) -> bool {
+pub(crate) fn eval_menubar_enabled(app: Option<&App>, script: &dyn LiveVm, key: &'static str, static_enabled: Option<bool>, enabled_fn: Option<&JsFn>, updater_on: bool) -> bool {
     if key == "updater.check" {
         return updater_on;
     }
@@ -656,7 +625,7 @@ pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     let updater_on = crate::updater::shared_enabled();
     let running = app_half::each(|a| {
         let snap: Vec<_> = a.half.contribs.borrow().menubar_items.iter().map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned())).collect();
-        Some(snap.into_iter().map(|(k, s, f)| menubar_row(k, &s, eval_menubar_enabled(app, &a.script, k, s.enabled, f.as_ref(), updater_on))).collect::<Vec<_>>())
+        Some(snap.into_iter().map(|(k, s, f)| menubar_row(k, &s, eval_menubar_enabled(app, &*a.script, k, s.enabled, f.as_ref(), updater_on))).collect::<Vec<_>>())
     }).into_iter().flatten();
     let dormant = dormant::each_app_half(|_, c| {
         Some(c.menubar_items.iter().map(|c| menubar_row(c.key, &c.spec, if c.key == "updater.check" { updater_on } else { c.spec.enabled.unwrap_or(true) })).collect::<Vec<_>>())
@@ -679,7 +648,7 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
             let item = contribs.menubar_items.iter().find(|c| c.key == key)?;
             (item.key, item.spec.enabled, item.f("enabled").cloned(), item.f("run")?.clone())
         };
-        if !eval_menubar_enabled(Some(app), &a.script, item_key, static_enabled, enabled_fn.as_ref(), updater_on) {
+        if !eval_menubar_enabled(Some(app), &*a.script, item_key, static_enabled, enabled_fn.as_ref(), updater_on) {
             return None;
         }
         Some((a.half.id.clone(), run_fn))
@@ -687,18 +656,33 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     let Some((plugin_id, f)) = found else { return false };
     let _ = crate::plugin_host::ensure_plugin_running(app, &plugin_id);
     dormant::note_in_use(app, &plugin_id);
-    if let Some(target) = app_half::find(&plugin_id) {
-        cx::enter(app, || target.script.spawn_fn(&f, &[], Some(&mut *tx)).ok());
+    if let (Some(eng), Some(target)) = (engine::ready(app), app_half::find(&plugin_id)) {
+        cx::enter(app, || (eng.spawn_fn)(&*target.script, &f, &[], Some(&mut *tx)));
     }
     super::requests::carry_out(app, tx);
     true
 }
 
-/// Runs plugin command `id` (`<plugin>.<command>`); false when it declined or is gone.
+/// Runs plugin command `id` (`<plugin>.<command>`); false when it declined, failed, or is gone.
 pub fn run_command(app: &mut App, id: &str, tx: &mut Tx) -> bool { run(app, id, None, tx) }
-
-/// Runs plugin command `id` from the composer's `/name words` with `words` as its input.
-pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> bool { run(app, id, Some(input), tx) }
+/// Runs plugin slash command `id` with `input`, returning its exact [`SlashRun`] outcome.
+pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> SlashRun {
+    run_with_on_ran(app, id, Some(input), None, tx, None)
+}
+/// Runs plugin slash command `id` with `input`, invoking `on_ran` only once execution succeeds
+/// (immediately on synchronous success, or after replay if queued while loading on `wasm32`).
+/// When `restore_input` is `Some`, queued `wasm32` cancellation/failure restores that original
+/// unexpanded text instead of `input`.
+pub fn run_slash_then(
+    app: &mut App,
+    id: &str,
+    input: &str,
+    restore_input: Option<&str>,
+    tx: &mut Tx,
+    on_ran: impl FnOnce(&mut App) + 'static,
+) -> SlashRun {
+    run_with_on_ran(app, id, Some(input), restore_input, tx, Some(Box::new(on_ran)))
+}
 
 /// One plugin command the composer's `/` offers: hidden ones too (`/btw`), while enabled.
 pub struct SlashCommand {
@@ -708,20 +692,77 @@ pub struct SlashCommand {
     pub description: &'static str,
     /// `/name ` waits for its words rather than running when picked.
     pub args: bool,
+    /// Default first chord (lowest `(order, index)` listed match, or loading fallback on `wasm32`),
+    /// resolved via `PARSED_BINDS` without applying static binds or user overrides.
+    pub default_chord: Option<rune::Chord>,
+}
+
+struct SlashCandidate {
+    plugin_idx: usize,
+    instance_id: u64,
+    cmd: SlashCommand,
+    enabled: Option<bool>,
+    enabled_fn: Option<JsFn>,
 }
 
 pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
-    all(app).into_iter().filter(|c| offered(app, c)).filter_map(|c| Some(SlashCommand { id: c.id, name: c.slash?, title: c.title, description: c.description, args: c.slash_args })).collect()
+    let has_session = app.active_session_id().is_some();
+    let mut candidates: Vec<SlashCandidate> = Vec::new();
+    for (plugin_idx, p) in app.plugins.listed() {
+        let (instance_id, dormant_bundled) = (p.half.instance_id, p.tier == Tier::Bundled && matches!(p.life, Life::Dormant));
+        let contribs = p.half.contribs.borrow();
+        for c in &contribs.commands {
+            let Some(sl) = &c.spec.slash else { continue };
+            if c.spec.requires_session == Some(true) && !has_session { continue; }
+            let enabled_fn = c.f("enabled");
+            if enabled_fn.is_none() && c.spec.enabled == Some(false) && !dormant_bundled { continue; }
+            candidates.push(SlashCandidate {
+                plugin_idx, instance_id, enabled: c.spec.enabled, enabled_fn: enabled_fn.cloned(),
+                cmd: SlashCommand {
+                    id: c.key, name: intern(sl.name.trim_start_matches('/')), title: intern(&c.spec.title),
+                    description: intern(c.spec.description.as_deref().unwrap_or_default()),
+                    args: sl.arguments == Some(true), default_chord: None,
+                },
+            });
+        }
+    }
+    // All `contribs` borrows are dropped before evaluating `enabled` flags.
+    let mut out: Vec<SlashCommand> = Vec::with_capacity(candidates.len());
+    for c in candidates {
+        if app.plugins.list.get(c.plugin_idx).is_none_or(|p| p.half.instance_id != c.instance_id) { continue; }
+        if flag(app, c.plugin_idx, c.cmd.id, "enabled", c.enabled_fn.as_ref(), c.enabled, true) { out.push(c.cmd); }
+    }
+    if !out.is_empty() { key::resolve_listed_chords(app, &mut out); }
+    #[cfg(target_arch = "wasm32")]
+    if app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
+        let mut loading: Vec<Cmd> = Vec::new();
+        crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
+        let mut listed_ids: Option<std::collections::HashSet<&'static str>> = None;
+        for c in loading {
+            let Some(name) = c.slash else { continue };
+            if !offered(app, &c) { continue; }
+            if listed_ids.get_or_insert_with(|| {
+                let mut set = std::collections::HashSet::new();
+                for (_, p) in app.plugins.listed() { set.extend(p.half.contribs.borrow().commands.iter().map(|l| l.key)); }
+                set
+            }).contains(c.id) { continue; }
+            let default_chord = c.keybind.as_ref().and_then(|k| k.chords().first().copied());
+            out.push(SlashCommand { id: c.id, name, title: c.title, description: c.description, args: c.slash_args, default_chord });
+        }
+    }
+    out
 }
 
 /// The plugins' commands with their optional palette order: the ones offered now (`only_offered`),
 /// or every one, as Settings › Shortcuts lists them. Hidden ones come too, marked: the palette
-/// leaves them out.
+/// leaves them out, and Settings › Shortcuts skips statically hidden argument-taking slash-only
+/// commands with no default binding.
 pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::commands::Command)> {
     all(app)
         .into_iter()
         .filter(|c| !only_offered || offered(app, c))
         .map(|c| {
+            let slash_only = c.slash_only && c.keybind.is_none() && c.follows.is_none();
             (c.order, crate::commands::Command {
                 id: c.id,
                 title: c.title,
@@ -730,8 +771,10 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
                 complete: None,
                 keys: None,
                 chord: c.keybind.as_ref().and_then(|k| k.chords().first().copied()),
+                keybind: c.keybind,
                 section: c.section,
                 hidden: c.hidden,
+                slash_only,
                 follows: c.follows,
                 featured: c.featured,
                 run: crate::commands::Run::Plugin(c.id),

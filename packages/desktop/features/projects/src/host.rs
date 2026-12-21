@@ -76,6 +76,15 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn projects(&self) -> &[Project];
     /// Mutable server projects on the currently checked-out server.
     fn projects_mut(&mut self) -> &mut Vec<Project>;
+    /// Updates `projects[idx].active` in place (skipping when unchanged). Hosts may override to
+    /// record an active-only bump so structural project stamps stay invariant.
+    fn set_project_active(&mut self, idx: usize, now: i64) {
+        if self.projects().get(idx).is_some_and(|p| p.active != now)
+            && let Some(p) = self.projects_mut().get_mut(idx)
+        {
+            p.active = now;
+        }
+    }
     /// Looks up project `id` on the currently checked-out server.
     fn project(&self, id: &str) -> Option<&Project> {
         self.projects().iter().find(|p| p.id == id)
@@ -85,9 +94,17 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
         let _ = (project, dir);
         false
     }
-    /// Requests the worktree inventory for `project_id` on the currently checked-out server.
-    fn list_worktrees(&mut self, project_id: &str) {
+    /// Whether the worktree inventory for `project_id` has been loaded on the currently
+    /// checked-out server.
+    fn has_listed_worktrees(&self, project_id: &str) -> bool {
         let _ = project_id;
+        true
+    }
+    /// Requests the worktree inventory for `project_id` on the currently checked-out server,
+    /// returning `true` when an async request was queued.
+    fn list_worktrees(&mut self, project_id: &str) -> bool {
+        let _ = project_id;
+        false
     }
     /// Re-sorts the host's projects list after project/session mutations.
     fn sort_projects(&mut self) {}
@@ -104,9 +121,9 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         self.sessions().iter().find(|s| s.id == id)
     }
-    /// Recency timestamp used to order a project's sessions (defaults to `session.updated`).
+    /// Recency timestamp used to order a project's sessions (defaults to `session.active_ms`).
     fn session_active_ms(&self, session: &SessionInfo) -> i64 {
-        session.updated
+        session.active_ms()
     }
     /// Ensures an empty transcript entry exists for `session_id` before opening it.
     fn ensure_transcript(&mut self, session_id: &str) {
@@ -123,10 +140,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     }
     /// Currently selected window tab, if any.
     fn current_tab(&self) -> Option<TabSummary> {
-        None
-    }
-    /// Tab UID to restore when arriving on Home with project navigation enabled.
-    fn restore_project_tab_uid(&self) -> Option<String> {
         None
     }
     /// Selects open window tab `uid`.
@@ -173,10 +186,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     /// Navigates Settings (keeping it open) to the project's General page for `dir`.
     fn open_settings_project(&mut self, dir: &str, tx: &mut Tx) {
         let _ = (dir, tx);
-    }
-    /// Whether project-centric vertical sidebar navigation is active (`project_navigation`).
-    fn project_navigation(&self) -> bool {
-        false
     }
 
     // --- Multi-server runtime & health ---
@@ -380,6 +389,12 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     }
 
     // --- Jobs ---
+
+    /// Weak token alive while the currently checked-out server half's job queue can still deliver
+    /// replies, or `None` when the host does not separate per-half queue lifetimes from jobs.
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        None
+    }
 
     /// Schedules an off-thread server request (session import upload or remote directory listing).
     fn spawn_job(&mut self, job: ProjectsJob) {

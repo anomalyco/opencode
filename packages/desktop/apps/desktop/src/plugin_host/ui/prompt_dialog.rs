@@ -22,7 +22,11 @@ pub use model::{
     AlertDialogSpec, ConfirmDialogSpec, PromptDialogRequest, PromptDialogRequestKind, PromptInputSpec, SelectDialogSpec,
     SelectOption,
 };
-pub use render::view;
+pub(in crate::plugin_host) use render::view as view_impl;
+
+pub fn view(app: &App, p: &crate::palette::Pal, cx: &rune::Cx<App>) -> Vec<rune::El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.prompt_view)(app, p, cx))
+}
 
 pub const OVERLAY_ID: &str = "plugin.prompt_dialog";
 const PROMPT_INPUT_KEY: &str = "plugin-prompt-input";
@@ -50,6 +54,10 @@ pub fn open(app: &mut App, req: PromptDialogRequest, tx: &mut Tx) {
 
 /// Dismisses the active host prompt dialog (Escape / backdrop / cancel).
 pub fn dismiss(app: &mut App, tx: &mut Tx) {
+    if let Some(e) = crate::plugin_host::runtime::engine::ready(app) { (e.prompt_dismiss)(app, tx); }
+}
+
+pub(in crate::plugin_host) fn dismiss_impl(app: &mut App, tx: &mut Tx) {
     dispatch(app, PromptDialogEvent::Cancel, Some(tx));
 }
 
@@ -103,6 +111,10 @@ fn run_effects(app: &mut App, effects: Vec<PromptDialogEffect>, mut tx: Option<&
 
 /// Key handler registered with `OverlayDispatcher`.
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::plugin_host::runtime::engine::ready(app).is_some_and(|e| (e.prompt_key)(app, ev, tx))
+}
+
+pub(in crate::plugin_host) fn key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let PromptDialogState::Open { active, .. } = &app.kernel.slots.get(&PROMPT_DIALOG).state else {
         return false;
     };
@@ -117,21 +129,16 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let on_cancel = tx.focused() == Some(CANCEL_BTN_KEY);
     match &active.kind {
         ActivePromptDialogKind::Select { spec, filter, .. } => {
-            if unmodified && !filter.as_deref().is_some_and(TextEdit::is_composing) {
-                let visible = filtered_indices(&spec.options, filter.as_deref());
-                match ev.key {
-                    Key::Up | Key::Down if !ev.mods.shift => {
-                        let delta = if ev.key == Key::Up { -1 } else { 1 };
-                        dispatch(app, PromptDialogEvent::MoveSelection(delta), Some(tx));
-                        return true;
+            if !filter.as_deref().is_some_and(TextEdit::is_composing) {
+                if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+                    dispatch(app, PromptDialogEvent::MoveSelection(step as i32), Some(tx));
+                    return true;
+                }
+                if unmodified && ev.key == Key::Enter && !on_cancel {
+                    if !filtered_indices(&spec.options, filter.as_deref()).is_empty() {
+                        dispatch(app, PromptDialogEvent::Accept, Some(tx));
                     }
-                    Key::Enter if !on_cancel => {
-                        if !visible.is_empty() {
-                            dispatch(app, PromptDialogEvent::Accept, Some(tx));
-                        }
-                        return true;
-                    }
-                    _ => {}
+                    return true;
                 }
             }
             false

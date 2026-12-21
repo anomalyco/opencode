@@ -8,6 +8,7 @@ use super::{EngineManager, emulation};
 use crate::handlers::{cef_mods, event_flag};
 use crate::keys::send_key;
 use crate::wire::{EngineMsg, HostMsg, PointerBtn};
+use crate::with_synthetic_current_event;
 
 fn mouse_event(x: f32, y: f32, mods: u8, held_buttons: u32) -> MouseEvent {
     MouseEvent {
@@ -70,6 +71,14 @@ impl EngineManager {
                     let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
                 }
             }
+            HostMsg::SetAudioMuted { tab_id, muted } => {
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    t.host.set_audio_muted(i32::from(muted));
+                    let mut s = t.snap.lock().unwrap();
+                    s.muted = t.host.is_audio_muted() != 0;
+                    let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
+                }
+            }
             // The pages' `prefers-color-scheme` follows the app's scheme, not the system's: the
             // context's Chrome colour scheme doesn't reach windowless pages, DevTools emulation does.
             HostMsg::SetColorScheme { dark } => {
@@ -92,7 +101,9 @@ impl EngineManager {
             HostMsg::MouseMove { tab_id, x, y, mods, leave } => {
                 if let Some(t) = self.tabs.get(&tab_id) {
                     let ev = mouse_event(x, y, mods, t.held_buttons);
-                    t.host.send_mouse_move_event(Some(&ev), i32::from(leave));
+                    with_synthetic_current_event(|| {
+                        t.host.send_mouse_move_event(Some(&ev), i32::from(leave));
+                    });
                 }
             }
             HostMsg::MouseButton { tab_id, x, y, button, up, clicks, mods } => {
@@ -131,14 +142,18 @@ impl EngineManager {
                         t.prompts.menu_suppressed.store(false, Ordering::Release);
                     }
                     let ev = mouse_event(x, y, mods, t.held_buttons);
-                    t.host.send_mouse_click_event(Some(&ev), btn, i32::from(up), clicks as i32);
+                    with_synthetic_current_event(|| {
+                        t.host.send_mouse_click_event(Some(&ev), btn, i32::from(up), clicks as i32);
+                    });
                 }
             }
             HostMsg::Wheel { tab_id, x, y, dx, dy, mods } => {
                 if let Some(t) = self.tabs.get(&tab_id) {
                     let ev = mouse_event(x, y, mods, t.held_buttons);
                     let (dx, dy) = crate::handlers::wheel_delta(dx, dy);
-                    t.host.send_mouse_wheel_event(Some(&ev), dx.round() as i32, dy.round() as i32);
+                    with_synthetic_current_event(|| {
+                        t.host.send_mouse_wheel_event(Some(&ev), dx.round() as i32, dy.round() as i32);
+                    });
                 }
             }
             HostMsg::Key { tab_id, down, text, named, mods } => {
@@ -223,9 +238,25 @@ impl EngineManager {
                 }
             }
             #[cfg(target_os = "macos")]
-            HostMsg::FrameRead { tab_id, accepted, .. } => {
-                if accepted && self.tabs.contains_key(&tab_id) {
-                    crate::handlers::note_macos_tab_accepted_frame(tab_id);
+            HostMsg::FrameRead { tab_id, pool, frame_id, accepted } => {
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    if accepted {
+                        crate::handlers::note_macos_tab_accepted_frame(tab_id);
+                    }
+                    if pool != 0 {
+                        let awake_scale = t.render_mode.is_awake().then(|| {
+                            t.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale
+                        });
+                        crate::mac_popup::on_frame_read(
+                            tab_id,
+                            &t.browser,
+                            &t.frames,
+                            &self.mach_port,
+                            pool,
+                            frame_id,
+                            awake_scale,
+                        );
+                    }
                 }
             }
             #[cfg(target_os = "linux")]

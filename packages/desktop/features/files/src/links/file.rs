@@ -105,6 +105,39 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
     ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
 }
 
+/// Expands `rel_dir` (and its ancestor folders; `""` opens the workspace root) in the side-panel
+/// file tree without stealing focus, resetting any active filter and fetching unlisted folders on
+/// live servers.
+pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_dir: &str, tx: &mut Tx) {
+    ops::ensure_workspace_files(host, sid);
+    let is_live = host.is_live();
+    let norm = data::normalize_path(rel_dir);
+    let mut to_fetch = Vec::new();
+    {
+        let pane = host.files_mut();
+        pane.filter = rune::TextEdit::new("");
+        let ws = pane.sessions.entry(sid.to_owned()).or_default();
+        ws.highlighted_filter_path = None;
+        ws.narrow = ws.narrow.step(crate::narrow::NarrowFilesEvent::AllFiles);
+        if !norm.is_empty() {
+            let parts: Vec<&str> = norm.split('/').collect();
+            for i in 0..parts.len() {
+                let prefix = parts[..=i].join("/");
+                ws.expanded_dirs.insert(prefix.clone());
+                if is_live && !ws.listed_dirs.contains(&prefix) {
+                    to_fetch.push(prefix);
+                }
+            }
+        }
+        ws.rebuild_tree();
+    }
+    if !to_fetch.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
+        ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, to_fetch, false, 0);
+    }
+    host.open_side_tab(sid, data::OPEN_TAB_KEY, true, false, false, tx);
+    host.set_file_filter("", false);
+}
+
 /// A workspace read returns 404 when a directory symlink leads outside the physical root.
 /// Only retry a clicked link, as an outside file, never a background or plugin document read.
 fn outside_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {

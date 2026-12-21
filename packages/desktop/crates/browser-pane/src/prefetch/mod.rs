@@ -349,5 +349,5 @@ fn set(shared: &Mutex<SharedEngine>, waker: Option<&Waker>, next: EngineStatus) 
 }
 
 pub(super) fn log(line: &str) {
-    eprintln!("{line}");
+    std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{line}\n")).ok();
 }

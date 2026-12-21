@@ -1,17 +1,77 @@
 //! Desktop host adapter for `opencode-feature-annotations::quote` (`features/annotations`).
+//!
+//! `QUOTE` and lightweight types/predicates stay eagerly registered in `main.wasm` (`QUOTE_MORE`
+//! initializes on demand via `get_or_default`); `dyn QuoteHost` coercion, toolbar/editor views,
+//! and quote cards sit behind `#[rune::split("annotations")]` via [`split`] and
+//! `crate::line_comments::split`.
 
-pub use opencode_feature_annotations::quote::*;
+#![deny(unsafe_code)]
 
+pub(crate) mod split;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod card_stories;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 
+pub use opencode_feature_annotations::quote::{
+    OUTLINE_QUOTE, QuoteHost, SelectionUpdate, comment, file_source, machine, quote_text,
+};
+
+pub mod cards {
+    pub use opencode_feature_annotations::quote::cards::chip_key;
+
+    use rune::El;
+    use session_view::palette::Pal;
+
+    use crate::App;
+
+    pub fn chips(s: &App, p: &Pal) -> Vec<El> { super::split::chips(s, p) }
+}
+
+pub mod editor {
+    use rune::{Mods, Tx};
+
+    use crate::App;
+
+    pub fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool { super::split::editor_modifiers(s, mods, tx) }
+}
+
+use opencode_feature_annotations::quote::{FollowUp, Quotes, SendResult};
 use opencode_kit::client::Server;
-use rune::Tx;
+use rune::{SelectionChange, TextMark, Tx};
 use rune_knobs::Knobs;
+use serde_json::Value;
 
 use crate::{App, Route, Source};
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub fn add(s: &mut App, comment: bool, tx: &mut Tx) { split::add(s, comment, tx); }
+pub fn can_quote(s: &App, selected: &str) -> bool { split::can_quote(s, selected) }
+pub fn can_quote_active_markdown(s: &App) -> bool { split::can_quote_active_markdown(s) }
+pub fn dismiss(s: &mut App, tx: &mut Tx) -> bool { split::dismiss(s, tx) }
+pub fn markdown_selection_changed(s: &mut App, sid: &str, path: &str, scroll_key: &str, up: SelectionUpdate<'_>, tx: &mut Tx) {
+    split::markdown_selection_changed(s, sid, path, scroll_key, up, tx);
+}
+pub fn marks(s: &App) -> Vec<TextMark> { split::marks(s) }
+pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool { split::poll(s, now, tx) }
+pub fn quote_active_markdown(s: &mut App, tx: &mut Tx) -> bool { split::quote_active_markdown(s, tx) }
+pub fn quote_selected(s: &mut App, selected: &str, tx: &mut Tx) { split::quote_selected(s, selected, tx); }
+pub fn quote_selected_from(s: &mut App, selected: &str, src: Value, comment: bool, anchor: Option<comment::Anchor>, tx: &mut Tx) {
+    split::quote_selected_from(s, selected, src, comment, anchor, tx);
+}
+pub fn selected_in(s: &App, message: &str) -> Option<String> { split::selected_in(s, message) }
+pub fn selection_changed(s: &mut App, change: &SelectionChange, tx: &mut Tx) { split::selection_changed(s, change, tx); }
+pub fn send_result(s: &mut App, id: &str, result: SendResult) { split::send_result(s, id, result); }
+pub fn typed(s: &mut App, tx: &mut Tx) { split::typed(s, tx); }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn quote_session_untracked(s: &App) -> Option<&str> {
+    let Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else { return None };
+    let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
+    let shell = s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU).is_some_and(|m| m.shell());
+    let settings = s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open());
+    (!child && !shell && !settings).then_some(id.as_str())
+}
 
 pub(crate) static QUOTE: opencode_kernel::Slot<Quotes> = opencode_kernel::Slot::new();
 
@@ -104,30 +164,8 @@ impl QuoteHost for App {
     }
 
     fn markdown_quote_visible(&self, session: &str, path: &str) -> bool {
-        if self.active_session_id() != Some(session) || !crate::files::markdown::is_markdown(path) { return false; }
-        let Some(ws) = self.kernel.slots.get(&crate::files::FILES).sessions.get(session) else { return false };
-        if !crate::files::markdown::shows_rendered(ws, path) { return false; }
-        let matches = |key: &str| key.strip_prefix("file://") == Some(path)
-            || key.strip_prefix("file:").and_then(crate::files::data::file_tab_path).as_deref() == Some(path);
-        let Some(st) = self.kernel.slots.get(&crate::panels::SIDE).sessions.get(self.panel_root(session)) else { return false };
-        let tabs = &st.tab_state.tabs;
-        if self.narrow() {
-            if !self.narrow_view().starts_with("file") || ws.narrow == crate::files::narrow::NarrowFiles::Browse { return false; }
-            let is_file = |k: &str| k.starts_with("file:") && k != crate::files::data::OPEN_TAB_KEY;
-            return tabs.active.as_deref().filter(|k| is_file(k) && tabs.all.iter().any(|t| t == k))
-                .or_else(|| tabs.all.iter().map(String::as_str).find(|k| is_file(k)))
-                .is_some_and(matches);
-        }
-        let pane_matches = |pane: crate::panels::SessionPane| {
-            crate::panels::tabs::session_pane_tab(tabs, pane)
-                .filter(|k| tabs.all.iter().any(|t| t == k))
-                .or_else(|| (pane != crate::panels::SessionPane::Side).then(|| tabs.all.iter().map(String::as_str).find(|k| crate::panels::tabs::session_tab_pane(tabs, k) == pane))?)
-                .is_some_and(matches)
-        };
-        let in_side = (self.side_open() || self.fixture_run.stage.is_some())
-            && (pane_matches(crate::panels::SessionPane::Side) || pane_matches(crate::panels::SessionPane::Split)
-                || self.active_file_tab().is_some_and(|(s, p)| s == session && p.as_deref() == Some(path)));
-        in_side || (self.bottom_open() && pane_matches(crate::panels::SessionPane::Bottom))
+        self.active_session_id() == Some(session)
+            && crate::files::split::ready_module(self).is_some_and(|m| (m.markdown_quote_visible)(self, session, path))
     }
 
     fn quote_session_busy(&self) -> bool {
@@ -142,8 +180,10 @@ impl QuoteHost for App {
     }
 
     fn can_send_quote(&self) -> bool {
-        matches!(*self.route, Route::Session { .. })
-            && self.composer_ext.attach.uploads.is_empty()
+        let Route::Session { id, .. } = &*self.route else { return false };
+        let active_server = crate::servers::runtime::active(self);
+        !self.composer_ext.attach.has_pending_uploads_for(active_server, Some(id.as_str()))
+            && !self.composer_ext.attach.has_pending_reads_for(active_server, Some(id.as_str()))
             && self.opening.is_none()
     }
 
@@ -195,7 +235,7 @@ impl QuoteHost for App {
     }
 
     fn active_line_comment_card(&self) -> Option<u64> {
-        self.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).active_card
+        self.active_line_comment_card_key()
     }
 
     fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {
@@ -213,4 +253,31 @@ impl QuoteHost for App {
         }
         let _ = (origin, href, tx);
     }
+}
+
+pub(crate) fn markdown_quote_visible_impl(s: &App, session: &str, path: &str) -> bool {
+    if !crate::files::markdown::is_markdown(path) { return false; }
+    let Some(ws) = s.kernel.slots.get(&crate::files::FILES).sessions.get(session) else { return false };
+    if !crate::files::markdown::shows_rendered(ws, path) { return false; }
+    let matches = |key: &str| key.strip_prefix("file://") == Some(path)
+        || key.strip_prefix("file:").and_then(crate::files::data::file_tab_path).as_deref() == Some(path);
+    let Some(st) = s.kernel.slots.get(&crate::panels::SIDE).sessions.get(s.panel_root(session)) else { return false };
+    let tabs = &st.tab_state.tabs;
+    if s.narrow() {
+        if !s.narrow_view().starts_with("file") || ws.narrow == crate::files::narrow::NarrowFiles::Browse { return false; }
+        let is_file = |k: &str| k.starts_with("file:") && k != crate::files::data::OPEN_TAB_KEY;
+        return tabs.active.as_deref().filter(|k| is_file(k) && tabs.all.iter().any(|t| t == k))
+            .or_else(|| tabs.all.iter().map(String::as_str).find(|k| is_file(k)))
+            .is_some_and(matches);
+    }
+    let pane_matches = |pane: crate::panels::SessionPane| {
+        crate::panels::tabs::session_pane_tab(tabs, pane)
+            .filter(|k| tabs.all.iter().any(|t| t == k))
+            .or_else(|| (pane != crate::panels::SessionPane::Side).then(|| tabs.all.iter().map(String::as_str).find(|k| crate::panels::tabs::session_tab_pane(tabs, k) == pane))?)
+            .is_some_and(matches)
+    };
+    let in_side = (s.side_open() || s.fixture_run.stage.is_some())
+        && (pane_matches(crate::panels::SessionPane::Side) || pane_matches(crate::panels::SessionPane::Split)
+            || s.active_file_tab().is_some_and(|(sid, p)| sid == session && p.as_deref() == Some(path)));
+    in_side || (s.bottom_open() && pane_matches(crate::panels::SessionPane::Bottom))
 }

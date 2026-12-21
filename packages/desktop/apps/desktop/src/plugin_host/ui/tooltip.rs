@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, El, Side, Spring, Tracked, Transition, Tx, col, el};
 use rune_psychoscript::NodeArgs;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -197,9 +198,14 @@ thread_local! {
     static SURFACE_CTX: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
 }
 
+/// Borrows the currently rendering plugin surface key, or `""` outside a render, without cloning.
+pub(crate) fn with_current_surface<R>(f: impl FnOnce(&str) -> R) -> R {
+    SURFACE_CTX.with_borrow(|ctx| f(ctx.as_ref().map_or("", |(s, _)| s.as_str())))
+}
+
 /// Returns the currently rendering plugin surface key, or an empty string outside a render.
 pub(crate) fn current_surface() -> String {
-    SURFACE_CTX.with_borrow(|ctx| ctx.as_ref().map_or_else(String::new, |(s, _)| s.clone()))
+    with_current_surface(str::to_owned)
 }
 
 /// Scopes deterministic anchor keys for `ui.tooltip` calls within one surface render.
@@ -390,6 +396,10 @@ fn forced_key(state: &TooltipState) -> Option<String> {
 
 /// Hides any open rich plugin tooltip on Escape without consuming the key for layers below.
 pub(crate) fn on_key(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    crate::plugin_host::runtime::engine::ready(app).is_some_and(|e| (e.tooltip_on_key)(app, ev, tx))
+}
+
+pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != rune::Key::Escape || matches!(app.kernel.slots.untracked(&TOOLTIP).state, TooltipState::Closed) {
         return false;
     }
@@ -427,6 +437,10 @@ pub(crate) fn clear_plugin(app: &mut App, id: &str) {
 /// auto-clears stale `Forced` tooltips on route change, and schedules a follow-up frame when
 /// a `virtual_rows` row deposited tooltip content after `overlay()` ran.
 pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    crate::plugin_host::runtime::engine::ready(app).is_some_and(|e| (e.tooltip_poll)(app, tx))
+}
+
+pub(in crate::plugin_host) fn poll_impl(app: &mut App, tx: &mut Tx) -> bool {
     let route_ver = Tracked::version(&app.route);
     let (has_deferred, needs_redraw, route_changed) = {
         let rt = app.kernel.slots.untracked(&TOOLTIP);
@@ -502,39 +516,47 @@ pub(crate) fn slot_version_any(app: &App, prefixes: &[&str]) -> u64 {
 
 /// Renders the active rich plugin tooltip card in the `PLUGIN_TOP` overlay layer.
 pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.tooltip_overlay)(app, p))
+}
+
+pub(in crate::plugin_host) fn overlay_impl(app: &App, p: &Pal) -> Vec<El> {
     let rt = app.kernel.slots.get(&TOOLTIP);
-    let Some(desired_key) = rt.state.key().map(str::to_owned) else {
+    let Some(desired_key) = rt.state.key() else {
         if rt.deferred.borrow().is_empty() {
             rt.pending.borrow_mut().clear();
         }
         return Vec::new();
     };
-    let memo_id = format!("plugin-tooltip-overlay-{desired_key}");
     let hash_ver = |seq: u64| {
         let mut h = std::hash::DefaultHasher::new();
-        (&desired_key, rt.state.generation(), seq, p.theme, p.generation, p.dark).hash(&mut h);
+        (desired_key, rt.state.generation(), seq, p.theme, p.generation, p.dark).hash(&mut h);
         h.finish()
     };
-    if let Some(pending) = rt.pending.borrow_mut().remove(&desired_key) {
+    if let Some(pending) = rt.pending.borrow_mut().remove(desired_key) {
         // Consumed in the same frame it was deposited: no follow-up redraw needed.
         rt.redraw_for_pending.set(false);
         if matches!(rt.state, TooltipState::Opening { .. }) {
-            rt.deferred.borrow_mut().push(TooltipEvent::Drawn { key: desired_key.clone() });
+            rt.deferred.borrow_mut().push(TooltipEvent::Drawn { key: desired_key.to_owned() });
         }
         let ver = hash_ver(rt.deposit_seq.get());
-        return vec![rune::memo::memo_with_hash(memo_id, ver, move || build_card(p, pending))];
+        let card = with_prefixed_key("plugin-tooltip-overlay-", desired_key, |k| {
+            rune::memo::memo_with_hash(k, ver, move || build_card(p, pending))
+        });
+        return vec![card];
     }
     if matches!(rt.state, TooltipState::Shown { .. }) {
         let ver = hash_ver(rt.deposit_seq.get());
         let missed = Cell::new(false);
-        let card = rune::memo::memo_with_hash(memo_id, ver, || {
-            missed.set(true);
-            el()
+        let card = with_prefixed_key("plugin-tooltip-overlay-", desired_key, |k| {
+            rune::memo::memo_with_hash(k, ver, || {
+                missed.set(true);
+                el()
+            })
         });
         if missed.get() {
             // Overlay memo missed (e.g. zoom/scale/locale changed without a fresh deposit).
             // Transition back to `Opening` so ONLY the owning surface rebuilds and re-deposits.
-            rt.deferred.borrow_mut().push(TooltipEvent::MemoMissed { key: desired_key });
+            rt.deferred.borrow_mut().push(TooltipEvent::MemoMissed { key: desired_key.to_owned() });
             rt.redraw_for_pending.set(true);
             return Vec::new();
         }
@@ -545,8 +567,7 @@ pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
 
 fn build_card(p: &Pal, tip: PendingTooltip) -> El {
     let (px, py) = opencode_ui::tooltip::COMPACT_PADDING;
-    col()
-        .key(format!("plugin-tooltip-{}", tip.anchor))
+    with_prefixed_key("plugin-tooltip-", &tip.anchor, |k| col().key(k))
         .role("tooltip")
         .px(px + 2.0)
         .py(py + 2.0)

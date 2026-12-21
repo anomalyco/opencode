@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Queue, Schedule, Schema, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { eq, sql } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
@@ -17,6 +17,8 @@ import { Instance } from "@opencode/core/instance/service"
 import { KVTable } from "@opencode/core/kv/sql"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { filesystem } from "@opencode/util/effect/app-node-platform"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
@@ -61,6 +63,8 @@ const toggleDirectory = "/toggle"
 const missingDirectory = "/missing"
 
 const wakes: Session.ID[] = []
+/** Sessions whose doorbell was rung, rather than only poked. */
+const rings: Session.ID[] = []
 /** Runs inside the next wake, which happens while an automation is running. */
 let duringWake: Effect.Effect<void> = Effect.void
 const execution = Layer.succeed(
@@ -71,6 +75,14 @@ const execution = Layer.succeed(
     resume: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     wake: (sessionID) =>
+      Effect.suspend(() => {
+        rings.push(sessionID)
+        wakes.push(sessionID)
+        const effect = duringWake
+        duringWake = Effect.void
+        return effect
+      }),
+    poke: (sessionID) =>
       Effect.suspend(() => {
         wakes.push(sessionID)
         const effect = duringWake
@@ -111,7 +123,9 @@ const toggled = Layer.succeed(
     changes: () => Stream.empty,
   }),
 )
-const folders = { missingNow: false }
+const virtualDirectories = new Set([enabledDirectory, disabledDirectory, toggleDirectory, missingDirectory])
+const remoteDisabledWorkspace = Workspace.ID.make("wrk_remote_disabled")
+const folders = { missingNow: false, missingLookups: 0, privateOnlyMissing: false, remoteLookups: 0 }
 const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, messageIDs: [] as SessionMessage.ID[] }
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
 let availableModels: Model.Info[] = []
@@ -225,11 +239,13 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* makeLocationServiceMap(
+      const map = yield* makeLocationServiceMap(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
-          if (ref.directory === missingDirectory && folders.missingNow) {
+          if (ref.workspaceID === remoteDisabledWorkspace) folders.remoteLookups++
+          if (ref.directory === missingDirectory && ref.workspaceID === undefined && folders.missingNow) {
+            folders.missingLookups++
             return Layer.effectDiscard(
               Effect.fail(
                 new FileSystem.DirectoryNotFoundError({ directory: ref.directory, cause: new Error("missing") }),
@@ -257,11 +273,13 @@ const locations = makeGlobalNode({
                       App.node.replace(Layer.succeed(App.Service, app)),
                       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
                       Config.node.replace(
-                        ref.directory === enabledDirectory || ref.directory === missingDirectory
-                          ? enabled
-                          : ref.directory === toggleDirectory
-                            ? toggled
-                            : disabled,
+                        ref.workspaceID === remoteDisabledWorkspace
+                          ? disabled
+                          : ref.directory === enabledDirectory || ref.directory === missingDirectory
+                            ? enabled
+                            : ref.directory === toggleDirectory
+                              ? toggled
+                              : disabled,
                       ),
                       Environment.node.replace(
                         ref.workspaceID
@@ -301,6 +319,13 @@ const locations = makeGlobalNode({
           ).pipe(Layer.fresh) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
         },
       )
+      return {
+        ...map,
+        has: (ref) =>
+          folders.privateOnlyMissing && ref.directory === missingDirectory && ref.workspaceID === undefined
+            ? Effect.succeed(true)
+            : map.has(ref),
+      }
     }),
   ),
   deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
@@ -322,6 +347,24 @@ const automationLayer = AppNodeBuilder.build(
     SessionExecution.node.replace(execution),
     LocationServiceMap.node.replace(locations),
     // Virtual directories have nothing to check on disk.
+    FSUtil.node.replace(
+      makeGlobalNode({
+        service: FSUtil.Service,
+        layer: Layer.effect(
+          FSUtil.Service,
+          Effect.map(FSUtil.Service, (real) =>
+            FSUtil.Service.of({
+              ...real,
+              isDir: (target) =>
+                virtualDirectories.has(target)
+                  ? Effect.sync(() => target !== missingDirectory || !folders.missingNow)
+                  : real.isDir(target),
+            }),
+          ),
+        ).pipe(Layer.provide(FSUtil.layer)),
+        deps: [filesystem],
+      }),
+    ),
     Environments.node.replace(
       Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
     ),
@@ -348,10 +391,14 @@ const setup = (directory = enabledDirectory) =>
   Effect.gen(function* () {
     yield* insertSession(sessionID, directory)
     wakes.length = 0
+    rings.length = 0
     duringWake = Effect.void
     toggle.on = false
     toggle.reads = 0
     folders.missingNow = false
+    folders.missingLookups = 0
+    folders.privateOnlyMissing = false
+    folders.remoteLookups = 0
     slack.replies = 0
     slack.reads = 0
     slack.messageIDs = []
@@ -571,6 +618,27 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("rejects tool updates to a kept action after the session switched agents", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const automation = yield* automations.create(
+        { sessionID, name: "code", trigger: every("1 minute"), action: code("return") },
+        invocation,
+      )
+      yield* sessions.switchAgent({ sessionID, agent: Agent.ID.make("helper") })
+      expect(
+        yield* Effect.flip(automations.update({ id: automation.id, state: { step: 1 } }, invocation)),
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: "Use the session's current agent for the automation",
+      })
+      expect(yield* automations.update({ id: automation.id, state: { step: 1 } })).toMatchObject({
+        state: { step: 1 },
+      })
+    }),
+  )
+
   it.effect("sends a prompt to another existing Session", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
@@ -608,6 +676,10 @@ describe("Automation", () => {
           }),
         ),
       ).toMatchObject({ reason: `Session ${otherID} is in another project` })
+      // An unchanged prompt still validates its target.
+      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "nudge again" }))).toMatchObject({
+        reason: `Session ${otherID} is in another project`,
+      })
 
       // A target that moves away after creation pauses the automation rather than prompting outside the project.
       const reason = `Target session ${otherID} moved to another project`
@@ -666,6 +738,37 @@ describe("Automation", () => {
       expect(yield* automations.get(automation.id)).toMatchObject({
         runCount: 2,
         lastOutput: `Started subagent ${children[1]}`,
+      })
+    }),
+  )
+
+  it.effect("validates a retained subagent prompt without asking for its permission again", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const helper = Agent.ID.make("helper")
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+      })
+      const map = yield* LocationServiceMap.Service
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) })
+
+      // A new ask rule does not prompt again for the unchanged subagent target.
+      agentRules = [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "subagent", resource: helper, effect: "ask" },
+      ]
+      yield* map.invalidate(ref)
+      expect(yield* automations.update({ id: automation.id, name: "renamed" })).toMatchObject({ name: "renamed" })
+
+      // The subagent is still validated.
+      helperGone = true
+      yield* map.invalidate(ref)
+      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "still checking" }))).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: `Unknown subagent: ${helper}`,
       })
     }),
   )
@@ -1809,6 +1912,69 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("lists and inspects automations for a missing directory without booting its location", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      folders.missingNow = true
+      const map = yield* LocationServiceMap.Service
+      yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) }))
+      folders.missingLookups = 0
+
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not boot the missing default location when only a private instance is cached", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) })
+      const map = yield* LocationServiceMap.Service
+      folders.missingNow = true
+      yield* map.invalidate(ref)
+      folders.privateOnlyMissing = true
+      folders.missingLookups = 0
+
+      expect(yield* map.has(ref)).toBe(true)
+      expect(Option.isNone(yield* Effect.scoped(map.contextEffectOption(ref)))).toBe(true)
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not skip visibility lookup for a remote workspace session whose path is absent on the host", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      folders.missingNow = true
+      const remote = yield* sessions.create({
+        location: {
+          directory: AbsolutePath.make(missingDirectory),
+          workspaceID: remoteDisabledWorkspace,
+        },
+      })
+      expect(yield* Effect.flip(automations.list({ sessionID: remote.id }))).toMatchObject({
+        _tag: "Automation.DisabledError",
+      })
+      expect(folders.remoteLookups).toBeGreaterThan(0)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
   it.effect("run sleeps until the next automation is due", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
@@ -2681,6 +2847,30 @@ describe("Automation", () => {
       }),
     )
 
+    it.effect("rewakes a recorded child on restart without ringing over a user stop", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const automation = yield* automations.create({
+          sessionID,
+          name: "checks",
+          trigger: every("1 minute"),
+          action: code(`return { done: true, send: { prompt: "Check", to: { subagent: "helper" } } }`),
+        })
+        yield* tick(automations)
+        const child = Session.ID.make(`ses_${automation.id}_1`)
+        expect(wakes).toEqual([child])
+        wakes.length = 0
+        rings.length = 0
+        // Admission already rang the durable doorbell; a user stop since silenced it. The restart only pokes, so
+        // the silenced doorbell keeps the child stopped.
+        const fiber = yield* Effect.forkChild(automations.run)
+        yield* Effect.yieldNow
+        expect(wakes).toContain(child)
+        expect(rings).toEqual([])
+        yield* Fiber.interrupt(fiber)
+      }),
+    )
+
     it.effect("does not use an inbox ID to override changed authority when retrying an admitted child prompt", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
@@ -2740,6 +2930,83 @@ describe("Automation", () => {
         expect(wakes).toEqual([child])
         expect((yield* sessions.list({ parentID: sessionID })).data.map((item) => item.id)).toEqual([child])
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, status: "done" })
+      }),
+    )
+
+    it.effect("authorizes changed actions and triggers, not updates that keep them", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: "*.env.example", effect: "allow" },
+        ]
+        const read = code(`const file = Bun.file("generated.png"); return { state: { size: file.size } }`, {
+          kind: "png",
+        })
+        const { asked, answerLoop } = yield* answerAsks
+        const automation = yield* automations.create(
+          { sessionID, name: "png", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        expect(asked.map((request) => request.action)).toEqual(["read"])
+        expect(asked[0]).toMatchObject({ resources: ["*", "*.env", "*.env.*"] })
+
+        // State, name and limits do not change the approved definition, so nobody is asked again.
+        const updated = yield* automations
+          .update({
+            id: automation.id,
+            state: { step: 1 },
+            name: "png renamed",
+            timeout: "1 minute",
+            expires: "in 2 days",
+          })
+          .pipe(Effect.provideService(Permission.Unattended, []))
+        expect(updated).toMatchObject({
+          name: "png renamed",
+          state: { step: 1 },
+          timeout: "1 minute",
+        })
+        expect(updated.expires).toBeDefined()
+        expect(updated.action).toEqual(automation.action)
+        expect(updated.trigger).toStrictEqual(automation.trigger)
+
+        // Resubmitting the same action and trigger with changed metadata also needs no reapproval.
+        const resubmitted = yield* automations.update(
+          {
+            id: automation.id,
+            name: "png again",
+            trigger: { ...every("1 minute"), tz: undefined },
+            action: read,
+            state: { step: 2 },
+          },
+          invocation,
+        )
+        expect(asked).toHaveLength(1)
+        expect(resubmitted.name).toBe("png again")
+        expect(resubmitted.state).toEqual({ step: 2 })
+        expect(resubmitted.trigger).toStrictEqual(automation.trigger)
+        expect(iso(resubmitted.nextDueAt)).toBe(iso(automation.nextDueAt))
+
+        // Changing the action still authorizes it, as create did.
+        const next = code(`const file = Bun.file("generated.png"); return { state: { size: file.size, step: 3 } }`, {
+          kind: "png",
+        })
+        yield* automations.update({ id: automation.id, action: next }, invocation)
+        expect(asked).toHaveLength(2)
+        expect(asked[1]?.action).toBe("read")
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          name: "png again",
+          action: { type: "code", code: next.code },
+          state: { step: 2 },
+        })
+
+        // Changing only the trigger still authorizes the definition again.
+        yield* automations.update({ id: automation.id, trigger: every("2 minutes") }, invocation)
+        expect(asked).toHaveLength(3)
+        expect(asked[2]?.action).toBe("read")
+        yield* Fiber.interrupt(answerLoop)
       }),
     )
 

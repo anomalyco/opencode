@@ -1,16 +1,189 @@
 //! Per-server liveness predicate and candidate-collection helpers for `memory_reclaim`.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 
 use opencode_kit::model::SessionInfo;
-use rustc_hash::{FxHashMap, FxHasher};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use super::maintenance::SweepMode;
 use crate::{App, Route, files, windows};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HoldsCoverage {
+    Base,
+    Dirs,
+    Hashes,
+    DirsAndHashes,
+}
+
+impl HoldsCoverage {
+    pub(super) const fn from_flags(need_review_dirs: bool, push_hashes: bool) -> Self {
+        match (need_review_dirs, push_hashes) {
+            (false, false) => Self::Base,
+            (true, false) => Self::Dirs,
+            (false, true) => Self::Hashes,
+            (true, true) => Self::DirsAndHashes,
+        }
+    }
+
+    const fn satisfies(self, required: Self) -> bool {
+        matches!(
+            (self, required),
+            (Self::DirsAndHashes, _)
+                | (_, Self::Base)
+                | (Self::Dirs, Self::Dirs)
+                | (Self::Hashes, Self::Hashes)
+        )
+    }
+
+    const fn without_hashes(self) -> Self {
+        match self {
+            Self::Base | Self::Hashes => Self::Base,
+            Self::Dirs | Self::DirsAndHashes => Self::Dirs,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct HoldsKey {
+    pub(super) tracked_epoch: (u64, u64),
+    pub(super) checkout_ver: u64,
+    parked_wake_seq: u64,
+    sessions: (u64, u64),
+    tabs: (u64, u64),
+    route: (u64, u64),
+    opening: (u64, u64),
+    running: (u64, u64),
+    transcripts: (u64, u64),
+    other_scoped: Vec<(ServerKey, String)>,
+    other_shown: Vec<(ServerKey, Vec<String>)>,
+}
+
+#[derive(Default)]
+pub(super) enum HoldsStamp {
+    #[default]
+    Stale,
+    Valid { key: HoldsKey, coverage: HoldsCoverage },
+}
+
+impl HoldsStamp {
+    pub(super) fn matches(&self, cur: &HoldsKey, required: HoldsCoverage) -> bool {
+        matches!(self, Self::Valid { key, coverage } if key == cur && coverage.satisfies(required))
+    }
+
+    pub(super) fn drop_hashes(&mut self) {
+        if let Self::Valid { coverage, .. } = self {
+            *coverage = coverage.without_hashes();
+        }
+    }
+
+    /// Advances only the thread-local tracked mutation epoch after synchronous non-hold-adding
+    /// prune steps (such as `turn_diffs.retain` or `UserRetainState`), keeping `global_epoch` and
+    /// every hold-affecting field version strict so any concurrent write or mutation invalidates.
+    pub(super) fn advance_local_epoch_after_prune(&mut self, s: &App, epoch_before: (u64, u64)) {
+        let Self::Valid { key, .. } = self else { return };
+        let epoch_after = rune::tracked::current_mutation_epoch();
+        if epoch_after != epoch_before
+            && epoch_after.1 == key.tracked_epoch.1
+            && key.tracked_epoch == epoch_before
+            && s.checkout.version() == key.checkout_ver
+            && cell_ver(&s.sessions) == key.sessions
+            && cell_ver(&s.tabs) == key.tabs
+            && cell_ver(&s.route) == key.route
+            && cell_ver(&s.opening) == key.opening
+            && cell_ver(&s.running) == key.running
+            && cell_ver(&s.transcripts) == key.transcripts
+        {
+            key.tracked_epoch.0 = epoch_after.0;
+        }
+    }
+}
+
+#[inline]
+fn cell_ver<T>(cell: &Tracked<T>) -> (u64, u64) {
+    (Tracked::id(cell), Tracked::version(cell))
+}
+
+pub(super) fn capture_holds_key(s: &App, win_id: &str, keys: &[ServerKey]) -> HoldsKey {
+    let other_scoped = windows::other_windows_all_shown_scoped(win_id);
+    let mut other_shown = Vec::new();
+    for key in keys {
+        let shown = windows::other_windows_shown(win_id, key);
+        if !shown.is_empty() {
+            other_shown.push((key.clone(), shown));
+        }
+    }
+    HoldsKey {
+        tracked_epoch: rune::tracked::current_mutation_epoch(),
+        checkout_ver: s.checkout.version(),
+        parked_wake_seq: crate::tick::parked_wake_seq(s),
+        sessions: cell_ver(&s.sessions),
+        tabs: cell_ver(&s.tabs),
+        route: cell_ver(&s.route),
+        opening: cell_ver(&s.opening),
+        running: cell_ver(&s.running),
+        transcripts: cell_ver(&s.transcripts),
+        other_scoped,
+        other_shown,
+    }
+}
+
+#[inline]
+fn hash_str(s: &str) -> u64 {
+    let mut h = FxHasher::default();
+    h.write(s.as_bytes());
+    h.finish()
+}
+
+/// Reusable hash-indexed `session_id -> row index` scratch buffer shared across servers within a
+/// sweep so [`ServerKeep::parent_of`] avoids allocating and dropping a fresh map per
+/// catalog-missing server. Stores `(FxHash(id), index)` with exact `&str` verification on lookup
+/// and an overflow list for hash collisions, keeping entries lifetime-free (`16 B` vs `32 B` for
+/// `(&str, Option<&str>)`) with zero string cloning or `Arc` refcount churn.
+#[derive(Default)]
+pub(super) struct ParentScratch {
+    index: FxHashMap<u64, usize>,
+    overflow: Vec<usize>,
+}
+
+impl ParentScratch {
+    fn populate(&mut self, sessions: &[SessionInfo]) {
+        self.index.clear();
+        self.overflow.clear();
+        self.index.reserve(sessions.len());
+        for (i, sess) in sessions.iter().enumerate() {
+            let id = sess.id.as_str();
+            let h = hash_str(id);
+            if let Some(&first) = self.index.get(&h) {
+                if sessions[first].id.as_str() == id
+                    || self.overflow.iter().any(|&ov| sessions[ov].id.as_str() == id)
+                {
+                    continue;
+                }
+                self.overflow.push(i);
+            } else {
+                self.index.insert(h, i);
+            }
+        }
+    }
+
+    #[inline]
+    fn parent_of<'a>(&self, sessions: &'a [SessionInfo], id: &str) -> Option<&'a str> {
+        let &first = self.index.get(&hash_str(id))?;
+        if sessions[first].id.as_str() == id {
+            return sessions[first].parent.as_deref();
+        }
+        self.overflow
+            .iter()
+            .copied()
+            .find(|&ov| sessions[ov].id.as_str() == id)
+            .and_then(|ov| sessions[ov].parent.as_deref())
+    }
+}
 
 /// Borrowed per-server liveness predicate that avoids rebuilding `Catalog` or cloning
 /// unreferenced subagent session IDs during periodic 30 s sweeps.
@@ -19,23 +192,25 @@ use crate::{App, Route, files, windows};
 /// tab UI, files, and review state so switching stays fast; background transcript hibernation and
 /// packing are owned separately by `tab_hibernate.rs`).
 pub(super) struct ServerKeep<'a> {
-    shown: HashSet<&'a str>,
+    srv: &'a ServerKey,
+    shown: FxHashSet<&'a str>,
     starts: &'a crate::new_session::Starts,
     sessions_tracked: &'a Tracked<Vec<SessionInfo>>,
     sessions: &'a [SessionInfo],
     catalog: Option<&'a crate::session_catalog::Catalog>,
     lineage: (u64, u64),
-    parents: OnceCell<HashMap<&'a str, Option<&'a str>>>,
+    parents: &'a RefCell<ParentScratch>,
+    parents_ready: OnceCell<()>,
 }
 
 impl<'a> ServerKeep<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        srv: &ServerKey, tabs: &'a [crate::tabs::Tab], route: &'a Route,
+        srv: &'a ServerKey, tabs: &'a [crate::tabs::Tab], route: &'a Route,
         opening: Option<&'a crate::session_pages::Opening>, running: &'a HashSet<String>,
         other_shown: &'a [String], starts: &'a crate::new_session::Starts,
         sessions_tracked: &'a Tracked<Vec<SessionInfo>>, catalog: Option<&'a crate::session_catalog::Catalog>,
-        lineage: (u64, u64),
+        lineage: (u64, u64), parents: &'a RefCell<ParentScratch>,
     ) -> Self {
         let same = |k: &ServerKey| crate::servers::runtime::same_peer_key(k, srv);
         let route_id = match route { Route::Session { server, id } if same(server) => Some(id.as_str()), _ => None };
@@ -45,7 +220,10 @@ impl<'a> ServerKeep<'a> {
             .chain(running.iter().map(String::as_str))
             .chain(other_shown.iter().map(String::as_str))
             .collect();
-        Self { shown, starts, sessions_tracked, sessions: Tracked::untracked(sessions_tracked), catalog, lineage, parents: OnceCell::new() }
+        Self {
+            srv, shown, starts, sessions_tracked, sessions: Tracked::untracked(sessions_tracked),
+            catalog, lineage, parents, parents_ready: OnceCell::new(),
+        }
     }
 
     fn parent_of(&self, id: &str) -> Option<&'a str> {
@@ -55,12 +233,9 @@ impl<'a> ServerKeep<'a> {
         if let Some(hit) = self.catalog.and_then(|c| c.lookup_cached_index(self.sessions_tracked, id, self.lineage)) {
             return hit.and_then(|i| self.sessions[i].parent.as_deref());
         }
-        let map = self.parents.get_or_init(|| {
-            let mut m = HashMap::with_capacity(self.sessions.len());
-            for s in self.sessions { m.entry(s.id.as_str()).or_insert(s.parent.as_deref()); }
-            m
-        });
-        map.get(id).copied().flatten()
+        self.parents_ready.get_or_init(|| self.parents.borrow_mut().populate(self.sessions));
+        let parents = self.parents.borrow();
+        parents.parent_of(self.sessions, id)
     }
 
     fn has_shown_ancestor<'s>(&self, cur: &'s str) -> bool where 'a: 's {
@@ -68,11 +243,11 @@ impl<'a> ServerKeep<'a> {
     }
 
     pub(super) fn is_kept(&self, id: &str) -> bool {
-        self.starts.has(id) || (!self.shown.is_empty() && self.has_shown_ancestor(id))
+        self.starts.has_for(self.srv, id) || (!self.shown.is_empty() && self.has_shown_ancestor(id))
     }
 
     fn is_session_kept(&self, sess: &SessionInfo) -> bool {
-        self.starts.has(&sess.id) || (!self.shown.is_empty() && (
+        self.starts.has_for(self.srv, &sess.id) || (!self.shown.is_empty() && (
             self.shown.contains(sess.id.as_str())
                 || sess.parent.as_deref().is_some_and(|p| self.has_shown_ancestor(p))
         ))
@@ -80,10 +255,11 @@ impl<'a> ServerKeep<'a> {
 
     pub(super) fn push_kept_dirs(&self, out: &mut Vec<&'a str>) {
         if self.shown.is_empty() && self.starts.is_empty() { return; }
-        for sess in self.sessions {
+        let mut seen: Option<HashSet<&'a str>> = None;
+        for (idx, sess) in self.sessions.iter().enumerate() {
             let d = sess.directory.as_str();
-            if !d.is_empty() && self.is_session_kept(sess) && !out.contains(&d) {
-                out.push(d);
+            if !d.is_empty() && self.is_session_kept(sess) {
+                push_unique_str(out, &mut seen, d, self.sessions.len() - idx > 2);
             }
         }
     }
@@ -93,7 +269,7 @@ impl<'a> ServerKeep<'a> {
         for &id in &self.shown {
             if !kept_ids.contains(id) { kept_ids.insert(id.to_owned()); }
         }
-        let mut seen_raw_dirs: HashSet<&str> = HashSet::new();
+        let mut seen_raw_dirs: FxHashSet<&str> = FxHashSet::default();
         for sess in self.sessions {
             if !self.is_session_kept(sess) { continue; }
             if !kept_ids.contains(sess.id.as_str()) { kept_ids.insert(sess.id.to_string()); }
@@ -105,44 +281,76 @@ impl<'a> ServerKeep<'a> {
     }
 }
 
+pub(super) fn push_unique_str<'a>(
+    out: &mut Vec<&'a str>,
+    seen: &mut Option<HashSet<&'a str>>,
+    item: &'a str,
+    promote: bool,
+) {
+    let is_new = match seen {
+        Some(set) => set.insert(item),
+        None if promote && out.len() > 16 => {
+            let mut set = HashSet::with_capacity(out.len() + 1);
+            set.extend(out.iter().copied());
+            let inserted = set.insert(item);
+            *seen = Some(set);
+            inserted
+        }
+        None => !out.contains(&item),
+    };
+    if is_new {
+        out.push(item);
+    }
+}
+
 pub(super) fn collect_active_candidates(s: &App) -> HashSet<String> {
     let mut out = HashSet::new();
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_collect_candidates)(s, &mut out); }
+    crate::plugin_host::PluginHostFeature::collect_cache_session_ids(s, &mut out);
+    out
+}
+
+pub(crate) fn collect_candidates_impl(s: &App, out: &mut HashSet<String>) {
     if let Some(r) = s.kernel.slots.try_untracked(&crate::review::REVIEW) { out.extend(r.sessions.keys().cloned()); }
     if let Some(f) = s.kernel.slots.try_untracked(&files::FILES) {
         for id in f.sessions.keys().map(String::as_str).chain(files::watch::holder_sessions(&f.watches)) {
             if !out.contains(id) { out.insert(id.to_owned()); }
         }
     }
-    crate::plugin_host::PluginHostFeature::collect_cache_session_ids(s, &mut out);
-    out
-}
-
-pub(super) fn collect_all_kept(s: &mut App, keys: &[ServerKey], need_dirs: bool) -> (HashSet<String>, HashSet<String>) {
-    let (mut kept_ids, mut keep_dirs) = (HashSet::new(), HashSet::new());
-    for key in keys {
-        let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
-            let srv = crate::servers::runtime::active(s).clone();
-            let other = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &srv);
-            let keep = ServerKeep::new(
-                &srv, Tracked::untracked(&s.tabs), Tracked::untracked(&s.route),
-                Tracked::untracked(&s.opening).as_ref(), Tracked::untracked(&s.running), &other,
-                Tracked::untracked(&s.queue.starts), &s.sessions,
-                s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
-                crate::session_cost::sessions_lineage_version(s),
-            );
-            keep.extend_all(&mut kept_ids, need_dirs.then_some(&mut keep_dirs));
-        });
-    }
-    (kept_ids, keep_dirs)
 }
 
 pub(super) fn stale_slot_keys(s: &App, kept: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+    crate::files::split::ready_module(s).map_or_else(|| (Vec::new(), Vec::new()), |m| (m.mr_stale_keys)(s, kept))
+}
+
+pub(crate) fn stale_slot_keys_impl(s: &App, kept: &HashSet<String>) -> (Vec<String>, Vec<String>) {
     let review_gone = s.kernel.slots.try_untracked(&crate::review::REVIEW)
         .map_or_else(Vec::new, |r| r.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect());
     let files_gone = s.kernel.slots.try_untracked(&files::FILES).map_or_else(Vec::new, |f| {
-        let mut gone = Vec::new();
-        for id in f.sessions.keys().map(String::as_str).chain(files::watch::holder_sessions(&f.watches)) {
-            if !kept.contains(id) && !gone.iter().any(|g| g == id) {
+        let mut gone: Vec<String> = f.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect();
+        if f.watches.is_empty() { return gone; }
+        let mut inline = [""; 16];
+        let mut inline_len = 0usize;
+        let mut seen: Option<HashSet<&str>> = None;
+        for id in files::watch::holder_sessions(&f.watches) {
+            if kept.contains(id) || f.sessions.contains_key(id) { continue; }
+            let is_new = match &mut seen {
+                Some(set) => set.insert(id),
+                None if inline[..inline_len].contains(&id) => false,
+                None if inline_len < inline.len() => {
+                    inline[inline_len] = id;
+                    inline_len += 1;
+                    true
+                }
+                None => {
+                    let mut set = HashSet::with_capacity(inline.len() + 1);
+                    set.extend(inline);
+                    set.insert(id);
+                    seen = Some(set);
+                    true
+                }
+            };
+            if is_new {
                 gone.push(id.to_owned());
             }
         }
@@ -174,19 +382,12 @@ struct LiveUserIdSet {
 
 impl LiveUserIdSet {
     #[inline]
-    fn hash_str(s: &str) -> u64 {
-        let mut h = FxHasher::default();
-        h.write(s.as_bytes());
-        h.finish()
-    }
-
-    #[inline]
     fn slice(&self, (start, len): (usize, usize)) -> &[u8] {
         &self.bytes[start..start + len]
     }
 
     fn insert(&mut self, id: &str) {
-        let h = Self::hash_str(id);
+        let h = hash_str(id);
         let raw = id.as_bytes();
         if let Some(&span) = self.index.get(&h) {
             if self.slice(span) == raw || self.overflow.iter().any(|&ov| self.slice(ov) == raw) {
@@ -204,7 +405,7 @@ impl LiveUserIdSet {
 
     #[inline]
     fn contains(&self, id: &str) -> bool {
-        let h = Self::hash_str(id);
+        let h = hash_str(id);
         let Some(&span) = self.index.get(&h) else {
             return false;
         };
@@ -279,7 +480,7 @@ pub(super) fn push_surviving_hashes(
     srv: &ServerKey, transcripts: &HashMap<String, opencode_kit::model::Transcript>, gone: &[String], out: &mut Vec<u64>,
 ) {
     // An empty `gone` collects into an unallocated set and skips every probe.
-    let gone_set: HashSet<&str> = gone.iter().map(String::as_str).collect();
+    let gone_set: FxHashSet<&str> = gone.iter().map(String::as_str).collect();
     let survives = |id: &&String| gone_set.is_empty() || !gone_set.contains(id.as_str());
     out.extend(transcripts.keys().filter(survives).map(|id| hash_transcript_key(srv, id)));
 }

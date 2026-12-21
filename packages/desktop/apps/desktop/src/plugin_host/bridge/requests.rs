@@ -46,7 +46,7 @@ fn dismisses_message_popup(request: &Request) -> bool {
             | Request::OpenExternal(_) | Request::Reveal(_) | Request::OpenSettings(_)
             | Request::OpenDraft { .. } | Request::NewDraft { .. } | Request::OpenProject { .. }
             | Request::Toast { .. } | Request::OpenDialog { .. } | Request::OpenPopover { .. }
-            | Request::OpenIn { .. } | Request::RunCommand { .. } | Request::OpenPanel { .. }
+            | Request::OpenIn { .. } | Request::RunCommand { .. } | Request::ConnectServer(_) | Request::OpenPanel { .. }
             | Request::TogglePanel { .. } | Request::HidePanel { .. } | Request::OpenLink { .. }
     )
 }
@@ -56,6 +56,15 @@ fn dismisses_message_popup(request: &Request) -> bool {
 /// [`MAX_UNBOUNDED_ROUNDS`]. Whenever any request remains queued on exit, arms
 /// `tx.wake_after(Duration::ZERO)` and retains optimistic `in_flight` sets until empty.
 pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
+    if DRAINING.get() || app.plugins.pending_requests.borrow().is_empty() {
+        return;
+    }
+    if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+        (eng.carry_out_requests)(app, tx, limit);
+    }
+}
+
+pub(in crate::plugin_host) fn carry_out_bounded_impl(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
     if DRAINING.get() || app.plugins.pending_requests.borrow().is_empty() {
         return;
     }
@@ -159,16 +168,24 @@ pub fn step_flyout(app: &mut App, plugin: Option<&std::rc::Rc<str>>, event: Flyo
         tx.instant();
     }
     if let Some(at) = effect.wake_at {
-        tx.wake_after(std::time::Duration::from_secs_f64((at - clock).max(0.0)));
+        let secs = at - clock;
+        let delay = if secs > 0.0 {
+            std::time::Duration::try_from_secs_f64(secs).unwrap_or(std::time::Duration::MAX)
+        } else {
+            std::time::Duration::ZERO
+        };
+        tx.wake_after(delay);
     }
 }
 
 /// Pops `"plugin.dialog"` from `OverlayStack` and restores focus to whatever held it before open
 /// (yielding to any focus move the close handler itself makes).
 fn close_dialog_overlay(app: &mut App, tx: &mut Tx) {
-    for effect in app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close("plugin.dialog")) {
-        if let opencode_kernel::OverlayEffect::Dismissed { restore_focus: Some(focus), .. } = effect {
-            tx.return_focus(focus, tx.focus_visible());
+    for overlay_id in ["plugin.dialog", "plugin.dialog.standard"] {
+        for effect in app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close(overlay_id)) {
+            if let opencode_kernel::OverlayEffect::Dismissed { restore_focus: Some(focus), .. } = effect {
+                tx.return_focus(focus, tx.focus_visible());
+            }
         }
     }
 }

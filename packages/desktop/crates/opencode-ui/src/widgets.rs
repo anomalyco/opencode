@@ -2,10 +2,11 @@
 //! the overlay dialog over its scrim, `Badge`, the loader's status row, provider marks and the
 //! MCP status dot.
 
-use rune::{Color, El, Icon, TextStyle, Transition, col, el, icon, row, text};
+use rune::{Color, El, Icon, MotionIntent, Shadow, Spring, TextStyle, Transition, col, el, icon, row, text};
 use rune_kit::{Badge, Button, ButtonVariant};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
+use crate::virtual_key::with_prefixed_key;
 
 pub use crate::dialog::DialogSize;
 
@@ -20,9 +21,14 @@ pub const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04
 /// `Normal` size keeps exactly these metrics; its `ControlSize` ones are AppKit's. Its label sets
 /// figures at one width (`button.css:21`, `font-variant-numeric: tabular-nums`), which in Inter moves
 /// some letters too (`Check now` 69.375 against 69.281).
-#[allow(deprecated)]
+#[inline]
 pub fn button(label: impl Into<String>, variant: ButtonVariant) -> Button {
-    let label: String = label.into();
+    button_inner(label.into(), variant)
+}
+
+#[inline(never)]
+#[allow(deprecated)]
+fn button_inner(label: String, variant: ButtonVariant) -> Button {
     Button::new(label.clone())
         .variant(variant)
         .size(rune_kit::ButtonSize::Normal)
@@ -51,12 +57,10 @@ pub fn diagram_frame(card: El) -> El {
 
 /// Let the gesture arena reject drags and scrolls. Only keyboard and accessibility
 /// activation go through `on_press`; a pointer press must not also open the lightbox.
+#[inline]
 pub fn zoomable<S: 'static>(p: &Pal, card: El, open: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static) -> El {
     let tap = open.clone();
-    card.role("button")
-        .focusable(true)
-        .focus_default(p)
-        .cursor(rune::Cursor::ZoomIn)
+    zoomable_card(p, card)
         .on_gesture_arena(
             |arena| {
                 arena.add(rune::TapRecognizer::new());
@@ -72,6 +76,14 @@ pub fn zoomable<S: 'static>(p: &Pal, card: El, open: impl Fn(&mut S, &mut rune::
                 open(s, tx);
             }
         })
+}
+
+#[inline(never)]
+fn zoomable_card(p: &Pal, card: El) -> El {
+    card.role("button")
+        .focusable(true)
+        .focus_default(p)
+        .cursor(rune::Cursor::ZoomIn)
 }
 
 pub fn badge(p: &Pal, label: impl Into<String>) -> El {
@@ -133,6 +145,7 @@ pub fn dialog_window<S: 'static>(cx: &rune::Cx<S>, zoom: f32) -> [f32; 2] {
     let zoom = zoom.max(0.5);
     let [win_w, win_h] = cx.layout_size("zoom").unwrap_or([1280.0 / zoom, 820.0 / zoom]);
     let [top, right, bottom, left] = crate::style::safe_area();
+    let top = top.max(crate::style::dialog_top_inset());
     let bottom = bottom.max(crate::style::keyboard_inset());
     [(win_w - left - right).max(0.0), (win_h - top - bottom).max(0.0)]
 }
@@ -183,10 +196,61 @@ pub fn danger_surface(p: &Pal, button: El) -> El {
     button.fill(p.layer2).hover(crate::palette::flat(p.danger_bg, p.layer1))
 }
 
+/// Desktop's composer submit (`editor.tsx:1483-1497`): `icon-button-v2` in the `submit`
+/// variant at `size-7 rounded-md`, as `submit.css` paints it. `bg-icon-button-contrast` under
+/// the top-lit `--submit-highlight` (white at 20%, 60% on dark's light fill), ringed and
+/// lifted by `--v2-elevation-button-contrast` (`theme.css:358-361,507-510`); hover and press
+/// lay `--submit-hover` and `overlay-contrast-pressed` over it. Without anything to send it
+/// is disabled: the same button at 40% (`submit.css:74-80`), with no hover.
+pub fn submit_button(p: &Pal, live: bool) -> El {
+    submit_surface(el().key("submit").role("button").size(28.0, 28.0).radius(6.0).center(), p, live)
+}
+
+/// Foreground ink for [`submit_button`] / [`submit_surface`] against `surface`: blends to 40%
+/// when disabled, matching `.opacity(0.4)` without allocating an isolated GPU layer.
+pub fn submit_ink(p: &Pal, surface: Color, live: bool) -> Color {
+    if live { p.q.submit_text } else { crate::palette::over(surface, p.q.submit_text, 0.4) }
+}
+
+/// Button-v2 submit elevation, including the disabled 40% alpha colors, for icon and labelled buttons.
+pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
+    let a = if live { 1.0 } else { 0.4 };
+    let dim = |c: Color| c.alpha(c.a * a);
+    let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color: dim(color), inset, ..Shadow::default() };
+    let (white, black) = (Color::WHITE, Color::BLACK);
+    let elevation = if p.dark {
+        vec![
+            shadow(1.0, 2.0, 0.0, black.alpha(0.4), false),
+            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
+            shadow(-0.5, 0.0, 0.0, white.alpha(0.3), false),
+        ]
+    } else {
+        vec![
+            shadow(1.0, 1.5, 0.0, black.alpha(0.2), false),
+            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
+            shadow(1.0, 2.0, 0.0, white.alpha(0.14), true),
+            shadow(-1.0, 2.0, 0.0, black.alpha(0.06), true),
+        ]
+    };
+    let b = elevation
+        .into_iter()
+        .fold(base.fill(dim(p.q.submit)), El::box_shadow)
+        .gradient(white.alpha((if p.dark { 0.6 } else { 0.2 }) * a), white.alpha(0.0))
+        .motion(Spring::NONE)
+        .motion_intent(MotionIntent::CUT);
+    if !live {
+        // Disabled, so neither clickable nor a Tab stop (`editor.tsx:1548`), under the not-allowed cursor
+        // (`packages/ui/src/actions/submit.css:79`; Desktop's cursor reset leaves `:disabled` alone).
+        return not_allowed(b.disabled(true).focusable(false), true);
+    }
+    let (hover, pressed) = if p.dark { (black.alpha(0.08), black.alpha(0.4)) } else { (white.alpha(0.12), white.alpha(0.24)) };
+    b.hover(hover).press(pressed).focus_default(p)
+}
+
 /// A dialog's scrim and centring layer; the card's modal callback handles outside presses.
 pub fn modal(key: &str, p: &Pal, dialog: El, top: Option<f32>) -> Vec<El> {
     let [safe_top, safe_right, safe_bottom, safe_left] = crate::style::safe_area();
-    let scrim = el().key(format!("{key}-scrim"));
+    let scrim = with_prefixed_key(key, "-scrim", |k| el().key(k));
     let scrim = if safe_top + safe_right + safe_bottom + safe_left > 0.0 {
         scrim.pin(Some(-safe_left), Some(-safe_top), Some(-safe_right), Some(-safe_bottom))
     } else {
@@ -195,13 +259,21 @@ pub fn modal(key: &str, p: &Pal, dialog: El, top: Option<f32>) -> Vec<El> {
     .fill(p.scrim)
     .transition(crate::dialog::scrim_transition())
     .enter_in_instant();
-    let layer = col().key(format!("{key}-modal")).items_center().transition(crate::dialog::transition()).enter_in_instant();
+    let layer = with_prefixed_key(key, "-modal", |k| col().key(k)).items_center().transition(crate::dialog::transition()).enter_in_instant();
     // Presence belongs to the parent: Rune's rides_parent suppresses child presence tracks.
     // Anchored layers hug the card so the scale origin stays at the dialog's centre.
+    let top_above_safe = (crate::style::dialog_top_inset() - safe_top).max(0.0);
     let kb_above_safe = (crate::style::keyboard_inset() - safe_bottom).max(0.0);
     let layer = match top {
-        Some(t) => layer.w_full().absolute(0.0, t),
-        None if kb_above_safe > 0.0 => layer.pin(Some(0.0), Some(0.0), Some(0.0), Some(kb_above_safe)).center(),
+        Some(t) => layer.w_full().absolute(0.0, top_above_safe + t),
+        None if top_above_safe > 0.0 || kb_above_safe > 0.0 => layer
+            .pin(
+                Some(0.0),
+                Some(top_above_safe),
+                Some(0.0),
+                Some(kb_above_safe),
+            )
+            .center(),
         None => layer.w_full().absolute(0.0, 0.0).h_full().center(),
     };
     vec![scrim, layer.child(dialog.transition(Transition::none()).escape_band(rune::EscapeBand::MODAL)).raise()]

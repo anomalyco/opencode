@@ -9,10 +9,14 @@ use std::rc::Rc;
 use opencode_plugin_spec::NodeKind;
 use opencode_ui::palette::{Pal, kit, pal, token};
 use opencode_ui::{keymap, odometer, widgets};
-use rune::{Chord, Color, Direction, DynamicIconId, El, Icon, IconSource, OwnedIcon, Shadow, Spring, TextStyle, col, el, icon as rune_icon, row, text};
+use rune::{Chord, Color, Direction, DynamicIconId, El, Icon, IconSource, OwnedIcon, Shadow, TextStyle, col, el, icon as rune_icon, row, text};
 use rune_kit::{ButtonSkin, ButtonVariant, Loader};
 use rune_psychoscript::{Data, HostNode, NodeArgs};
 
+mod controls;
+mod data_display;
+
+use self::data_display::badge_widget;
 use crate::icons;
 
 struct RenderCtx {
@@ -90,31 +94,59 @@ pub fn named_icon(name: &str) -> IconSource {
     icons::resolve(rendering().as_deref().unwrap_or_default(), name)
 }
 
-/// The `App`-independent contract UI nodes. `command_chord` resolves a command id's active
-/// shortcut (for `ui.iconButton`'s tooltip); `catalog_chord` resolves a command's default chord
-/// from the host catalog when no user override exists (for `ui.keybind`).
-pub fn base_nodes<S: 'static>(
-    command_chord: fn(&str) -> Option<Chord>,
-    catalog_chord: fn(&str) -> Option<Chord>,
-) -> Vec<HostNode> {
+type NodeBuilder = fn(&mut NodeArgs) -> Result<El, String>;
+
+struct StateNodes {
+    frame: NodeBuilder,
+    listbox: NodeBuilder,
+    option: NodeBuilder,
+    collapsible: NodeBuilder,
+    slider: NodeBuilder,
+}
+
+#[inline(never)]
+fn base_nodes_inner(command_strokes: fn(&str) -> Vec<Chord>, state: StateNodes) -> Vec<HostNode> {
     vec![
-        node("frame", frame::<S>),
-        node("listbox", listbox::<S>),
-        node("option", option::<S>),
-        node("divider", divider),
-        node("icon", icon),
-        node("metric", metric),
-        node("keybind", move |a| keybind(a, catalog_chord)),
-        node("button", button),
-        node("iconButton", move |a| icon_button(a, command_chord)),
-        node("radio", radio),
-        node("checkbox", checkbox),
-        node("badge", |a| Ok(badge_widget(&kit(&p(a)), a.string("text").unwrap_or_default()))),
-        node("loader", |a| Ok(Loader::new().size(a.number("size").unwrap_or(16.0) as f32).build(&kit(&p(a))))),
-        node("serverIndicator", server_indicator),
-        node("progressCircle", progress_circle),
-        node("segmented", segmented),
+        node_fn("frame", state.frame),
+        node_fn("listbox", state.listbox),
+        node_fn("option", state.option),
+        node_fn("divider", divider),
+        node_fn("icon", icon),
+        node_fn("metric", metric),
+        node("keybind", move |a| keybind(a, command_strokes)),
+        node_fn("button", button),
+        node("iconButton", move |a| icon_button(a, command_strokes)),
+        node_fn("radio", radio),
+        node_fn("checkbox", checkbox),
+        node_fn("badge", data_display::badge),
+        node_fn("loader", |a| Ok(Loader::new().size(a.number("size").unwrap_or(16.0) as f32).build(&kit(&p(a))))),
+        node_fn("serverIndicator", server_indicator),
+        node_fn("progressCircle", progress_circle),
+        node_fn("progressBar", data_display::progress_bar),
+        node_fn("segmented", controls::segmented),
+        node_fn("tabs", controls::tabs),
+        node_fn("collapsible", state.collapsible),
+        node_fn("slider", state.slider),
+        node_fn("table", data_display::table),
+        node_fn("tree", data_display::tree),
     ]
+}
+
+/// The `App`-independent contract UI nodes. `command_strokes` resolves a command id's active
+/// display strokes (empty when unbound) for `ui.keybind` and `ui.iconButton` tooltips.
+#[inline]
+pub fn base_nodes<S: 'static>(command_strokes: fn(&str) -> Vec<Chord>) -> Vec<HostNode> {
+    base_nodes_inner(command_strokes, StateNodes {
+        frame: frame::<S>, listbox: listbox::<S>, option: option::<S>,
+        collapsible: controls::collapsible::<S>, slider: controls::slider::<S>,
+    })
+}
+
+fn with_props(name: &'static str, host: HostNode) -> HostNode {
+    match NodeKind::parse(name) {
+        Some(kind) => host.props(move |key| kind.props().get(key).is_some()),
+        None => host,
+    }
 }
 
 /// Contract node `name`, built by `build`, with the contract's props for it listed
@@ -122,11 +154,13 @@ pub fn base_nodes<S: 'static>(
 /// nor a standard prop is an error in debug builds and a warning in release, instead of being
 /// dropped without a word.
 pub fn node(name: &'static str, build: impl Fn(&mut NodeArgs) -> Result<El, String> + 'static) -> HostNode {
-    let host = HostNode::new(name, build);
-    match NodeKind::parse(name) {
-        Some(kind) => host.props(move |key| kind.props().get(key).is_some()),
-        None => host,
-    }
+    with_props(name, HostNode::new(name, build))
+}
+
+/// Non-generic [`node`] for plain function pointers and non-capturing closures so `HostNode::new`
+/// instantiates once instead of once per function item.
+pub fn node_fn(name: &'static str, build: fn(&mut NodeArgs) -> Result<El, String>) -> HostNode {
+    node(name, build)
 }
 
 fn p(a: &NodeArgs) -> Pal {
@@ -135,14 +169,6 @@ fn p(a: &NodeArgs) -> Pal {
 
 fn flag_or_true(a: &NodeArgs, key: &str) -> bool {
     a.get(key).is_none() || a.flag(key)
-}
-
-fn command_caps(command: &str, fallback: impl FnOnce() -> Option<Chord>) -> Vec<String> {
-    // A chord Settings bound the command shows one keycap per stroke (opencode#64395).
-    match keymap::sequence::first(command) {
-        Some(strokes) => keymap::sequence::caps(&strokes),
-        None => fallback().map_or_else(Vec::new, keymap::caps),
-    }
 }
 
 /// The text style the props describe, from `base`.
@@ -177,10 +203,8 @@ pub fn dir(a: &NodeArgs) -> Option<Direction> {
     }
 }
 
-/// A layout container whose border takes room in layout (`El::border_layout`), snapped to whole
-/// device pixels at every scale the way CSS `box-sizing: border-box` does. Standard `UiBoxProps`
-/// apply automatically via `rune-psychoscript`'s host-node prop pass.
-fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+#[inline(never)]
+fn frame_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El, String> {
     let mut out = match a.string("direction") {
         Some("row") => row(),
         Some("box") => el(),
@@ -204,40 +228,56 @@ fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
     } else {
         out = a.on_press(out, "onPress");
         if let Some(ctx_menu) = a.press_later("onContextMenu") {
-            out = out.on_secondary_press(move |s: &mut S, at: rune::PointerPress, tx: &mut rune::Tx| {
-                ctx_menu.run(
-                    s,
-                    tx,
-                    vec![
-                        ("x", Data::Number(f64::from(at.x))),
-                        ("y", Data::Number(f64::from(at.y))),
-                    ],
-                );
-            });
+            out = wire.context_menu(out, ctx_menu);
         }
     }
     out = a.on_hover(out, "onHover");
     if a.flag("focusGroup") {
         out = out.focus_group();
     }
-    out = key_handler::<S>(a, out);
+    if let Some(top) = a.number("stickyTop").filter(|n| n.is_finite()) {
+        if a.get("bg").is_none() {
+            out = out.fill(p(a).bg_base);
+        }
+        out = out.sticky_top(top as f32);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(on_drop) = a.press_later("onFileDrop") {
+        out = wire.file_drop(out, on_drop);
+    }
+    out = key_handler(wire, a, out);
     Ok(focus(a, out))
 }
 
-/// `ui.listbox` (contract 1.12): a [`frame`] with `role("listbox")` set directly in Rust so
-/// `rune-psychoscript`'s prop parser never rejects the role (`site-chooser.tsx:570`).
-fn listbox<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
-    Ok(frame::<S>(a)?.role("listbox"))
+/// A layout container whose border takes room in layout (`El::border_layout`), snapped to whole
+/// device pixels at every scale the way CSS `box-sizing: border-box` does. Standard `UiBoxProps`
+/// apply automatically via `rune-psychoscript`'s host-node prop pass.
+#[inline]
+fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    frame_inner(&controls::wire_ops::wire::<S>(), a)
 }
 
-/// `ui.option` (contract 1.12): a [`frame`] with `role("option")` and optional `selected`
-/// (`aria-selected`, `site-chooser.tsx:582-591`).
-fn option<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
-    let mut out = frame::<S>(a)?.role("option");
+#[inline(never)]
+fn option_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El, String> {
+    let mut out = frame_inner(wire, a)?.role("option");
     if a.get("selected").is_some() {
         out = out.checked(a.flag("selected"));
     }
     Ok(out)
+}
+
+/// `ui.listbox` (contract 1.12): a [`frame`] with `role("listbox")` set directly in Rust so
+/// `rune-psychoscript`'s prop parser never rejects the role (`site-chooser.tsx:570`).
+#[inline]
+fn listbox<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    Ok(frame_inner(&controls::wire_ops::wire::<S>(), a)?.role("listbox"))
+}
+
+/// `ui.option` (contract 1.12): a [`frame`] with `role("option")` and optional `selected`
+/// (`aria-selected`, `site-chooser.tsx:582-591`).
+#[inline]
+fn option<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    option_inner(&controls::wire_ops::wire::<S>(), a)
 }
 
 /// `autofocus` (`El::autofocus`: the control a dialog focuses as it opens) and `focusReturn`
@@ -254,7 +294,7 @@ fn focus(a: &NodeArgs, el: El) -> El {
 /// `ArrowUp`, or modified chords like `alt+ArrowUp`, `shift+ArrowLeft`, `mod+Enter`), pressed
 /// while focus is on the frame or inside it (not in a text field, whose keys stay its own), runs
 /// `onKey` with the matched entry string in `event.keyName`.
-fn key_handler<S: 'static>(a: &NodeArgs, el: El) -> El {
+fn key_handler(wire: &dyn controls::wire_ops::NodeWireOps, a: &NodeArgs, el: El) -> El {
     let Some(press) = a.press_later("onKey") else { return el };
     let Some(Data::List(names)) = a.data("keys") else { return el };
     let keys: Vec<(Chord, String)> = names
@@ -268,13 +308,7 @@ fn key_handler<S: 'static>(a: &NodeArgs, el: El) -> El {
     if keys.is_empty() {
         return el;
     }
-    el.on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
-        let Some((_, name)) = keys.iter().find(|(chord, _)| chord.matches_tx(ev, tx)) else {
-            return false;
-        };
-        press.run(s, tx, vec![("keyName", Data::String(name.clone()))]);
-        true
-    })
+    wire.key(el, keys, press)
 }
 
 /// A 1 px rule laid out as Chromium lays out a 1px CSS border: one device pixel at 1x, 1.25x and
@@ -295,7 +329,14 @@ fn icon(a: &mut NodeArgs) -> Result<El, String> {
         Some("accent") => pal.v2.icon_accent,
         _ => pal.icon,
     });
-    Ok(rune_icon(named_icon(&name), size).color(color))
+    let mut el = rune_icon(named_icon(&name), size).color(color);
+    if a.flag("spin") {
+        let spec = rune::LoopSpec::rotation(0.9)
+            .fps(rune::AnimRate::DEFAULT_ICON_FPS)
+            .essential(a.flag("essential"));
+        el = el.looping(spec);
+    }
+    Ok(el)
 }
 
 /// A number whose changed digits roll (`opencode_ui::odometer`), or plain text.
@@ -328,17 +369,13 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
     Ok(odometer::odometer_end(odo_key, words, value, font, color))
 }
 
-fn keybind(a: &mut NodeArgs, catalog_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {
+fn keybind(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Result<El, String> {
     let caps = match (a.string("keys"), a.string("command")) {
         (Some(keys), _) => rune::KeyBindings::parse_alternatives(keys)
             .ok()
             .and_then(|kb| kb.first().map(|s| keymap::sequence::caps(s.chords())))
             .unwrap_or_else(|| vec![keys.to_owned()]),
-        (None, Some(command)) => command_caps(command, || {
-            keymap::overrides::command(command)
-                .and_then(|k| k.chords().first().copied())
-                .or_else(|| catalog_chord(command))
-        }),
+        (None, Some(command)) => keymap::sequence::caps(&command_strokes(command)),
         _ => Vec::new(),
     };
     Ok(keymap::view::chips(&p(a), caps))
@@ -396,27 +433,38 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
     Ok(if disabled || loading { el } else { a.on_press(el, "onPress") })
 }
 
-fn icon_button(a: &mut NodeArgs, command_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {
+fn icon_button(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Result<El, String> {
     let pal = p(a);
     let name = a.string("icon").unwrap_or_default().to_owned();
     let small = a.string("size") == Some("small");
     let side = if small { 24.0 } else { 28.0 };
     let pressed = a.flag("pressed");
-    let mut b = row().role("button").size(side, side).center().radius(6.0).hover(pal.hover).press(pal.pressed).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT);
-    if pressed {
+    let expanded = a.flag("expanded");
+    let active = pressed || expanded;
+    let mut b = row().role("button").size(side, side).center().radius(6.0).hover(pal.hover).press(pal.pressed);
+    if a.get("expanded").is_some() {
+        b = b.expanded(expanded);
+    } else if a.get("pressed").is_some() {
+        b = if a.flag("menuTrigger") { b.expanded(pressed) } else { b.checked(pressed) };
+    }
+    if active {
         b = b.fill(pal.pressed);
     }
     // ghost-muted draws its icon in icon-muted, icon-base while pressed (`icon-button.css`).
-    let ink = a.color("color").unwrap_or(if a.string("variant") == Some("ghost-muted") && !pressed { pal.icon_muted } else { pal.icon });
+    let ink = a.color("color").unwrap_or(if a.string("variant") == Some("ghost-muted") && !active { pal.icon_muted } else { pal.icon });
     let mut b = b.child(rune_icon(named_icon(&name), 16.0).color(ink));
     if let Some(command) = a.string("keybind") {
-        let caps = command_caps(command, || command_chord(command));
+        let caps = keymap::sequence::caps(&command_strokes(command));
         if !caps.is_empty() {
             b = b.help_keys(caps);
         }
     }
     let b = focus(a, b);
-    Ok(if a.flag("disabled") { b.layer_opacity(0.5) } else { a.on_press(b, "onPress") })
+    Ok(if a.flag("disabled") {
+        b.disabled(true).layer_opacity(0.5)
+    } else {
+        a.on_press(b, "onPress")
+    })
 }
 
 fn radio(a: &mut NodeArgs) -> Result<El, String> {
@@ -466,19 +514,6 @@ static CHECKBOX_DASH: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M12.75 8H3.25" stroke="currentColor" stroke-linejoin="round" stroke-width="1"/>"#,
 };
-
-/// Desktop's compact `Badge` (`data-display/badge/badge.css:1-23`): a 16 pt tag, 4 in, radius 2,
-/// on `bg-layer-02` with a 0.5 hairline, its label 11/530 muted with tabular figures. With no
-/// room it gives way and its label is cut short (`min-w-0 shrink` over a `truncate` label,
-/// `site-chooser.tsx:366-368`).
-fn badge_widget(k: &rune_kit::Kit, label: &str) -> El {
-    let c = &k.c;
-    // CSS's 0.5 px border takes a device pixel of layout (`opencode_ui::widgets::badge`).
-    row()
-        .key("badge").center().h(16.0).px(4.0).radius(2.0).fill(c.layer_02).border(0.5, c.border_base)
-        .border_layout().shrink().min_w(0.0)
-        .child(text(label.to_owned()).font(TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\"")).color(c.text_muted).truncate().shrink().min_w(0.0))
-}
 
 fn toggle_control(k: &rune_kit::Kit, radius: f32, base: Color, active: bool, disabled: bool) -> El {
     let c = &k.c;
@@ -575,21 +610,42 @@ fn server_indicator(a: &mut NodeArgs) -> Result<El, String> {
     let field = |k: &str| health.as_ref().map_or(&Data::Nil, |h| h.get(k));
     let slot = || row().w(6.0).h(14.0).center();
     if a.flag("auth") {
-        return Ok(slot().role("status").child(rune_icon(named_icon("lock"), 12.0).color(pal.icon_muted)));
+        return Ok(slot()
+            .role("status")
+            .label_static(opencode_i18n::t!("server.status.authentication"))
+            .child(rune_icon(named_icon("lock"), 12.0).color(pal.icon_muted)));
     }
     if a.flag("connecting") || *field("checking") == Data::Bool(true) {
-        return Ok(slot().role("status").child(Loader::new().size(12.0).build(&kit(&pal))));
+        return Ok(slot()
+            .role("status")
+            .label_static(opencode_i18n::t!("plugin.details.connecting"))
+            .child(Loader::new().size(12.0).build(&kit(&pal))));
     }
     if *field("incompatible") == Data::Bool(true) {
-        return Ok(rune_icon(named_icon("warning"), 16.0).color(pal.v1_icon_warning));
+        return Ok(rune_icon(named_icon("warning"), 16.0)
+            .color(pal.v1_icon_warning)
+            .role("status")
+            .label_static(opencode_i18n::t!("session.error.incompatible")));
     }
     // Desktop's v1 status colours, as the host's own server rows draw them.
-    let color = match field("healthy") {
-        Data::Bool(true) => widgets::status_ink(&pal, "connected"),
-        Data::Bool(false) => widgets::status_ink(&pal, "failed"),
-        _ => pal.icon_faint,
+    let (color, label) = match field("healthy") {
+        Data::Bool(true) => (
+            widgets::status_ink(&pal, "connected"),
+            opencode_i18n::t!("mcp.status.connected"),
+        ),
+        Data::Bool(false) => (
+            widgets::status_ink(&pal, "failed"),
+            opencode_i18n::t!("settings.server.switcher.unreachable"),
+        ),
+        _ => (pal.icon_faint, opencode_i18n::t!("common.unknown")),
     };
-    Ok(el().size(6.0, 6.0).my(3.5).radius(3.0).fill(color))
+    Ok(el()
+        .size(6.0, 6.0)
+        .my(3.5)
+        .radius(3.0)
+        .fill(color)
+        .role("status")
+        .label_static(label))
 }
 
 /// `ui.dialogHeader` (`dialog.css`): `dialog-header` 16 in, its `dialog-title-group`, and the
@@ -616,7 +672,6 @@ pub fn dialog_header(a: &mut NodeArgs, attach_close: impl FnOnce(El) -> El) -> R
         let label = a.string("closeLabel").map_or_else(|| opencode_i18n::t!("common.close").to_owned(), str::to_owned);
         let close = el().key("dialog-close-button").role("button").label(label).size(20.0, 20.0).mt(-2.0).mr(-2.0)
             .radius(4.0).center().hover(pal.hover).press(pal.pressed)
-            .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
             .child(rune_icon(&widgets::DIALOG_CLOSE, 16.0).color(pal.icon_muted));
         header = header.child(attach_close(close));
     }
@@ -695,29 +750,4 @@ pub fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, O
         made.map(|(_, ic)| ic)
     });
     (track, arc)
-}
-
-/// `ui.segmented`: the app's segmented control (`segmented-control-v2`): a 28 pt track on
-/// `layer-01` under a 0.5 pt `border-base` ring, each item 40 × 28 with its 16 pt icon, the picked
-/// one on `bg-base` with a 0.5 pt `border-strong` ring.
-fn segmented(a: &mut NodeArgs) -> Result<El, String> {
-    let pal = p(a);
-    let value = a.string("value").unwrap_or_default().to_owned();
-    let Some(Data::List(items)) = a.data("items") else { return Err("ui.segmented needs items".into()) };
-    let mut track = row().h(28.0).center_y().radius(6.0).fill(pal.layer1).box_shadow(Pal::ring_out(pal.border));
-    for item in items {
-        let id = item.get("id").as_str().unwrap_or_default().to_owned();
-        let help = item.get("label").as_str().unwrap_or_default().to_owned();
-        let glyph = named_icon(item.get("icon").as_str().unwrap_or_default());
-        let key = item.get("key").as_str().map_or_else(|| id.clone(), str::to_owned);
-        let on = id == value;
-        let b = el().key(key).size(40.0, 28.0).radius(6.0).center().motion(Spring::NONE)
-            .fill(if on { pal.bg_base } else { Color::TRANSPARENT })
-            .box_shadow(Pal::ring_out(if on { pal.q.border_strong } else { Color::TRANSPARENT }))
-            .role("button").label(help.clone()).help(help)
-            .child(rune_icon(glyph, 16.0).color(if on { pal.icon } else { pal.icon_muted }).group_color(pal.icon))
-            .hover_group();
-        track = track.child(if on { b } else { a.on_press_with(b, "onChange", vec![("value", Data::String(id))]) });
-    }
-    Ok(track)
 }

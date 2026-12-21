@@ -18,12 +18,7 @@ const KEPT: usize = 2_000;
 const BODY_MAX: usize = 64;
 const PREFIX: [u8; 6] = *b"\x1b]133;";
 
-/// A command that finished: its exit code (when the shell said it) and its run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandMark {
-    pub exit: Option<i32>,
-    pub ms: u32,
-}
+pub use crate::types::CommandMark;
 
 /// Explicit OSC 133 prompt/command lifecycle: makes `(prompt: None, started: Some(_))`
 /// unrepresentable.
@@ -104,6 +99,15 @@ impl Marks {
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.by_row.is_empty()
+    }
+
+    /// Row ID of the current OSC 133 prompt while idle (between `133;A` and `133;C`).
+    #[inline]
+    pub(crate) fn idle_prompt_row(&self) -> Option<u128> {
+        match self.prompt {
+            PromptState::Active { row, started: None } => Some(row),
+            _ => None,
+        }
     }
 
     /// The end of the next OSC 133 sequence in `bytes` (past its terminator) and its body.

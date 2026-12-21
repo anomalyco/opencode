@@ -202,15 +202,33 @@ module.exports = plugin.defineWindow((ctx) => {
     function canInstallOnQuit(state) {
         return state != null ? Boolean(state.supportsInstallOnQuit) : isMacOrWindows;
     }
-    const settingsEntries = [{ id: "settings-release-notes", title: I18n.T("releaseNotes.title") }];
+    const settingsEntries = [
+        {
+            id: "settings-release-notes",
+            title: I18n.T("releaseNotes.title"),
+            description: I18n.T("releaseNotes.description"),
+        },
+    ];
     if (isDesktop) {
-        settingsEntries.push({ id: "settings-auto-check", title: I18n.T("autoCheck.title") });
+        settingsEntries.push({
+            id: "settings-auto-check",
+            title: I18n.T("autoCheck.title"),
+            description: I18n.T("autoCheck.description"),
+        });
         // Host `contrib::settings_search` dynamically gates this entry on `supports_install_on_quit`,
         // so writable Linux AppImages waking during `View::Starting` still become searchable once
         // probing finishes, while unsupported installs hide it in both dormant and live search.
-        settingsEntries.push({ id: "settings-install-on-quit", title: I18n.T("installOnQuit.title") });
+        settingsEntries.push({
+            id: "settings-install-on-quit",
+            title: I18n.T("installOnQuit.title"),
+            description: I18n.T("installOnQuit.description"),
+        });
     }
-    settingsEntries.push({ id: "settings-check-updates", title: I18n.T("check.title") });
+    settingsEntries.push({
+        id: "settings-check-updates",
+        title: I18n.T("check.title"),
+        description: I18n.T("check.description"),
+    });
 
     // A download or staging step under way, in concise words for the Check for updates row:
     // version and transferred MB (or the staging step) without repeating the button's verb or

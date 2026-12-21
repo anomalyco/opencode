@@ -8,7 +8,11 @@ import { type Handshake, JsonRpc, request } from "../simulation.js"
  */
 export const Surface = "image" satisfies Handshake.Surface
 
-export const Capabilities = ["ui.captureImage"] as const satisfies ReadonlyArray<Handshake.Capability>
+export const Capabilities = [
+  "ui.captureImage",
+  /** Native image recording; `ui.recording.finish` finishes it and returns the encoded MP4. */
+  "ui.recording.finish",
+] as const satisfies ReadonlyArray<Handshake.Capability>
 export type Capability = (typeof Capabilities)[number]
 
 /** `ui.captureImage`: the frontend's frame as it drew it, `width` by `height` device pixels. */
@@ -22,9 +26,26 @@ export const CapturedFrame = Schema.Struct({
 })
 export interface CapturedFrame extends Schema.Schema.Type<typeof CapturedFrame> {}
 
-export const Request = Schema.Struct({ ...JsonRpc.RequestFields, method: Schema.Literal("ui.captureImage") })
+/** `ui.recording.finish`: finish the image surface's native recording and return its MP4. */
+export const FinishRecordingMethod = "ui.recording.finish" as const
+export type FinishRecordingMethod = typeof FinishRecordingMethod
+
+/** `ui.recording.finish`: the encoded MP4's canonical path and optional exact wall-clock duration. */
+export const FinishRecordingResponse = Schema.Struct({
+  path: Schema.String,
+  durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+})
+export interface FinishRecordingResponse extends Schema.Schema.Type<typeof FinishRecordingResponse> {}
+
+export const Request = Schema.Struct({
+  ...JsonRpc.RequestFields,
+  method: Schema.Literals(["ui.captureImage", FinishRecordingMethod]),
+})
 export type Request = Schema.Schema.Type<typeof Request>
 
-export const Rpcs = RpcGroup.make(request("ui.captureImage", { success: CapturedFrame }))
+export const Rpcs = RpcGroup.make(
+  request("ui.captureImage", { success: CapturedFrame }),
+  request(FinishRecordingMethod, { success: FinishRecordingResponse }),
+)
 
 export * as Image from "./image.js"

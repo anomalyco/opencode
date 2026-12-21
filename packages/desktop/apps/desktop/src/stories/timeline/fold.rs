@@ -193,11 +193,8 @@ fn last_long(s: &App) -> Option<String> {
 /// scrolled above the timeline.
 fn flip(s: &mut App, tx: &mut Tx) {
     if let Some(id) = last_long(s) {
-        // A trigger runs outside view construction. Recall still has the first visible
-        // row and its drawn offset from the viewport, including the mid-prompt glide.
-        let past = s.ends().recall.place(&sid(s))
-            .is_some_and(|(row, y)| row.strip_prefix("u-") == Some(id.as_str()) && y < -0.5);
-        crate::fold::flip(s, &id, past, tx);
+        let session = sid(s);
+        crate::fold::press(s, &session, &id, tx);
     }
 }
 

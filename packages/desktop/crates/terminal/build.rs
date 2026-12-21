@@ -14,6 +14,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashSet;
+use std::ffi::OsString;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 include!("build_support.rs");
@@ -55,8 +57,15 @@ fn cargo_out_dir() -> PathBuf {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=build_support.rs");
+    println!("cargo:rustc-check-cfg=cfg(terminal_wasm_guest)");
+    run(false, "");
+}
+
+pub(crate) fn run(is_guest: bool, src_prefix: &str) {
+    println!("cargo:rerun-if-changed={src_prefix}build.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support/cache.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support/command.rs");
     for var in [
         "GHOSTTY_VT_LIB",
         "GHOSTTY_VT_CACHE_DIR",
@@ -68,6 +77,9 @@ fn main() {
     }
 
     let target = cargo_env("TARGET");
+    if !is_guest && target.starts_with("wasm32") {
+        return;
+    }
     let host = cargo_env("HOST");
 
     if let Some(raw) = std::env::var_os("GHOSTTY_VT_LIB").filter(|s| !s.is_empty()) {
@@ -171,64 +183,87 @@ fn emit_link(archive: &Path, target: &str) {
     }
 }
 
+fn zig_system_dir() -> Option<OsString> {
+    std::env::var_os("GHOSTTY_ZIG_SYSTEM_DIR").filter(|s| !s.is_empty())
+}
+
+fn ensure_global_cache(cache_root: &Path) -> Result<PathBuf, String> {
+    let global_cache = cache_root.join("zig-pkg-cache");
+    fs::create_dir_all(&global_cache)
+        .map_err(|e| format!("terminal build: mkdir zig-pkg-cache failed ({e})"))?;
+    Ok(global_cache)
+}
+
+fn ensure_build_zig(source_dir: &Path) -> Result<(), String> {
+    if source_dir.join("build.zig").is_file() {
+        return Ok(());
+    }
+    Err(format!("terminal build: source directory `{}` does not contain build.zig", source_dir.display()))
+}
+
+fn fetch_and_extract_ghostty(work_dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(work_dir)
+        .map_err(|e| format!("terminal build: failed to create scratch dir `{}` ({e})", work_dir.display()))?;
+    let tarball = work_dir.join("libghostty-vt-source.tar.gz");
+    let policy = FetchPolicy::for_archive(GHOSTTY_TARBALL_MAX_BYTES);
+    fetch_verified_archive("libghostty-vt-source.tar.gz", &[GHOSTTY_TARBALL_URL.to_owned()], GHOSTTY_TARBALL_SHA256, &tarball, &policy)?;
+    let src_dir = work_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| format!("terminal build: mkdir src failed ({e})"))?;
+    extract_tar(&tarball, &src_dir, true)?;
+    fs::remove_file(&tarball).ok();
+    Ok(src_dir)
+}
+
+/// Resolves Zig and prefetches pinned `arocc` when online; returns any warning to print on the
+/// main thread so `cargo:` lines are never emitted concurrently across threads.
+fn prepare_zig(cache_root: &Path, host: &str, skip_prefetch: Option<&AtomicBool>) -> Result<(PathBuf, Option<String>), String> {
+    let zig = resolve_or_bootstrap_zig(cache_root, host)?;
+    let skip = skip_prefetch.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    let warning = if !skip && zig_system_dir().is_none() { prefetch_arocc(&zig, &ensure_global_cache(cache_root)?) } else { None };
+    Ok((zig, warning))
+}
+
 fn build_cold(cache_root: &Path, host: &str, target: &str, dest: &Path) -> Result<(), String> {
-    let stamp = unique_suffix();
-    let work_dir = cache_root.join(format!(".work-{stamp}"));
+    let work_dir = cache_root.join(format!(".work-{}", unique_suffix()));
+    let ghostty_failed = AtomicBool::new(false);
     let result = (|| {
-        fs::create_dir_all(&work_dir).map_err(|e| {
-            format!(
-                "terminal build: failed to create scratch dir `{}` ({e})",
-                work_dir.display()
-            )
-        })?;
-        let tarball = work_dir.join("libghostty-vt-source.tar.gz");
-        let policy = FetchPolicy::for_archive(GHOSTTY_TARBALL_MAX_BYTES);
-        fetch_verified_archive(
-            "libghostty-vt-source.tar.gz",
-            &[GHOSTTY_TARBALL_URL.to_owned()],
-            GHOSTTY_TARBALL_SHA256,
-            &tarball,
-            &policy,
-        )?;
-        let src_dir = work_dir.join("src");
-        fs::create_dir_all(&src_dir).map_err(|e| format!("terminal build: mkdir src failed ({e})"))?;
-        extract_tar(&tarball, &src_dir, true)?;
-        build_from_source(&src_dir, cache_root, host, target, dest)
+        // Overlap independent bootstrap under `.build.lock`: Ghostty writes only `.work-*`, while
+        // Zig uses `.zig-stage-*`, `dist.folder`, and `zig-pkg-cache` (`prefetch_arocc` uses pinned constants).
+        let (src_res, zig_res) = std::thread::scope(|scope| {
+            let ghostty = scope.spawn(|| {
+                fetch_and_extract_ghostty(&work_dir).inspect_err(|_| ghostty_failed.store(true, Ordering::Relaxed))
+            });
+            let zig = prepare_zig(cache_root, host, Some(&ghostty_failed));
+            (ghostty.join().unwrap_or_else(|p| std::panic::resume_unwind(p)), zig)
+        });
+        let src_dir = src_res?;
+        let (zig, arocc_warning) = zig_res?;
+        if let Some(warning) = arocc_warning { println!("cargo:warning={warning}"); }
+        build_from_source_with_zig(&src_dir, true, &zig, cache_root, target, dest)
     })();
     fs::remove_dir_all(&work_dir).ok();
     result
 }
 
-fn build_from_source(
-    source_dir: &Path,
-    cache_root: &Path,
-    host: &str,
-    target: &str,
-    dest: &Path,
-) -> Result<(), String> {
-    if !source_dir.join("build.zig").is_file() {
-        return Err(format!(
-            "terminal build: source directory `{}` does not contain build.zig",
-            source_dir.display()
-        ));
-    }
-    let zig = resolve_or_bootstrap_zig(cache_root, host)?;
-    let stamp = unique_suffix();
-    let scratch = cache_root.join(format!(".zig-build-{stamp}"));
+fn build_from_source(source_dir: &Path, cache_root: &Path, host: &str, target: &str, dest: &Path) -> Result<(), String> {
+    ensure_build_zig(source_dir)?;
+    let (zig, arocc_warning) = prepare_zig(cache_root, host, None)?;
+    if let Some(warning) = arocc_warning { println!("cargo:warning={warning}"); }
+    build_from_source_with_zig(source_dir, false, &zig, cache_root, target, dest)
+}
+
+fn build_from_source_with_zig(source_dir: &Path, owned_source: bool, zig: &Path, cache_root: &Path, target: &str, dest: &Path) -> Result<(), String> {
+    ensure_build_zig(source_dir)?;
+    let scratch = cache_root.join(format!(".zig-build-{}", unique_suffix()));
     let result = (|| {
         let build_src = scratch.join("tree");
-        copy_source_tree(source_dir, &build_src)?;
+        stage_source_tree(source_dir, &scratch, &build_src, owned_source)?;
         let prefix = scratch.join("out");
         let local_cache = scratch.join("zig-cache");
-        let global_cache = cache_root.join("zig-pkg-cache");
-        fs::create_dir_all(&global_cache)
-            .map_err(|e| format!("terminal build: mkdir zig-pkg-cache failed ({e})"))?;
-        if std::env::var_os("GHOSTTY_ZIG_SYSTEM_DIR").filter(|s| !s.is_empty()).is_none() {
-            prefetch_arocc(&zig, &global_cache);
-        }
+        let global_cache = ensure_global_cache(cache_root)?;
 
         let (opt_mode, _) = zig_optimize(target);
-        let mut cmd = Command::new(&zig);
+        let mut cmd = Command::new(zig);
         cmd.arg("build")
             .arg("-Demit-lib-vt=true")
             .arg(format!("-Doptimize={opt_mode}"))
@@ -247,7 +282,9 @@ fn build_from_source(
             .env("ZIG_GLOBAL_CACHE_DIR", &global_cache)
             .current_dir(&build_src);
 
-        if let Some(sys_dir) = std::env::var_os("GHOSTTY_ZIG_SYSTEM_DIR").filter(|s| !s.is_empty()) {
+        let sys_dir = zig_system_dir();
+        let offline_system = sys_dir.is_some();
+        if let Some(sys_dir) = sys_dir {
             cmd.arg("--system").arg(sys_dir);
         }
 
@@ -255,9 +292,6 @@ fn build_from_source(
         // server or the connection is tried again: what zig did fetch stays in the package cache, so each
         // try has less left to download. On 25 Nov a release's Linux job had lost its cache, zig's name
         // lookups failed (`NameServerFailure`) for two tarballs, and the release published for no platform.
-        let offline_system = std::env::var_os("GHOSTTY_ZIG_SYSTEM_DIR")
-            .filter(|s| !s.is_empty())
-            .is_some();
         let mut seeded_urls: HashSet<String> = HashSet::new();
         let mut attempt = 1;
         let output = loop {
@@ -281,7 +315,7 @@ fn build_from_source(
             }
             if !offline_system
                 && seeded_urls.len() < ZIG_FALLBACK_MAX_URLS
-                && seed_failed_zig_packages(&zig, &global_cache, &scratch, &stderr, &mut seeded_urls) > 0
+                && seed_failed_zig_packages(zig, &global_cache, &scratch, &stderr, &mut seeded_urls) > 0
             {
                 continue;
             }
@@ -462,10 +496,10 @@ fn single_subdir(dir: &Path) -> Option<PathBuf> {
 const AROCC_GITHUB: &str = "git+https://github.com/Vexu/arocc#d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b";
 const AROCC_HASH: &str = "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa";
 
-fn prefetch_arocc(zig: &Path, global_cache: &Path) {
+fn prefetch_arocc(zig: &Path, global_cache: &Path) -> Option<String> {
     let packages = global_cache.join("p");
     if packages.join(AROCC_HASH).exists() || packages.join(format!("{AROCC_HASH}.tar.gz")).exists() {
-        return;
+        return None;
     }
     let mut cmd = Command::new(zig);
     cmd.arg("fetch")
@@ -482,12 +516,12 @@ fn prefetch_arocc(zig: &Path, global_cache: &Path) {
         Ok(out) => {
             let hash = String::from_utf8_lossy(&out.stdout).lines().last().unwrap_or("").trim().to_string();
             if hash == AROCC_HASH {
-                return;
+                return None;
             }
             format!("its hash is `{hash}`, not the pinned `{AROCC_HASH}`")
         }
     };
-    println!("cargo:warning=terminal build: arocc from GitHub ({AROCC_GITHUB}): {note}; zig build fetches it from codeberg.org as before");
+    Some(format!("terminal build: arocc from GitHub ({AROCC_GITHUB}): {note}; zig build fetches it from codeberg.org as before"))
 }
 
 fn publish_atomic(built: &Path, dest: &Path) -> Result<(), String> {
@@ -641,6 +675,18 @@ fn tar_program() -> PathBuf {
         }
     }
     PathBuf::from("tar")
+}
+
+/// Moves a privately owned extracted tree into `build_src`, falling back to `copy_source_tree`
+/// on error (e.g. `EXDEV` or a transient Windows AV lock). Caller-owned trees are always copied.
+fn stage_source_tree(source_dir: &Path, scratch: &Path, build_src: &Path, owned: bool) -> Result<(), String> {
+    if owned {
+        fs::create_dir_all(scratch)
+            .map_err(|e| format!("terminal build: failed to create `{}` ({e})", scratch.display()))?;
+        if build_src.exists() { fs::remove_dir_all(build_src).ok(); }
+        if fs::rename(source_dir, build_src).is_ok() { return Ok(()); }
+    }
+    copy_source_tree(source_dir, build_src)
 }
 
 fn copy_source_tree(from: &Path, to: &Path) -> Result<(), String> {

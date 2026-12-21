@@ -20,19 +20,24 @@ fn hash_table_bytes<K, V>(cap: usize) -> usize {
         .saturating_add(16)
 }
 
+#[inline]
+fn pair_bytes(key: &(String, String)) -> usize {
+    key.0.capacity().saturating_add(key.1.capacity())
+}
+
 impl Live {
     /// Approximate heap bytes owned by this window's live subagent step logs, start/end
     /// timestamps, run states, call timestamps, and steady-state poll cache.
     pub fn estimated_bytes(&self) -> usize {
-        let mut total = hash_table_bytes::<String, Log>(self.steps.capacity())
-            .saturating_add(hash_table_bytes::<String, i64>(self.began.capacity()))
-            .saturating_add(hash_table_bytes::<String, LiveRun>(self.runs.capacity()))
-            .saturating_add(hash_table_bytes::<String, VecDeque<(i64, bool)>>(
+        let mut total = hash_table_bytes::<(String, String), Log>(self.steps.capacity())
+            .saturating_add(hash_table_bytes::<(String, String), i64>(self.began.capacity()))
+            .saturating_add(hash_table_bytes::<(String, String), LiveRun>(self.runs.capacity()))
+            .saturating_add(hash_table_bytes::<(String, String), VecDeque<(i64, bool)>>(
                 self.ends.capacity(),
             ))
-            .saturating_add(hash_table_bytes::<String, i64>(self.called.capacity()));
-        for (sid, log) in &self.steps {
-            total = total.saturating_add(sid.capacity()).saturating_add(
+            .saturating_add(hash_table_bytes::<(String, String), i64>(self.called.capacity()));
+        for (key, log) in &self.steps {
+            total = total.saturating_add(pair_bytes(key)).saturating_add(
                 log.list
                     .capacity()
                     .saturating_mul(size_of::<(i64, String)>()),
@@ -41,11 +46,11 @@ impl Live {
                 total = total.saturating_add(text.capacity());
             }
         }
-        for sid in self.began.keys() {
-            total = total.saturating_add(sid.capacity());
+        for key in self.began.keys() {
+            total = total.saturating_add(pair_bytes(key));
         }
-        for (sid, run) in &self.runs {
-            total = total.saturating_add(sid.capacity());
+        for (key, run) in &self.runs {
+            total = total.saturating_add(pair_bytes(key));
             if let LiveRun::Ended {
                 outcome: RunOutcome::Failed { error: Some(err) },
                 ..
@@ -54,29 +59,33 @@ impl Live {
                 total = total.saturating_add(err.capacity());
             }
         }
-        for (sid, times) in &self.ends {
+        for (key, times) in &self.ends {
             total = total
-                .saturating_add(sid.capacity())
+                .saturating_add(pair_bytes(key))
                 .saturating_add(times.capacity().saturating_mul(size_of::<(i64, bool)>()));
         }
-        for call_id in self.called.keys() {
-            total = total.saturating_add(call_id.capacity());
+        for key in self.called.keys() {
+            total = total.saturating_add(pair_bytes(key));
         }
         if let Ok(cache) = self.poll_cache.try_borrow()
             && let Some(state) = cache.as_ref()
         {
             match state {
                 PollFastState::Armed {
+                    scope,
                     active_sid,
                     witness,
                     ..
                 } => {
                     total = total
+                        .saturating_add(scope.capacity())
                         .saturating_add(active_sid.capacity())
                         .saturating_add(witness.capacity());
                 }
-                PollFastState::Quiet { active_sid, .. } => {
-                    total = total.saturating_add(active_sid.capacity());
+                PollFastState::Quiet { scope, active_sid, .. } => {
+                    total = total
+                        .saturating_add(scope.capacity())
+                        .saturating_add(active_sid.capacity());
                 }
             }
         }

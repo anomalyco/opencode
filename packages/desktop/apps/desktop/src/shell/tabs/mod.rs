@@ -8,13 +8,13 @@
 //! process) so the two show the same tabs; without Desktop it starts with none.
 
 pub mod actions;
-pub mod auto_groups;
-#[cfg(not(target_arch = "wasm32"))]
+// Omit `tab-badges` (and its 57,479 B `STRAY_ICON`) from shipped bundled macOS builds, while
+// keeping it registered for unbundled native runs, `stories` (`exports::tab_badges`), and
+// instrumented PGO training builds (`pgo-train-macos.sh` runs `--scene tab-badges`).
+#[cfg(all(not(target_arch = "wasm32"), any(not(bundle_assets), pgo_generate, feature = "stories")))]
 pub mod badges;
-pub mod groups;
 pub mod hints;
 pub(crate) mod navigation;
-pub mod navigation_switch;
 pub mod pins;
 pub mod recently_closed;
 pub mod sections;
@@ -22,6 +22,7 @@ pub mod snooze;
 pub mod strip_motion;
 pub(crate) mod undo_history;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use opencode_servers::tabs as doc;
@@ -286,12 +287,19 @@ pub fn draft_title(raw: Option<&str>) -> String {
 /// a missing or timestamped fallback title does (`sessionTabTitle`). Any embedded line breaks or
 /// non-space whitespace are collapsed to single spaces so sidebar rows stay single-line.
 pub fn tab_title(title: &str) -> String {
+    tab_title_cow(title).into_owned()
+}
+
+/// Borrowed counterpart to [`tab_title`], returning `Cow::Borrowed` unless embedded non-space
+/// whitespace must be collapsed.
+pub(crate) fn tab_title_cow(title: &str) -> Cow<'_, str> {
     let trimmed = title.trim();
     let fallback = ["New session - ", "Child session - "].iter().any(|p| trimmed.strip_prefix(p).is_some_and(is_iso_stamp));
+    let fallback_title = opencode_i18n::t!("session.tab.session");
     if trimmed.is_empty() || fallback {
-        opencode_i18n::t!("session.tab.session").into()
+        Cow::Borrowed(fallback_title)
     } else {
-        opencode_ui::style::single_line_title(trimmed, opencode_i18n::t!("session.tab.session")).into_owned()
+        opencode_ui::style::single_line_title(trimmed, fallback_title)
     }
 }
 
@@ -318,12 +326,14 @@ pub fn draft_id() -> String {
 /// How many closed tabs Desktop keeps for reopening (`CLOSED_TAB_LIMIT`).
 pub const CLOSED_LIMIT: usize = 100;
 
-/// Sidebar section or manual tab group a tab belonged to when closed, so ⇧⌘T puts it back
-/// in its group (even recreating a 1-tab group that dissolved when its last tab closed).
+/// The side tab section a tab was in when closed, so ⇧⌘T puts it back in its section (even
+/// recreating a 1-tab section that dissolved when its last tab closed).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ClosedGroup {
-    Section { id: String, name: String, member_index: usize, collapsed: bool },
-    ManualGroup { id: String, name: String, color: &'static str, member_index: usize },
+pub struct ClosedGroup {
+    pub id: String,
+    pub name: String,
+    pub member_index: usize,
+    pub collapsed: bool,
 }
 
 /// A closed session tab and the place it had (`TabStorage.ClosedTab`). `prompted`: its session
@@ -369,11 +379,11 @@ impl Closed {
         self.0.iter()
     }
 
-    /// The closed drafts as the window keeps them (`rune.closedDrafts`): id, folder, place, when.
+    /// The closed drafts as the window keeps them (`rune.closedDrafts`): id, server, folder, place, when.
     pub fn drafts_json(&self) -> serde_json::Value {
         self.1.iter().filter_map(|(id, at)| {
             let e = self.0.iter().find(|e| e.tab.is_draft() && e.tab.id == *id)?;
-            Some(serde_json::json!({ "draftID": id, "directory": e.tab.directory, "index": e.index, "closedAt": at }))
+            Some(serde_json::json!({ "draftID": id, "server": e.tab.server.as_str(), "directory": e.tab.directory, "index": e.index, "closedAt": at }))
         }).collect()
     }
 
@@ -387,7 +397,10 @@ impl Closed {
                 expired.push(id.to_owned());
                 continue;
             }
-            let tab = Tab::draft(id, d["directory"].as_str().unwrap_or_default());
+            let mut tab = Tab::draft(id, d["directory"].as_str().unwrap_or_default());
+            if let Some(srv) = d["server"].as_str().filter(|s| !s.is_empty()) {
+                tab.set_server(ServerKey::new(srv));
+            }
             let entry = ClosedTab { tab, index: d["index"].as_u64().unwrap_or(0) as usize, prompted: false, group: None };
             self.push_draft(entry, at);
         }
@@ -418,9 +431,14 @@ impl Closed {
 
     fn take_entry(&mut self, open: &[Tab], target: Option<&str>, skip: impl Fn(&ClosedTab) -> bool) -> Option<ClosedTab> {
         let is_open = |e: &ClosedTab| open.iter().any(|t| t.kind == e.tab.kind && t.is(&e.tab.server, &e.tab.id));
-        if let Some(id) = target {
-            let at = self.0.iter().rposition(|e| e.tab.id == id)?;
-            return (!is_open(&self.0[at])).then(|| self.0.remove(at));
+        if let Some(key) = target {
+            if let Some(at) = self.0.iter().rposition(|e| e.tab.uid_eq(key)) {
+                return (!skip(&self.0[at]) && !is_open(&self.0[at])).then(|| self.0.remove(at));
+            }
+            let mut matched = self.0.iter().enumerate().filter(|(_, e)| e.tab.id == key);
+            let (at, entry) = matched.next()?;
+            let blocked = matched.next().is_some() || skip(entry) || is_open(entry);
+            return (!blocked).then(|| self.0.remove(at));
         }
         let mut i = self.0.len();
         while i > 0 {
@@ -489,26 +507,45 @@ pub fn save_zoom(zoom: f32) {
     crate::storage::set_json(GLOBAL, "zoom", &serde_json::json!(f64::from((zoom * 100.0).round()) / 100.0));
 }
 
-/// Project IDs this client has used on `server` (an address), most recent first: Desktop's
-/// `server.usedProjectIDs`, by the server's scope.
-pub fn load_projects(server: &str) -> Option<Vec<String>> {
-    let raw = crate::storage::text(GLOBAL, "server")?;
+/// Saved project membership for `server` (an address) from Desktop's `opencode.global.dat / server`:
+/// `server.usedProjectIDs` and migrated V1 `server.projects[scope][].worktree`.
+pub fn load_projects(server: &str) -> crate::projects::SavedProjects {
+    let Some(raw) = crate::storage::text(GLOBAL, "server") else {
+        return crate::projects::SavedProjects::default();
+    };
     let primary = scope(server);
-    parse_used_projects(&raw, &primary, None)
+    let legacy_fallback = (primary == opencode_kit::servers::ServerScope::LOCAL)
+        .then(|| opencode_kit::servers::key::normalize_server_url(server))
+        .flatten()
+        .filter(|fb| fb.as_str() != primary.as_str());
+    parse_saved_projects(&raw, &primary, None, legacy_fallback.as_deref())
 }
 
-/// Project IDs used on `key` (`ServerScope.fromServerKey`, `runtime/server/scope.ts:25-30`),
-/// falling back to `server_base` for legacy address-keyed entries.
-pub fn load_projects_for_key(key: &ServerKey, server_base: &str) -> Option<Vec<String>> {
-    let raw = crate::storage::text(GLOBAL, "server")?;
+/// Saved project membership for `key` (`ServerScope.fromServerKey`, `runtime/server/scope.ts:25-30`),
+/// falling back to `server_base` for legacy address-keyed entries (`usedProjectIDs` for non-sidecar
+/// keys, and `server.projects` for both sidecar and non-sidecar keys).
+pub fn load_projects_for_key(key: &ServerKey, server_base: &str) -> crate::projects::SavedProjects {
+    let Some(raw) = crate::storage::text(GLOBAL, "server") else {
+        return crate::projects::SavedProjects::default();
+    };
     let primary = key.scope();
-    let fallback = (!key.is_sidecar())
+    let used_fallback = (!key.is_sidecar())
         .then(|| ServerKey::new(server_base).scope())
         .filter(|fb| fb.as_str() != opencode_kit::servers::ServerScope::LOCAL && *fb != primary);
-    parse_used_projects(
+    let legacy_fallback = used_fallback
+        .as_ref()
+        .map(|fb| fb.as_str().to_owned())
+        .or_else(|| {
+            key.is_sidecar()
+                .then(|| opencode_kit::servers::key::normalize_server_url(server_base))
+                .flatten()
+                .filter(|fb| fb.as_str() != primary.as_str())
+        });
+    parse_saved_projects(
         &raw,
         primary.as_str(),
-        fallback.as_ref().map(opencode_kit::servers::ServerScope::as_str),
+        used_fallback.as_ref().map(opencode_kit::servers::ServerScope::as_str),
+        legacy_fallback.as_deref(),
     )
 }
 
@@ -519,11 +556,22 @@ fn parse_zoom_str(raw: &str) -> Option<f32> {
         .map(|v| v as f32)
 }
 
-fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Option<Vec<String>> {
+fn parse_saved_projects(
+    raw: &str,
+    primary: &str,
+    used_fallback: Option<&str>,
+    legacy_fallback: Option<&str>,
+) -> crate::projects::SavedProjects {
     use opencode_kit::json::lenient::{
         KeyStr, StrictIgnored, StrictLenientString, strict_drain_map, strict_drain_seq,
     };
-    use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+    use serde::de::{
+        Deserialize, DeserializeOwned, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor,
+    };
+
+    trait OptStringList: DeserializeOwned {
+        fn into_opt_vec(self) -> Option<Vec<String>>;
+    }
 
     struct StrictStringArray(Option<Vec<String>>);
     impl<'de> Deserialize<'de> for StrictStringArray {
@@ -548,20 +596,84 @@ fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Opti
             d.deserialize_any(V)
         }
     }
-
-    struct UsedSeed<'a> {
-        primary: &'a str,
-        fallback: Option<&'a str>,
+    impl OptStringList for StrictStringArray {
+        fn into_opt_vec(self) -> Option<Vec<String>> {
+            self.0
+        }
     }
 
-    impl<'de> DeserializeSeed<'de> for UsedSeed<'_> {
+    struct StrictWorktreeEntry(Option<String>);
+    impl<'de> Deserialize<'de> for StrictWorktreeEntry {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                opencode_kit::json::lenient::lenient_arms!(StrictWorktreeEntry, StrictWorktreeEntry(None));
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_seq(seq)?;
+                    Ok(StrictWorktreeEntry(None))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut worktree = None;
+                    while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                        if &*key == "worktree" {
+                            worktree = map.next_value::<StrictLenientString>()?.0.filter(|s| !s.is_empty());
+                        } else {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                    Ok(StrictWorktreeEntry(worktree))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct StrictWorktreeArray(Option<Vec<String>>);
+    impl<'de> Deserialize<'de> for StrictWorktreeArray {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                opencode_kit::json::lenient::lenient_arms!(StrictWorktreeArray, StrictWorktreeArray(None));
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
+                    Ok(StrictWorktreeArray(None))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                    while let Some(StrictWorktreeEntry(w)) = seq.next_element::<StrictWorktreeEntry>()? {
+                        if let Some(w) = w {
+                            out.push(w);
+                        }
+                    }
+                    Ok(StrictWorktreeArray(Some(out)))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    impl OptStringList for StrictWorktreeArray {
+        fn into_opt_vec(self) -> Option<Vec<String>> {
+            self.0
+        }
+    }
+
+    struct ScopedListSeed<'a, T> {
+        primary: &'a str,
+        fallback: Option<&'a str>,
+        fallback_on_empty: bool,
+        _marker: std::marker::PhantomData<fn() -> T>,
+    }
+
+    impl<'de, T: OptStringList> DeserializeSeed<'de> for ScopedListSeed<'_, T> {
         type Value = Option<Vec<String>>;
         fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            struct V<'a> {
+            struct V<'a, T> {
                 primary: &'a str,
                 fallback: Option<&'a str>,
+                fallback_on_empty: bool,
+                _marker: std::marker::PhantomData<fn() -> T>,
             }
-            impl<'de> Visitor<'de> for V<'_> {
+            impl<'de, T: OptStringList> Visitor<'de> for V<'_, T> {
                 opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
                 fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                     strict_drain_seq(seq)?;
@@ -572,51 +684,79 @@ fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Opti
                     let mut fallback_val: Option<Option<Vec<String>>> = None;
                     while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                         if &*key == self.primary {
-                            primary_val = Some(map.next_value::<StrictStringArray>()?.0);
+                            primary_val = Some(map.next_value::<T>()?.into_opt_vec());
                         } else if self.fallback == Some(&*key) {
-                            fallback_val = Some(map.next_value::<StrictStringArray>()?.0);
+                            fallback_val = Some(map.next_value::<T>()?.into_opt_vec());
                         } else {
                             map.next_value::<StrictIgnored>()?;
                         }
                     }
-                    Ok(primary_val.or(fallback_val).flatten())
+                    if self.fallback_on_empty {
+                        Ok(primary_val
+                            .flatten()
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| fallback_val.flatten()))
+                    } else {
+                        Ok(primary_val.or(fallback_val).flatten())
+                    }
                 }
             }
-            d.deserialize_any(V { primary: self.primary, fallback: self.fallback })
+            d.deserialize_any(V::<T> {
+                primary: self.primary,
+                fallback: self.fallback,
+                fallback_on_empty: self.fallback_on_empty,
+                _marker: std::marker::PhantomData,
+            })
         }
     }
 
     struct RootV<'a> {
         primary: &'a str,
-        fallback: Option<&'a str>,
+        used_fallback: Option<&'a str>,
+        legacy_fallback: Option<&'a str>,
     }
 
     impl<'de> Visitor<'de> for RootV<'_> {
-        opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
+        opencode_kit::json::lenient::lenient_arms!(
+            crate::projects::SavedProjects,
+            crate::projects::SavedProjects::default()
+        );
         fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
             strict_drain_seq(seq)?;
-            Ok(None)
+            Ok(crate::projects::SavedProjects::default())
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut found = None;
+            let mut used_ids = None;
+            let mut legacy_worktrees = Vec::new();
             while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                 if &*key == "usedProjectIDs" {
-                    found = map.next_value_seed(UsedSeed {
+                    used_ids = map.next_value_seed(ScopedListSeed::<StrictStringArray> {
                         primary: self.primary,
-                        fallback: self.fallback,
+                        fallback: self.used_fallback,
+                        fallback_on_empty: false,
+                        _marker: std::marker::PhantomData,
                     })?;
+                } else if &*key == "projects" {
+                    legacy_worktrees = map
+                        .next_value_seed(ScopedListSeed::<StrictWorktreeArray> {
+                            primary: self.primary,
+                            fallback: self.legacy_fallback,
+                            fallback_on_empty: true,
+                            _marker: std::marker::PhantomData,
+                        })?
+                        .unwrap_or_default();
                 } else {
                     map.next_value::<StrictIgnored>()?;
                 }
             }
-            Ok(found)
+            Ok(crate::projects::SavedProjects { used_ids, legacy_worktrees })
         }
     }
 
     let mut de = serde_json::Deserializer::from_str(raw);
-    match de.deserialize_any(RootV { primary, fallback }) {
-        Ok(list) if de.end().is_ok() => list,
-        _ => None,
+    match de.deserialize_any(RootV { primary, used_fallback, legacy_fallback }) {
+        Ok(saved) if de.end().is_ok() => saved,
+        _ => crate::projects::SavedProjects::default(),
     }
 }
 /// The scope Desktop keys a server's projects by (`ServerKey::scope`): the app's own server's
@@ -629,11 +769,19 @@ fn scope(server: &str) -> String {
 /// Desktop's tabs for its own sidecar server (the local `:4096` service) from the window it
 /// wrote last, read once into a fresh profile's first window after the first frame. Read-only
 /// and in process (`opencode_storage::native::seed`): the newest of Desktop's databases (its
-/// production, Beta and Dev builds).
+/// production, Beta and Dev builds). Always returns `None` on `wasm32`.
+#[cfg_attr(target_arch = "wasm32", inline)]
 pub fn from_beta() -> Option<Vec<Tab>> {
-    let (tabs, info) = opencode_storage::desktop_recent_tabs(&crate::dirs::official())?;
-    // Desktop's rows are already in the mixed-server shape; its own sidecar's tabs are this app's.
-    let beta = opencode_servers::migration::window::from_beta(&tabs, &info);
-    let list = beta.tabs.iter().flatten().filter(|t| matches!(t, doc::Tab::Session(s) if s.server.is_sidecar())).map(|t| Tab::from_doc(t, beta.info(&t.key()))).collect();
-    Some(list)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (tabs, info) = opencode_storage::desktop_recent_tabs(&crate::dirs::official())?;
+        // Desktop's rows are already in the mixed-server shape; its own sidecar's tabs are this app's.
+        let beta = opencode_servers::migration::window::from_beta(&tabs, &info);
+        let list = beta.tabs.iter().flatten().filter(|t| matches!(t, doc::Tab::Session(s) if s.server.is_sidecar())).map(|t| Tab::from_doc(t, beta.info(&t.key()))).collect();
+        Some(list)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }

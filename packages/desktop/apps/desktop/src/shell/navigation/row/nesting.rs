@@ -1,9 +1,11 @@
 //! How a session row nests under its parent: the indent step, where a row's content starts, and the
 //! guide lines that join a parent to its subagents.
 
-use opencode_feature_settings::row_layout::{FormItem, ItemForm, RowItem, RowLayout};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, el};
+
+use super::design::Design;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Nesting {
@@ -12,26 +14,14 @@ pub(super) enum Nesting {
     Named,
 }
 
-/// The line whose first item is the project's avatar, counting only lines the layout fills
-/// (`avatarLine`, `row.tsx`, `opencode#69404`).
-fn avatar_line(layout: &RowLayout) -> Option<usize> {
-    if layout.form(FormItem::ProjectName) == ItemForm::Text {
-        return None;
-    }
-    layout.visible_lines().into_iter().position(|line| line.first() == Some(&RowItem::ProjectName))
-}
-
-pub(super) fn nesting_of(layout: Option<&RowLayout>, under_project: bool) -> Nesting {
-    match layout {
-        Some(l) => {
-            if !under_project && avatar_line(l).is_some() {
-                Nesting::Named
-            } else {
-                Nesting::Iconless
-            }
-        }
-        None if under_project => Nesting::Iconless,
-        None => Nesting::Compact,
+/// Rows that lead with the project's tile nest under it; the project's tile below the title
+/// (`Design::Project`) starts its own rail, and rows without a tile nest by a shorter step.
+pub(super) fn nesting_of(design: Design, under_project: bool) -> Nesting {
+    match design {
+        _ if under_project => Nesting::Iconless,
+        d if d.tile() => Nesting::Compact,
+        Design::Project => Nesting::Named,
+        _ => Nesting::Iconless,
     }
 }
 
@@ -77,6 +67,8 @@ pub(super) fn stem(p: &Pal, nesting: Nesting, depth: usize, top: f32) -> El {
 pub(super) fn guides(p: &Pal, nesting: Nesting, depth: usize, next_depth: usize, trim: f32) -> impl Iterator<Item = El> + '_ {
     (0..depth).map(move |parent| {
         let bottom = if parent < next_depth { 0.0 } else { trim };
-        rail(p, nesting, parent, -super::ROW_GAP, bottom).key(format!("guide-{parent}"))
+        with_u64_key("guide-", parent as u64, |k| {
+            rail(p, nesting, parent, -super::ROW_GAP, bottom).key(k)
+        })
     })
 }

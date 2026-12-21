@@ -64,12 +64,19 @@ pub(super) enum Decision {
     Fail(String),
 }
 
-/// Normalizes a local service URL to `<scheme>://<host>[:<port>]`, mapping `0.0.0.0` to
-/// `127.0.0.1` (`packages/desktop/src/main/service/background-service.ts:133-135`).
+/// Normalizes a local service URL to `<scheme>://<host>[:<port>]`, matching
+/// `opencode_kit::local_service::parse_service_json` (`0.0.0.0` / `localhost` -> `127.0.0.1`,
+/// `[::]` -> `[::1]`).
 pub(super) fn normalize_origin(raw: &str) -> Option<String> {
     let mut parsed = url::Url::parse(raw.trim()).ok()?;
-    if parsed.host_str() == Some("0.0.0.0") {
-        let _ = parsed.set_host(Some("127.0.0.1"));
+    match parsed.host_str() {
+        Some("0.0.0.0" | "localhost") => {
+            let _ = parsed.set_host(Some("127.0.0.1"));
+        }
+        Some("[::]" | "::") => {
+            let _ = parsed.set_host(Some("[::1]"));
+        }
+        _ => {}
     }
     let scheme = parsed.scheme();
     let host = parsed.host_str()?;
@@ -121,27 +128,6 @@ pub(super) fn decide(service: &LocalService, required_version: Option<&str>) -> 
     }
 }
 
-/// Normalizes a local service URL identically to `opencode_kit::local_service::parse_service_json`
-/// (`0.0.0.0` / `localhost` -> `127.0.0.1`, `[::]` -> `[::1]`).
-fn normalize_local_base(raw: &str) -> Option<String> {
-    let mut parsed = url::Url::parse(raw.trim()).ok()?;
-    match parsed.host_str() {
-        Some("0.0.0.0" | "localhost") => {
-            let _ = parsed.set_host(Some("127.0.0.1"));
-        }
-        Some("[::]" | "::") => {
-            let _ = parsed.set_host(Some("[::1]"));
-        }
-        _ => {}
-    }
-    let scheme = parsed.scheme();
-    let host = parsed.host_str()?;
-    match parsed.port() {
-        Some(port) => Some(format!("{scheme}://{host}:{port}")),
-        None => Some(format!("{scheme}://{host}")),
-    }
-}
-
 /// Validates that `file` (`service.json`) registers the same local endpoint (`base`, `auth`)
 /// and exact `required_version`, so `launch::head_start` never adopts an outdated pre-update daemon.
 pub(super) fn registration_matches(
@@ -157,7 +143,7 @@ pub(super) fn registration_matches(
     if auth_header(info.password.as_deref()).as_deref() != auth {
         return false;
     }
-    normalize_local_base(&info.url).as_deref() == Some(base)
+    normalize_origin(&info.url).as_deref() == Some(base)
 }
 
 /// Reads and parses `service.json`.
@@ -236,7 +222,7 @@ pub(super) fn probe_result(info: &Info, agent: &mut ProbeAgent) -> ProbeOutcome 
     let invalid_body = || {
         if status == 500 || status == 401 { ProbeOutcome::NonOpenCodeError } else { ProbeOutcome::Unavailable }
     };
-    let Ok(bytes) = resp.body_mut().with_config().limit(256 << 10).read_to_vec() else {
+    let Ok(bytes) = net_trust::read_body_bytes_limited(resp.body_mut(), 256 << 10) else {
         return invalid_body();
     };
     let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {

@@ -55,6 +55,8 @@ pub struct Frame {
     rail_command: RefCell<Option<Disposer>>,
     /// The context ring's images in the terminal.
     pub(crate) ring: ring::Images,
+    /// Shared Living 3×3 sprite atlas and lockstep ticker.
+    pub(crate) activity: Rc<opencode_tui_ui::motion::ActivitySprites>,
 }
 
 impl Frame {
@@ -119,6 +121,7 @@ impl Frame {
             markers: Cell::new(false),
             rail_command: RefCell::default(),
             ring: ring::Images::default(),
+            activity: Rc::new(opencode_tui_ui::motion::ActivitySprites::new(app)),
         }
     }
 

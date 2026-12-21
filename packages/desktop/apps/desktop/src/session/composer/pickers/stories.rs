@@ -34,7 +34,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
 fn search(s: &mut App, query: &str) {
     if s.composer_ext.pickers.open().is_some() { s.close_picker(false); }
     s.open_picker(Kind::Model);
-    s.composer_ext.pickers.search = TextEdit::new(query);
+    *s.composer_ext.pickers.search = TextEdit::new(query);
     s.composer_ext.pickers.search.focused = true;
 }
 

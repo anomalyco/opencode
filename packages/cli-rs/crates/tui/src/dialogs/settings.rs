@@ -476,6 +476,16 @@ pub const SETTINGS: &[Setting] = &[
         &[],
         &["selection", "clipboard"],
     ),
+    choice(
+        "Spinner",
+        "Terminal",
+        &["terminal", "spinner"],
+        "Spinner style: graphic 3×3 where supported, or braille",
+        S("auto"),
+        &[S("auto"), S("braille")],
+        &[],
+        &["braille", "indicator", "kitty", "graphics", "dots"],
+    ),
     toggle(
         "Developer tools",
         "Debug",
@@ -655,6 +665,7 @@ fn apply(tui: &Tui, info: Info) {
         tui.theme_changed();
     }
     opencode_tui_ui::motion::set_running(&tui.app, opencode_tui_ui::motion::enabled(info.animations));
+    crate::frame::ring::sync_spinner(tui, &before.info);
     tui.dialogs.set_scroll(scroll_config(&info));
     let leader = tui.settings.config().leader_timeout;
     tui.keymap.set_leader_timeout(leader);

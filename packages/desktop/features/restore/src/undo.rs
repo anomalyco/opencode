@@ -17,13 +17,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::servers::TabKey;
+use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_storage::Lookup;
 use rune::Tx;
 
 use crate::RestoreHost;
 use crate::places::{Settle, SettleEffect, SettleEvent};
 use crate::state::{Digest, digest_str};
+use crate::wake::{ArmedWake, RESTORE_UNDO_WAKE_KEY};
 
 /// How many undo steps are kept per draft.
 const STEPS: usize = 32;
@@ -99,12 +100,15 @@ struct UndoCandidate {
     /// Exact undo document key captured while `settle`'s draft was shown, so cross-server
     /// or child-session tab switches flush to the right document key.
     doc: Option<String>,
+    /// Composer `Tracked` version whose full-text digest was deferred by [`arm_undo_settle`].
+    deferred_version: Option<u64>,
 }
 
 impl UndoCandidate {
     fn clear(&mut self) {
         self.settle.step(SettleEvent::Matched);
         self.doc = None;
+        self.deferred_version = None;
     }
 }
 
@@ -132,6 +136,10 @@ pub struct Kept {
     /// Per undo document: the newest write sent to a worker and not stored yet.
     sent: HashMap<String, u64>,
     writes: u64,
+    /// Per-window keyed wake shadows (inline on `Restore.undo`: zero `RESTORE` bumps or TLS).
+    wake: ArmedWake,
+    pub(crate) persist_wake: ArmedWake,
+    pub(crate) route_draft_wake: ArmedWake,
 }
 
 impl Kept {
@@ -215,101 +223,89 @@ struct Print {
 pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     store_done_histories(host);
     if !host.persists() || host.window_id().is_empty() {
+        host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
         return;
     }
     flush_parked_candidate(host);
-    if host.composer().is_secure() {
-        return;
+    // Borrowed O(1) fast path shared with `arm_undo_settle` before cloning `shown` or hashing text.
+    match check_undo_fast(host.restore(), host.window_id(), host.composer(), host.composer_version(), now, false) {
+        UndoFast::Skip => { host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        UndoFast::Clear => { let u = &host.restore().undo; u.candidate.borrow_mut().clear(); u.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        UndoFast::WakeAt(at) => { host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at); return; }
+        UndoFast::NeedsPoll | UndoFast::Changed => {}
     }
-    // Borrowed fast path before cloning `shown` or formatting `undo_document`.
-    let draft_state = {
-        let r = host.restore();
-        let Some(key) = r.shown.as_deref() else { return };
-        let state = r.undo.drafts.get(key).copied();
-        let composer = host.composer();
-        let len = composer.history_len();
-        let version = host.composer_version();
-        let restored = matches!(state, Some(Draft::Empty | Draft::Written { .. }));
-        if restored {
-            let cand = r.undo.candidate.borrow();
-            let idle = cand.settle.is_idle();
-            match state {
-                Some(Draft::Empty) => {
-                    if len == (0, 0) && idle {
-                        return;
-                    }
-                    if len != (0, 0)
-                        && let Some(pid) = r.undo.print.borrow().as_ref().filter(|p| p.key == key && p.version == version).map(|p| p.id)
-                        && let Some(at) = cand.settle.wake_if(|(k, pr)| k.as_str() == key && *pr == pid, now, SETTLE)
-                    {
-                        return tx.wake_at(at);
-                    }
-                }
-                Some(Draft::Written { len: wl, .. }) if len == (0, 0) && wl == (0, 0) && idle => return,
-                Some(Draft::Written { print: wp, .. }) => {
-                    let cached = r.undo.print.borrow().as_ref().filter(|p| p.key == key && p.version == version).map(|p| p.id);
-                    if let Some(pid) = cached {
-                        if pid == wp && idle {
-                            return;
-                        }
-                        if pid != wp
-                            && let Some(at) = cand.settle.wake_if(|(k, pr)| k.as_str() == key && *pr == pid, now, SETTLE)
-                        {
-                            return tx.wake_at(at);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        state
+    let Some(key) = host.restore().shown.clone() else {
+        host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
+        return;
     };
-    let Some(key) = host.restore().shown.clone() else { return };
-    let restored = matches!(draft_state, Some(Draft::Empty | Draft::Written { .. }));
+    let restored = matches!(host.restore().undo.drafts.get(&key), Some(Draft::Empty | Draft::Written { .. }));
     if !restored {
         let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
         if !take_back_history(host, &key, &doc) {
+            host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
             return;
         }
     }
     let len = host.composer().history_len();
-    let p = print(host, &key);
-    let unchanged = match host.restore().undo.drafts.get(&key).copied() {
+    let mut p = print(host, &key);
+    let mut unchanged = match host.restore().undo.drafts.get(&key).copied() {
         Some(Draft::Written { len: written_len, print: written_print }) => {
             written_print == p || (len == (0, 0) && written_len == (0, 0))
         }
         // A draft with nothing stored has written an empty history.
         Some(Draft::Empty | Draft::Asked) | None => len == (0, 0),
     };
+    if unchanged && is_deferred_for(host, &key) && len != (0, 0) {
+        let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+        let undo = &host.restore().undo;
+        let same_fp = !undo.sent.contains_key(&doc)
+            && serialize_history(host.composer()).map(|(_, fp)| fp) == undo.written_fp.get(&doc).copied();
+        if !same_fp {
+            p = bump_print_id(host, &key);
+            unchanged = false;
+        }
+    }
     if unchanged {
         // Written only when it holds one: interior-mutable so clearing never bumps `RESTORE`.
-        let mut cand = host.restore().undo.candidate.borrow_mut();
+        let undo = &host.restore().undo;
+        let mut cand = undo.candidate.borrow_mut();
         if !cand.settle.is_idle() {
             cand.clear();
         }
+        undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
         return;
     }
     // Debounce all undo mutations (including step closes such as backspace/paste/undo/redo)
     // through `SETTLE`; switching away from the tab flushes the parked editor immediately.
     if let Some(at) = host.restore().undo.candidate.borrow().settle.wake_if(|(k, pr)| *k == key && *pr == p, now, SETTLE) {
-        return tx.wake_at(at);
+        host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at);
+        return;
     }
+    let version = host.composer_version();
     let (effect, need_doc) = {
         let mut cand = host.restore().undo.candidate.borrow_mut();
+        let cand = &mut *cand;
+        if cand.deferred_version.take() == Some(version)
+            && let Settle::Waiting { value: (k, pr), .. } = &mut cand.settle
+            && *k == key
+        {
+            *pr = p;
+        }
         let same_key = matches!(&cand.settle, Settle::Waiting { value: (k, _), .. } if *k == key);
         let effect = cand.settle.step(SettleEvent::Changed { value: (key.clone(), p), now, delay: SETTLE });
         (effect, !same_key || cand.doc.is_none())
     };
     match effect {
-        SettleEffect::Ready(_) => {}
+        SettleEffect::Ready(_) => host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY),
         SettleEffect::WakeAt(at) => {
             if need_doc {
                 let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
                 host.restore().undo.candidate.borrow_mut().doc = Some(doc);
             }
-            return tx.wake_at(at);
+            host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at);
+            return;
         }
-        SettleEffect::None => return,
+        SettleEffect::None => { host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
     }
     let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
     let edit = host.composer().clone();
@@ -333,6 +329,7 @@ fn take_parked_candidate(host: &dyn RestoreHost) -> Option<(String, u64, String,
         let Settle::Waiting { value: (prev_key, prev_print), .. } = std::mem::take(&mut cand.settle) else {
             return None;
         };
+        cand.deferred_version = None;
         (prev_key, prev_print, cand.doc.take())
     };
     let state = r.undo.drafts.get(&prev_key).copied();
@@ -375,11 +372,12 @@ pub fn flush_undo(host: &mut dyn RestoreHost) {
     }
     let len = host.composer().history_len();
     let p = print(host, &key);
-    let unchanged = match state {
-        Some(Draft::Written { len: wl, print: wp }) => wp == p || (len == (0, 0) && wl == (0, 0)),
-        Some(Draft::Empty) => len == (0, 0),
-        _ => true,
-    };
+    let unchanged = !is_deferred_for(host, &key)
+        && match state {
+            Some(Draft::Written { len: wl, print: wp }) => wp == p || (len == (0, 0) && wl == (0, 0)),
+            Some(Draft::Empty) => len == (0, 0),
+            _ => true,
+        };
     if unchanged && host.restore().undo.sent.is_empty() {
         let mut cand = host.restore().undo.candidate.borrow_mut();
         if !cand.settle.is_idle() {
@@ -458,6 +456,118 @@ fn store_done_histories(host: &mut dyn RestoreHost) {
     }
 }
 
+fn is_deferred_for(host: &dyn RestoreHost, key: &str) -> bool {
+    let cand = host.restore().undo.candidate.borrow();
+    cand.deferred_version.is_some()
+        && matches!(&cand.settle, Settle::Waiting { value: (k, _), .. } if k.as_str() == key)
+}
+
+fn bump_print_id(host: &dyn RestoreHost, key: &str) -> u64 {
+    let kept = &host.restore().undo;
+    let id = kept.print_seq.get() + 1;
+    kept.print_seq.set(id);
+    if let Some(p) = kept.print.borrow_mut().as_mut().filter(|p| p.key == key) {
+        p.id = id;
+    }
+    id
+}
+
+fn shown_tab_key(r: &crate::Restore, key: &str, server: &ServerKey) -> TabKey {
+    if key.starts_with("draft_") {
+        TabKey::draft(key)
+    } else {
+        TabKey::session(r.shown_server.clone().unwrap_or_else(|| server.clone()), key)
+    }
+}
+
+/// Outcome of the O(1) zero-hashing check shared by [`poll_undo`] and [`arm_undo_settle`].
+enum UndoFast { Skip, Clear, WakeAt(f64), NeedsPoll, Changed }
+
+fn check_undo_fast(
+    r: &crate::Restore,
+    window_id: &str,
+    composer: &rune::TextEdit,
+    version: u64,
+    now: f64,
+    skip_asked: bool,
+) -> UndoFast {
+    if window_id.is_empty() || composer.is_secure() {
+        return UndoFast::Skip;
+    }
+    let Some(key) = r.shown.as_deref() else { return UndoFast::Skip };
+    let cand = r.undo.candidate.borrow();
+    if matches!(&cand.settle, Settle::Waiting { value: (prev, _), .. } if prev.as_str() != key) {
+        return UndoFast::NeedsPoll;
+    }
+    let state = r.undo.drafts.get(key).copied();
+    match state {
+        Some(Draft::Asked) if skip_asked => return UndoFast::Skip,
+        None | Some(Draft::Asked) => return UndoFast::NeedsPoll,
+        Some(Draft::Empty | Draft::Written { .. }) => {}
+    }
+    if composer.history_len() == (0, 0)
+        && matches!(state, Some(Draft::Empty | Draft::Written { len: (0, 0), .. }))
+    {
+        return if cand.settle.is_idle() { UndoFast::Skip } else { UndoFast::Clear };
+    }
+    if cand.deferred_version == Some(version) {
+        return cand.settle.wake_if(|(k, _)| k.as_str() == key, now, SETTLE)
+            .map_or(UndoFast::NeedsPoll, UndoFast::WakeAt);
+    }
+    if cand.deferred_version.is_none()
+        && let Some(pid) = r.undo.print.borrow().as_ref().filter(|p| p.key == key && p.version == version).map(|p| p.id)
+    {
+        if matches!(state, Some(Draft::Written { print: wp, .. }) if wp == pid) && cand.settle.is_idle() {
+            return UndoFast::Skip;
+        }
+        return cand.settle.wake_if(|(k, pr)| k.as_str() == key && *pr == pid, now, SETTLE)
+            .map_or(UndoFast::NeedsPoll, UndoFast::WakeAt);
+    }
+    UndoFast::Changed
+}
+
+/// Arms or slides the [`SETTLE`] undo-history deadline in O(1) from `composer_version` without
+/// hashing `composer.text`, reading `Tracked` cells, or requesting a same-frame poll.
+/// Full-text digesting runs lazily in [`poll_undo`] / [`flush_undo`] when settling or switching.
+pub fn arm_undo_settle(
+    r: &crate::Restore,
+    window_id: &str,
+    server: &ServerKey,
+    composer: &rune::TextEdit,
+    composer_version: u64,
+    now: f64,
+    tx: &mut Tx,
+) {
+    match check_undo_fast(r, window_id, composer, composer_version, now, true) {
+        UndoFast::Skip => { if r.undo.candidate.borrow().settle.is_idle() { r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); } return; }
+        UndoFast::WakeAt(at) => { r.undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at); return; }
+        UndoFast::Clear => { r.undo.candidate.borrow_mut().clear(); r.undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        UndoFast::NeedsPoll => { r.undo.wake.arm_immediate(tx, RESTORE_UNDO_WAKE_KEY); return; }
+        UndoFast::Changed => {}
+    }
+    if !now.is_finite() { r.undo.wake.arm_immediate(tx, RESTORE_UNDO_WAKE_KEY); return; }
+    let Some(key) = r.shown.as_deref() else { return };
+    {
+        let mut cand = r.undo.candidate.borrow_mut();
+        let cand = &mut *cand;
+        match &mut cand.settle {
+            Settle::Waiting { value: (k, pr), since } if k.as_str() == key => {
+                *pr = 0;
+                *since = now;
+                if cand.doc.is_none() {
+                    cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+                }
+            }
+            _ => {
+                cand.settle = Settle::Waiting { value: (key.to_owned(), 0), since: now };
+                cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+            }
+        }
+        cand.deferred_version = Some(composer_version);
+    }
+    r.undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, now + SETTLE);
+}
+
 /// The shown draft's print: the same while its step counts and words are.
 fn print(host: &dyn RestoreHost, key: &str) -> u64 {
     let version = host.composer_version();
@@ -515,7 +625,7 @@ fn take_back_history(host: &mut dyn RestoreHost, key: &str, doc: &str) -> bool {
         }
     };
     // Only into a field that has no history of its own yet this run.
-    if let Some(v) = stored.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+    if let Some(v) = stored.as_deref().and_then(|t| rune::rune_json::parse_owned(t).ok())
         && host.composer().history_len() == (0, 0)
     {
         host.composer_mut().restore_history_json(&v);

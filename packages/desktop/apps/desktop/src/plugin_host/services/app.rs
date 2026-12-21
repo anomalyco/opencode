@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use opencode_plugin_runtime::bindings::{
-    Encoded, TypedCompleter,
+    Bytes, Encoded, TypedCompleter,
     services::{app as app_binding, system as sys_binding},
 };
 use opencode_plugin_spec as spec;
 use rustc_hash::FxHashMap;
+
+mod data_fs;
 
 use super::app_meta;
 use super::{
@@ -18,6 +20,67 @@ use super::{
 };
 use crate::plugin_host::cx::{self, Request};
 use crate::plugin_host::vm::Vmx;
+
+pub(crate) fn current_route_info(app: &crate::App) -> spec::RouteInfo {
+    if app.settings_open() {
+        let page = app
+            .kernel
+            .slots
+            .try_untracked(&crate::settings::SETTINGS_PAGES)
+            .map(|st| st.page.id().to_owned());
+        return spec::RouteInfo {
+            kind: "settings".to_owned(),
+            server: Some(crate::servers::runtime::active(app).as_str().to_owned()),
+            session_id: None,
+            directory: None,
+            settings_page: page,
+        };
+    }
+    match &*app.route {
+        crate::Route::Home => spec::RouteInfo {
+            kind: "home".to_owned(),
+            server: Some(crate::servers::runtime::active(app).as_str().to_owned()),
+            session_id: None,
+            directory: app.home_selected().map(|p| p.directory.clone()),
+            settings_page: None,
+        },
+        crate::Route::Automations => spec::RouteInfo {
+            kind: "automations".to_owned(),
+            server: Some(crate::servers::runtime::active(app).as_str().to_owned()),
+            session_id: None,
+            directory: None,
+            settings_page: None,
+        },
+        crate::Route::Draft(id) => {
+            let (server, dir) = app.tabs.iter().find(|t| t.is_draft() && t.id == *id).map_or_else(
+                || (crate::servers::runtime::active(app).as_str().to_owned(), app.composer_directory()),
+                |t| (t.server.as_str().to_owned(), t.directory.clone()),
+            );
+            spec::RouteInfo {
+                kind: "draft".to_owned(),
+                server: Some(server),
+                session_id: None,
+                directory: (!dir.is_empty()).then_some(dir),
+                settings_page: None,
+            }
+        }
+        crate::Route::Session { server, id } => spec::RouteInfo {
+            kind: "session".to_owned(),
+            server: Some(server.as_str().to_owned()),
+            session_id: Some(id.clone()),
+            directory: app.route_session_dir(server, id).map(str::to_owned),
+            settings_page: None,
+        },
+    }
+}
+
+pub(crate) fn route_hash(app: &crate::App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let r = current_route_info(app);
+    let mut h = std::hash::DefaultHasher::new();
+    (r.kind, r.server, r.session_id, r.directory, r.settings_page).hash(&mut h);
+    h.finish()
+}
 
 pub(crate) fn channel() -> opencode_plugin_spec::Channel {
     use opencode_plugin_spec::Channel;
@@ -35,6 +98,7 @@ struct SystemHost {
 
 impl sys_binding::Service for SystemHost {
     fn copy_text(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<()> {
+        super::require_active_server(self.half.server.as_deref(), "System.CopyText")?;
         cx::ask(&self.half.id, Request::CopyText(text));
         Ok(())
     }
@@ -44,6 +108,7 @@ impl sys_binding::Service for SystemHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<Data>,
     ) -> JsResult<()> {
+        super::require_active_server(self.half.server.as_deref(), "System.ClipboardImageAsync")?;
         self.half.require(spec::Capability::ClipboardRead, "System.ClipboardImageAsync")?;
         if cx::with_app(|_| ()).is_none() {
             return Err(JsError::runtime("System.ClipboardImageAsync needs a window"));
@@ -52,12 +117,30 @@ impl sys_binding::Service for SystemHost {
         Ok(())
     }
 
+    fn clipboard_text_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        done: TypedCompleter<Option<String>>,
+    ) -> JsResult<()> {
+        super::require_active_server(self.half.server.as_deref(), "System.ClipboardTextAsync")?;
+        self.half.require(spec::Capability::ClipboardRead, "System.ClipboardTextAsync")?;
+        if cx::with_app(|_| ()).is_none() {
+            return Err(JsError::runtime("System.ClipboardTextAsync needs a window"));
+        }
+        cx::ask(&self.half.id, Request::ReadClipboardText { done: done.into_raw() });
+        Ok(())
+    }
+
     fn open_external(&self, _ctx: &mut HostCtx<'_>, url: String) -> JsResult<()> {
+        super::require_active_server(self.half.server.as_deref(), "System.OpenExternal")?;
         cx::ask(&self.half.id, Request::OpenExternal(url));
         Ok(())
     }
 
     fn reveal(&self, _ctx: &mut HostCtx<'_>, path: String) -> JsResult<()> {
+        if !super::can_reveal_for_origin(self.half.server.as_deref()) {
+            return Err(JsError::runtime("System.Reveal: remote plugins cannot reveal local paths"));
+        }
         cx::ask(&self.half.id, Request::Reveal(path));
         Ok(())
     }
@@ -83,6 +166,10 @@ impl sys_binding::Service for SystemHost {
     }
 
     fn open_path(&self, _ctx: &mut HostCtx<'_>, path: String) -> JsResult<bool> {
+        if self.half.server.is_some() {
+            return Err(JsError::runtime("System.OpenPath: remote plugins cannot open local paths"));
+        }
+        self.half.require(spec::Capability::WorkspaceWrite, "System.OpenPath")?;
         Ok(open_confined_path(&self.half.id, &path))
     }
 }
@@ -92,6 +179,15 @@ struct AppHost {
     badge_token: usize,
 }
 
+impl AppHost {
+    fn data_owner(&self) -> std::borrow::Cow<'_, str> {
+        opencode_plugin_runtime::sources::secret_owner(
+            &self.vmx.half.id,
+            self.vmx.half.server.as_deref(),
+        )
+    }
+}
+
 impl app_binding::Service for AppHost {
     fn locale(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
         cx::read(cx::Dep::Locale);
@@ -99,14 +195,17 @@ impl app_binding::Service for AppHost {
     }
 
     fn arg(&self, _ctx: &mut HostCtx<'_>, name: String) -> JsResult<Option<String>> {
+        if self.vmx.half.server.is_some() { return Ok(None); }
         Ok(crate::arg(&format!("--{name}")))
     }
 
     fn logs_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        if self.vmx.half.server.is_some() { return Ok(None); }
         Ok(crate::dirs::data().map(|d| d.join("logs").display().to_string()))
     }
 
     fn downloads_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        if self.vmx.half.server.is_some() { return Ok(None); }
         Ok(crate::dirs::downloads().map(|d| d.display().to_string()))
     }
 
@@ -117,6 +216,7 @@ impl app_binding::Service for AppHost {
     }
 
     fn cli_command(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::CliCommand>>> {
+        if self.vmx.half.server.is_some() { return Ok(Encoded::Value(None)); }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(mut argv) = crate::servers::sidecar::cached_cli_command() else {
@@ -153,11 +253,50 @@ impl app_binding::Service for AppHost {
     }
 
     fn plugin_data_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
-        Ok(app_meta::plugin_data_dir(&self.vmx.half.id).unwrap_or_default().into())
+        Ok(app_meta::plugin_data_dir(&self.data_owner()).unwrap_or_default().into())
     }
 
     fn temp_dir(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<String>> {
-        Ok(app_meta::plugin_temp_dir(&self.vmx.half.id).unwrap_or_default().into())
+        Ok(app_meta::plugin_temp_dir(&self.data_owner()).unwrap_or_default().into())
+    }
+
+    fn read_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()> {
+        data_fs::read_text(&self.data_owner(), rel_path, options, done);
+        Ok(())
+    }
+
+    fn read_data_bytes_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Bytes>>) -> JsResult<()> {
+        data_fs::read_bytes(&self.data_owner(), rel_path, options, done);
+        Ok(())
+    }
+
+    fn write_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, content: Vec<u8>, options: Option<spec::DataFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()> {
+        data_fs::write_file(&self.data_owner(), rel_path, content, options, done);
+        Ok(())
+    }
+
+    fn list_data_dir_async(&self, _ctx: &mut HostCtx<'_>, rel_path: Option<String>, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Vec<spec::DirEntry>>>) -> JsResult<()> {
+        data_fs::list_dir(&self.data_owner(), rel_path, options, done);
+        Ok(())
+    }
+
+    fn delete_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<bool>) -> JsResult<()> {
+        data_fs::delete_file(&self.data_owner(), rel_path, options, done);
+        Ok(())
+    }
+
+    fn route(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::RouteInfo>> {
+        cx::read(cx::Dep::Route);
+        let origin = self.vmx.half.server.as_deref();
+        super::with_app("App.Route", |app| {
+            let mut info = current_route_info(app);
+            if let Some(orig) = origin
+                && info.server.as_deref().is_some_and(|s| !super::session_peer::origin_matches_key(orig, &super::session_peer::resolve_server_key(s)))
+            {
+                info = spec::RouteInfo { kind: "home".to_owned(), server: None, session_id: None, directory: None, settings_page: None };
+            }
+            Ok(info.into())
+        })
     }
 
     fn set_badge(&self, _ctx: &mut HostCtx<'_>, count: Option<i64>) -> JsResult<()> {
@@ -183,6 +322,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
 
         let v_commit = crate::updater::build_commit().map_or(Val::NULL, |s| ctx.new_str(s));
         ctx.obj_set(obj, app_binding::KEY_COMMIT, v_commit);
+        ctx.obj_set(obj, app_binding::KEY_BETA_NOTES, Val::NULL);
 
         let v_plat = ctx.new_str(if cfg!(target_arch = "wasm32") {
             "web"

@@ -11,6 +11,12 @@ fn main() {
         "v3"
     };
 
+    // rune-desktop: scope file watches to this build script and the selected mimalloc version so
+    // Cargo tracks vendored C edits alongside `cc`'s `rerun-if-env-changed` directives without
+    // scanning the unused version tree.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=c_src/mimalloc/{version}");
+
     let cargo_manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
     let include_root = Path::new(&cargo_manifest_dir)
         .join("c_src")
@@ -128,6 +134,7 @@ fn main() {
         // Embrace the atomic capability library across various platforms.
         // For instance, on certain platforms, llvm has relocated the atomic of the arm32 architecture to libclang_rt.builtins.a
         // while some use libatomic.a, and others use libatomic_ops.a.
+        println!("cargo:rerun-if-env-changed=DEP_ATOMIC");
         let atomic_name = env::var("DEP_ATOMIC").unwrap_or("atomic".to_owned());
         println!("cargo:rustc-link-lib={}", atomic_name);
     }

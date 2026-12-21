@@ -456,7 +456,7 @@ pub(super) fn resolve_root<'a>(sid: &'a str, parents: &FxHashMap<&'a str, Option
     cur
 }
 
-pub(super) fn fetch_chain(
+pub(super) async fn fetch_chain(
     server: &opencode_kit::client::Server,
     sid: &str,
     cache: &Mutex<super::router::ParentCache>,
@@ -465,7 +465,8 @@ pub(super) fn fetch_chain(
     let mut cur = sid.to_owned();
     for _ in 0..8 {
         let key = (ep.clone(), cur.clone());
-        if let Some(cached) = super::lock(cache).get(&key).cloned() {
+        let cached = super::lock(cache).get(&key).cloned();
+        if let Some(cached) = cached {
             match cached {
                 Some(next) => {
                     cur = next;
@@ -474,7 +475,7 @@ pub(super) fn fetch_chain(
                 None => break,
             }
         }
-        let Ok(v) = server.get_timeout(&format!("/api/session/{cur}"), std::time::Duration::from_millis(750)) else {
+        let Ok(v) = server.get_timeout(&format!("/api/session/{cur}"), std::time::Duration::from_millis(750)).await else {
             break;
         };
         let data = v.get("data").unwrap_or(&v);

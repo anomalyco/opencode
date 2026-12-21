@@ -29,11 +29,12 @@ use opencode_kit::servers::ServerKey;
 
 pub use catalog::{
     CatalogRead, Catalogs, ProviderInfo, ProviderModelsRead, SyncAfter, apply_provider_models,
-    fetch_provider_models, integration_of, integrations, invalidate_catalogs,
-    on_credential_or_integration_updated, provider_infos, seed_catalogs, sync_catalogs,
+    dialog_integration_of, dialog_integrations, dialog_provider_infos, fetch_provider_models,
+    integration_of, integrations, invalidate_catalogs, on_credential_or_integration_updated,
+    provider_infos, seed_catalogs, sync_catalogs,
 };
 pub use picker_reads::{PickerList, PickerRead, PickerReads, SyncActiveStamp};
-pub use run::{ConnectJob, ConnectReply, ConnectRequest, apply_reply, execute_request};
+pub use run::{ConnectJob, ConnectReply, ConnectRequest, apply_reply, apply_reply_on, execute_request};
 
 use dialog::{Accounts, Dialog, Event, Provider, Step};
 
@@ -208,19 +209,9 @@ impl Modal {
     }
 }
 
-/// One-shot override skipping project-navigation's automatic tab restore after an explicit remote
-/// Home landing from Connect.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum HomeRestore {
-    #[default]
-    Normal,
-    SkipOnce,
-}
-
 #[derive(Default)]
 pub struct Connect {
     pub modal: Modal,
-    home_restore: std::cell::Cell<HomeRestore>,
 }
 
 impl Connect {
@@ -280,16 +271,6 @@ impl Connect {
         }
     }
 
-    /// Arms a one-shot skip of project-navigation's automatic tab restore on the next Home landing.
-    pub fn skip_next_home_restore(&self) {
-        self.home_restore.set(HomeRestore::SkipOnce);
-    }
-
-    /// Consumes the one-shot Home landing tab-restore skip if armed.
-    pub fn take_skip_home_restore(&self) -> bool {
-        self.home_restore.replace(HomeRestore::Normal) == HomeRestore::SkipOnce
-    }
-
     pub(crate) fn search_mut(&mut self) -> Option<&mut TextEdit> {
         self.dialog_mut().map(|o| &mut o.search)
     }
@@ -318,6 +299,12 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     /// Active server key that catalog caches belong to.
     fn server_key(&self) -> ServerKey {
         ServerKey::sidecar()
+    }
+
+    /// Whether `a` and `b` identify the same live server peer (hosts with aliased peer keys may
+    /// override this to compare canonical peers).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        a == b
     }
 
     /// Folder for a composer-launched sign-in (the active session's or draft's directory).
@@ -381,6 +368,11 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
 
     /// Models currently known to the composer's pickers.
     fn models(&self) -> &[Model];
+    /// Models currently known for `server` (defaults to [`Self::models`]).
+    fn models_for(&self, server: &ServerKey) -> &[Model] {
+        let _ = server;
+        self.models()
+    }
     /// Updates the host's picker providers list from `/api/provider`.
     fn load_providers(&mut self, list: &Value);
     /// Updates the host's picker config from `/api/config`.
@@ -430,6 +422,21 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     /// Applies the model picked on the final Models step (into `scope`, or starts a new session
     /// when `scope` is `None`).
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx);
+    /// Like [`Self::apply_connected_model`], pinned to `server`.
+    fn apply_connected_model_on(
+        &mut self,
+        server: &ServerKey,
+        key: &str,
+        variant: Option<&str>,
+        scope: Option<&str>,
+        tx: &mut Tx,
+    ) {
+        let _ = server;
+        self.apply_connected_model(key, variant, scope, tx);
+    }
+    /// Notified when cached integration/provider/model catalogs changed on `server`.
+    /// Split hosts override this to keep dialog transition code out of the entry bundle until loaded.
+    fn on_catalogs_changed(&mut self, server: &ServerKey, tx: &mut Tx);
     /// Notified after catalog/model data changes (optional hook for host picker/UI refreshes).
     fn on_models_changed(&mut self, tx: &mut Tx) {
         let _ = tx;
@@ -453,6 +460,11 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     }
     /// Schedules an off-thread server request, timer, or next-poll deferred reply.
     fn spawn_job(&mut self, job: ConnectJob);
+    /// Schedules an off-thread server request, timer, or deferred reply pinned to `server`.
+    fn spawn_job_on(&mut self, server: &ServerKey, job: ConnectJob) {
+        let _ = server;
+        self.spawn_job(job);
+    }
 }
 
 fn focused(text: &str) -> TextEdit {
@@ -499,7 +511,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
     apply_modal(
         host,
         ModalEvent::OpenDialog(Box::new(Open {
-            server,
+            server: server.clone(),
             dialog: Dialog::default(),
             auth_host,
             dir: dir.clone(),
@@ -514,7 +526,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
         tx,
     );
     fresh_inputs(host);
-    catalog::sync_catalogs(host, dir);
+    catalog::sync_catalogs_on(host, &server, dir);
     if let Some(id) = provider {
         let accounts = accounts_of(host, id);
         // A provider that isn't connected yet opens at its group, as picking it from the list does
@@ -530,7 +542,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
 /// (`controller.ts` `grouped`, `opencode#70138`).
 fn grouped(host: &dyn ConnectHost, id: &str) -> bool {
     let standalone = host.connect().dialog().is_some_and(|o| o.dialog.standalone);
-    let list = catalog::integrations(host, connect_dir(host)).unwrap_or_default();
+    let list = catalog::dialog_integrations(host).unwrap_or_default();
     !standalone && list.iter().any(|i| view::listed_under(&i.id) == Some(id))
 }
 
@@ -563,6 +575,16 @@ pub fn close(host: &mut dyn ConnectHost, tx: &mut Tx) {
     apply_modal(host, ModalEvent::CloseDialog { show_welcome }, tx);
 }
 
+/// Closes the Connect dialog UI without dispatching `Event::Disposed` (so no remote sign-in
+/// cancellation is sent), for callers tearing down a dialog whose server was removed or replaced.
+pub fn close_detached(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    if !host.connect().is_open() {
+        return;
+    }
+    tx.instant();
+    apply_modal(host, ModalEvent::CloseDialog { show_welcome: false }, tx);
+}
+
 /// Opens the Connect dialog directly onto a synthetic `provider` + `step` (for scene previews).
 pub fn preview_step(host: &mut dyn ConnectHost, provider: &str, step: Step) {
     open(host, None, false, &mut Tx::default());
@@ -583,7 +605,7 @@ pub fn preview_step(host: &mut dyn ConnectHost, provider: &str, step: Step) {
 /// or `Some(Some(dir))` for a specific folder.
 pub(crate) fn connect_target_dir(host: &dyn ConnectHost) -> Option<Option<&str>> {
     let server = host.server_key();
-    host.connect().dialog().filter(|o| o.server == server).map(|o| o.dir.as_deref())
+    host.connect().dialog().filter(|o| host.same_peer_key(&o.server, &server)).map(|o| o.dir.as_deref())
 }
 
 /// The folder the currently open Connect dialog targets on the active server, if any.
@@ -593,7 +615,7 @@ pub fn connect_dir(host: &dyn ConnectHost) -> Option<&str> {
 
 /// The integration's accounts as the server lists them, the active one first.
 pub fn accounts_of(host: &dyn ConnectHost, id: &str) -> Accounts {
-    let Some(i) = catalog::integration_of(host, connect_dir(host), id) else { return Accounts::default() };
+    let Some(i) = catalog::dialog_integration_of(host, id) else { return Accounts::default() };
     let list = i.accounts();
     let identity = i.identity_account().and_then(|a| a.identity.clone());
     Accounts {
@@ -606,14 +628,16 @@ pub fn accounts_of(host: &dyn ConnectHost, id: &str) -> Accounts {
 
 /// Runs one event through the dialog and its effects.
 pub fn connect_event(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) {
-    let (effects, moved, scope) = {
+    let (effects, moved, server, dir, scope) = {
         let Some(open) = host.connect_mut().dialog_mut() else { return };
+        let server = open.server.clone();
+        let dir = open.dir.clone();
         let scope = open.scope.clone();
         let (next, effects) = dialog::transition(&open.dialog, event);
         // A transition to another step (or method, or form) starts its inputs afresh.
         let moved = steps::inputs_id(&open.dialog) != steps::inputs_id(&next);
         open.dialog = next;
-        (effects, moved, scope)
+        (effects, moved, server, dir, scope)
     };
     if moved {
         fresh_inputs(host);
@@ -626,7 +650,7 @@ pub fn connect_event(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) {
         }
     }
     for effect in effects {
-        run::run_effect(host, effect, scope.as_deref(), tx);
+        run::run_effect(host, &server, dir.as_deref(), effect, scope.as_deref(), tx);
     }
 }
 
@@ -649,10 +673,16 @@ fn fresh_inputs(host: &mut dyn ConnectHost) {
 /// The catalogs changed: the dialog follows the accounts and Claude Agent's login.
 pub fn catalogs_changed(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let server = host.server_key();
-    let Some((id, claude)) = host
+    catalogs_changed_on(host, &server, tx);
+}
+
+/// The catalogs changed on `server`: updates the open dialog when it targets `server`.
+pub fn catalogs_changed_on(host: &mut dyn ConnectHost, server: &ServerKey, tx: &mut Tx) {
+    let h: &dyn ConnectHost = &*host;
+    let Some((id, claude)) = h
         .connect()
         .dialog()
-        .filter(|o| o.server == server)
+        .filter(|o| h.same_peer_key(&o.server, server))
         .and_then(|o| o.dialog.provider.as_ref())
         .map(|p| (p.id.clone(), matches!(p.step, Step::Claude { .. })))
     else {
@@ -668,9 +698,13 @@ pub fn catalogs_changed(host: &mut dyn ConnectHost, tx: &mut Tx) {
 
 /// The models a connection to `id` offers: its providers' (`id` or integrating as `id`).
 pub fn connection_models(host: &dyn ConnectHost, id: &str) -> Vec<Model> {
-    let infos = catalog::provider_infos(host, connect_dir(host)).unwrap_or_default();
+    let infos = catalog::dialog_provider_infos(host).unwrap_or_default();
     let of = |provider: &str| provider == id || infos.iter().any(|p| p.id == provider && p.integration.as_deref() == Some(id));
-    host.models().iter().filter(|m| of(m.provider())).cloned().collect()
+    let models = match host.connect().dialog() {
+        Some(open) => host.models_for(&open.server),
+        None => host.models(),
+    };
+    models.iter().filter(|m| of(m.provider())).cloned().collect()
 }
 
 /// Whether the connection offers any models to pick from (`controller.ts:hasModels`).
@@ -680,10 +714,9 @@ pub fn has_models(host: &dyn ConnectHost, provider: &str) -> bool {
 
 /// Display name for integration/provider `id` in the open dialog's location.
 pub fn provider_name(host: &dyn ConnectHost, id: &str) -> String {
-    let dir = connect_dir(host);
-    catalog::integration_of(host, dir, id)
+    catalog::dialog_integration_of(host, id)
         .map(|i| i.name.clone())
-        .or_else(|| catalog::provider_infos(host, dir).and_then(|ps| ps.iter().find(|p| p.id == id).map(|p| p.name.clone())))
+        .or_else(|| catalog::dialog_provider_infos(host).and_then(|ps| ps.iter().find(|p| p.id == id).map(|p| p.name.clone())))
         .unwrap_or_else(|| id.to_owned())
 }
 

@@ -35,7 +35,7 @@ pub(super) fn deliver(host: &mut dyn DictationHost, tx: &mut Tx) -> bool {
             } else {
                 opencode_i18n::t!("rune.dictation.timedOut")
             };
-            host.dictation_mut().fail(Problem { says: says.to_owned(), fix: None });
+            host.dictation_mut().fail(Problem { says: says.to_owned(), fix: None }, tx.clock());
         }
         _ => {}
     }

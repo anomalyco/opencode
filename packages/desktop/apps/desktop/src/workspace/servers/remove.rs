@@ -17,11 +17,14 @@ pub const OVERLAY_ID: &str = "dialog.server_remove";
 pub enum State {
     #[default]
     Closed,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    Loading,
     Confirming { url: String, label: String },
 }
 
 pub enum Event {
     Asked { url: String, label: String },
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     Cancelled,
     Confirmed,
 }
@@ -34,23 +37,97 @@ enum Effect {
 
 pub(crate) static REMOVE: opencode_kernel::Slot<State> = opencode_kernel::Slot::new();
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn is_open_direct(s: &App) -> bool {
+    !matches!(s.kernel.slots.get(&REMOVE), State::Closed)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn is_open_direct_untracked(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&REMOVE).is_some_and(|st| !matches!(st, State::Closed))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn is_confirming(s: &App) -> bool {
+    matches!(s.kernel.slots.get(&REMOVE), State::Confirming { .. })
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn is_confirming_untracked(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&REMOVE).is_some_and(|st| matches!(st, State::Confirming { .. }))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn set_loading(s: &mut App) {
+    if !is_confirming_untracked(s) {
+        *s.kernel.slots.get_mut(&REMOVE) = State::Loading;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn clear_loading(s: &mut App) {
+    if matches!(s.kernel.slots.try_untracked(&REMOVE), Some(State::Loading)) {
+        *s.kernel.slots.get_mut(&REMOVE) = State::Closed;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn saved_server_matches(url: &str, key: &opencode_kit::servers::ServerKey, label: &str) -> bool {
+    super::key_for_url(url) == *key && super::find(url, super::Server::label).as_deref() == Some(label)
+}
+
 fn step(state: &mut State, event: Event) -> Vec<Effect> {
     match (std::mem::take(state), event) {
         (State::Closed, Event::Asked { url, label }) => {
             *state = State::Confirming { url, label };
             vec![Effect::Opened]
         }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        (State::Loading, Event::Asked { url, label }) => {
+            *state = State::Confirming { url, label };
+            vec![]
+        }
         (State::Confirming { .. }, Event::Asked { url, label }) => {
             *state = State::Confirming { url, label };
             vec![]
         }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (State::Confirming { .. }, Event::Cancelled) => vec![Effect::Closed],
         (State::Confirming { url, .. }, Event::Confirmed) => vec![Effect::Closed, Effect::Remove(url)],
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (State::Closed, Event::Cancelled | Event::Confirmed) => vec![],
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        (State::Closed, Event::Confirmed) => vec![],
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        (State::Loading, Event::Confirmed) => {
+            *state = State::Loading;
+            vec![]
+        }
     }
 }
 
 pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    match event {
+        Event::Asked { url, label } => {
+            let key = super::key_for_url(&url);
+            crate::connect::split::servers::ask_remove(s, url, label, key, tx);
+        }
+        Event::Confirmed => {
+            if is_confirming_untracked(s) {
+                crate::connect::split::servers::confirm_remove(s, tx);
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { dispatch_impl(s, event, tx); }
+}
+
+pub(crate) fn dispatch_impl(s: &mut App, event: Event, tx: &mut Tx) {
     let effects = step(s.kernel.slots.get_mut(&REMOVE), event);
     for effect in effects {
         tx.instant();
@@ -82,6 +159,7 @@ impl App {
     /// preview on `key` for the next visible tab (or Home), and switches checkout to the first
     /// visible server (mirroring `App::leave_hidden_server` in `shell/tabs/actions.rs`).
     pub(crate) fn remove_server_tabs(&mut self, key: &opencode_kit::servers::ServerKey, tx: &mut Tx) {
+        crate::surfaces::split::cancel_for_server(self, key);
         if self.previewed_tab().and_then(|uid| self.tab(uid)).is_some_and(|t| t.server == *key) {
             self.clear_preview(tx);
         }
@@ -111,7 +189,6 @@ impl App {
         let mut removed_drafts = Vec::new();
         for i in removed_indices.into_iter().rev() {
             let tab = self.tabs.remove(i);
-            self.notify_tab_closed_groups(&tab);
             match tab.kind {
                 crate::tabs::TabKind::Session => closed_sessions.push(tab.into_server_id()),
                 crate::tabs::TabKind::Draft => {
@@ -149,24 +226,63 @@ impl App {
         }
         for (server, id) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, on_removed, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
+                || matches!(&*self.route, crate::Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                self.leave_session_queue_edit(&id);
-                self.hibernate_browser_tabs_for_session(&id);
+                self.hibernate_browser_tabs_for_session(&server, &id);
             }
         }
         if !removed_uids.is_empty() {
             self.save_tabs();
         }
-        if *crate::servers::runtime::active(self) == *key
-            && let Some(first) = crate::servers::registry::visible(self).first()
-        {
-            crate::servers::runtime::switch(self, &first.key());
+        let _ = super::snap::prune_closed_for_server(self, key);
+        let next_visible = crate::servers::registry::visible(self)
+            .iter()
+            .map(crate::servers::registry::Entry::key)
+            .find(|k| k != key);
+        if let Some(ref next_key) = next_visible {
+            if self
+                .kernel
+                .slots
+                .try_untracked(&crate::settings::SETTINGS_PAGES)
+                .is_some_and(|sp| sp.server.key == *key)
+            {
+                self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = next_key.clone();
+            }
+            if crate::projects::home::server(self) == *key {
+                crate::projects::home::focus(self, next_key);
+            }
+            if *crate::servers::runtime::active(self) == *key {
+                crate::servers::runtime::switch(self, next_key);
+            }
         }
-        self.forget_server_queues(key);
-        if rune::Tracked::untracked(&self.location).has_server(key) {
-            self.location.forget_server(key);
+        let old_base = if self.checkout.slot.active == *key {
+            self.checkout.slot.meta.base.clone()
+        } else {
+            self.checkout
+                .slot
+                .parked
+                .iter()
+                .find(|(k, ..)| k == key)
+                .map(|(_, meta, _)| meta.base.clone())
+                .or_else(|| {
+                    super::runtime::listed()
+                        .into_iter()
+                        .find(|l| l.key == *key)
+                        .map(|l| l.server.base)
+                })
+                .or_else(|| {
+                    (!key.is_sidecar()
+                        && (key.as_str().starts_with("http://") || key.as_str().starts_with("https://")))
+                        .then(|| key.as_str().to_owned())
+                })
+                .unwrap_or_default()
+        };
+        if rune::Tracked::untracked(&self.location).has_server(key)
+            && self.location.forget_server(key)
+        {
+            opencode_kernel::AppOverlays::on_overlay_closed(self, crate::view::move_recovery::OVERLAY_ID);
+            crate::view::move_recovery::on_move_closed(self, Some(tx));
         }
         if rune::Tracked::untracked(&self.sidebar_inbox.branches).has_server(key) {
             self.sidebar_inbox.branches.forget_server(key);
@@ -176,14 +292,7 @@ impl App {
                 half.branches.forget_server(key);
             }
         }
-        if self
-            .kernel
-            .slots
-            .try_untracked(&crate::add_menu::ADD_MENU)
-            .is_some_and(|m| m.slash.has_server(key))
-        {
-            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
-        }
+        self.forget_server_state(key, &old_base, true, tx);
     }
 }
 
@@ -194,10 +303,28 @@ pub fn ask(s: &mut App, url: &str, tx: &mut Tx) {
 }
 
 pub fn cancel(s: &mut App, tx: &mut Tx) {
-    dispatch(s, Event::Cancelled, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        let was_open = is_open_direct_untracked(s);
+        if was_open { *s.kernel.slots.get_mut(&REMOVE) = State::Closed; }
+        let cleared = crate::connect::split::servers::cancel_remove(s);
+        if cleared || was_open {
+            tx.instant();
+            opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { dispatch_impl(s, Event::Cancelled, tx); }
 }
 
 pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::connect::split::servers::render_remove_view(s, p, cx) }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { view_impl(s, p, cx) }
+}
+
+pub(crate) fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let State::Confirming { label, .. } = s.kernel.slots.get(&REMOVE) else { return vec![] };
     let k = &kit(p);
     let title = t!("rune.server.remove.title", server = label);

@@ -22,7 +22,7 @@ use net_trust::sidecar::{
     get_from_checked, local_file_url_path, sidecar_checked_body_agent,
 };
 use rune::time::Instant;
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 use crate::installer::{Distrust, Fault, Net, err_write};
 use crate::source::{Artifact, Trust};
@@ -163,7 +163,7 @@ impl<'a> Body<'a> {
             return Err(Cut::Rejected(Fault::Corrupt));
         }
         (self.progress)(self.have, self.total);
-        Ok(format!("{:x}", self.hasher.finalize()))
+        Ok(rune_sha::hex_lower(&self.hasher.finalize()))
     }
 
     fn interrupted(&self) -> Fault {
@@ -340,7 +340,7 @@ fn map_request_error(err: RequestError) -> Fault {
 /// A request's failure: refused, an error status, or why the server was out of reach.
 pub(crate) fn request_fault(url: &str, err: ureq::Error) -> Fault {
     // The transport's own words, for the log a user can send.
-    eprintln!("browser engine: {url}: {err}");
+    std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: {url}: {err}\n")).ok();
     map_request_error(classify_request_error(url, err))
 }
 

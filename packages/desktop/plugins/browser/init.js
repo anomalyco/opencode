@@ -60,11 +60,13 @@ const ADDRESS_BLANK_EPOCH = Object.freeze({ url: "", loading: false, settled: 0,
 const CLOSED_FIND = Object.freeze({ status: "closed", query: "" });
 const INITIAL_SITE_STATE = Object.freeze({ status: "closed", attempt: 0, detailed: false });
 const DEFAULT_PREFS = Object.freeze({
-    links: true,
+    linksInOpenCode: false,
     agentPages: true,
     advanced: false,
     welcomed: false,
     remoteSignIns: false,
+    muteAgent: true,
+    muteHidden: false,
 });
 
 function normalizePreferences(raw) {
@@ -72,11 +74,13 @@ function normalizePreferences(raw) {
         return { ...DEFAULT_PREFS };
     }
     return {
-        links: raw.links !== false,
+        linksInOpenCode: raw.linksInOpenCode === true,
         agentPages: raw.agentPages !== false,
         advanced: raw.advanced === true,
         welcomed: raw.welcomed === true,
         remoteSignIns: raw.remoteSignIns === true,
+        muteAgent: raw.muteAgent !== false,
+        muteHidden: raw.muteHidden === true,
     };
 }
 
@@ -87,6 +91,18 @@ function settingsEntries(i18n, caps) {
             title: i18n.T("settings.links.title"),
             description: i18n.T("settings.links.description"),
             keywords: "links open system default browser opencode's browser web shift click",
+        },
+        {
+            id: "settings-browser-mute-agent",
+            title: i18n.T("settings.sound.muteAgent.title"),
+            description: i18n.T("settings.sound.muteAgent.description"),
+            keywords: "sound audio mute speaker agent tabs quiet volume",
+        },
+        {
+            id: "settings-browser-mute-hidden",
+            title: i18n.T("settings.sound.muteHidden.title"),
+            description: i18n.T("settings.sound.muteHidden.description"),
+            keywords: "sound audio mute speaker background hidden tabs quiet volume",
         },
         {
             id: "settings-browser-agent-pages",
@@ -317,7 +333,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const extLinkEditor = ctx.CreateEditor("");
     const siteSearch = ctx.CreateEditor("");
     const stored = Store.Value("history", { visits: [] });
-    const prefsStore = Store.Value("preferences", { links: true, agentPages: true, advanced: false, welcomed: false });
+    const prefsStore = Store.Value("preferences", { linksInOpenCode: false, agentPages: true, advanced: false, welcomed: false });
     const sitePermsStore = Store.Value("rune.sitePermissions", []);
     const extensionsStore = Store.Value("extensions", []);
     const extContract = Contracts.Use("browser.extensions");
@@ -419,9 +435,74 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function decodePercent(s) {
-        return s.replace(/%([0-9a-fA-F]{2})/g, (match, hex) => {
-            const byte = parseInt(hex, 16);
-            return Number.isFinite(byte) && byte >= 32 ? String.fromCharCode(byte) : match;
+        if (!s.includes("%")) {
+            return s;
+        }
+        return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+            const bytes = [];
+            for (let i = 0; i < run.length; i += 3) {
+                bytes.push(parseInt(run.slice(i + 1, i + 3), 16));
+            }
+            let out = "";
+            let i = 0;
+            while (i < bytes.length) {
+                const b0 = bytes[i];
+                if (b0 < 0x80) {
+                    out += b0 >= 32 ? String.fromCharCode(b0) : run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xe0) === 0xc0 &&
+                    i + 1 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80
+                ) {
+                    const cp = ((b0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f);
+                    if (cp >= 0x80) {
+                        out += String.fromCodePoint(cp);
+                        i += 2;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xf0) === 0xe0 &&
+                    i + 2 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80 &&
+                    (bytes[i + 2] & 0xc0) === 0x80
+                ) {
+                    const cp =
+                        ((b0 & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f);
+                    if (cp >= 0x800 && (cp < 0xd800 || cp > 0xdfff)) {
+                        out += String.fromCodePoint(cp);
+                        i += 3;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xf8) === 0xf0 &&
+                    i + 3 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80 &&
+                    (bytes[i + 2] & 0xc0) === 0x80 &&
+                    (bytes[i + 3] & 0xc0) === 0x80
+                ) {
+                    const cp =
+                        ((b0 & 0x07) << 18) |
+                        ((bytes[i + 1] & 0x3f) << 12) |
+                        ((bytes[i + 2] & 0x3f) << 6) |
+                        (bytes[i + 3] & 0x3f);
+                    if (cp >= 0x10000 && cp <= 0x10ffff) {
+                        out += String.fromCodePoint(cp);
+                        i += 4;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else {
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                }
+            }
+            return out;
         });
     }
 
@@ -1384,7 +1465,6 @@ module.exports = plugin.defineWindow((ctx) => {
         Browser,
         Server,
         System,
-        menuTrigger: true,
         editor,
         findEditor,
         state: () => state,
@@ -1547,6 +1627,32 @@ module.exports = plugin.defineWindow((ctx) => {
                     maxW: 160,
                 }),
             ];
+            // Chrome's speaker: on while the page plays sound, crossed out once you muted a page
+            // that made sound. Pressing it mutes or unmutes the page without selecting its tab.
+            const audio = typeof tab.Audio === "function" ? tab.Audio() : "none";
+            if (audio === "playing" || audio === "muted") {
+                const muted = audio === "muted";
+                const words = I18n.T(muted ? "tab.unmute" : "tab.mute");
+                children.push(ui.iconButton({
+                    key: `browser-tab-audio-${id}`,
+                    icon: muted ? "volume-off" : "volume",
+                    variant: "ghost-muted",
+                    size: "small",
+                    w: 20,
+                    h: 20,
+                    label: words,
+                    help: words,
+                    helpSide: "bottom",
+                    pressed: muted,
+                    onPress: () => {
+                        if (muted) {
+                            tab.Unmute();
+                        } else {
+                            tab.Mute();
+                        }
+                    },
+                }));
+            }
             const asking = typeof tab.Asking === "function" && tab.Asking() === true;
             const unseen = !asking
                 && (unseenTabs[id] === true || (typeof tab.Unseen === "function" && tab.Unseen() === true));
@@ -1641,6 +1747,52 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             const mode = Layout.RegionFocused() ? "address" : "kept";
             task.spawn(() => openNew(null, mode));
+            return null;
+        },
+    });
+
+    // Sound across every session's pages: find the one playing, or silence them all.
+    function soundTabs(audio) {
+        return Browser.Tabs(null).filter((tab) => typeof tab.Audio === "function" && tab.Audio() === audio);
+    }
+    function heardTab() {
+        return Browser.Tabs(null).find((tab) => typeof tab.Heard === "function" && tab.Heard());
+    }
+    ctx.AddCommand({
+        id: "playing",
+        title: I18n.T("command.playing"),
+        group: I18n.T("command.category.view"),
+        enabled: () => heardTab() != null,
+        run: () => {
+            const tab = heardTab();
+            if (tab == null) {
+                return false;
+            }
+            tab.Reveal();
+            return null;
+        },
+    });
+    ctx.AddCommand({
+        id: "muteAll",
+        title: I18n.T("command.muteAll"),
+        group: I18n.T("command.category.view"),
+        enabled: () => soundTabs("playing").length > 0,
+        run: () => {
+            for (const tab of soundTabs("playing")) {
+                tab.Mute();
+            }
+            return null;
+        },
+    });
+    ctx.AddCommand({
+        id: "unmuteAll",
+        title: I18n.T("command.unmuteAll"),
+        group: I18n.T("command.category.view"),
+        enabled: () => soundTabs("muted").length > 0,
+        run: () => {
+            for (const tab of soundTabs("muted")) {
+                tab.Unmute();
+            }
             return null;
         },
     });
@@ -1762,7 +1914,7 @@ module.exports = plugin.defineWindow((ctx) => {
         keybind: "browser.open",
         order: 15,
         when(sid) {
-            return Sessions.Get(sid) != null && Browser.Available();
+            return Boolean(sid) && Browser.Available() && Sessions.Get(sid) != null;
         },
         hover() {
             Browser.Prepare();

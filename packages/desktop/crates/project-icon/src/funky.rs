@@ -4,16 +4,21 @@
 
 use rune::Color;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pixels::Buf;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::styles::{RADIUS, Rgb, Style, hash, lerp, round_box};
 
 /// Hot pink, tangerine, lemon, lime, mint, sky, cobalt, violet, tomato, teal.
+#[cfg(not(target_arch = "wasm32"))]
 const HUES: [&str; 10] = ["ff4fa0", "ff7a1a", "ffd23f", "9be15d", "2fd8a8", "3fb8ff", "3a5bff", "8b5cff", "ff4b3e", "12a4a0"];
 /// The hues dark enough for cream ink on top.
+#[cfg(not(target_arch = "wasm32"))]
 const DEEP: [usize; 6] = [0, 1, 6, 7, 8, 9];
 const CREAM: &str = "fff6e5";
 const INK: &str = "1b1a22";
 
+#[cfg(not(target_arch = "wasm32"))]
 fn c(hex: &str) -> Rgb {
     let c = rune::color::hex(&format!("#{hex}")).unwrap_or(Color::TRANSPARENT);
     [c.r, c.g, c.b]
@@ -23,21 +28,25 @@ fn color(hex: &str) -> Color {
     rune::color::hex(&format!("#{hex}")).unwrap_or(Color::TRANSPARENT)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn unit(h: u64, shift: u32) -> f32 {
     ((h >> shift) & 0xffff) as f32 / 65535.0
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn deep(h: u64, shift: u32) -> usize {
     DEEP[((h >> shift) % DEEP.len() as u64) as usize]
 }
 
 /// Two different hues from the seed.
+#[cfg(not(target_arch = "wasm32"))]
 fn pair(h: u64) -> (usize, usize) {
     let a = (h % 10) as usize;
     let b = (a + 2 + (h >> 4) as usize % 7) % 10;
     (a, b)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn funky(style: Style) -> bool {
     matches!(style, Style::Pixel | Style::Sticker | Style::Pop | Style::Bauhaus | Style::Orb | Style::Squiggle)
 }
@@ -47,6 +56,7 @@ pub(crate) fn pop_ink() -> (Color, Color) {
     (color(CREAM), color(INK))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draw(style: Style, seed: &str, size_pt: f32, px: u32) -> Vec<u8> {
     let h = hash(seed);
     let pt = 1.0 / size_pt;
@@ -243,6 +253,7 @@ pub(crate) fn draw(style: Style, seed: &str, size_pt: f32, px: u32) -> Vec<u8> {
 }
 
 /// Distance to a seeded hand-drawn stroke: a wave, a zigzag or a loop.
+#[cfg(not(target_arch = "wasm32"))]
 fn squiggle(h: u64, u: f32, v: f32) -> f32 {
     let kind = h >> 36 & 3;
     let phase = unit(h, 4) * std::f32::consts::TAU;
@@ -274,6 +285,7 @@ fn squiggle(h: u64, u: f32, v: f32) -> f32 {
     best
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn segment(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);

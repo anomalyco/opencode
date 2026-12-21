@@ -15,6 +15,7 @@ use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI, UI_SMALL};
+use opencode_ui::virtual_key::with_u64_key;
 use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
 use rune::{Cx, El, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
@@ -115,13 +116,43 @@ pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &s
     }
 }
 
+fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
+    host.is_story_stage()
+        || (host.is_checked_out_server_routed()
+            && ws.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)))
+}
+
+/// Cancels a pending paste confirmation modal whose server is no longer routed, removing its
+/// kernel overlay blocker without reclaiming focus or bumping state when absent.
+pub(crate) fn dismiss_stale(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    let h: &dyn TerminalSurfaceHost = &*host;
+    let stale = h
+        .terminal_untracked()
+        .pending_paste
+        .as_ref()
+        .is_some_and(|p| !matches_routed_server(h, &p.ws));
+    if stale {
+        answer_paste(host, false, tx);
+    }
+    stale
+}
+
 /// The answer to the paste question: send it (without its last line break) or drop it.
 pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
     let Some(p) = host.terminal_mut().pending_paste.take() else { return };
     tx.animated();
     host.on_overlay_closed(PASTE_OVERLAY_ID);
+    if !matches_routed_server(host, &p.ws) {
+        return;
+    }
     if send && let Some(t) = ops::terminal_tab_mut(host, &p.ws, &p.tab) {
-        t.session.paste(without_last_break(&p.text).to_owned());
+        let body = without_last_break(&p.text);
+        t.session.paste(body.to_owned());
+        if let Some(st) = t.backend.fixture_stream() {
+            st.feed(body.as_bytes());
+        }
+        let now = host.clock();
+        host.terminal_mut().reset_blink(now);
     }
     drop(host.terminal_mut().focus_claim.step(FocusClaimEvent::Request));
 }
@@ -130,6 +161,9 @@ pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx)
 /// `Fit::Content`, `12 pt` confirmation surface with smooth scrim/scale transition).
 pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some(pending) = &s.terminal().pending_paste else { return Vec::new() };
+    if !matches_routed_server(s, &pending.ws) {
+        return Vec::new();
+    }
     let win = dialog_window(cx, s.zoom());
     dialog_for::<H>(pending, p, win)
 }
@@ -168,7 +202,7 @@ fn build_card_shell(pending: &Pending, p: &Pal, cancel: El, paste: El) -> El {
         .box_shadow(Pal::ring_in(p.border_muted))
         .clip_soft(0.0);
     for (i, line) in lines.iter().enumerate() {
-        preview = preview.child(text(line.clone()).key(format!("terminal-paste-line-{i}")).font(CODE).color(p.text).truncate());
+        preview = preview.child(with_u64_key("terminal-paste-line-", i as u64, |k| text(line.clone()).key(k)).font(CODE).color(p.text).truncate());
     }
     if count > SHOWN_LINES {
         preview = preview.child(

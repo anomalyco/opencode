@@ -302,7 +302,9 @@ impl App {
             crate::plugin_host::server_event(self, ty, &e.data);
         }
         if ty == "session.usage.updated" {
-            return done.usage_only && self.shows_session_usage(sid);
+            return done.usage_only
+                && self.shows_session_usage(sid)
+                && !tx.is_some_and(|tx| crate::view::invalidate_session_header(self, tx));
         }
         if matches!(
             ty,
@@ -332,7 +334,13 @@ impl App {
             && self.note_agent(ty, data, sid);
         changed |= crate::subagents::marks::event(self, ty, data, sid, &done.deleted);
         changed |= done.status | self.status_landed(ty, data) | self.note_review_event(ty, data);
-        crate::files::watch::on_event(self, ty, data, sid);
+        if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str() {
+            // Re-selecting a restored folder leaves both directory and project unchanged; run
+            // before `watch_on_event` so `recover_location` owns the single refresh instead of
+            // bumping a just-started `session.moved` refresh from `Running` to `RunningStale`.
+            changed |= crate::location_missing::moved(self, sid, directory);
+        }
+        if let Some(m) = crate::files::split::ready_module(self) { (m.watch_on_event)(self, ty, data, sid); }
         if ty.starts_with("pty.") || ty.starts_with("persistent-pty.") {
             changed |= self.apply_pty_event(ty, data);
         }
@@ -357,7 +365,7 @@ impl App {
             changed |= done.inbox | landed;
             crate::background::admitted(self, ty, data, sid);
         }
-        if done.transcript && matches!(ty, "session.user.message" | "session.prompted") && !sid.is_empty() {
+        if matches!(ty, "session.user.message" | "session.prompted") && !sid.is_empty() {
             crate::queue::prompt_delivered_landed(self, sid, data["messageID"].as_str().unwrap_or(""), done.inbox);
         }
         if ty.starts_with("shell.") {
@@ -378,16 +386,18 @@ impl App {
         if let Some(selected) = &done.selected {
             self.selected_landed(sid, selected);
         }
-        changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
-        if ty == "session.moved" {
-            // Re-selecting a restored folder leaves both directory and project unchanged.
-            if let Some(directory) = data["location"]["directory"].as_str() {
-                changed |= crate::location_missing::moved(self, sid, directory);
-            }
-            if done.info {
-                self.note_tab_titles();
-                self.ensure_session_worktrees(sid, true);
-            }
+        let usage_changed = !changed && !done.info && done.usage_only && self.shows_session_usage(sid);
+        changed |= done.info
+            || (usage_changed
+                && !tx
+                    .as_deref_mut()
+                    .is_some_and(|tx| crate::view::invalidate_session_header(self, tx)));
+        if done.info {
+            changed |= self.reconcile_child_tabs(tx.as_deref_mut());
+        }
+        if ty == "session.moved" && done.info {
+            self.note_tab_titles();
+            self.ensure_session_worktrees(sid, true);
         }
         if matches!(ty, "session.archived" | "session.unarchived" | "session.deleted") {
             self.session_search.invalidate();
@@ -417,7 +427,7 @@ impl App {
             changed |= crate::free_limit::on_step_failed(self, data);
             if matches!(&*self.route, Route::Session { id, .. } if id.as_str() == sid) {
                 changed |= crate::connect::on_step_failed(self, data);
-                changed |= crate::rewind::take_back::recall_on_limit(self, sid, data);
+                changed |= crate::rewind::limit_recall::recall_on_limit(self, sid, data);
             }
         }
         changed |=
@@ -474,19 +484,15 @@ impl App {
             self.worktree_updated(project);
         }
         if ty == "plugin.updated" {
-            crate::settings::pages::extensions::on_plugin_updated(self);
-            crate::settings::pages::project_extensions::on_updated(
-                self,
-                data["eventLocation"]["directory"].as_str(),
-            );
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::PluginUpdated(data["eventLocation"]["directory"].as_str()));
+            let srv = servers::runtime::active(self).clone();
+            crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
         }
         #[cfg(not(target_arch = "wasm32"))]
         match ty {
             "plugin.updated" => {
-                // `active(self)` also resolves to the parked server during `servers::runtime::poll_background`.
                 let srv = servers::runtime::active(self).clone();
                 crate::surfaces::browser::rpc::on_plugin_updated(self, &srv);
-                crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
             }
             t if t == opencode_kit::browser_rpc::CONTROL_EVENT => {
                 let srv = servers::runtime::active(self).clone();
@@ -576,11 +582,7 @@ impl App {
                     .slots
                     .get_mut(&crate::question::QUESTION)
                     .forget(rid);
-                self.kernel
-                    .slots
-                    .get_mut(&crate::permission::PERMISSION_SENT)
-                    .0
-                    .remove(rid);
+                self.remove_permission_sent(rid);
                 false
             }
             _ => false,

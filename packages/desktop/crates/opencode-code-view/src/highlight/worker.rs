@@ -407,7 +407,17 @@ impl ChunkQuery<'_> {
 }
 
 /// Non-blocking UI-thread chunk acquisition backed by the shared `SyntaxSessionPool`.
+#[inline]
 pub(crate) fn ui_chunk(query: ChunkQuery<'_>, build_source: impl FnOnce() -> Arc<str>) -> Arc<HighlightChunk> {
+    let mut build_source = Some(build_source);
+    ui_chunk_in(query, &mut || match build_source.take() {
+        Some(f) => f(),
+        None => unreachable!("build_source called at most once"),
+    })
+}
+
+#[inline(never)]
+fn ui_chunk_in(query: ChunkQuery<'_>, build_source: &mut dyn FnMut() -> Arc<str>) -> Arc<HighlightChunk> {
     ensure_thread_rest_hook();
     if query.last < query.first {
         return HighlightChunk::empty(0, false);
@@ -616,6 +626,7 @@ fn extract_chunks(
 
 /// Prewarms one diff side chunk off the UI thread with session creation and stepping executed
 /// outside the `POOL` lock.
+#[inline]
 pub(crate) fn prewarm_diff_chunk(
     key: SessionKey,
     lang: &'static str,
@@ -624,6 +635,25 @@ pub(crate) fn prewarm_diff_chunk(
     first: u32,
     last: u32,
     build_source: impl FnOnce() -> Arc<str>,
+) -> Arc<HighlightChunk> {
+    let mut build_source = Some(build_source);
+    prewarm_diff_chunk_in(key, lang, content_id, base_line, first, last, &mut || {
+        match build_source.take() {
+            Some(f) => f(),
+            None => unreachable!("build_source called at most once"),
+        }
+    })
+}
+
+#[inline(never)]
+fn prewarm_diff_chunk_in(
+    key: SessionKey,
+    lang: &'static str,
+    content_id: u64,
+    base_line: u32,
+    first: u32,
+    last: u32,
+    build_source: &mut dyn FnMut() -> Arc<str>,
 ) -> Arc<HighlightChunk> {
     if last < first {
         return HighlightChunk::empty(0, false);

@@ -2,10 +2,12 @@
 //   1. apps/desktop/src/stories/order.rs <-> STORY_LIST story registrations
 //   2. apps/desktop/src/shell/commands/order.rs <-> built-in CommandEntry registrations
 //   3. crates/opencode-i18n/locales/rune/*.json coverage + unknown keys vs rune/en.json
+//   3b. plugins/*/locales/{,fill/}*.json schema, keys, placeholders + context/updater 100% coverage
+//   3c. prebaked dormant plugin records <-> dormant::VERSION + FNV-1a-64 plugin hashes
 //   4. crates/opencode-plugin-spec generated files <-> contract.json (`--check`)
 // Runs on Bun or Node >= 18. Usage: scripts/tables-check.sh
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -300,6 +302,420 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
           `coverage ${minCov.pct}%-${maxCov.pct}% (median ${median}%, lowest ${minCov.file} ${minCov.count}/${enKeys.length})`,
       );
     }
+  }
+}
+
+// ── 3b. Plugin i18n: plugins/*/locales/{,fill/}*.json vs en.json ────────────
+
+{
+  const PLURAL_SUFFIX = /\.(zero|one|two|few|many|other)$/;
+  const COUNT_OPTIONAL_PLURAL = /\.(zero|one|two)$/;
+  const PLACEHOLDER_RE = /\{\{([^{}]+)\}\}/g;
+  const placeholdersOf = (text) => new Set([...text.matchAll(PLACEHOLDER_RE)].map((m) => m[1]));
+
+  const localesMetaRel = "crates/opencode-i18n/locales/locales.json";
+  let nonEnLocales = [];
+  try {
+    const meta = JSON.parse(readText(localesMetaRel));
+    nonEnLocales = Array.isArray(meta?.locales)
+      ? meta.locales.map((l) => l?.id).filter((id) => typeof id === "string" && id !== "en")
+      : [];
+    if (nonEnLocales.length === 0) {
+      errors.push(`${localesMetaRel}: expected non-empty \`locales\` array`);
+    }
+  } catch (err) {
+    errors.push(`${localesMetaRel}: invalid JSON (${err.message})`);
+  }
+
+  const pluginsDir = join(root, "plugins");
+  const pluginNames = existsSync(pluginsDir)
+    ? readdirSync(pluginsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && existsSync(join(pluginsDir, d.name, "locales", "en.json")))
+        .map((d) => d.name)
+        .sort()
+    : [];
+
+  const REQUIRED_COMPLETE = new Set(["context", "updater"]);
+  let catalogFiles = 0;
+  const completeSummaries = [];
+
+  for (const plugin of pluginNames) {
+    const locRel = `plugins/${plugin}/locales`;
+    const locDir = join(root, locRel);
+    const enRel = `${locRel}/en.json`;
+    let enObj;
+    try {
+      enObj = JSON.parse(readFileSync(join(locDir, "en.json"), "utf8"));
+    } catch (err) {
+      errors.push(`${enRel}: invalid JSON (${err.message})`);
+      continue;
+    }
+    if (!enObj || typeof enObj !== "object" || Array.isArray(enObj)) {
+      errors.push(`${enRel}: expected a JSON object`);
+      continue;
+    }
+
+    const enKeys = Object.keys(enObj);
+    const enSet = new Set(enKeys);
+    const enPlaceholders = new Map();
+    for (const [k, v] of Object.entries(enObj)) {
+      if (typeof v !== "string") {
+        errors.push(`${enRel}: key "${k}" must have a string value`);
+      } else {
+        enPlaceholders.set(k, placeholdersOf(v));
+      }
+    }
+    const enPluralStems = new Set(
+      enKeys
+        .filter((k) => k.endsWith(".one"))
+        .map((k) => k.slice(0, -4))
+        .filter((stem) => enSet.has(`${stem}.other`)),
+    );
+
+    const mergedByLocale = new Map();
+    const recordKey = (id, key) => {
+      let set = mergedByLocale.get(id);
+      if (!set) {
+        set = new Set();
+        mergedByLocale.set(id, set);
+      }
+      set.add(key);
+    };
+
+    const dirs = [
+      { dir: locDir, relPrefix: locRel, skipEn: true },
+      ...(existsSync(join(locDir, "fill"))
+        ? [{ dir: join(locDir, "fill"), relPrefix: `${locRel}/fill`, skipEn: false }]
+        : []),
+    ];
+
+    for (const { dir, relPrefix, skipEn } of dirs) {
+      const files = readdirSync(dir)
+        .filter((f) => f.endsWith(".json") && !(skipEn && f === "en.json"))
+        .sort();
+      for (const lf of files) {
+        catalogFiles++;
+        const rel = `${relPrefix}/${lf}`;
+        const localeId = lf.slice(0, -5);
+        let obj;
+        try {
+          obj = JSON.parse(readFileSync(join(dir, lf), "utf8"));
+        } catch (err) {
+          errors.push(`${rel}: invalid JSON (${err.message})`);
+          continue;
+        }
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+          errors.push(`${rel}: expected a JSON object`);
+          continue;
+        }
+
+        for (const [k, v] of Object.entries(obj)) {
+          if (typeof v !== "string") {
+            errors.push(`${rel}: key "${k}" must have a string value`);
+            continue;
+          }
+          let refKey = enSet.has(k) ? k : null;
+          const pm = k.match(PLURAL_SUFFIX);
+          if (!refKey) {
+            if (pm !== null) {
+              const stem = k.slice(0, -pm[0].length);
+              if (enPluralStems.has(stem)) {
+                refKey = `${stem}.other`;
+              }
+            }
+            if (!refKey) {
+              errors.push(`${rel}: unknown key "${k}" not present in ${enRel}`);
+              continue;
+            }
+          } else {
+            recordKey(localeId, k);
+          }
+
+          const expected = enPlaceholders.get(refKey);
+          if (expected) {
+            const got = placeholdersOf(v);
+            const allowOmitCount =
+              COUNT_OPTIONAL_PLURAL.test(k) &&
+              pm !== null &&
+              enPluralStems.has(k.slice(0, -pm[0].length));
+            const missing = [...expected].filter(
+              (t) => !got.has(t) && !(allowOmitCount && t === "count"),
+            );
+            const extra = [...got].filter((t) => !expected.has(t));
+            if (missing.length > 0 || extra.length > 0) {
+              const parts = [];
+              if (missing.length > 0) parts.push(`missing ${missing.map((t) => `{{${t}}}`).join(", ")}`);
+              if (extra.length > 0) parts.push(`unexpected ${extra.map((t) => `{{${t}}}`).join(", ")}`);
+              errors.push(`${rel}: key "${k}" placeholder mismatch (${parts.join("; ")})`);
+            }
+          }
+        }
+      }
+    }
+
+    if (REQUIRED_COMPLETE.has(plugin)) {
+      let complete = 0;
+      for (const id of nonEnLocales) {
+        const merged = mergedByLocale.get(id) ?? new Set();
+        const missing = enKeys.filter((k) => !merged.has(k)).sort();
+        if (missing.length > 0) {
+          const preview = missing.slice(0, 8).join(", ") + (missing.length > 8 ? `, … (+${missing.length - 8})` : "");
+          errors.push(
+            `${locRel}: locale "${id}" is missing ${missing.length}/${enKeys.length} key(s) in merged (fill + own): ${preview}`,
+          );
+        } else {
+          complete++;
+        }
+      }
+      completeSummaries.push(`${plugin} ${complete}/${nonEnLocales.length} locales at 100% (${enKeys.length} keys)`);
+    }
+  }
+
+  const completeSuffix = completeSummaries.length > 0 ? `, ${completeSummaries.join(", ")}` : "";
+  summaries.push(`plugin i18n: ${pluginNames.length} plugins, ${catalogFiles} catalog files${completeSuffix}`);
+}
+
+// ── 3c. Prebaked dormant plugin records <-> dormant::VERSION + FNV-1a-64 ──────
+
+{
+  const FNV1A_64_OFFSET = 0xcbf29ce484222325n;
+  const FNV1A_64_PRIME = 0x100000001b3n;
+  const FNV1A_64_MASK = (1n << 64n) - 1n;
+  const fnv1a64Update = (hash, bytes) => {
+    let h = hash;
+    for (let i = 0; i < bytes.length; i++) {
+      h = ((h ^ BigInt(bytes[i])) * FNV1A_64_PRIME) & FNV1A_64_MASK;
+    }
+    return h;
+  };
+  const fnv1a64Entry = (hash, relBytes, content) => {
+    let h = (fnv1a64Update(hash, relBytes) * FNV1A_64_PRIME) & FNV1A_64_MASK;
+    return (fnv1a64Update(h, content) * FNV1A_64_PRIME) & FNV1A_64_MASK;
+  };
+  const isScript = (name) =>
+    name.endsWith(".js") ||
+    name.endsWith(".jsx") ||
+    name.endsWith(".tsx") ||
+    (name.endsWith(".ts") && !name.endsWith(".d.ts"));
+  const statKind = (fullPath) => {
+    try {
+      const st = statSync(fullPath);
+      return st.isDirectory() ? "dir" : st.isFile() ? "file" : "other";
+    } catch {
+      return "missing";
+    }
+  };
+  const walkPluginFiles = (dir, relDir, out) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const name = entry.name;
+      const full = join(dir, name);
+      if (entry.isDirectory() || (entry.isSymbolicLink() && statKind(full) === "dir")) {
+        if (!name.startsWith(".")) {
+          walkPluginFiles(full, relDir ? `${relDir}/${name}` : name, out);
+        }
+        continue;
+      }
+      const under = (suffix, ext) =>
+        name.endsWith(ext) && (relDir === suffix || relDir.endsWith(`/${suffix}`));
+      const keep =
+        isScript(name) ||
+        name === "plugin.toml" ||
+        under("locales", ".json") ||
+        under("locales/fill", ".json") ||
+        under("icons", ".svg");
+      if (keep) {
+        const rel = (relDir ? `${relDir}/${name}` : name).replace(/\\/g, "/");
+        out.push({ rel, relBytes: Buffer.from(rel, "utf8"), full });
+      }
+    }
+  };
+  const isWasmIncludedLocale = (rel) => {
+    if (!rel.startsWith("locales/") || !rel.endsWith(".json")) return true;
+    const inner = rel.slice("locales/".length, -".json".length);
+    return inner === "en" || inner === "fill/en";
+  };
+  // Extracts top-level `os = [...]` from `plugin.toml` (matching `manifest.os` in `embed_plugins.rs`).
+  const parseManifestOs = (src) => {
+    const topLines = [];
+    let brackets = 0;
+    for (const raw of src.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+      let line = "";
+      let quote = null;
+      let escaped = false;
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (quote) {
+          line += ch;
+          if (escaped) escaped = false;
+          else if (quote === '"' && ch === "\\") escaped = true;
+          else if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+          line += ch;
+        } else if (ch === "#") {
+          break;
+        } else {
+          if (ch === "[") brackets++;
+          else if (ch === "]") brackets = Math.max(0, brackets - 1);
+          line += ch;
+        }
+      }
+      if (brackets === 0 && line.trim().startsWith("[")) break;
+      topLines.push(line);
+    }
+    const m = topLines.join("\n").match(/(?:^|\n)\s*os\s*=\s*\[([\s\S]*?)\]/);
+    if (!m) return [];
+    return [...m[1].matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'/g)].map((x) =>
+      x[1] !== undefined ? unescapeRustString(x[1]) : x[2],
+    );
+  };
+  const cmpUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+
+  const dormantPath = "crates/opencode-plugin-runtime/src/dormant.rs";
+  const dormantClean = stripRust(readText(dormantPath));
+  const verM = dormantClean.match(/\bconst\s+VERSION\s*:\s*u32\s*=\s*(\d+)\s*;/);
+
+  const embedPath = "apps/desktop/embed_plugins.rs";
+  const embedClean = stripRust(readText(embedPath));
+  const exclM = embedClean.match(
+    /\bconst\s+WASM_EXCLUDED_PLUGINS\s*:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\]\s*;/,
+  );
+  if (!exclM) {
+    errors.push(`${embedPath}: failed to parse \`const WASM_EXCLUDED_PLUGINS: &[&str]\``);
+  }
+  const wasmExcluded = new Set(
+    exclM
+      ? [...exclM[1].matchAll(/"((?:\\.|[^"\\])*)"/g)].map((x) => unescapeRustString(x[1]))
+      : [],
+  );
+
+  const pluginsDir = join(root, "plugins");
+  const nativeIds = existsSync(pluginsDir)
+    ? readdirSync(pluginsDir, { withFileTypes: true })
+        .filter(
+          (d) =>
+            (d.isDirectory() || (d.isSymbolicLink() && statKind(join(pluginsDir, d.name)) === "dir")) &&
+            statKind(join(pluginsDir, d.name, "plugin.toml")) === "file",
+        )
+        .map((d) => d.name)
+        .sort(cmpUtf8)
+    : [];
+  // `apps/web/Cargo.toml` builds `opencode-desktop` without the `office` feature (`embed_plugins.rs`).
+  const webIds = exclM
+    ? nativeIds.filter((id) => {
+        if (wasmExcluded.has(id) || id === "microsoft-office") return false;
+        const osList = parseManifestOs(readFileSync(join(pluginsDir, id, "plugin.toml"), "utf8"));
+        return osList.length === 0 || osList.includes("web");
+      })
+    : [];
+  const webIdSet = new Set(webIds);
+
+  const nativeHashes = new Map();
+  const webHashes = new Map();
+  for (const id of nativeIds) {
+    const files = [];
+    walkPluginFiles(join(pluginsDir, id), "", files);
+    files.sort((a, b) => Buffer.compare(a.relBytes, b.relBytes));
+    const needWeb = webIdSet.has(id);
+    let hNative = FNV1A_64_OFFSET;
+    let hWeb = FNV1A_64_OFFSET;
+    for (const { rel, relBytes, full } of files) {
+      const content = readFileSync(full);
+      hNative = fnv1a64Entry(hNative, relBytes, content);
+      if (needWeb && isWasmIncludedLocale(rel)) {
+        hWeb = fnv1a64Entry(hWeb, relBytes, content);
+      }
+    }
+    nativeHashes.set(id, hNative.toString(16).padStart(16, "0"));
+    if (needWeb) {
+      webHashes.set(id, hWeb.toString(16).padStart(16, "0"));
+    }
+  }
+
+  if (!verM) {
+    errors.push(`${dormantPath}: failed to parse \`const VERSION: u32\``);
+  } else {
+    const expectedVersion = Number.parseInt(verM[1], 10);
+    const targets = [
+      {
+        label: "native",
+        rel: "apps/desktop/src/plugin_host/runtime/prebaked_en.json",
+        expectedIds: nativeIds,
+        hashes: nativeHashes,
+      },
+      {
+        label: "web",
+        rel: "apps/desktop/assets/web-plugin-records-en.json",
+        expectedIds: webIds,
+        hashes: webHashes,
+      },
+    ];
+    let checked = 0;
+    const hashSummaries = [];
+    for (const { label, rel, expectedIds, hashes } of targets) {
+      const raw = readOptionalText(rel);
+      if (raw === null) {
+        errors.push(`${rel}: missing prebaked records file`);
+        continue;
+      }
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch (err) {
+        errors.push(`${rel}: invalid JSON (${err.message})`);
+        continue;
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        errors.push(`${rel}: expected a JSON object`);
+        continue;
+      }
+      if (data.version !== expectedVersion) {
+        errors.push(
+          `${rel}: version is ${JSON.stringify(data.version)}, expected ${expectedVersion} (${dormantPath} VERSION)`,
+        );
+        continue;
+      }
+      if (!data.plugins || typeof data.plugins !== "object" || Array.isArray(data.plugins)) {
+        errors.push(`${rel}: expected a \`plugins\` JSON object`);
+        continue;
+      }
+      checked++;
+      if (label === "web" && !exclM) continue;
+      const expectedSet = new Set(expectedIds);
+      for (const id of Object.keys(data.plugins).sort(cmpUtf8)) {
+        if (!expectedSet.has(id)) {
+          errors.push(`${rel}: unexpected ${label} plugin entry "${id}" (not in expected plugin set)`);
+        }
+      }
+      let matched = 0;
+      for (const id of expectedIds) {
+        if (!Object.hasOwn(data.plugins, id)) {
+          errors.push(`${rel}: missing ${label} plugin entry "${id}" (present under plugins/${id}/)`);
+          continue;
+        }
+        const rec = data.plugins[id];
+        if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
+          errors.push(`${rel}: plugin "${id}" record must be a JSON object`);
+          continue;
+        }
+        if (rec.locale !== "en") {
+          errors.push(`${rel}: plugin "${id}" locale is ${JSON.stringify(rec.locale)}, expected "en"`);
+        }
+        const expectedHash = hashes.get(id);
+        if (rec.hash !== expectedHash) {
+          errors.push(
+            `${rel}: plugin "${id}" ${label} hash is ${JSON.stringify(rec.hash)}, expected ${expectedHash} (drift vs plugins/${id}/)`,
+          );
+          continue;
+        }
+        if (rec.locale === "en") matched++;
+      }
+      hashSummaries.push(`${label} ${matched}/${expectedIds.length}`);
+    }
+    const hashSuffix = hashSummaries.length > 0 ? `, hashes ${hashSummaries.join(", ")}` : "";
+    summaries.push(
+      `prebaked records: ${checked}/${targets.length} match dormant::VERSION (${expectedVersion})${hashSuffix}`,
+    );
   }
 }
 

@@ -6,7 +6,7 @@ use opencode_ui::palette::Pal;
 use rune::{El, Key, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{Entry, active_index, category, category_label, clear, open, shown};
+use super::{Entry, Snapshot, active_index, category, category_label, clear, open, shown, shown_with};
 use crate::host::SettingsHost;
 use crate::pages;
 
@@ -44,22 +44,69 @@ fn hover_result(s: &mut dyn SettingsHost, id: &str, inside: bool, tx: &mut Tx) {
     }
 }
 
-/// The rail's field (`.settings-search`): 28 pt, transparent until hovered, focused or typed in.
-pub fn field<H: SettingsHost + 'static>(s: &H, p: &Pal, narrow: bool) -> El {
+fn handle_input_key(s: &mut dyn SettingsHost, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    (ev.key == Key::Escape || opencode_ui::popover::nav_step_tx(ev, false, tx).is_some())
+        && crate::settings_key(s, ev, tx)
+}
+
+mod field_ops {
+    use std::marker::PhantomData;
+
+    use rune::{El, KeyEvent, Tx};
+
+    use super::{clear_and_focus, handle_input_key, input_changed, submit_search};
+    use crate::host::SettingsHost;
+    use crate::pages;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: SettingsHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait SearchFieldOps: 'static {
+        fn wire_clear(&self, el: El) -> El;
+        fn wire_input(&self, el: El) -> El;
+    }
+
+    const _: Option<&dyn SearchFieldOps> = None;
+
+    impl<H: SettingsHost + 'static> SearchFieldOps for Wire<H> {
+        fn wire_clear(&self, el: El) -> El {
+            el.on_press(|s: &mut H, tx: &mut Tx| clear_and_focus(s, tx))
+        }
+
+        fn wire_input(&self, el: El) -> El {
+            el.on_edit(|s: &mut H| &mut s.settings_pages_mut().find.query)
+                .on_input_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_input_key(s, ev, tx))
+                .on_submit(|s: &mut H, tx: &mut Tx| submit_search(s, tx))
+                .on_input_change(|s: &mut H, tx: &mut Tx| input_changed(s, tx))
+                .on_focus_change(|s: &mut H, focused, tx| {
+                    if focused {
+                        pages::shortcuts::cancel_on_input_focus(s, tx);
+                    }
+                })
+        }
+    }
+}
+
+#[inline(never)]
+fn field_inner(s: &dyn SettingsHost, p: &Pal, narrow: bool, ops: &dyn field_ops::SearchFieldOps) -> El {
     let q = &s.settings_pages().find.query;
     let lit = q.focused || !q.text.is_empty();
     let clear_button = (!q.text.is_empty()).then(|| {
-        row()
-            .key("settings-search-clear")
-            .role("button")
-            .label_static(t!("common.clear"))
-            .size(20.0, 20.0)
-            .center()
-            .radius(4.0)
-            .focus_default(p)
-            .hover_group_focus()
-            .on_press(|s: &mut H, tx: &mut Tx| clear_and_focus(s, tx))
-            .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint).group_color(p.icon))
+        ops.wire_clear(
+            row()
+                .key("settings-search-clear")
+                .role("button")
+                .label_static(t!("common.clear"))
+                .size(20.0, 20.0)
+                .center()
+                .radius(4.0)
+                .focus_default(p)
+                .hover_group_focus(),
+        )
+        .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint).group_color(p.icon))
     });
     let field = row()
         .key("settings-search")
@@ -72,34 +119,60 @@ pub fn field<H: SettingsHost + 'static>(s: &H, p: &Pal, narrow: bool) -> El {
         .fill(if lit { p.hover } else { rune::Color::TRANSPARENT })
         .hover(p.hover);
     let field = if q.focused { field.border(1.0, p.v2.border_focus) } else { field };
+    let input = opencode_ui::style::field(q, if narrow { NARROW_INPUT } else { ROW })
+        .key("settings-search-input")
+        .single_line()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .color(p.text)
+        .placeholder(t!("settings.search.placeholder"), p.faint)
+        .placeholder_font(if narrow && !opencode_ui::style::touch_controls() { NARROW_INPUT } else { ROW })
+        .caret(p.text, p.selection)
+        .selection_style(p.field_selection)
+        .label_static(t!("settings.search.placeholder"));
     field
         // `search.css`: the page rows below inset their icons 6; the other 2 goes after the icon,
         // so the text still starts where it did.
         .child(el().pl(6.0).pr(2.0).child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted)))
-        .child(
-            opencode_ui::style::field(q, if narrow { NARROW_INPUT } else { ROW })
-                .key("settings-search-input")
-                .single_line()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .color(p.text)
-                .placeholder(t!("settings.search.placeholder"), p.faint)
-                .placeholder_font(if narrow && !opencode_ui::style::touch_controls() { NARROW_INPUT } else { ROW })
-                .caret(p.text, p.selection)
-                .selection_style(p.field_selection)
-                .label_static(t!("settings.search.placeholder"))
-                .on_edit(|s: &mut H| &mut s.settings_pages_mut().find.query)
-                .on_input_key(|s: &mut H, ev, tx| ev.key == Key::Escape && crate::settings_key(s, ev, tx))
-                .on_submit(|s: &mut H, tx: &mut Tx| submit_search(s, tx))
-                .on_input_change(|s: &mut H, tx: &mut Tx| input_changed(s, tx)),
-        )
+        .child(ops.wire_input(input))
         .children(clear_button)
+}
+
+/// The rail's field (`.settings-search`): 28 pt, transparent until hovered, focused or typed in.
+#[inline]
+pub fn field<H: SettingsHost + 'static>(s: &H, p: &Pal, narrow: bool) -> El {
+    field_inner(s, p, narrow, &field_ops::wire::<H>())
 }
 
 /// The results in the rail (`SearchList`): sections under sticky 28 pt headers, 36 pt rows 1 apart.
 pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
-    let (list, more) = shown(s);
+    results_with(s, p, &Snapshot::default())
+}
+
+pub(crate) fn results_with<H: SettingsHost + 'static>(s: &H, p: &Pal, snap: &Snapshot<'_>) -> El {
+    let wire_row = |row_el: El, id: String, entry: Entry| {
+        row_el
+            .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| hover_result(s, &id, inside, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| open(s, &entry, tx))
+    };
+    let wrap_scroll = |viewport: El, body: El| {
+        opencode_ui::scroller::scroller("settings-results-scroll")
+            .bar(opencode_ui::scroller::Bar::MenuScroll)
+            .build::<H>(p, viewport, body)
+    };
+    results_with_inner(s, p, snap, &wire_row, &wrap_scroll)
+}
+
+#[inline(never)]
+fn results_with_inner(
+    s: &dyn SettingsHost,
+    p: &Pal,
+    snap: &Snapshot<'_>,
+    wire_row: &dyn Fn(El, String, Entry) -> El,
+    wrap_scroll: &dyn Fn(El, El) -> El,
+) -> El {
+    let (list, more) = shown_with(s, snap);
     let query = s.settings_pages().find.query.text.trim().to_owned();
     if list.is_empty() {
         return row()
@@ -141,21 +214,21 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                     .child(text(category_label(group)).font(ROW).color(p.muted)),
             );
         for e in entries {
-            let entry = e.clone();
-            let id = e.id.clone();
-            let mut r = row()
-                .key(format!("settings-result-{at}"))
-                .role("option")
-                .label(e.title.clone())
-                .focus_selected(at == active)
-                .w_full()
-                .h(36.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .radius(6.0)
-                .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| hover_result(s, &id, inside, tx))
-                .on_press(move |s: &mut H, tx: &mut Tx| open(s, &entry, tx));
+            let mut r = wire_row(
+                row()
+                    .key(format!("settings-result-{at}"))
+                    .role("option")
+                    .label(e.title.clone())
+                    .focus_selected(at == active)
+                    .w_full()
+                    .h(36.0)
+                    .px(12.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(6.0),
+                e.id.clone(),
+                e.clone(),
+            );
             if !e.where_.is_empty() {
                 r = r.help(e.where_.clone());
             }
@@ -191,11 +264,10 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .key("settings-results")
         .w_full()
         .min_h(0.0)
-        .child(
-            opencode_ui::scroller::scroller("settings-results-scroll")
-                .bar(opencode_ui::scroller::Bar::MenuScroll)
-                .build::<H>(p, col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 24.0), body),
-        )
+        .child(wrap_scroll(
+            col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 24.0).scroll_margin(24.0),
+            body,
+        ))
         .children(footer)
 }
 

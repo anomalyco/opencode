@@ -3,8 +3,9 @@
 pub use opencode_feature_files::*;
 
 pub(crate) mod pdf;
-mod pose;
+pub(crate) mod pose;
 pub(crate) mod reply;
+pub(crate) mod split;
 
 pub(crate) use self::pose::{
     code_pose_stamp, html_pose_doc_stamp, narrow_owns_pose, pane_pose_bottom_corners,
@@ -26,9 +27,18 @@ use serde_json::Value;
 use session_view::palette::Pal;
 
 use crate::panels::SessionPane;
-use crate::{App, Source};
+use crate::{App, Route, Source};
 
 pub(crate) static FILES: Slot<FilesPane> = Slot::new();
+
+/// Resolves a session's directory (falling back to `draft_dir`) without coercing `App` to `&dyn FilesHost`.
+pub(crate) fn app_link_directory(app: &App, sid: &str) -> String {
+    app.session_untracked(sid)
+        .map(|s| s.directory.as_str())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| app.draft_dir())
+        .to_owned()
+}
 
 impl FilesHost for App {
     crate::kernel::impl_app_slot_methods!(FILES => get: files, untracked: files_untracked, mut: files_mut, touch: touch_files -> FilesPane);
@@ -43,7 +53,6 @@ impl FilesHost for App {
         fn open_in_path(&self, rel: &str) -> Option<String>;
         fn side_open(&self) -> bool;
         fn active_file_tab(&self) -> Option<(String, Option<String>)>;
-        fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool;
         fn ensure_session_review(&mut self, sid: &str);
     }
     crate::kernel::forward_self_to!(crate::open_in =>
@@ -62,6 +71,70 @@ impl FilesHost for App {
         fn forget_pdf_session(&mut self, sid: &str) = forget_session;
     );
     crate::kernel::impl_app_spawn_reply_job!(FilesJob, execute_job, apply_reply);
+
+    fn checked_out_active_session_id(&self) -> Option<&str> {
+        match &*self.route {
+            Route::Session { server, id }
+                if !self.live()
+                    || crate::servers::runtime::same_peer_key(
+                        server,
+                        crate::servers::runtime::active(self),
+                    ) =>
+            {
+                Some(id.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn session_live_dir_key(&self, sid: &str) -> Option<(String, String)> {
+        let srv = self.live_server_ref()?;
+        if let Some(info) = self.session_untracked(sid) {
+            return (!info.directory.is_empty())
+                .then(|| (srv.base.clone(), info.directory.as_str().to_owned()));
+        }
+        let active = self.checkout.active_untracked();
+        let mut found: Option<(&opencode_kit::servers::ServerKey, Option<String>)> = None;
+        for key in self.checkout.keys_untracked_ref().skip(1) {
+            if crate::servers::runtime::same_peer_key(key, active) {
+                continue;
+            }
+            let Some(dir) = self
+                .checkout
+                .with_parked_nav(key, |link, _, _, _, _| {
+                    link.with_home_data(|_, sessions, _, _, _| {
+                        sessions.iter().find(|s| s.id == sid).map(|s| s.directory.as_str().to_owned())
+                    })
+                })
+                .flatten()
+                .flatten()
+            else {
+                continue;
+            };
+            if let Some((prev, _)) = &found {
+                if !crate::servers::runtime::same_peer_key(prev, key) {
+                    return None;
+                }
+                continue;
+            }
+            found = Some((key, (!dir.is_empty()).then_some(dir)));
+        }
+        let (key, Some(dir)) = found? else { return None };
+        #[cfg(not(target_arch = "wasm32"))]
+        let base = crate::servers::runtime::live_server_for_key(self, key)?.base;
+        #[cfg(target_arch = "wasm32")]
+        let base = {
+            if crate::servers::runtime::signed_out(key) {
+                return None;
+            }
+            crate::servers::runtime::listed()
+                .into_iter()
+                .find(|l| l.key == *key && !l.signed_out)
+                .map(|l| l.server.base)
+                .or_else(|| key.is_sidecar().then(crate::servers::runtime::own_server).flatten().map(|s| s.base))?
+        };
+        Some((base, dir))
+    }
 
     fn session_physical_directory(&self, sid: &str) -> Option<String> {
         let dir = self.session_directory(sid).filter(|d| !d.is_empty()).unwrap_or_else(|| self.draft_dir());
@@ -133,6 +206,10 @@ impl FilesHost for App {
         session_view::images::viewer::open_markdown_image(self, id, name, directory, src, image, None, tx);
     }
 
+    fn math_client(&self) -> Option<&rune_kit::math::Client> {
+        Some(self.kernel.slots.untracked(&crate::app::MATH))
+    }
+
     fn open_diagram_id(&self) -> Option<u64> {
         self.timeline_fx.diagram.open_file_id()
     }
@@ -151,6 +228,10 @@ impl FilesHost for App {
         matches!(*self.source, Source::Fixture)
             .then_some(&*self.fixture_run.fixture)
             .filter(|v| !v.is_null())
+    }
+
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        reply::web_menu(self, url, crate::surfaces::browser::links::LinkSource::FileViewer, press, tx)
     }
 
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
@@ -276,31 +357,25 @@ impl FilesHost for App {
     }
 
     fn files_tree_shown_session(&self) -> Option<String> {
-        if self.narrow() {
-            if !self.narrow_view().starts_with("file") {
-                return None;
+        builtin_files_tree_shown_session(self).or_else(|| plugin_tree_shown_session(self))
+    }
+
+    fn files_tree_shown_for(&self, sid: &str) -> bool {
+        !sid.is_empty()
+            && (builtin_files_tree_shown_session(self).as_deref() == Some(sid)
+                || visit_plugin_tree_sessions(self, Some(sid), |_| true))
+    }
+
+    fn files_tree_shown_sessions(&self, out: &mut Vec<String>) {
+        if let Some(sid) = builtin_files_tree_shown_session(self) {
+            out.push(sid);
+        }
+        visit_plugin_tree_sessions(self, None, |sid| {
+            if !out.iter().any(|existing| existing == sid) {
+                out.push(sid.to_owned());
             }
-            let sid = self.active_session_id()?;
-            let ws = self.kernel.slots.get(&FILES).sessions.get(sid);
-            let side = self.kernel.slots.get(&crate::panels::SIDE);
-            let has_open_file = side.sessions.get(self.panel_root(sid)).is_some_and(|st| {
-                st.tab_state
-                    .tabs
-                    .all
-                    .iter()
-                    .filter_map(|k| k.strip_prefix("file:"))
-                    .any(|id| id != data::OPEN_TAB_ID)
-            });
-            let browsing = ws.is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse)
-                || !has_open_file;
-            return browsing.then(|| sid.to_owned());
-        }
-        let (sid, path) = self.active_file_tab()?;
-        if path.is_none() {
-            return Some(sid);
-        }
-        let pane_w = crate::plugin_host::native::sidebar::current_panel_width(self);
-        self.workspace_panes.panel_sidebar.is_opened(crate::plugin_host::native::sidebar::Tree::Files, pane_w).then_some(sid)
+            false
+        });
     }
 
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {
@@ -477,13 +552,19 @@ impl FilesHost for App {
 
 
     fn review_file_status(&self, sid: &str, path: &str) -> Option<FileStatus> {
+        let live_base = self.live_server_ref().map(|s| s.base.as_str());
         self.kernel
             .slots
             .get(&crate::review::REVIEW)
-            .sessions
-            .get(sid)
-            .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
-            .map(|m| m.status)
+            .session_for(sid, live_base)
+            .and_then(|sr| match sr.tree.get(path) {
+                Some(n) if !n.dir => n.data.as_ref().map(|m| m.status),
+                // `FileTree::build_entries` keeps the directory node at `a` when `sr.meta` holds
+                // both file `a` and descendant `a/b` (with `compact_folders(false)`), so fall back
+                // to `sr.meta` only on directory hits while keeping normal files and misses O(1).
+                Some(_) => sr.meta.iter().find(|m| m.path == path).map(|m| m.status),
+                None => None,
+            })
     }
 
     fn on_markdown_selection_change(&mut self, sid: &str, path: &str, scroll_key: &str, selection: MarkdownSelection<'_>, tx: &mut Tx) {
@@ -510,6 +591,153 @@ impl FilesHost for App {
     }
 }
 
+fn dep_files_tree_sid(dep: &crate::plugin_host::cx::Dep) -> Option<&str> {
+    match dep {
+        crate::plugin_host::cx::Dep::FilesTreeView(s) if !s.is_empty() => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn is_external_tree_plugin(p: &crate::plugin_host::Plugin) -> bool {
+    !(p.half.is_builtin_or_override("file") || p.half.is_builtin_or_override("review"))
+}
+
+pub(crate) fn settings_open_untracked(app: &App) -> bool {
+    app.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open())
+}
+
+fn narrow_untracked(app: &App) -> bool {
+    rune::Tracked::untracked(&app.layout).narrow.is_narrow()
+        && rune::Tracked::untracked(&app.fixture_run.stage).is_none()
+}
+
+pub(crate) fn sidebar_slots_visible(app: &App) -> bool {
+    let layout = rune::Tracked::untracked(&app.layout);
+    !settings_open_untracked(app)
+        && layout.motion.target().has_sidebar()
+        && !(layout.narrow.is_narrow() && rune::Tracked::untracked(&app.fixture_run.stage).is_none())
+        && (*rune::Tracked::untracked(&app.sidebar_open) || app.peek_state_untracked().shown())
+}
+
+/// Returns `Some(stamp)` when any running non-`file`/non-`review` plugin records
+/// `Dep::FilesTreeView` in `half.reads`, or `None` otherwise (skips hashing when none does).
+pub(crate) fn plugin_files_tree_stamp(app: &App) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher: Option<DefaultHasher> = None;
+    for (_, p) in rune::Tracked::untracked(&app.plugins).running().filter(|(_, p)| is_external_tree_plugin(p)) {
+        let (Ok(reads), Ok(empty), Ok(failed)) = (p.half.reads.try_borrow(), p.half.empty.try_borrow(), p.half.failed.try_borrow()) else { continue };
+        for (surface, deps) in reads.iter() {
+            if !deps.iter().any(|d| dep_files_tree_sid(d).is_some()) { continue; }
+            let h = hasher.get_or_insert_with(DefaultHasher::new);
+            let win_open = surface.strip_prefix("window:").is_some_and(|id| crate::plugin_host::aux_windows::is_open_in(app, &p.half.id, id));
+            (p.half.id.as_ref(), surface.as_str(), empty.contains(surface.as_str()), failed.contains(surface.as_str()), win_open).hash(h);
+            for sid in deps.iter().filter_map(dep_files_tree_sid) { sid.hash(h); }
+        }
+    }
+    hasher.as_ref().map(Hasher::finish)
+}
+
+fn builtin_files_tree_shown_session(s: &App) -> Option<String> {
+    if s.narrow() {
+        if !s.narrow_view().starts_with("file") { return None; }
+        let sid = s.active_session_id()?;
+        let ws = s.kernel.slots.get(&FILES).sessions.get(sid);
+        let side = s.kernel.slots.get(&crate::panels::SIDE);
+        let has_open_file = side.sessions.get(s.panel_root(sid)).is_some_and(|st| {
+            st.tab_state.tabs.all.iter().filter_map(|k| k.strip_prefix("file:")).any(|id| id != data::OPEN_TAB_ID)
+        });
+        let browsing = ws.is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse) || !has_open_file;
+        return browsing.then(|| sid.to_owned());
+    }
+    let (sid, path) = s.active_file_tab()?;
+    if path.is_none() { return Some(sid); }
+    let pane_w = crate::plugin_host::native::sidebar::current_panel_width(s);
+    s.workspace_panes.panel_sidebar.is_opened(crate::plugin_host::native::sidebar::Tree::Files, pane_w).then_some(sid)
+}
+
+fn plugin_tree_shown_session(s: &App) -> Option<String> {
+    let active_sid = s.active_session_id();
+    let mut found: Option<String> = None;
+    visit_plugin_tree_sessions(s, None, |sid| {
+        if active_sid == Some(sid) { found = Some(sid.to_owned()); return true; }
+        if found.is_none() { found = Some(sid.to_owned()); }
+        false
+    });
+    found
+}
+
+fn visit_plugin_tree_sessions(s: &App, filter: Option<&str>, mut visit: impl FnMut(&str) -> bool) -> bool {
+    let plugins = rune::Tracked::untracked(&s.plugins);
+    let (settings_open, sidebar_visible, narrow) = (settings_open_untracked(s), sidebar_slots_visible(s), narrow_untracked(s));
+    let more_view = narrow.then(|| rune::Tracked::untracked(&s.layout).narrow.more.drawn_view()).flatten();
+    let route = rune::Tracked::untracked(&s.route);
+    let (on_home, on_draft, popup_open) = (matches!(route, Route::Home), matches!(route, Route::Draft(_)), rune::Tracked::untracked(&s.popup).is_open());
+    let active_sid = s.active_session_id();
+    let shown_sid = active_sid.and_then(|id| s.displayed_session(id));
+    let panel_sid = active_sid.map(|id| s.panel_root(id));
+    let shown_panel_sid = shown_sid.filter(|&id| Some(id) != active_sid).map(|id| s.panel_root(id));
+    let is_active_sid = |sid: &str| active_sid == Some(sid) || shown_sid == Some(sid) || panel_sid == Some(sid) || shown_panel_sid == Some(sid);
+    let active_page = settings_open.then(|| s.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).map(|st| &st.page)).flatten();
+    for (_, p) in plugins.running().filter(|(_, p)| is_external_tree_plugin(p)) {
+        let (Ok(reads), Ok(empty), Ok(failed), Ok(contribs)) = (
+            p.half.reads.try_borrow(), p.half.empty.try_borrow(), p.half.failed.try_borrow(), p.half.contribs.try_borrow(),
+        ) else { continue };
+        for (surface, deps) in reads.iter() {
+            if empty.contains(surface.as_str()) || failed.contains(surface.as_str())
+                || !deps.iter().filter_map(dep_files_tree_sid).any(|sid| filter.is_none_or(|f| f == sid))
+            { continue; }
+            let session_active = || crate::plugin_host::native::files::surface_key_session(surface, &contribs).is_none_or(is_active_sid);
+            let visible = if let Some(win_id) = surface.strip_prefix("window:") {
+                crate::plugin_host::aux_windows::is_open_in(s, &p.half.id, win_id)
+            } else if let Some(dlg_id) = surface.strip_prefix("dialog:") {
+                plugins.dialog.as_ref().is_some_and(|d| d.plugin == p.half.id && d.id == dlg_id)
+            } else if let Some(pop_id) = surface.strip_prefix("popover:").or_else(|| surface.strip_prefix("flyout:")) {
+                plugins.overlay.popover_open(&p.half.id, pop_id)
+            } else if let Some(pill_id) = surface.strip_prefix("pill:") {
+                plugins.overlay.pill_open(&p.half.id, pill_id)
+            } else if let Some(rest) = surface.strip_prefix("panel:") {
+                let (core, is_mobile) = rest.strip_suffix(":mobile").map_or((rest, false), |c| (c, true));
+                let mut parts = core.splitn(3, ':');
+                let (spec_id, _, instance) = (parts.next().unwrap_or(""), parts.next(), parts.next().unwrap_or(""));
+                let tab_key = crate::panels::panel_key(&p.half.id, if instance.is_empty() || is_mobile { spec_id } else { instance });
+                !settings_open && session_active() && if is_mobile {
+                    narrow && (s.narrow_view() == tab_key || more_view == Some(tab_key.as_str()))
+                } else {
+                    !narrow && s.side_tab_visible(&tab_key)
+                }
+            } else if surface.starts_with("slot:window.") {
+                true
+            } else if surface.starts_with("slot:sidebar.") {
+                sidebar_visible
+            } else if surface.starts_with("slot:composer.") {
+                !settings_open && (active_sid.is_some() || on_draft)
+            } else if surface.starts_with("slot:home.main:") {
+                !settings_open && on_home
+            } else if surface.starts_with("slot:new-session.composer.after:") {
+                !settings_open && on_draft
+            } else if surface.starts_with("slot:session.message.menu:") {
+                popup_open && session_active()
+            } else if surface.starts_with("slot:session.") || surface.starts_with("label:") || surface.starts_with("file:") || surface.starts_with("code:") {
+                !settings_open && session_active()
+            } else if let Some(page_id) = surface.strip_prefix("page:").or_else(|| surface.strip_prefix("page-actions:")) {
+                active_page.is_some_and(|page| contribs.settings_pages.iter().any(|c| c.spec.id == page_id && match &c.spec.page {
+                    Some(host) => host.as_str() == page.id(),
+                    None => matches!(page, crate::settings::pages::Page::Plugin(k) if k == c.key),
+                }))
+            } else {
+                false
+            };
+            if !visible { continue; }
+            if let Some(want) = filter {
+                if visit(want) { return true; }
+            } else if deps.iter().filter_map(dep_files_tree_sid).any(&mut visit) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Kernel feature registration for the Files panel engine.
 pub struct FilesFeature;
 
@@ -519,24 +747,37 @@ impl Feature<App> for FilesFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        builder.register_slot(&split::WORKSPACE_CODE_SPLIT);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&FILES);
         builder.register_slot(&pdf::PDF_PREVIEWS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.files.video")
                 .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
-                    video::fullscreen_overlay(s, &p, cx)
+                    split::ready_module(s).map_or_else(Vec::new, |m| {
+                        (m.render_video_overlay)(s, &crate::palette::pal(s.dark(cx)), cx)
+                    })
                 })
                 .above("overlay.tool_details")
-                .with_key(|s, ev, tx| video::fullscreen_key(s, ev, tx)),
+                .with_key(|s, ev, tx| split::ready_module(s).is_some_and(|m| (m.key_video_overlay)(s, ev, tx))),
         );
-        builder.add_setup("files.waker", |s, w| s.kernel.slots.get_mut(&FILES).set_waker(w));
+        builder.add_setup("files.split_waker", |s, w| {
+            rune::split::set_stale_build_waker(w.clone());
+            s.kernel.slots.get_or_default_mut_untracked(&split::WORKSPACE_CODE_SPLIT).set_waker(w.clone());
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            split::init_eager(s, w);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let _ = w;
+        });
         // Precaution: reads `active_session_id()`, which `jobs.poll` closures may mutate.
         builder
             .schedule(crate::tick::stage::INGEST_PAGES, "files.reply_links", |s, _, tx| {
-                poll_reply_links(s, tx)
+                split::ready_module(s).is_some_and(|m| (m.poll_reply_links)(s, tx))
             })
             .after("jobs.poll");
+        builder
+            .schedule(crate::tick::stage::REACT_PANELS, "files.split", |s, _, tx| split::poll(s, tx))
+            .after("panels.poll");
         // Known/precaution: `files.poll` (`finish_file_link`) can open a side tab mutating
         // `panels::SIDE`, while `review.poll` reads `side_open()` (`should_refresh_on_poll`).
         builder

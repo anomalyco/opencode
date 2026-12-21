@@ -154,10 +154,10 @@ fn view(app: &App, p: &Pal) -> El {
     let check_title = msg("check.title", "Check for updates");
     // While a download or staging step runs, the row shows version/bytes beside the button's loader.
     let summary = crate::updater::progress_summary(app);
-    let check_desc = match (summary, phase) {
-        (_, Some("disabled")) => disabled_description(updater_error(app).as_deref()),
-        (Some(line), _) => line,
-        (None, _) => msg(desc_key, desc_fallback),
+    let (check_desc, tabular_desc) = match (summary, phase) {
+        (_, Some("disabled")) => (disabled_description(updater_error(app).as_deref()), false),
+        (Some(line), _) => (line, true),
+        (None, _) => (msg(desc_key, desc_fallback), false),
     };
     let btn_label = msg(label_key, label_fallback);
     let busy = matches!(phase, Some("checking" | "downloading" | "installing"));
@@ -185,7 +185,11 @@ fn view(app: &App, p: &Pal) -> El {
     let button = btn.build(&kit).key("check-updates-button");
 
     let notes_row = crate::settings::setting(p, "settings-release-notes", &notes_title, &notes_desc, notes_control);
-    let check_row = crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, button);
+    let check_row = if tabular_desc {
+        crate::settings::setting_tabular(p, "settings-check-updates", &check_title, &check_desc, button)
+    } else {
+        crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, button)
+    };
     let lit_notes = crate::settings::search::reveal_of(app, "settings-release-notes");
     let lit_check = crate::settings::search::reveal_of(app, "settings-check-updates");
     let mut rows = vec![crate::settings::pages::revealed(p, lit_notes, 20.0, notes_row)];

@@ -1,12 +1,20 @@
 //! Desktop host adapter for `opencode-feature-workspace-tools::new_worktree`
 //! (`features/workspace-tools`) and kernel registration for `WorkspaceToolsFeature`.
+//!
+//! On split `wasm32` builds, `new_worktree`, `home_search`, and `shell/view/home/browse` sit
+//! behind the shared `#[rune::split("workspace_tools")]` boundary in [`split`].
 
-pub use opencode_feature_workspace_tools::new_worktree::*;
+pub(crate) mod split;
+
+pub use opencode_feature_workspace_tools::new_worktree::{NewWorktree, TriggerBranch};
+use opencode_feature_workspace_tools::new_worktree::{DraftWorktree, NewWorktreeHost};
+
+use std::cell::Cell;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Prompt, Request, Write};
 use opencode_kit::model::Project;
-use rune::{El, KeyEvent, Tx};
+use rune::{El, KeyEvent, Tracked, Tx};
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
@@ -14,13 +22,94 @@ use crate::{App, Route, Source};
 
 pub(crate) static NEW_WORKTREE: Slot<NewWorktree> = Slot::new();
 
+/// Exact untracked input stamp gating `App::ensure_draft_worktrees` while a draft tab is active.
+/// Includes `project_git` because `project_git(pid)` reads an out-of-band scoped store updated by
+/// `parse_project` and `commit_projects` across windows, and `sandboxes` because `has_worktree_at`
+/// queries `project_has_sandbox`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DraftWorktreeStamp {
+    route: u64,
+    source: (u64, u64),
+    server_links: u64,
+    tabs: u64,
+    default_dir: u64,
+    checkout: (u64, u64),
+    project_state: u64,
+    projects: (u64, u64),
+    project_git: u64,
+    new_worktree: (u64, u64),
+    sandboxes: u64,
+}
+
+#[derive(Default)]
+struct DraftWorktreeStampCell(Cell<Option<DraftWorktreeStamp>>);
+
+static DRAFT_WORKTREE_STAMP: Slot<DraftWorktreeStampCell> = Slot::new();
+
+fn draft_worktree_stamp(s: &App) -> DraftWorktreeStamp {
+    let slots = &s.kernel.slots;
+    DraftWorktreeStamp {
+        route: Tracked::version(&s.route),
+        source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+        server_links: Tracked::version(&s.services.server_links),
+        tabs: Tracked::version(&s.tabs),
+        default_dir: Tracked::version(&s.default_dir),
+        checkout: (Tracked::id(s.checkout.tracked()), s.checkout.version()),
+        project_state: s.project_state.state_version(),
+        projects: (Tracked::id(&s.projects), Tracked::version(&s.projects)),
+        project_git: opencode_kit::model::project_git_version(),
+        new_worktree: (slots.cell_id(&NEW_WORKTREE), slots.version(&NEW_WORKTREE)),
+        sandboxes: opencode_kit::model::project_sandboxes_version(),
+    }
+}
+
+fn record_draft_worktree_stamp(s: &App, stamp: DraftWorktreeStamp) {
+    if let Some(cell) = s.kernel.slots.try_untracked(&DRAFT_WORKTREE_STAMP) {
+        cell.0.set(Some(stamp));
+    }
+}
+
+fn nw(s: &App) -> &NewWorktree {
+    s.kernel.slots.get(&NEW_WORKTREE)
+}
+
+fn nw_mut(s: &mut App) -> &mut NewWorktree {
+    s.kernel.slots.get_mut(&NEW_WORKTREE)
+}
+
+fn send_request_live(s: &App, req: Request) {
+    if let Source::Live { requests: Some(r), .. } = &*s.source {
+        let _sent = r.send(req);
+    }
+}
+
+fn draft_worktree_setting(s: &App) -> DraftWorktree {
+    use crate::settings::{StartIn, Worktree};
+    match (s.settings.start_in, s.settings.worktree) {
+        (StartIn::Directory, _) | (StartIn::Project, Worktree::Default) => DraftWorktree::Default,
+        (StartIn::Project, Worktree::New) => DraftWorktree::New,
+        (StartIn::Project, Worktree::LastUsed) => DraftWorktree::LastUsed,
+    }
+}
+
+fn last_used_destination_for<'a>(s: &'a App, project_id: &str) -> Option<&'a str> {
+    let scope = crate::servers::runtime::active(s).scope().to_string();
+    s.settings.last_used_for(&scope, project_id)
+}
+
+fn set_last_used_destination_for(s: &mut App, project_id: String, place: &str) {
+    let scope = crate::servers::runtime::active(s).scope().to_string();
+    let place = place.to_owned();
+    s.change_settings(|cfg| cfg.set_last_used_for(&scope, &project_id, place));
+}
+
 impl NewWorktreeHost for App {
     fn new_worktree(&self) -> &NewWorktree {
-        self.kernel.slots.get(&NEW_WORKTREE)
+        nw(self)
     }
 
     fn new_worktree_mut(&mut self) -> &mut NewWorktree {
-        self.kernel.slots.get_mut(&NEW_WORKTREE)
+        nw_mut(self)
     }
 
     fn draft_id(&self) -> Option<&str> {
@@ -62,6 +151,11 @@ impl NewWorktreeHost for App {
         self.sidebar_inbox.branches.get(crate::servers::runtime::active(self), dir)
     }
 
+    fn enqueue_branch_dir(&mut self, directory: String) {
+        let server = crate::servers::runtime::active(self).clone();
+        self.sidebar_inbox.branches.enqueue(&server, [directory]);
+    }
+
     fn settings_open(&self) -> bool {
         App::settings_open(self)
     }
@@ -90,103 +184,222 @@ impl NewWorktreeHost for App {
         self.session_search.invalidate();
     }
 
-    fn draft_worktree(&self) -> DraftWorktree {
-        use crate::settings::{StartIn, Worktree};
-        match (self.settings.start_in, self.settings.worktree) {
-            (StartIn::Directory, _) | (StartIn::Project, Worktree::Default) => DraftWorktree::Default,
-            (StartIn::Project, Worktree::New) => DraftWorktree::New,
-            (StartIn::Project, Worktree::LastUsed) => DraftWorktree::LastUsed,
-        }
-    }
+    fn draft_worktree(&self) -> DraftWorktree { draft_worktree_setting(self) }
+    fn last_used_destination(&self, project_id: &str) -> Option<&str> { last_used_destination_for(self, project_id) }
+    fn set_last_used_destination(&mut self, project_id: String, place: &str) { set_last_used_destination_for(self, project_id, place); }
+    fn send_request(&self, req: Request) { send_request_live(self, req); }
+}
 
-    fn last_used_destination(&self, project_id: &str) -> Option<&str> {
-        let scope = crate::servers::runtime::active(self).scope().to_string();
-        self.settings.last_used_for(&scope, project_id)
-    }
-
-    fn set_last_used_destination(&mut self, project_id: String, place: &str) {
-        let scope = crate::servers::runtime::active(self).scope().to_string();
-        let place = place.to_owned();
-        self.change_settings(|s| {
-            s.set_last_used_for(&scope, &project_id, place);
-        });
-    }
-
-    fn send_request(&self, req: Request) {
-        if let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(req).ok();
-        }
-    }
+pub fn forget_new_worktree(s: &mut App) {
+    s.forget_new_worktree();
 }
 
 impl App {
     pub fn draft_creates(&self) -> bool {
-        opencode_feature_workspace_tools::new_worktree::draft_creates(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().draft_creates)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::lazy::ready_tracked(self) {
+            Some(m) => (m.draft_creates)(self),
+            None => split::stash::has_pending_draft(self) && split::stash::draft_git_unloaded(self),
+        }
+    }
+
+    /// The checkout whose branch a new worktree starts from, or the draft folder otherwise.
+    pub(crate) fn draft_branch_dir(&self) -> &str {
+        if !self.draft_creates() { return self.draft_dir(); }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().source_dir)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::lazy::ready_tracked(self) {
+            Some(m) => (m.source_dir)(self),
+            None => self.draft_project().map_or_else(|| self.draft_dir(), |p| p.directory.as_str()),
+        }
     }
 
     pub(crate) fn draft_base(&self) -> Option<&str> {
-        opencode_feature_workspace_tools::new_worktree::draft_base(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().draft_base)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::lazy::ready_tracked(self) {
+            Some(m) => (m.draft_base)(self),
+            None => split::stash::pending_draft_base(self),
+        }
     }
 
     pub(crate) fn set_draft_base(&mut self, base: Option<String>) {
-        opencode_feature_workspace_tools::new_worktree::set_draft_base(self, base);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().set_draft_base)(self, base);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) { (m.set_draft_base)(self, base); } else { split::stash::set_draft_base_unloaded(self, base); }
     }
 
     pub fn choose_new_worktree(&mut self, project: &str, directory: String) {
-        opencode_feature_workspace_tools::new_worktree::choose_new_worktree(self, project, directory);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().choose_new_worktree)(self, project, directory);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) { (m.choose_new_worktree)(self, project, directory); } else { split::stash::choose_new_worktree_unloaded(self, project, directory); }
     }
 
     pub(crate) fn draft_location_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        opencode_feature_workspace_tools::new_worktree::draft_location_key(self, ev, tx)
+        if crate::keys::is_bare_escape(ev, tx) { return false; }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().draft_location_key)(self, ev, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::ready_module(self) {
+            Some(m) => (m.draft_location_key)(self, ev, tx),
+            None => split::stash::draft_location_key_unloaded(self, ev, tx),
+        }
     }
 
     pub(crate) fn note_existing_worktree(&mut self, project: &str, dir: String) {
-        opencode_feature_workspace_tools::new_worktree::note_existing_worktree(self, project, dir);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().note_existing_worktree)(self, project, dir);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) { (m.note_existing_worktree)(self, project, dir); } else { split::stash::note_existing_worktree_unloaded(self, project, dir); }
     }
 
-    pub(crate) fn note_destination(&mut self, dir: &str, place: &str) {
-        opencode_feature_workspace_tools::new_worktree::note_destination(self, dir, place);
+    /// An explicit checkout wins for this draft. Last used remembers only the kind of checkout.
+    pub fn set_draft_dir(&mut self, dir: String) {
+        if self.project_at(&dir).is_some_and(|p| self.has_worktree_at(p, &dir)) {
+            crate::view::draft_location::mark_used(self);
+            self.note_destination(&dir, "workspace");
+        } else {
+            self.note_destination(&dir, "default");
+        }
+        self.update_draft_dir(dir);
+    }
+
+    /// Picking a project uses its saved destination without replacing it with the project root.
+    pub(crate) fn set_draft_project(&mut self, dir: String) {
+        self.update_draft_dir(dir);
+        self.apply_default_destination();
+    }
+
+    fn note_destination(&mut self, dir: &str, place: &str) {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().note_destination)(self, dir, place);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) { (m.note_destination)(self, dir, place); } else { split::stash::note_destination_unloaded(self, dir, place); }
     }
 
     pub(crate) fn apply_default_destination(&mut self) {
-        opencode_feature_workspace_tools::new_worktree::apply_default_destination(self);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().apply_default_destination)(self);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) { (m.apply_default_destination)(self); } else { split::stash::apply_default_destination_unloaded(self); }
+        if self.draft_creates() {
+            let branch_dir = self.draft_branch_dir().to_owned();
+            if branch_dir != self.draft_dir() {
+                let server = crate::servers::runtime::active(self).clone();
+                self.sidebar_inbox.branches.enqueue(&server, [branch_dir]);
+            }
+        }
     }
 
     pub(crate) fn forget_new_worktree(&mut self) {
-        opencode_feature_workspace_tools::new_worktree::forget_new_worktree(self);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().forget_new_worktree)(self);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) { (m.forget_new_worktree)(self); } else { split::stash::forget_new_worktree_unloaded(self); }
     }
 
     pub(crate) fn start_write(&self, session: String, prompt: Prompt) -> Write {
-        opencode_feature_workspace_tools::new_worktree::start_write(self, session, prompt)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().start_write)(self, session, prompt) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.start_write)(self, session, prompt)
+        } else {
+            match self.draft_project().filter(|_| self.draft_creates()) {
+                Some(project) => Write::StartInNewWorktree {
+                    session,
+                    project: project.id.clone(),
+                    from: project.directory.clone(),
+                    branch: self.draft_base().map(str::to_owned),
+                    prompt,
+                },
+                None => Write::StartAs { session, directory: self.draft_dir().to_owned(), prompt },
+            }
+        }
     }
 
     pub fn project_worktrees(&self, project: &str, root: &str) -> Vec<String> {
-        opencode_feature_workspace_tools::new_worktree::project_worktrees(self, project, root)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().project_worktrees)(self, project, root) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::lazy::ready_tracked(self) {
+            Some(m) => (m.project_worktrees)(self, project, root),
+            None => split::stash::project_worktrees_unloaded(self, project, root),
+        }
     }
 
     pub(crate) fn project_worktree_at(&self, project: &str, dir: &str) -> Option<String> {
-        opencode_feature_workspace_tools::new_worktree::worktree_at(self, project, dir)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().worktree_at)(self, project, dir) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::lazy::ready_tracked(self) {
+            Some(m) => (m.worktree_at)(self, project, dir),
+            None => split::stash::stashed_worktree_at(self, project, dir)
+                .or_else(|| opencode_kit::project::project_sandbox_at(project, dir)),
+        }
     }
 
     pub(crate) fn has_worktree_at(&self, project: &Project, dir: &str) -> bool {
-        opencode_feature_workspace_tools::new_worktree::has_worktree_at(self, project, dir)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().has_worktree_at)(self, project, dir) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::lazy::ready_tracked(self) {
+            Some(m) => (m.has_worktree_at)(self, project, dir),
+            None => split::stash::has_worktree_at_unloaded(self, project, dir),
+        }
     }
 
     pub fn list_worktrees(&self, project: &str) {
-        opencode_feature_workspace_tools::new_worktree::list_worktrees(self, project);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().list_worktrees)(self, project);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.list_worktrees)(self, project);
+        } else if let Some(root) = self.project(project).map(|p| p.directory.clone()) {
+            send_request_live(self, Request::Worktrees { project: project.to_owned(), root });
+        }
     }
 
-    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) {
-        opencode_feature_workspace_tools::new_worktree::worktrees_listed(self, project, directories, managed);
+    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) -> bool {
+        let pid = project.clone();
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().worktrees_listed)(self, project, directories, managed);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.worktrees_listed)(self, project, directories, managed);
+        } else {
+            split::stash::worktrees_listed_unloaded(self, project, directories, managed);
+        }
+        crate::projects::home::note_worktrees_listed(self, &pid, true)
     }
 
     /// The worktrees OpenCode made for `project` (Settings > Worktrees).
     pub fn managed_worktrees(&self, project: &str) -> Vec<String> {
-        opencode_feature_workspace_tools::new_worktree::managed_worktrees(self, project)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().managed_worktrees)(self, project) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        match split::lazy::ready_tracked(self) {
+            Some(m) => (m.managed_worktrees)(self, project),
+            None => split::stash::stashed_managed_worktrees(self, project),
+        }
     }
 
     pub(crate) fn worktree_updated(&self, project: &str) {
-        opencode_feature_workspace_tools::new_worktree::worktree_updated(self, project);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().worktree_updated)(self, project);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) {
+            (m.worktree_updated)(self, project);
+        } else {
+            self.list_worktrees(project);
+            send_request_live(self, Request::Projects);
+        }
     }
 
     /// Ensures the active session's Git project has its worktree inventory listed and refreshed
@@ -206,29 +419,32 @@ impl App {
         let root = project.directory.clone();
         let in_root = opencode_kit::path::same(opencode_kit::path::trim(&root), opencode_kit::path::trim(dir));
         let known = in_root || crate::view::location::worktree_name(self, Some(project), dir).is_some();
-        if !self.new_worktree().is_listed(&pid) {
+        if !nw(self).is_listed(&pid) {
             self.list_worktrees(&pid);
         }
         let key = crate::servers::runtime::active(self).clone();
-        let first = self.new_worktree_mut().mark_refreshed(key.as_str(), &pid);
+        let first = nw_mut(self).mark_refreshed(key.as_str(), &pid);
         if !first && !(force && !known) {
             return;
         }
-        self.job(move |srv| {
+        self.job_async(move |srv| async move {
             let body = serde_json::json!({ "projectID": pid });
-            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).is_ok() {
+            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).await.is_ok() {
                 srv.get_json_with(
                     &format!("/api/worktree?projectID={}", crate::switcher::encode(&pid)),
                     |bytes| opencode_kit::project::parse_worktrees_pair_bytes(bytes, &root),
                 )
+                .await
                 .ok()
             } else {
                 None
             };
-            Box::new(move |s: &mut App, _tx: &mut Tx| {
+            Box::new(move |s: &mut App, tx: &mut Tx| {
                 if let Some((directories, managed)) = listed {
                     crate::servers::runtime::with_server(s, &key, |s| {
-                        s.worktrees_listed(pid, directories, managed);
+                        if s.worktrees_listed(pid, directories, managed) {
+                            tx.wake_after(std::time::Duration::ZERO);
+                        }
                     });
                 }
             }) as crate::jobs::Apply
@@ -236,13 +452,13 @@ impl App {
     }
 
     pub(crate) fn ensure_project_worktrees(&mut self, pid: &str) {
-        if !opencode_kit::model::project_git(pid) || self.new_worktree().is_listed(pid) {
+        if !opencode_kit::model::project_git(pid) || nw(self).is_listed(pid) {
             return;
         }
         let key = crate::servers::runtime::active(self).clone();
         let target = format!("list:{pid}");
-        if !self.new_worktree().has_refreshed(key.as_str(), &target) {
-            self.new_worktree_mut().mark_refreshed(key.as_str(), &target);
+        if !nw(self).has_refreshed(key.as_str(), &target) {
+            nw_mut(self).mark_refreshed(key.as_str(), &target);
             self.list_worktrees(pid);
         }
     }
@@ -251,40 +467,65 @@ impl App {
     /// an unlisted external worktree, and lists that single project's worktrees without querying all
     /// `N` Git projects on the FIFO fetch thread.
     fn ensure_draft_worktrees(&mut self) {
-        if !matches!(*self.route, Route::Draft(_)) || !self.live() || self.fixture_run.stage.is_some() || crate::reconnect::down(self) {
+        if !matches!(*Tracked::untracked(&self.route), Route::Draft(_))
+            || !matches!(*Tracked::untracked(&self.source), Source::Live { .. })
+            || self.fixture_run.stage.is_some()
+        {
+            return;
+        }
+        let stamp = draft_worktree_stamp(self);
+        if self
+            .kernel
+            .slots
+            .try_untracked(&DRAFT_WORKTREE_STAMP)
+            .is_some_and(|cell| cell.0.get() == Some(stamp))
+        {
+            return;
+        }
+        if crate::reconnect::down(self) {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         let raw_dir = self.draft_dir();
         let dir = opencode_kit::path::trim(raw_dir.trim());
         if dir.is_empty() {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         let srv_key = crate::servers::runtime::active(self);
         // Write::OpenProject already resolves this directory and returns the project list.
         if self.project_state.state_untracked().registering(srv_key, dir) {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         if let Some(pid) = self
             .projects
             .iter()
-            .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir) || self.has_worktree_at(p, dir))
+            .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir))
+            .or_else(|| self.projects.iter().find(|p| self.has_worktree_at(p, dir)))
             .map(|p| p.id.as_str())
         {
-            if pid == "global" || self.new_worktree().is_listed(pid) || !opencode_kit::model::project_git(pid) {
+            if pid == "global" || nw(self).is_listed(pid) || !opencode_kit::model::project_git(pid) {
+                record_draft_worktree_stamp(self, stamp);
                 return;
             }
             self.ensure_project_worktrees(&pid.to_owned());
+            let next = draft_worktree_stamp(self);
+            record_draft_worktree_stamp(self, next);
             return;
         }
         if self.kernel.slots.untracked(&NEW_WORKTREE).has_refreshed(srv_key.as_str(), dir) {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         let key = srv_key.clone();
         let dir_owned = raw_dir.trim().to_owned();
         let dir_key = dir.to_owned();
-        self.new_worktree_mut().mark_refreshed(key.as_str(), &dir_key);
-        self.job(move |srv| {
-            let resolved = srv.resolve_location(&dir_owned).ok();
+        nw_mut(self).mark_refreshed(key.as_str(), &dir_key);
+        let next = draft_worktree_stamp(self);
+        record_draft_worktree_stamp(self, next);
+        self.job_async(move |srv| async move {
+            let resolved = srv.resolve_location(&dir_owned).await.ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some(loc) = resolved else { return };
                 crate::servers::runtime::with_server(s, &key, |s| {
@@ -296,7 +537,7 @@ impl App {
                         opencode_kit::model::add_project_sandbox(&loc.project_id, dir_owned.clone());
                     }
                     if s.project(&loc.project_id).is_none() {
-                        s.send_request(Request::Projects);
+                        send_request_live(s, Request::Projects);
                     } else {
                         s.ensure_project_worktrees(&loc.project_id);
                     }
@@ -314,33 +555,64 @@ impl App {
     /// Clears cached per-project worktree refresh markers for the active server on reconnect.
     pub(crate) fn forget_refreshed_worktrees(&mut self) {
         let server = crate::servers::runtime::active(self).as_str().to_owned();
-        self.new_worktree_mut().forget_refreshed(&server);
+        nw_mut(self).forget_refreshed(&server);
     }
 
     pub(crate) fn branches_listed(&mut self, directory: &str, search: &str, generation: u64, branches: Option<Vec<String>>) -> bool {
-        opencode_feature_workspace_tools::new_worktree::branches_listed(self, directory, search, generation, branches)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().branches_listed)(self, directory, search, generation, branches) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split::ready_module(self).is_some_and(|m| (m.branches_listed)(self, directory, search, generation, branches))
     }
 
     pub fn open_branch_picker(&mut self, tx: &mut Tx) {
-        opencode_feature_workspace_tools::new_worktree::open_branch_picker(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().open_branch_picker)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = split::ready_module(self) { split::actions::dismiss_branch_picker(self, false, tx); (m.open_branch_picker)(self, tx); } else { split::actions::request_branch_picker(self, tx); }
     }
 
     pub fn close_branch_picker(&mut self, tx: &mut Tx) {
-        opencode_feature_workspace_tools::new_worktree::close_branch_picker(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (split::eager_module().close_branch_picker)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if let Some(m) = split::ready_module(self) { (m.close_branch_picker)(self, tx); }
+            split::actions::dismiss_branch_picker(self, true, tx);
+        }
     }
 
     pub(crate) fn poll_branch_picker(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.ensure_draft_worktrees();
-        opencode_feature_workspace_tools::new_worktree::poll_branch_picker(self, now, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (split::eager_module().poll_branch_picker)(self, now, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            let split_changed = split::lazy::poll(self, tx);
+            let picker_changed = split::ready_module(self).is_some_and(|m| (m.poll_branch_picker)(self, now, tx));
+            split_changed || picker_changed
+        }
     }
 }
 
-pub fn trigger(s: &App, p: &Pal, current: &str) -> El {
-    opencode_feature_workspace_tools::new_worktree::trigger::<App>(s, p, current)
+pub fn trigger(s: &App, p: &Pal, current: TriggerBranch<'_>) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (split::eager_module().trigger)(s, p, current) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    match split::lazy::ready_tracked(s) {
+        Some(m) => (m.trigger)(s, p, current),
+        None => split::actions::unloaded_trigger(s, p, current),
+    }
 }
 
 pub fn picker(s: &App, p: &Pal) -> Option<[El; 2]> {
-    opencode_feature_workspace_tools::new_worktree::picker::<App>(s, p)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (split::eager_module().picker)(s, p) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    match split::lazy::ready_tracked(s) {
+        Some(m) => (m.picker)(s, p).or_else(|| split::actions::pending_branch_picker_view(s, p)),
+        None => split::actions::pending_branch_picker_view(s, p),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -370,7 +642,9 @@ impl Feature<App> for WorkspaceToolsFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder
+            .register_slot(&split::WORKSPACE_TOOLS_SPLIT)
             .register_slot(&NEW_WORKTREE)
+            .register_slot(&DRAFT_WORKTREE_STAMP)
             .register_slot(&crate::start_location::SERVER_DIRECTORIES)
             .register_slot(&crate::fulltext::FULLTEXT)
             .register_slot(&crate::home_search::HOME_SEARCH)
@@ -396,15 +670,23 @@ impl Feature<App> for WorkspaceToolsFeature {
             .bind_id(Bind::BranchChoose.id())
             .when(git_draft),
         );
-        builder.register_overlay(
-            opencode_kernel::OverlayRegistration::<App>::new("overlay.worktree_picker")
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    picker(s, p).into_iter().flatten().collect()
-                })
-                .above(crate::view::home::browse::OVERLAY_ID),
-        );
-        builder.add_setup("workspace_tools.home_search_waker", |s, waker| s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).set_waker(waker));
+        let worktree_overlay = opencode_kernel::OverlayRegistration::<App>::new("overlay.worktree_picker")
+            .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+                let p = &crate::palette::pal(s.dark(cx));
+                picker(s, p).into_iter().flatten().collect()
+            })
+            .above(crate::view::home::browse::OVERLAY_ID);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let worktree_overlay = worktree_overlay
+            .with_is_open(split::actions::is_branch_picker_overlay_open)
+            .with_key(split::actions::branch_picker_pending_key)
+            .with_dismiss(split::actions::dismiss_branch_picker_overlay);
+        builder.register_overlay(worktree_overlay);
+        builder.add_setup("workspace_tools.home_search_waker", |s, waker| {
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).set_waker(waker.clone());
+            split::setup_waker(s, waker);
+        });
         builder.add_setup("workspace_tools.rune_mcp", |s, waker| {
             s.setup_rune_mcp(waker);
             rune::marks::mark("mcp.setup");

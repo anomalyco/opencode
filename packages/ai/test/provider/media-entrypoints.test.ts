@@ -239,6 +239,26 @@ const images: ReadonlyArray<Case<ImageModel>> = [
 
 const decisions: ReadonlyArray<Case<DecisionModel>> = [
   {
+    name: "azure",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/azure/decisions")
+      return model("gpt-6-luna", { ...shared, resourceName: "fixture", apiKey: "azure-key" })
+    },
+    url: "https://fixture.openai.azure.com/openai/v1/decisions?api-version=v1",
+    auth: ["api-key", "azure-key"],
+    provider: "azure",
+  },
+  {
+    name: "google-vertex",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/google-vertex/decisions")
+      return model("gemini-decision-2", { ...shared, project: "fixture", location: "global", accessToken: "token" })
+    },
+    url: "https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/decisions",
+    auth: ["authorization", "Bearer token"],
+    provider: "google-vertex",
+  },
+  {
     name: "typesafe-ai",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/typesafe-ai/decisions")
@@ -568,6 +588,24 @@ const videos: ReadonlyArray<Case<VideoModel>> = [
     },
     url: "https://api.x.ai/v1/videos/generations",
     auth: ["authorization", "Bearer xai-key"],
+  },
+  {
+    name: "meta",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "meta-key" })
+    },
+    url: "https://api.meta.ai/v1/videos",
+    auth: ["authorization", "Bearer meta-key"],
+  },
+  {
+    name: "meta (opencode)",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "zen-key", baseURL: "https://opencode.ai/inference/meta/v1" })
+    },
+    url: "https://opencode.ai/inference/meta/v1/videos",
+    auth: ["authorization", "Bearer zen-key"],
   },
 ]
 

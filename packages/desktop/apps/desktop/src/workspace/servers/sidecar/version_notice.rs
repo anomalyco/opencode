@@ -4,7 +4,7 @@
 //!
 //! Two explicit state machines separate process-wide service observations ([`GlobalState`]) from
 //! per-window toast presentation ([`WindowState`]), stored in `opencode_kernel::StateSlots`
-//! ([`VERSION_NOTICE`]) with zero fields added to `crate::App`.
+//! ([`VERSION_NOTICE`]) with zero fields added to the host.
 
 #![forbid(unsafe_code)]
 
@@ -13,11 +13,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
-use opencode_kit::servers::ServerKey;
-use rune::{LiveRegion, Tx};
+use rune::Tx;
 
-use crate::App;
-use crate::status_toast::{self, DesktopToastAction, Entry, ToastButton, ToastHost};
+use super::host::{NoticeToast, NoticeToastKind, SidecarHost};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CliChannel {
@@ -352,13 +350,13 @@ enum WindowState {
 
 /// Per-window slot payload pairing [`WindowState`] with the last observed process-wide generation.
 #[derive(Default)]
-pub(crate) struct WindowNotice {
+pub struct WindowNotice {
     state: WindowState,
     seen_generation: u64,
 }
 
-/// Per-window kernel state slot registered in `crate::kernel` (zero fields on `App`).
-pub(crate) static VERSION_NOTICE: opencode_kernel::Slot<RefCell<WindowNotice>> =
+/// Per-window kernel state slot registered by the host.
+pub static VERSION_NOTICE: opencode_kernel::Slot<RefCell<WindowNotice>> =
     opencode_kernel::Slot::new();
 
 enum WindowEvent<'a> {
@@ -471,7 +469,7 @@ fn step_window(state: &mut WindowState, event: WindowEvent<'_>) -> WindowEffect 
 
 /// Transitions into the restarting state and updates this window's toast in place. Returns `true`
 /// when the caller should spawn the bundled CLI restart worker.
-pub(super) fn restart_from_toast(s: &mut App, tx: &mut Tx) -> bool {
+pub(super) fn restart_from_toast(host: &mut dyn SidecarHost, tx: &mut Tx) -> bool {
     let (start_restart, snapshot, generation) = {
         let mut guard = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let shared = &mut *guard;
@@ -482,15 +480,15 @@ pub(super) fn restart_from_toast(s: &mut App, tx: &mut Tx) -> bool {
         let generation = if tr.changed { bump_generation() } else { GENERATION.load(Ordering::Acquire) };
         (tr.start_restart, shared.state.clone(), generation)
     };
-    sync_window(s, tx, &snapshot, generation);
+    sync_window(host, tx, &snapshot, generation);
     start_restart
 }
 
 /// Surfaces any pending sidecar retry notice or version-mismatch toast transition in this window.
-pub(super) fn poll(s: &mut App, tx: &mut Tx, managed: bool) {
+pub(super) fn poll(host: &mut dyn SidecarHost, tx: &mut Tx, managed: bool) {
     let generation = GENERATION.load(Ordering::Acquire);
     let needs = {
-        let Some(cell) = s.kernel.slots.try_untracked(&VERSION_NOTICE) else { return };
+        let Some(cell) = host.version_notice_slot() else { return };
         let slot = cell.borrow();
         if !managed { !matches!(slot.state, WindowState::Idle) } else { slot.seen_generation != generation }
     };
@@ -498,7 +496,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx, managed: bool) {
         return;
     }
     if !managed {
-        sync_window(s, tx, &GlobalState::Matched, generation);
+        sync_window(host, tx, &GlobalState::Matched, generation);
         return;
     }
     let (retry_notice, snapshot) = {
@@ -511,15 +509,15 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx, managed: bool) {
             super::service::RetryNotice::Competing => t!("rune.sidecar.competing").to_owned(),
             super::service::RetryNotice::Startup { attempt } => t!("rune.sidecar.retrying", attempt = attempt),
         };
-        status_toast::say(s, t!("rune.sidecar.restarting.title"), description);
+        host.show_retry_toast(t!("rune.sidecar.restarting.title"), description);
     }
-    sync_window(s, tx, &snapshot, generation);
+    sync_window(host, tx, &snapshot, generation);
 }
 
 /// Records that toast `id` closed in this window so a dismissed mismatch stays quiet until the
 /// adopted service changes or restarts back onto the bundled version.
-pub(super) fn toast_closed(s: &mut App, id: u64) {
-    let Some(cell) = s.kernel.slots.try_untracked(&VERSION_NOTICE) else {
+pub(super) fn toast_closed(host: &dyn SidecarHost, id: u64) {
+    let Some(cell) = host.version_notice_slot() else {
         return;
     };
     let is_ours = matches!(
@@ -532,19 +530,11 @@ pub(super) fn toast_closed(s: &mut App, id: u64) {
     }
 }
 
-fn bind_toast(s: &App, id: u64) {
-    if let Some(cell) = s.kernel.slots.try_untracked(&VERSION_NOTICE) {
+fn bind_toast(host: &dyn SidecarHost, id: u64) {
+    if let Some(cell) = host.version_notice_slot() {
         let mut slot = cell.borrow_mut();
         let _ = step_window(&mut slot.state, WindowEvent::ToastBound { id });
     }
-}
-
-fn restart_button() -> ToastButton<DesktopToastAction> {
-    ToastButton::primary(
-        t!("rune.sidecar.versionMismatch.restart"),
-        DesktopToastAction::RestartLocalServer,
-    )
-    .with_key("toast-restart-local-server")
 }
 
 fn sanitize_detail(raw: &str) -> String {
@@ -582,7 +572,7 @@ fn restart_error_description(error: &RestartError) -> String {
     }
 }
 
-fn mismatch_entry(adopted: &AdoptedService, bundled: &str, phase: &MismatchPhase) -> Entry {
+fn mismatch_toast(adopted: &AdoptedService, bundled: &str, phase: &MismatchPhase) -> NoticeToast {
     match phase {
         MismatchPhase::Detected => {
             let running_ch = classify_channel(&adopted.version);
@@ -602,56 +592,36 @@ fn mismatch_entry(adopted: &AdoptedService, bundled: &str, phase: &MismatchPhase
                     bundled = bundled,
                 )
             };
-            Entry {
-                icon: Some(&rune_theme_opencode::icons::CIRCLE_EXCLAMATION),
-                buttons: vec![restart_button()],
-                ..Entry::new(t!("rune.sidecar.versionMismatch.title"), Some(description), true)
+            NoticeToast {
+                kind: NoticeToastKind::Mismatch,
+                title: t!("rune.sidecar.versionMismatch.title").to_owned(),
+                description,
             }
         }
-        MismatchPhase::Restarting => {
-            let description = t!("rune.sidecar.restarting.description", version = bundled);
-            Entry {
-                loading: true,
-                ..Entry::new(t!("rune.sidecar.restarting.title"), Some(description), true)
-            }
-        }
-        MismatchPhase::Failed { error } => {
-            let description = restart_error_description(error);
-            Entry {
-                icon: Some(&rune_theme_opencode::icons::CIRCLE_EXCLAMATION),
-                buttons: vec![restart_button()],
-                ..Entry::new(t!("rune.sidecar.restartFailed.title"), Some(description), true)
-            }
-        }
+        MismatchPhase::Restarting => NoticeToast {
+            kind: NoticeToastKind::Restarting,
+            title: t!("rune.sidecar.restarting.title").to_owned(),
+            description: t!("rune.sidecar.restarting.description", version = bundled),
+        },
+        MismatchPhase::Failed { error } => NoticeToast {
+            kind: NoticeToastKind::Failed,
+            title: t!("rune.sidecar.restartFailed.title").to_owned(),
+            description: restart_error_description(error),
+        },
     }
 }
 
-fn restarted_entry(version: &str) -> Entry {
-    let description = t!("rune.sidecar.restarted.description", version = version);
-    Entry {
-        icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
-        ..Entry::new(t!("rune.sidecar.restarted.title"), Some(description), false)
+fn restarted_toast(version: &str) -> NoticeToast {
+    NoticeToast {
+        kind: NoticeToastKind::Restarted,
+        title: t!("rune.sidecar.restarted.title").to_owned(),
+        description: t!("rune.sidecar.restarted.description", version = version),
     }
 }
 
-fn record_status(s: &mut App, entry: &Entry) {
-    let summary = match entry.description.as_deref() {
-        Some(d) if !d.is_empty() => format!("{}: {d}", entry.title),
-        _ => entry.title.clone(),
-    };
-    *s.diag.status = summary;
-}
-
-fn toast_words(entry: &Entry) -> String {
-    match entry.description.as_deref() {
-        Some(d) if !d.is_empty() => format!("{}. {d}", entry.title),
-        _ => entry.title.clone(),
-    }
-}
-
-fn sync_window(s: &mut App, tx: &mut Tx, global: &GlobalState, generation: u64) {
+fn sync_window(host: &mut dyn SidecarHost, tx: &mut Tx, global: &GlobalState, generation: u64) {
     let effect = {
-        let Some(cell) = s.kernel.slots.try_untracked(&VERSION_NOTICE) else { return };
+        let Some(cell) = host.version_notice_slot() else { return };
         let mut slot = cell.borrow_mut();
         slot.seen_generation = generation;
         step_window(&mut slot.state, WindowEvent::Sync(global))
@@ -659,53 +629,31 @@ fn sync_window(s: &mut App, tx: &mut Tx, global: &GlobalState, generation: u64) 
     match effect {
         WindowEffect::None => {}
         WindowEffect::ShowMismatch { adopted, bundled, phase } => {
-            let urgent = matches!(phase, MismatchPhase::Failed { .. });
-            let entry = mismatch_entry(&adopted, &bundled, &phase);
-            record_status(s, &entry);
-            let id = status_toast::show(s, entry, None);
-            if urgent {
-                ToastHost::announce_urgent(s);
+            let toast = mismatch_toast(&adopted, &bundled, &phase);
+            if let Some(id) = host.show_notice_toast(None, toast) {
+                bind_toast(host, id);
             }
-            bind_toast(s, id);
             tx.animated();
         }
         WindowEffect::UpdateMismatch { toast_id, adopted, bundled, phase } => {
-            let urgent = matches!(phase, MismatchPhase::Failed { .. });
-            let entry = mismatch_entry(&adopted, &bundled, &phase);
-            let words = toast_words(&entry);
-            if toast_id != 0 && status_toast::update_id(s, toast_id, entry.clone(), None) {
-                ToastHost::announce(s, words, LiveRegion::Polite);
-                if urgent {
-                    ToastHost::announce_urgent(s);
-                }
-            } else {
-                record_status(s, &entry);
-                let id = status_toast::show(s, entry, None);
-                if urgent {
-                    ToastHost::announce_urgent(s);
-                }
-                bind_toast(s, id);
+            let toast = mismatch_toast(&adopted, &bundled, &phase);
+            let replace = (toast_id != 0).then_some(toast_id);
+            if let Some(id) = host.show_notice_toast(replace, toast) {
+                bind_toast(host, id);
             }
             tx.animated();
         }
         WindowEffect::ShowRestarted { toast_id, version } => {
-            let entry = restarted_entry(&version);
-            let words = toast_words(&entry);
-            if toast_id != 0
-                && status_toast::update_id(s, toast_id, entry.clone(), Some(status_toast::DURATION))
-            {
-                ToastHost::announce(s, words, LiveRegion::Polite);
-            } else {
-                record_status(s, &entry);
-                let _ = status_toast::show(s, entry, Some(status_toast::DURATION));
-            }
+            let toast = restarted_toast(&version);
+            let replace = (toast_id != 0).then_some(toast_id);
+            let _ = host.show_notice_toast(replace, toast);
             opencode_kit::client::Server::wake_reconnects();
-            crate::servers::health::nudge(s, &ServerKey::sidecar(), tx);
+            host.nudge_sidecar_health(tx);
             tx.animated();
         }
         WindowEffect::Dismiss { toast_id } => {
             if toast_id != 0 {
-                status_toast::dismiss_id(s, toast_id);
+                host.dismiss_toast(toast_id);
                 tx.animated();
             }
         }

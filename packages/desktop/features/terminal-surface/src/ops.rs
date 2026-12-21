@@ -57,7 +57,11 @@ pub fn terminal_waker(host: &dyn TerminalSurfaceHost) -> Waker {
     let dirty = host.terminal().dirty_flag.clone();
     let app_waker = host.waker();
     Arc::new(move || {
-        dirty.store(true, Ordering::Release);
+        // Use an `AcqRel` RMW rather than a plain `store` so concurrent workers preserve a single
+        // release/acquire chain (a plain `store` breaks the release sequence in C++20/Rust);
+        // `poll_terminal`'s `swap(false, AcqRel)` then synchronizes with every prior worker's
+        // `has_events` store, not only the last writer's.
+        dirty.swap(true, Ordering::AcqRel);
         if let Some(w) = &app_waker {
             w();
         }
@@ -106,7 +110,8 @@ pub fn ensure_workspace_ready(host: &mut dyn TerminalSurfaceHost, ws_key: &str, 
 /// the keyboard where it was.
 pub fn open_terminal_for_session(host: &mut dyn TerminalSurfaceHost, sid: &str, new_tab: bool) -> Option<String> {
     if waits_for_folder(host, sid) {
-        host.terminal_mut().asked = Some(side_ops::Asked::Open { session: sid.to_owned(), new_tab });
+        let server = server_id_str(host).to_owned();
+        host.terminal_mut().asked = Some(side_ops::Asked::Open { server, session: sid.to_owned(), new_tab });
         return None;
     }
     let mut out = None;
@@ -115,7 +120,8 @@ pub fn open_terminal_for_session(host: &mut dyn TerminalSurfaceHost, sid: &str, 
         persist::ensure_terminal_workspace_hydrated(h, &ws_key);
         // Which terminals it has isn't known yet: asked again when the server has listed them.
         if calls::listing(h, &ws_key) {
-            h.terminal_mut().asked = Some(side_ops::Asked::Open { session: sid.to_owned(), new_tab });
+            let server = server_id_str(h).to_owned();
+            h.terminal_mut().asked = Some(side_ops::Asked::Open { server, session: sid.to_owned(), new_tab });
             return;
         }
         // On a live server the new one's tab shows when the server has started it (`calls::After`).
@@ -183,6 +189,7 @@ pub fn select_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab
         && ws.tabs.iter().any(|t| t.id == tab_id)
         && ws.active.as_deref() != Some(tab_id)
     {
+        ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
         ws.active = Some(tab_id.to_owned());
         changed = true;
     }
@@ -273,7 +280,13 @@ pub fn new_terminal_in(host: &mut dyn TerminalSurfaceHost, ws_key: &str, after: 
             .next_title_number()
     };
     let title = format!("Terminal {num}");
-    let (init_cols, init_rows) = estimated_terminal_grid(host);
+    let target_session = match &after {
+        calls::After::Pane { session, .. } | calls::After::Side { session } if !session.is_empty() => {
+            Some(session.as_str())
+        }
+        _ => (!session_id.is_empty()).then_some(session_id.as_str()),
+    };
+    let (init_cols, init_rows) = estimated_terminal_grid(host, target_session);
 
     if let Some((srv, observer)) = live_terminals(host) {
         if observer {
@@ -342,30 +355,39 @@ pub fn start_terminal(
     command: Option<String>,
     args: Vec<String>,
 ) -> Result<PersistentPtyInfo, String> {
-    let Some((srv, false)) = live_terminals(host) else {
-        return Err("This window can't start terminals".into());
-    };
-    let wk = terminal_workspace_key_for_session(host, sid);
-    let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
-        format!(
-            "Terminal {}",
-            host.terminal().workspaces.get(&wk).map_or(1, TerminalWorkspace::next_title_number)
-        )
-    });
-    let cwd = cwd
-        .filter(|c| !c.is_empty())
-        .or_else(|| host.session_directory(sid).map(str::to_owned));
-    let create = terminal_launch(
-        host,
-        &srv,
-        TerminalCreate::new(title).cwd(cwd).size(Some(estimated_terminal_grid(host))),
-        command,
-        args,
-    );
-    srv.terminal_create(sid, &create).map_err(|e| e.to_string())
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (host, sid, title, cwd, command, args);
+        Err("Terminal.Create is unsupported in the browser; use Terminal.OpenAsync or Terminal.New".into())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some((srv, false)) = live_terminals(host) else {
+            return Err("This window can't start terminals".into());
+        };
+        let wk = terminal_workspace_key_for_session(host, sid);
+        let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
+            format!(
+                "Terminal {}",
+                host.terminal().workspaces.get(&wk).map_or(1, TerminalWorkspace::next_title_number)
+            )
+        });
+        let cwd = cwd
+            .filter(|c| !c.is_empty())
+            .or_else(|| host.session_directory(sid).map(str::to_owned));
+        let create = terminal_launch(
+            host,
+            &srv,
+            TerminalCreate::new(title).cwd(cwd).size(Some(estimated_terminal_grid(host, Some(sid)))),
+            command,
+            args,
+        );
+        opencode_kit::async_task::block_on_fast(srv.terminal_create(sid, &create)).map_err(|e| e.to_string())
+    }
 }
 
 /// [`calls::launch`] on this thread, for a plugin's `Terminal:Create`, which answers at once.
+#[cfg(not(target_arch = "wasm32"))]
 fn terminal_launch(
     host: &dyn TerminalSurfaceHost,
     srv: &Server,
@@ -373,7 +395,8 @@ fn terminal_launch(
     command: Option<String>,
     args: Vec<String>,
 ) -> TerminalCreate {
-    let (create, shell) = calls::launch(srv, &calls::launch_inputs(host, srv), create, command, args);
+    let inputs = calls::launch_inputs(host, srv);
+    let (create, shell) = opencode_kit::async_task::block_on_fast(calls::launch(srv, &inputs, create, command, args));
     if let Some(shell) = shell {
         host.terminal().server_shells.borrow_mut().insert(srv.base.clone(), shell);
     }
@@ -407,10 +430,10 @@ pub fn adopt_terminal(host: &mut dyn TerminalSurfaceHost, sid: &str, info: Persi
 }
 
 /// The grid a new terminal starts at, before the pane first measures itself.
-fn estimated_terminal_grid(host: &dyn TerminalSurfaceHost) -> (u16, u16) {
+fn estimated_terminal_grid(host: &dyn TerminalSurfaceHost, session_id: Option<&str>) -> (u16, u16) {
     let (font_choice, style) = grid::terminal_font_style(host.knobs());
     let (cell_w, cell_h) = grid::cell_metrics(font_choice, style);
-    let (pane_w, pane_h) = host.terminal_pane_estimate();
+    let (pane_w, pane_h) = host.terminal_pane_estimate(session_id);
     let est_w = (pane_w - grid::PAD_X * 2.0 - 8.0).max(cell_w * 10.0);
     let est_h = (pane_h - grid::BAR_H - grid::PAD_Y * 2.0).max(cell_h * 2.0);
     (((est_w / cell_w).floor() as u16).clamp(10, 500), ((est_h / cell_h).floor() as u16).clamp(2, 240))
@@ -517,18 +540,18 @@ fn insert_stream_with(
 }
 
 /// Runs a [`TerminalJob`] off-thread against the live OpenCode [`Server`].
-pub fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
+pub async fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
     match job {
         TerminalJob::Rename { ws, pty_id, title, attempt } => {
-            let result = srv.terminal_rename(&pty_id, title.as_deref()).map_err(|e| e.to_string());
+            let result = srv.terminal_rename(&pty_id, title.as_deref()).await.map_err(|e| e.to_string());
             TerminalReply::Renamed { ws, pty_id, attempt, result }
         }
         TerminalJob::Remove { pty_id } => {
-            drop(srv.terminal_remove(&pty_id));
+            drop(srv.terminal_remove(&pty_id).await);
             TerminalReply::Removed { pty_id }
         }
-        TerminalJob::List { ws, session, order, active } => calls::list_now(srv, ws, &session, order, active),
-        TerminalJob::Create { ws, session, create, launch, after } => calls::create_now(srv, ws, &session, create, &launch, after),
+        TerminalJob::List { ws, session, order, active } => calls::list_now(srv, ws, &session, order, active).await,
+        TerminalJob::Create { ws, session, create, launch, after } => calls::create_now(srv, ws, &session, create, &launch, after).await,
     }
 }
 

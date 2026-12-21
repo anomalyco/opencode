@@ -20,9 +20,15 @@
 //! window hides, closes or quits.
 
 use std::borrow::Cow;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, PoisonError};
 
 use opencode_kit::json::lenient::{KeyStr, LenientStr, LenientU64, drain_seq, lenient_arms, map_visitor, seq_visitor};
-use opencode_kit::model::ModelRef;
+use opencode_kit::model::{ModelRef, SessionInfo};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_pickers::PickerCatalog;
+use opencode_pickers::Pickers;
+use rustc_hash::FxHashMap;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json, value::RawValue};
 
@@ -34,6 +40,53 @@ const KEY: &str = "rune.launch.catalog";
 const VERSION: u64 = 1;
 /// More models than a window's tabs run with.
 const MODELS: usize = 16;
+
+/// Pure-`Send` pre-decoded `rune.launch.catalog` payload staged by `PrewarmedWindowBoot`.
+///
+/// Only the extracted `PickerCatalog` (`Arc`-backed active slices and LRU entries) and optional
+/// materialized `/api/config` `Value` cross threads; the scratch `Pickers` wrapper (holding
+/// `!Send` UI caches) stays on and drops on the prewarm thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PrewarmedCatalog {
+    server_base: String,
+    catalog: PickerCatalog,
+    config: Option<Value>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static PREWARMED_CATALOG: Mutex<Option<PrewarmedCatalog>> = Mutex::new(None);
+
+/// Pure-`Send` decode of `rune.launch.catalog` ahead of `App::new_window` with zero `app_meta` or
+/// cross-server cache mutations until [`restore`] confirms eligibility on the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prewarm(server_base: &str) -> Option<PrewarmedCatalog> {
+    let (storage_key, server_id) = super::scope(server_base, KEY);
+    let raw = crate::storage::text(GLOBAL, &storage_key)?;
+    let saved = parse_saved_catalog(&raw)
+        .filter(|p| p.v == Some(VERSION) && p.server.as_deref() == Some(server_id.as_str()))?;
+    let mut pickers = Pickers::default();
+    let config = load_sections(&mut pickers, &saved);
+    let catalog = std::mem::take(&mut *pickers.catalog);
+    Some(PrewarmedCatalog { server_base: server_base.to_owned(), catalog, config })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stage_prewarmed(catalog: PrewarmedCatalog) {
+    let mut guard = PREWARMED_CATALOG.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = Some(catalog);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn clear_prewarmed() {
+    let mut guard = PREWARMED_CATALOG.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = None;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn take_prewarmed(server_base: &str) -> Option<(PickerCatalog, Option<Value>)> {
+    let mut guard = PREWARMED_CATALOG.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.take().filter(|p| p.server_base == server_base).map(|p| (p.catalog, p.config))
+}
 
 struct SavedCatalog<'de> {
     v: Option<u64>,
@@ -163,12 +216,43 @@ fn config_has_plugin_options(raw: &str) -> bool {
     }
 }
 
+/// Loads the four catalog sections into `pickers` without touching global `app_meta`, returning
+/// the materialized `/api/config` `Value` only when decoded plugin option keys are present.
+fn load_sections(pickers: &mut Pickers, saved: &SavedCatalog<'_>) -> Option<Value> {
+    pickers.load_providers_str(saved.providers.map_or("null", RawValue::get));
+    let config_raw = saved.config.map_or("null", RawValue::get);
+    pickers.load_config_str(config_raw);
+    // `save` only stores `{ type: "document", info: { model } }` (never plugin options), so only
+    // materialize a `Value` for `app_meta` if a saved document carries decoded plugin option keys.
+    let config = config_has_plugin_options(config_raw)
+        .then(|| serde_json::from_str(config_raw).unwrap_or(Value::Null));
+    pickers.load_models_str(saved.models.map_or("null", RawValue::get));
+    pickers.load_agents_str(saved.agents.map_or("null", RawValue::get));
+    config
+}
+
 /// Before the first frame of a window whose server answers after it: the saved catalog.
 pub(crate) fn restore(s: &mut App) {
     if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() || !s.composer_ext.pickers.catalog.models.is_empty() {
+        #[cfg(not(target_arch = "wasm32"))]
+        clear_prewarmed();
         return;
     }
-    let crate::Source::Live { server, .. } = &*s.source else { return };
+    let crate::Source::Live { server, .. } = &*s.source else {
+        #[cfg(not(target_arch = "wasm32"))]
+        clear_prewarmed();
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((catalog, config)) = take_prewarmed(&server.base)
+        && !s.composer_ext.pickers.models_loaded()
+        && !s.composer_ext.pickers.catalog_untracked().has_inactive_lru()
+    {
+        rune::marks::mark("state.catalog");
+        *s.composer_ext.pickers.catalog = catalog;
+        crate::plugin_host::services::app_meta::update_from_config(config.as_ref().unwrap_or(&Value::Null));
+        return;
+    }
     let (storage_key, server_id) = super::scope(&server.base, KEY);
     let Some(raw) = crate::storage::text(GLOBAL, &storage_key) else {
         return;
@@ -179,20 +263,8 @@ pub(crate) fn restore(s: &mut App) {
         return;
     };
     rune::marks::mark("state.catalog");
-    let pickers = &mut s.composer_ext.pickers;
-    pickers.load_providers_str(saved.providers.map_or("null", RawValue::get));
-    let config_raw = saved.config.map_or("null", RawValue::get);
-    pickers.load_config_str(config_raw);
-    // `save` only stores `{ type: "document", info: { model } }` (never plugin options), so only
-    // materialize a `Value` for `app_meta` if a saved document carries decoded plugin option keys.
-    if config_has_plugin_options(config_raw) {
-        let config = serde_json::from_str(config_raw).unwrap_or(Value::Null);
-        crate::plugin_host::services::app_meta::update_from_config(&config);
-    } else {
-        crate::plugin_host::services::app_meta::update_from_config(&Value::Null);
-    }
-    pickers.load_models_str(saved.models.map_or("null", RawValue::get));
-    pickers.load_agents_str(saved.agents.map_or("null", RawValue::get));
+    let config = load_sections(&mut s.composer_ext.pickers, &saved);
+    crate::plugin_host::services::app_meta::update_from_config(config.as_ref().unwrap_or(&Value::Null));
 }
 
 /// Keeps what the window's sessions run with, for the next launch. Only from a catalog the
@@ -205,32 +277,77 @@ pub(crate) fn save(s: &App) {
         return;
     }
     let crate::Source::Live { server, .. } = &*s.source else { return };
-    // The models on screen first: the open session's pick, the tabs' sessions', then what a new
-    // session would start with.
-    let mut wanted: Vec<ModelRef> = Vec::new();
+    // Prioritize the active pick, what a new session would start with, and recent picks before
+    // other tabs so their base/speed pairs are not crowded out, reserving each pair atomically
+    // against `MODELS` so a base model is never queued without its speed variant.
+    let mut wanted: Vec<&opencode_kit::model::Model> = Vec::with_capacity(MODELS);
     let mut want = |m: ModelRef| {
-        if !m.id.is_empty() && !wanted.iter().any(|w| w.id == m.id && w.provider == m.provider) {
-            wanted.push(m);
+        if m.id.is_empty() {
+            return;
+        }
+        let Some(entry) = catalog.models.find_ref(&m.provider, &m.id) else {
+            return;
+        };
+        let base = catalog
+            .models
+            .speed(&entry.key)
+            .filter(|sp| !sp.base.is_empty() && sp.base.as_str() != entry.id())
+            .and_then(|sp| catalog.models.find_ref(entry.provider(), &sp.base));
+        let missing_base = base.filter(|b| !wanted.iter().any(|w| w.id() == b.id() && w.provider() == b.provider()));
+        let missing_entry = !wanted.iter().any(|w| w.id() == entry.id() && w.provider() == entry.provider());
+        let needed = usize::from(missing_base.is_some()) + usize::from(missing_entry);
+        if needed == 0 || wanted.len() + needed > MODELS {
+            return;
+        }
+        if let Some(b) = missing_base {
+            wanted.push(b);
+        }
+        if missing_entry {
+            wanted.push(entry);
         }
     };
     want(crate::pickers::PickerHost::selection(s).model);
-    for tab in s.tabs.iter().filter(|t| !t.is_draft()) {
-        if let Some(info) = s.sessions.iter().find(|x| x.id == tab.id)
-            && let Some(m) = info.model.as_deref()
-        {
-            want(m.clone());
+    pickers.fallback_model().into_iter().for_each(&mut want);
+    let connected = |provider: &str| catalog.provider_order.is_empty() || catalog.provider_order.iter().any(|p| p == provider);
+    for key in &pickers.prefs.recent {
+        let std_key = pickers.standard_key(key);
+        if let Some(m) = catalog.models.find_key(&std_key).filter(|m| connected(m.provider())) {
+            want(pickers.with_remembered_speed(ModelRef {
+                id: m.id().to_owned(),
+                provider: m.provider().to_owned(),
+                variant: String::new(),
+            }));
         }
     }
-    pickers.fallback_model().into_iter().for_each(&mut want);
+    let tabs = &*s.tabs;
+    let sessions = &*s.sessions;
+    if !sessions.is_empty() && tabs.iter().any(|t| !t.is_draft()) {
+        let mut sessions_by_id: FxHashMap<&str, &SessionInfo> =
+            FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+        for info in sessions {
+            // Keep first-occurrence semantics matching `Iterator::find`.
+            sessions_by_id.entry(info.id.as_str()).or_insert(info);
+        }
+        for tab in tabs.iter().filter(|t| !t.is_draft()) {
+            if let Some(info) = sessions_by_id.get(tab.id.as_str())
+                && let Some(m) = info.model.as_deref()
+            {
+                want(m.clone());
+            }
+        }
+    }
     catalog.configured.iter().cloned().for_each(&mut want);
     let mut agents: Vec<&String> = catalog.agent_models.keys().collect();
     agents.sort();
-    agents.into_iter().filter_map(|a| catalog.agent_models.get(a)).cloned().for_each(&mut want);
+    agents
+        .into_iter()
+        .filter_map(|a| catalog.agent_models.get(a))
+        .cloned()
+        .map(|m| pickers.with_remembered_speed(m))
+        .for_each(&mut want);
     let paid = |m: &opencode_kit::model::Model| catalog.paid.contains(&m.key);
     let models: Vec<Value> = wanted
-        .iter()
-        .take(MODELS)
-        .filter_map(|m| catalog.models.iter().find(|x| x.id() == m.id && x.provider() == m.provider))
+        .into_iter()
         .map(|m| {
             let mut v = json!({
                 "id": m.id(),
@@ -241,8 +358,14 @@ pub(crate) fn save(s: &App) {
                 // whether its input does all that makes one of OpenCode's models free.
                 "cost": [{ "input": if paid(m) && !m.free() { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }],
             });
+            if let Some(id) = m.default_variant() {
+                v["experimental"] = json!({ "defaultVariant": id });
+            }
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
+            }
+            if let Some(sp) = catalog.models.speed(&m.key) {
+                v["speed"] = json!({ "base": sp.base, "id": sp.id, "faster": sp.faster });
             }
             v
         })
@@ -266,8 +389,9 @@ pub(crate) fn save(s: &App) {
         .collect();
     let (storage_key, server_id) = super::scope(&server.base, KEY);
     let value = json!({ "v": VERSION, "server": server_id.as_str(), "providers": providers, "config": config, "models": models, "agents": agents });
-    // An unchanged catalog writes nothing (`storage::set`).
-    crate::storage::set_json(GLOBAL, &storage_key, &value);
+    // Serialize off-UI (`storage::set_json_owned`); unchanged catalogs still write nothing, and
+    // `json_writer` drains synchronously on shutdown flushes (`Quit`/`SessionEnd`/`UpdateRestart`).
+    crate::storage::set_json_owned(GLOBAL, &storage_key, value);
 }
 
 /// Evicts the consumed `rune.launch.catalog` boot row from storage RAM once post-boot reads

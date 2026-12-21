@@ -4,11 +4,14 @@
 #![forbid(unsafe_code)]
 #![allow(non_camel_case_types, dead_code)]
 
+#[cfg_attr(terminal_wasm_guest, path = "ffi/input.rs")]
 mod input;
+#[cfg_attr(terminal_wasm_guest, path = "ffi/render.rs")]
 mod render;
 
 use std::ffi::{c_int, c_void};
 
+#[cfg(any(not(target_arch = "wasm32"), terminal_wasm_guest))]
 pub use crate::ffi_fns::*;
 pub use input::*;
 pub use render::*;
@@ -34,9 +37,11 @@ pub const fn ghostty_mode_new(value: u16, ansi: bool) -> GhosttyMode {
 }
 
 pub const GHOSTTY_MODE_DECCKM: GhosttyMode = ghostty_mode_new(1, false);
+pub const GHOSTTY_MODE_DECOM: GhosttyMode = ghostty_mode_new(6, false);
 pub const GHOSTTY_MODE_X10_MOUSE: GhosttyMode = ghostty_mode_new(9, false);
 pub const GHOSTTY_MODE_CURSOR_BLINKING: GhosttyMode = ghostty_mode_new(12, false);
 pub const GHOSTTY_MODE_CURSOR_VISIBLE: GhosttyMode = ghostty_mode_new(25, false);
+pub const GHOSTTY_MODE_DECLRMM: GhosttyMode = ghostty_mode_new(69, false);
 pub const GHOSTTY_MODE_NORMAL_MOUSE: GhosttyMode = ghostty_mode_new(1000, false);
 pub const GHOSTTY_MODE_BUTTON_MOUSE: GhosttyMode = ghostty_mode_new(1002, false);
 pub const GHOSTTY_MODE_ANY_MOUSE: GhosttyMode = ghostty_mode_new(1003, false);

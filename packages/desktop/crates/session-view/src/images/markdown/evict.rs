@@ -1,12 +1,13 @@
 //! LRU pixel and encoded-byte eviction for [`MdStore`].
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use rustc_hash::FxHashMap;
+
 #[cfg(target_arch = "wasm32")]
 use super::Fetcher;
-use super::{MdStore, Slot, Source, image_source};
+use super::{MdStore, Slot, Source, SourceCow, SourceRef, image_source};
 #[cfg(target_arch = "wasm32")]
 use super::super::budget::{VisibilityEffect, VisibilityEvent, step_visibility};
 use super::super::budget::{
@@ -23,12 +24,16 @@ use super::super::cache::{cap_matching, evict_lru_while, is_recent_frame, shrink
 pub(super) enum EvictProtection {
     None,
     MountedBytesOnly,
-    FrameAndMountedBytes,
+    FrameAndMounted,
 }
 
 impl MdStore {
     /// Drops all decoded CPU pixels, keeping encoded bytes within `MD_REST_BYTES_BUDGET`.
-    pub fn rest(&self) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn rest(&self) { self.rest_impl(); }
+
+    pub(super) fn rest_impl(&self) {
         let _ = self.land_no_trim();
         let mut demoted = false;
         for slot in self.slots.borrow_mut().values_mut() {
@@ -60,8 +65,14 @@ impl MdStore {
     }
 
     /// `wasm32` tab-hide reclaim: suspends fetches/decodes, demotes pixels to `0 B`, caps bytes.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn rest_hidden(&self, bytes_budget: usize, pin: Option<(Option<&str>, &str)>) {
+        self.rest_hidden_impl(bytes_budget, pin);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn rest_hidden_impl(&self, bytes_budget: usize, pin: Option<(Option<&str>, &str)>) {
         let _ = self.step_vis(VisibilityEvent::Hide);
         self.landed.store(false, Ordering::Release);
         let pool = match &*self.fetcher.borrow() {
@@ -84,7 +95,7 @@ impl MdStore {
         let bumped = self.trim_with_global_protected(
             0,
             bytes_budget,
-            pin_src.as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             0,
             budget::HIDDEN_MD_BYTES_BUDGET,
             EvictProtection::None,
@@ -97,8 +108,12 @@ impl MdStore {
         shrink_map(&mut self.slots.borrow_mut(), 0);
     }
 
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn resume_visible(&self) -> bool { self.resume_visible_impl() }
+
     #[cfg(target_arch = "wasm32")]
-    pub(in crate::images) fn resume_visible(&self) -> bool {
+    pub(super) fn resume_visible_impl(&self) -> bool {
         if self.step_vis(VisibilityEvent::Show) != VisibilityEffect::Resumed {
             return false;
         }
@@ -107,16 +122,21 @@ impl MdStore {
         true
     }
 
-    /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings while preserving
-    /// recent-frame entries, mounted memoized rows (`live`), and any open lightbox image (`pin`).
-    pub(in crate::images) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) {
-        self.trim_with_global(
+    /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings without stale frame
+    /// protection, preserving mounted memoized rows' bytes (`live`) and any open lightbox (`pin`).
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) { self.trim_rest_impl(pin); }
+
+    pub(super) fn trim_rest_impl(&self, pin: Option<(Option<&str>, &str)>) {
+        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
+        self.trim_with_global_protected(
             MD_REST_PIXEL_BUDGET,
             MD_REST_BYTES_BUDGET,
-            pin.and_then(|(d, s)| image_source(d, s)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             GLOBAL_MD_REST_PIXEL_BUDGET,
             GLOBAL_MD_REST_BYTES_BUDGET,
-            true,
+            EvictProtection::MountedBytesOnly,
             PeerScope::ParkedOnly,
             true,
         );
@@ -125,12 +145,17 @@ impl MdStore {
     /// Tab-switch cleanup: drains parked peer markdown pixels to `0`, demotes departing-tab
     /// decoded pixels down to `MD_TAB_SWITCH_PIXEL_BUDGET`, and trims unmounted offscreen bytes
     /// while preserving any active lightbox (`pin`) and mounted-row `live` retention tokens.
-    pub(in crate::images) fn trim_tab_switch(&self, pin: Option<(Option<&str>, &str)>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn trim_tab_switch(&self, pin: Option<(Option<&str>, &str)>) { self.trim_tab_switch_impl(pin); }
+
+    pub(super) fn trim_tab_switch_impl(&self, pin: Option<(Option<&str>, &str)>) {
         let _ = budget::trim_peer_markdown(self.id, usize::MAX, 0, PeerScope::ParkedOnly);
+        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
         self.trim_with_global_protected(
             MD_TAB_SWITCH_PIXEL_BUDGET,
             MD_REST_BYTES_BUDGET,
-            pin.and_then(|(d, s)| image_source(d, s)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             GLOBAL_MD_TAB_SWITCH_PIXEL_BUDGET,
             GLOBAL_MD_REST_BYTES_BUDGET,
             EvictProtection::MountedBytesOnly,
@@ -139,6 +164,8 @@ impl MdStore {
         );
     }
 
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn trim(
         &self,
         pixel_budget: usize,
@@ -147,10 +174,22 @@ impl MdStore {
         pin: Option<(Option<&str>, &str)>,
         pixel_scope: PeerScope,
     ) {
+        self.trim_impl(pixel_budget, bytes_budget, global_pixel_budget, pin, pixel_scope);
+    }
+
+    pub(super) fn trim_impl(
+        &self,
+        pixel_budget: usize,
+        bytes_budget: usize,
+        global_pixel_budget: usize,
+        pin: Option<(Option<&str>, &str)>,
+        pixel_scope: PeerScope,
+    ) {
+        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
         self.trim_with_global(
             pixel_budget,
             bytes_budget,
-            pin.and_then(|(d, s)| image_source(d, s)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             global_pixel_budget,
             GLOBAL_MD_BYTES_BUDGET,
             true,
@@ -159,14 +198,25 @@ impl MdStore {
         );
     }
 
-    /// Five-minute maintenance: on native, apply rest byte ceilings as well as
-    /// pixel limits. Source keys are pinned by recent frames, mounted rows and the viewer.
+    /// Five-minute maintenance: on native, apply rest byte ceilings as well as pixel limits
+    /// without stale frame protection; mounted rows' bytes (`live`) and the viewer (`pin`) stay pinned.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn trim_pixels(
         &self,
         pixel_budget: usize,
         global_px: usize,
         pin: Option<(Option<&str>, &str)>,
-        protect_frame: bool,
+        pixel_scope: PeerScope,
+    ) {
+        self.trim_pixels_impl(pixel_budget, global_px, pin, pixel_scope);
+    }
+
+    pub(super) fn trim_pixels_impl(
+        &self,
+        pixel_budget: usize,
+        global_px: usize,
+        pin: Option<(Option<&str>, &str)>,
         pixel_scope: PeerScope,
     ) {
         let native = !cfg!(target_arch = "wasm32");
@@ -175,42 +225,59 @@ impl MdStore {
         } else {
             (usize::MAX, usize::MAX)
         };
-        self.trim_with_global(
+        let pin_src = pin.and_then(|(dir, src)| image_source(dir, src));
+        self.trim_with_global_protected(
             pixel_budget,
             local,
-            pin.and_then(|(dir, src)| image_source(dir, src)).as_ref(),
+            pin_src.as_ref().map(SourceCow::as_key),
             global_px,
             global,
-            protect_frame,
+            EvictProtection::MountedBytesOnly,
             pixel_scope,
             native,
         );
     }
 
-    pub(in crate::images) fn export_bytes(&self) -> (usize, usize) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn export_bytes(&self) -> (usize, usize) { self.export_bytes_impl() }
+
+    pub(super) fn export_bytes_impl(&self) -> (usize, usize) {
         self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots, true))
     }
 
-    pub(in crate::images) fn drain_and_measure(&self) -> (usize, usize) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn drain_and_measure(&self) -> (usize, usize) { self.drain_and_measure_impl() }
+
+    pub(super) fn drain_and_measure_impl(&self) -> (usize, usize) {
         let _ = self.land_no_trim();
         self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots, false))
     }
 
     /// Evicts up to `px_excess` pixels and (only when `Parked`) `byte_excess` encoded bytes.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn evict_as_peer(&self, px_excess: usize, byte_excess: usize) -> (usize, usize) {
+        self.evict_as_peer_impl(px_excess, byte_excess)
+    }
+
+    pub(super) fn evict_as_peer_impl(&self, px_excess: usize, byte_excess: usize) -> (usize, usize) {
         let Ok(mut slots) = self.slots.try_borrow_mut() else { return (0, 0) };
         let parked = self.clock.is_parked();
         let (before_px, before_bytes) = slot_totals(&slots, false);
         // Never drop encoded bytes from an Active peer (memoized TurnText rows skip `get()`).
         let bytes_target = if parked { before_bytes.saturating_sub(byte_excess) } else { usize::MAX };
         let cur_frame = self.clock.protect_frame();
+        let active = cur_frame.is_some();
         let (after_px, after_bytes, trim) = trim_slots(
             &mut slots,
             before_px.saturating_sub(px_excess),
             bytes_target,
             None,
             cur_frame,
-            cur_frame.is_some(),
+            active,
+            active,
             if parked { 0 } else { 16 },
         );
         if trim.should_bump(parked) {
@@ -224,17 +291,19 @@ impl MdStore {
         &self,
         pixel_budget: usize,
         bytes_budget: usize,
-        pin: Option<&Source>,
+        pin: Option<SourceRef<'_>>,
         global_px: usize,
         global_bytes: usize,
         protect_frame: bool,
         pixel_scope: PeerScope,
         is_rest: bool,
     ) -> bool {
-        let protection = if protect_frame {
-            EvictProtection::FrameAndMountedBytes
-        } else {
+        let protection = if !protect_frame {
             EvictProtection::None
+        } else if !is_rest && pixel_budget > 0 {
+            EvictProtection::FrameAndMounted
+        } else {
+            EvictProtection::MountedBytesOnly
         };
         self.trim_with_global_protected(
             pixel_budget,
@@ -253,7 +322,7 @@ impl MdStore {
         &self,
         pixel_budget: usize,
         bytes_budget: usize,
-        pin: Option<&Source>,
+        pin: Option<SourceRef<'_>>,
         global_px: usize,
         global_bytes: usize,
         protection: EvictProtection,
@@ -262,12 +331,12 @@ impl MdStore {
     ) -> bool {
         let _ = self.land_no_trim();
         let parked = self.clock.is_parked();
-        let (cur_frame, protect_live) = match protection {
-            EvictProtection::None => (None, false),
-            EvictProtection::MountedBytesOnly => (None, !parked),
-            EvictProtection::FrameAndMountedBytes => {
+        let (cur_frame, protect_live, protect_live_pixels) = match protection {
+            EvictProtection::None => (None, false, false),
+            EvictProtection::MountedBytesOnly => (None, !parked, false),
+            EvictProtection::FrameAndMounted => {
                 let frame = self.clock.protect_frame();
-                (frame, frame.is_some())
+                (frame, frame.is_some(), frame.is_some())
             }
         };
         let floor = if parked { 0 } else { 16 };
@@ -278,6 +347,7 @@ impl MdStore {
             pin,
             cur_frame,
             protect_live,
+            protect_live_pixels,
             floor,
         );
         let (px_ex, byte_ex) = budget::markdown_excess(self.id, self_px, self_bytes, global_px, global_bytes, pixel_scope);
@@ -291,6 +361,7 @@ impl MdStore {
                     pin,
                     cur_frame,
                     protect_live,
+                    false,
                     0,
                 );
                 trim = trim.merge(t2);
@@ -308,6 +379,7 @@ impl MdStore {
                         pin,
                         cur_frame,
                         protect_live,
+                        protect_live_pixels,
                         floor,
                     );
                     trim = trim.merge(t2);
@@ -322,7 +394,7 @@ impl MdStore {
     }
 }
 
-fn slot_totals(slots: &HashMap<Source, Slot>, export: bool) -> (usize, usize) {
+fn slot_totals(slots: &FxHashMap<Source, Slot>, export: bool) -> (usize, usize) {
     let (mut pixels, mut bytes_total) = (0usize, 0usize);
     for s in slots.values() {
         match s {
@@ -340,13 +412,15 @@ fn slot_totals(slots: &HashMap<Source, Slot>, export: bool) -> (usize, usize) {
     (pixels, bytes_total)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trim_slots(
-    slots: &mut HashMap<Source, Slot>,
+    slots: &mut FxHashMap<Source, Slot>,
     pixel_budget: usize,
     bytes_budget: usize,
-    pin: Option<&Source>,
+    pin: Option<SourceRef<'_>>,
     cur_frame: Option<u64>,
     protect_live: bool,
+    protect_live_pixels: bool,
     shrink_floor: usize,
 ) -> (usize, usize, TrimOutcome) {
     let (mut pixels, mut bytes_total) = slot_totals(slots, false);
@@ -357,9 +431,10 @@ fn trim_slots(
         let victim = slots
             .iter()
             .filter_map(|(k, s)| match s {
-                Slot::Decoding { last_used, last_frame, image, .. }
-                    if pin != Some(k)
+                Slot::Decoding { last_used, last_frame, image, live, .. }
+                    if pin != Some(k.as_key())
                         && !is_recent_frame(*last_frame, cur_frame)
+                        && !(protect_live_pixels && Arc::strong_count(live) > 1)
                         && (reload > reload_limit && s.reload_charge() > 0
                             || pixels > pixel_budget
                                 && (s.reload_charge() == 0 || !image.is_ready() || image.decoded_bytes() > 0)) =>
@@ -382,12 +457,12 @@ fn trim_slots(
         bytes_budget,
         |k, s| match s {
             Slot::Held { last_used, live, .. }
-                if pin != Some(k) && !(protect_live && Arc::strong_count(live) > 1) =>
+                if pin != Some(k.as_key()) && !(protect_live && Arc::strong_count(live) > 1) =>
             {
                 Some((false, *last_used))
             }
             Slot::Decoding { last_used, last_frame, live, .. }
-                if pin != Some(k)
+                if pin != Some(k.as_key())
                     && !is_recent_frame(*last_frame, cur_frame)
                     && !(protect_live && Arc::strong_count(live) > 1) =>
             {

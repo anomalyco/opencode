@@ -287,6 +287,7 @@ fn first_trimmed_line(text: &str) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct ExecuteSummaryBuilder {
     pub(crate) sum: ExecuteSummary,
+    pub(super) mcp_app: bool,
     running_shell_commands: Vec<Box<str>>,
     namespaces: OrderedStrSet,
     reads: OrderedStrSet,

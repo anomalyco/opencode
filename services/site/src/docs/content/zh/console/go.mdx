@@ -50,7 +50,6 @@ Go 主要面向国际用户，在全球各地都能稳定访问。
 
 - **DeepSeek V4.1 Flash 1214 和 V4 Pro：** 在 **Regions** 下选择 **Global**。
 - **LongCat 2.5：** 在 **Regions** 下选择 **Global**。
-- **Muse Spark 1.3 Contributor 和 Muse Spark 1.2 Contributor：** 开启 **Allow paid endpoints that train on request data**。
 - **Beam Contributor：** 开启 **Allow paid endpoints that train on request data**。
 
 每个模型的训练和数据保留条款请参阅[隐私](#privacy)。
@@ -308,8 +307,6 @@ curl https://opencode.ai/inference/go/v1/usage \
 | MiniMax M4                 | 0 天     |
 | MiniMax M3.1 Flash         | 0 天     |
 | MiniMax M3                 | 0 天     |
-| Muse Spark 1.3 Contributor | 非 ZDR   |
-| Muse Spark 1.2 Contributor | 非 ZDR   |
 | DeepSeek V4.1 Flash 1214        | 0 天\*   |
 | DeepSeek V4 Pro            | 0 天\*   |
 | Hy4                        | 0 天     |
@@ -323,8 +320,6 @@ curl https://opencode.ai/inference/go/v1/usage \
 - **GPT 6 Luna / GPT 5.6 Luna：** 所有 API 功能用量都会生成滥用监控日志，并最多保留 30 天。[了解更多](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring)。
 - **Claude Haiku 5.5：** 根据 [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage)，请求会保留 30 天。
 - **Gemini 4 Argon：** 请求最多保留 55 天，用于滥用监控，依据 [Google 的 Gemini API 条款](https://ai.google.dev/gemini-api/terms)。
-- **Muse Spark 1.3 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
-- **Muse Spark 1.2 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Iceman Contributor Free：** 限时免费，以换取使用你的提示词和补全内容来改进模型。
 - **SubQ Savant 1.4 Free：** 限时免费。不用于数据训练：你的提示词和补全内容不会用于训练模型，但请求会被保留，提供商可能会进行人工审查以检测滥用行为。
 - **Beam Contributor：** 免费，以换取使用你的提示词和补全内容来训练模型的权限。根据 [Reflection 的服务条款](https://reflection.ai/legal/commercial-terms-of-service)，数据会保留 30 天。

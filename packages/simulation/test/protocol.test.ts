@@ -380,4 +380,16 @@ describe("frontend surfaces", () => {
     expect(decode({ format: "png", width: 2, height: 2, scale: 2, data: "iVBORw0KGgo=" })).toMatchObject({ scale: 2 })
     expect(() => decode({ format: "png", width: 0, height: 2, scale: 2, data: "iVBORw0KGgo=" })).toThrow()
   })
+
+  test("decodes native image recording finish", () => {
+    expect(Image.Capabilities).toContain("ui.recording.finish")
+    const request = Schema.decodeUnknownSync(Image.Request)
+    expect(request({ jsonrpc: "2.0", id: 1, method: "ui.recording.finish" })).toMatchObject({
+      method: "ui.recording.finish",
+    })
+    const response = Schema.decodeUnknownSync(Image.FinishRecordingResponse)
+    expect(response({ path: "/tmp/out.mp4" })).toEqual({ path: "/tmp/out.mp4" })
+    expect(response({ path: "/tmp/out.mp4", durationMs: 1250.5 })).toEqual({ path: "/tmp/out.mp4", durationMs: 1250.5 })
+    expect(() => response({ path: "/tmp/out.mp4", durationMs: -1 })).toThrow()
+  })
 })

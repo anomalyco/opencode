@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use opencode_kit::model::Message;
 use opencode_plugin_runtime::js::{Data, HostCtx, JsResult, Val, arg_str, arg_val, data_to_val, map};
+use rustc_hash::FxHashMap;
 use url::Url;
 
 use self::classify::{
@@ -40,7 +41,7 @@ struct CachedSession {
 #[derive(Default)]
 struct SessionLinksCache {
     order: VecDeque<String>,
-    entries: HashMap<String, CachedSession>,
+    entries: FxHashMap<String, CachedSession>,
 }
 
 static CACHE: OnceLock<Mutex<SessionLinksCache>> = OnceLock::new();
@@ -293,7 +294,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                     record(&v.url, None, (!v.title.is_empty()).then(|| v.title.clone()), v.icon.clone());
                 }
             }
-            if let Some(tab_ids) = app.workspace_panes.browser.session_tabs.get(&sid) {
+            if let Some(tab_ids) = app.workspace_panes.browser.tabs_for(active_server, &sid) {
                 for &tid in tab_ids {
                     if let Some(tab) = app.workspace_panes.browser.host.tab(tid) {
                         record(

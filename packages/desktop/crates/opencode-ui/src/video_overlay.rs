@@ -1,5 +1,7 @@
 //! Media control visibility from packages/gui-plugins/src/file/artifact-view-machine.ts.
 
+pub mod speed;
+
 /// `VIDEO_IDLE_MS`: how long a playing clip keeps its controls after the pointer last moved.
 const IDLE: f64 = 2.5;
 

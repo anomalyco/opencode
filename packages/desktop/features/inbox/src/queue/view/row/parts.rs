@@ -6,6 +6,7 @@ use std::rc::Rc;
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_MED, align_baseline, bubble_font};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{Color, El, Icon, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -376,8 +377,7 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
     if has_words {
         full_launch = full_launch.h_full();
     }
-    let full = row()
-        .key(format!("full-{}", st.edit_gen))
+    let full = with_u64_key("full-", st.edit_gen, |k| row().key(k))
         .transition(rune::Transition::none())
         .w_full()
         .h_full()
@@ -433,8 +433,7 @@ pub(super) fn build_left_column(
         prep.pending_key.as_deref(),
         words_line,
     );
-    let mut words_launch = row()
-        .key(format!("words-{}", st.edit_gen))
+    let mut words_launch = with_u64_key("words-", st.edit_gen, |k| row().key(k))
         .transition(rune::Transition::none())
         .shrink()
         .min_w(0.0)

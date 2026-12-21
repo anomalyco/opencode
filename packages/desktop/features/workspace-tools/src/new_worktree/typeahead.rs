@@ -5,6 +5,7 @@
 //! so speculative rows never flash. Only the current query's failure is `Failed`; a request
 //! that doesn't answer in 15 s fails (`TYPEAHEAD_REQUEST_TIMEOUT_MS`).
 
+use opencode_search::case_fold::LowerQuery;
 use rune::machine::Effects;
 use rustc_hash::FxHashMap;
 
@@ -175,8 +176,8 @@ impl Typeahead {
                     (self.stale, self.phase) = (false, Phase::Ready);
                     return Effects::none();
                 }
-                let lower = next.to_lowercase();
-                let narrowed: Vec<String> = self.shown.iter().filter(|b| contains_lowered(b.as_str(), &lower)).cloned().collect();
+                let query = LowerQuery::new(next);
+                let narrowed: Vec<String> = self.shown.iter().filter(|b| query.matches(b.as_str())).cloned().collect();
                 if narrowed.is_empty() {
                     self.stale = !self.shown.is_empty();
                 } else {
@@ -285,15 +286,4 @@ impl Typeahead {
 /// Wraparound-safe ordering check that `a` is at least as recent as `b` (`a >= b` mod `2^64`).
 fn gen_at_least(a: u64, b: u64) -> bool {
     a.wrapping_sub(b) < (u64::MAX / 2)
-}
-
-/// `hay.to_lowercase().contains(lower)`, where `lower` is already lowercased. An ASCII branch
-/// name against an ASCII query matches in place with `eq_ignore_ascii_case` instead of
-/// allocating a lowercase copy per row; anything else keeps the Unicode lowercase.
-fn contains_lowered(hay: &str, lower: &str) -> bool {
-    if !(hay.is_ascii() && lower.is_ascii()) {
-        return hay.to_lowercase().contains(lower);
-    }
-    let needle = lower.as_bytes();
-    needle.is_empty() || hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }

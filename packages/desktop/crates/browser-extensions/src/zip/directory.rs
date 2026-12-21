@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 
-use flate2::read::DeflateDecoder;
 use icu_normalizer::DecomposingNormalizer;
+use rune_deflate::{Decoder, Format};
 
 use super::{
     MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_SEEN_DIRS, MAX_TOTAL_BYTES, ZipEntry, entry_path,
@@ -53,7 +53,6 @@ pub fn read_zip(zip: &[u8]) -> Option<Vec<ZipEntry>> {
         return None;
     }
 
-    let nfd = DecomposingNormalizer::new_nfd();
     let mut list = Vec::with_capacity(count);
     let mut offset = cd_start;
     let mut total_uncompressed: u64 = 0;
@@ -63,6 +62,9 @@ pub fn read_zip(zip: &[u8]) -> Option<Vec<ZipEntry>> {
     let mut seen_dirs: HashSet<String> = HashSet::new();
     // Per-directory raw leaf names for collision-only Windows 8.3 short-name checking.
     let mut dir_children: HashMap<String, Vec<String>> = HashMap::new();
+    // Reusable scratch for the canonical `/`-joined key and its ancestor slash byte offsets.
+    let mut key = String::new();
+    let mut prefix_ends: Vec<usize> = Vec::new();
 
     for _ in 0..count {
         let (entry, next) = parse_cd_entry(zip, offset, cd_start)?;
@@ -74,46 +76,53 @@ pub fn read_zip(zip: &[u8]) -> Option<Vec<ZipEntry>> {
             return None;
         }
         if !entry.segments.is_empty() {
-            let norm_segs: Vec<String> = entry
-                .segments
-                .iter()
-                .map(|s| nfd.normalize(&s.to_lowercase()).into_owned())
-                .collect();
-            let key = norm_segs.join("/");
-            if let Some(&prev_is_dir) = seen_kind.get(&key) {
+            key.clear();
+            prefix_ends.clear();
+            for (i, seg) in entry.segments.iter().enumerate() {
+                if i > 0 {
+                    prefix_ends.push(key.len());
+                    key.push('/');
+                }
+                if seg.is_ascii() {
+                    // Every ASCII byte (`0x00..=0x7F`) is already in NFD and lowercases in place.
+                    let start = key.len();
+                    key.push_str(seg);
+                    key[start..].make_ascii_lowercase();
+                } else {
+                    let lower = seg.to_lowercase();
+                    key.push_str(&DecomposingNormalizer::new_nfd().normalize(&lower));
+                }
+            }
+            if let Some(&prev_is_dir) = seen_kind.get(key.as_str()) {
                 // Allow duplicate directory records, refuse duplicate files or dir/file clash.
                 if !entry.directory || !prev_is_dir {
                     return None;
                 }
             } else {
                 seen_kind.insert(key.clone(), entry.directory);
-                let parent_key = if norm_segs.len() > 1 {
-                    norm_segs[..norm_segs.len() - 1].join("/")
-                } else {
-                    String::new()
-                };
+                let parent = prefix_ends.last().map_or("", |&end| &key[..end]);
                 if let Some(leaf) = entry.segments.last() {
-                    dir_children.entry(parent_key).or_default().push(leaf.clone());
+                    if let Some(children) = dir_children.get_mut(parent) {
+                        children.push(leaf.clone());
+                    } else {
+                        dir_children.insert(parent.to_owned(), vec![leaf.clone()]);
+                    }
                 }
             }
             // Ensure no ancestor prefix was already declared as a file; insert only unseen prefixes.
-            let mut prefix = String::with_capacity(key.len());
-            for ancestor in &norm_segs[..norm_segs.len().saturating_sub(1)] {
-                if !prefix.is_empty() {
-                    prefix.push('/');
-                }
-                prefix.push_str(ancestor);
-                if seen_kind.get(&prefix) == Some(&false) {
+            for &end in &prefix_ends {
+                let prefix = &key[..end];
+                if seen_kind.get(prefix) == Some(&false) {
                     return None;
                 }
-                if !seen_dirs.contains(&prefix) {
+                if !seen_dirs.contains(prefix) {
                     if seen_dirs.len() >= MAX_SEEN_DIRS {
                         return None;
                     }
-                    seen_dirs.insert(prefix.clone());
+                    seen_dirs.insert(prefix.to_owned());
                 }
             }
-            if !entry.directory && seen_dirs.contains(&key) {
+            if !entry.directory && seen_dirs.contains(key.as_str()) {
                 return None;
             }
         }
@@ -261,7 +270,7 @@ fn parse_cd_entry(data: &[u8], at: usize, cd_start: usize) -> Option<(ZipEntry, 
     // Verify Deflate directory entries genuinely decompress to 0 bytes (zero hidden payload).
     if directory && method == 8 && compressed > 0 {
         let mut probe = Vec::new();
-        DeflateDecoder::new(&data[data_start..data_end])
+        Decoder::new(&data[data_start..data_end], Format::Raw)
             .take(1)
             .read_to_end(&mut probe)
             .ok()?;

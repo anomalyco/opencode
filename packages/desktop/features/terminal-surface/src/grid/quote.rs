@@ -75,10 +75,10 @@ pub(super) fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option
 /// once output was written or the grid resized since the read: either can move or evict the
 /// rows, and the editor then stands at the composer (`selectQuoteSourcePlace`,
 /// `quote-machine.ts:258-281`). Scrolling moves the rows by whole rows, and the mark with them.
-pub(super) fn origin(snap: &TerminalSnapshot, source: QuoteSource, cell_h: f32) -> Option<El> {
+pub(super) fn origin(snap: &TerminalSnapshot, source: QuoteSource, cell_h: f32, row_offset: u16) -> Option<El> {
     if source.written != snap.written || source.grid != (snap.cols, snap.rows) {
         return None;
     }
-    let row = i64::from(source.row) + source.offset as i64 - snap.scrollbar.offset as i64;
+    let row = i64::from(source.row) + source.offset as i64 - snap.scrollbar.offset as i64 - i64::from(row_offset);
     Some(el().key(ORIGIN_KEY).absolute(0.0, row as f32 * cell_h).size(1.0, 1.0).inert())
 }

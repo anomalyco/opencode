@@ -95,12 +95,14 @@ macro_rules! string_enum {
         }
 
         impl<'de> ::serde::Deserialize<'de> for $name {
+            #[inline]
             fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let s = <::std::borrow::Cow<'de, str> as ::serde::Deserialize>::deserialize(deserializer)?;
-                $name::parse(&s).ok_or_else(|| {
-                    let expected: Vec<&str> = $name::ALL.iter().map(|v| v.as_str()).collect();
-                    ::serde::de::Error::custom(format_args!("unknown {} `{}`, expected one of: {}", stringify!($name), s, expected.join(", ")))
-                })
+                const EXPECTED: &[&str] = &[$first_value, $($value),*];
+                fn parse_index(s: &str) -> Option<usize> {
+                    $name::parse(s).map(|v| v as usize)
+                }
+                let idx = $crate::deserialize_string_enum(deserializer, stringify!($name), EXPECTED, parse_index)?;
+                Ok($name::ALL[idx])
             }
         }
     };

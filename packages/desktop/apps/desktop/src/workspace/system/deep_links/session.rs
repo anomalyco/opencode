@@ -53,12 +53,22 @@ pub const SESSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_ROOT_HOPS: usize = 32;
 
+#[cfg(not(target_arch = "wasm32"))]
+const SESSION_INDEX_MIN: usize = 16;
+
 /// Per-window explicit state machine for sequential cross-server session deep-link lookups
 /// (`openSession`, `packages/app/src/shell/deep-links/deep-links.tsx:101-148`, `opencode#67608`).
 #[derive(Default)]
 pub(crate) struct SessionLookups {
     #[cfg(not(target_arch = "wasm32"))]
     state: LookupState,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SessionLookups {
+    pub(super) fn is_active(&self) -> bool {
+        !matches!(self.state, LookupState::Idle)
+    }
 }
 
 #[cfg(feature = "perf-monitor")]
@@ -145,7 +155,7 @@ fn fetch_session_info(server: &Server, id: &str, timeout: Duration) -> Option<Se
     if timeout.is_zero() {
         return None;
     }
-    let v = server.get_timeout(&format!("/api/session/{id}"), timeout).ok()?;
+    let v = opencode_kit::async_task::block_on_fast(server.get_timeout(&format!("/api/session/{id}"), timeout)).ok()?;
     let info = parse_session(v.get("data").unwrap_or(&v));
     (!info.id.is_empty()).then_some(info)
 }
@@ -309,15 +319,47 @@ pub(super) fn poll_session_lookups(s: &mut App, tx: &mut Tx) -> bool {
     s.kernel.slots.get_mut(&LOOKUPS).state = next_state;
     match outcome {
         LookupOutcome::Found { server, session_id, fetched } => {
-            if crate::servers::runtime::signed_out(&server) {
-                return false;
+            let available = !crate::servers::runtime::signed_out(&server)
+                && (crate::servers::runtime::listed()
+                    .iter()
+                    .any(|l| crate::servers::runtime::same_peer_key(&l.key, &server) && !l.signed_out)
+                    || (server.is_sidecar() && crate::servers::runtime::own_server().is_some()));
+            if !available {
+                crate::status_toast::say(s, opencode_i18n::t!("session.error.notFound"), "");
+                return true;
             }
             s.close_settings();
             crate::servers::runtime::switch(s, &server);
             // Remember fetched session and parent chain so root_of resolves to the root tab.
-            for info in fetched {
-                if !s.sessions.iter().any(|existing| existing.id == info.id) {
-                    s.sessions.push(info);
+            if fetched.len() > 1 && s.sessions.len() > SESSION_INDEX_MIN {
+                let keep = {
+                    let mut missing: HashSet<&str> =
+                        fetched.iter().map(|info| info.id.as_str()).collect();
+                    for existing in &*s.sessions {
+                        missing.remove(existing.id.as_str());
+                        if missing.is_empty() {
+                            break;
+                        }
+                    }
+                    (!missing.is_empty()).then(|| {
+                        fetched
+                            .iter()
+                            .map(|info| missing.remove(info.id.as_str()))
+                            .collect::<Vec<_>>()
+                    })
+                };
+                if let Some(keep) = keep {
+                    for (info, add) in fetched.into_iter().zip(keep) {
+                        if add {
+                            s.sessions.push(info);
+                        }
+                    }
+                }
+            } else {
+                for info in fetched {
+                    if !s.sessions.iter().any(|existing| existing.id == info.id) {
+                        s.sessions.push(info);
+                    }
                 }
             }
             s.open(&session_id, tx);

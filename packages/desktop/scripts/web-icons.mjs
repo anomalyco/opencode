@@ -199,6 +199,12 @@ function parseCatalogDefs(src, label) {
     const { value } = readRustString(src, m.index + m[0].length);
     consts.set(name, value);
   }
+  // `static_body!(NAME, br"...")` declares the same kind of body const from a byte string literal.
+  const staticBodyRe = /\bstatic_body!\s*\(\s*([A-Z0-9_]+)\s*,\s*b/g;
+  for (const m of src.matchAll(staticBodyRe)) {
+    const { value } = readRustString(src, m.index + m[0].length);
+    consts.set(m[1], value);
+  }
 
   const icons = new Map();
   const staticRe = /\bstatic\s+([A-Z0-9_]+)\s*:\s*Icon\s*=\s*Icon\s*\{/g;

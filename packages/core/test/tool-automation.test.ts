@@ -245,6 +245,7 @@ describe("AutomationTools", () => {
       ).toMatchObject({
         id: "aut_1",
         name: "build",
+        sessionID,
         trigger: { type: "at", at: "in 20 minutes" },
         action: { type: "prompt", prompt: "check the build", to: { session: sessionID } },
         status: "active",
@@ -253,7 +254,7 @@ describe("AutomationTools", () => {
       expect([...rows.values()][0]).toMatchObject({ sessionID })
 
       expect(yield* run(registry, "automation_list", {})).toMatchObject({
-        automations: [{ id: "aut_1", status: "active" }],
+        automations: [{ id: "aut_1", status: "active", sessionID }],
       })
       const update = spyOn(service, "update")
       expect(
@@ -358,7 +359,7 @@ describe("AutomationTools", () => {
     }),
   )
 
-  it.effect("puts each automation's id, trigger, status, next run and action in the text without Code Mode", () =>
+  it.effect("puts each automation's id, trigger, status, next run, action and creator in text", () =>
     Effect.gen(function* () {
       const { registry } = yield* setup()
       expect(
@@ -368,7 +369,7 @@ describe("AutomationTools", () => {
           action: { type: "prompt", prompt: "check CI" },
         }),
       ).toBe(
-        `Created: aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
+        `Created: aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI", created by ${sessionID}`,
       )
       yield* direct(registry, "automation_create", {
         name: "watch",
@@ -378,10 +379,16 @@ describe("AutomationTools", () => {
       yield* direct(registry, "automation_pause", { id: "aut_2" })
       const list = yield* direct(registry, "automation_list", {})
       expect(list?.split("\n").slice(1)).toEqual([
-        `aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
-        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
+        `aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI", created by ${sessionID}`,
+        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})", created by ${sessionID}`,
       ])
       expect(list).toStartWith("Now: ")
+      expect(yield* run(registry, "automation_list", {})).toMatchObject({
+        automations: [
+          { id: "aut_1", sessionID },
+          { id: "aut_2", action: { type: "code" }, sessionID },
+        ],
+      })
     }),
   )
 

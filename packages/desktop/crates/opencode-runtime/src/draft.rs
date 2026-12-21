@@ -7,7 +7,7 @@ use opencode_kit::model::{Attachment, PromptComment};
 use serde_json::{Value, json};
 
 /// A prompt as typed: its text and its `@` pills (byte range, id).
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub text: String,
     pub pills: Vec<(Range<usize>, String)>,

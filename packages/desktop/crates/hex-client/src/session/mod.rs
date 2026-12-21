@@ -8,6 +8,8 @@
 //! - Windows Hex from before it had one: the app records the default microphone itself and
 //!   pushes it to a live stream (`streamed.rs`), which also sends partial text while it listens.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -27,6 +29,14 @@ mod streamed;
 pub const TAIL: Duration = Duration::from_millis(350);
 /// How long a Hex this started has to publish its endpoint.
 const LAUNCH_WAIT: Duration = Duration::from_secs(20);
+/// Maximum wait for Hex's loopback TCP listener after its endpoint file appears.
+const READY_WAIT: Duration = Duration::from_millis(300);
+/// Initial backoff delay between endpoint-readiness probes.
+const READY_INITIAL_BACKOFF: Duration = Duration::from_millis(5);
+/// Maximum backoff delay between endpoint-readiness probes.
+const READY_MAX_BACKOFF: Duration = Duration::from_millis(80);
+/// Per-attempt loopback TCP connect timeout while waiting for Hex to accept connections.
+const READY_PROBE_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// What the app tells a dictation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,10 +72,6 @@ pub const MIC_BLOCKED: &str = "Windows is blocking microphone access";
 pub const NO_MICROPHONE: &str = "No microphone found";
 
 impl Problem {
-    pub fn not_installed() -> Problem {
-        Problem { says: NOT_INSTALLED.into(), fix: Some(Fix::Install) }
-    }
-
     /// Hex's or the microphone's words, with the fix they call for: open Hex when it isn't
     /// running or isn't ready, update an old one.
     #[inline]
@@ -92,7 +98,6 @@ impl Problem {
 /// throws them away.
 pub fn dictate(file: &Path, support: &Path, source: &str, cmds: &Receiver<Cmd>, heard: &mut dyn FnMut(Heard)) {
     let warming = match crate::install::presence(file, support) {
-        Presence::Missing if crate::install::MIC_WITHOUT_HEX => return heard(Heard::Failed(Problem::not_installed())),
         Presence::Missing => return heard(Heard::Failed(Problem::of(NOT_RUNNING))),
         Presence::Stopped => match start_hex(file, support, cmds) {
             Some(Ok(())) => true,
@@ -133,14 +138,58 @@ fn start_hex(file: &Path, support: &Path, cmds: &Receiver<Cmd>) -> Option<Result
         if since.elapsed() > LAUNCH_WAIT {
             return Some(Err(Problem::of(NOT_RUNNING)));
         }
-        match cmds.recv_timeout(Duration::from_millis(100)) {
-            Ok(Cmd::Cancel) | Err(RecvTimeoutError::Disconnected) => return None,
-            // A stop before Hex is up has nothing to finish.
-            Ok(Cmd::Stop) => return Some(Err(Problem::of("Hex is still starting"))),
-            Err(RecvTimeoutError::Timeout) => {}
+        match wait_launch_cmd(cmds, Duration::from_millis(100)) {
+            Some(Ok(())) => {}
+            done => return done,
         }
     }
-    // Hex writes its endpoint as it starts listening; give it a moment to answer.
-    std::thread::sleep(Duration::from_millis(300));
-    Some(Ok(()))
+    // Hex writes its endpoint as it starts listening; probe with bounded backoff until it accepts.
+    wait_ready(file, cmds)
+}
+
+fn wait_launch_cmd(cmds: &Receiver<Cmd>, wait: Duration) -> Option<Result<(), Problem>> {
+    match cmds.recv_timeout(wait) {
+        Ok(Cmd::Cancel) | Err(RecvTimeoutError::Disconnected) => None,
+        // A stop before Hex is up has nothing to finish.
+        Ok(Cmd::Stop) => Some(Err(Problem::of("Hex is still starting"))),
+        Err(RecvTimeoutError::Timeout) => Some(Ok(())),
+    }
+}
+
+fn wait_ready(file: &Path, cmds: &Receiver<Cmd>) -> Option<Result<(), Problem>> {
+    let since = Instant::now();
+    let mut delay = READY_INITIAL_BACKOFF;
+    loop {
+        let remaining = READY_WAIT.saturating_sub(since.elapsed());
+        if remaining.is_zero() || endpoint_ready(file, remaining.min(READY_PROBE_TIMEOUT)) {
+            return Some(Ok(()));
+        }
+        let sleep_for = delay.min(READY_WAIT.saturating_sub(since.elapsed()));
+        if !sleep_for.is_zero() {
+            match wait_launch_cmd(cmds, sleep_for) {
+                Some(Ok(())) => {}
+                done => return done,
+            }
+        }
+        delay = delay.saturating_mul(2).min(READY_MAX_BACKOFF);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn endpoint_ready(file: &Path, timeout: Duration) -> bool {
+    let Ok(bytes) = std::fs::read(file) else { return false };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    let Some(port) = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p != 0) else {
+        return false;
+    };
+    if v["token"].as_str().is_none() {
+        return false;
+    }
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    TcpStream::connect_timeout(&addr, timeout).is_ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn endpoint_ready(_file: &Path, _timeout: Duration) -> bool {
+    true
 }

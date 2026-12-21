@@ -266,8 +266,10 @@ async function run(input: {
   messages?: (inboxID: string) => SessionMessageInfo[]
   wait?: () => Promise<void>
   jobs?: () => ExperimentalJobListOutput
-  inbox?: (sessionID: string) => SessionInboxListOutput
+  /** `emit` sends further live events, for state that changes as the run reads it. */
+  inbox?: (sessionID: string, emit: (...events: V2Event[]) => void) => SessionInboxListOutput
   active?: () => SessionActiveOutput
+  inboxGrace?: number
   terminalDelay?: number
   signal?: AbortSignal
 }) {
@@ -310,8 +312,13 @@ async function run(input: {
   spyOn(sdk.experimental.job, "list").mockImplementation((async () => input.jobs?.() ?? []) as never)
   spyOn(sdk.experimental.job, "cancel").mockImplementation(() => ok(undefined) as never)
   spyOn(sdk.session, "active").mockImplementation((async () => input.active?.() ?? {}) as never)
+  const emit = (...events: V2Event[]) => {
+    values.push(...events)
+    wake?.()
+    wake = undefined
+  }
   spyOn(sdk.session.inbox, "list").mockImplementation(
-    (async (request: { sessionID: string }) => input.inbox?.(request.sessionID) ?? []) as never,
+    (async (request: { sessionID: string }) => input.inbox?.(request.sessionID, emit) ?? []) as never,
   )
   spyOn(sdk.session.inbox, "cancel").mockImplementation(() => ok(undefined))
   spyOn(sdk.session, "interrupt").mockImplementation(() => ok({ interrupted: true }) as never)
@@ -346,6 +353,7 @@ async function run(input: {
     signal: input.signal ?? new AbortController().signal,
     renderTool: input.renderTool ?? (() => Promise.resolve()),
     renderToolError: input.renderToolError ?? (() => Promise.resolve()),
+    inboxGrace: input.inboxGrace,
   })
   return sdk
 }
@@ -835,6 +843,67 @@ describe("runNonInteractivePrompt", () => {
     expect(output.stdout).toContain("Shell finished.")
   })
 
+  test("exits when an item admitted without a wake is left in the inbox after the Session goes idle", async () => {
+    // A notice admitted with `resume: false` after the turn waits for a wake that this run never sends.
+    const output = await capture({
+      format: "json",
+      inboxGrace: 5,
+      inbox: (sessionID) =>
+        sessionID === "ses_1" ? [{ id: "msg_late_notice" } as SessionInboxListOutput[number]] : [],
+      turn: (id) => [
+        prompted(id),
+        {
+          id: "evt_text",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "ok" },
+        },
+        settled(),
+      ],
+    })
+    expect(output.exitCode).toBe(0)
+    expect(output.stdout).toContain('"text":"ok"')
+  })
+
+  test("waits for the reply an inbox item wakes when its execution starts during the grace", async () => {
+    // The item stays queued until its execution starts and delivers it.
+    let state: "idle" | "waking" | "delivered" = "idle"
+    const output = await capture({
+      format: "json",
+      // Longer than the test timeout: only the started execution can end this wait.
+      inboxGrace: 60_000,
+      inbox: (sessionID, emit) => {
+        if (sessionID !== "ses_1" || state === "delivered") return []
+        if (state === "waking") return [{ id: "msg_notice" } as SessionInboxListOutput[number]]
+        state = "waking"
+        setTimeout(() => {
+          state = "delivered"
+          emit(
+            {
+              id: "evt_woken",
+              created: 2,
+              type: "session.execution.started",
+              durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+              data: { sessionID: "ses_1" },
+            },
+            {
+              id: "evt_text",
+              created: 3,
+              type: "session.text.ended",
+              durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+              data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "Notice handled." },
+            },
+            settled(),
+          )
+        })
+        return [{ id: "msg_notice" } as SessionInboxListOutput[number]]
+      },
+      turn: (id) => [prompted(id), settled()],
+    })
+    expect(output.stdout).toContain("Notice handled.")
+  })
+
   test("fails the run when a background state read fails instead of treating it as done", async () => {
     await expect(
       run({
@@ -922,10 +991,29 @@ describe("runNonInteractivePrompt", () => {
       turn: (id) => [prompted(id), settled()],
       jobs: () => [old, persistent, childPersistent],
     })
-    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
-    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve" })
-    expect(output.sdk.experimental.job.cancel).not.toHaveBeenCalledWith({ id: "sh_old" })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(2)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve", quiet: true })
+    expect(output.sdk.session.prompt).toHaveBeenCalledTimes(1)
     expect(output.sdk.shell.remove).not.toHaveBeenCalled()
+  })
+
+  test("exit cleanup cancels persistent shells quietly so no cancelled notice starts another turn", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    let turns = 0
+    const output = await capture({
+      format: "json",
+      turn: (id) => {
+        turns += 1
+        return [prompted(id), settled()]
+      },
+      jobs: () => [persistent],
+    })
+    expect(turns).toBe(1)
+    expect(output.exitCode ?? 0).toBe(0)
+    expect(output.sdk.session.prompt).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
   })
 
   test("cancels this prompt's persistent shells when the run ends in error", async () => {
@@ -935,7 +1023,8 @@ describe("runNonInteractivePrompt", () => {
       jobs: () => [{ ...shellJob("sh_serve", "bun dev"), persistent: true }],
     })
     expect(output.exitCode).toBe(1)
-    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
   })
 
   test("cancelling while waiting cancels this prompt's persistent shells through their jobs", async () => {
@@ -959,8 +1048,9 @@ describe("runNonInteractivePrompt", () => {
     expect(sdk.shell.remove).toHaveBeenCalledWith({ id: "sh_train", location: { directory: "/work tree" } })
     expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_serve" }))
     expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_child_serve" }))
-    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
-    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve" })
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledTimes(2)
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve", quiet: true })
   })
 
   test("cancelling while waiting on background work stops the Session and this prompt's jobs", async () => {

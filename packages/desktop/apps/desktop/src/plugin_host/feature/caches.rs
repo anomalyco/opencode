@@ -2,7 +2,7 @@
 
 use super::PluginHostFeature;
 use crate::App;
-use crate::plugin_host::ui;
+use crate::plugin_host::runtime::engine;
 
 fn strip_contrib_id<'a, 'b>(rest: &'a str, ids: impl Iterator<Item = &'b str>) -> Option<&'a str> {
     let mut best: Option<&'a str> = None;
@@ -44,8 +44,9 @@ pub(crate) fn surface_key_session<'a>(
                 .map(|s| s.spec.id.as_str()),
         )?;
         let sid = match slot_name {
-            "session.header" | "session.location.menu" | "session.panel.end" => after,
-            "session.panel.new"
+            "session.header" | "session.location.menu" => after,
+            "session.panel.end"
+            | "session.panel.new"
             | "session.panel.new.list"
             | "session.message.footer"
             | "session.message.menu" => after.split(':').next()?,
@@ -92,6 +93,7 @@ impl PluginHostFeature {
     /// sweeps evaluate liveness strictly against cached entries rather than cloning every subagent
     /// row across all servers.
     pub(crate) fn collect_cache_session_ids(s: &App, out: &mut std::collections::HashSet<String>) {
+        crate::plugin_host::services::timeline::collect_cache_session_ids(s, out);
         let mut insert = |id: &str| {
             if !id.is_empty() && !out.contains(id) {
                 out.insert(id.to_owned());
@@ -180,7 +182,9 @@ impl PluginHostFeature {
         }
         let clear_code_node =
             full_rest && !s.any_other_live_window() && rune::Tracked::untracked(&s.tabs).is_empty();
-        let mut pruned = ui::code_node::trim_cache(clear_code_node);
+        let mut pruned = engine::ready(s).is_some_and(|eng| (eng.trim_code_node_cache)(clear_code_node));
+        pruned |= crate::plugin_host::services::timeline::prune_turns_cache(s, keep, full_rest);
+        let mut observers_changed = false;
         {
             let mut last_usage = plugins.last_usage.borrow_mut();
             let before = last_usage.len();
@@ -192,7 +196,7 @@ impl PluginHostFeature {
             let mut panel_listed = plugins.panel_listed.borrow_mut();
             let before = panel_listed.len();
             panel_listed.retain(|key, _| key.session().is_empty() || keep(key.session()));
-            pruned |= panel_listed.len() != before;
+            if panel_listed.len() != before { pruned = true; observers_changed = true; }
             shrink_map_slack(&mut panel_listed);
         }
         {
@@ -203,7 +207,7 @@ impl PluginHostFeature {
                 if panel_answers.len() > MAX_PANEL_ANSWERS {
                     panel_answers.clear();
                 }
-                pruned |= panel_answers.len() != before;
+                if panel_answers.len() != before { pruned = true; observers_changed = true; }
             }
             shrink_map_slack(&mut panel_answers);
         }
@@ -213,6 +217,7 @@ impl PluginHostFeature {
             pill_answers.retain(|((_, sid), _)| sid.is_empty() || keep(sid));
             if pill_answers.len() != before {
                 pruned = true;
+                observers_changed = true;
                 crate::plugin_host::services::timeline::invalidate_reader_cache();
             }
             shrink_vec_slack(&mut pill_answers);
@@ -236,7 +241,7 @@ impl PluginHostFeature {
                 if command_answers.len() > MAX_COMMAND_ANSWERS {
                     command_answers.clear();
                 }
-                pruned |= command_answers.len() != before;
+                if command_answers.len() != before { pruned = true; observers_changed = true; }
             }
             shrink_map_slack(&mut command_answers);
         }
@@ -310,6 +315,7 @@ impl PluginHostFeature {
             }
             if reads.len() != reads_before {
                 pruned = true;
+                observers_changed = true;
                 crate::plugin_host::services::timeline::invalidate_reader_cache();
             }
             shrink_map_slack(&mut reads);
@@ -346,11 +352,16 @@ impl PluginHostFeature {
                 shrink_map_slack(&mut seen);
             }
         }
+        if observers_changed {
+            crate::plugin_host::services::composer_state::refresh_composer_text_observers(s);
+        }
         pruned
     }
 }
 
-fn shrink_map_slack<K: Eq + std::hash::Hash, V>(map: &mut std::collections::HashMap<K, V>) {
+fn shrink_map_slack<K: Eq + std::hash::Hash, V, S: std::hash::BuildHasher>(
+    map: &mut std::collections::HashMap<K, V, S>,
+) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();
@@ -360,7 +371,9 @@ fn shrink_map_slack<K: Eq + std::hash::Hash, V>(map: &mut std::collections::Hash
     }
 }
 
-fn shrink_set_slack<T: Eq + std::hash::Hash>(set: &mut std::collections::HashSet<T>) {
+fn shrink_set_slack<T: Eq + std::hash::Hash, S: std::hash::BuildHasher>(
+    set: &mut std::collections::HashSet<T, S>,
+) {
     if set.is_empty() {
         if set.capacity() > 0 {
             set.shrink_to_fit();

@@ -283,7 +283,7 @@ jobs:
         working-directory: packages/desktop
         env:
           WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
-        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --force
       - name: Build Rune Web
         working-directory: packages/desktop
         shell: pwsh

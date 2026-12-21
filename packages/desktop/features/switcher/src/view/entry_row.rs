@@ -6,11 +6,11 @@ use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI;
 use rune::{Color, Direction, El, PointerEvent, Spring, Transition, Tx, col, icon, row};
-use rune_theme_opencode::file_icons;
+use rune_theme_opencode::{file_icons, icons as ic};
 
 use super::parts::{command_keys, project_of, row_button, session_parts};
 use super::snippet::{LINE_H, SNIPPET_GAP, SNIPPET_H, SNIPPET_PAD, SnippetQuery, snippet, snippet_line};
-use super::{entry_height, highlighted, stacked, width_in};
+use super::{entry_height, hides_session_description, highlighted, stacked, width_in};
 use crate::entries::{Action, Entry};
 use crate::{FullTextRow, SwitcherHost};
 
@@ -70,8 +70,16 @@ fn entry_row_shell(
             let remote = sw.remotes.iter().find(|r| r.server == *server);
             session_parts(s, p, e, id, remote.and_then(|r| r.project(&e.project)), remote.and_then(|r| r.session(id)))
         }
-        // A project's avatar, as its sessions show it (`SessionTabAvatarView`).
-        Action::Project { server, .. } => (Some(s.session_avatar(p, project_of(s, server, &e.project), &e.title, false, false)), None),
+        // A project's avatar, as its sessions show it (`SessionTabAvatarView`), plus a check when active in the picker.
+        Action::Project { server, id, .. } => (
+            Some(s.session_avatar(p, project_of(s, server, &e.project), &e.title, false, false)),
+            (crate::scope::picking(s) && crate::scope::is_checked(s, server, id)).then(|| (icon(&ic::CHECK, 16.0).color(p.icon_muted).key("check"), 16.0)),
+        ),
+        Action::AllProjects => (
+            Some(icon(&ic::FOLDER, 16.0).color(p.icon_muted)),
+            (crate::scope::picking(s) && sw.filter.is_none()).then(|| (icon(&ic::CHECK, 16.0).color(p.icon_muted).key("check"), 16.0)),
+        ),
+        Action::NewSession { server, .. } => (Some(s.session_avatar(p, project_of(s, server, &e.project), &e.description, false, false)), None),
         Action::Command(_) => (None, command_keys(p, e, active)),
         Action::File(_) | Action::Setting(_) => (None, None),
     };
@@ -87,10 +95,14 @@ fn entry_row_shell(
             let archived = e.archived;
             // A row with its line of context keeps to one line: its description beside the title,
             // or none where it would stack.
-            let words = match (found_snippet.is_some(), stacked(s, e)) {
-                (false, true) => Words::Stacked,
-                (true, true) => Words::Title,
-                _ => Words::Beside,
+            let words = if hides_session_description(s, e) {
+                Words::Title
+            } else {
+                match (found_snippet.is_some(), stacked(s, e)) {
+                    (false, true) => Words::Stacked,
+                    (true, true) => Words::Title,
+                    _ => Words::Beside,
+                }
             };
             let words = row_text(p, e, q, text_w, archived, words);
             row().key("main").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(lead).child(words)
@@ -115,7 +127,6 @@ fn entry_row_shell(
 /// while highlighted.
 fn option_shell(p: &Pal, e: &Entry, active: bool, shell: El) -> El {
     shell
-        .key(format!("sw-{}", e.key))
         .role("option")
         .label(e.title.clone())
         // Selected while highlighted, as official's `aria-selected` option is.

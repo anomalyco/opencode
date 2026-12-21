@@ -104,7 +104,7 @@ pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
 }
 
 /// Runs a [`RestoreTask`] against `srv` off the UI thread.
-pub fn execute_restore(srv: &Server, task: RestoreTask) -> QueueReply {
+pub async fn execute_restore(srv: &Server, task: RestoreTask) -> QueueReply {
     let RestoreTask { session, id, removed, read, mut guard } = task;
     let body = match &removed.payload {
         Some(payload) => opencode_kit::client::rewrite::readmission(&session, payload, removed.delivery.as_str()),
@@ -122,8 +122,8 @@ pub fn execute_restore(srv: &Server, task: RestoreTask) -> QueueReply {
         if let Progress::Hidden(id) = progress {
             guard.hidden.push(id);
         }
-    });
-    let listed = Listing::fetch(srv, &session, read);
+    }).await;
+    let listed = Listing::fetch(srv, &session, read).await;
     QueueReply::Restored { session, id, result: result.map_err(Some), guard, listed, removed }
 }
 
