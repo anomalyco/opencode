@@ -654,9 +654,10 @@ export const layer = Layer.effect(
      * estimate ran low, so the next attempts aim at 85%, 70%, 50%, then 35% of the first rejected request's estimate,
      * each shortening the transcript again from scratch, and a rejection after those gives up. A "payload too large"
      * rejection is about bytes, which inline media almost always accounts for, so one on the unchanged request resends
-     * it as text, which carries no media, without counting; one on text counts as "too long". Other provider errors
-     * resend the same request under the session's retry policy. A `Failure` from `send` is a reply that cannot be
-     * used, and is never retried.
+     * it as text, which carries no media, without counting; one on text counts as "too long". The first time a
+     * WebSocket refuses the continuation or the connection, the same request resends at once, in full because the
+     * transport drops that socket. Other provider errors resend the same request under the session's retry policy. A
+     * `Failure` from `send` is a reply that cannot be used, and is never retried.
      */
     const deliver = Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -682,6 +683,7 @@ export const layer = Layer.effect(
       let rejected: number | undefined
       let asText = shrink.text ?? false
       let fit = shrink.fit
+      let recoverContinuation = true
 
       while (true) {
         const measured = rejections === 0 ? shrink.measured : undefined
@@ -715,6 +717,16 @@ export const layer = Layer.effect(
         if (Result.isSuccess(attempt)) return attempt.success
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
+
+        if (
+          recoverContinuation &&
+          cause.reason._tag === "Network" &&
+          (cause.reason.recovery === "retry-full" || cause.reason.recovery === "rotate-and-retry-full")
+        ) {
+          recoverContinuation = false
+          continue
+        }
+
         const error = toSessionError(cause)
         const tooLarge = cause.reason._tag === "PayloadTooLarge"
 
