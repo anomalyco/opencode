@@ -491,7 +491,7 @@ settings.create = function (env, refresh) {
             const notice = env.clearNotice();
             const dataDesc = notice != null
                 ? notice
-                : (count == null ? undefined : i18n.T(count === 1 ? "settings.cookies.count.one" : "settings.cookies.count.other", { count }));
+                : (count == null ? undefined : i18n.T("settings.cookies.count", { count }));
             const cookieRowProps = {
                 id: "settings-browser-cookies",
                 title: i18n.T("settings.cookies.title"),
@@ -697,7 +697,7 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
     // `site-chooser.tsx:691-693`: how many sites, once some but not all are chosen.
     const action = (chooser == null || chooser.everything || chooser.chosen === 0)
         ? i18n.T("signins.action")
-        : i18n.T(chooser.chosen === 1 ? "import.some.one" : "import.some.other", { number: i18n.Number(chooser.chosen) });
+        : i18n.T("import.some", { count: chooser.chosen, number: i18n.Number(chooser.chosen) });
     const headerProps = {
         key: "settings-import-header",
         title: title.text,
