@@ -66,8 +66,7 @@ pub(crate) fn default_non_table_chord(app: &crate::App, command: &str) -> Option
 /// without re-applying saved keybinds, returning `true` if the set changed.
 pub(crate) fn update_ignored_overrides(app: &crate::App) -> bool {
     let ids = crate::commands::slash_only_ids(app);
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    if plugins.boot.is_started() && plugins.boot.later().is_empty() {
+    if crate::plugin_host::runtime::boot::all_plugins_loaded(app) {
         overrides::set_ignored(ids)
     } else {
         overrides::extend_ignored(ids)

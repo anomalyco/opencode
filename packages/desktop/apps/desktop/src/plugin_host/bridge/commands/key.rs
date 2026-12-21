@@ -64,8 +64,16 @@ pub(crate) fn is_slash_only_spec(spec: &CommandSpec, has_hidden_fn: bool) -> boo
         && !has_default_bind(spec.bind.as_deref())
 }
 
+/// Bundled plugin command ids that are statically hidden, require `/slash` arguments, and have no
+/// default keybind, seeded while deferred plugin boot has not finished so stale overrides (such as
+/// multi-stroke prefixes handled before `doze_owed`) cannot fire or capture on the first keystroke.
+const DEFERRED_SLASH_ONLY: &[&str] = &["btw.ask"];
+
 /// Inserts static `slash_only` plugin command ids into `out` without evaluating dynamic flags.
 pub(crate) fn slash_only_ids(app: &App, out: &mut BTreeSet<String>) {
+    if !crate::plugin_host::runtime::boot::all_plugins_loaded(app) {
+        out.extend(DEFERRED_SLASH_ONLY.iter().copied().map(str::to_owned));
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     for (_, p) in plugins.listed() {
         let contribs = p.half.contribs.borrow();
