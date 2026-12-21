@@ -223,7 +223,8 @@ impl BrowserHost {
     /// `SharedCpuSlots` on tabs that are already inactive without a Frame-0 snapshot
     /// (`Hidden { snapshot: Dropped }`, `Frozen`, or `Hibernated`), reclaiming late in-flight
     /// `CpuFrame`s and SHM allocations that raced a surface clear, then trims idle `BgraPool`
-    /// and delta-history buffers.
+    /// and delta-history buffers only for remaining eligible inactive tabs (and `fallback_pool`
+    /// only when no tab is active or waking).
     ///
     /// Leaves GPU-backed shared textures, visible/unthrottled tabs, and `HiddenSnapshot::Retained`
     /// Frame-0 snapshots untouched. Takes `&self` so callers never dirty `Tracked` wrappers.
@@ -235,12 +236,19 @@ impl BrowserHost {
             .try_lock()
             .ok()
             .and_then(|guard| guard.clone());
+        #[cfg(feature = "engine")]
+        let mut inactive_ids = Vec::new();
+        #[cfg(feature = "engine")]
+        let mut any_active_tab = false;
         let mut released = 0usize;
         for t in &self.tabs {
-            if self.visible_tabs.contains(&t.id)
-                || self.unthrottled_tabs.contains(&t.id)
-                || self.retained_hidden.contains(&t.id)
-            {
+            let is_awake =
+                self.visible_tabs.contains(&t.id) || self.unthrottled_tabs.contains(&t.id);
+            if is_awake || self.retained_hidden.contains(&t.id) {
+                #[cfg(feature = "engine")]
+                {
+                    any_active_tab |= is_awake;
+                }
                 continue;
             }
             let eligible = match t.residency {
@@ -258,6 +266,11 @@ impl BrowserHost {
                 | TabResidency::Waking => false,
             };
             if !eligible {
+                #[cfg(feature = "engine")]
+                {
+                    any_active_tab |=
+                        matches!(t.residency, TabResidency::Active | TabResidency::Waking);
+                }
                 continue;
             }
             if t.surface.release_cpu_frame() {
@@ -266,15 +279,19 @@ impl BrowserHost {
                 continue;
             }
             #[cfg(feature = "engine")]
-            if let Some(shared) = shared_cpu_slots.as_ref()
-                && shared.try_release_tab(t.id)
-            {
-                released += 1;
+            if let Some(shared) = shared_cpu_slots.as_ref() {
+                if shared.try_release_tab(t.id) {
+                    released += 1;
+                } else {
+                    inactive_ids.push(t.id);
+                }
             }
         }
         #[cfg(feature = "engine")]
-        if let Some(shared) = shared_cpu_slots {
-            shared.trim_idle_pools();
+        if let Some(shared) = shared_cpu_slots
+            && (!inactive_ids.is_empty() || !any_active_tab)
+        {
+            shared.trim_idle_pools(&inactive_ids, !any_active_tab);
         }
         released
     }

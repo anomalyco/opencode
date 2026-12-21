@@ -23,10 +23,11 @@ use super::{
     copy_bgra_subrects,
 };
 
-/// Maximum idle recycled BGRA buffers retained per pool (1 idle buffer alongside the frame
-/// currently held in the `NativeSurface` mailbox gives zero-alloc steady state when the prior
-/// frame recycles synchronously on push; extra transient in-flight buffers drop on return).
-const MAX_POOLED_BUFFERS: usize = 1;
+/// Maximum idle recycled BGRA buffers retained per pool (matches Rune's 3-slot byte-ring depth
+/// for zero-alloc steady-state pooling on active tabs: 1 staging + 1 in the `NativeSurface`
+/// mailbox + 1 retained by the UI importer/submission; resting and inactive pools are reclaimed
+/// by `SharedCpuSlots::try_release_tab` and `SharedCpuSlots::trim_idle_pools`).
+const MAX_POOLED_BUFFERS: usize = 3;
 /// Maximum total heap capacity (bytes) retained across idle buffers in one pool (64 MiB).
 const MAX_POOLED_BYTES: usize = CPU_SHM_MAX_SLOT_BYTES;
 /// Maximum ratio between a recycled buffer's capacity and the current frame byte length before
