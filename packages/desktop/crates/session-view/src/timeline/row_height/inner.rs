@@ -343,7 +343,7 @@ pub(super) fn shape(
         if s.user_glow_at(id).is_some()
             || !opencode_kit::model::user_comments(id).is_empty()
             || !opencode_kit::mention::user_mentions(id).is_empty()
-            || text.may_have_session_id()
+            || (text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id())
         {
             return None;
         }

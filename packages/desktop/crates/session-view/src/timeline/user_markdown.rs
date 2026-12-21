@@ -22,8 +22,8 @@ pub use height::{visual_height, visual_height_capped};
 use protected::protected_spans;
 pub(in crate::timeline) use scan::{cache_bytes, rest_trim};
 pub(crate) use scan::{
-    UserMarkdownScan, content_hash, register_rest_hook, scan_prose, scan_prose_cached, scan_str,
-    scan_str_with_hash,
+    MAX_USER_MARKDOWN_BYTES, UserMarkdownScan, content_hash, register_rest_hook, scan_prose,
+    scan_prose_cached, scan_str, scan_str_with_hash,
 };
 
 use crate::TimelineHost;
@@ -335,6 +335,7 @@ mod ops {
         fn configure_markdown(&self, p: &Pal, md: Markdown, extras: MarkdownExtras<'_>) -> Markdown;
         fn md_media(&self, session: &str) -> MdMedia;
         fn markdown_pictures(&self, p: &Pal, md: Markdown, media: MdMedia) -> Markdown;
+        fn assistive(&self) -> bool;
     }
 
     const _: Option<&dyn UserMdOps> = None;
@@ -361,6 +362,7 @@ mod ops {
         fn markdown_pictures(&self, p: &Pal, md: Markdown, media: MdMedia) -> Markdown {
             crate::images::markdown_pictures::<S>(p, md, media)
         }
+        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
     }
 }
 
@@ -439,9 +441,10 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
         message: Some(Rc::from(id)),
     };
     let tips = if tips.is_empty() { crate::style::empty_tips() } else { Rc::from(tips) };
+    let windowed = !has_find_hits && crate::style::allow_windowed_markdown(s.assistive());
     let md = s.configure_markdown(
         p,
-        Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
+        Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten).windowed(windowed),
         MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
     );
     let media = crate::images::markdown::MdMedia {
