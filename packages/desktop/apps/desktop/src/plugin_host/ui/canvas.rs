@@ -7,8 +7,8 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
 use rune::shape::{FillRule, Gradient, LineCap, LineJoin, Path, Shape, StrokeStyle};
@@ -34,6 +34,7 @@ struct CachedPath {
     path: Path,
     approx_bytes: usize,
     last_used: u64,
+    last_render: u64,
 }
 
 #[derive(Default)]
@@ -41,70 +42,133 @@ struct PathCache {
     /// Keyed by a `DefaultHasher` (SipHash) digest of untrusted SVG `d` inside a `RandomState`
     /// SipHash `HashMap`, verified against `CachedPath::svg` on hit (replacing on collision).
     map: HashMap<u64, CachedPath>,
+    /// Chronological `(digest, stamp)` LRU queue; superseded entries (`stamp != last_used`) are
+    /// skipped in `O(1)` amortized time and stripped before exceeding `2 * map.len()` (min `256`).
+    order: VecDeque<(u64, u64)>,
     total_bytes: usize,
     clock: u64,
+    render: u64,
+    render_entries: usize,
+    render_bytes: usize,
 }
 
 impl PathCache {
+    fn begin_render(&mut self) { self.render = self.render.wrapping_add(1); self.render_entries = 0; self.render_bytes = 0; }
+
+    fn untrack_removed(&mut self, old: &CachedPath) {
+        self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
+        if old.last_render == self.render {
+            self.render_entries = self.render_entries.saturating_sub(1);
+            self.render_bytes = self.render_bytes.saturating_sub(old.approx_bytes);
+        }
+    }
+
+    fn retain_live_order(&mut self) {
+        self.order.retain(|&(k, s)| self.map.get(&k).is_some_and(|e| e.last_used == s));
+    }
+
+    fn maybe_compact_order(&mut self) {
+        let limit = self.map.len().saturating_mul(2).max(MAX_PATH_CACHE_ENTRIES);
+        if self.order.len() < limit { return; }
+        self.retain_live_order();
+        if self.order.capacity() > limit { self.order.shrink_to(limit); }
+    }
+
     fn get_hit(&mut self, key: u64, d: &str) -> Option<&Path> {
+        self.maybe_compact_order();
         let entry = self.map.get_mut(&key)?;
         if entry.svg.as_ref() != d { return None; }
         self.clock = self.clock.wrapping_add(1);
-        entry.last_used = self.clock;
+        let stamp = self.clock;
+        let prev = entry.last_used;
+        entry.last_used = stamp;
+        if entry.last_render != self.render {
+            entry.last_render = self.render;
+            self.render_entries += 1;
+            self.render_bytes = self.render_bytes.saturating_add(entry.approx_bytes);
+        }
+        if let Some(back) = self.order.back_mut() && back.0 == key && back.1 == prev { back.1 = stamp; }
+        else { self.order.push_back((key, stamp)); }
         Some(&entry.path)
     }
 
     fn evict_lru(&mut self) -> bool {
-        let Some(evict) = self.map.iter().min_by_key(|(_, e)| e.last_used).map(|(&k, _)| k) else { return false };
-        if let Some(old) = self.map.remove(&evict) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
+        while let Some((key, stamp)) = self.order.pop_front() {
+            let Entry::Occupied(entry) = self.map.entry(key) else { continue };
+            if entry.get().last_used == stamp {
+                let old = entry.remove();
+                self.untrack_removed(&old);
+                return true;
+            }
         }
-        true
+        false
     }
 
     fn shrink_slack(&mut self) {
         if self.map.is_empty() {
+            self.order.clear();
             if self.map.capacity() > 0 { self.map.shrink_to_fit(); }
-        } else if self.map.capacity() > self.map.len().saturating_mul(2).max(16) {
-            self.map.shrink_to(self.map.len().max(8));
+            if self.order.capacity() > 0 { self.order.shrink_to_fit(); }
+            return;
         }
+        if self.map.capacity() > self.map.len().saturating_mul(2).max(16) { self.map.shrink_to(self.map.len().max(8)); }
+        if self.order.capacity() > self.order.len().saturating_mul(2).max(16) { self.order.shrink_to(self.order.len().max(8)); }
     }
 
     fn trim(&mut self, max_bytes: usize) -> bool {
         let before = self.map.len();
         while self.total_bytes > max_bytes && self.evict_lru() {}
+        if !self.map.is_empty() && self.order.len() > self.map.len() { self.retain_live_order(); }
         self.shrink_slack();
         self.map.len() != before
     }
 
     #[cfg(feature = "perf-monitor")]
     fn estimated_bytes(&self) -> usize {
+        let order_bytes = self.order.capacity().saturating_mul(std::mem::size_of::<(u64, u64)>());
         let cap = self.map.capacity();
-        if cap == 0 { return 0; }
+        if cap == 0 { return order_bytes; }
         let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
         let table = raw.checked_next_power_of_two().unwrap_or(raw).saturating_mul(PATH_ENTRY_SLOT_BYTES).saturating_add(16);
-        // `total_bytes` already counts `len * PATH_ENTRY_SLOT_BYTES`; add only vacant bucket slack
-        // and the 16 B `hashbrown` SIMD tail so live slots are never double-counted.
-        self.total_bytes.saturating_add(table.saturating_sub(self.map.len().saturating_mul(PATH_ENTRY_SLOT_BYTES)))
+        // `total_bytes` already counts `len * PATH_ENTRY_SLOT_BYTES`; add only vacant bucket slack,
+        // the 16 B `hashbrown` SIMD tail, and the `order` ring buffer so nothing is double-counted.
+        self.total_bytes
+            .saturating_add(table.saturating_sub(self.map.len().saturating_mul(PATH_ENTRY_SLOT_BYTES)))
+            .saturating_add(order_bytes)
     }
 
     fn insert(&mut self, key: u64, d: &str, path: Path, approx_bytes: usize) {
-        if let Some(old) = self.map.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
-        }
+        // Entries touched in `self.render` always sit behind older entries in `order`; bail before
+        // evicting anything if they leave no room, preventing single-canvas thrashing on > 256
+        // distinct paths without evicting prior-render entries for a path that still cannot fit.
+        if self.render_entries >= MAX_PATH_CACHE_ENTRIES
+            || self.render_bytes.saturating_add(approx_bytes) > MAX_PATH_CACHE_BYTES
+        { return; }
+        if let Some(old) = self.map.remove(&key) { self.untrack_removed(&old); }
         while (self.map.len() >= MAX_PATH_CACHE_ENTRIES
             || self.total_bytes.saturating_add(approx_bytes) > MAX_PATH_CACHE_BYTES)
             && self.evict_lru()
         {}
+        self.maybe_compact_order();
         self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
         self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
-        self.map.insert(key, CachedPath { svg: Box::from(d), path, approx_bytes, last_used: self.clock });
+        self.render_entries += 1;
+        self.render_bytes = self.render_bytes.saturating_add(approx_bytes);
+        self.order.push_back((key, stamp));
+        self.map.insert(key, CachedPath { svg: Box::from(d), path, approx_bytes, last_used: stamp, last_render: self.render });
     }
 }
 
 thread_local! {
     static PATH_CACHE: RefCell<Option<PathCache>> = const { RefCell::new(None) };
     static PATH_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn begin_path_render() {
+    PATH_CACHE.try_with(|c| {
+        if let Ok(mut slot) = c.try_borrow_mut() && let Some(cache) = slot.as_mut() { cache.begin_render(); }
+    }).ok();
 }
 
 fn with_cached_svg_path<R>(d: &str, f: impl FnOnce(&Path) -> R) -> R {
@@ -114,6 +178,8 @@ fn with_cached_svg_path<R>(d: &str, f: impl FnOnce(&Path) -> R) -> R {
         d.hash(&mut h);
         h.finish()
     };
+    // `RefMut` is held across `f(path)` so hits borrow `&Path` without cloning; nested calls fall
+    // back to parsing via `try_borrow_mut`.
     let f = match PATH_CACHE.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut()
             && let Some(cache) = slot.as_mut()
@@ -145,8 +211,8 @@ fn with_cached_svg_path<R>(d: &str, f: impl FnOnce(&Path) -> R) -> R {
     out
 }
 
-/// Trims the UI-thread `ui.canvas` SVG path cache (`0 B` when `clear_all`, `256 KiB` otherwise)
-/// and shrinks freed table slack.
+/// Trims the UI-thread `ui.canvas` SVG path cache (`0 B` when `clear_all`, `256 KiB` otherwise),
+/// evicting unconditionally regardless of the current render and shrinking table and queue slack.
 pub(super) fn trim_cache(clear_all: bool) -> bool {
     PATH_CACHE
         .try_with(|c| {
@@ -307,6 +373,7 @@ fn build_shape(a: &NodeArgs) -> Shape {
         return shape;
     };
     let mut points_used = 0usize;
+    let mut render_started = false;
     for op in ops.iter().take(MAX_CANVAS_OPS) {
         if points_used >= MAX_CANVAS_POINTS {
             break;
@@ -429,6 +496,7 @@ fn build_shape(a: &NodeArgs) -> Shape {
                 let cost = (d.len() / 8).max(8);
                 if points_used.saturating_add(cost) > MAX_CANVAS_POINTS { break; }
                 points_used += cost;
+                if !render_started { render_started = true; begin_path_render(); }
                 shape = with_cached_svg_path(d, |path| {
                     let mut s = shape;
                     let rule = parse_fill_rule(op.get("fillRule"));
