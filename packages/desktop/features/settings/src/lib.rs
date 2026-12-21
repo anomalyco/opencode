@@ -38,7 +38,7 @@ pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TabLayout,
+    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, matches_font_name, step_zoom,
 };
 use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
@@ -75,6 +75,7 @@ pub struct Settings {
     /// Desktop's colour theme id (`opencode_ui::themes`); `oc-2` is OpenCode's own.
     pub theme: String,
     pub reduce_motion: ReduceMotion,
+    pub screen_reader: ScreenReaderMode,
     /// Appearance › Text rendering: how Rune rasterises text ([`TextRenderer`]).
     pub text_renderer: TextRenderer,
     /// Appearance › Renderer: whether Rune draws on the GPU, CPU, or picks automatically ([`Renderer`]).
@@ -202,6 +203,7 @@ impl Default for Settings {
             project_auto_accept: BTreeMap::new(),
             theme: opencode_ui::themes::DEFAULT.into(),
             reduce_motion: ReduceMotion::default(),
+            screen_reader: ScreenReaderMode::default(),
             text_renderer: TextRenderer::default(),
             renderer: Renderer::default(),
             terminal_font: 3,
@@ -281,13 +283,19 @@ impl Settings {
         v
     }
 
+    /// Effective screen-reader mode after applying any cached `OPENCODE_ACCESSIBILITY` override.
+    #[inline]
+    pub fn effective_screen_reader_mode(&self) -> ScreenReaderMode {
+        ScreenReaderMode::env_override().unwrap_or(self.screen_reader)
+    }
+
     /// Configured terminal leader chord, if set and valid (`terminal.leaderKey`).
     pub fn terminal_leader_key(&self) -> Option<rune::Chord> {
         self.terminal_leader_key.as_deref().and_then(|s| s.parse::<rune::Chord>().ok())
     }
 
     fn to_json_base(&self) -> Value {
-        let mut m = Map::with_capacity(43);
+        let mut m = Map::with_capacity(44);
         m.insert("showAgentPicker".into(), json!(self.show_agent));
         m.insert("appearance".into(), json!(self.scheme.name()));
         m.insert("foldUserMessages".into(), json!(self.fold_user));
@@ -296,6 +304,7 @@ impl Settings {
         m.insert("permissions".into(), json!({ "autoApprove": self.auto_accept, "projects": self.project_auto_accept }));
         m.insert("theme".into(), json!(self.theme));
         m.insert("reduceMotion".into(), json!(self.reduce_motion.name()));
+        m.insert("screenReader".into(), json!(self.screen_reader.name()));
         m.insert("textRenderer".into(), json!(self.text_renderer.name()));
         m.insert("renderer".into(), json!(self.renderer.name()));
         m.insert("terminalFont".into(), json!(self.terminal_font));
@@ -346,6 +355,7 @@ impl Settings {
             project_auto_accept: v["permissions"]["projects"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect()).unwrap_or_default(),
             theme: theme_id(v["theme"].as_str().unwrap_or_default()),
             reduce_motion: ReduceMotion::parse(v["reduceMotion"].as_str()),
+            screen_reader: ScreenReaderMode::parse(v["screenReader"].as_str()),
             text_renderer: TextRenderer::parse(v["textRenderer"].as_str()),
             renderer: Renderer::parse(v["renderer"].as_str()),
             terminal_font: v["terminalFont"].as_u64().map_or(3, |i| (i as usize).min(TERMINAL_FONTS.len() - 1)),

@@ -405,7 +405,7 @@ pub(crate) mod lazy {
             if !ids.is_empty() { (module.snooze_forget)(s, &server, &ids); }
         }
         let snooze_changed = snooze::has_away(s) && (module.snooze_poll)(s, tx);
-        if tx.assistive_technology() { (module.speech_poll_active)(s, tx, *s.clock); }
+        if super::super::assistive_active(s, tx) { (module.speech_poll_active)(s, tx, *s.clock); }
         snooze_changed
     }
 

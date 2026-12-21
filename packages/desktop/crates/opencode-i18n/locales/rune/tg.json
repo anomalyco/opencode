@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Намоиш",
   "rune.rename.auto": "Худкор",
   "rune.sections.addTo": "Илова кардан ба бахш",
-  "rune.sidebar.unsentDraft": "Сиёҳнависи нафиристода"
+  "rune.sidebar.unsentDraft": "Сиёҳнависи нафиристода",
+  "rune.settings.appearance.row.screenReader.title": "Хонандаи экран",
+  "rune.settings.appearance.row.screenReader.description": "Эълон кардани ҳолати чат ва фаъолсозии дастгирии хонандаи экран, ё муайянкунии худкор"
 }

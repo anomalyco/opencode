@@ -99,8 +99,8 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // `system_screen_reader()` instead of `assistive_technology()` so non-screen-reader
     // accessibility utilities (such as Raycast, Rectangle, or PowerToys) do not block typing;
     // it also returns `false` on `wasm32`, where browser screen readers intercept browse-mode
-    // quick-nav keys before they reach the page.
-    if text != "/" && tx.system_screen_reader() && reading_surface_focused(tx) {
+    // quick-nav keys before they reach the page. Explicit `ScreenReaderMode` overrides it.
+    if text != "/" && crate::speech::system_screen_reader_active(s, tx) && reading_surface_focused(tx) {
         return false;
     }
     s.focus_for_stray_key(tx);

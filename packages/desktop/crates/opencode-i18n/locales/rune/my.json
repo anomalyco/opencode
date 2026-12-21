@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "ပြရန်",
   "rune.rename.auto": "အလိုအလျောက်",
   "rune.sections.addTo": "ကဏ္ဍသို့ ထည့်ရန်",
-  "rune.sidebar.unsentDraft": "မပို့ရသေးသော မူကြမ်း"
+  "rune.sidebar.unsentDraft": "မပို့ရသေးသော မူကြမ်း",
+  "rune.settings.appearance.row.screenReader.title": "မျက်နှာပြင်ဖတ်စက်",
+  "rune.settings.appearance.row.screenReader.description": "ချတ်အခြေအနေကို ကြေညာပြီး မျက်နှာပြင်ဖတ်စက် ပံ့ပိုးမှုကို ဖွင့်ပါ သို့မဟုတ် အလိုအလျောက် ရှာဖွေပါ"
 }

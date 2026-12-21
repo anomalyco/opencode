@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Vís",
   "rune.rename.auto": "Sjálvvirkandi",
   "rune.sections.addTo": "Legg í part",
-  "rune.sidebar.unsentDraft": "Ósent uppskot"
+  "rune.sidebar.unsentDraft": "Ósent uppskot",
+  "rune.settings.appearance.row.screenReader.title": "Skíggjalesari",
+  "rune.settings.appearance.row.screenReader.description": "Boða frá kjattstøðu og virkja stuðul til skíggjalesara, ella finn sjálvvirkandi"
 }

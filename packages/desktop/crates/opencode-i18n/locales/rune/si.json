@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "පෙන්වන්න",
   "rune.rename.auto": "ස්වයංක්‍රීය",
   "rune.sections.addTo": "කොටසට එක් කරන්න",
-  "rune.sidebar.unsentDraft": "නොයැවූ කෙටුම්පත"
+  "rune.sidebar.unsentDraft": "නොයැවූ කෙටුම්පත",
+  "rune.settings.appearance.row.screenReader.title": "තිර කියවනය",
+  "rune.settings.appearance.row.screenReader.description": "කතාබස් තත්ත්වය නිවේදනය කර තිර කියවන සහාය සබල කරන්න, නැතහොත් ස්වයංක්‍රීයව හඳුනාගන්න"
 }

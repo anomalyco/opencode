@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Sýna",
   "rune.rename.auto": "Sjálfvirkt",
   "rune.sections.addTo": "Bæta í hluta",
-  "rune.sidebar.unsentDraft": "Ósent uppkast"
+  "rune.sidebar.unsentDraft": "Ósent uppkast",
+  "rune.settings.appearance.row.screenReader.title": "Skjálesari",
+  "rune.settings.appearance.row.screenReader.description": "Tilkynna stöðu spjalls og virkja stuðning við skjálesara, eða greina sjálfkrafa"
 }

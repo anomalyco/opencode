@@ -559,5 +559,7 @@
   "rune.navigation.view.row": "Mostrar",
   "rune.rename.auto": "Automático",
   "rune.sections.addTo": "Añadir a sección",
-  "rune.sidebar.unsentDraft": "Borrador sin enviar"
+  "rune.sidebar.unsentDraft": "Borrador sin enviar",
+  "rune.settings.appearance.row.screenReader.title": "Lector de pantalla",
+  "rune.settings.appearance.row.screenReader.description": "Anuncia el estado del chat y activa la compatibilidad con lectores de pantalla, o detéctalo automáticamente"
 }

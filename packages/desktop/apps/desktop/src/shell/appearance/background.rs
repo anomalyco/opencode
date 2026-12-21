@@ -558,7 +558,7 @@ fn arm_row_handoff(
         session: session.to_owned(),
         parts,
         origin_key,
-        was_screen_reader: tx.system_screen_reader(),
+        was_screen_reader: host.settings_untracked().effective_screen_reader_mode().resolve_with(|| tx.system_screen_reader()),
         was_focus_visible: tx.focus_visible(),
         ring: tx.by_keys() || tx.focus_visible(),
         deadline_ms: host.now_ms().saturating_add(ROW_HANDOFF_TIMEOUT_MS),

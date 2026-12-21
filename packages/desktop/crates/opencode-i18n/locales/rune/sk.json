@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Zobraziť",
   "rune.rename.auto": "Automaticky",
   "rune.sections.addTo": "Pridať do sekcie",
-  "rune.sidebar.unsentDraft": "Neodoslaný koncept"
+  "rune.sidebar.unsentDraft": "Neodoslaný koncept",
+  "rune.settings.appearance.row.screenReader.title": "Čítačka obrazovky",
+  "rune.settings.appearance.row.screenReader.description": "Oznamovať stav četu a zapnúť podporu čítačky obrazovky, alebo rozpoznať automaticky"
 }

@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Rādīt",
   "rune.rename.auto": "Automātiski",
   "rune.sections.addTo": "Pievienot sadaļai",
-  "rune.sidebar.unsentDraft": "Nenosūtīts melnraksts"
+  "rune.sidebar.unsentDraft": "Nenosūtīts melnraksts",
+  "rune.settings.appearance.row.screenReader.title": "Ekrāna lasītājs",
+  "rune.settings.appearance.row.screenReader.description": "Paziņot tērzēšanas statusu un iespējot ekrāna lasītāja atbalstu vai noteikt automātiski"
 }

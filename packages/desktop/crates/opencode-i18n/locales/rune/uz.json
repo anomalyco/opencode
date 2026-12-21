@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Koʻrsatish",
   "rune.rename.auto": "Avtomatik",
   "rune.sections.addTo": "Boʻlimga qoʻshish",
-  "rune.sidebar.unsentDraft": "Yuborilmagan qoralama"
+  "rune.sidebar.unsentDraft": "Yuborilmagan qoralama",
+  "rune.settings.appearance.row.screenReader.title": "Ekran o‘quvchi",
+  "rune.settings.appearance.row.screenReader.description": "Chat holatini e’lon qilish va ekran o‘quvchi qo‘llab-quvvatlashini yoqish yoki avtomatik aniqlash"
 }

@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Vis",
   "rune.rename.auto": "Automatisk",
   "rune.sections.addTo": "Legg til i seksjon",
-  "rune.sidebar.unsentDraft": "Ikke-sendt utkast"
+  "rune.sidebar.unsentDraft": "Ikke-sendt utkast",
+  "rune.settings.appearance.row.screenReader.title": "Skjermleser",
+  "rune.settings.appearance.row.screenReader.description": "Kunngjør chatstatus og aktiver støtte for skjermleser, eller oppdag automatisk"
 }

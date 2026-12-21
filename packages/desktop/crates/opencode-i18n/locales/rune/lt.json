@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Rodyti",
   "rune.rename.auto": "Automatinis",
   "rune.sections.addTo": "Pridėti į skiltį",
-  "rune.sidebar.unsentDraft": "Neišsiųstas juodraštis"
+  "rune.sidebar.unsentDraft": "Neišsiųstas juodraštis",
+  "rune.settings.appearance.row.screenReader.title": "Ekrano skaitytuvas",
+  "rune.settings.appearance.row.screenReader.description": "Pranešti apie pokalbio būseną ir įjungti ekrano skaitytuvo palaikymą arba aptikti automatiškai"
 }

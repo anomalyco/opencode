@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Tampilkan",
   "rune.rename.auto": "Otomatis",
   "rune.sections.addTo": "Tambahkan ke bagian",
-  "rune.sidebar.unsentDraft": "Draf belum terkirim"
+  "rune.sidebar.unsentDraft": "Draf belum terkirim",
+  "rune.settings.appearance.row.screenReader.title": "Pembaca layar",
+  "rune.settings.appearance.row.screenReader.description": "Umumkan status obrolan dan aktifkan dukungan pembaca layar, atau deteksi secara otomatis"
 }

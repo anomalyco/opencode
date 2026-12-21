@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Εμφάνιση",
   "rune.rename.auto": "Αυτόματο",
   "rune.sections.addTo": "Προσθήκη σε ενότητα",
-  "rune.sidebar.unsentDraft": "Μη απεσταλμένο πρόχειρο"
+  "rune.sidebar.unsentDraft": "Μη απεσταλμένο πρόχειρο",
+  "rune.settings.appearance.row.screenReader.title": "Αναγνώστης οθόνης",
+  "rune.settings.appearance.row.screenReader.description": "Ανακοίνωση κατάστασης συνομιλίας και ενεργοποίηση υποστήριξης αναγνώστη οθόνης, ή αυτόματος εντοπισμός"
 }

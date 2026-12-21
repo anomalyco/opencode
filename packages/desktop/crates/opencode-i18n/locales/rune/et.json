@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Kuva",
   "rune.rename.auto": "Automaatne",
   "rune.sections.addTo": "Lisa jaotisesse",
-  "rune.sidebar.unsentDraft": "Saatmata mustand"
+  "rune.sidebar.unsentDraft": "Saatmata mustand",
+  "rune.settings.appearance.row.screenReader.title": "Ekraanilugeja",
+  "rune.settings.appearance.row.screenReader.description": "Teata vestluse olekust ja luba ekraanilugeja tugi või tuvasta automaatselt"
 }

@@ -838,5 +838,7 @@
   "rune.settings.shortcuts.recordKeys": "Sekles tisura",
   "rune.settings.shortcuts.stopRecording": "Seḥbes asekles",
   "rune.navigation.row.count": "Amḍan n tiɣimiyin",
-  "rune.navigation.section.hidden": "Yeffer"
+  "rune.navigation.section.hidden": "Yeffer",
+  "rune.settings.appearance.row.screenReader.title": "Imeɣri n ugdil",
+  "rune.settings.appearance.row.screenReader.description": "Berreḥ addad n udiwenni tsermdeḍ tallelt n yimeɣri n ugdil, neɣ af-it s wudem awurman"
 }

@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Ցուցադրել",
   "rune.rename.auto": "Ավտոմատ",
   "rune.sections.addTo": "Ավելացնել բաժին",
-  "rune.sidebar.unsentDraft": "Չուղարկված սևագիր"
+  "rune.sidebar.unsentDraft": "Չուղարկված սևագիր",
+  "rune.settings.appearance.row.screenReader.title": "Էկրան ընթերցող",
+  "rune.settings.appearance.row.screenReader.description": "Հայտնել զրույցի կարգավիճակը և միացնել էկրան ընթերցողի աջակցությունը, կամ հայտնաբերել ավտոմատ"
 }

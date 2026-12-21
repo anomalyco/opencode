@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Afișează",
   "rune.rename.auto": "Automat",
   "rune.sections.addTo": "Adaugă în secțiune",
-  "rune.sidebar.unsentDraft": "Ciornă netrimisă"
+  "rune.sidebar.unsentDraft": "Ciornă netrimisă",
+  "rune.settings.appearance.row.screenReader.title": "Cititor de ecran",
+  "rune.settings.appearance.row.screenReader.description": "Anunță starea conversației și activează suportul pentru cititor de ecran, sau detectează automat"
 }

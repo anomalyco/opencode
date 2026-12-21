@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Прикажи",
   "rune.rename.auto": "Аутоматски",
   "rune.sections.addTo": "Додај у одељак",
-  "rune.sidebar.unsentDraft": "Непослата скица"
+  "rune.sidebar.unsentDraft": "Непослата скица",
+  "rune.settings.appearance.row.screenReader.title": "Читач екрана",
+  "rune.settings.appearance.row.screenReader.description": "Објављуј статус ћаскања и укључи подршку за читач екрана или откриј аутоматски"
 }
