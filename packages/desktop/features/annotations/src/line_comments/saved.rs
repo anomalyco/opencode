@@ -428,12 +428,30 @@ strict_map!('de, WireRoot, WireRoot(Vec::new()), |map| {
     Ok(WireRoot(list))
 });
 
+// Reserved sentinel honored by `serde_json::Value` when the workspace's `raw_value` feature is
+// enabled (at any nesting depth, including ignored/unknown objects; mirrors
+// `opencode-storage/src/native/search/index.rs`). Every byte of the token is printable ASCII with
+// no short JSON escape, so any key spelling it either contains the literal token or a `\u00XX`
+// escape; fall back to `Value` so those rare rows keep exact parity without changing shared
+// `StrictIgnored`.
+const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
+#[cold]
+#[inline(never)]
+fn decode_str_value_cold(raw: &str) -> Option<Vec<LineComment>> {
+    serde_json::from_str::<Value>(raw).ok().map(|v| decode(&v))
+}
+
 /// Streams a persisted `opencode.comments` JSON string directly into sorted [`LineComment`]s
 /// without allocating a `serde_json::Value` DOM, preserving `serde_json::from_str::<Value>` +
 /// [`decode`] semantics (strict RFC 8259 whitespace and trailing-token checks, lone-surrogate and
-/// number-overflow rejection via `StrictIgnored`, wrong-type skipping, and `preserve_order`
-/// last-key-wins replacement on duplicate keys).
+/// number-overflow rejection via `StrictIgnored`, wrong-type skipping, `preserve_order`
+/// last-key-wins replacement on duplicate keys, and cold `Value` fallback for the reserved
+/// `raw_value` sentinel key).
 fn decode_str(raw: &str) -> Option<Vec<LineComment>> {
+    if raw.contains(RAW_VALUE_TOKEN) || raw.contains("\\u00") {
+        return decode_str_value_cold(raw);
+    }
     let mut list = serde_json::from_str::<WireRoot>(raw).ok()?.0;
     list.sort_by_key(|c| c.time);
     Some(list)
