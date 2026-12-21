@@ -10,6 +10,7 @@ import { Model } from "@opencode/schema/model"
 import { Location } from "./location.js"
 import type { FileSystem } from "./filesystem.js"
 import { SessionMessage } from "./session/message.js"
+import { SessionStopTree } from "./session/stop-tree.js"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Bus } from "./bus.js"
 import { Instance } from "./instance/service.js"
@@ -306,7 +307,16 @@ const layer = Layer.effect(
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
     const environmentLookup = yield* Environments.Service
-    const sessions = yield* Session.make()
+    const sessions = yield* Session.make({
+      // Runs after the service is built: a revert commit can only come from a call on it.
+      stopReverted: (childID, parentID) =>
+        Effect.gen(function* () {
+          const child = yield* store.get(childID)
+          if (child?.parentID !== parentID) return
+          if (!(yield* execution.isActive(childID)) && (yield* jobs.get(childID))?.status !== "running") return
+          yield* SessionStopTree.make(result, jobs).stopTree(childID)
+        }),
+    })
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
     // An unreachable environment, such as an offline machine or a cold sandbox, doesn't count as missing.
     const folderMissing = (location: Location.Ref) =>

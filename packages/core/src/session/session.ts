@@ -48,7 +48,10 @@ type PromptRequest = SessionPrompt.Input & {
  * Build once in the host Scope: `const sessions = yield* Session.make()`.
  * Use `sessions.forSession(id)` for handles that share host services and reload current state.
  */
-export const make = Effect.fn("Session.make")(function* () {
+export const make = Effect.fn("Session.make")(function* (options?: {
+  /** Stops a child a committed revert's removed turns started or continued, so it cannot report into the new history. */
+  readonly stopReverted?: (childID: SessionSchema.ID, parentID: SessionSchema.ID) => Effect.Effect<void>
+}) {
   const bus = yield* Bus.Service
   const database = yield* Database.Service
   const repl = yield* CodeModeRepl.Service
@@ -59,6 +62,15 @@ export const make = Effect.fn("Session.make")(function* () {
   const fs = yield* FSUtil.Service
   const scope = yield* Scope.Scope
 
+  const commitRevert = Effect.fn("Session.commitRevert")(function* (session: SessionSchema.Info) {
+    const children = yield* SessionRevert.commit(bus, database.db, session)
+    const stop = options?.stopReverted
+    if (stop === undefined || children.length === 0) return
+    // Stopping joins the children's runs, so it must not hold up a prompt that committed the revert.
+    yield* Effect.forEach(children, (childID) => stop(childID, session.id), { discard: true }).pipe(
+      Effect.forkIn(scope, { startImmediately: true }),
+    )
+  })
   const get = Effect.fn("Session.get")(function* (sessionID: SessionSchema.ID) {
     const session = yield* store.get(sessionID)
     if (!session) return yield* new NotFoundError({ sessionID })
@@ -190,7 +202,7 @@ export const make = Effect.fn("Session.make")(function* () {
             return yield* Effect.gen(function* () {
               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
               // Commit a staged revert only after preparation succeeds, before admitting new work.
-              if (session.revert) yield* SessionRevert.commit(bus, session)
+              if (session.revert) yield* commitRevert(session)
               return yield* admission.admit({
                 id: messageID,
                 sessionID: session.id,
@@ -290,7 +302,7 @@ export const make = Effect.fn("Session.make")(function* () {
   ) {
     const session = yield* get(sessionID)
     yield* requireOpen(session)
-    if (session.revert) yield* SessionRevert.commit(bus, session)
+    if (session.revert) yield* commitRevert(session)
     const inputID = input.id ?? SessionMessage.ID.create()
     const admitted = yield* admission
       .admitCompaction({
@@ -352,7 +364,7 @@ export const make = Effect.fn("Session.make")(function* () {
   const commit = Effect.fn("Session.revert.commit")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-    return yield* SessionRevert.commit(bus, session)
+    return yield* commitRevert(session)
   })
   const revert = { stage, clear, commit }
   const operations = {
