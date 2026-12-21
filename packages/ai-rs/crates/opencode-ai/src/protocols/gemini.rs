@@ -592,13 +592,15 @@ fn decode_thinking_config(value: &Value, max_tokens: Option<u64>) -> Option<Map<
 /// Encode a canonical [`Request`] into a Gemini `GenerateContent` JSON body.
 pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let has_tools = !definitions.is_empty();
     let native = &request.native;
 
     let cached_content = native
         .get("cachedContent")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // The API rejects a system instruction, tools, or tool config next to cachedContent; they must live in the cache.
+    let cached = cached_content.is_some();
+    let has_tools = !definitions.is_empty() && !cached;
     let safety_settings = native
         .get("safetySettings")
         .and_then(decode_safety_settings);
@@ -661,7 +663,7 @@ pub(crate) fn encode_gemini_body(request: &Request) -> Result<Map<String, Value>
     if let Some(tier) = service_tier {
         body.insert("serviceTier".into(), Value::String(tier));
     }
-    if !request.system.is_empty() {
+    if !cached && !request.system.is_empty() {
         let parts: Vec<Value> = request
             .system
             .iter()
