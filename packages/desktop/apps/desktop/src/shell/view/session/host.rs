@@ -310,31 +310,6 @@ impl session_view::TimelineHost for App {
     fn session_waiting(&self, session: &str) -> Option<session_view::working::Waiting> {
         state::session_waiting(self, session)
     }
-    fn background_wait_detail(&self, session: &str) -> Option<String> {
-        use opencode_kit::model::JobKind;
-        use crate::subagents::activity;
-
-        // The wait tool watches only this session, not its descendants (core/src/tool/plugin/wait.ts).
-        let mut counts = [0usize; 3];
-        let mut task = None;
-        for job in self.running_jobs_untracked().filter(|j| j.session_id == session) {
-            match &job.kind {
-                JobKind::Subagent { description, .. } => {
-                    counts[0] += 1;
-                    task = description.lines().map(str::trim).find(|s| !s.is_empty());
-                }
-                JobKind::CodeMode => counts[1] += 1,
-                JobKind::Shell { .. } => counts[2] += 1,
-                // Don't present a partial inventory, raw command, path or job ID.
-                _ => return None,
-            }
-        }
-        match counts {
-            [0, 0, 0] => None,
-            [1, 0, 0] if task.is_some() => task.map(str::to_owned),
-            [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
-        }
-    }
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
     }

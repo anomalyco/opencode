@@ -23,7 +23,7 @@ use rune::{Color, El, TextStyle, Tracked, Tx, col, el, row, text};
 use super::super::console::{
     self, CommandFold, ConsoleFold, OpenConsoleArgs, ScriptConsoleArgs, open_card,
 };
-use super::super::{Call, Ctx, Display, output_len};
+use super::super::Display;
 use crate::TimelineHost;
 use crate::diagram::DetailsSplitBridge;
 use crate::focus::FocusExt;
@@ -73,7 +73,6 @@ struct OpenCardHooks {
     highlight_cache_bytes: fn() -> usize,
     rest_trim: fn(bool),
     large_output_excerpt: fn(&Pal, &rune_knobs::Knobs, &str, bool) -> Option<El>,
-    job_output: fn(&dyn Any, &Pal, Ctx<'_>, &Call<'_>, Display) -> El,
     console: fn(&dyn Any, &Pal, OpenConsoleArgs<'_>) -> El,
     script_console: OpenCardScriptFn,
     output_view: fn(&Pal, &str, &str, &str, bool) -> El,
@@ -144,17 +143,6 @@ fn wrap_copy<S: TimelineHost>(f: impl Fn(&mut S) -> Option<String> + 'static) ->
         let s = host.downcast_mut::<S>()?;
         f(s)
     })
-}
-
-fn job_output_hook<S: TimelineHost>(
-    h: &dyn Any,
-    p: &Pal,
-    cx: Ctx<'_>,
-    c: &Call<'_>,
-    d: Display,
-) -> El {
-    h.downcast_ref::<S>()
-        .map_or_else(col, |s| open_card::job_output(s, p, cx, c, d))
 }
 
 fn console_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, args: OpenConsoleArgs<'_>) -> El {
@@ -253,7 +241,6 @@ impl DetailsSplitBridge {
             highlight_cache_bytes: open_card::highlight_cache_bytes,
             rest_trim: open_card::rest_trim,
             large_output_excerpt: open_card::large_output_excerpt,
-            job_output: job_output_hook::<S>,
             console: console_hook::<S>,
             script_console: script_console_hook::<S>,
             output_view: output_view_hook::<S>,
@@ -445,26 +432,6 @@ pub(in crate::tools) fn open_card_large_output_excerpt<'a>(
         d.open().then(|| hash_key(b'l', session, id)),
     ));
     Some(crate::disclosure::body_slot(crate::disclosure::reveal(knobs, body), d.shutting))
-}
-
-pub(in crate::tools) fn open_card_job_output<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    cx: Ctx<'_>,
-    c: &Call<'_>,
-    d: Display,
-) -> El {
-    if let Some(h) = OPEN_CARD_HOOKS.get()
-        && h.host == TypeId::of::<S>()
-    {
-        return (h.job_output)(s, p, cx, c, d);
-    }
-    let stack = if output_len(c) > 0 {
-        unloaded_shell_body(p, None, None, None, d.open().then(|| hash_key(b'j', cx.session, c.id)))
-    } else {
-        col().key("bash-body").w_full()
-    };
-    console::console_shell(p, stack, ConsoleFold::Job(d), false)
 }
 
 pub(in crate::tools) fn open_card_console<S: TimelineHost>(
