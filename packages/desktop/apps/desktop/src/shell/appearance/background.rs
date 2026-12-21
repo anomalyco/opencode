@@ -349,6 +349,9 @@ enum RowHandoff {
     Settling { watch: RowWatch, since_frame: u64 },
     /// Post-unmount commit kept `origin_key`; checks one final frame for any deferred unmount.
     Checking { watch: RowWatch, since_frame: u64 },
+    /// Focus dropped while `tx.input_waiting()` was true; defers one frame so queued input can
+    /// drain and cancel before rescuing (never defers a second time).
+    Deferred { watch: RowWatch, since_frame: u64 },
 }
 
 impl RowHandoff {
@@ -359,7 +362,8 @@ impl RowHandoff {
             | RowHandoff::AwaitingPaletteReturn { watch, .. }
             | RowHandoff::Waiting(watch)
             | RowHandoff::Settling { watch, .. }
-            | RowHandoff::Checking { watch, .. } => Some(watch),
+            | RowHandoff::Checking { watch, .. }
+            | RowHandoff::Deferred { watch, .. } => Some(watch),
         }
     }
 
@@ -370,7 +374,8 @@ impl RowHandoff {
             RowHandoff::AwaitingPaletteCommit { .. }
             | RowHandoff::AwaitingPaletteReturn { .. }
             | RowHandoff::Settling { .. }
-            | RowHandoff::Checking { .. } => Some(i64::MIN),
+            | RowHandoff::Checking { .. }
+            | RowHandoff::Deferred { .. } => Some(i64::MIN),
         }
     }
 
@@ -402,15 +407,24 @@ fn step_row_handoff(
     still_running: impl Fn(&str, &str) -> bool,
 ) -> (Option<RowHandoff>, Option<RowFocus>) {
     let Some(watch) = state.watch() else { return (None, None) };
+    let dropped = focus_dropped(input.focused, &watch.session);
+    let frame = input.frame;
     if input.active != Some(watch.session.as_str())
-        || input.now_ms >= watch.deadline_ms
         || (watch.was_focus_visible && !input.focus_visible)
     {
         return (Some(RowHandoff::Idle), None);
     }
-    let dropped = focus_dropped(input.focused, &watch.session);
+    if input.now_ms >= watch.deadline_ms {
+        let rescue = matches!(
+            state,
+            RowHandoff::Settling { since_frame, .. }
+                | RowHandoff::Checking { since_frame, .. }
+                | RowHandoff::Deferred { since_frame, .. }
+                if dropped && frame != 0 && frame != *since_frame
+        );
+        return (Some(RowHandoff::Idle), rescue.then(|| watch.focus()));
+    }
     let on_origin = input.focused == Some(watch.origin_key.as_str());
-    let frame = input.frame;
     match state {
         RowHandoff::Idle => (None, None),
         RowHandoff::AwaitingPaletteCommit { since_frame, .. }
@@ -452,7 +466,7 @@ fn step_row_handoff(
             }
             if dropped {
                 if input.input_waiting {
-                    return (Some(RowHandoff::Settling { watch: watch.clone(), since_frame: frame }), None);
+                    return (Some(RowHandoff::Deferred { watch: watch.clone(), since_frame: frame }), None);
                 }
                 return (Some(RowHandoff::Idle), Some(watch.focus()));
             }
@@ -475,7 +489,7 @@ fn step_row_handoff(
             }
             if dropped {
                 if input.input_waiting {
-                    return (Some(RowHandoff::Checking { watch: watch.clone(), since_frame: frame }), None);
+                    return (Some(RowHandoff::Deferred { watch: watch.clone(), since_frame: frame }), None);
                 }
                 return (Some(RowHandoff::Idle), Some(watch.focus()));
             }
@@ -484,6 +498,23 @@ fn step_row_handoff(
                 && let Some(pruned) = watch.prune_running(&still_running)
             {
                 return (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None);
+            }
+            (Some(RowHandoff::Idle), None)
+        }
+        RowHandoff::Deferred { since_frame, .. } => {
+            if frame == 0 || frame == *since_frame {
+                return (None, None);
+            }
+            if dropped {
+                return (Some(RowHandoff::Idle), Some(watch.focus()));
+            }
+            if on_origin && input.in_timeline {
+                if let Some(pruned) = watch.prune_running(&still_running) {
+                    return (Some(RowHandoff::Settling { watch: pruned, since_frame: frame }), None);
+                }
+                if !watch.parts.is_empty() {
+                    return (Some(RowHandoff::Waiting(watch.clone())), None);
+                }
             }
             (Some(RowHandoff::Idle), None)
         }
