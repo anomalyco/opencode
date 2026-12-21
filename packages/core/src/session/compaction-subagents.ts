@@ -1,6 +1,7 @@
 export * as SessionCompactionSubagents from "./compaction-subagents.js"
 
 import { Automation } from "@opencode/schema/automation"
+import { CodeModeAgents } from "../codemode/agents.js"
 import { DateTime, Effect, Option, Schema } from "effect"
 import type { Job } from "../job.js"
 import { SessionBackground } from "./background.js"
@@ -44,10 +45,14 @@ export const collect = Effect.fnUntraced(function* (
       directChild(store, item.kind === "subagent" ? item.childSessionID : item.sessionID, sessionID),
     ),
   )
-  // An automation run's child reports to no one, so it is listed only while the parent continues it as a subagent.
+  // An automation run's child or a Code Mode agent() child reports to no one, so it is listed only while the parent continues it as a subagent.
   const delegated = new Set(outstanding.flatMap((item) => (item.kind === "subagent" ? [item.childSessionID] : [])))
   const entries = children
-    .filter((child) => !Automation.isRunSession(child.id) || delegated.has(child.id))
+    .filter(
+      (child) =>
+        (!Automation.isRunSession(child.id) && CodeModeAgents.sessionMarker(child.id, child.metadata) === undefined) ||
+        delegated.has(child.id),
+    )
     .map((child): Entry => {
       const title = child.title ? SubagentCompletion.truncate(SubagentCompletion.clean(child.title), MAX_TITLE_CHARS) : ""
       return {

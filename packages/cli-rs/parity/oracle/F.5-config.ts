@@ -10,6 +10,8 @@
 //   bun F.5-config.ts <ts-root> model <file>     stdin: [op]; the model.json repository
 //   bun F.5-config.ts <ts-root> storage <state> <channel>  stdin: [op]; TUI storage
 //   bun F.5-config.ts <ts-root> jsonl            stdin: {history, stash, frecency}; the three parsers
+//   bun F.5-config.ts <ts-root> flag             stdin: [{key, experimental, channel, overrides}]; the TUI's flagState,
+//                                                with OPENCODE_FLAGS set to overrides, as {enabled, source}
 //
 // A config op is {get: true} or {update: [[path, value | null]]}, where null deletes. Every command
 // prints one JSON array of results.
@@ -173,7 +175,6 @@ if (command === "model") {
         if (op.recent) return repository.addRecent(op.recent)
         if (op.favorite) return repository.setFavorite(op.favorite, op.enabled)
         if (op.variant) return repository.saveVariant(op.variant, op.value ?? undefined)
-        if (op.speed) return repository.saveSpeed(op.speed, op.value ?? undefined)
         return repository.load()
       }),
     )
@@ -200,6 +201,15 @@ if (command === "jsonl") {
   const { parsePromptStash } = await load("./prompt/stash.tsx", "packages/tui/src")
   const { parseFrecency } = await load("./prompt/frecency.tsx", "packages/tui/src")
   output.push(parsePromptHistory(input.history), parsePromptStash(input.stash), parseFrecency(input.frecency))
+}
+
+if (command === "flag") {
+  const { flagState } = await load("./config/flag.ts", "packages/tui/src")
+  for (const item of input) {
+    if (item.overrides === null) delete process.env.OPENCODE_FLAGS
+    else process.env.OPENCODE_FLAGS = item.overrides
+    output.push(flagState(item.key, item.experimental, item.channel))
+  }
 }
 
 console.log(JSON.stringify(output))

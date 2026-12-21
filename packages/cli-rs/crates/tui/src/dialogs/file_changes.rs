@@ -1,7 +1,7 @@
 //! Worktree changes and the actions available for them.
 
 use opencode_api::generated::{FileDiffInfoStatus, VcsFileStatus};
-use opencode_ui::dialog::{DIALOG_INSET, FooterAction, FooterProps, layout};
+use opencode_tui_ui::dialog::{DIALOG_INSET, FooterAction, FooterProps, layout};
 use unicode_width::UnicodeWidthStr;
 
 use crate::prelude::*;
@@ -119,7 +119,7 @@ fn count_text(file: &VcsFileStatus) -> String {
     added + &removed
 }
 
-fn file_row(app: &App, page: &opencode_ui::theme::Theme, file: &VcsFileStatus, name_width: i64) -> View {
+fn file_row(app: &App, page: &opencode_tui_ui::theme::Theme, file: &VcsFileStatus, name_width: i64) -> View {
     let path = crate::dialogs::open::truncate_file_path(&file.file, name_width);
     let mut counts = vec![" ".fg(Color::rgb(255, 255, 255))];
     if file.additions != 0 {

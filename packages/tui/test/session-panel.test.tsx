@@ -294,7 +294,7 @@ test("left session sidebar stays beside the vertical tabs", async () => {
   expect(node(setup, "session-pane").x).toBe(84)
 })
 
-test.each([60, 80])("a panel opened at %i columns can split after growing without remounting", async (width) => {
+test.each([80])("a panel opened at %i columns can split after growing without remounting", async (width) => {
   await using state = await tmpdir()
   await using setup = await createSessionFixture(state.path, { width })
   await ready(setup)

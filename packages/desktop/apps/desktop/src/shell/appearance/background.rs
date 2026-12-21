@@ -1,0 +1,311 @@
+//! Moving a run's blocking work to the background, as OpenCode Desktop does
+//! (`session/requests/steer-background.ts`, `requests/model.ts`, `timeline/message-timeline.tsx`).
+//!
+//! A steer moves the run's blocking shells and subagents to the background, so the agent reads
+//! it at its next step. The move follows admission: the steer already waits in the inbox when
+//! the moved work ends the step. It reads the blocking work once admitted, so work that started
+//! meanwhile moves too, and makes no call when nothing blocks. Nothing is claimed: the server
+//! moves each job once and ignores repeats. A steer's move drops its errors; ⌃B and the "Move
+//! to background" hint beside Working report theirs.
+
+#![forbid(unsafe_code)]
+
+use std::collections::HashSet;
+
+use rune::{El, KeyEvent, Tx, row, text};
+
+use opencode_kit::model::{Assistant, Part, ToolStatus};
+use opencode_ui::keymap::{Bind, overrides as keymap_overrides};
+use opencode_ui::palette::Pal;
+use opencode_ui::style::UI_MED;
+
+pub use super::adapter::{
+    background_admitted as admitted, background_blocking as blocking,
+    background_has_due_timer as has_due_timer, background_hint as hint,
+    background_hint_version as hint_version, background_key as key, background_poll as poll,
+};
+use super::host::AppearanceHost;
+
+/// The hint's accessible label: "Press ⌃B to move running work to the background".
+pub fn hint_label() -> String {
+    opencode_i18n::t!("session.background.moveInline", keybind = Bind::Background.label())
+}
+const HINT_H: f32 = 24.0;
+/// How long the latest blocking call runs before the hint shows, counted from when the call
+/// started, so a quick command never flashes it and one already running shows it at once.
+/// Official waits 300 (`message-timeline.tsx`'s `started + 300 - Date.now()`); here the hint
+/// fades in over [`FADE_IN`], and a call that ends between 300 and 1000 would flash it for a
+/// frame or two half drawn, so it waits 1000.
+const HINT_DELAY_MS: i64 = 1000;
+const HINT_WAKE: rune::WakeKey = rune::WakeKey::new(0x6267_5f68_696e_7473);
+/// The hint's fade in and out, in seconds.
+const FADE_IN: f32 = 0.18;
+const FADE_OUT_MS: i64 = 140;
+const FADE_OUT: f32 = FADE_OUT_MS as f32 / 1000.0;
+
+pub struct Background {
+    /// Steers sent while their session worked, by session and inbox id, until the server admits
+    /// them.
+    awaiting: HashSet<(String, String)>,
+    /// The sessions the fixture's server moved work for, in order (`served.rs`).
+    pub fixture_moves: Vec<String>,
+    hint: Hint,
+    /// The hint's opacity: 1 while [`Hint::Shown`]. Its own track eases it, as the call that
+    /// shows or hides it lands in a commit no input caused, which mounts and unmounts at once.
+    opacity: rune::Live<f32>,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self { awaiting: HashSet::default(), fixture_moves: Vec::new(), hint: Hint::default(), opacity: rune::Live::new(0.0) }
+    }
+}
+
+/// Whether the hint shows for the open session's latest blocking call, as Desktop's
+/// `settledBlockingPartID` (`message-timeline.tsx`): it waits for the call to have run
+/// [`HINT_DELAY_MS`], then shows until another call is the latest or none blocks. It is
+/// mounted, unseen, while it waits, so it fades in, and stays mounted while it fades out.
+#[derive(Clone, Default, PartialEq)]
+enum Hint {
+    #[default]
+    Hidden,
+    Waiting { call: Call, until: i64 },
+    Shown(Call),
+    Fading { call: Call, until: i64 },
+}
+
+#[derive(Clone, PartialEq)]
+struct Call {
+    session: String,
+    turn: String,
+    part: String,
+}
+
+impl Hint {
+    fn call(&self) -> Option<&Call> {
+        match self {
+            Hint::Hidden => None,
+            Hint::Waiting { call, .. } | Hint::Shown(call) | Hint::Fading { call, .. } => Some(call),
+        }
+    }
+    fn deadline(&self) -> Option<i64> {
+        match self {
+            Hint::Waiting { until, .. } | Hint::Fading { until, .. } => Some(*until),
+            _ => None,
+        }
+    }
+    fn opacity(&self) -> f32 {
+        if matches!(self, Hint::Shown(_)) { 1.0 } else { 0.0 }
+    }
+}
+
+struct Blocking<'a> {
+    turn: &'a str,
+    part: &'a str,
+    started: Option<i64>,
+}
+
+#[derive(Default)]
+struct HintEffects {
+    changed: bool,
+    wake_ms: Option<i64>,
+    /// Snap when ownership changes; the next turn never inherits a partial fade.
+    opacity: Option<(f32, bool)>,
+}
+
+fn step(state: &Hint, active: Option<&str>, latest: Option<Blocking<'_>>, now: i64) -> (Option<Hint>, HintEffects) {
+    let same_session = state.call().filter(|c| Some(c.session.as_str()) == active);
+    // Let the previous call finish fading even when its replacement is in this turn.
+    let leaving = same_session.is_some_and(|c| latest.as_ref().is_none_or(|b| b.turn != c.turn || b.part != c.part));
+    let next = match (state, active.zip(latest)) {
+        (Hint::Hidden, None) => return (None, HintEffects::default()),
+        (Hint::Shown(call), _) if leaving => Hint::Fading { call: call.clone(), until: now + FADE_OUT_MS },
+        (Hint::Fading { until, .. }, _) if leaving && now < *until => {
+            return (None, HintEffects { wake_ms: Some(until - now), ..HintEffects::default() });
+        }
+        (_, None) => Hint::Hidden,
+        (_, Some(_)) if same_session.is_some() && !leaving && !matches!(state, Hint::Fading { .. }) =>
+        {
+            let Hint::Waiting { call, until } = state else { return (None, HintEffects::default()) };
+            if now < *until {
+                return (None, HintEffects { wake_ms: Some(until - now), ..HintEffects::default() });
+            }
+            Hint::Shown(call.clone())
+        }
+        (_, Some((session, b))) => {
+            let until = b.started.unwrap_or(now) + HINT_DELAY_MS;
+            let call = Call { session: session.to_owned(), turn: b.turn.to_owned(), part: b.part.to_owned() };
+            if now < until { Hint::Waiting { call, until } } else { Hint::Shown(call) }
+        }
+    };
+    let wake_ms = next.deadline().map(|at| at - now);
+    fn owner(c: &Call) -> (&str, &str) { (&c.session, &c.turn) }
+    let snap = next.call().map(owner) != state.call().map(owner);
+    let opacity = (snap || next.opacity() != state.opacity()).then_some((next.opacity(), snap));
+    let changed = next != *state;
+    (changed.then_some(next), HintEffects { changed, wake_ms, opacity })
+}
+
+pub(super) fn has_due_timer_host(host: &dyn AppearanceHost, now_ms: i64) -> bool {
+    host.background_untracked().hint.deadline().is_some_and(|at| at <= now_ms)
+}
+
+/// After the frame's events: moves the hint's machine on for the open session. True when the
+/// hint's visibility changed.
+pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
+    let active = host.active_session_route();
+    let latest = active.and_then(|id| last_blocking(host, id));
+    let previous = &host.background_untracked().hint;
+    let (next, fx) = step(previous, active, latest, host.now_ms());
+    if let Some(ms) = fx.wake_ms {
+        tx.wake_after_key(HINT_WAKE, std::time::Duration::from_millis(ms.max(0) as u64));
+    } else if previous.deadline().is_some() {
+        tx.cancel_wake(HINT_WAKE);
+    }
+    if let Some((to, other)) = fx.opacity {
+        let opacity = &host.background().opacity;
+        let _ = if other || host.reduced_motion() { opacity.snap(to) } else { opacity.set(to) };
+    }
+    if let Some(hint) = next {
+        host.background_mut().hint = hint;
+    }
+    fx.changed
+}
+
+/// The session's blocking work: the running shell calls and backgroundable Code Mode scripts
+/// (`metadata.background == true`) of its latest unfinished reply, by part id
+/// (`requests/background.ts`'s `blocking`, anomalyco/opencode#63391, #64790). Subagents always
+/// run in the background, and a subagent's own session has no blocking moves.
+pub(super) fn blocking_host(host: &dyn AppearanceHost, session: &str) -> Vec<String> {
+    let Some((_, reply)) = blocking_step(host, session) else { return Vec::new() };
+    reply.parts.iter().filter_map(blocking_part).map(|(id, _)| id.to_owned()).collect()
+}
+
+fn blocking_step<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<(&'a str, &'a Assistant)> {
+    if !host.is_root_session(session) || !host.session_executing(session) {
+        return None;
+    }
+    let t = host.transcript_untracked(session)?;
+    let revert = host.session_revert(session);
+    session_view::run_state::current_step(t, revert).filter(|(_, a)| a.retry().is_none())
+}
+
+fn blocking_part(p: &Part) -> Option<(&str, Option<i64>)> {
+    let Part::Tool(t) = p else { return None };
+    (t.status == ToolStatus::Running
+        && (t.name == "shell" || (t.name == "execute" && t.payload.summary().meta_background == Some(true))))
+        .then(|| (&*t.id, t.payload.summary().ran()))
+}
+
+fn last_blocking<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<Blocking<'a>> {
+    let (turn, reply) = blocking_step(host, session)?;
+    let (part, started) = reply.parts.iter().rev().find_map(blocking_part)?;
+    Some(Blocking { turn, part, started })
+}
+
+/// Steer `id` went to `session` while it worked: once the server admits it, it moves the
+/// blocking work. The fixture admits at once.
+pub(super) fn steered_host(host: &mut dyn AppearanceHost, session: &str, id: &str) {
+    if host.is_fixture() {
+        move_blocking(host, session, true);
+    } else {
+        host.background_mut().awaiting.insert((session.to_owned(), id.to_owned()));
+    }
+}
+
+pub(super) fn steer_reverted_host(host: &mut dyn AppearanceHost, session: &str, id: &str) {
+    host.background_mut().awaiting.remove(&(session.to_owned(), id.to_owned()));
+}
+
+/// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
+pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
+    let Some(id) = host.active_session_route().map(str::to_owned) else { return false };
+    if !move_blocking(host, &id, false) { return false; }
+    tx.instant();
+    true
+}
+
+fn move_blocking(host: &mut dyn AppearanceHost, session: &str, quiet: bool) -> bool {
+    let parts = blocking_host(host, session);
+    if parts.is_empty() { return false; }
+    if host.is_fixture() {
+        host.dispatch_background_fixture(session, &parts);
+        true
+    } else {
+        host.dispatch_background_live(session.to_owned(), quiet)
+    }
+}
+
+/// `session.inbox.*`: the server admitted a steer this app sent (`enqueued`, or a queued prompt
+/// turned into a steer), so its move runs now.
+pub(super) fn admitted_host(host: &mut dyn AppearanceHost, ty: &str, data: &serde_json::Value, sid: &str) {
+    let Some(id) = data["inboxID"].as_str() else { return };
+    let key = (sid.to_owned(), id.to_owned());
+    match ty {
+        "session.inbox.enqueued" | "session.inbox.delivery.changed" if data["delivery"].as_str() != Some("queue") && data["item"]["delivery"].as_str() != Some("queue") => {
+            if host.background_mut().awaiting.remove(&key) {
+                move_blocking(host, sid, true);
+            }
+        }
+        "session.inbox.delivered" | "session.inbox.cancelled" => {
+            host.background_mut().awaiting.remove(&key);
+        }
+        _ => {}
+    }
+}
+
+/// ⌃B, Desktop's `session.background` keybind, while the open session has blocking work. With
+/// none it passes on, so a text field's ⌃B still moves the caret back.
+pub(super) fn key_host(host: &mut dyn AppearanceHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    Bind::Background.matches_tx(ev, tx) && move_to_background_host(host, tx)
+}
+
+/// Poll owns the turn throughout the fade, including after the step disappears.
+fn hint_mounted<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<&'a str> {
+    let call = host.background().hint.call()?;
+    (call.session == session).then_some(call.turn.as_str())
+}
+
+pub(super) fn hint_version_host<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<(&'a str, u64)> {
+    use std::hash::{Hash, Hasher};
+    let turn = hint_mounted(host, session)?;
+    let mut h = std::hash::DefaultHasher::new();
+    (matches!(host.background().hint, Hint::Shown(_)), keymap_overrides::version()).hash(&mut h);
+    Some((turn, h.finish().max(1)))
+}
+
+fn hint_shell(host: &dyn AppearanceHost, p: &Pal, session: &str, turn: &str) -> Option<(El, bool)> {
+    let bg = host.background();
+    if hint_mounted(host, session)? != turn { return None; }
+    let el = row()
+        .key("background-hint")
+        .role("button")
+        .label(hint_label())
+        .h(HINT_H)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .radius(4.0)
+        .hover(p.hover)
+        .press(p.pressed)
+        .live_opacity(bg.opacity.smooth_with(rune::Curve::tween(FADE_IN, rune::Easing::EASE_OUT)).rest_with(rune::Curve::tween(FADE_OUT, rune::Easing::EASE_IN)));
+    Some((el, matches!(bg.hint, Hint::Shown(_))))
+}
+
+fn hint_finish(el: El, p: &Pal, shown: bool) -> El {
+    let hint = el
+        .child(text(opencode_i18n::t!("session.background.moveRunning")).font(UI_MED).color(p.faint))
+        .child(opencode_ui::keycap::chord(p, Bind::Background.keycaps(), opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row));
+    if shown { hint } else { hint.inert().a11y_hidden() }
+}
+
+pub(super) fn hint_host<H: AppearanceHost + 'static>(host: &H, p: &Pal, session: &str, turn: &str) -> Option<El> {
+    let (el, shown) = hint_shell(host, p, session, turn)?;
+    Some(hint_finish(
+        el.on_press(|s: &mut H, tx: &mut Tx| {
+            move_to_background_host(s, tx);
+        }),
+        p,
+        shown,
+    ))
+}

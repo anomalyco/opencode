@@ -1,9 +1,9 @@
 //! Discovers plugin targets and reconciles them with the registry. A failed rebuild leaves the running plugin
 //! active. Project plugins require approval before loading.
 
-// A build with no carrier of external plugins (no `ts` or `luau`) lists every target as skipped: what loads
-// one goes unused.
-#![cfg_attr(not(any(feature = "ts", feature = "luau")), allow(dead_code, unused_imports, unused_variables))]
+// A build with no carrier of external plugins (no `ts` or `script`) lists every target as skipped: what loads one
+// goes unused.
+#![cfg_attr(not(any(feature = "ts", feature = "script")), allow(dead_code, unused_imports, unused_variables))]
 
 pub mod approval;
 pub mod npm;
@@ -12,6 +12,7 @@ pub(crate) mod requests;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+#[cfg(script)]
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -26,7 +27,7 @@ pub fn entry_file() -> String {
     format!("plugin.{}", std::env::consts::DLL_EXTENSION)
 }
 
-/// A `plugins` entry of `cli.json` that names no built-in: a TypeScript package or path, or a Luau plugin directory.
+/// A `plugins` entry of `cli.json` that names no built-in: a TypeScript package or path, or a script plugin directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Configured {
     pub target: String,
@@ -75,10 +76,10 @@ pub enum Found {
     /// A TypeScript plugin's directory, whose full hash can take seconds with a large `node_modules`: the caller runs
     /// [`Found::identify`] off the UI thread.
     Tree(PathBuf),
-    /// A Luau plugin's directory, hashed as a TypeScript plugin's tree and approved as a Luau plugin
-    /// ([`crate::luau::artifact`]); also identified off the UI thread.
-    #[cfg(luau)]
-    Luau(PathBuf),
+    /// A script plugin's directory, hashed as a TypeScript plugin's tree and approved as a script plugin
+    /// ([`crate::script::artifact`]); also identified off the UI thread.
+    #[cfg(script)]
+    Script(PathBuf),
 }
 
 impl Found {
@@ -87,8 +88,8 @@ impl Found {
         match self {
             Self::Refused(error) => Err(error),
             Self::Tree(dir) => Artifact::tree(&dir),
-            #[cfg(luau)]
-            Self::Luau(dir) => Artifact::tree(&dir).map(crate::luau::artifact),
+            #[cfg(script)]
+            Self::Script(dir) => Artifact::tree(&dir).map(crate::script::artifact),
         }
     }
 
@@ -97,8 +98,8 @@ impl Found {
         match self {
             Self::Refused(_) => false,
             Self::Tree(_) => true,
-            #[cfg(luau)]
-            Self::Luau(_) => true,
+            #[cfg(script)]
+            Self::Script(_) => true,
         }
     }
 }
@@ -144,13 +145,12 @@ pub struct Loader {
     /// Cache the resolved entry while the spec remains configured. Installing a newer generation must not move a
     /// running plugin.
     packages: RefCell<HashMap<String, npm::Package>>,
-    /// A directory with a `plugin.toml` and no native build runs as a Luau plugin ([`crate::luau`]), its files walked,
-    /// hashed and staged on threads of their own, as a TypeScript plugin's are.
-    #[cfg(luau)]
-    luau: Option<crate::pipe::tree::Trees>,
-    /// A Luau plugin's sources, read and compiled on threads of their own.
-    #[cfg(luau)]
-    luau_builds: Option<crate::luau::Builds>,
+    /// A directory with a `plugin.toml` whose entry is `.js` runs as a script plugin ([`crate::script`]).
+    #[cfg(script)]
+    script: Option<crate::pipe::tree::Trees>,
+    /// A script plugin's sources, read and compiled on threads of their own.
+    #[cfg(script)]
+    script_builds: Option<crate::script::Builds>,
     /// Lists every target as skipped and loads none ([`Loader::without_plugins`]).
     off: bool,
 }
@@ -207,10 +207,10 @@ impl Loader {
             npm: None,
             server: RefCell::default(),
             packages: RefCell::default(),
-            #[cfg(luau)]
-            luau: None,
-            #[cfg(luau)]
-            luau_builds: None,
+            #[cfg(script)]
+            script: None,
+            #[cfg(script)]
+            script_builds: None,
             off: false,
         }
     }
@@ -221,44 +221,44 @@ impl Loader {
         Self { off: true, ..self }
     }
 
-    /// Runs the directories with a `plugin.toml` and no native build as Luau plugins. `walked` runs on a walk's thread
-    /// when a walk of a plugin's files found something new, a copy of approved files ended, or a build was compiled:
-    /// the host reconciles.
-    #[cfg(luau)]
-    pub fn with_luau(self, walked: impl Fn() + Send + Sync + 'static) -> Self {
+    /// Runs the directories with a `plugin.toml` targeting script (`.js`) and no native build as script plugins.
+    #[cfg(script)]
+    pub fn with_script(self, walked: impl Fn() + Send + Sync + 'static) -> Self {
         let walked: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(walked);
         let wake = walked.clone();
         Self {
-            luau: Some(crate::pipe::tree::Trees::new(move || wake())),
-            luau_builds: Some(crate::luau::Builds::new(walked)),
+            script: Some(crate::pipe::tree::Trees::new(move || wake())),
+            script_builds: Some(crate::script::Builds::new(walked)),
             ..self
         }
     }
 
-    /// Whether `target` runs as a Luau plugin: it is a directory with a `plugin.toml` and no native build.
-    #[cfg(luau)]
-    fn luau_target(&self, target: &Target) -> bool {
-        self.luau.is_some()
+    /// Whether `target` runs as a script plugin: a directory with a `plugin.toml` targeting script and no native build.
+    #[cfg(script)]
+    fn script_target(&self, target: &Target) -> bool {
+        self.script.is_some()
             && target.library().is_none()
-            && target.local.as_deref().is_some_and(|dir| dir.is_dir() && crate::luau::is_plugin(dir))
+            && target
+                .local
+                .as_deref()
+                .is_some_and(|dir| dir.is_dir() && crate::source::carrier(dir) == Some(crate::source::Carrier::Script))
     }
 
-    /// Whether a walk, a copy or a compilation of a Luau plugin's files runs. For a test that reconciles until the
-    /// loader settles; the host reconciles on each walk's wake instead ([`Loader::with_luau`]).
-    #[cfg(luau)]
-    pub fn luau_walking(&self) -> bool {
-        self.luau.as_ref().is_some_and(crate::pipe::tree::Trees::walking)
-            || self.luau_builds.as_ref().is_some_and(crate::luau::Builds::running)
+    /// Whether a walk, a copy or a compilation of a script plugin's files runs.
+    #[cfg(script)]
+    pub fn script_walking(&self) -> bool {
+        self.script.as_ref().is_some_and(crate::pipe::tree::Trees::walking)
+            || self.script_builds.as_ref().is_some_and(crate::script::Builds::running)
     }
 
-    /// Whether a compiled Luau build waits for the next reconcile; for tests, as [`Loader::luau_walking`].
-    #[cfg(luau)]
-    pub fn luau_ready(&self) -> bool {
-        self.luau_builds.as_ref().is_some_and(crate::luau::Builds::ready)
+    /// Whether a compiled script build waits for the next reconcile.
+    #[cfg(script)]
+    pub fn script_ready(&self) -> bool {
+        self.script_builds.as_ref().is_some_and(crate::script::Builds::ready)
     }
 
-    #[cfg(not(luau))]
-    fn luau_target(&self, _: &Target) -> bool {
+    #[cfg(not(script))]
+    fn script_target(&self, _: &Target) -> bool {
         false
     }
 
@@ -366,7 +366,7 @@ impl Loader {
         self.js()
             && target.library().is_none()
             && target.local.as_ref().is_some_and(|dir| dir.is_dir())
-            && !self.luau_target(target)
+            && !self.script_target(target)
     }
 
     /// Keeps the decisions on project plugins in `approvals` rather than in memory.
@@ -502,8 +502,8 @@ impl Loader {
                 continue;
             }
             // A TypeScript plugin's modules may sit in its subdirectories, whose saves reload it too; its dependencies
-            // change by an install, which touches the directory itself. So may a Luau plugin's.
-            if (self.scripted(&target) || self.luau_target(&target))
+            // change by an install, which touches the directory itself. So may a script plugin's.
+            if (self.scripted(&target) || self.script_target(&target))
                 && let Some(local) = &target.local
             {
                 let mut found = Vec::new();
@@ -535,7 +535,7 @@ impl Loader {
             .filter(|target| {
                 !targets.iter().any(|known| {
                     known.target == **target
-                        && (known.library().is_some() || self.scripted(known) || self.luau_target(known))
+                        && (known.library().is_some() || self.scripted(known) || self.script_target(known))
                 })
             })
             .cloned()
@@ -560,9 +560,9 @@ impl Loader {
             changed = true;
         }
         self.listed.replace(targets.iter().map(|target| target.target.clone()).collect());
-        #[cfg(luau)]
-        if let Some(builds) = &self.luau_builds {
-            builds.retain(|name| targets.iter().any(|known| known.target == name && self.luau_target(known)));
+        #[cfg(script)]
+        if let Some(builds) = &self.script_builds {
+            builds.retain(|name| targets.iter().any(|known| known.target == name && self.script_target(known)));
         }
         self.packages.borrow_mut().retain(|spec, _| targets.iter().any(|known| known.target == *spec));
         for target in &targets {
@@ -617,15 +617,23 @@ impl Loader {
         if self.off {
             return skip(crate::SKIPPED_NO_PLUGINS);
         }
-        #[cfg(luau)]
-        if self.luau_target(target)
+        if target.library().is_none()
             && let Some(dir) = &target.local
+            && let Some(carrier) = crate::source::carrier(dir)
         {
-            return self.luau(host, registry, target, dir, &listed);
-        }
-        #[cfg(not(luau))]
-        if target.library().is_none() && target.local.as_deref().is_some_and(|dir| dir.join("plugin.toml").is_file()) {
-            return skip(crate::SKIPPED_NO_LUAU);
+            match carrier {
+                crate::source::Carrier::Luau => return skip(crate::SKIPPED_NO_LUAU),
+                crate::source::Carrier::Script => {
+                    #[cfg(script)]
+                    if self.script.is_some() {
+                        return self.script_plugin(host, registry, target, dir, &listed);
+                    }
+                    #[cfg(script)]
+                    return skip(crate::SKIPPED_SCRIPT_OFF);
+                    #[cfg(not(script))]
+                    return skip(crate::SKIPPED_NO_SCRIPT);
+                }
+            }
         }
         #[cfg(feature = "ts")]
         if self.scripted(target)
@@ -793,13 +801,12 @@ impl Loader {
         }
     }
 
-    /// Brings the Luau plugin of `target`, the directory `dir`, in line with its files: loaded when new or changed,
-    /// in process ([`crate::luau`]). A running build keeps running while the next fails to compile or set up. A walk on a
-    /// thread of its own finds a plugin's files changed, and another thread reads and compiles them; until the first
-    /// build is compiled the plugin is starting. A project's plugin runs only once the user approved its directory as a Luau plugin
-    /// ([`crate::luau::artifact`]), from the staged copy of the approved bytes, made off the UI thread too.
-    #[cfg(luau)]
-    fn luau(
+    /// Brings the script plugin of `target`, the directory `dir`, in line with its files: loaded when new or changed,
+    /// in process ([`crate::script`]). A running build keeps running while the next fails to compile or set up. A
+    /// project's plugin runs only once the user approved its directory as a script plugin ([`crate::script::artifact`]),
+    /// from the staged copy of the approved bytes.
+    #[cfg(script)]
+    fn script_plugin(
         &self,
         host: &Rc<dyn Host>,
         registry: &Registry,
@@ -808,18 +815,18 @@ impl Loader {
         listed: &Option<Status>,
     ) -> bool {
         let name = target.target.as_str();
-        let (Some(trees), Some(builds)) = (&self.luau, &self.luau_builds) else { return false };
-        let walking = || !registry.loaded(name) && luau_starting(registry, name, listed);
+        let (Some(trees), Some(builds)) = (&self.script, &self.script_builds) else { return false };
+        let walking = || !registry.loaded(name) && script_starting(registry, name, listed);
         let (from, build) = match target.project {
             true => {
                 let Some(tree) = trees.artifact(dir) else { return walking() };
-                let artifact = match self.approved(host, registry, name, tree.map(crate::luau::artifact)) {
+                let artifact = match self.approved(host, registry, name, tree.map(crate::script::artifact)) {
                     Ok(artifact) => artifact,
                     Err(changed) => return changed,
                 };
                 let mut hasher = DefaultHasher::new();
                 hasher.write(artifact.sha256.as_bytes());
-                let tree = crate::luau::tree_of(&artifact);
+                let tree = crate::script::tree_of(&artifact);
                 match self.approvals.staging().map(|root| trees.staged(&tree, &root)) {
                     Ok(None) => return walking(),
                     Ok(Some(Ok(staged))) => (staged, hasher.finish()),
@@ -844,14 +851,13 @@ impl Loader {
         if self.seen.borrow().get(name).is_some_and(|seen| seen.digest == digest) {
             return false;
         }
-        // A project's plugin loads from a staged copy named by its hash; a global one's key is its walk's light hash.
         let built = match builds.built(name, &from, build, !target.project) {
             None => return walking(),
             Some(Ok(built)) => built,
             Some(Err(error)) => return self.fail(&**host, registry, listed, name, digest, error),
         };
         self.waiting.borrow_mut().remove(name);
-        let loaded = built.define(target.options.as_deref(), crate::luau::MEMORY).and_then(|loaded| {
+        let loaded = built.define(target.options.as_deref(), crate::script::MEMORY).and_then(|loaded| {
             if !registry.id_taken(&loaded.0.id, name) {
                 return Ok(loaded);
             }
@@ -860,7 +866,7 @@ impl Loader {
         });
         match loaded {
             Ok((definition, error)) => {
-                log::info!("plugin {} loaded as Luau from {}", definition.id, from.display());
+                log::info!("plugin {} loaded as script from {}", definition.id, from.display());
                 self.register(host, registry, listed, name, definition, error, digest)
             }
             Err(error) => self.fail(&**host, registry, listed, name, digest, error),
@@ -934,12 +940,12 @@ impl Loader {
     }
 
     /// The build `target` holds on the disk now, as a reconcile reads it, for [`Loader::decide`]: its TypeScript or
-    /// Luau tree to hash ([`Found::identify`]). `None` when it is no target.
+    /// script tree to hash ([`Found::identify`]). `None` when it is no target.
     pub fn found(&self, target: &str) -> Option<Found> {
         let known = self.targets().into_iter().find(|known| known.target == target)?;
-        #[cfg(luau)]
-        if let (true, Some(dir)) = (self.luau_target(&known), &known.local) {
-            return Some(Found::Luau(dir.clone()));
+        #[cfg(script)]
+        if let (true, Some(dir)) = (self.script_target(&known), &known.local) {
+            return Some(Found::Script(dir.clone()));
         }
         if let (true, Some(dir)) = (self.scripted(&known), &known.local) {
             return Some(Found::Tree(dir.clone()));
@@ -1020,10 +1026,10 @@ pub fn project_root(cwd: &Path) -> PathBuf {
     cwd.ancestors().find(|dir| dir.join(".git").exists() || dir.join(".hg").exists()).unwrap_or(cwd).to_path_buf()
 }
 
-/// Lists the Luau plugin `name` as starting while its files are walked: whether the manager's list changed.
-#[cfg(luau)]
-fn luau_starting(registry: &Registry, name: &str, listed: &Option<Status>) -> bool {
-    let status = Status::Skipped(crate::luau::STARTING.to_owned());
+/// Lists the script plugin `name` as starting while its files are walked: whether the manager's list changed.
+#[cfg(script)]
+fn script_starting(registry: &Registry, name: &str, listed: &Option<Status>) -> bool {
+    let status = Status::Skipped(crate::script::STARTING.to_owned());
     let changed = listed.as_ref() != Some(&status);
     registry.set_unloaded(name, Some(status));
     changed

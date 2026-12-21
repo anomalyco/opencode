@@ -188,6 +188,19 @@ describe("internal notifications TUI plugin", () => {
     } as OpenCodeEvent)
     expect(harness.toasts).toHaveLength(2)
     expect(harness.notifications).toHaveLength(2)
+
+    harness.emit(executionStarted("go-access"))
+    harness.emit({
+      id: "go-access-failed",
+      created: 0,
+      type: "session.execution.failed",
+      data: {
+        sessionID: "session",
+        error: { type: "provider.go-access", message: "OpenCode Go has ended." },
+      },
+    } as OpenCodeEvent)
+    expect(harness.toasts).toHaveLength(2)
+    expect(harness.notifications).toHaveLength(2)
   })
 
   test.each<Route>([{ type: "home" }, { type: "session", sessionID: "other" }])(

@@ -96,6 +96,34 @@ describe("SharedCache", () => {
     }),
   )
 
+  it.effect("keeps the last good value only for the failures the caller keeps", () =>
+    Effect.gen(function* () {
+      const cache = yield* SharedCache.Service
+      const remote = { results: [] as string[] }
+      const get = (force?: boolean) =>
+        cache.get({
+          key: "models",
+          force,
+          keep: (error: string) => error !== "revoked",
+          load: Effect.suspend(() => {
+            const result = remote.results.shift() ?? ""
+            return result.startsWith("list") ? Effect.succeed(result) : Effect.fail(result)
+          }),
+        })
+
+      remote.results = ["list", "offline"]
+      expect(yield* get()).toBe("list")
+      expect(yield* get(true)).toBe("list")
+      remote.results = ["revoked"]
+      expect(yield* Effect.flip(get(true))).toBe("revoked")
+      yield* TestClock.adjust("9 minutes")
+      expect(yield* Effect.flip(get())).toBe("revoked")
+      remote.results = ["list2", "offline"]
+      expect(yield* get(true)).toBe("list2")
+      expect(yield* get(true)).toBe("list2")
+    }),
+  )
+
   it.effect("never keeps interrupts or defects, and an interrupted caller leaves the load to the others", () =>
     Effect.gen(function* () {
       const cache = yield* SharedCache.Service
@@ -124,6 +152,27 @@ describe("SharedCache", () => {
       expect(Exit.hasInterrupts(yield* Effect.exit(get(Effect.interrupt)))).toBe(true)
       expect(yield* get(Effect.succeed(3))).toBe(3)
       expect(loads.count).toBe(4)
+    }),
+  )
+
+  it.effect("serves a slow load's result for a whole interval after delivering it", () =>
+    Effect.gen(function* () {
+      const cache = yield* SharedCache.Service
+      const loads = { count: 0 }
+      const load = Effect.suspend(() => {
+        loads.count++
+        return loads.count === 1 ? Effect.sleep("6 minutes").pipe(Effect.as("v1")) : Effect.succeed("v2")
+      })
+
+      const first = yield* cache.get({ key: "slow", load }).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("6 minutes")))
+      // The slow load finished at t=6m; the value is delivered now.
+      expect(yield* Fiber.join(first)).toBe("v1")
+
+      // Fresh for the interval measured from delivery: t=11m is still within 10m of t=6m.
+      yield* TestClock.adjust("5 minutes")
+      expect(yield* cache.get({ key: "slow", load })).toBe("v1")
+      expect(loads.count).toBe(1)
     }),
   )
 

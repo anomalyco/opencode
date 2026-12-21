@@ -4,14 +4,17 @@ use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageAssistantToolState, ToolContent,
 };
 use opencode_plugin::claim;
-use opencode_ui::motion::Spinner;
-use opencode_ui::tool_info::{ToolInput, ToolKind, tool_display_content, tool_display_metadata};
-use serde_json::Map;
+use opencode_tui_ui::motion::Spinner;
+use std::borrow::Cow;
+
+use indexmap::IndexMap;
+use opencode_tui_ui::tool_info::{ToolInput, ToolKind, tool_display_content, tool_metadata};
 use unicode_width::UnicodeWidthStr;
 
 use super::{edit, execute, generic, inline, patch, question, read, shell, subagent, todo, write};
 use crate::dialogs::open::truncate_file_path;
 use crate::prelude::*;
+use crate::routes::session::grouping;
 use crate::routes::session::messages::images::{Images, tool_images};
 use crate::routes::session::messages::list::{Context, RowEvent, Switch};
 use crate::routes::session::permission;
@@ -107,7 +110,7 @@ impl Tool {
 
     pub fn update(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantTool) {
         if self.claimed(cx, message, part) {
-            self.images.update(cx, tool_images(part));
+            self.update_images(cx, message, part);
             return;
         }
         // `toolDisplay`: every tool without a view of its own shares the generic one.
@@ -139,8 +142,18 @@ impl Tool {
             self.body.add(body.root());
             *view = Some((display, body));
         }
-        view.as_ref().expect("tool view").1.update(cx, &Props::new(cx, part));
-        self.images.update(cx, tool_images(part));
+        view.as_ref().expect("tool view").1.update(cx, &Props::new(cx, message, part));
+        drop(view);
+        self.update_images(cx, message, part);
+    }
+
+    /// `ToolImages`: the call's images, or with rich media its images and videos as tiles.
+    fn update_images(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantTool) {
+        if cx.rich_media {
+            self.images.update_media(cx, crate::media::model::tool_media(&message.id.0, part));
+        } else {
+            self.images.update(cx, tool_images(part));
+        }
     }
 
     /// Shows the call with the plugin that claims its tool, while the claim accepts it; false when the view must.
@@ -186,39 +199,52 @@ impl Tool {
     }
 }
 
-/// `ToolProps`: what every view reads from the call.
+/// `ToolProps`: what every view reads from the call, borrowed from the store: a message's every change updates each
+/// of its rows, and most of them show none of the output.
 pub struct Props<'a> {
+    /// The ID of the call's message.
+    pub message: &'a str,
     pub part: &'a SessionMessageAssistantTool,
     /// The input, or empty while it streams as text.
     pub input: ToolInput<'a>,
-    pub metadata: Map<String, Value>,
-    /// The text of the content items, `None` while the input streams.
-    pub output: Option<String>,
+    pub metadata: Cow<'a, IndexMap<String, Value>>,
+    /// The content items, `None` while the input streams. Joined only when asked: most updates change none of them.
+    content: Option<Cow<'a, [ToolContent]>>,
     /// The session's first permission request waits on this call (`useToolPermission`).
     pub permission: bool,
 }
 
 impl<'a> Props<'a> {
-    fn new(cx: &Context<'_>, part: &'a SessionMessageAssistantTool) -> Self {
+    fn new(cx: &Context<'_>, message: &'a SessionMessageAssistant, part: &'a SessionMessageAssistantTool) -> Self {
         let streaming = matches!(part.state, SessionMessageAssistantToolState::Streaming(_));
-        let output = (!streaming).then(|| {
-            tool_display_content(&part.state)
-                .iter()
-                .filter_map(|content| match content {
-                    ToolContent::Text(text) => Some(text.text.clone()),
-                    ToolContent::File(file) => Some(file.name.clone().flatten().unwrap_or_else(|| file.uri.clone())),
-                    ToolContent::Unknown(_) => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
         Self {
+            message: message.id.as_str(),
             part,
             input: ToolInput::of(&part.state),
-            metadata: tool_display_metadata(&part.state),
-            output,
+            metadata: tool_metadata(&part.state),
+            content: (!streaming).then(|| tool_display_content(&part.state)),
             permission: permission::tool_pending(cx.tui, cx.state, cx.session, &part.id),
         }
+    }
+
+    /// The text of the content items, one per line: a file by its name, else its URI. A single item is borrowed.
+    pub fn output(&self) -> Option<Cow<'_, str>> {
+        let texts: Vec<&str> = texts(self.content.as_deref()?).collect();
+        Some(match texts.as_slice() {
+            [text] => Cow::Borrowed(text),
+            texts => Cow::Owned(texts.join("\n")),
+        })
+    }
+
+    /// Whether [`Self::output`] is `shown`, compared item by item without joining them.
+    pub fn output_is(&self, shown: Option<&str>) -> bool {
+        let (Some(content), Some(mut rest)) = (self.content.as_deref(), shown) else {
+            return self.content.is_none() && shown.is_none();
+        };
+        texts(content).enumerate().all(|(index, text)| {
+            let next = if index == 0 { Some(rest) } else { rest.strip_prefix('\n') };
+            next.and_then(|next| next.strip_prefix(text)).inspect(|next| rest = next).is_some()
+        }) && rest.is_empty()
     }
 
     pub fn status(&self) -> Status {
@@ -240,6 +266,14 @@ impl<'a> Props<'a> {
     }
 }
 
+fn texts(content: &[ToolContent]) -> impl Iterator<Item = &str> {
+    content.iter().filter_map(|content| match content {
+        ToolContent::Text(text) => Some(text.text.as_str()),
+        ToolContent::File(file) => Some(file.name.as_ref().and_then(Option::as_deref).unwrap_or(&file.uri)),
+        ToolContent::Unknown(_) => None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Streaming,
@@ -253,7 +287,7 @@ pub enum Status {
 pub fn format_path(cx: &Context<'_>, input: Option<&str>) -> String {
     let cwd = std::env::current_dir().unwrap_or_default();
     let home = std::env::home_dir();
-    opencode_ui::path::format(input.unwrap_or_default(), cx.directory, &cwd, home.as_deref())
+    opencode_tui_ui::path::format(input.unwrap_or_default(), cx.directory, &cwd, home.as_deref())
 }
 
 /// The width tool rows lay out in (`ctx.width`).
@@ -277,7 +311,7 @@ pub fn number(value: f64) -> String {
 
 /// `finiteNumber(value)`, when it is not 0 (`finiteNumber(x) || …`).
 pub fn finite(value: Option<&Value>) -> Option<f64> {
-    value.and_then(opencode_ui::tool_info::finite_number).filter(|number| *number != 0.0)
+    value.and_then(opencode_tui_ui::tool_info::finite_number).filter(|number| *number != 0.0)
 }
 
 /// What an [`InlineTool`] shows.
@@ -351,6 +385,9 @@ struct InlineInner {
     expanded: Switch,
     painted: RefCell<Painted>,
     click: RefCell<Option<Rc<dyn Fn()>>>,
+    groups: Rc<grouping::Settings>,
+    /// Painted in Quiet, where the live line alone spins.
+    still: Cell<bool>,
 }
 
 enum Painted {
@@ -377,10 +414,12 @@ impl InlineTool {
             expanded: cx.toggles.switch(),
             painted: RefCell::new(Painted::None),
             click: RefCell::default(),
+            groups: cx.groups.clone(),
+            still: Cell::new(false),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let clickable = inner.state.borrow().as_ref().is_some_and(|state| state.clickable || state.failed());
-            inner.root.mouse_pointer(opencode_ui::click_pointer(clickable));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(clickable));
             inner.hover.set(hovered && clickable);
             inner.recolor();
         }));
@@ -430,7 +469,8 @@ impl InlineTool {
 
     pub fn set(&self, inline: Inline) {
         let inner = &self.0;
-        if inner.state.borrow().as_ref() == Some(&inline) {
+        let still = inner.groups.quiet();
+        if inner.still.replace(still) == still && inner.state.borrow().as_ref() == Some(&inline) {
             return;
         }
         inner.expanded.key(format!("error {}", inline.id));
@@ -454,7 +494,8 @@ impl InlineTool {
                 .child(&text.shrink(0.0).grow(0.0).max_width(Length::Percent(100.0)))
                 .child(&badge)
         };
-        let painted = if inline.spinner || !(inline.complete || inline.failed()) {
+        let done = inline.complete || inline.failed();
+        let painted = if !still && (inline.spinner || !done) {
             let text = if inline.spinner { inline.text.clone() } else { inline.pending.clone() };
             let spinner = Spinner::new(&inner.app).color(fg);
             match badge(&inner.app).filter(|_| inline.spinner) {
@@ -476,7 +517,8 @@ impl InlineTool {
             } else {
                 fg
             });
-            let text = Text::new(&inner.app, inline.text.clone()).grow(1.0).fg(if failed { error_color } else { fg });
+            let shown = if inline.spinner || done { &inline.text } else { &inline.pending };
+            let text = Text::new(&inner.app, shown.clone()).grow(1.0).fg(if failed { error_color } else { fg });
             if inline.denied() {
                 icon.strikethrough();
                 text.strikethrough();
@@ -588,6 +630,9 @@ struct BlockInner {
     colors: Cell<BlockColors>,
     hover: Cell<bool>,
     click: RefCell<Option<Rc<dyn Fn()>>>,
+    groups: Rc<grouping::Settings>,
+    /// Painted in Quiet, where the live line alone spins.
+    still: Cell<bool>,
 }
 
 impl BlockTool {
@@ -623,10 +668,12 @@ impl BlockTool {
             colors: Cell::default(),
             hover: Cell::new(false),
             click: RefCell::default(),
+            groups: cx.groups.clone(),
+            still: Cell::new(false),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let clickable = inner.state.borrow().as_ref().is_some_and(|state| state.clickable);
-            inner.root.mouse_pointer(opencode_ui::click_pointer(clickable));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(clickable));
             inner.hover.set(hovered && clickable);
             inner.paint_background();
         }));
@@ -668,6 +715,11 @@ impl BlockTool {
         self.0.colors.set(colors);
     }
 
+    /// The block paints in Quiet, where only the live line spins: its view's own spinners stay still too.
+    pub fn still(&self) -> bool {
+        self.0.groups.quiet()
+    }
+
     /// Shows the children column when it has a visible child (an empty one would add a gap).
     pub fn show_children(&self, visible: bool) {
         self.0.children.visible(visible);
@@ -693,9 +745,11 @@ impl BlockTool {
 
     pub fn set(&self, block: Block) {
         let inner = &self.0;
-        if inner.state.borrow().as_ref() == Some(&block) {
+        let still = self.still();
+        if inner.still.replace(still) == still && inner.state.borrow().as_ref() == Some(&block) {
             return;
         }
+        let spins = block.spinner && !still;
         let theme = &inner.theme.get();
         if !block.clickable {
             inner.hover.set(false);
@@ -710,7 +764,7 @@ impl BlockTool {
         let mut widgets = (None, Vec::new());
         match &block.header {
             Header::None => {}
-            Header::Title(title) if block.spinner => {
+            Header::Title(title) if spins => {
                 let spinner = spinner(title);
                 inner.header.add(&spinner);
                 widgets.0 = Some(spinner);
@@ -721,7 +775,7 @@ impl BlockTool {
                 widgets.1.push(text);
             }
             Header::Path { label, value } => {
-                if block.spinner {
+                if spins {
                     let spinner = spinner(label).shrink(0.0);
                     inner.header.add(&spinner);
                     widgets.0 = Some(spinner);
@@ -730,7 +784,7 @@ impl BlockTool {
                     inner.header.add(&text);
                     widgets.1.push(text);
                 }
-                let max = (block.width - 6 - label.width() as i64 - if block.spinner { 2 } else { 0 }).max(2);
+                let max = (block.width - 6 - label.width() as i64 - if spins { 2 } else { 0 }).max(2);
                 let text =
                     Text::new(&inner.app, truncate_file_path(value, max)).fg(fg).wrap(WrapMode::None).truncate(true);
                 inner.header.add(&text);

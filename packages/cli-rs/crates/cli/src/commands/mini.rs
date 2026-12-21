@@ -33,11 +33,7 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
         Err(message) => bail!(message),
     };
     let initial_input = stdin::merge_input(piped.as_deref(), args.prompt.as_deref());
-    let Ok(directory) = paths::start_directory() else {
-        let root = std::env::var("PWD").unwrap_or_default();
-        return fail(&format!("Failed to change directory to {root}"));
-    };
-    let directory = directory.to_string_lossy().into_owned();
+    let directory = paths::current_dir()?.to_string_lossy().into_owned();
     let Ok(model) = target::parse_model(args.model.as_deref()) else {
         return fail("--model must use the format provider/model[#variant]");
     };
@@ -58,7 +54,7 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
     let server = runtime.block_on(connect_following(context))?;
     let input = Input {
         client: server.client.clone(),
-        theme_directories: opencode_ui::theme::config_directories(&paths.config, std::path::Path::new(&directory)),
+        theme_directories: opencode_tui_ui::theme::config_directories(&paths.config, std::path::Path::new(&directory)),
         home: paths.home.clone(),
         trace: Trace::from_env(&paths.log, &directory, &context.args),
         target: TargetInput {
@@ -80,6 +76,10 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
         start,
     };
     let _guard = runtime.enter();
+    // A signal's teardown exits before mini's loop ends: OSC 7501's root clear goes from here, as TS's `finally` sends it.
+    let _status = crate::signals::on_shutdown("clear the program status", || {
+        opencode_mini::shell::release_program_status();
+    });
     let result = opencode_mini::run(input);
     drop(server);
     match result {
@@ -90,6 +90,6 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
 
 /// `fail`: the error in TS's colors on stderr, then exit 1.
 fn fail(message: &str) -> error::Result<()> {
-    eprintln!("\x1b[91m\x1b[1mError: \x1b[0m{}", opencode_ui::terminal_text(message));
+    eprintln!("\x1b[91m\x1b[1mError: \x1b[0m{}", opencode_tui_ui::terminal_text(message));
     Err(Exit(1).into())
 }

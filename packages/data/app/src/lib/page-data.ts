@@ -3,6 +3,7 @@ import {
   getStatsLabData,
   getStatsModelData,
   getStatsModelsComparisonData,
+  RANKING_PRODUCT,
   type MarketDay,
   type NewModelCandidate,
   type TokenCostEntry,
@@ -18,6 +19,7 @@ import {
   type ModelCatalog,
 } from "../routes/model-catalog"
 import { resolveComparisonFamily } from "./comparison-pages"
+import { buildBenchmarkSeries } from "./benchmarks"
 import { estimateUsersSinceLaunch } from "./estimate-users"
 
 const DAY_MS = 86_400_000
@@ -41,13 +43,31 @@ async function loadDatabaseHomePage() {
   })
   return {
     updatedAt: stats.updatedAt,
-    usage: { daily: stats.usage.Go["2M"], weekly: stats.weekly.usage },
-    users: { daily: stats.users.Go["2M"], weekly: stats.weekly.users },
-    leaderboard: { daily: stats.leaderboard.Go["1D"].map(link), weekly: stats.leaderboard.Go["1W"].map(link) },
+    usage: { daily: stats.usage[RANKING_PRODUCT]["2M"], weekly: stats.weekly.usage },
+    users: { daily: stats.users["All Users"]["2M"], weekly: stats.weekly.users },
+    leaderboard: {
+      daily: stats.leaderboard[RANKING_PRODUCT]["1D"].map(link),
+      weekly: stats.leaderboard[RANKING_PRODUCT]["1W"].map(link),
+    },
+    comparisonModels: stats.leaderboard["All Users"]["1W"].slice(0, 4).map(link),
     market: { daily: stats.market["2M"], weekly: stats.weekly.market },
-    tokenCost: priceTokenCostFromCatalog(stats.tokenCost.Go, catalog),
-    cacheRatio: stats.cacheRatio.Go,
-    sessionCost: stats.sessionCost.Go,
+    tokenCost: priceTokenCostFromCatalog(stats.tokenCost["All Users"], catalog),
+    cacheRatio: stats.cacheRatio["All Users"],
+    sessionCost: stats.sessionCost["All Users"],
+    benchmarks: buildBenchmarkSeries(catalog),
+    speed: stats.speed.flatMap((entry) => {
+      if (STEALTH_MODELS.has(entry.model)) return []
+      const catalogEntry = findModelCatalogEntry(catalog, entry.model, entry.provider)
+      if (!catalogEntry) return []
+      return [
+        {
+          ...entry,
+          path: modelPagePath(catalog, entry.provider, entry.model),
+          name: catalogEntry.name,
+          openWeights: catalogEntry.openWeights,
+        },
+      ]
+    }),
     retention: stats.retention.map(link),
     country: stats.country,
     newModels: newModelsFromCatalog(stats.newModels, catalog).map(link),

@@ -1,6 +1,6 @@
 //! Running background jobs of the session trees a view synced (TS `data.job`). Settled jobs leave the store.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use opencode_api::generated::*;
@@ -22,9 +22,31 @@ impl State {
             .collect()
     }
 
-    /// `owned_jobs` by the parents in loaded session info.
-    pub fn owned_jobs<'a>(&self, jobs: &[&'a JobInfo], session: &SessionID) -> Vec<&'a JobInfo> {
-        owned_jobs(jobs, session, |id| self.session(id).and_then(|info| info.parent_id.clone()))
+    /// The running jobs in each session's tree (TS `ownedJobs`), by session, each in the order of `jobs`. A subagent
+    /// job belongs to the child it runs, which runs in a direct child of the session that started it, so a child whose
+    /// parent is not loaded still reaches it. One walk up from each job serves a whole family, where asking per member
+    /// walked every job once per member.
+    pub fn owned_jobs<'a>(&'a self, jobs: &[&'a JobInfo]) -> HashMap<&'a str, Vec<&'a JobInfo>> {
+        let mut owned: HashMap<&str, Vec<&JobInfo>> = HashMap::new();
+        for job in jobs {
+            let owner = job.session_id();
+            let child = match job {
+                JobInfo::Subagent(job) => Some(job.child_session_id.as_str()),
+                _ => None,
+            };
+            let mut current = Some(child.unwrap_or(owner));
+            while let Some(id) = current {
+                let list = owned.entry(id).or_default();
+                // Seen on this walk: the parents loop.
+                if list.last().is_some_and(|last| std::ptr::eq(*last, *job)) {
+                    break;
+                }
+                list.push(job);
+                let parent = self.session(id).and_then(|info| info.parent_id.as_ref()).map(SessionID::as_str);
+                current = parent.or_else(|| (Some(id) == child).then_some(owner));
+            }
+        }
+        owned
     }
 
     pub(crate) fn on_job_updated(&mut self, info: &JobInfo) {
@@ -185,32 +207,4 @@ impl State {
         self.jobs.extend(next);
         self.touch(&root, Touched::JOBS);
     }
-}
-
-/// Running jobs in `session`'s tree (TS `ownedJobs`). A subagent job belongs to the child it runs, which runs in a
-/// direct child of the session that started it, so a child whose parent is not loaded still reaches it.
-pub fn owned_jobs<'a>(
-    jobs: &[&'a JobInfo],
-    session: &SessionID,
-    parent: impl Fn(&SessionID) -> Option<SessionID>,
-) -> Vec<&'a JobInfo> {
-    let owned = |job: &JobInfo| {
-        let child = match job {
-            JobInfo::Subagent(job) => Some(&job.child_session_id),
-            _ => None,
-        };
-        let mut seen = HashSet::new();
-        let mut current = Some(child.cloned().unwrap_or_else(|| SessionID(job.session_id().to_owned())));
-        while let Some(id) = current {
-            if id == *session {
-                return true;
-            }
-            if !seen.insert(id.clone()) {
-                return false;
-            }
-            current = parent(&id).or_else(|| (Some(&id) == child).then(|| SessionID(job.session_id().to_owned())));
-        }
-        false
-    };
-    jobs.iter().copied().filter(|job| owned(job)).collect()
 }

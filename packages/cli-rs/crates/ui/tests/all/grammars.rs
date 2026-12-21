@@ -1,6 +1,6 @@
 use opencode_parity::{Fixture, compare, fixtures_dir};
-use opencode_ui::code;
-use opencode_ui::theme::{Catalog, ThemeMode};
+use opencode_tui_ui::code;
+use opencode_tui_ui::theme::{Catalog, ThemeMode};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import type { McpServer, SessionConfigOption } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
+import { Goal } from "@opencode/schema/goal"
 import { Mcp } from "@opencode/schema/mcp"
 import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
@@ -50,6 +51,8 @@ type McpState = {
   readonly registered: Map<string, Mcp.ServerConfig>
 }
 
+const GoalMeta = "opencode/goal"
+
 type SelectedEvent = Extract<OpenCodeEvent, { type: "session.model.selected" | "session.agent.selected" }>
 type ForwardedEvent = Extract<OpenCodeEvent, { type: "session.renamed" | "location.shutdown" }> | SelectedEvent
 
@@ -96,6 +99,28 @@ export const make = Effect.fnUntraced(function* (input: {
     Effect.ensuring(Deferred.succeed(connected, undefined)),
     Effect.forkScoped,
   )
+
+  // ACP has no goal update, so each change to a session's goal is sent as `session_info_update` metadata, `null`
+  // once the goal is cleared.
+  yield* input.client
+    .rpc(Goal.Definition)
+    .events.subscribe("changed")
+    .pipe(
+      Stream.runForEach((event) => {
+        const entry = sessions.get(event.data.sessionID)
+        if (!entry) return Effect.void
+        return input.connection
+          .sessionUpdate({
+            sessionId: entry.attached.id,
+            update: { sessionUpdate: "session_info_update", _meta: { [GoalMeta]: event.data.goal } },
+          })
+          .pipe(Effect.ignore)
+      }),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning("ACP goal event stream failed", cause),
+      ),
+      Effect.forkScoped,
+    )
 
   // A Location shutdown drops the MCP servers added to it, so they are added again before the next prompt.
   const shutdown = (directory: string | undefined) => {

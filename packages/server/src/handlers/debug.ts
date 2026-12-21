@@ -39,14 +39,14 @@ export const DebugHandler = HttpApiBuilder.group(Api, "server.debug", (handlers)
       )
       .handle(
         "debug.location",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const locations = Option.getOrThrow(yield* Effect.serviceOption(LocationServiceMap.Service))
           return yield* locations.keys
         }),
       )
       .handle(
         "debug.location.evict",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const locations = Option.getOrThrow(yield* Effect.serviceOption(LocationServiceMap.Service))
           // Resolve through requestRef so the key matches the shape the location
           // middleware cached the services under.

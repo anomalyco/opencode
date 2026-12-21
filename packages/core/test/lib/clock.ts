@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Clock, type Duration, Effect } from "effect"
 import { TestClock } from "effect/testing"
 
 // Defers on a real macrotask so pubsub delivery, fiber hops, and filesystem
@@ -40,4 +40,29 @@ export const drain = Effect.gen(function* () {
     yield* tick
   }
   yield* settle
+})
+
+/**
+ * Wraps the active Clock to count currently pending and cumulative `Clock.sleep`
+ * calls while keeping `TestClock.adjust` working on the underlying clock.
+ */
+export const trackSleeps = Effect.gen(function* () {
+  const base = yield* Clock.Clock
+  let pending = 0
+  let total = 0
+  const clock: Clock.Clock = Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
+    sleep: (duration: Duration.Duration) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          pending++
+          total++
+        }),
+        () => base.sleep(duration),
+        () =>
+          Effect.sync(() => {
+            pending--
+          }),
+      ),
+  })
+  return { clock, pending: () => pending, total: () => total }
 })

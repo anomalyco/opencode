@@ -31,6 +31,7 @@ pub struct Storage {
     directory: PathBuf,
     locks: PathBuf,
     lock: lock::Options,
+    server: Option<String>,
 }
 
 impl Storage {
@@ -39,7 +40,20 @@ impl Storage {
         let root = state.join(segment(channel)?);
         let directory = root.join("tui");
         fs::create_dir_all(&directory)?;
-        Ok(Self { directory, locks: root.join("locks"), lock: lock::Options::default() })
+        Ok(Self { directory, locks: root.join("locks"), lock: lock::Options::default(), server: None })
+    }
+
+    /// Stores [`Storage::per_server`] keys apart for an explicit server (`createStorage`'s `serverKey`).
+    pub fn with_server(self, server: Option<String>) -> Self {
+        Self { server, ..self }
+    }
+
+    /// `key`, or `key-<server>` with a server key: a key of server-owned IDs such as tabs (`perServer`).
+    pub fn per_server(&self, key: &str) -> String {
+        match &self.server {
+            Some(server) => format!("{key}-{server}"),
+            None => key.to_owned(),
+        }
     }
 
     pub fn directory(&self) -> &Path {
@@ -162,6 +176,8 @@ mod tests {
         assert!(matches!(storage.file(".x"), Err(Error::Segment(_))));
         assert!(storage.file("plugin.sidebar.view").is_ok());
         assert!(matches!(storage.update("view", &initial, |value| *value = json!(1)), Err(Error::NotObject)));
+        let remote = storage.clone().with_server(Some("abc".into()));
+        assert_eq!((storage.per_server("tabs"), remote.per_server("tabs")), ("tabs".into(), "tabs-abc".into()));
     }
 
     // Two TUIs share a storage key: every update is read and written under the lock, so none is lost, and none meets

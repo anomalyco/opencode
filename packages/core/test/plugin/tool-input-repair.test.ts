@@ -9,16 +9,16 @@ import { Effect, type JsonSchema } from "effect"
 import { it } from "../lib/effect"
 import { host } from "./host"
 
-function run(input: unknown, inputSchema: JsonSchema.JsonSchema) {
+function run(input: unknown, inputSchema: JsonSchema.JsonSchema, id = "test") {
   const tool = {
-    id: "test",
-    name: "test",
+    id,
+    name: id,
     description: "Test repair",
     input: inputSchema,
     execute: () => Effect.succeed({ content: "unused" }),
   }
   const event: ToolHooks["execute.before"] = {
-    tool: "test",
+    tool: id,
     info: tool,
     codemode: false,
     input,
@@ -123,6 +123,16 @@ describe("tool input repair plugin", () => {
       expect(input.closed.extra).toBeTrue()
       expect(input.items[0]?.extra).toBeTrue()
       expect((yield* run({ extra: true }, { ...object({}), additionalProperties: false })).input).toEqual({})
+      // Only shell keeps a `cwd` as its `workdir`; other tools drop it like any extra key.
+      const shell = {
+        ...object({ command: { type: "string" }, workdir: { type: "string" } }),
+        additionalProperties: false,
+      }
+      expect((yield* run({ command: "pwd", cwd: "/w" }, shell, "shell")).input).toEqual({
+        command: "pwd",
+        workdir: "/w",
+      })
+      expect((yield* run({ command: "pwd", cwd: "/w" }, shell)).input).toEqual({ command: "pwd" })
     }),
   )
 

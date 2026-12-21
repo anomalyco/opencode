@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer, Scope } from "effect"
+import { Context, Effect, Layer, Scope } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { Form } from "@opencode/core/form"
 import { Instance } from "@opencode/core/instance/service"
 import { Location } from "@opencode/core/location"
 import { Project } from "@opencode/core/project"
@@ -29,7 +30,7 @@ const transport = Layer.effect(
     transportScopes.add(scope)
     yield* Effect.addFinalizer(() => Effect.sync(() => transportScopes.delete(scope)))
     return SessionModelTransport.Service.of({
-      bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
+      context: () => Context.empty(),
       close: (sessionID) => Effect.sync(() => closed.push(sessionID)),
       closeAll: Effect.void,
     })
@@ -103,6 +104,30 @@ describe("Session.remove", () => {
     }),
   )
 
+  it.effect("clears the pending forms a removed session owned", () =>
+    Effect.gen(function* () {
+      const temporary = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temporary.path) })
+      const session = yield* Session.Service
+      const parent = yield* session.create({ location })
+      const locations = yield* LocationServiceMap.Service
+      const context = yield* Effect.acquireRelease(locations.contextEffect(location), () =>
+        locations.invalidate(location),
+      )
+      const forms = Context.get(context, Form.Service)
+      const form = yield* forms.create({
+        sessionID: parent.id,
+        title: "Answer before deletion",
+        fields: [{ key: "answer", type: "string" }],
+      })
+      expect((yield* forms.list({ sessionID: parent.id })).map((item) => item.id)).toEqual([form.id])
+
+      yield* session.remove(parent.id)
+
+      expect(yield* forms.list({ sessionID: parent.id })).toEqual([])
+    }),
+  )
+
   it.effect("fails when the session does not exist", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -112,6 +137,28 @@ describe("Session.remove", () => {
         _tag: "Failure",
         failure: { _tag: "Session.NotFoundError", sessionID },
       })
+    }),
+  )
+
+  it.effect("returns NotFoundError instead of a foreign-key defect when prompt races remove", () =>
+    Effect.gen(function* () {
+      const temporary = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temporary.path) })
+      const sessions = yield* Session.Service
+      for (let i = 0; i < 10; i += 1) {
+        const created = yield* sessions.create({ location })
+        const [removeRes, promptRes] = yield* Effect.all(
+          [
+            Effect.result(sessions.remove(created.id)),
+            Effect.result(sessions.prompt({ sessionID: created.id, text: `race-${i}`, resume: false })),
+          ],
+          { concurrency: "unbounded" },
+        )
+        expect(removeRes._tag).toBe("Success")
+        if (promptRes._tag === "Failure") {
+          expect(promptRes.failure._tag).toBe("Session.NotFoundError")
+        }
+      }
     }),
   )
 })

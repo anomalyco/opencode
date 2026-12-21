@@ -76,10 +76,18 @@ struct Inner {
     theme: RefCell<Theme>,
     host: View,
     backdrop: View,
+    /// Told when the backdrop shows or goes ([`Dialogs::on_backdrop`]).
+    on_backdrop: RefCell<Option<Box<dyn Fn()>>>,
     panel: View,
+    /// An empty box in the panel that reports every measurement asked for ([`Dialogs::remeasure`]).
+    probe: View,
     stack: RefCell<Vec<Entry>>,
     size: Cell<DialogSize>,
     centered: Cell<bool>,
+    /// Raise the dialog when its content does not fit below the usual top gap.
+    fit: Cell<bool>,
+    /// Drop the dialog's own padding and inter-block gaps once its content cannot fit even at the top.
+    tight: Cell<bool>,
     mode: RefCell<Option<Disposer>>,
     layer: RefCell<Option<Disposer>>,
     focus: RefCell<Option<AnyWidget>>,
@@ -107,7 +115,8 @@ impl Dialogs {
             .align_items(Align::Center)
             .bg(Color::rgba(0, 0, 0, 150))
             .visible(false);
-        let panel = View::new(app).padding_edge(Edge::Top, 1);
+        let probe = View::new(app).absolute().height(0);
+        let panel = View::new(app).padding_edge(Edge::Top, 1).child(&probe);
         backdrop.add(&panel);
         host.add(&backdrop);
         app.root().add(&host);
@@ -117,10 +126,14 @@ impl Dialogs {
             theme: RefCell::new(theme),
             host,
             backdrop,
+            on_backdrop: RefCell::default(),
             panel,
+            probe,
             stack: RefCell::new(Vec::new()),
             size: Cell::new(DialogSize::Medium),
             centered: Cell::new(false),
+            fit: Cell::new(false),
+            tight: Cell::new(false),
             mode: RefCell::new(None),
             layer: RefCell::new(None),
             focus: RefCell::new(None),
@@ -190,7 +203,37 @@ impl Dialogs {
             inner.dismiss.set(false);
             cx.stop_propagation();
         }));
-        self.0.app.on_resize(bind!(self.0, |inner, _cx, _, _| Dialogs(inner).layout_frame()));
+        self.0.app.on_resize(bind!(self.0, |inner, _cx, _, _| {
+            // A tight panel gets its spacing back before it is measured against the new size.
+            inner.tight.set(false);
+            let dialogs = Dialogs(inner);
+            dialogs.layout_frame();
+            dialogs.remeasure();
+        }));
+        self.0.panel.on_resize(bind!(weak, |inner, _cx, _| Dialogs(inner).measure()));
+        self.0.probe.on_resize(bind!(weak, |inner, _cx, _| Dialogs(inner).measure()));
+    }
+
+    /// Measures the panel in the next layout even if it keeps its height, which its own resize event does not report.
+    /// The probe gets another width than the one last laid out, however often this runs before that layout, and a
+    /// child reports its size after its parent.
+    fn remeasure(&self) {
+        let laid_out = self.0.probe.rect().width;
+        self.0.probe.width(if laid_out == 1.0 { 2 } else { 1 });
+    }
+
+    /// Fits the open dialog to the panel's height in this layout. That height does not depend on the top gap, so the
+    /// dialog settles in one frame.
+    fn measure(&self) {
+        if !self.0.fit.get() {
+            return;
+        }
+        // Once there is no gap left to give, drop the dialog's own vertical spacing before any row is cut. It stays
+        // tight until the terminal resizes, so the layout cannot flip back and forth.
+        if self.0.panel.rect().height > f32::from(self.0.app.size().1) {
+            self.0.tight.set(true);
+        }
+        self.layout_frame();
     }
 
     /// Replaces the stack with one dialog, closing the ones open before (TS `replace`).
@@ -214,6 +257,9 @@ impl Dialogs {
         self.close_all();
         self.0.size.set(options.size);
         self.0.centered.set(false);
+        self.0.fit.set(false);
+        self.0.tight.set(false);
+        self.0.panel.shrink(1.0);
         let cx = self.cx(None);
         // The mode goes first, so layers registered while building see it.
         if self.0.mode.borrow().is_none() {
@@ -300,6 +346,9 @@ impl Dialogs {
         self.close_all();
         self.0.size.set(DialogSize::Medium);
         self.0.centered.set(false);
+        self.0.fit.set(false);
+        self.0.tight.set(false);
+        self.0.panel.shrink(1.0);
         self.finish();
     }
 
@@ -336,9 +385,21 @@ impl Dialogs {
         }
         self.0.mode.borrow_mut().take();
         self.0.backdrop.visible(false);
+        self.told();
         let focus = self.0.focus.borrow_mut().take();
         if let Some(widget) = focus.filter(|widget| widget.is_shown()) {
             widget.focus();
+        }
+    }
+
+    /// Calls `told` after the backdrop showed or went, and at times when it did neither.
+    pub fn on_backdrop(&self, told: impl Fn() + 'static) {
+        *self.0.on_backdrop.borrow_mut() = Some(Box::new(told));
+    }
+
+    fn told(&self) {
+        if let Some(told) = &*self.0.on_backdrop.borrow() {
+            told();
         }
     }
 
@@ -352,11 +413,29 @@ impl Dialogs {
         let open = !self.0.stack.borrow().is_empty();
         let (width, height) = self.0.app.size();
         let centered = self.0.centered.get();
+        let fit = self.0.fit.get();
+        let tight = fit && self.0.tight.get();
+        let available = f32::from(height);
+        self.0.panel.padding_edge(Edge::Top, if tight { 0 } else { 1 });
+        // The panel's last row is its own bottom padding, which the usual gap already cuts on short terminals;
+        // only the rows above it have to fit. A tightly spaced dialog has no padding row of its own.
+        let needed = (self.0.panel.rect().height - if tight { 0.0 } else { 1.0 }).max(0.0);
+        if fit && let Some(entry) = self.0.stack.borrow().last() {
+            entry.content.gap(if tight { 0 } else { 1 });
+            entry.content.padding_edge(Edge::Bottom, if tight { 0 } else { 1 });
+        }
+        let top = if centered {
+            0.0
+        } else if fit {
+            (available - needed).clamp(0.0, available / 4.0)
+        } else {
+            available / 4.0
+        };
         self.0
             .backdrop
             .size(u32::from(width), u32::from(height))
             .justify(if centered { Justify::Center } else { Justify::Start })
-            .padding_edge(Edge::Top, if centered { 0.0 } else { f32::from(height) / 4.0 })
+            .padding_edge(Edge::Top, top)
             .visible(open);
         // The open dialog drew its rows in the theme it was built in, so the panel keeps that background until it
         // is built again.
@@ -365,6 +444,7 @@ impl Dialogs {
             None => self.0.theme.borrow().surface(Surface::Dialog).background.base,
         };
         self.0.panel.width(self.0.size.get().width()).max_width(i32::from(width) - 2).bg(background);
+        self.told();
     }
 
     pub fn is_open(&self) -> bool {
@@ -400,6 +480,21 @@ impl Dialogs {
     pub fn set_centered(&self, centered: bool) {
         self.0.centered.set(centered);
         self.layout_frame();
+    }
+
+    /// Raises the dialog when its content does not fit below the usual top gap, so no row is cut (TS `fit`). A
+    /// fitting dialog keeps its natural height so it can be measured; every other dialog shrinks into the space
+    /// below the usual gap as it always has.
+    pub fn set_fit(&self, fit: bool) {
+        self.0.fit.set(fit);
+        self.0.panel.shrink(if fit { 0.0 } else { 1.0 });
+        self.layout_frame();
+        self.remeasure();
+    }
+
+    /// Whether a fitting dialog has dropped its own padding and inter-block gaps to keep its content visible.
+    pub fn tight(&self) -> bool {
+        self.0.fit.get() && self.0.tight.get()
     }
 
     /// `scroll.speed` and `scroll.acceleration` for dialog scroll areas: a change reaches the open dialog's boxes.
@@ -618,11 +713,15 @@ pub fn layout_view(
     inset: u32,
     footer_gap: u32,
 ) -> View {
-    let root = View::new(&cx.app).padding_x(inset).padding_edge(Edge::Bottom, 1).gap(1);
+    let tight = cx.dialogs.tight();
+    let root = View::new(&cx.app)
+        .padding_x(inset)
+        .padding_edge(Edge::Bottom, if tight { 0 } else { 1 })
+        .gap(if tight { 0 } else { 1 });
     root.add(header);
     let wrapper = View::new(&cx.app).child(body);
     // A gap of 0 lets a raised bleed body meet the footer band.
-    if footer.is_some() {
+    if footer.is_some() && !tight {
         wrapper.padding_edge(Edge::Bottom, footer_gap.saturating_sub(1));
         wrapper.margin_edge(Edge::Bottom, footer_gap.min(1) as i32 - 1);
     }

@@ -1,0 +1,202 @@
+---
+title: "Descripción general de la API"
+description: "Autentícate en la API de OpenCode Console con claves de API personales o claves de cuentas de servicio y delimita lo que puede hacer cada clave."
+---
+
+La API de Console permite que tus scripts e integraciones llamen a modelos, exporten el uso y gestionen los miembros, las etiquetas, los roles y las invitaciones del espacio de trabajo. Cada solicitud se autentica con una clave de API.
+
+```bash
+curl --fail-with-body "https://opencode.ai/inference/v1/models" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+| API                                                      | Endpoints                                                                                                                      |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [Modelos](/console/api/models)                           | `https://opencode.ai/console/api/v1/models`                                                                                    |
+| [Inferencia](/console/api/inference)                     | `https://opencode.ai/inference/...`                                                                                            |
+| [Responses WebSocket](/console/api/responses-websocket)  | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [Imágenes](/console/api/images)                          | API nativas de cada proveedor                                                                                                  |
+| [Videos](/console/api/videos)                            | API nativas de cada proveedor                                                                                                  |
+| [Batch API](/console/api/batches)                        | `https://opencode.ai/inference/v1/batches`                                                                                     |
+| [AI SDK](/console/api/ai-sdk)                            | `@opencode/ai-sdk-provider`                                                                                                    |
+| [Proveedores](/console/api/providers)                    | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [Búsqueda web](/console/websearch#http-api)              | `https://opencode.ai/console/api/websearch`                                                                                    |
+| [Exportación de uso](/console/api/usage-export)          | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
+| [Políticas de presupuesto](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies`                                                                           |
+| [Management API](/console/api/management)                | `https://opencode.ai/console/api/v2/...`                                                                                       |
+
+## Descubrimiento
+
+Tres URL públicas describen la API, y ninguna necesita clave:
+
+| URL                                               | Qué devuelve                                                                                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `https://opencode.ai/console/api/v2`              | Un índice JSON de todos los endpoints a los que puede llegar una clave, con su `access` y su `conditional_access`, y los `links` del despliegue. |
+| `https://opencode.ai/console/api/v2/llms.txt`     | La referencia para agentes en Markdown, disponible también en `https://opencode.ai/console/llms.txt`.                                            |
+| `https://opencode.ai/console/api/v2/openapi.json` | El documento OpenAPI 3.1.                                                                                                                        |
+
+El índice y el documento OpenAPI indican lo que una clave debe tener para cada operación, como `access` en el índice y `x-required-access` en el documento. Un ámbito que una operación solo necesita en algunas solicitudes lleva `conditional_access` en el índice y `x-conditional-access` en el documento, ambos una lista de reglas `{ when, requires }`. Un valor de respuesta cuyo conjunto puede crecer, como el `code` de un error, es una cadena abierta con los valores de esta versión en `x-known-values`.
+
+Toda respuesta bajo `/console/api/v2` lleva un encabezado `Link` que nombra el documento OpenAPI y la referencia para agentes, y una ruta que no coincide con ningún endpoint devuelve `404 not_found` con esas URL en su `hint`. Los tres documentos cubren la API de Console en `/console/api/v1` y `/console/api/v2`, no las API de [Inferencia](/console/api/inference) ni las de [Lotes](/console/api/batches).
+
+## Claves de API
+
+Tanto los miembros del espacio de trabajo como las cuentas de servicio pueden tener claves de API. Envía una clave como token Bearer.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+|                    | Clave de API personal                                         | Clave de cuenta de servicio                                                         |
+| ------------------ | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| La crea            | Cualquier miembro, para sí mismo                              | Propietarios y administradores                                                      |
+| Se crea en         | **API keys** en el menú de la cuenta                          | **API › Service accounts**                                                          |
+| Actúa como         | El miembro que la creó                                        | La cuenta de servicio                                                               |
+| El uso se imputa a | El [presupuesto](/console/budgets#member-budgets) del miembro | El [presupuesto](/console/budgets#service-account-budgets) de la cuenta de servicio |
+| Ideal para         | Tus propios scripts y [harnesses](/console/harnesses)         | CI, máquinas compartidas e integraciones                                            |
+
+- Cada clave funciona en un solo espacio de trabajo, elegido al crearla. No se necesita ningún encabezado de espacio de trabajo.
+- La clave completa solo se muestra una vez, justo después de crearla. Después, Console muestra solo su prefijo.
+- En **Expiration**, elige **Never**, 1, 7, 30 o 90 días, o **Custom** (de 1 a 365 días). Los propietarios y administradores pueden restringir estas opciones para las claves nuevas en **Settings › Security › Maximum key lifetime**.
+
+## Claves de API personales
+
+Una clave personal actúa en tu nombre. Se le aplican tu rol, tus [presupuestos](/console/budgets#member-budgets) y las reglas de modelos.
+
+1. Selecciona tu espacio de trabajo en [Console](https://opencode.ai/console) y elige **API keys** en el menú de la cuenta.
+   Los propietarios y administradores también pueden abrir **API › API keys** en la barra lateral.
+2. Haz clic en **Create API key** y escribe un nombre. Si ves **For**, deja seleccionado **Me**.
+3. Haz clic en **Change** para ajustar la caducidad o los permisos si es necesario.
+4. Haz clic en **Create** y copia la clave.
+
+```text
+oc_sk_1a2b3c4d5e6f_...
+```
+
+La clave refleja tu acceso actual al espacio de trabajo. Si cambia tu rol, también cambia lo que puede hacer la clave. Si el espacio de trabajo exige [SSO](/console/sso#sso-enforcement), la clave solo funciona mientras tengas una sesión SSO activa, salvo que seas propietario.
+
+## Cuentas de servicio
+
+Una cuenta de servicio es un miembro no humano del espacio de trabajo con sus propias claves de API, uso y
+[presupuesto](/console/budgets#service-account-budgets). Usa una para la automatización, para que el uso no quede ligado a una persona. Los propietarios y
+administradores las gestionan.
+
+1. Abre **API › Service accounts** y haz clic en **New service account**.
+2. Ponle un nombre, por ejemplo `CI Pipeline`, y elige **API key** como método de inicio de sesión.
+3. Revisa la caducidad y los [permisos](#permissions), y luego haz clic en **Create**.
+4. Copia la clave.
+
+```bash
+export SERVICE_API_KEY="oc_sk_..."
+```
+
+Para añadir otra clave, abre la cuenta de servicio y haz clic en **Add key** en **Sign-in**. Para cambiar el nombre de una clave o
+sus permisos, abre el menú de acciones de la clave y elige **Edit…**.
+
+## Permisos
+
+Cada clave tiene un preajuste de permisos, elegido en **Permissions** al crearla.
+
+| Permisos        | Permite                                                                                                                       |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **Models only** | Listar y llamar modelos, y nada más. Toda clave nueva empieza aquí, sea personal o de cuenta de servicio.                     |
+| **Read only**   | Acceso de lectura a todos los recursos. La clave puede listar modelos, pero no llamarlos.                                     |
+| **Full access** | Todo lo que puede hacer el miembro o la cuenta de servicio, excepto las escrituras indicadas en [Limitaciones](#limitations). |
+| **Custom**      | Solo los recursos que elijas.                                                                                                 |
+
+Para la [Management API](/console/api/management), elige **Custom**, porque las escrituras de gestión solo vienen con ese preajuste.
+**Read only** y **Full access** cubren las lecturas.
+
+Una clave nunca hace más de lo que puede la identidad a cuyo nombre actúa. Una clave personal está limitada por el rol actual del miembro, y una clave
+de cuenta de servicio, por el rol de administrador de su cuenta de servicio.
+
+### Claves personalizadas
+
+Elige un nivel para cada recurso: **None**, **Read** o **Write**, donde **Models** ofrece **Read** y **Request**,
+y un nivel **Write** incluye **Read**.
+
+**Models and runtime**
+
+| Recurso    | Niveles               |
+| ---------- | --------------------- |
+| **Models** | **Read**, **Request** |
+
+**Workspace management**
+
+| Recurso                     | Niveles             |
+| --------------------------- | ------------------- |
+| **Usage**                   | **Read**            |
+| **Spend limits**            | **Read**, **Write** |
+| **Email threads**           | **Write**           |
+| **Members and invitations** | **Read**, **Write** |
+| **Member groups**           | **Write**           |
+| **Member roles**            | **Write**           |
+| **Providers**               | **Read**, **Write** |
+| **Billing**                 | **Read**, **Write** |
+| **Workspace settings**      | **Read**, **Write** |
+| **SSO**                     | **Read**            |
+| **Service accounts**        | **Read**            |
+| **This account's API keys** | **Write**           |
+
+Las filas de tiempo de ejecución (**MCP servers**, **Skills and Instructions**, **Artifacts** y **Agents**) y **Email threads**
+(solo claves de cuentas de servicio) aparecen solo cuando el espacio de trabajo activa esas funciones.
+
+**Members and invitations**, **Member groups** y **Member roles** son las escrituras de gestión. Solo una clave **Custom** puede
+tener su nivel de escritura: **Full access** las deja fuera, y ningún otro ámbito las implica. **Member groups** y **Member
+roles** están separados de **Members and invitations**, así que una clave que puede etiquetar personas no puede invitarlas ni eliminarlas sin
+esa fila también. **Member roles** puede conceder **Member** o **Admin**, nunca **Owner**. En Console, las etiquetas de miembros aparecen
+en **Team › Groups**.
+
+**Models › Read** lista modelos, y **Models › Request** también los llama a través de las API de [Inferencia](/console/api/inference)
+y [Proveedores](/console/api/providers) y ejecuta [búsquedas web](/console/websearch#http-api). Por ejemplo, una clave
+que solo llama modelos necesita:
+
+```text
+Permissions: Models only
+```
+
+Las claves creadas como **Inference only** antes de los permisos por recurso aparecen como **Models only**.
+
+### Quién puede conceder qué
+
+- **Members** solo pueden crear claves personales para su propio uso: modelos, más los recursos de tiempo de ejecución que su espacio de trabajo
+  tenga disponibles. Console muestra casillas en lugar de preajustes de permisos.
+- **Owners and admins** pueden dar a sus claves personales **Models only**, **Read only**, **Full access** o **Custom**, hasta
+  el límite de su propio rol. Si más adelante pierden el rol, sus claves se reducen en consecuencia.
+- Las **Service account keys** también empiezan en **Models only**. Los propietarios y administradores eligen sus permisos.
+
+### Limitaciones
+
+Algunas acciones siempre necesitan a una persona con sesión iniciada en Console, y las escrituras sensibles necesitan una clave **Custom**.
+
+- Ninguna clave de API puede cambiar los ajustes de SSO, eliminar el espacio de trabajo, pagar, comprar créditos ni cambiar los datos de facturación o los métodos
+  de pago. Eso incluye la clave personal de un propietario y una clave **Full access**.
+- Una clave de cuenta de servicio no puede crear ni eliminar cuentas de servicio, ni crear o revocar claves de API personales.
+- **Full access** deja fuera cinco escrituras sensibles: `members:write`, `members:tags:write`, `members:roles:write`,
+  `keys:write` y `email:write`. Concédelas en **Workspace management** de una clave **Custom**. Invitar o eliminar
+  personas, cambiar sus etiquetas o roles, crear claves y escribir hilos de correo siempre necesitan una de ellas.
+- **This account's API keys** solo está disponible en claves de cuentas de servicio, y **Full access** no lo incluye. Una clave
+  que las tenga puede crear y revocar claves solo para su propia cuenta de servicio. Las claves nuevas deben ser **Custom**, mantenerse dentro de
+  los permisos de la clave que las crea y no pueden incluir **This account's API keys**.
+- Las claves personales nunca pueden tener **This account's API keys**, y ninguna clave de API puede crear o revocar claves de API personales.
+
+Las solicitudes fuera de los permisos de una clave devuelven HTTP `403`.
+
+## Revocación
+
+| Clave                       | Quién puede revocarla          | Dónde                                                                  |
+| --------------------------- | ------------------------------ | ---------------------------------------------------------------------- |
+| Clave de API personal       | El miembro que la posee        | **Account › Personal API keys**, luego **Revoke**                      |
+| Clave de API personal       | Propietarios y administradores | **API › API keys** o la página del miembro en **Team › Members**       |
+| Clave de cuenta de servicio | Propietarios y administradores | **API › API keys** o **Sign-in** en la página de la cuenta de servicio |
+
+Las claves también se revocan automáticamente:
+
+- Salir de un espacio de trabajo, que te eliminen de él o que te desaprovisionen mediante [SCIM](/console/scim) revoca tus claves
+  personales en ese espacio.
+- Las claves de cuentas de servicio que creó siguen existiendo cuando se va, salvo que elijas revocarlas al eliminar al miembro (o
+  pases `revoke_team_keys: true` en la [Management API](/console/api/management#remove-a-member)). Las claves que crearon otras personas
+  siguen funcionando.
+- Eliminar una cuenta de servicio revoca todas sus claves.
+
+Las claves revocadas y caducadas dejan de funcionar de inmediato y devuelven HTTP `401`.

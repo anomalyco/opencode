@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "metadata": {
+    "tags": [
+      "prefix:google-interactions-images",
+      "provider:google",
+      "protocol:google-interactions-images"
+    ],
+    "name": "google-interactions-images/cancels-a-background-generation",
+    "recordedAt": "2026-12-11T09:14:34.756Z"
+  },
+  "interactions": [
+    {
+      "transport": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"gemini-nano-banana-3\",\"input\":[{\"type\":\"text\",\"text\":\"An intricate hand-drawn architectural cutaway of a lighthouse.\"}],\"background\":true,\"store\":true,\"response_format\":{\"type\":\"image\",\"aspect_ratio\":\"1:1\",\"image_size\":\"2K\",\"mime_type\":\"image/jpeg\"},\"generation_config\":{\"thinking_level\":\"high\"}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"id\":\"v1_ChctTDRiYTgtcE9ZYnB6N0lQOHRtNGlBWRIXLUw0YmE4LXBPWWJwejdJUDh0bTRpQVk\",\"status\":\"in_progress\",\"created\":\"2026-12-11T09:14:33Z\",\"updated\":\"2026-12-11T09:14:33Z\",\"service_tier\":\"standard\",\"object\":\"interaction\",\"model\":\"gemini-nano-banana-3\"}"
+      }
+    },
+    {
+      "transport": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/interactions/v1_ChctTDRiYTgtcE9ZYnB6N0lQOHRtNGlBWRIXLUw0YmE4LXBPWWJwejdJUDh0bTRpQVk/cancel",
+        "headers": {},
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"id\":\"v1_ChctTDRiYTgtcE9ZYnB6N0lQOHRtNGlBWRIXLUw0YmE4LXBPWWJwejdJUDh0bTRpQVk\",\"status\":\"cancelled\",\"created\":\"2026-12-11T09:14:33Z\",\"updated\":\"2026-12-11T09:14:33Z\",\"steps\":[{\"type\":\"user_input\",\"content\":[{\"text\":\"An intricate hand-drawn architectural cutaway of a lighthouse.\",\"type\":\"text\"}]}],\"object\":\"interaction\",\"response_format\":{\"mime_type\":\"image/jpeg\",\"aspect_ratio\":\"1:1\",\"image_size\":\"2K\",\"type\":\"image\"},\"model\":\"gemini-nano-banana-3\",\"generation_config\":{\"thinking_level\":\"high\"}}"
+      }
+    }
+  ]
+}

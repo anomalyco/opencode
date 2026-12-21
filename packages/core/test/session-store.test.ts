@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { asc, eq } from "drizzle-orm"
-import { Effect } from "effect"
+import { DateTime, Effect } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -8,7 +8,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionHistory } from "@opencode/core/session/history"
-import { SessionMessageTable, SessionPartTable } from "@opencode/core/session/sql"
+import { SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Agent } from "@opencode/schema/agent"
 import { Document, Info } from "@opencode/schema/config"
@@ -17,7 +17,7 @@ import { Event } from "@opencode/schema/event"
 import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
-import { AbsolutePath } from "@opencode/schema/schema"
+import { AbsolutePath, RelativePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -79,10 +79,22 @@ const insertAssistant = (input: {
   completed?: boolean
   error?: boolean
   inline?: boolean
+  tool?: boolean
 }) =>
   Effect.gen(function* () {
     const database = yield* Database.Service
     const id = SessionMessage.ID.make(input.id)
+    const toolPart = {
+      type: "tool" as const,
+      id: `call_${input.seq}`,
+      name: "shell",
+      state: {
+        status: "completed" as const,
+        input: {},
+        content: [{ type: "text" as const, text: "tool output" }] as const,
+      },
+      time: { created: DateTime.makeUnsafe(input.seq), completed: DateTime.makeUnsafe(input.seq) },
+    }
     yield* database.db
       .insert(SessionMessageTable)
       .values({
@@ -104,19 +116,74 @@ const insertAssistant = (input: {
     if (input.inline) return
     yield* database.db
       .insert(SessionPartTable)
+      .values([
+        {
+          message_id: id,
+          session_id: input.sessionID,
+          ordinal: 0,
+          type: "text",
+          time_created: input.seq,
+          time_updated: input.seq,
+          data: SessionHistory.encodePart({ type: "text", text: input.text }),
+        },
+        ...(input.tool
+          ? [
+              {
+                message_id: id,
+                session_id: input.sessionID,
+                ordinal: 1,
+                type: "tool" as const,
+                time_created: input.seq,
+                time_updated: input.seq,
+                data: SessionHistory.encodePart(toolPart),
+              },
+            ]
+          : []),
+      ])
+      .run()
+  })
+
+const insertIdle = (sessionID: Session.ID, seq: number) =>
+  Effect.gen(function* () {
+    const database = yield* Database.Service
+    yield* database.db
+      .insert(SessionMessageTable)
       .values({
-        message_id: id,
-        session_id: input.sessionID,
-        ordinal: 0,
-        type: "text",
-        time_created: input.seq,
-        time_updated: input.seq,
-        data: SessionHistory.encodePart({ type: "text", text: input.text }),
+        id: SessionMessage.ID.make(`msg_idle_${sessionID}_${seq}`),
+        session_id: sessionID,
+        seq,
+        type: "idle",
+        time_created: seq,
+        time_updated: seq,
+        data: { outcome: "succeeded", time: { created: seq } },
       })
       .run()
   })
 
 describe("SessionStore", () => {
+  it.effect("includes migrated root sessions without treating every missing subpath as the root", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const project = Project.ID.make("repo")
+      const worktree = AbsolutePath.make("/repo")
+      yield* database.db.insert(ProjectTable).values({ id: project, worktree, sandboxes: [] }).run()
+      const row = { project_id: project, directory: worktree, slug: "test", version: "test" }
+      yield* database.db
+        .insert(SessionTable)
+        .values([
+          { ...row, id: Session.ID.make("ses_legacy"), path: null },
+          { ...row, id: Session.ID.make("ses_root"), path: "" },
+          { ...row, id: Session.ID.make("ses_nested"), directory: "/repo/src", path: null },
+        ])
+        .run()
+
+      const sessions = yield* store.list({ project, subpath: RelativePath.make(""), parentID: null })
+      expect(sessions.map((item) => String(item.id)).sort()).toEqual(["ses_legacy", "ses_root"])
+      expect(yield* store.list({ project })).toHaveLength(3)
+    }),
+  )
+
   it.effect("lists by updated time and ID with exclusive two-item pages in either direction", () =>
     Effect.gen(function* () {
       yield* seedSessions([
@@ -539,5 +606,60 @@ describe("SessionStore", () => {
       expect(yield* store.lastAssistantAfter({ sessionID, afterSeq: 5 })).toBeUndefined()
       expect(yield* store.lastAssistantAfter({ sessionID, afterSeq: 9 })).toBeUndefined()
     }),
+  )
+
+  it.effect(
+    "turnFinalAssistantsAfter returns only the final completed assistant of each turn, oldest first, since the boundary",
+    () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_turn_finals")
+        yield* seedSessions([{ id: sessionID, updated: 0 }])
+        const store = yield* SessionStore.Service
+        // Turn 1: an intermediate tool-calling narration step, then the final text, then an idle marker.
+        yield* insertAssistant({
+          sessionID,
+          id: "msg_t1_narration",
+          seq: 2,
+          text: "Checking the tests",
+          completed: true,
+          tool: true,
+        })
+        yield* insertAssistant({ sessionID, id: "msg_t1_final", seq: 3, text: "Turn one complete", completed: true })
+        yield* insertIdle(sessionID, 4)
+        // Turn 2: same shape, its own final text.
+        yield* insertAssistant({
+          sessionID,
+          id: "msg_t2_narration",
+          seq: 5,
+          text: "Running the suite",
+          completed: true,
+          tool: true,
+        })
+        yield* insertAssistant({ sessionID, id: "msg_t2_final", seq: 6, text: "Turn two complete", completed: true })
+        yield* insertIdle(sessionID, 7)
+
+        const turns = yield* store.turnFinalAssistantsAfter({ sessionID })
+        expect(turns.map((message) => message.id)).toEqual([
+          SessionMessage.ID.make("msg_t1_final"),
+          SessionMessage.ID.make("msg_t2_final"),
+        ])
+        expect(turns.map((message) => message.content)).toEqual([
+          [{ type: "text", text: "Turn one complete" }],
+          [{ type: "text", text: "Turn two complete" }],
+        ])
+
+        // Advancing the cursor past turn 1 does not repeat it.
+        expect(
+          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 4 })).map((message) => message.id),
+        ).toEqual([SessionMessage.ID.make("msg_t2_final")])
+
+        // A turn whose final row is incomplete or errored contributes nothing, even after a completed narration step.
+        yield* insertAssistant({ sessionID, id: "msg_t3_narration", seq: 8, text: "More work", completed: true, tool: true })
+        yield* insertAssistant({ sessionID, id: "msg_t3_error", seq: 9, text: "Failed", completed: true, error: true })
+        yield* insertIdle(sessionID, 10)
+        expect(
+          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 7 })).map((message) => message.id),
+        ).toEqual([])
+      }),
   )
 })

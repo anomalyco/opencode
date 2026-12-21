@@ -1,4 +1,5 @@
 import { extensionPages } from "~/component/site/extension-data"
+import { anomalyProducts, appLink } from "~/component/site/links"
 import { installs, productPages } from "~/component/site/product-data"
 import { config } from "~/config"
 import { docsUrl } from "~/lib/docs"
@@ -11,7 +12,7 @@ import { markdownContext, pageMarkdown } from "~/lib/page-markdown"
 /** The llms.txt index (https://llmstxt.org): what OpenCode is and the Markdown version of every page. */
 export async function llmsText(locale: Locale) {
   const context = await markdownContext(locale)
-  const content = homeContent(context.t, context.route)
+  const content = homeContent(context.t, context.route, context.consoleRoute)
   const page = (path: string) =>
     `- ${link(pageMarkdown[path].title, context.route(markdownPath(path)))}: ${pageMarkdown[path].description}`
   const docs = (title: string, path: string, description: string) => `- ${link(title, docsUrl(path))}: ${description}`
@@ -38,12 +39,23 @@ export async function llmsText(locale: Locale) {
             .join("\n"),
         ]
       : []),
+    "## More from Anomaly",
+    [
+      // The list /product and the product pages read, minus the apps already listed under Products.
+      ...anomalyProducts
+        .filter((app) => !extensionPages.some((extension) => extension.product && extension.slug === app.id))
+        .map((app) => `- ${link(app.name, appLink(app, context.route).href)}: ${app.body}`),
+      // No card on /product yet, so llms.txt is the only place these two are named.
+      `- ${link("Spaceman", "https://anoma.ly/spaceman")}: a macOS tiling window manager with stable logical windows`,
+      `- ${link("Models.dev", "https://models.dev")}: an open-source database of AI models, their specs and prices`,
+    ].join("\n"),
     "## Console",
     [
       `- ${link("Console", "/console.md")}: model inference, Go subscriptions and tools for teams`,
-      `- ${link("Go", "/console/go.md")}: a subscription to open-weight models, $10/month for Go and $40/month for Go Plus`,
+      `- ${link("Go", "/console/go.md")}: a subscription to open-weight models, $10/month for Go and $40/month for Go Plus, or 3-, 6-, and 12-month terms for up to 10% off`,
       `- ${link("Go Teams", "/console/teams.md")}: Go for your team at $20 per member per month, plus SSO, budgets and model access`,
       `- ${link("Models", "/console/models.md")}: the models OpenCode Models serves, with list prices per million tokens`,
+      `- ${link("Console API reference", "https://opencode.ai/console/api/v2/llms.txt")}: the Markdown reference, with a link to the OpenAPI spec, for Console models, usage export, budget policies, members, tags, and invitations`,
       `- ${link("Enterprise", "/console/enterprise.md")}: SSO, SCIM, budgets and policies for larger organizations, and how to talk to our team`,
     ].join("\n"),
     "## Site",
@@ -58,6 +70,7 @@ export async function llmsText(locale: Locale) {
       docs("Agents", "/agents/", "built-in and custom agents"),
       docs("CLI", "/cli/", "the terminal interface and its commands"),
       docs("SDK", "/build/sdk/", "run OpenCode inside your own app with @opencode/sdk"),
+      docs("AI", "/build/ai/", "call language and media models across 38 providers with @opencode/ai and opencode-ai"),
       docs("JavaScript client", "/build/client/", "connect to a running OpenCode server from your own code"),
       docs("Console", "/console/", "OpenCode Console: models, Go subscriptions and workspaces"),
       docs("Migrate from V1", "/migrate-v1/", "upgrade from OpenCode 1"),

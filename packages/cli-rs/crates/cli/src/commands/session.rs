@@ -36,7 +36,7 @@ fn caught(result: error::Result<()>) -> error::Result<()> {
     if error.is::<Exit>() {
         return Err(error);
     }
-    eprintln!("{}", opencode_ui::terminal_text(&message(&error)));
+    eprintln!("{}", opencode_tui_ui::terminal_text(&message(&error)));
     Err(Exit(1).into())
 }
 
@@ -107,7 +107,7 @@ fn table(sessions: &[Value]) -> String {
         .iter()
         .map(|session| {
             let title = session["title"].as_str().unwrap_or("Untitled session").replace(['\r', '\n', '\t'], " ");
-            let title = opencode_ui::terminal_text(&title);
+            let title = opencode_tui_ui::terminal_text(&title);
             format!("{}\t{title}\t{}", text(&session["id"]), locale_string(&session["time"]["updated"]))
         })
         .collect::<Vec<_>>()

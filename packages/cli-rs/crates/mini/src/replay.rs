@@ -26,6 +26,8 @@ use crate::scrollback::{EntryKind, Phase, Source, ToolState};
 pub const GLOBAL: &str = "global";
 /// `--replay-limit`'s default: the newest messages a replay lists.
 pub const DEFAULT_REPLAY_LIMIT: u32 = 200;
+/// The most messages one `message.list` page returns.
+const MESSAGE_PAGE_LIMIT: u32 = 200;
 /// `LOCAL_REPLAY_ROW_LIMIT`: rows printed only locally (errors, prompts in flight) that a resize replays.
 pub const LOCAL_ROW_LIMIT: usize = 100;
 pub const RESIZE_DELAY: Duration = Duration::from_millis(250);
@@ -200,13 +202,24 @@ pub struct Patch {
     pub running: Option<bool>,
     pub status: Option<Cow<'static, str>>,
     pub usage: Option<Option<Usage>>,
+    /// True when `usage` includes a new `session.step.ended` measurement whose context percent
+    /// should be computed; false for `session.usage.updated`, which preserves the prior step's percent.
+    pub step_usage: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
     pub tokens: u64,
     pub percent: Option<u64>,
+    pub cache_hit_percent: Option<f64>,
     pub cost: Option<f64>,
+}
+
+/// Token usage captured from the latest `session.step.ended`, preserved across `session.usage.updated`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StepUsage {
+    tokens: u64,
+    cache_hit_percent: Option<f64>,
 }
 
 /// What one message or event produced.
@@ -232,15 +245,23 @@ impl Output {
 
     pub(crate) fn patch(running: bool, status: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            patch: Some(Patch { running: Some(running), status: Some(status.into()), usage: None }),
+            patch: Some(Patch { running: Some(running), status: Some(status.into()), ..Patch::default() }),
             ..Self::default()
         }
     }
 
     pub fn extend(&mut self, other: Output) {
         self.commits.extend(other.commits);
-        if other.patch.is_some() {
-            self.patch = other.patch;
+        if let Some(other) = other.patch {
+            self.patch = Some(match self.patch.take() {
+                Some(prev) => Patch {
+                    running: other.running.or(prev.running),
+                    status: other.status.or(prev.status),
+                    usage: other.usage.or(prev.usage),
+                    step_usage: prev.step_usage || other.step_usage,
+                },
+                None => other,
+            });
         }
         if other.title.is_some() {
             self.title = other.title;
@@ -304,6 +325,11 @@ pub struct Transcript {
     admitted: HashSet<String>,
     /// The prompt turn this client waits for (`state.wait`).
     wait: Option<Wait>,
+    /// Authoritative cumulative session cost from `session.usage.updated`.
+    session_cost: Option<f64>,
+    /// Sum of positive `session.step.ended` costs, used when `session.usage.updated` has not caught up.
+    fallback_cost: Option<f64>,
+    last_usage: Option<StepUsage>,
 }
 
 /// Where the stream stands.
@@ -392,6 +418,9 @@ impl Transcript {
             active_compaction: None,
             admitted: HashSet::new(),
             wait: None,
+            session_cost: None,
+            fallback_cost: None,
+            last_usage: None,
         }
     }
 
@@ -785,12 +814,14 @@ impl Transcript {
             }
             return Output::default();
         }
-        let name = opencode_ui::tool_info::canonical_tool_name(&part.name).to_owned();
+        let name = opencode_tui_ui::tool_info::canonical_tool_name(&part.name).to_owned();
         let directory = self.directory.clone();
         let directory = directory.as_deref();
         let current = self.tool_tracks.get(&key).cloned();
-        let output =
-            opencode_ui::tool_info::tool_output_text(&name, &opencode_ui::tool_info::tool_display_content(&part.state));
+        let output = opencode_tui_ui::tool_info::tool_output_text(
+            &name,
+            &opencode_tui_ui::tool_info::tool_display_content(&part.state),
+        );
         let prefix = current.as_ref().is_some_and(|current| output.starts_with(&current.output));
         let version = match &current {
             Some(current) if !prefix => current.version + 1,
@@ -1115,22 +1146,61 @@ impl Transcript {
                     if previous.is_empty() { format!("Thinking: {text}") } else { suffix(text, &previous).to_owned() };
                 Output::commits(vec![reasoning_commit(message, fragment, text)])
             }
+            V2Event::SessionUsageUpdated(updated) => {
+                self.session_cost =
+                    (updated.data.cost.is_finite() && updated.data.cost > 0.0).then_some(updated.data.cost);
+                if self.last_usage.is_none() && self.session_cost.is_none() {
+                    return Output::default();
+                }
+                Output {
+                    patch: Some(Patch {
+                        usage: Some(Some(Usage {
+                            tokens: self.last_usage.map_or(0, |usage| usage.tokens),
+                            percent: None,
+                            cache_hit_percent: self.last_usage.and_then(|usage| usage.cache_hit_percent),
+                            cost: self.session_cost,
+                        })),
+                        ..Patch::default()
+                    }),
+                    ..Output::default()
+                }
+            }
             V2Event::SessionStepEnded(ended) => {
                 let data = &ended.data;
                 let tokens = &data.tokens;
                 let total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
-                let cost = Some(data.cost).filter(|cost| *cost != 0.0);
+                let cache_hit = (tokens.cache.read > 0.0)
+                    .then(|| {
+                        opencode_tui_ui::locale::cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)
+                    })
+                    .flatten();
                 let quiet = self.flush_quiet(data.assistant_message_id.as_str());
+                let total_tokens = total as u64;
+                let step_usage = (total.is_finite() && total_tokens > 0)
+                    .then_some(StepUsage { tokens: total_tokens, cache_hit_percent: cache_hit });
+                if data.cost.is_finite() && data.cost > 0.0 {
+                    let sum = self.fallback_cost.unwrap_or(0.0) + data.cost;
+                    if sum.is_finite() {
+                        self.fallback_cost = Some(sum);
+                    }
+                }
+                // Never add step cost onto authoritative session_cost (avoids double-counting when
+                // session.usage.updated arrives before session.step.ended).
+                let next_cost = match self.session_cost {
+                    Some(session_cost) => Some(session_cost.max(self.fallback_cost.unwrap_or(0.0))),
+                    None => self.fallback_cost,
+                }
+                .filter(|cost| cost.is_finite() && *cost > 0.0);
+                self.last_usage = step_usage;
+                let usage = (step_usage.is_some() || next_cost.is_some()).then(|| Usage {
+                    tokens: step_usage.map_or(0, |usage| usage.tokens),
+                    percent: None,
+                    cache_hit_percent: step_usage.and_then(|usage| usage.cache_hit_percent),
+                    cost: next_cost,
+                });
                 Output {
                     commits: quiet,
-                    patch: Some(Patch {
-                        usage: Some((total > 0.0 || cost.is_some()).then_some(Usage {
-                            tokens: total as u64,
-                            percent: None,
-                            cost,
-                        })),
-                        ..Patch::default()
-                    }),
+                    patch: Some(Patch { usage: Some(usage), step_usage: true, ..Patch::default() }),
                     ..Output::default()
                 }
             }
@@ -1335,6 +1405,7 @@ impl Transcript {
                     status: tag::Running,
                     input: data.input.clone(),
                     metadata: Default::default(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(called.created, |part| part.time.created);
@@ -1353,6 +1424,7 @@ impl Transcript {
                     status: tag::Running,
                     input: input_of(&part),
                     metadata: data.metadata.clone(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(progress.created, |part| part.time.created);
@@ -1439,6 +1511,7 @@ pub(crate) fn session_of(event: &V2Event) -> Option<&str> {
         V2Event::SessionTextEnded(event) => event.data.session_id.as_str(),
         V2Event::SessionReasoningDelta(event) => event.data.session_id.as_str(),
         V2Event::SessionReasoningEnded(event) => event.data.session_id.as_str(),
+        V2Event::SessionUsageUpdated(event) => event.data.session_id.as_str(),
         V2Event::SessionStepEnded(event) => event.data.session_id.as_str(),
         V2Event::SessionStepFailed(event) => event.data.session_id.as_str(),
         V2Event::SessionExecutionStarted(event) => event.data.session_id.as_str(),
@@ -1623,7 +1696,43 @@ pub enum Incoming {
     Disconnected(String),
 }
 
-/// `projectedMessages`: the newest `limit` messages, oldest first.
+/// `projectedMessages`: the newest `limit` messages a transcript shows, oldest first. Bookkeeping rows (idle,
+/// switches, system) show nothing, so they do not count and the list pages past them.
+pub async fn projected(client: &Client, session: &str, limit: u32) -> Result<Vec<SessionMessageInfo>, String> {
+    let mut listed = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let size = (limit - listed.len() as u32).min(MESSAGE_PAGE_LIMIT);
+        let input = MessageListInput {
+            session_id: SessionID(session.to_owned()),
+            limit: Some(i64::from(size)),
+            order: cursor.is_none().then_some(MessageListInputOrder::Desc),
+            cursor,
+            ..Default::default()
+        };
+        let call = Client::message_list_call(&input).map_err(|error| error.to_string())?;
+        let list: Value = client.json(call).await.map_err(|error| error.to_string())?;
+        let data = list["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+        listed.extend(data.iter().map(decode_message).filter(|message| {
+            matches!(
+                message,
+                SessionMessageInfo::User(_)
+                    | SessionMessageInfo::Assistant(_)
+                    | SessionMessageInfo::Compaction(_)
+                    | SessionMessageInfo::Skill(_)
+                    | SessionMessageInfo::Shell(_)
+            )
+        }));
+        let next = list["cursor"]["next"].as_str();
+        if listed.len() >= limit as usize || data.len() < size as usize || next.is_none() {
+            listed.reverse();
+            return Ok(listed);
+        }
+        cursor = next.map(str::to_owned);
+    }
+}
+
+/// The newest `limit` messages, oldest first.
 pub async fn messages(client: &Client, session: &str, limit: u32) -> Result<Vec<SessionMessageInfo>, String> {
     let input = MessageListInput {
         session_id: SessionID(session.to_owned()),
@@ -1675,7 +1784,7 @@ pub type Hydration = (Vec<SessionMessageInfo>, Vec<String>, Vec<SessionInboxUser
 /// and one asked after it arrives as an event that applies after the list (`hydrate`).
 pub async fn hydration(client: &Client, session: &str, directory: &str, limit: u32) -> Result<Hydration, String> {
     let (messages, active, inbox, requests) = futures_util::future::join4(
-        messages(client, session, limit),
+        projected(client, session, limit),
         active(client),
         inbox(client, session),
         crate::footers::requests(client, session, directory),
@@ -1871,6 +1980,52 @@ mod tests {
         assert_eq!(wait(&client, "ses_1", receiver).await, Ok(()));
         assert_eq!(memory.requests().len(), 1);
         drop(connected);
+    }
+
+    /// `--replay-limit` counts the messages a transcript shows, so a list pages past idle and switch rows.
+    #[tokio::test]
+    async fn a_replay_limit_skips_bookkeeping_rows() {
+        let page = |query: &[(&str, &str)], data: Value, next: &str| {
+            let query = query.iter().map(|(key, value)| (key.to_string(), vec![value.to_string()])).collect();
+            let body = json!({ "data": data, "cursor": { "next": next } });
+            opencode_api::memory::Route::json("GET", "/api/session/ses_1/message", 200, &body).with_query(query)
+        };
+        let memory = opencode_api::memory::Memory::new(vec![
+            page(
+                &[("limit", "2"), ("order", "desc")],
+                json!([
+                    { "id": "msg_idle", "type": "idle", "outcome": "succeeded", "time": { "created": 5 } },
+                    { "id": "msg_reply", "type": "assistant", "agent": "build",
+                      "model": { "id": "model", "providerID": "demo" },
+                      "content": [{ "type": "text", "text": "latest reply" }], "time": { "created": 4 } },
+                ]),
+                "c2",
+            ),
+            page(
+                &[("cursor", "c2"), ("limit", "1")],
+                json!([{ "id": "msg_model", "type": "model-switched",
+                         "model": { "id": "model", "providerID": "demo" }, "time": { "created": 3 } }]),
+                "c3",
+            ),
+            page(
+                &[("cursor", "c3"), ("limit", "1")],
+                json!([{ "id": "msg_prompt", "type": "user", "text": "latest prompt", "time": { "created": 2 } }]),
+                "c4",
+            ),
+        ]);
+        let client = Client::with_transport("http://test", Arc::new(memory.clone())).unwrap();
+        let listed = projected(&client, "ses_1", 2).await.unwrap();
+        let ids: Vec<_> = listed
+            .iter()
+            .map(|message| match message {
+                SessionMessageInfo::User(user) => user.id.as_str(),
+                SessionMessageInfo::Assistant(assistant) => assistant.id.as_str(),
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(ids, ["msg_prompt", "msg_reply"]);
+        assert!(memory.requests().iter().all(|request| !request.unmatched));
+        assert_eq!(memory.requests().len(), 3);
     }
 
     fn texts(output: &Output) -> Vec<(EntryKind, String)> {
