@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, El, GrowthSpec, col};
+use rune::{Color, El, GrowthSpec, VirtualDocumentCopyRange, col};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -33,6 +33,34 @@ impl PromptChunks {
             .len()
             .saturating_add(self.ends.capacity().saturating_mul(std::mem::size_of::<usize>()))
     }
+
+    fn shown_slice(&self, row: usize) -> Option<(usize, &str)> {
+        let end = *self.ends.get(row)?;
+        let start = if row == 0 { 0 } else { *self.ends.get(row - 1)? };
+        let slice = self.text.get(start..end)?;
+        let shown = slice.strip_suffix("\r\n").or_else(|| slice.strip_suffix('\n')).unwrap_or(slice);
+        Some((start, shown))
+    }
+
+    fn copy_range(&self, range: &VirtualDocumentCopyRange) -> Option<String> {
+        let last_row = self.ends.len().checked_sub(1)?;
+        let (s, e) = (range.start(), range.end());
+        let (s_row, s_off, e_row, e_off) =
+            if (s.row_index(), s.byte_offset()) <= (e.row_index(), e.byte_offset()) {
+                (s.row_index(), s.byte_offset(), e.row_index(), e.byte_offset())
+            } else {
+                (e.row_index(), e.byte_offset(), s.row_index(), s.byte_offset())
+            };
+        if s_row > last_row || e_row > last_row {
+            return None;
+        }
+        let (s_base, s_shown) = self.shown_slice(s_row)?;
+        let (e_base, e_shown) = self.shown_slice(e_row)?;
+        let abs_start = s_base + s_shown.floor_char_boundary(s_off.min(s_shown.len()));
+        let abs_end = e_base + e_shown.floor_char_boundary(e_off.min(e_shown.len()));
+        let (lo, hi) = if abs_start <= abs_end { (abs_start, abs_end) } else { (abs_end, abs_start) };
+        (lo < hi).then(|| self.text.get(lo..hi).map(str::to_owned)).flatten()
+    }
 }
 
 thread_local! {
@@ -56,16 +84,22 @@ pub(super) fn folded_prefix(body: &str) -> (&str, bool) {
 }
 
 fn scan_chunk_ends(raw: &str) -> Vec<usize> {
-    let mut ends = Vec::with_capacity(raw.len() / 256 + 1);
+    let bytes = raw.as_bytes();
+    let mut ends = Vec::with_capacity(bytes.len() / 256 + 1);
     let mut start = 0;
-    while start < raw.len() {
-        let cut = raw.floor_char_boundary((start + CHUNK_MAX_BYTES).min(raw.len()));
+    while start < bytes.len() {
+        let mut cut = raw.floor_char_boundary((start + CHUNK_MAX_BYTES).min(bytes.len()));
+        // Keep a trailing `\r\n` pair intact so `strip_suffix("\r\n")` drops it without turning
+        // the next chunk into a leading blank line; the displayed slice stays `<= CHUNK_MAX_BYTES`.
+        if cut < bytes.len() && cut > start && bytes[cut - 1] == b'\r' && bytes[cut] == b'\n' {
+            cut += 1;
+        }
         let part = &raw[start..cut];
-        let mut lf = memchr::memchr_iter(b'\n', part.as_bytes()).map(|i| i + 1);
-        let n = lf
+        let n = memchr::memchr_iter(b'\n', part.as_bytes())
+            .map(|i| i + 1)
             .nth(CHUNK_MAX_LINES - 1)
             .or_else(|| {
-                (cut < raw.len())
+                (cut < bytes.len())
                     .then(|| memchr::memrchr(b'\n', part.as_bytes()).map(|i| i + 1))
                     .flatten()
             })
@@ -148,6 +182,8 @@ pub(super) fn view<S: TimelineHost>(p: &Pal, id: &str, body: &str, pending: bool
     let pal = *p;
     let count = chunks.ends.len();
     let version = chunk_version(chunks.hash, raw.len(), p, pending);
+    let copy_chunks = Rc::clone(&chunks);
+    let copy_rev = chunks.hash ^ (raw.len() as u64).rotate_left(17);
     col()
         .key(format!("text-{id}"))
         .w_full()
@@ -157,9 +193,7 @@ pub(super) fn view<S: TimelineHost>(p: &Pal, id: &str, body: &str, pending: bool
             line_h * CHUNK_MAX_LINES as f32,
             |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
             move |_: &S, i| {
-                let begin = if i == 0 { 0 } else { chunks.ends[i - 1] };
-                let slice = &chunks.text[begin..chunks.ends[i]];
-                let slice = slice.strip_suffix("\r\n").or_else(|| slice.strip_suffix('\n')).unwrap_or(slice);
+                let slice = chunks.shown_slice(i).map_or("", |(_, s)| s);
                 let row_el = crate::tools::plain::linked::<S>(&pal, slice, font, ink);
                 readable(&pal, row_el).dir_by_paragraph().w_full().min_h(line_h)
             },
@@ -168,6 +202,7 @@ pub(super) fn view<S: TimelineHost>(p: &Pal, id: &str, body: &str, pending: bool
         .virtual_overscan(0.5, 0.25)
         .virtual_fill(rune::VirtualFill::Lazy)
         .virtual_selection_skip_eager(true)
+        .virtual_document_copy(copy_rev, move |range| copy_chunks.copy_range(range))
 }
 
 pub(super) fn rest_trim() {

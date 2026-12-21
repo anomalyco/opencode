@@ -295,7 +295,7 @@ pub fn view<S: TimelineHost>(
     ink: Color,
     width: f32,
 ) -> El {
-    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body))
+    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body), true)
 }
 
 type CodeLinks = Rc<std::collections::HashMap<String, Option<String>>>;
@@ -309,6 +309,7 @@ struct ViewScannedArgs<'a> {
     ink: Color,
     width: f32,
     scan: UserMarkdownScan,
+    allow_find: bool,
 }
 
 mod ops {
@@ -335,7 +336,6 @@ mod ops {
         fn configure_markdown(&self, p: &Pal, md: Markdown, extras: MarkdownExtras<'_>) -> Markdown;
         fn md_media(&self, session: &str) -> MdMedia;
         fn markdown_pictures(&self, p: &Pal, md: Markdown, media: MdMedia) -> Markdown;
-        fn assistive(&self) -> bool;
     }
 
     const _: Option<&dyn UserMdOps> = None;
@@ -362,7 +362,6 @@ mod ops {
         fn markdown_pictures(&self, p: &Pal, md: Markdown, media: MdMedia) -> Markdown {
             crate::images::markdown_pictures::<S>(p, md, media)
         }
-        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
     }
 }
 
@@ -378,17 +377,18 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     ink: Color,
     width: f32,
     scan: UserMarkdownScan,
+    allow_find: bool,
 ) -> El {
-    view_scanned_inner(s, p, ViewScannedArgs { session, id, body, pending, ink, width, scan })
+    view_scanned_inner(s, p, ViewScannedArgs { session, id, body, pending, ink, width, scan, allow_find })
 }
 
 #[inline(never)]
 fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -> El {
-    let ViewScannedArgs { session, id, body, pending, ink, width, scan } = a;
+    let ViewScannedArgs { session, id, body, pending, ink, width, scan, allow_find } = a;
     let mut row_key = String::with_capacity(2 + id.len());
     row_key.push_str("u-");
     row_key.push_str(id);
-    let has_find_hits = !pending && s.has_find_row_hits(&row_key);
+    let has_find_hits = allow_find && !pending && s.has_find_row_hits(&row_key);
     let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } =
         prepare_mentions(id, body, !has_find_hits, &|sid| s.session_ref(sid), &|sid| s.session_title(sid));
     let after_sessions = session_src.as_deref().unwrap_or(body);
@@ -441,10 +441,9 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
         message: Some(Rc::from(id)),
     };
     let tips = if tips.is_empty() { crate::style::empty_tips() } else { Rc::from(tips) };
-    let windowed = !has_find_hits && crate::style::allow_windowed_markdown(s.assistive());
     let md = s.configure_markdown(
         p,
-        Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten).windowed(windowed),
+        Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
         MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
     );
     let media = crate::images::markdown::MdMedia {

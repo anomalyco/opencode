@@ -221,7 +221,7 @@ struct UserBubbleArgs<'a> {
 
 struct MdBubbleArgs<'a> {
     session: &'a str, id: &'a str, body: &'a str, pending: bool, ink: Color,
-    wrap_w: f32, scan: crate::user_markdown::UserMarkdownScan,
+    wrap_w: f32, scan: crate::user_markdown::UserMarkdownScan, allow_find: bool,
 }
 
 struct FoldViewArgs<'a> {
@@ -331,7 +331,7 @@ mod ops {
         fn resolve_fold(&self, session: &str, fold: Fold, shown: &str) -> Fold { resolve_fold(self, session, fold, shown) }
         fn block_viewport(&self, session: &str) -> f32 { crate::user_markdown::block_viewport(self, session) }
         fn view_scanned(&self, p: &Pal, a: MdBubbleArgs<'_>) -> El {
-            crate::user_markdown::view_scanned::<S>(self, p, a.session, a.id, a.body, a.pending, a.ink, a.wrap_w, a.scan)
+            crate::user_markdown::view_scanned::<S>(self, p, a.session, a.id, a.body, a.pending, a.ink, a.wrap_w, a.scan, a.allow_find)
         }
         fn large_user_words(&self, p: &Pal, id: &str, body: &str, pending: bool, ink: Color) -> El {
             super::super::user_large::view::<S>(p, id, body, pending, ink)
@@ -409,12 +409,16 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         let resolved_fold = if truncated { default_fold() } else { s.resolve_fold_scan(session, fold, body, scan) };
         let md_vp = if scan.needs_block_width() { s.block_viewport(session) } else { resolved_fold.viewport };
         let wrap_w = crate::fold::text_width(md_vp, quotes_beside);
-        let md = s.view_scanned(p, MdBubbleArgs { session, id, body: display, pending, ink, wrap_w, scan });
+        let md = s.view_scanned(p, MdBubbleArgs { session, id, body: display, pending, ink, wrap_w, scan, allow_find: !truncated });
         (md, None, resolved_fold)
     } else if virtualized {
         (s.large_user_words(p, id, body, pending, ink), None, default_fold())
     } else {
-        let parts = s.bubble_badges(p, id, display, ink);
+        let parts = if body.len() > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
+            (display.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        } else {
+            s.bubble_badges(p, id, display, ink)
+        };
         let highlights = if !pending && !truncated {
             with_prefixed_key("u-", id, |key| s.find_text_highlights(p, key))
         } else {

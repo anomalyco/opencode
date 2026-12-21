@@ -65,13 +65,13 @@ pub(crate) fn needs_viewport_scan(
     scan: crate::user_markdown::UserMarkdownScan,
     len: usize,
 ) -> bool {
-    if scan.has_over_lines() || len > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
+    if len > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
         return false;
     }
     if scan.is_active() {
         return len > 80;
     }
-    scan.plain_needs_viewport()
+    !scan.has_over_lines() && scan.plain_needs_viewport()
 }
 
 /// Whether `text` can change fold state with viewport width (`lines` skips measuring when
