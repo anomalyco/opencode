@@ -19,7 +19,7 @@ curl -X POST "https://opencode.ai/inference/custom/conn_.../chat/completions" \
 
 ## Provider URL
 
-Copy the **Console API URL** from the provider's page under **Providers**.
+Open **API › BYOK**, select the provider, and copy its **API URL**.
 
 ```text
 https://opencode.ai/inference/custom/<connection_id>
@@ -35,11 +35,11 @@ Authorization: Bearer <token>
 ```
 
 Console also reads the key from `x-api-key`, `api-key`, or `x-goog-api-key`, so provider SDKs work when pointed at the
-Console API URL.
+connection URL.
 
 ## Endpoints
 
-Append the provider's API path to the Console API URL. Console forwards the request to the connection's base URL and
+Append the provider's API path to the connection URL. Console forwards the request to the connection's base URL and
 returns the provider response unchanged.
 
 | Format               | Path                              |
@@ -48,6 +48,7 @@ returns the provider response unchanged.
 | Responses API        | `/responses`                      |
 | Anthropic Compatible | `/messages`                       |
 | Google Generative AI | `/models/<model>:generateContent` |
+| Embeddings           | `/embeddings`                     |
 
 Send the model ID as it appears on the provider page. When a model has a different API ID upstream, Console rewrites it.
 Requests for models that are not enabled on the connection are rejected.

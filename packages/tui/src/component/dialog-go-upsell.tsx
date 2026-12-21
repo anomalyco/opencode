@@ -1,7 +1,8 @@
 import { RGBA, TextAttributes, type Renderable } from "@opentui/core"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import type { FormAnswer, IntegrationOauthConnectOutput, IntegrationOAuthMethod } from "@opencode/client"
 import * as Open from "@opencode/util/open"
+import { firstAllowedGoModel } from "@opencode/util/go-models"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { useConfig, useNewDesigns } from "../config"
 import { useClient } from "../context/client"
@@ -37,7 +38,6 @@ export function waitForGoUpsellConnect() {
 }
 
 export function DialogGoUpsell(props: {
-  reset?: string
   canContinue?: () => boolean
   onSubscribe: () => void
   onDontShowAgain: () => void
@@ -46,7 +46,6 @@ export function DialogGoUpsell(props: {
   const dimensions = useTerminalDimensions()
   const theme = useTheme().surface("dialog")
   const config = useConfig().data
-  const renderer = useRenderer()
   const narrow = () => dimensions().width < 52
   const short = () => dimensions().height < 22
   const compact = () => short() || dimensions().height < (narrow() ? 26 : 22)
@@ -65,18 +64,6 @@ export function DialogGoUpsell(props: {
     dialog.setCentered(true)
     onCleanup(() => {
       if (dialog.stack.length > 0) dialog.setCentered(false)
-    })
-  })
-
-  // Every cell changes each frame, so hold the renderer to 30 fps while the art plays.
-  createEffect(() => {
-    if (!animate()) return
-    const fps = { target: renderer.targetFps, max: renderer.maxFps }
-    renderer.targetFps = 30
-    renderer.maxFps = 30
-    onCleanup(() => {
-      renderer.targetFps = fps.target
-      renderer.maxFps = fps.max
     })
   })
 
@@ -166,7 +153,7 @@ export function DialogGoUpsell(props: {
           fallback={
             <scrollbox maxHeight={bodyMaxHeight()} flexShrink={1}>
               <text fg={theme.text.muted} bg={textBg()} wrapMode="word">
-                You've used today's free messages.{props.reset ? ` Resets at ${props.reset}.` : ""}
+                You've used today's free messages.
               </text>
               <text fg={theme.text.muted} bg={textBg()} wrapMode="word">
                 OpenCode Go gives you reliable access to the best open-source models for $10/month.
@@ -177,7 +164,7 @@ export function DialogGoUpsell(props: {
         >
           <box>
             <text fg={theme.text.muted} bg={textBg()} wrapMode="word">
-              You've used today's free messages.{props.reset ? ` Resets at ${props.reset}.` : ""}
+              You've used today's free messages.
             </text>
             <text fg={theme.text.muted} bg={textBg()} wrapMode="word">
               OpenCode Go gives you reliable access to the best open-source models for $10/month.
@@ -241,9 +228,11 @@ function DialogGoUpsellConnect(props: { canContinue?: () => boolean; onSubscribe
       dialog.clear()
       return
     }
-    const goModel = (data.location.model.list(location) ?? []).find(
-      (item) => item.providerID === "opencode-go" && item.status !== "deprecated",
-    )
+    const goModel = firstAllowedGoModel(data.location.model.list(location) ?? [], (item) => ({
+      providerID: item.providerID,
+      modelID: item.id,
+      status: item.status,
+    }))
     if (goModel) {
       local.model.set({ providerID: goModel.providerID, modelID: goModel.id }, { recent: true })
       dialog.clear()

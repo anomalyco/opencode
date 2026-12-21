@@ -14,7 +14,7 @@ import {
   writeWorkerConfig,
 } from "@cloudflare/build-output-utils"
 import { resolveAndParseConfig } from "@cloudflare/config"
-import { mediaFile } from "../src/lib/media"
+import { inBucket } from "../src/lib/media"
 import { stageHeaders } from "../src/lib/noindex"
 import { retainAssets } from "./retain-assets"
 
@@ -57,17 +57,25 @@ await writeRootConfig(
 
 // Heavy media is never a Worker asset; it is served from the files bucket (src/lib/media.ts).
 const assets = path.join(root, "dist", "assets")
+const output = path.join(root, ".output", "public")
 await rm(assets, { recursive: true, force: true })
-await cp(path.join(root, ".output", "public"), assets, {
+await cp(output, assets, {
   recursive: true,
-  filter: (file) => !mediaFile.test(file),
+  filter: (file) => !inBucket(path.relative(output, file)),
 })
 const shipped = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: assets, dot: true }))
 // Every opencode.json and V1 TUI config names these as its $schema; /openapi.json is the protocol's.
-// The V2 config names /v2/cli.json, and the docs link /docs/openapi.json.
-const fixed = ["config.json", "tui.json", "openapi.json", "v2/cli.json", "docs/openapi.json"].filter(
-  (file) => !shipped.includes(file),
-)
+// The V2 config names /v2/cli.json, and the docs link /docs/openapi.json. V1 and V2 TUI themes name
+// /theme.json, and desktop themes /desktop-theme.json.
+const fixed = [
+  "config.json",
+  "tui.json",
+  "openapi.json",
+  "v2/cli.json",
+  "docs/openapi.json",
+  "theme.json",
+  "desktop-theme.json",
+].filter((file) => !shipped.includes(file))
 if (fixed.length) throw new Error(`fixed-URL files missing from Worker assets: ${fixed.join(", ")}`)
 // The stage's headers for the assets the Worker never sees; its own responses get them from src/lib/noindex.ts.
 const headers = Object.entries(stageHeaders(mode)).map(([name, value]) => `  ${name}: ${value}\n`)

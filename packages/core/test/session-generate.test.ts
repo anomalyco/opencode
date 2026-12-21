@@ -1,28 +1,29 @@
 import { expect } from "bun:test"
 import {
+  AI,
   AIError,
-  LLMClient,
-  LLMEvent,
-  LLMResponse,
-  LanguageModel,
+  AssistantMessage,
+  StreamEvent,
   Message,
   SystemPart,
   ToolDefinition,
-  TransportError,
+  Usage,
   type LLMRequest,
+  type StreamOptions,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
-import type { StreamOptions } from "@opencode/ai/route"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
+import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { EventTable } from "@opencode/core/event/sql"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { Image } from "@opencode/core/image"
 import { Instance } from "@opencode/core/instance/service"
 import { Instructions } from "@opencode/core/instructions/index"
 import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
@@ -49,6 +50,7 @@ import {
   SessionTable,
 } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { Skill } from "@opencode/core/skill"
 import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -59,42 +61,39 @@ import { asc, eq } from "drizzle-orm"
 import { Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const requests: LLMRequest[] = []
 const options: Array<StreamOptions | undefined> = []
 let instruction: string | Instructions.Unavailable = "Initial context"
 const sessionID = SessionSchema.ID.make("ses_generate_test")
 
-const model = LanguageModel.make({ id: "generate-model", provider: "test", route: OpenAIChat.route })
-const client = Layer.mock(LLMClient.Service)({
+const model = languageModel({
+  id: "generate-model",
+  provider: "test",
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+})
+const client = TestAI.layer({
   stream: () => Stream.die(new Error("unused")),
   generate: (request, requestOptions) =>
     Effect.sync(() => {
       requests.push(request)
       options.push(requestOptions)
-      const response = LLMResponse.fromEvents([
-        LLMEvent.stepStart({ index: 0 }),
-        LLMEvent.textStart({ id: "generate" }),
-        LLMEvent.textDelta({ id: "generate", text: "Transient answer" }),
-        LLMEvent.textEnd({ id: "generate" }),
-        LLMEvent.stepFinish({
-          index: 0,
-          reason: { normalized: "stop" },
-          usage: {
-            inputTokens: 100,
-            outputTokens: 10,
-            nonCachedInputTokens: 60,
-            cacheReadInputTokens: 30,
-            cacheWriteInputTokens: 10,
-          },
+      return {
+        message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Transient answer" }] }),
+        usage: new Usage({
+          inputTokens: 100,
+          outputTokens: 10,
+          nonCachedInputTokens: 60,
+          cacheReadInputTokens: 30,
+          cacheWriteInputTokens: 10,
         }),
-        LLMEvent.finish({ reason: { normalized: "stop" } }),
-      ])
-      if (!response) throw new Error("Incomplete generate response")
-      return response
+        finish: { reason: "stop" as const },
+      }
     }),
 })
 const models = Layer.mock(SessionRunnerModel.Service)({
+  select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
   resolve: () =>
     Effect.succeed(
       SessionRunnerModel.resolved(model, {
@@ -127,6 +126,7 @@ const builtins = Layer.mock(InstructionBuiltIns.Service, {
 const discovery = Layer.mock(InstructionDiscovery.Service, {
   project: true,
   global: true,
+  claude: true,
   load: () => Effect.succeed(Instructions.empty),
 })
 const skills = Layer.mock(SkillInstructions.Service, { load: () => Effect.succeed(Instructions.empty) })
@@ -162,12 +162,15 @@ const it = testEffect(
       Agent.node,
       InstructionBuiltIns.node,
       SessionContext.node,
+      Image.node,
+      Skill.node,
+      FSUtil.node,
       PluginHooks.node,
-      llmClient,
+      aiClient,
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
-      llmClient.replace(client),
+      aiClient.replace(client),
       SessionRunnerModel.node.replace(models),
       InstructionBuiltIns.node.replace(builtins),
       InstructionDiscovery.node.replace(discovery),
@@ -239,6 +242,8 @@ const setup = Effect.gen(function* () {
   const projects = yield* Project.Service
   const instructionBuiltIns = yield* InstructionBuiltIns.Service
   const context = yield* SessionContext.Service
+  const image = yield* Image.Service
+  const skill = yield* Skill.Service
   const store = yield* SessionStore.Service
   yield* agents.transform((editor) =>
     editor.update(Agent.ID.make("build"), (agent) => {
@@ -266,11 +271,12 @@ const setup = Effect.gen(function* () {
     session,
     instructions: yield* instructionBuiltIns.load(),
     instances: Instance.Service.of({
-      // Generation only exercises the Location's model context.
       provide: () =>
         Effect.provide(
           Layer.mergeAll(
             Layer.succeed(SessionContext.Service, context),
+            Layer.succeed(Image.Service, image),
+            Layer.succeed(Skill.Service, skill),
             Layer.mock(Plugin.Service, { awaitActivation: Effect.void }),
           ) as Layer.Layer<Instance.Services>,
         ),
@@ -352,9 +358,17 @@ it.effect(
       const before = yield* durableState(db, sessionID)
       const usageBefore = yield* usageState(db, sessionID)
 
-      const result = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
-        Effect.provideService(Instance.Service, instances),
-      )
+      const result = yield* SessionGenerate.generate({
+        session,
+        prompt: "Summarize privately",
+        files: [
+          { name: "note.txt", uri: "data:text/plain,hello" },
+          {
+            name: "shot.png",
+            uri: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          },
+        ],
+      }).pipe(Effect.provideService(Instance.Service, instances))
 
       expect(result.text).toBe("Transient answer")
       expect(result.tokens).toEqual({ input: 60, output: 10, reasoning: 0, cache: { read: 30, write: 10 } })
@@ -362,8 +376,8 @@ it.effect(
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
       expect(requests[0]?.system.map((part) => part.text)).toContain("Initial context")
-      expect(requests[0]?.headers).toMatchObject({ "X-Session-Id": sessionID })
-      expect(requests[0]?.promptCacheKey).toBe(sessionID)
+      expect(requests[0]?.http?.headers).toMatchObject({ "X-Session-Id": sessionID })
+      expect(requests[0]?.affinity).toBe(sessionID)
       const instructionUpdates = requests[0]?.messages.flatMap((message) =>
         message.role === "system"
           ? message.content.flatMap((content) => (content.type === "text" ? [content.text] : []))
@@ -371,8 +385,15 @@ it.effect(
       )
       expect(instructionUpdates).toHaveLength(1)
       expect(instructionUpdates?.[0]).toContain("Changed context")
-      expect(instructionUpdates?.[0]).toContain("tools.captured.lookup(): Promise<string>")
-      expect(userTexts(requests[0])).toEqual(["Existing durable context", "Summarize privately"])
+      expect(instructionUpdates?.[0]).toContain(
+        "Other tools (look up the signature with `search(...)` before calling):\n- tools.captured.lookup // Captured Code Mode catalog",
+      )
+      expect(userTexts(requests[0])).toEqual([
+        "Existing durable context",
+        "Summarize privately",
+        "\n\nAttached file: note.txt\n\nhello",
+      ])
+      expect(requests[0]?.messages.at(-1)?.content.at(-1)).toMatchObject({ type: "media", filename: "shot.png" })
       expect(
         requests[0]?.messages.flatMap((message) =>
           message.role === "assistant"
@@ -435,7 +456,7 @@ it.effect(
       expect(requests[0]?.system.map((part) => part.text)).toContain("Answer briefly.")
       expect(userTexts(requests[0])).toEqual(["[redacted]"])
       expect(requests[0]?.maxTokens).toBe(32)
-      expect(requests[0]?.providerOptions).toEqual({ reasoningEffort: "low" })
+      expect(requests[0]?.native).toEqual({ reasoningEffort: "low" })
     }),
   { timeout: 15_000 },
 )
@@ -451,16 +472,16 @@ it.effect("regenerates a failed partial answer without mutating Session history"
     yield* llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
+          reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "read" }),
         }),
-        LLMEvent.textStart({ id: "failed" }),
-        LLMEvent.textDelta({ id: "failed", text: "Discard this" }),
+        StreamEvent.textStart({ id: "failed" }),
+        StreamEvent.textDelta({ id: "failed", text: "Discard this" }),
       ),
       TestLLM.text("Fresh answer", "success"),
     )
     const result = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
       Effect.provideService(Instance.Service, instances),
-      Effect.provideService(LLMClient.Service, llm),
+      Effect.provideService(AI.Service, TestAI.make(llm)),
       Effect.forkChild({ startImmediately: true }),
     )
     yield* llm.wait(1)
@@ -473,7 +494,50 @@ it.effect("regenerates a failed partial answer without mutating Session history"
     expect(yield* durableState(db, sessionID)).toEqual(before)
     // The retried attempt counts once.
     expect(recordedUsage(usageBefore, yield* usageState(db, sessionID))).toHaveLength(1)
-  }).pipe(Effect.provide(TestLLM.testLayer())),
+  }).pipe(Effect.provide(TestLLM.layer())),
+)
+
+it.effect("includes the selected skill and rejects unknown skills before generation", () =>
+  Effect.gen(function* () {
+    requests.length = 0
+    const { session, instances } = yield* setup
+    const skills = yield* Skill.Service
+    const id = Skill.ID.make("review")
+    yield* skills.transform((editor) =>
+      editor.add(
+        Skill.Info.make({
+          id,
+          name: Skill.Name.make("review"),
+          path: AbsolutePath.make("/project/skills/review/SKILL.md"),
+          content: "Check for duplicate branches.",
+        }),
+      ),
+    )
+    const generate = (id: Skill.ID) =>
+      SessionGenerate.generate({ session, prompt: "Review this", skills: [{ id }] }).pipe(
+        Effect.provideService(Instance.Service, instances),
+      )
+    yield* generate(id)
+    expect(userTexts(requests[0])[0]).toContain("Check for duplicate branches.")
+    const error = yield* generate(Skill.ID.make("missing")).pipe(Effect.flip)
+    expect(error).toMatchObject({ _tag: "Session.SkillNotFoundError", skill: "missing" })
+    expect(requests).toHaveLength(1)
+  }),
+)
+
+it.effect("rejects files that would require a tool instead of answering without them", () =>
+  Effect.gen(function* () {
+    requests.length = 0
+    const { session, instances } = yield* setup
+    const error = yield* SessionGenerate.generate({
+      session,
+      prompt: "What is inside?",
+      files: [{ name: "archive.zip", uri: "data:application/zip;base64,UEsDBAAA" }],
+    }).pipe(Effect.provideService(Instance.Service, instances), Effect.flip)
+
+    expect(error).toMatchObject({ _tag: "Session.AttachmentError", message: expect.stringContaining("archive.zip") })
+    expect(requests).toEqual([])
+  }),
 )
 
 it.effect(

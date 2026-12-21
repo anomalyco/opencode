@@ -1,5 +1,5 @@
 ---
-title: "Providers"
+title: "CLI providers"
 description: "Connect provider accounts and manage credentials from the CLI and TUI."
 ---
 
@@ -99,6 +99,8 @@ Some providers also use their native ambient credential chain instead of an API-
   `gcloud auth application-default login` and set `GOOGLE_CLOUD_PROJECT`.
 - Azure exposes **Microsoft Entra ID (Azure CLI)** as a connect method when `az` is installed. Run `az login` first, then
   select that method in `/connect` or `auth login azure`.
+- [Claude Agent](/providers#claude-agent) uses your Claude Code login. Run `claude auth login` first, then select Claude Agent
+  in `/connect` or run `auth login claude-agent`.
 
 ```bash
 gcloud auth application-default login
@@ -117,7 +119,8 @@ opencode auth list
 opencode auth switch anthropic work
 ```
 
-Remove a saved account with `auth logout`. Both commands open pickers when their arguments are omitted.
+Remove a saved account with `auth logout`. Both commands open pickers when their arguments are omitted. Without an
+interactive terminal, pass both the integration and the account's label or credential ID.
 
 ```bash
 opencode auth logout anthropic work

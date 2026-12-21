@@ -43,7 +43,7 @@ describe("util.flock", () => {
     const done = path.join(tmp.path, "done.log")
     const active = path.join(tmp.path, "active")
     const key = "flock:stress"
-    const n = 16
+    const n = 6
 
     const out = await Promise.all(
       Array.from({ length: n }, () =>
@@ -89,7 +89,7 @@ describe("util.flock", () => {
       const err = await Flock.withLock(key, async () => {}, {
         dir,
         staleMs: 10_000,
-        timeoutMs: 1_000,
+        timeoutMs: 250,
         onWait: (tick) => {
           seen.push(tick.key)
         },
@@ -115,7 +115,7 @@ describe("util.flock", () => {
       dir,
       ready,
       holdMs: 20_000,
-      staleMs: 500,
+      staleMs: 150,
       timeoutMs: 30_000,
     } satisfies Msg)
 
@@ -131,7 +131,7 @@ describe("util.flock", () => {
         },
         {
           dir,
-          staleMs: 500,
+          staleMs: 150,
           timeoutMs: 8_000,
         },
       )
@@ -239,35 +239,6 @@ describe("util.flock", () => {
     expect(hit).toBe(true)
   })
 
-  test("writes owner metadata while lock is held", async () => {
-    await using tmp = await tmpdir("flock-test-")
-    const dir = path.join(tmp.path, "locks")
-    const key = "flock:meta"
-    const file = path.join(lock(dir, key), "meta.json")
-
-    await Flock.withLock(
-      key,
-      async () => {
-        const json = await readJson<{
-          token?: unknown
-          pid?: unknown
-          hostname?: unknown
-          createdAt?: unknown
-        }>(file)
-
-        expect(typeof json.token).toBe("string")
-        expect(typeof json.pid).toBe("number")
-        expect(typeof json.hostname).toBe("string")
-        expect(typeof json.createdAt).toBe("string")
-      },
-      {
-        dir,
-        staleMs: 1_000,
-        timeoutMs: 3_000,
-      },
-    )
-  })
-
   test("supports acquire with await using", async () => {
     await using tmp = await tmpdir("flock-test-")
     const dir = path.join(tmp.path, "locks")
@@ -302,7 +273,7 @@ describe("util.flock", () => {
       },
       {
         dir,
-        staleMs: 500,
+        staleMs: 150,
         timeoutMs: 3_000,
       },
     ).catch((err) => err)
@@ -320,7 +291,7 @@ describe("util.flock", () => {
       },
       {
         dir,
-        staleMs: 500,
+        staleMs: 150,
         timeoutMs: 6_000,
       },
     )

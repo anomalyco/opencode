@@ -1,10 +1,12 @@
 export * as Generate from "./generate.js"
 
 import { Schema } from "effect"
+import { BlobStore } from "./blob-store.js"
+import { descending } from "./identifier.js"
 import { Model } from "./model.js"
 import { Money } from "./money.js"
 import { Base64 } from "./prompt.js"
-import { PositiveInt, optional } from "./schema.js"
+import { PositiveInt, optional, statics } from "./schema.js"
 
 const description = (text: string) => ({ description: text })
 
@@ -18,6 +20,12 @@ export const File = Schema.Struct({
   mime: Schema.String,
   name: Schema.String.pipe(optional),
 }).annotate({ identifier: "Generate.File" })
+
+export interface ImageFile extends Schema.Schema.Type<typeof ImageFile> {}
+export const ImageFile = Schema.Struct({
+  ...File.fields,
+  mime: Schema.String.check(Schema.isPattern(/^image\//iu)),
+}).annotate({ identifier: "Generate.ImageFile" })
 
 export interface Usage extends Schema.Schema.Type<typeof Usage> {}
 export const Usage = Schema.Struct({
@@ -75,7 +83,163 @@ export const ImageResult = Schema.Struct({
   cost: Money.USD.pipe(optional),
   tokens: Usage.pipe(optional),
   native: Native.pipe(optional),
+  /** What the caller should know about the result, such as images the provider withheld from a batch. */
+  warnings: Schema.Array(Schema.String).pipe(optional),
 }).annotate({ identifier: "Generate.ImageResult" })
+
+// ---------------------------------------------------------------------------
+// Video
+// ---------------------------------------------------------------------------
+
+// Strict, because the server names files after it.
+export const VideoID = Schema.String.check(Schema.isPattern(/^video_[0-9a-f]{12}[0-9A-Za-z]{14}$/u)).pipe(
+  Schema.brand("Generate.VideoID"),
+  Schema.annotate({ identifier: "Generate.VideoID" }),
+  statics((schema) => ({
+    create: () => schema.make("video_" + descending()),
+  })),
+)
+export type VideoID = typeof VideoID.Type
+
+export type VideoAspect = `${number}:${number}` | "auto"
+export const VideoAspect: Schema.Codec<VideoAspect> = Schema.Union([ImageAspect, Schema.Literal("auto")]).annotate({
+  identifier: "Generate.VideoAspect",
+  description: "Aspect ratio as width:height, or auto to follow the start image",
+})
+
+export type VideoResolution = "480p" | "720p" | "1080p" | "4k" | (string & {})
+export const VideoResolution: Schema.Codec<VideoResolution> = Schema.Union([
+  Schema.Literals(["480p", "720p", "1080p", "4k"]),
+  Schema.String,
+]).annotate({ identifier: "Generate.VideoResolution" })
+
+export interface VideoRequest extends Schema.Schema.Type<typeof VideoRequest> {}
+export const VideoRequest = Schema.Struct({
+  model: Model.Ref,
+  prompt: Schema.String,
+  start: ImageFile.pipe(optional).annotate(description("Image the video starts on exactly")),
+  end: ImageFile.pipe(optional).annotate(description("Image the video ends on exactly")),
+  references: Schema.Array(File)
+    .pipe(optional)
+    .annotate(description("Images, videos or audio that guide the subject or style without pinning a frame")),
+  duration: PositiveInt.pipe(optional).annotate(description("Length in seconds")),
+  aspect: VideoAspect.pipe(optional),
+  resolution: VideoResolution.pipe(optional),
+  sound: Schema.Boolean.pipe(optional).annotate(
+    description("Whether the video has a generated soundtrack; unset leaves the model's default"),
+  ),
+}).annotate({ identifier: "Generate.VideoRequest" })
+
+export const VideoErrorReason = Schema.Literals(["failed", "cancelled", "expired", "unknown"]).annotate({
+  identifier: "Generate.VideoErrorReason",
+  description:
+    "failed: the provider failed the job. cancelled: the provider cancelled it. expired: the provider expired it. unknown: the provider gave no result in time",
+})
+export type VideoErrorReason = typeof VideoErrorReason.Type
+
+export interface VideoRunning extends Schema.Schema.Type<typeof VideoRunning> {}
+export const VideoRunning = Schema.Struct({
+  id: VideoID,
+  status: Schema.Literal("running"),
+}).annotate({ identifier: "Generate.VideoRunning" })
+
+export interface VideoCompleted extends Schema.Schema.Type<typeof VideoCompleted> {}
+export const VideoCompleted = Schema.Struct({
+  id: VideoID,
+  status: Schema.Literal("completed"),
+  blobs: Schema.Array(BlobStore.Info).annotate(
+    description("The finished videos, usually one. Read each with GET /api/experimental/blob/:blobID/content"),
+  ),
+}).annotate({ identifier: "Generate.VideoCompleted" })
+
+export interface VideoError extends Schema.Schema.Type<typeof VideoError> {}
+export const VideoError = Schema.Struct({
+  id: VideoID,
+  status: Schema.Literal("error"),
+  error: Schema.String,
+  reason: VideoErrorReason,
+}).annotate({ identifier: "Generate.VideoError" })
+
+export type VideoJob = VideoRunning | VideoCompleted | VideoError
+export const VideoJob = Schema.Union([VideoRunning, VideoCompleted, VideoError]).annotate({
+  identifier: "Generate.VideoJob",
+})
+
+// ---------------------------------------------------------------------------
+// Transcription
+// ---------------------------------------------------------------------------
+
+export interface TranscriptionRequest extends Schema.Schema.Type<typeof TranscriptionRequest> {}
+export const TranscriptionRequest = Schema.Struct({
+  model: Model.Ref,
+  audio: File,
+  images: Schema.Array(ImageFile)
+    .pipe(optional)
+    .annotate(
+      description(
+        "Images that provide visual context for the transcript, in order. Fails on models without image input",
+      ),
+    ),
+  language: Schema.String.pipe(optional).annotate(
+    description("Language spoken in the audio, such as en; unset lets the model detect it"),
+  ),
+  prompt: Schema.String.pipe(optional).annotate(
+    description("Context that guides the transcript, such as names and terms it contains"),
+  ),
+  timestamps: Schema.Literals(["segment", "word"])
+    .pipe(optional)
+    .annotate(
+      description("Return segment or word times with the text; unset returns text only. Fails on models without them"),
+    ),
+}).annotate({ identifier: "Generate.TranscriptionRequest" })
+
+export interface TranscriptionTiming extends Schema.Schema.Type<typeof TranscriptionTiming> {}
+export const TranscriptionTiming = Schema.Struct({
+  text: Schema.String,
+  startSeconds: Schema.Finite,
+  endSeconds: Schema.Finite,
+}).annotate({ identifier: "Generate.TranscriptionTiming" })
+
+export interface TranscriptionResult extends Schema.Schema.Type<typeof TranscriptionResult> {}
+export const TranscriptionResult = Schema.Struct({
+  text: Schema.String,
+  language: Schema.String.pipe(optional).annotate(
+    description("Language as the provider detected or echoed it, lowercased but not normalized (en, english)"),
+  ),
+  duration: Schema.Finite.pipe(optional).annotate(description("Length of the audio in seconds")),
+  segments: Schema.Array(TranscriptionTiming)
+    .pipe(optional)
+    .annotate(description("Timed stretches of the transcript, when the model returns them")),
+  words: Schema.Array(TranscriptionTiming)
+    .pipe(optional)
+    .annotate(description("Timed words of the transcript, when the model returns them")),
+  cost: Money.USD.pipe(optional),
+  tokens: Usage.pipe(optional),
+  native: Native.pipe(optional),
+}).annotate({ identifier: "Generate.TranscriptionResult" })
+// Speech
+// ---------------------------------------------------------------------------
+
+export interface SpeechRequest extends Schema.Schema.Type<typeof SpeechRequest> {}
+export const SpeechRequest = Schema.Struct({
+  model: Model.Ref,
+  text: Schema.String.check(Schema.isNonEmpty()).annotate(
+    description("Text to speak; expressive models read inline tags such as [laughs]"),
+  ),
+  voice: Schema.String.pipe(optional).annotate(
+    description("The provider's voice: a name such as alloy or eve, or an ID such as an ElevenLabs voice ID"),
+  ),
+  format: Schema.String.pipe(optional).annotate(
+    description("Audio format such as mp3, wav, pcm or opus; the model's default, usually mp3, when unset"),
+  ),
+  speed: Schema.Finite.check(Schema.isGreaterThan(0))
+    .pipe(optional)
+    .annotate(description("Speaking rate, 1 for normal")),
+  language: Schema.String.pipe(optional).annotate(description("Language to speak, such as en")),
+  instructions: Schema.String.pipe(optional).annotate(
+    description("How to speak, for models that take instructions such as a tone"),
+  ),
+}).annotate({ identifier: "Generate.SpeechRequest" })
 
 // ---------------------------------------------------------------------------
 // Decisions

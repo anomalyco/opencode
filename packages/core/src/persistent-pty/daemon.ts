@@ -5,7 +5,7 @@ import path from "node:path"
 import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
 import type { Handoff } from "@opencode/schema/persistent-pty"
 
-const ProtocolVersion = 8
+const ProtocolVersion = 9
 const MaxFrameBytes = 8 * 1024 * 1024
 
 const Lifecycle = Schema.Union([
@@ -372,11 +372,10 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       )
     })
 
-  const attempt = Effect.fn("PersistentPty.daemon.request-attempt")((value: object, shouldStart: boolean) =>
-    withRegistration(shouldStart, (current) => oneShot(current, value)),
-  )
+  const attempt = (value: object, shouldStart: boolean) =>
+    withRegistration(shouldStart, (current) => oneShot(current, value))
 
-  const request = Effect.fn("PersistentPty.daemon.request")(function* (value: object, shouldStart = false) {
+  const request = Effect.fnUntraced(function* (value: object, shouldStart = false) {
     return yield* attempt(value, shouldStart).pipe(
       Effect.catch((error) => {
         if (error.kind === "registration") return attempt(value, shouldStart)
@@ -521,7 +520,7 @@ async function openOwner(registration: Registration, ticket: string | undefined,
   }
 }
 
-const oneShot = Effect.fn("PersistentPty.daemon.oneShot")(function* (registration: Registration, request: object) {
+const oneShot = Effect.fnUntraced(function* (registration: Registration, request: object) {
   const payload = yield* Effect.try({
     try: () => encode({ token: registration.token, request }),
     catch: (cause) => failure("protocol", cause),

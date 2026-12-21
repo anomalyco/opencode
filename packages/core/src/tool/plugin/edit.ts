@@ -8,13 +8,10 @@ export * as EditTool from "./edit.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
-import { FileDiff } from "@opencode/schema/file-diff"
 import { Effect, Schema } from "effect"
+import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
-import { Environment } from "../../environment/index.js"
 import { FileMutation } from "../../file-mutation.js"
-import { Location } from "../../location.js"
-import { FileAccess } from "../../file-access.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
 import { fileDiff } from "./file-diff.js"
@@ -33,10 +30,7 @@ export const Input = Schema.Struct({
   }),
 })
 
-export const Output = Schema.Struct({
-  files: Schema.Array(FileDiff.Info),
-  replacements: Schema.Number,
-})
+export const Output = Schema.String
 export type Output = typeof Output.Type
 
 const crlf = "\r\n"
@@ -101,8 +95,16 @@ const findLineOccurrences = (content: string, search: string) => {
   }, [])
 }
 
+const hasBareLf = (text: string) => {
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    if (index === 0 || text.charCodeAt(index - 1) !== 13) return true
+  }
+  return false
+}
+
 /** The dominant line ending in text, or fallback when there is none. */
 const lineEnding = (text: string, fallback: string) => {
+  if (!text.includes(crlf)) return text.includes("\n") ? "\n" : fallback
   const crlfCount = text.split(crlf).length - 1
   const lfCount = text.split("\n").length - 1 - crlfCount
   if (crlfCount === lfCount) return fallback
@@ -116,12 +118,18 @@ const lineEnding = (text: string, fallback: string) => {
  * `fallback`. Unchanged context inside a match therefore keeps its bytes even in a mixed-ending file.
  */
 const withRegionEndings = (region: string, replacement: string, fallback: string) => {
+  if (!replacement.includes("\n")) return replacement
+  if (!region.includes("\n")) return fallback === "\n" ? replacement : replacement.replaceAll("\n", fallback)
+  if (fallback === "\n" && !region.includes(crlf)) return replacement
+  if (fallback === crlf && !hasBareLf(region)) return replacement.replaceAll("\n", crlf)
   const before = region.split(/\r?\n/)
   const endings = [...region.matchAll(/\r?\n/g)].map((match) => match[0])
   const after = replacement.split("\n")
   const key = (line: string) => normalizeForMatch(line.trimEnd())
   const source = alignLines(before.map(key), after.map(key))
-  return after.map((line, index) => (index === after.length - 1 ? line : line + (endings[source[index]!] ?? fallback))).join("")
+  return after
+    .map((line, index) => (index === after.length - 1 ? line : line + (endings[source[index]!] ?? fallback)))
+    .join("")
 }
 
 /**
@@ -166,17 +174,25 @@ const alignLines = (before: string[], after: string[]) => {
  * endings neither block matches nor leak into untouched regions.
  */
 const matchView = (source: string, oldString: string, newString: string) => {
-  const view = source.replaceAll(crlf, "\n")
-  const removed = [...source.matchAll(/\r\n/g)].map((match, index) => match.index - index)
-  const fileEnding = lineEnding(source, "\n")
+  const hasCr = source.includes("\r")
+  const view = hasCr ? source.replaceAll(crlf, "\n") : source
   const search = oldString.replaceAll(crlf, "\n")
   const replacement = newString.replaceAll(crlf, "\n")
   const exact = findOccurrences(view, search)
   // These one-to-one mappings preserve offsets into the LF view.
   const unicode = exact.length > 0 ? [] : findOccurrences(normalizeForMatch(view), normalizeForMatch(search))
   const trailing = exact.length > 0 || unicode.length > 0 ? [] : findLineOccurrences(view, search)
+  const found = exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing
+  if (!hasCr) {
+    return {
+      matches: found,
+      replace: () => replacement,
+    }
+  }
+  const removed = [...source.matchAll(/\r\n/g)].map((match, index) => match.index - index)
+  const fileEnding = lineEnding(source, "\n")
   return {
-    matches: (exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing).map((match) => ({
+    matches: found.map((match) => ({
       start: match.start + countBefore(removed, match.start),
       end: match.end + countBefore(removed, match.end),
     })),
@@ -262,15 +278,23 @@ export const Plugin = {
   effect: Effect.fn("EditTool.Plugin")(function* (ctx: Context) {
     const fileMutation = yield* FileMutation.Service
     const fileWrite = yield* FileWrite.Service
-    const environment = yield* Environment.Service
-    const location = yield* Location.Service
     const permission = yield* Permission.Service
+    const flags = yield* Flag.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
-          options: { codemode: false, permission: "edit" },
+          options: flags.current().full_codemode.enabled
+            ? {
+                codemode: {
+                  pinned: true,
+                  description:
+                    "Edit a file by replacing `oldString` with `newString` (must differ). Preserve exact indentation without line-number prefixes. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate.",
+                },
+                permission: "edit",
+              }
+            : { codemode: false, permission: "edit" },
           description:
             "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable.",
           input: Input,
@@ -290,9 +314,12 @@ export const Plugin = {
 
               const target = yield* fileWrite.target(input.path, context)
 
-              const original = yield* FileMutation.readText(environment.files, target.absolute).pipe(
+              const original = yield* FileMutation.readEditableText(target.environment.files, target.absolute).pipe(
                 Effect.catchTag("Environment.NotFound", () =>
                   Effect.fail(new ToolFailure({ message: `File not found: ${input.path}` })),
+                ),
+                Effect.catchTag("FileMutation.InvalidUtf8Error", (error) =>
+                  Effect.fail(new ToolFailure({ message: `Unable to edit ${input.path}: ${error.message}` })),
                 ),
                 Effect.catchTag("Environment.WrongKind", (error) =>
                   error.actual === "directory"
@@ -308,17 +335,19 @@ export const Plugin = {
                 ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
                 : matchView(source, input.oldString, input.newString)
               const replacements = matches.length
-              const replaced = (input.replaceAll === true ? matches : matches.slice(0, 1))
-                .toReversed()
-                .reduce(
-                  (content, match) => `${content.slice(0, match.start)}${replace(match)}${content.slice(match.end)}`,
-                  source,
-                )
+              const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
+              const replaced = [
+                ...selected.flatMap((match, index) => [
+                  source.slice(selected[index - 1]?.end ?? 0, match.start),
+                  replace(match),
+                ]),
+                source.slice(selected.at(-1)?.end ?? 0),
+              ].join("")
               const preview =
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
-              yield* fileWrite.authorize(target, context, preview)
+              yield* fileWrite.authorize(target, context, preview ? { ...preview } : undefined)
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({
@@ -346,20 +375,16 @@ export const Plugin = {
               }
               const result = yield* fileWrite.commit(target, replaced)
               const formatted =
-                result.formatted ?? (yield* FileMutation.readText(environment.files, target.absolute)).text
+                result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
+              const diff =
+                preview && result.resource === target.resource && formatted === replaced
+                  ? preview
+                  : fileDiff(result.resource, source, formatted)
               return {
-                files: [fileDiff(result.resource, source, formatted)],
-                replacements,
-              } satisfies Output
-            }).pipe(
-              fileMutation.withLock([FileAccess.resolvePath(location.directory, input.path)]),
-              Effect.map((output) => ({
-                output,
-                content: `Edited ${output.files[0]?.file} (${output.replacements} replacement${output.replacements === 1 ? "" : "s"})`,
-                metadata: { files: output.files },
-              })),
-              Effect.mapError(toolFailure(`Unable to edit ${input.path}`)),
-            )
+                output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
+                metadata: { files: [diff] },
+              }
+            }).pipe(fileMutation.withLock([input.path]), Effect.mapError(toolFailure(`Unable to edit ${input.path}`)))
           },
         }),
       )

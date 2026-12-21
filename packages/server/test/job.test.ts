@@ -112,7 +112,7 @@ it.live("lists background jobs by session, kind, and descendants until completio
 
     yield* jobs.start({
       id: "img_other",
-      type: "experimental_image_generate",
+      type: "generate_image",
       title: "diagram",
       recovery: { kind: "image", sessionID: otherID, path: "/tmp/diagram", model: "openai/gpt-image-1" },
       run: Deferred.await(imageGate),
@@ -182,5 +182,76 @@ it.live("lists background jobs by session, kind, and descendants until completio
     if (subagentBg?.notificationID) yield* jobs.completeBackground(subagentBg.notificationID)
     if (childShellBg?.notificationID) yield* jobs.completeBackground(childShellBg.notificationID)
     if (imageBg?.notificationID) yield* jobs.completeBackground(imageBg.notificationID)
+  }),
+)
+
+it.live("cancels background jobs quietly when asked, and emits a cancelled notice otherwise", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-job-cancel-api-")).path
+    const global = path.join(dir, "global")
+    const project = path.join(dir, "project")
+    yield* Effect.promise(() => Promise.all([global, project].map((item) => fs.mkdir(item, { recursive: true }))))
+
+    const captured = yield* Deferred.make<Job.Interface>()
+    const jobNode = makeGlobalNode({
+      service: Job.Service,
+      layer: Layer.effect(
+        Job.Service,
+        Job.make.pipe(Effect.tap((service) => Deferred.succeed(captured, service))),
+      ),
+      deps: [Database.node],
+    })
+    const handler = yield* ServerFetch.make(
+      {
+        app: { version: "test" },
+        database: { path: path.join(dir, "opencode.db") },
+        config: { directory: global, project: false, claude: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      },
+      { overrides: [Job.node.replace(jobNode)] },
+    )
+    const jobs = yield* Deferred.await(captured)
+    const api = client(handler)
+
+    const session = yield* Effect.promise(() => api.session.create({ location: { directory: project } }))
+    const sessionID = Session.ID.make(session.id)
+    const gates = new Map<string, Deferred.Deferred<void>>()
+    for (const id of ["sh_quiet", "sh_default", "sh_false"]) {
+      const gate = yield* Deferred.make<void>()
+      gates.set(id, gate)
+      yield* jobs.start({
+        id,
+        type: "shell",
+        title: id,
+        recovery: { kind: "shell", sessionID, shellID: id, command: id },
+        run: Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(gate, undefined))),
+      })
+      yield* jobs.background(id)
+    }
+
+    yield* Effect.promise(() => api.experimental.job.cancel({ id: "sh_quiet", quiet: true }))
+    yield* Effect.promise(() => api.experimental.job.cancel({ id: "sh_default" }))
+    yield* Effect.promise(() => api.experimental.job.cancel({ id: "sh_false", quiet: false }))
+
+    for (const gate of gates.values()) {
+      const done = yield* Deferred.await(gate).pipe(Effect.timeoutOption("5 seconds"))
+      expect(done._tag).toBe("Some")
+    }
+
+    const byID = (left: { id: string }, right: { id: string }) => left.id.localeCompare(right.id)
+    const listed = yield* Effect.promise(() => api.experimental.job.list({ sessionID: session.id }))
+    expect(listed.map((item) => ({ id: item.id, status: item.status })).sort(byID)).toEqual([
+      { id: "sh_default", status: "cancelled" },
+      { id: "sh_false", status: "cancelled" },
+    ])
+    const pending = yield* jobs.pendingBackground
+    expect(pending.map((item) => ({ id: item.id, status: item.status })).sort(byID)).toEqual([
+      { id: "sh_default", status: "cancelled" },
+      { id: "sh_false", status: "cancelled" },
+    ])
+    expect(yield* jobs.get("sh_quiet")).toBeUndefined()
+    expect(yield* jobs.get("sh_default")).toMatchObject({ status: "cancelled" })
+    expect(yield* jobs.get("sh_false")).toMatchObject({ status: "cancelled" })
   }),
 )

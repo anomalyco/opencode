@@ -1,6 +1,7 @@
 export * as JobList from "./list.js"
 
 import { Job } from "@opencode/schema/job"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { asc } from "drizzle-orm"
 import { Effect, Schema, SynchronizedRef } from "effect"
 import type { Database } from "../database/database.js"
@@ -24,14 +25,26 @@ function toItem(input: {
   readonly title?: string | null
   readonly started: number
   readonly completed?: number
+  readonly progress?: Job.Progress
   readonly recovery: Recovery
 }): Job.Info {
   const title = input.title ?? undefined
+  const progress = input.progress === undefined ? {} : { progress: input.progress }
   const time: Job.Time = {
     started: input.started,
     ...(input.completed !== undefined ? { completed: input.completed } : {}),
   }
   const recovery = input.recovery
+  if (recovery.kind === "codemode")
+    return {
+      kind: "codemode",
+      id: input.id,
+      sessionID: recovery.sessionID,
+      status: input.status,
+      time,
+      ...progress,
+      ...(title !== undefined ? { title } : {}),
+    }
   if (recovery.kind === "shell") {
     return {
       kind: "shell",
@@ -40,8 +53,10 @@ function toItem(input: {
       status: input.status,
       ...(title !== undefined ? { title } : {}),
       time,
+      ...progress,
       shellID: recovery.shellID,
       command: recovery.command,
+      ...ShellPersistent.present(recovery),
     }
   }
   if (recovery.kind === "subagent") {
@@ -52,11 +67,23 @@ function toItem(input: {
       status: input.status,
       ...(title !== undefined ? { title } : {}),
       time,
+      ...progress,
       childSessionID: recovery.childSessionID,
       agent: recovery.agent,
       description: recovery.description,
     }
   }
+  if (recovery.kind === "video")
+    return {
+      kind: "video",
+      id: input.id,
+      sessionID: recovery.sessionID,
+      status: input.status,
+      ...(title !== undefined ? { title } : {}),
+      time,
+      ...progress,
+      path: recovery.path,
+    }
   return {
     kind: "image",
     id: input.id,
@@ -64,9 +91,23 @@ function toItem(input: {
     status: input.status,
     ...(title !== undefined ? { title } : {}),
     time,
+    ...progress,
     path: recovery.path,
     model: recovery.model,
   }
+}
+
+/** The listed shape of one live job. */
+export function item(info: Info, recovery: Recovery): Job.Info {
+  return toItem({
+    id: info.id,
+    status: info.status,
+    title: info.title,
+    started: info.started_at,
+    completed: info.completed_at,
+    progress: info.progress,
+    recovery,
+  })
 }
 
 export function read<Entry extends Live>(
@@ -105,6 +146,7 @@ export function read<Entry extends Live>(
           title: sameGeneration && live.info.title !== undefined ? live.info.title : row.title,
           started: row.time_created,
           completed,
+          progress: sameGeneration ? live.info.progress : undefined,
           recovery: recovery.value,
         }),
       )
@@ -120,6 +162,7 @@ export function read<Entry extends Live>(
           title: live.info.title,
           started: live.info.started_at,
           completed: live.info.completed_at,
+          progress: live.info.progress,
           recovery: live.recovery,
         }),
       )

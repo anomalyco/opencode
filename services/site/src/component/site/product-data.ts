@@ -7,6 +7,9 @@ import { isMobile, requestPlatform } from "~/lib/platform"
 /** Where the SDK's "Read docs" action leads: the @opencode/sdk docs (the in-process host). */
 export const sdkDocs = docsUrl("/build/sdk/")
 
+/** Where @opencode/ai's "Read docs" action leads. */
+export const aiDocs = docsUrl("/build/ai/")
+
 export { installs } from "~/lib/install-commands"
 
 // The real v2 @opencode/sdk API (packages/sdk README, opencode.ai/docs/build/sdk), trimmed from
@@ -28,7 +31,7 @@ export const sdkSnippet = [
 
 export type ProductSlug = "desktop" | "terminal" | "mobile" | "sdk"
 /** The products after the carousel's four, with pages of their own and cards on /product. */
-export type MoreSlug = "mini"
+export type MoreSlug = "mini" | "ai"
 /** Every product with a page. */
 export type PageSlug = ProductSlug | MoreSlug
 
@@ -81,6 +84,12 @@ export const moreProducts = [
     body: "A minimal terminal interface. Replies print into your scrollback, with one prompt below.",
     action: "Install",
   },
+  {
+    slug: "ai",
+    name: "@opencode/ai",
+    body: "One API for any AI model, in TypeScript or Rust.",
+    action: "Read docs",
+  },
 ] as const satisfies readonly {
   slug: MoreSlug
   name: string
@@ -93,7 +102,7 @@ export const moreProducts = [
 export const allProductPages = [...products, ...moreProducts]
 
 /**
- * The products listed on /product, in the site's product order: its grid (the home carousel's four),
+ * The products listed on /product, in the site's product order: its grid,
  * the arrow keys on product pages, the footer, search and llms.txt. Mini stays reachable by URL
  * only.
  */
@@ -111,36 +120,33 @@ export const extensions = {
 }
 
 /**
- * The Android app's status, the one switch for every Android mention on the site. "coming-soon"
- * lists Android as "Coming soon" with no link (download buttons, menus and sheets, the Download
- * sections), leads every visitor with the iPhone app, keeps Android out of the structured data's
- * operating systems, says "coming soon to Android" in the copy and redirects /download/<channel>/android*
- * to /mobile. When the Android app ships, set this to "available" and put its Google Play URL in
- * `mobileStores` below.
+ * The Android app's status, the one switch for every Android mention on the site. "available"
+ * links Google Play from the download buttons, menus and sheets and the Download sections, and
+ * lists Android in the structured data's operating systems and the copy. "coming-soon" lists
+ * Android as "Coming soon" with no link and leads every visitor with the iPhone app instead.
  */
-export const androidStatus = "coming-soon" as "coming-soon" | "available"
+export const androidStatus = "available" as "coming-soon" | "available"
 export const androidSoon = androidStatus === "coming-soon"
 
 /**
- * Where to get the mobile apps. iPhone is a public TestFlight beta until the App Store listing ships
- * (David, 5 Nov 2026); swap the link and label for the App Store URL then. Android has no listing yet,
- * so it opens the Mobile page's Download section. `soon` lists a store as "Coming soon", with no link.
+ * Where to get the mobile apps: iPhone on the App Store, Android on Google Play. `soon` lists a store
+ * as "Coming soon", with no link.
  */
 export const mobileStores = [
   {
     platform: "iOS",
-    label: "Apple TestFlight",
+    label: "App Store",
     device: "iPhone",
-    href: "https://testflight.apple.com/join/M9eFEE1q",
+    href: "https://apps.apple.com/us/app/opencode/id6788226734",
     soon: false,
-    /** A TestFlight beta: links open in a new tab and carry the TestFlight badge. */
-    beta: true,
+    /** True for a TestFlight beta, whose links open in a new tab and carry the TestFlight badge. */
+    beta: false,
   },
   {
     platform: "Android",
     label: "Google Play",
     device: "Android",
-    href: "/mobile#download",
+    href: "https://play.google.com/store/apps/details?id=ai.opencode.mobilecode",
     soon: androidSoon,
     beta: false,
   },

@@ -1,4 +1,6 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
+import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { OpenResponses } from "./open-responses.js"
 import { JsonObject, ProviderShared } from "./shared.js"
@@ -23,13 +25,6 @@ const WebExtractorItem = Schema.StructWithRest(
   }),
   [JsonObject],
 )
-const Body = Schema.Struct({
-  ...OpenResponses.coreFields,
-  enable_thinking: Options.fields.enableThinking,
-  previous_response_id: Options.fields.previousResponseId,
-  conversation: Options.fields.conversation,
-  stream: Schema.Literal(true),
-})
 const adapter = {
   id: "alibaba-responses",
   name: "Alibaba Responses",
@@ -42,27 +37,25 @@ const tools = {
   code_interpreter_call: { name: "code_interpreter", input: (item) => ({ code: item.code }) },
 } satisfies ResponsesHostedTools.Definitions
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(OpenResponses.protocol, {
   id: adapter.id,
-  body: {
-    schema: Body,
-    from: Effect.fn("AlibabaResponses.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.providerOptions ?? {})
-      const body = yield* OpenResponses.fromRequestWithAdapter(req, adapter)
-      const choice = body.tool_choice
-      return {
-        ...body,
-        enable_thinking: opts.enableThinking,
-        previous_response_id: opts.previousResponseId,
-        conversation: opts.conversation,
-        // Model Studio expresses named selection through allowed_tools.
-        tool_choice:
-          typeof choice === "object" && choice.type === "function"
-            ? { type: "allowed_tools" as const, mode: "required" as const, tools: [choice] }
-            : choice,
-      }
-    }),
-  },
+  nativeKeys: Object.keys(Options.fields),
+  from: Effect.fn("AlibabaResponses.fromRequest")(function* (req) {
+    const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
+    const body = yield* OpenResponses.fromRequestWithAdapter(req, adapter)
+    const choice = body.tool_choice
+    return {
+      ...body,
+      enable_thinking: opts.enableThinking,
+      previous_response_id: opts.previousResponseId,
+      conversation: opts.conversation,
+      // Model Studio expresses named selection through allowed_tools.
+      tool_choice:
+        typeof choice === "object" && choice.type === "function"
+          ? { type: "allowed_tools" as const, mode: "required" as const, tools: [choice] }
+          : choice,
+    }
+  }),
   stream: ResponsesHostedTools.stream(adapter, tools, (state, event) => {
     if (event.type !== "response.output_item.done" || event.item?.type !== "web_extractor_call") return undefined
     return Schema.decodeUnknownEffect(WebExtractorItem)(event.item).pipe(
@@ -81,6 +74,14 @@ export const protocol = Protocol.make({
       ),
     )
   }),
+})
+
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
+  protocol,
+  path: OpenResponses.PATH,
+  framing: Framing.sse,
 })
 
 export * as AlibabaResponses from "./alibaba-responses.js"

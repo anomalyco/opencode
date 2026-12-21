@@ -1,15 +1,15 @@
 import { statModel } from "@opencode/data-core/domain/model-normalization"
-import { formatTokens, fromFirstUsage, isoDay } from "../lib/format"
+import { formatPrice, formatTokens, fromFirstUsage } from "../lib/format"
 import { baseUrl } from "../lib/language"
 import { publicModelName } from "../lib/model-name"
 import { hasProviderIcon, providerIconId } from "../lib/provider-icon"
 import { formatCatalogLabName, isKnownCatalogLab } from "../routes/model-catalog"
-import type { OgCard } from "./card"
+import type { OgCard, OgCompareModel } from "./card"
 
 // Bump to change every card's URL, so unfurlers fetch the new image after a design change.
-const cardVersion = "1"
+const cardVersion = "3"
 
-type Usage = { date: string; tokens: number }
+type Usage = { start: string; tokens: number }
 
 // The parts of ModelPageData and LabPageData (src/lib/page-data.ts) a card shows.
 type ModelCardData = {
@@ -52,6 +52,43 @@ export function modelOgCard(data: ModelCardData): OgCard | undefined {
   }
 }
 
+// The parts of ComparePageData (src/lib/page-data.ts), or of the comparison page's own data, a card shows. Only the
+// first two models show, as only they are in the title of a page that compares more.
+type CompareCardData = {
+  path: string
+  catalog: { labs: { id: string }[] }
+  models: {
+    entry: { name: string; lab: string; cost?: { input: number; output: number } } | null
+    stats: ModelCardData["stats"]
+  }[]
+}
+
+// The card for a comparison page, or undefined when either model is unknown, as the page is then a 404.
+export function compareOgCard(data: CompareCardData): OgCard | undefined {
+  const models = data.models.slice(0, 2).map((model): OgCompareModel | undefined => {
+    const card = modelOgCard({
+      path: data.path,
+      catalog: { entry: model.entry, labs: data.catalog.labs },
+      stats: model.stats,
+    })
+    if (card?.kind !== "model") return undefined
+    return {
+      name: card.name,
+      rank: card.rank,
+      tokens: card.tokens,
+      input: model.entry?.cost?.input ?? null,
+      output: model.entry?.cost?.output ?? null,
+    }
+  })
+  const [first, second] = models
+  if (!first || !second) return undefined
+  const updatedAt = data.models
+    .slice(0, 2)
+    .map((model) => model.stats?.updatedAt ?? null)
+    .reduce<string | null>((latest, value) => (value && (!latest || value > latest) ? value : latest), null)
+  return { kind: "compare", path: data.path, models: [first, second], updatedAt }
+}
+
 // The card for a lab page, or undefined when the page is a 404.
 export function labOgCard(data: LabCardData): OgCard | undefined {
   const lab = data.lab
@@ -76,13 +113,16 @@ export function ogImageUrl(card: OgCard) {
 
 export function ogVersion(card: OgCard) {
   const shown =
-    card.kind === "model"
-      ? [card.lab?.name, card.lab?.icon, card.rank, formatTokens(card.tokens)]
-      : [card.icon, formatTokens(card.tokens), card.models]
-  return fnv1a(JSON.stringify([cardVersion, card.kind, card.path, card.name, ...shown, card.updatedAt?.slice(0, 10)]))
+    card.kind === "compare"
+      ? card.models.flatMap((model) => [model.name, model.rank, formatTokens(model.tokens), model.input, model.output])
+      : card.kind === "model"
+        ? [card.name, card.lab?.name, card.lab?.icon, card.rank, formatTokens(card.tokens)]
+        : [card.name, card.icon, formatTokens(card.tokens), card.models]
+  return fnv1a(JSON.stringify([cardVersion, card.kind, card.path, ...shown, card.updatedAt?.slice(0, 10)]))
 }
 
 export function ogImageAlt(card: OgCard) {
+  if (card.kind === "compare") return compareImageAlt(card)
   const tokens = `${formatTokens(card.tokens)} tokens in the last 2 months`
   if (card.kind === "lab") {
     const models = `${card.models} ${card.models === 1 ? "model" : "models"}`
@@ -95,6 +135,20 @@ export function ogImageAlt(card: OgCard) {
   return `${subject}, ranked #${card.rank} last week with ${tokens}.`
 }
 
+function compareImageAlt(card: Extract<OgCard, { kind: "compare" }>) {
+  const describe = (model: OgCompareModel) => {
+    const facts = [
+      ...(model.tokens > 0 && model.rank ? [`#${model.rank} last week`] : []),
+      ...(model.tokens > 0 ? [`${formatTokens(model.tokens)} tokens in the last 2 months`] : []),
+      ...(model.input !== null && model.output !== null
+        ? [`${formatPrice(model.input)} input and ${formatPrice(model.output)} output per 1M tokens`]
+        : []),
+    ]
+    return facts.length ? `${model.name} (${facts.join(", ")})` : model.name
+  }
+  return `${describe(card.models[0])} vs ${describe(card.models[1])} on OpenCode Data.`
+}
+
 function icon(lab: string) {
   return hasProviderIcon(lab) ? providerIconId(lab) : null
 }
@@ -102,7 +156,7 @@ function icon(lab: string) {
 function days(stats: { usage: Usage[]; updatedAt: string | null } | null) {
   if (!stats) return []
   return fromFirstUsage(stats.usage).map((point) => ({
-    date: isoDay(point.date, stats.updatedAt),
+    date: point.start,
     tokens: point.tokens,
   }))
 }

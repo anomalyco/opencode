@@ -5,6 +5,7 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import type { Provider } from "@opencode/schema/provider"
 import type { Session } from "@opencode/schema/session"
 import { ConfigWarming } from "@opencode/schema/config/warming"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { resolveModel } from "./optimize.js"
@@ -25,7 +26,7 @@ type Decision = Data.TaggedEnum<{
   Warm: { readonly settings: Settings }
   /** Neither the top-level `warming` nor the model's `cache.warming` turns it on. */
   Off: {}
-  /** `"auto"` timing on a cache that lasts longer than `duration`, so no ping is needed before the window closes. */
+  /** `"auto"` timing on a cache that lasts at least `duration`, so no ping is needed before the window closes. */
   CacheOutlivesWindow: {}
   /** An explicit interval that isn't positive and shorter than a finite `duration`. */
   InvalidInterval: { readonly interval: Duration.Duration; readonly duration: Duration.Duration }
@@ -62,11 +63,11 @@ export const Plugin = define({
       // "auto" pings at 90% of the cache's lifetime, so it lands before the cache expires.
       const interval =
         settings.interval === "auto" ? (ttl ? Duration.times(ttl, 0.9) : fallbackInterval) : settings.interval
-      // A cache that outlives the window, such as "1h" with the 30-minute default, needs no keep-alive.
+      // The full TTL can cover the window even when the 90% interval falls inside it.
       if (
         settings.interval === "auto" &&
         Duration.isFinite(duration) &&
-        Duration.isGreaterThanOrEqualTo(interval, duration)
+        Duration.isGreaterThanOrEqualTo(ttl ?? interval, duration)
       )
         return Decision.CacheOutlivesWindow()
       const valid =
@@ -91,7 +92,7 @@ export const Plugin = define({
     const outlived = new Set<Session.ID>()
 
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
-    const warm = Effect.fn("WarmingPlugin.warm")(function* (sessionID: Session.ID, settings: Settings, sent: number) {
+    const warm = Effect.fnUntraced(function* (sessionID: Session.ID, settings: Settings, sent: number) {
       const expires = sent + Duration.toMillis(settings.duration)
       while (true) {
         const due = Math.min(sent + Duration.toMillis(settings.interval), expires)
@@ -151,7 +152,7 @@ export const Plugin = define({
               yield* FiberMap.run(
                 loops,
                 event.sessionID,
-                warm(event.sessionID, settings, yield* Clock.currentTimeMillis),
+                withoutParentSpan(warm(event.sessionID, settings, yield* Clock.currentTimeMillis)),
               )
             }),
           Off: () => stop,

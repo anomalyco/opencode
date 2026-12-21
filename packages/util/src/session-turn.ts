@@ -11,7 +11,13 @@ export interface Message {
     readonly streamed?: number
     readonly completed?: number
   }
-  readonly tokens?: { readonly output: number; readonly reasoning: number }
+  readonly tokens?: {
+    readonly input?: number
+    readonly output: number
+    readonly reasoning: number
+    readonly cache?: { readonly read: number; readonly write: number }
+  }
+  readonly content?: readonly { readonly type: string; readonly text?: string }[]
 }
 
 export interface Options {
@@ -34,21 +40,37 @@ export function duration(messages: readonly Message[], message: Message, options
 }
 
 /**
+ * The fastest rate a step's first-token window is trusted to show. Providers can deliver tokens they generated before
+ * their first output event, such as a buffered tool call, in one burst; dividing those tokens by the burst alone
+ * reports rates no provider decodes at.
+ */
+const MAX_DECODE_TOKENS_PER_SECOND = 3_000
+
+/**
+ * Streamed reasoning text shorter than this per reported reasoning token means the provider reasoned out of view, as
+ * with hidden or summarized thinking. Full reasoning streams at roughly 1.5 to 4 characters per token.
+ */
+const MIN_REASONING_CHARACTERS_PER_TOKEN = 1
+
+/**
  * Output and reasoning tokens per second while the provider streamed them, or undefined until every step has streamed.
  *
  * Each step counts from its first streamed token to the end of the response body, so the wait for that first token
- * (time to first token) is not divided into the output rate. Steps recorded before `time.firstToken` existed count
- * from request dispatch instead, which is what this measured for them before the field existed.
+ * (time to first token) is not divided into the output rate. A step counts from request dispatch instead when some of
+ * its tokens were generated before its first output event, because it reasoned out of view or its tokens could not
+ * have been decoded in that window, and so do steps recorded before `time.firstToken` existed.
  */
 export function tokensPerSecond(messages: readonly Message[], message: Message, options: Options = {}) {
   const steps = turnSteps(messages, message, options)
-  const durations = steps.flatMap((step) =>
-    step.time.streamed === undefined
-      ? []
-      : [Math.max(0, step.time.streamed - (step.time.firstToken ?? step.time.created))],
-  )
+  const durations = steps.flatMap((step) => {
+    if (step.time.streamed === undefined) return []
+    const request = Math.max(0, step.time.streamed - step.time.created)
+    if (step.time.firstToken === undefined || hiddenReasoning(step)) return [request]
+    const decode = Math.max(0, step.time.streamed - step.time.firstToken)
+    return [stepTokens(step) > (decode / 1_000) * MAX_DECODE_TOKENS_PER_SECOND ? request : decode]
+  })
   if (steps.length === 0 || durations.length !== steps.length) return
-  const output = steps.reduce((total, step) => total + (step.tokens?.output ?? 0) + (step.tokens?.reasoning ?? 0), 0)
+  const output = steps.reduce((total, step) => total + stepTokens(step), 0)
   const total = durations.reduce((sum, value) => sum + value, 0)
   if (output <= 0 || total <= 0) return
   // Aggregate before dividing so each step is weighted by its provider-active duration.
@@ -56,13 +78,41 @@ export function tokensPerSecond(messages: readonly Message[], message: Message, 
 }
 
 /**
- * Milliseconds from the dispatch of the turn's first token-producing step to its first streamed token, or undefined
- * until a step records one.
+ * Prompt cache hit percentage `cache.read / (input + cache.read + cache.write) * 100`,
+ * or undefined when the step has no prompt tokens. Keeps one decimal between 99% and 100%
+ * (e.g. `99.9`) so near-full warm cache hits stay visibly distinct from 100%.
  */
-export function timeToFirstToken(messages: readonly Message[], message: Message, options: Options = {}) {
-  const step = turnSteps(messages, message, options).find((item) => item.time.firstToken !== undefined)
-  if (step?.time.firstToken === undefined) return
-  return Math.max(0, step.time.firstToken - step.time.created)
+export function cacheHitPercent(
+  tokens:
+    | {
+        readonly input?: number
+        readonly cache?: { readonly read: number; readonly write: number }
+      }
+    | undefined,
+): number | undefined {
+  if (!tokens?.cache) return undefined
+  const read = Math.max(0, tokens.cache.read)
+  const write = Math.max(0, tokens.cache.write)
+  const input = Math.max(0, tokens.input ?? 0)
+  const prompt = input + read + write
+  if (prompt <= 0) return undefined
+  const raw = (read / prompt) * 100
+  if (raw >= 99 && raw < 100) return Math.floor(raw * 10) / 10
+  return Math.round(raw)
+}
+
+function hiddenReasoning(step: Message) {
+  const reasoning = step.tokens?.reasoning ?? 0
+  if (reasoning <= 0 || step.content === undefined) return false
+  const streamed = step.content.reduce(
+    (total, part) => total + (part.type === "reasoning" ? (part.text?.length ?? 0) : 0),
+    0,
+  )
+  return streamed < reasoning * MIN_REASONING_CHARACTERS_PER_TOKEN
+}
+
+function stepTokens(step: Message) {
+  return (step.tokens?.output ?? 0) + (step.tokens?.reasoning ?? 0)
 }
 
 export function legacy(messages: readonly Message[]) {

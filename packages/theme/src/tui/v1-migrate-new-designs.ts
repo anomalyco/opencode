@@ -1,5 +1,5 @@
 import { RGBA } from "@opentui/core"
-import { oklchToHex } from "./color.js"
+import { contrast, oklchToHex } from "./color.js"
 import type { HueDefinition, Mode, ModeDefinition, ThemeDefinition, ThemeDocument } from "./index.js"
 import { HueStep } from "./schema.js"
 import type { Theme, ThemeV1Json } from "./v1.js"
@@ -19,7 +19,7 @@ import {
   type ThemeColor,
 } from "./v1-migrate.js"
 
-// Temporary V1 migration for the "new-designs" experiment. It lays V1 colors out on the opencode2 steps and
+// Temporary V1 migration for the "new-designs" experiment. It lays V1 colors out on the opencode theme's steps and
 // replaces migrateV1 once the experiment ships.
 export function migrateV1NewDesigns(theme: ThemeV1Json): ThemeDocument {
   const light = resolveV1(theme, "light")
@@ -42,7 +42,7 @@ export function migrateV1NewDesigns(theme: ThemeV1Json): ThemeDocument {
   }
 }
 
-// Light dialogs sit a step below the page like opencode2's, so rows can hover above them.
+// Light dialogs sit a step below the page like the opencode theme's, so rows can hover above them.
 const lightDialog = {
   background: {
     base: "$hue.neutral.800",
@@ -62,7 +62,7 @@ function lightOverrides(definition: ThemeDefinition, theme: Theme): ModeDefiniti
   }
 }
 
-// Mirrors the opencode2 token layout: text at 100/200/300, the page at 900, raised surfaces at 700/600/500,
+// Mirrors the opencode theme's token layout: text at 100/200/300, the page at 900, raised surfaces at 700/600/500,
 // and each V1 color anchored at 400 with quieter steps around it.
 function migrateMode(theme: Theme, mode: Mode): ThemeDefinition {
   const color = (key: ThemeColor) => hex(theme[key])
@@ -140,7 +140,7 @@ function migrateMode(theme: Theme, mode: Mode): ThemeDefinition {
   })
 }
 
-// Step profiles measured from the opencode2 theme. Only lightness and chroma are taken from it; hues and
+// Step profiles measured from the opencode theme. Only lightness and chroma are taken from it; hues and
 // anchors always come from the V1 theme being migrated.
 const profiles = {
   dark: {
@@ -290,15 +290,6 @@ function hueScale(color: RGBA, mode: Mode, neutral: ReturnType<typeof neutralSca
 }
 
 type OklchColor = ReturnType<typeof toOklch>
-
-function contrast(first: RGBA, second: RGBA) {
-  const luminance = (color: RGBA) => {
-    const channel = (value: number) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
-    return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
-  }
-  const [lighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a)
-  return (lighter! + 0.05) / (darker! + 0.05)
-}
 
 function mix(start: OklchColor, end: OklchColor, amount: number) {
   const startHue = start.c > 0.002 ? start.h : end.h

@@ -1,8 +1,9 @@
 import { Generate } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
-import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
+  VideoNotFoundError,
   InvalidRequestError,
   LocationNotFoundError,
   ModelNotFoundError,
@@ -66,6 +67,65 @@ export const GenerateGroup = HttpApiGroup.make("server.generate")
         summary: "Generate images",
         description:
           "Generate or edit images with an image model using the server's base configuration and return them as base64. Stateless: nothing is stored.",
+      }),
+    ),
+  )
+  // Its success is the audio's bytes, streamed with the format's media type as the provider makes them.
+  .add(
+    HttpApiEndpoint.post("generate.speech", "/api/experimental/generate/speech", {
+      payload: Generate.SpeechRequest,
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: errors,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.speech",
+        summary: "Generate speech",
+        description:
+          "Speak text with a speech model using the server's base configuration and stream the audio back as the provider makes it, with the format's media type, such as audio/mpeg for mp3. Stateless: nothing is stored.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("generate.transcription", "/api/experimental/generate/transcription", {
+      payload: Generate.TranscriptionRequest,
+      success: Schema.Struct({ data: Generate.TranscriptionResult }).annotate({
+        identifier: "GenerateTranscriptionResponse",
+      }),
+      error: errors,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.transcription",
+        summary: "Transcribe audio",
+        description:
+          "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model or an audio-capable chat model using the server's base configuration and return the text. Dedicated transcription models also accept timestamps; chat-based models do not. Optional images are accepted by audio-capable chat models that also support image input. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("generate.video.create", "/api/experimental/generate/video", {
+      payload: Generate.VideoRequest,
+      success: Schema.Struct({ data: Generate.VideoRunning }).annotate({ identifier: "GenerateVideoCreateResponse" }),
+      error: errors,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.video.create",
+        summary: "Create a video generation",
+        description:
+          "Submit a video job to a video model using the server's base configuration and return its ID once the provider accepted it. The server polls the job and stores the finished videos as blobs; read the job with GET /api/experimental/generate/video/:id and the video with GET /api/experimental/blob/:blobID/content. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.get("generate.video.get", "/api/experimental/generate/video/:id", {
+      params: { id: Generate.VideoID },
+      success: Schema.Struct({ data: Generate.VideoJob }).annotate({ identifier: "GenerateVideoGetResponse" }),
+      error: [VideoNotFoundError, LocationNotFoundError],
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.video.get",
+        summary: "Read a video generation",
+        description:
+          "Read a video job: running, completed with its videos' blobs, or error with a reason. Jobs survive a server restart, which resumes polling running ones. A job is not found 24 hours after it finished, or once none of its blobs remain. Experimental: may change without compatibility guarantees.",
       }),
     ),
   )

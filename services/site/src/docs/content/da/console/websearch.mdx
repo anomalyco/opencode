@@ -1,0 +1,177 @@
+---
+title: "Console-websøgning"
+description: "Hostet websøgning til OpenCode og din egen kode gennem Console."
+---
+
+Console tilbyder hostet websøgning, **OpenCode Web Search**, til tilsluttede OpenCode-brugere og til din egen kode via [HTTP](#http-api). Medlemmerne behøver ikke en separat søgeudbydernøgle.
+
+Hver gennemført søgning koster **$0.01**. Beløbet trækkes fra arbejdsområdets saldo og tæller med i forbrugsgrænserne.
+
+## Aktivér
+
+OpenCode Web Search er slået til som standard. Et arbejdsområde, der har eller tidligere har haft et [Go](/console/go)-abonnement, starter i stedet med den slået fra.
+
+Ejere og administratorer af arbejdsområdet kan til enhver tid slå den til eller fra:
+
+1. Log ind på [Console](https://opencode.ai/console) som ejer eller administrator af arbejdsområdet.
+2. Åbn **Settings › Workspace**, og slå **OpenCode Web Search** til eller fra under **General**.
+
+Hvert medlem forbinder derefter OpenCode til arbejdsområdet med `/connect`.
+
+```text
+/connect
+```
+
+Arbejdsområdets konfiguration vælger **OpenCode Web Search** som standardudbyder. Medlemmerne behøver ikke at angive `websearch.provider` eller tilføje en API-nøgle til en udbyder. Et medlem, der angiver sin egen `websearch.provider`, beholder i stedet dette valg.
+
+## Søgning
+
+Bed OpenCode om aktuelle oplysninger i en prompt. Søgningerne kører fra OpenCode og ikke fra en interaktiv side i Console.
+
+```text
+Find the latest Bun release and summarize the changes with source links.
+```
+
+Den hostede udbyder søger på det offentlige web og returnerer op til otte resultater. OpenCode bruger resultaterne til at besvare prompten og citere kilder.
+
+Se [guiden til websøgning](/websearch) for at konfigurere tilladelser eller deaktivere værktøjet.
+
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` kører én søgning fra din egen kode med samme udbyder, pris og grænser som OpenCode.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+API'et søger kun. Der er intet endpoint til at hente en side, så download selv et resultats `url`, når du har brug for mere end de returnerede tekstuddrag.
+
+### Autentificering
+
+Send en [personlig API-nøgle](/console/api#personal-api-keys) eller en [tjenestekontonøgle](/console/api#service-accounts) som bearer token. Søgninger faktureres til det arbejdsområde, nøglen blev oprettet i, og tæller med i [budgettet](/console/budgets) for det medlem eller den tjenestekonto, som nøglen handler på vegne af.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Nøglen skal have **Models › Request**. Nøgler med **Models only** eller **Full access** har den. En **Read only**-nøgle kan ikke søge og returnerer `403`. En **Custom**-nøgle skal have:
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### Anmodning
+
+Send en JSON-body med søgeforespørgslen.
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| Felt         | Påkrævet | Værdi                                                                |
+| ------------ | -------- | -------------------------------------------------------------------- |
+| `query`      | Ja       | 1 til 500 tegn uden indledende eller afsluttende mellemrum.          |
+| `providerID` | Nej      | `opencode`, den eneste udbyder. Alle andre værdier returnerer `400`. |
+
+- Andre felter, en body over 4 KB eller en søgeforespørgsel, der bryder disse regler, returnerer `400`.
+- Søgeforespørgsler sendes til en offentlig websøgning, så udelad hemmeligheder og privat kode.
+
+### Svar
+
+En gennemført søgning returnerer `200` med op til otte resultater. Listen kan være tom.
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| Felt                       | Betydning                                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------------ |
+| `providerID`               | Altid `opencode`.                                                                          |
+| `results[].url`            | Sidens HTTPS-URL.                                                                          |
+| `results[].title`          | Sidens titel. Kan mangle.                                                                  |
+| `results[].content`        | Uddrag fra siden, der bedst matcher søgeforespørgslen, op til 16.000 tegn. Kan mangle.     |
+| `results[].time.published` | Hvornår siden blev udgivet, i millisekunder siden Unix-epoken. Mangler, når det er ukendt. |
+
+### Tjek tilgængelighed
+
+`GET https://opencode.ai/console/api/websearch/provider` viser udbyderen uden at køre en søgning eller opkræve noget. Det returnerer `404`, når websøgning er slået fra for arbejdsområdet. En **Read only**-nøgle kan kalde det.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### Brug det som værktøj
+
+Hvis du vil give en hvilken som helst model websøgning, skal du definere et almindeligt funktionsværktøj ved navn `web_search`, der tager en `query`. Når modellen kalder det, sender du søgeforespørgslen til dette endpoint og returnerer resultaterne som værktøjsresultat.
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### Grænser
+
+- Hvert arbejdsområde kan køre op til 5 søgninger i sekundet, delt mellem alle dets medlemmer og nøgler.
+- Hvis grænsen overskrides, eller tjenesten er overbelastet, returnerer en søgning `429` med en `Retry-After`-header angivet i sekunder.
+- Console prøver aldrig en søgning igen for dig. Hver anmodning, du prøver igen, er en ny søgning.
+
+### Fejl
+
+| Status | Betydning                                                                                                                                                                                                   |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Body'en er ikke gyldig. Se [Anmodning](#request).                                                                                                                                                           |
+| `401`  | Ingen legitimationsoplysninger, eller en udløbet eller tilbagekaldt nøgle.                                                                                                                                  |
+| `402`  | Arbejdsområdet kan ikke betale for søgningen. Det kan mangle midler eller kredit, have overskredet et budget eller have en forfalden faktura. Svaret oplyser ikke hvilken, så tjek faktureringen i Console. |
+| `403`  | Nøglen har ikke **Models › Request**.                                                                                                                                                                       |
+| `404`  | Websøgning er slået fra for arbejdsområdet, eller en regel i arbejdsområdet tillader det ikke for nøglens medlem eller tjenestekonto.                                                                       |
+| `429`  | Rate limit er overskredet. Prøv igen efter det antal sekunder, der står i `Retry-After`-headeren.                                                                                                           |
+| `451`  | Websøgning er ikke tilgængelig i din region.                                                                                                                                                                |
+| `503`  | Søgeudbyderen er midlertidigt utilgængelig. Prøv igen senere, efter det antal sekunder, der står i `Retry-After`-headeren, hvis den er til stede.                                                           |
+
+## Fakturering
+
+Console opkræver **$0.01**, når en søgning returnerer et gyldigt resultatsæt. Mislykkede søgninger og søgninger, der rammer rate limits, faktureres ikke. Via HTTP opkræves der kun for et `200`-svar, og hvert genforsøg, du sender, faktureres som en ny søgning.
+
+Åbn **Usage › My usage** (eller **Usage**, hvis den står alene) for at se udgifter til websøgning separat fra modelforbrug. Budgetter for samlet forbrug omfatter websøgning. [API'et til eksport af forbrug](/console/api/usage-export) omfatter kun modelforbrug.
+
+## Privatliv
+
+Ved hostet websøgning gemmes der ingen data. Console og søgeudbyderen behandler hver søgeforespørgsel og dens resultater uden at gemme indholdet.

@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -19,9 +19,10 @@ import {
   type ModelPreferenceModel,
 } from "../model-preference"
 import { useTheme } from "./theme"
-import { useNewDesigns } from "../config"
+import { useConfig, useNewDesigns } from "../config"
 import { useToast } from "../ui/toast"
 import { useRoute } from "./route"
+import { useClient } from "./client"
 import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
@@ -30,6 +31,8 @@ import { parse } from "../util/model"
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
   init: () => {
+    const client = useClient()
+    const config = useConfig().data
     const data = useData()
     const toast = useToast()
     const theme = useTheme()
@@ -44,8 +47,20 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const models = () => data.location.model.list(location.ref)
     const providers = () => data.location.provider.list(location.ref)
 
+    // Indexed because the model picker looks up every model, and catalogs such as OpenRouter's hold thousands.
+    const modelIndex = createMemo(
+      () =>
+        new Map(
+          (models() ?? []).map((item) => [modelPreferenceKey({ providerID: item.providerID, modelID: item.id }), item]),
+        ),
+    )
+
+    function findModel(model: ModelPreferenceModel) {
+      return modelIndex().get(modelPreferenceKey(model))
+    }
+
     function isModelValid(model: ModelPreferenceModel) {
-      return !!models()?.some((item) => item.providerID === model.providerID && item.id === model.modelID)
+      return !!findModel(model)
     }
 
     function getFirstValidModel(...modelFns: (() => ModelPreferenceModel | undefined)[]) {
@@ -56,9 +71,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     }
 
     function createAgent() {
-      const agents = createMemo(() =>
-        (data.location.agent.list(location.ref) ?? []).filter((agent) => agent.mode !== "subagent" && !agent.hidden),
+      const primaryAgents = createMemo(() =>
+        (data.location.agent.list(location.ref) ?? []).filter((agent) => agent.mode !== "subagent"),
       )
+      const agents = createMemo(() => primaryAgents().filter((agent) => !agent.hidden))
       const visibleAgents = createMemo(() =>
         (data.location.agent.list(location.ref) ?? []).filter((agent) => !agent.hidden),
       )
@@ -95,7 +111,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
                 data.session.get(route.data.sessionID)?.agent ??
                 agentStore.current)
               : agentStore.current
-          return agents().find((agent) => agent.id === selected) ?? agents().at(0)
+          // A command can switch the session to a hidden agent, which stays out of the list but is still in use.
+          return primaryAgents().find((agent) => agent.id === selected) ?? agents().at(0)
         },
         set(id: string) {
           if (!agents().some((agent) => agent.id === id))
@@ -249,7 +266,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               ? fallback.variant
               : undefined),
         )
-        const info = models()?.find((item) => item.providerID === model.providerID && item.id === model.modelID)
+        const info = findModel(model)
         return { ...model, variant: info?.variants.some((item) => item.id === variant) ? variant : undefined }
       }
 
@@ -405,7 +422,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             }
           }
           const provider = providers()?.find((item) => item.id === value.providerID)
-          const info = models()?.find((item) => item.providerID === value.providerID && item.id === value.modelID)
+          const info = findModel(value)
           return {
             provider: provider?.name ?? value.providerID,
             model: info?.name ?? `${value.modelID} (unavailable)`,
@@ -482,8 +499,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           list() {
             const m = currentSelection()
             if (!m) return []
-            const info = models()?.find((item) => item.providerID === m.providerID && item.id === m.modelID)
-            return info?.variants?.map((variant) => variant.id) ?? []
+            return findModel(m)?.variants?.map((variant) => variant.id) ?? []
           },
           set(value: string | undefined) {
             const m = currentSelection()
@@ -546,15 +562,22 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           if (state.pending) save()
         })
 
-      const slots = createMemo(() => {
-        const existing = new Set(
-          data.session
-            .list()
-            .filter((x) => x.parentID === undefined)
-            .map((x) => x.id),
-        )
-        return sessionStore.pinned.filter((id) => existing.has(id)).slice(0, 9)
+      createEffect(() => {
+        if (config.tabs.enabled || client.connection.status() !== "connected") return
+        for (const id of sessionStore.pinned) {
+          if (data.session.get(id) || data.session.missing(id)) continue
+          void data.session.sync(id).catch(() => undefined)
+        }
       })
+
+      const slots = createMemo(() =>
+        sessionStore.pinned
+          .filter((id) => {
+            const session = data.session.get(id)
+            return session && !session.parentID && session.time.archived === undefined
+          })
+          .slice(0, 9),
+      )
 
       function prune(sessionID: string) {
         batch(() => {

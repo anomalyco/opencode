@@ -3,12 +3,12 @@ import type { DatabaseMigration } from "../migration.js"
 
 const migration: DatabaseMigration.Migration = {
   id: "20260410174513_workspace-name",
+  foreignKeys: false,
   up(tx) {
     return Effect.gen(function* () {
       const columns = yield* tx.all<{ name: string }>(`PRAGMA table_info(\`workspace\`)`)
       const name = columns.some((column) => column.name === "name") ? "`name`" : "''"
 
-      yield* tx.run(`PRAGMA foreign_keys=OFF;`)
       yield* tx.run(`
         CREATE TABLE \`__new_workspace\` (
           \`id\` text PRIMARY KEY,
@@ -26,7 +26,6 @@ const migration: DatabaseMigration.Migration = {
       )
       yield* tx.run(`DROP TABLE \`workspace\`;`)
       yield* tx.run(`ALTER TABLE \`__new_workspace\` RENAME TO \`workspace\`;`)
-      yield* tx.run(`PRAGMA foreign_keys=ON;`)
     })
   },
 }

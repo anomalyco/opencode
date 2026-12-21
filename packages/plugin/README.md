@@ -6,6 +6,30 @@ Authoring interfaces and runtime loader support for OpenCode V2 plugins:
 - `@opencode/plugin/effect` — [Effect plugin API](./src/effect/README.md)
 - `@opencode/plugin/rpc` — portable RPC contract definitions
 - `@opencode/plugin/tui` — terminal UI plugin API
+- `@opencode/plugin/gui-experimental/*` — generated Psychoscript authoring declarations (`opencode.d.ts`, `types/plugin.d.ts`, `types/ui.d.ts`), `tsconfig.json`, and `plugin.schema.json` for OpenCode Desktop GUI plugins
+
+## Desktop GUI Editor Types And Schema (`@opencode/plugin/gui-experimental/*`)
+
+OpenCode Desktop loads Psychoscript GUI plugins described by a `plugin.toml` manifest. To get TypeScript/JavaScript IntelliSense and TOML validation inside a Psychoscript plugin folder (for example, a `gui/` subfolder inside a hybrid package) without affecting ESM `@opencode/plugin` server/TUI imports, add a scoped `tsconfig.json` in that folder:
+
+```json
+// gui/tsconfig.json
+{
+  "extends": "@opencode/plugin/gui-experimental/tsconfig.json"
+}
+```
+
+In `plugin.toml`, point `#:schema` at the bundled JSON schema for editor completion and validation:
+
+```toml
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "my-plugin"
+name = "My Plugin"
+version = "0.1.0"
+contract = "1.22"
+```
+
+> Note: `@opencode/plugin/gui-experimental/*` ships editor declarations, `tsconfig.json`, and `plugin.schema.json` (copied from `packages/desktop/plugins/` during `build` and `pack` so the monorepo keeps a single generated source of truth). Export `./gui-experimental` pointing directly at `plugin.toml` on OpenCode Desktop (no dual export).
 
 ## Packaging And Runtime `effect`
 

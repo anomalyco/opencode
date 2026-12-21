@@ -1,7 +1,7 @@
 import { Job } from "@opencode/core/job"
 import { Session } from "@opencode/core/session"
 import { SessionBackground } from "@opencode/core/session/background"
-import type { ListQuery } from "@opencode/protocol/groups/job"
+import type { CancelQuery, ListQuery } from "@opencode/protocol/groups/job"
 import { Effect, Option } from "effect"
 import { missingSession } from "./session-error"
 
@@ -21,6 +21,9 @@ export const makeJob = Effect.gen(function* () {
       return {
         data: yield* SessionBackground.list(jobs, lookup, query),
       }
+    }),
+    cancel: Effect.fn("JobHandler.cancel")(function* (id: string, query: CancelQuery) {
+      yield* jobs.cancel(id, { quiet: Boolean(query.quiet) })
     }),
   }
 })

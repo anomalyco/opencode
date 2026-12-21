@@ -26,9 +26,10 @@
 // within 5 seconds actually fires the action.
 import { CliRenderEvents, type CliRenderer, type CliRendererExternalOutputEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
-import { batch, createComponent, createSignal, type Accessor, type Setter } from "solid-js"
+import { batch, createComponent, createRoot, createSignal, type Accessor, type Setter } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { Keymap } from "../context/keymap"
+import { createProgramStatus } from "../context/program-status"
 import { Locale } from "../util/locale"
 import { RUN_SUBAGENT_PANEL_ROWS, footerPanelLayout } from "./footer.command"
 import { SUBAGENT_INSPECTOR_ROWS } from "./footer.subagent"
@@ -73,6 +74,7 @@ type CycleResult = {
 }
 
 type RunFooterOptions = {
+  session?: Accessor<{ id: string; title?: string }>
   directory: () => string
   findFiles: (query: string) => Promise<string[]>
   agents: RunAgent[]
@@ -163,6 +165,7 @@ function eventPatch(next: FooterEvent): FooterPatch | undefined {
 export class RunFooter implements FooterApi {
   private closed = false
   private destroyed = false
+  private disposeStatus: () => void
   private prompts = new Set<(input: RunPrompt) => void>()
   private closes = new Set<() => void>()
   // Microtask-coalesced commit queue. Flushed on next microtask or on close/destroy.
@@ -210,6 +213,7 @@ export class RunFooter implements FooterApi {
   private exitTimeout: NodeJS.Timeout | undefined
   private noticeTimeout: NodeJS.Timeout | undefined
   private turnAgent: string | undefined
+  private sending = false
   private requestExitHandler: (() => boolean) | undefined
   private startup: Accessor<RunFooterOptions["startup"]>
   private setStartup: Setter<RunFooterOptions["startup"]>
@@ -233,6 +237,7 @@ export class RunFooter implements FooterApi {
       shellOutput: () => this.miniSettings().shell_output === "show",
       mono: this.miniSettings().mono,
       imagePreview: this.options.tuiConfig.session?.image_preview,
+      markdown: this.options.tuiConfig.session?.markdown,
     })
   }
 
@@ -312,6 +317,30 @@ export class RunFooter implements FooterApi {
     this.setStartup = setStartup
     this.base = Math.max(1, renderer.footerHeight - TEXTAREA_MIN_ROWS)
     this.scrollback = this.createScrollback(options.wrote ?? false)
+
+    // Keep the terminal records alive across view changes and scrollback replays.
+    this.disposeStatus = createRoot((dispose) => {
+      createProgramStatus({
+        renderer,
+        sessions: () => {
+          const session = options.session?.()
+          if (!session?.id) return []
+          if (view().type === "permission")
+            return [{ ...session, state: "blocked", kind: "permission", message: "Permission needs input" }]
+          if (view().type === "form")
+            return [{ ...session, state: "blocked", kind: "question", message: "Input needs response" }]
+          if (
+            state().phase === "running" ||
+            this.sending ||
+            queuedPrompts().length ||
+            subagent.tabs.some((tab) => tab.status === "running")
+          )
+            return [{ ...session, state: "working" }]
+          return []
+        },
+      })
+      return dispose
+    })
 
     this.renderer.on(CliRenderEvents.DESTROY, this.handleDestroy)
     this.renderer.on(CliRenderEvents.RESIZE, this.handleResize)
@@ -517,10 +546,13 @@ export class RunFooter implements FooterApi {
         patch.notice = ""
       }
       if (next.type === "turn.send") {
+        // Initial hydration can still report idle while the local prompt is being admitted.
+        this.sending = true
         this.turnAgent = this.currentAgent()
         this.clearInterruptTimer()
         this.clearExitTimer()
       }
+      if (next.type === "turn.idle") this.sending = false
       this.patch(patch)
       return
     }
@@ -1126,6 +1158,7 @@ export class RunFooter implements FooterApi {
     this.startupTimer = undefined
     this.flush()
     this.destroyed = true
+    this.disposeStatus()
     this.notifyClose()
     this.clearInterruptTimer()
     this.clearExitTimer()
@@ -1171,8 +1204,9 @@ export class RunFooter implements FooterApi {
   }
 }
 
+// A `!` command the user ran (`commit.shell`) is not the model's tool call, so hiding tools keeps it.
 function toolTranscript(commit: StreamCommit) {
-  return commit.kind === "tool" || commit.partID?.startsWith("skill:")
+  return (commit.kind === "tool" && !commit.shell) || commit.partID?.startsWith("skill:")
 }
 
 /** @internal Exported for queue identity regression tests. */

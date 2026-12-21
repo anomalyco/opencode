@@ -163,7 +163,7 @@ function startupResponse(requestID: string, reply: SDKControlInitializeResponse)
   }
 }
 
-// The login probe's recorded no-prompt controls by model, parsed on first use. Chat controls stay in the test's script.
+// The login probe and chats share the same recorded context summaries.
 let probeControls: Map<string, any> | undefined
 
 function loadProbeControls() {
@@ -205,7 +205,7 @@ export function make(script: readonly Step[], options?: { readonly probes?: bool
   const runs: Run[] = []
   const errors: string[] = []
   const transcripts = new Map<string, SessionMessage[]>()
-  const forks: Array<{ source: string; boundary: string; sessionID: string }> = []
+  const forks: Array<{ source: string; boundary: string; sessionID: string; configDir?: string }> = []
   const removed: string[] = []
   let next = 0
   let completed = 0
@@ -263,8 +263,10 @@ export function make(script: readonly Step[], options?: { readonly probes?: bool
           message.request?.subtype === step.input.request?.subtype &&
           message.response?.request_id === step.input.response?.request_id
         : type === step?.type
-    if (!matches && isProbe(run.args)) {
-      const model = run.received.findLast((message) => message.request?.subtype === "set_model")?.request.model
+    if (!matches && (isProbe(run.args) || type === "get_context_usage")) {
+      const model =
+        run.received.findLast((message) => message.request?.subtype === "set_model")?.request.model ??
+        run.args.find((arg) => arg.startsWith("--model="))?.slice("--model=".length)
       const reply = probeResponse(message, model)
       if (reply) {
         process.stdout.write(JSON.stringify(reply) + "\n")
@@ -349,7 +351,7 @@ export function make(script: readonly Step[], options?: { readonly probes?: bool
     transcripts,
     forks,
     removed,
-    async fork(source: string, boundary: string) {
+    async fork(source: string, boundary: string, configDir?: string) {
       const history = transcripts.get(source) ?? []
       const end = history.findIndex((message) => message.uuid === boundary)
       if (end < 0) return
@@ -361,10 +363,13 @@ export function make(script: readonly Step[], options?: { readonly probes?: bool
         return { ...message, session_id: sessionID, uuid }
       })
       transcripts.set(sessionID, copied)
-      forks.push({ source, boundary, sessionID })
+      forks.push({ source, boundary, sessionID, configDir })
       return { sessionID, messages }
     },
-    async remove(sessionID: string) {
+    async remove(sessionID: string, configDir?: string) {
+      // A fork can only be deleted from the config folder it was written to.
+      const fork = forks.find((fork) => fork.sessionID === sessionID)
+      if (fork && fork.configDir !== configDir) errors.push(`removed ${sessionID} from the wrong config folder`)
       transcripts.delete(sessionID)
       removed.push(sessionID)
     },
