@@ -634,6 +634,29 @@ pub fn json_to_data(v: &serde_json::Value) -> Data {
     Data::from_json(v)
 }
 
+/// Converts an owned JSON value into [`Data`] without cloning strings or object keys, matching
+/// [`json_to_data`] (`Data::from_json`).
+#[inline(never)]
+pub fn json_into_data(v: serde_json::Value) -> Data {
+    use serde_json::Value as J;
+    match v {
+        J::Null => Data::Nil,
+        J::Bool(b) => Data::Bool(b),
+        J::Number(n) => {
+            n.as_i64().map_or_else(|| Data::Number(n.as_f64().unwrap_or(0.0)), Data::Integer)
+        }
+        J::String(s) => Data::String(s),
+        J::Array(items) => Data::List(items.into_iter().map(json_into_data).collect()),
+        J::Object(fields) => {
+            let mut out = BTreeMap::new();
+            for (k, item) in fields {
+                out.insert(k, json_into_data(item));
+            }
+            Data::Map(out)
+        }
+    }
+}
+
 #[inline(never)]
 fn map_dyn(fields: &mut dyn Iterator<Item = (&'static str, Data)>) -> Data {
     let mut out = BTreeMap::new();
