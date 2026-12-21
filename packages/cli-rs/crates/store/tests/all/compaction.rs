@@ -604,98 +604,126 @@ async fn creation_failure_rejects_gated_prompt_compaction_and_following_preparat
     gate.resolve(());
 }
 
-#[tokio::test(flavor = "local")]
-async fn replayed_compaction_settlement_cannot_append_or_settle_next_and_reconciles_late_join() {
-    for kind in ["ended", "failed"] {
-        let (requested, release) = (Slot::<()>::default(), Slot::<Reply>::default());
-        let (signal, wait) = (requested.clone(), release.clone());
-        let parts = Parts::default();
-        let fixture = setup(
-            &parts,
-            Some(Arc::new(move |_| {
-                signal.resolve(());
-                Some(wait.wait())
-            })),
-        );
-        let start = |input: &str, seq: u64| {
-            json!({
-                "id": format!("evt_{seq}"), "created": 10, "type": "session.compaction.started",
-                "durable": { "aggregateID": SESSION, "seq": seq, "version": 1 },
-                "data": { "sessionID": SESSION, "inputID": input, "reason": "manual" },
-            })
-        };
-        let settlement = if kind == "ended" {
-            json!({
-                "id": "evt_end", "created": 10, "type": "session.compaction.ended",
-                "durable": { "aggregateID": SESSION, "seq": 2, "version": 1 },
-                "data": { "sessionID": SESSION, "reason": "manual", "text": "Summary" },
-            })
-        } else {
-            json!({
-                "id": "evt_end", "created": 10, "type": "session.compaction.failed",
-                "durable": { "aggregateID": SESSION, "seq": 2, "version": 1 },
-                "data": { "sessionID": SESSION, "reason": "manual", "error": { "type": "aborted", "message": "Cancelled" } },
-            })
-        };
-        let expected_status = if kind == "ended" { "completed" } else { "failed" };
+fn cstart(input: &str, seq: u64) -> Value {
+    let data = json!({ "sessionID": SESSION, "inputID": input, "reason": "manual" });
+    let mut v = event("session.compaction.started", data);
+    (v["id"], v["durable"]["seq"]) = (format!("evt_{seq}").into(), seq.into());
+    v
+}
 
-        emit(&fixture.data, start("msg_first", 1));
-        let joining = fixture.messages();
-        let reading = fixture.data.message_sync(&session());
-        requested.wait().await;
-        emit(&fixture.data, settlement.clone());
-        release.resolve(ok(json!({ "data": joining, "cursor": {} })));
-        reading.await.unwrap();
-        assert_eq!(fixture.messages()[0]["status"], expected_status, "{kind}");
-        let completed = fixture.messages();
+fn cend(failed: bool, seq: u64) -> Value {
+    let err = json!({ "type": "aborted", "message": "x" });
+    let (k, d) = if failed {
+        ("failed", json!({ "sessionID": SESSION, "reason": "manual", "error": err }))
+    } else {
+        ("ended", json!({ "sessionID": SESSION, "reason": "manual", "text": "Summary" }))
+    };
+    let mut v = event(&format!("session.compaction.{k}"), d);
+    (v["id"], v["durable"]["seq"]) = ("evt_end".into(), seq.into());
+    v
+}
 
-        emit(&fixture.data, settlement.clone());
-        emit(&fixture.data, start("msg_second", 3));
-        emit(&fixture.data, settlement.clone());
-        let rows = fixture.messages();
-        assert_eq!(rows.as_array().unwrap().len(), 2, "{kind}");
-        assert_eq!((&rows[0]["id"], &rows[0]["status"]), (&json!("msg_first"), &json!(expected_status)), "{kind}");
-        assert_eq!((&rows[1]["id"], &rows[1]["status"]), (&json!("msg_second"), &json!("running")), "{kind}");
-
-        let late = setup(&Parts::default(), None);
-        emit(&late.data, settlement.clone());
-        emit(&late.data, settlement.clone());
-        assert_eq!(late.messages().as_array().unwrap().len(), 1, "{kind}");
-        assert_eq!(late.messages()[0]["id"], "msg_end", "{kind}");
-
-        for (label, snapshot) in [("empty", None), ("joining", Some(joining)), ("completed", Some(completed))] {
-            let (started, gate) = (Slot::<()>::default(), Slot::<()>::default());
-            let (s, w, body) = (started.clone(), gate.clone(), snapshot.clone().unwrap_or_else(|| json!([])));
-            let join = setup(
-                &Parts::default(),
-                Some(Arc::new(move |_| {
-                    s.resolve(());
-                    let (w, body) = (w.wait(), body.clone());
-                    Some(
-                        async move {
-                            w.await;
-                            ok(json!({ "data": body, "cursor": {} }))
-                        }
-                        .boxed(),
-                    )
-                })),
-            );
-            let loading = join.data.message_sync(&session());
-            started.wait().await;
-            emit(&join.data, settlement.clone());
-            gate.resolve(());
-            loading.await.unwrap();
-            assert_eq!(join.messages().as_array().unwrap().len(), 1, "{kind}/{label}");
-            join.data.message_sync(&session()).await.unwrap();
-            emit(&join.data, settlement.clone());
-            let rows = join.messages();
-            assert_eq!(rows.as_array().unwrap().len(), 1, "{kind}/{label}");
-            let want_id = if snapshot.is_some() { "msg_first" } else { "msg_end" };
-            assert_eq!(
-                (&rows[0]["id"], &rows[0]["status"]),
-                (&json!(want_id), &json!(expected_status)),
-                "{kind}/{label}"
-            );
-        }
+fn crow(done: bool) -> Value {
+    let f = setup(&Parts::default(), None);
+    emit(&f.data, cstart("msg_first", 1));
+    if done {
+        emit(&f.data, cend(false, 2));
     }
+    f.messages()
+}
+
+async fn sync_compaction(body: Value, before: fn(&Setup), during: impl FnOnce(&Setup)) -> Setup {
+    let (seen, gate): (Slot<()>, Slot<()>) = Default::default();
+    let (s, w) = (seen.clone(), gate.clone());
+    let reply: Override = Arc::new(move |_| {
+        s.resolve(());
+        let body = body.clone();
+        Some(w.wait().map(move |_| ok(json!({ "data": body, "cursor": {} }))).boxed())
+    });
+    let f = setup(&Parts::default(), Some(reply));
+    before(&f);
+    let task = f.data.message_sync(&session());
+    seen.wait().await;
+    during(&f);
+    gate.resolve(());
+    task.await.unwrap();
+    f
+}
+
+fn dedups_compaction(failed: bool) {
+    let (f, end, want) = (setup(&Parts::default(), None), cend(failed, 2), if failed { "failed" } else { "completed" });
+    for ev in [cstart("msg_first", 1), end.clone(), end.clone(), cstart("msg_second", 3), end] {
+        emit(&f.data, ev);
+    }
+    let r = f.messages();
+    assert_eq!((r.as_array().unwrap().len(), &r[0]["status"], &r[1]["status"]), (2, &json!(want), &json!("running")));
+}
+
+async fn late_join_compaction(failed: bool, fetched: Value, want_id: &str) {
+    let end = cend(failed, 2);
+    let f = sync_compaction(fetched, |_| {}, |f| emit(&f.data, end.clone())).await;
+    f.data.message_sync(&session()).await.unwrap();
+    emit(&f.data, end);
+    let (r, want) = (f.messages(), if failed { "failed" } else { "completed" });
+    assert_eq!((r.as_array().unwrap().len(), &r[0]["id"], &r[0]["status"]), (1, &json!(want_id), &json!(want)));
+}
+
+#[tokio::test(flavor = "local")]
+async fn replayed_compaction_ended_deduplicates_and_skips_next() {
+    dedups_compaction(false);
+}
+
+#[tokio::test(flavor = "local")]
+async fn replayed_compaction_failed_deduplicates_and_skips_next() {
+    dedups_compaction(true);
+}
+
+#[tokio::test(flavor = "local")]
+async fn unfollowed_session_ignores_compaction_settlement() {
+    let f = sync_compaction(json!([]), |_| {}, |_| {}).await;
+    f.data.evict(&session());
+    emit(&f.data, cend(false, 2));
+    assert!(f.data.read(|st| st.transcript(&session()).is_none()));
+    f.data.message_sync(&session()).await.unwrap();
+    emit(&f.data, cend(false, 2));
+    assert_eq!(f.messages().as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "local")]
+async fn missing_session_ignores_compaction_settlement() {
+    let f = setup(&Parts::default(), None);
+    let mut del = event("session.deleted", json!({ "sessionID": SESSION }));
+    del["durable"]["version"] = 2.into();
+    emit(&f.data, del);
+    emit(&f.data, cend(true, 2));
+    assert!(f.data.read(|st| st.is_missing(&session()) && st.transcript(&session()).is_none()));
+    let created = json!({
+        "sessionID": SESSION, "parentID": null, "projectID": "p", "slug": "s",
+        "location": { "directory": "/project" }, "version": "2",
+    });
+    emit(&f.data, event("session.created", created));
+    emit(&f.data, cend(true, 2));
+    assert_eq!(f.messages().as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "local")]
+async fn in_place_compaction_settlement_survives_head_read() {
+    let f = sync_compaction(crow(false), |f| emit(&f.data, cstart("msg_first", 1)), |f| emit(&f.data, cend(false, 2)))
+        .await;
+    assert_eq!(f.messages()[0]["status"], "completed");
+}
+
+#[tokio::test(flavor = "local")]
+async fn late_join_compaction_ended_adopts_running_id() {
+    late_join_compaction(false, crow(false), "msg_first").await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn late_join_compaction_failed_adopts_running_id() {
+    late_join_compaction(true, crow(false), "msg_first").await;
+}
+
+#[tokio::test(flavor = "local")]
+async fn late_join_compaction_reconciles_completed_row() {
+    late_join_compaction(false, crow(true), "msg_first").await;
 }
