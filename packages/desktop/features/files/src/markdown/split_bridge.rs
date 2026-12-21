@@ -3,7 +3,7 @@
 //! `render`, `tables`, `virtualize`, and `crate::frontmatter`).
 //!
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-files` has no
-//! `build.rs` check-cfg for `rune_wasm_split`. Native builds bypass this module completely.
+//! `build.rs` check-cfg for split web builds. Native builds bypass this module completely.
 //! `opencode-desktop` calls [`install_for`] synchronously before Frame 0 on unsplit `wasm32`
 //! builds and exclusively from its `workspace_markdown` split loader on split builds.
 
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use opencode_code_view::CodeDocState;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
-use opencode_ui::palette::Pal;
+use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{UI, UI_MED};
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, Tracked, Tx, col, el, row, text};
@@ -137,10 +137,12 @@ pub fn install_for<H: FilesHost + 'static>() {
     set_state(LoadState::Ready);
 }
 
-/// Replays the single buffered heading navigation target if its session and document are still active.
+/// Replays the single buffered heading navigation target if its session is active and its tab is
+/// still visible on screen; otherwise discards it.
 pub fn replay_pending(host: &mut dyn FilesHost, tx: &mut Tx) {
     let Some((sid, path, anchor)) = PENDING_HEADING.with(|cell| cell.borrow_mut().take()) else { return };
     if host.checked_out_active_session_id() != Some(sid.as_str()) { return; }
+    if !host.visible_file_tabs().iter().any(|(s, p)| s == &sid && p == &path) { return; }
     let has_doc = host.files_untracked().sessions.get(&sid).is_some_and(|ws| ws.docs.contains_key(&path));
     if has_doc && let Some(h) = HOOKS.get() { (h.scroll_to_heading)(host, &sid, &path, &anchor, tx); }
 }
@@ -470,11 +472,16 @@ mod cold {
 
     fn precompute_plan_hook(sid: &str, path: &str, raw_text: &str) -> u64 {
         let plan = index::precompute_plan(sid, path, raw_text);
-        let mut id = NEXT_PLAN_ID.get().wrapping_add(1);
-        if id == 0 { id = 1; }
-        NEXT_PLAN_ID.set(id);
-        PENDING_PLANS.with(|cell| cell.borrow_mut().push((id, plan)));
-        id
+        PENDING_PLANS.with(|cell| {
+            let mut list = cell.borrow_mut();
+            let mut id = NEXT_PLAN_ID.get().wrapping_add(1);
+            while id == 0 || list.iter().any(|(k, _)| *k == id) {
+                id = id.wrapping_add(1);
+            }
+            NEXT_PLAN_ID.set(id);
+            list.push((id, plan));
+            id
+        })
     }
 
     fn install_prebuilt_plan_hook(sid: &str, path: &str, keys_rev: u64, doc_rev: u64, id: u64) {
