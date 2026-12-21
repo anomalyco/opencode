@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import { OpenCode, type OpenCodeEvent, type SessionInboxCompaction, type SessionInboxInfo } from "../src/promise"
 import { until } from "./fixture/turn"
@@ -329,6 +330,78 @@ test("creation failure rejects gated prompt, compaction, and following preparati
   expect(fixture.data.session.pending.list(sessionID)).toEqual([])
   expect(fixture.listeners.size).toBe(1)
   gate.resolve()
+})
+
+test.each(["ended", "failed"])("a replayed compaction.%s cannot append or settle the next compaction", async (kind) => {
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<Response>()
+  using fixture = setup(async () => {
+    requested.resolve()
+    return release.promise
+  })
+  const start = (inputID: string, seq: number) =>
+    fixture.emit({
+      ...event,
+      id: `evt_${seq}`,
+      durable: { ...event.durable, seq },
+      type: "session.compaction.started",
+      data: { sessionID, inputID, reason: "manual" },
+    })
+  start("msg_first", 1)
+  const snapshot = Response.json({ data: fixture.data.session.message.list(sessionID), cursor: {} })
+  const joining = snapshot.clone()
+  const reading = fixture.data.session.message.sync(sessionID)
+  await requested.promise
+  const end = { ...event, id: "evt_end", durable: { ...event.durable, seq: 2 } }
+  const settlement: OpenCodeEvent =
+    kind === "ended"
+      ? { ...end, type: "session.compaction.ended", data: { sessionID, reason: "manual", text: "Summary" } }
+      : {
+          ...end,
+          type: "session.compaction.failed",
+          data: { sessionID, reason: "manual", error: { type: "aborted", message: "Cancelled" } },
+        }
+  fixture.emit(settlement)
+  release.resolve(snapshot)
+  await reading
+  expect(unwrap(fixture.data.session.message.list(sessionID)[0])).toMatchObject(
+    kind === "ended" ? { status: "completed", summary: "Summary" } : { status: "failed", error: { type: "aborted" } },
+  )
+  const completed = Response.json({ data: fixture.data.session.message.list(sessionID), cursor: {} })
+  fixture.emit(settlement)
+  start("msg_second", 3)
+  fixture.emit(settlement)
+  expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([
+    { id: "msg_first", status: kind === "ended" ? "completed" : "failed" },
+    { id: "msg_second", status: "running" },
+  ])
+  using late = setup()
+  late.emit(settlement)
+  late.emit(settlement)
+  expect(late.data.session.message.list(sessionID).map((item) => item.id)).toEqual(["msg_end"])
+
+  // A late join can read a page from before the start, during compaction, or after settlement.
+  for (const snapshot of [undefined, joining, completed]) {
+    const started = Promise.withResolvers<void>()
+    const page = Promise.withResolvers<void>()
+    using join = setup(async () => {
+      started.resolve()
+      await page.promise
+      return snapshot?.clone() ?? Response.json({ data: [], cursor: {} })
+    })
+    const message = join.data.session.message
+    const loading = message.sync(sessionID)
+    await started.promise
+    join.emit(settlement)
+    page.resolve()
+    await loading
+    expect(message.list(sessionID)).toHaveLength(1)
+    await message.sync(sessionID)
+    join.emit(settlement)
+    expect(unwrap(message.list(sessionID))).toMatchObject([
+      { id: snapshot ? "msg_first" : "msg_end", status: kind === "ended" ? "completed" : "failed" },
+    ])
+  }
 })
 
 const sessionID = "ses_compact"
