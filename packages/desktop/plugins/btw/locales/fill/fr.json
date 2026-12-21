@@ -1,0 +1,12 @@
+{
+  "modelVariant": "{{model}} ({{variant}})",
+  "command.title": "Poser une question annexe",
+  "command.description": "Obtenir une réponse ponctuelle sans l’ajouter à la conversation",
+  "tab.title": "/btw",
+  "tab.unread": "Nouvelle réponse",
+  "question.required": "Ajoutez une question après /btw",
+  "error": "Impossible de répondre à cette question",
+  "error.empty": "Le modèle a répondu sans aucun texte.",
+  "retry": "Réessayer",
+  "copy": "Copier la réponse"
+}

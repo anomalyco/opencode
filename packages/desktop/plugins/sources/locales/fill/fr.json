@@ -1,0 +1,9 @@
+{
+  "title": "Sources",
+  "searched": "Recherche sur le Web",
+  "searchFailed": "Échec de la recherche",
+  "noResults": "Aucun résultat",
+  "opened": "Page ouverte",
+  "openFailed": "Impossible d’ouvrir la page",
+  "tab.count": "Sources · {{count}}"
+}

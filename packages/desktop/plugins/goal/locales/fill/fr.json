@@ -1,0 +1,14 @@
+{
+  "active": "Objectif suivi",
+  "paused": "Objectif en pause",
+  "reached": "Objectif atteint",
+  "statusActive": "Actif",
+  "statusPaused": "En pause",
+  "statusFinished": "Terminé",
+  "pause": "Mettre en pause",
+  "resume": "Reprendre",
+  "clear": "Effacer",
+  "dismiss": "Ignorer",
+  "clearCommand": "Effacer l’objectif",
+  "clearDescription": "Ignorer ou effacer l’objectif de la session en cours"
+}
