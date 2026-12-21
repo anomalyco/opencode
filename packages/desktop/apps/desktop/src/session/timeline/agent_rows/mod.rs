@@ -81,6 +81,10 @@ impl AgentRowsHost for App {
         rune::Tracked::untracked(&self.transcripts).get(id)
     }
 
+    fn transcript_summary_version(&self, id: &str) -> Option<u64> {
+        Some(self.own_transcript_summary_version(id))
+    }
+
     fn running_sessions(&self) -> &HashSet<String> {
         &self.running
     }

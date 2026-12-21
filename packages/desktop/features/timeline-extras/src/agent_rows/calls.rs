@@ -52,16 +52,17 @@ pub struct Window {
 const MAX_CALL_INDEX: usize = 8;
 type CallLoc = (usize, usize);
 type WindowLoc = (usize, CallLoc, Option<CallLoc>);
-type UnsettledCall = (CallLoc, Option<NonZeroU64>, Box<str>, Option<Box<str>>);
+type TrackedCall = (CallLoc, Option<NonZeroU64>, Box<str>, Option<Box<str>>);
 
 /// Bounded 8-entry MRU per-`(host, scope, parent)` SipHash index of `task`/`subagent` tool locations.
-/// `AgentRowsHost` exposes no `transcript_version`, so sync validates `structural_rev != 0`, `cold_message_count`,
-/// prefix endpoints, watched assistant part counts, and `part_gen` for `Pending | Running` calls.
+/// Fast-paths on matching `transcript_summary_version` + `structural_rev != 0`; otherwise validates prefix
+/// endpoints, `cold_message_count`, every indexed call's `part_gen`, and every assistant's `parts.len()`.
 #[derive(Default)]
 struct CallIndex {
-    host: usize, scope: Box<str>, parent: Box<str>, rev: u64, cold: usize, hot_len: usize,
-    first_id: Box<str>, last_id: Box<str>, last_call_mi: usize, owner_msg: Option<usize>,
-    watched: Vec<CallLoc>, unsettled: Vec<UnsettledCall>,
+    host: usize, scope: Box<str>, parent: Box<str>, rev: u64, summary_ver: Option<u64>,
+    cold: usize, hot_len: usize, first_id: Box<str>, last_id: Box<str>,
+    last_call_mi: usize, owner_msg: Option<usize>,
+    asst_lens: Vec<CallLoc>, tracked: Vec<TrackedCall>,
     by_child: HashMap<Box<str>, Vec<CallLoc>>, by_call: HashMap<Box<str>, CallLoc>,
 }
 
@@ -86,6 +87,7 @@ fn call_child(t: &ToolPart) -> Option<&str> {
     if t.status == ToolStatus::Error && s.meta_session_id().is_none() { return None; }
     s.subagent_session()
 }
+fn shrink_vec<T>(v: &mut Vec<T>) { if v.capacity() > v.len().saturating_mul(2).saturating_add(16) { v.shrink_to(v.len()); } }
 
 impl CallIndex {
     fn record_parts(&mut self, mi: usize, a: &Assistant, from: usize) -> bool {
@@ -99,9 +101,7 @@ impl CallIndex {
             }
             self.by_call.insert(t.id.clone(), (mi, pi));
             self.last_call_mi = mi;
-            if matches!(t.status, ToolStatus::Pending | ToolStatus::Running) {
-                self.unsettled.push(((mi, pi), a.part_gen(pi), t.id.clone(), child.map(Box::from)));
-            }
+            self.tracked.push(((mi, pi), a.part_gen(pi), t.id.clone(), child.map(Box::from)));
         }
         true
     }
@@ -111,43 +111,42 @@ impl CallIndex {
             if is_owner_msg(m) { self.owner_msg = Some(mi); }
             let Message::Assistant(a) = m else { continue };
             self.record_parts(mi, a, 0);
-            if let Some(&(prev, _)) = self.watched.last() && msgs.get(prev).and_then(open_step).is_none() { self.watched.pop(); }
-            self.watched.push((mi, a.parts.len()));
+            self.asst_lens.push((mi, a.parts.len()));
         }
         if start == 0 { self.first_id = Box::from(msgs.first().map_or("", Message::id)); }
         (self.last_id, self.hot_len) = (Box::from(msgs.last().map_or("", Message::id)), msgs.len());
     }
-    fn rebuild(&mut self, msgs: &[Message], rev: u64, cold: usize) {
-        (self.rev, self.cold, self.last_call_mi, self.owner_msg) = (rev, cold, 0, None);
-        self.watched.clear(); self.unsettled.clear(); self.by_child.clear(); self.by_call.clear();
+    fn rebuild(&mut self, msgs: &[Message], rev: u64, summary_ver: Option<u64>, cold: usize) {
+        (self.rev, self.summary_ver, self.cold, self.last_call_mi, self.owner_msg) = (rev, summary_ver, cold, 0, None);
+        self.asst_lens.clear(); self.tracked.clear(); self.by_child.clear(); self.by_call.clear();
         self.scan_tail(msgs, 0);
         super::shrink_map(&mut self.by_child); super::shrink_map(&mut self.by_call);
+        shrink_vec(&mut self.asst_lens); shrink_vec(&mut self.tracked);
     }
-    fn sync(&mut self, msgs: &[Message], rev: u64, cold: usize) -> bool {
+    fn sync(&mut self, t: &Transcript, rev: u64, summary_ver: Option<u64>) -> bool {
+        if summary_ver.is_some() && self.summary_ver == summary_ver && self.rev == rev { return false; }
+        let (msgs, cold) = (t.messages.as_slice(), t.cold_message_count());
         let same = self.rev == rev && self.cold == cold && self.hot_len <= msgs.len()
             && (self.hot_len == 0 || (msgs[0].id() == &*self.first_id && msgs[self.hot_len - 1].id() == &*self.last_id));
-        if !same { self.rebuild(msgs, rev, cold); return true; }
-        let mut dirty = false;
-        self.unsettled.retain_mut(|((mi, pi), pgen, id, child)| {
-            if dirty { return false; }
-            let Some(Message::Assistant(a)) = msgs.get(*mi) else { dirty = true; return false; };
+        if !same { self.rebuild(msgs, rev, summary_ver, cold); return true; }
+        let tracked_ok = self.tracked.iter_mut().all(|((mi, pi), pgen, id, child)| {
+            let Some(Message::Assistant(a)) = msgs.get(*mi) else { return false };
             let cur = a.part_gen(*pi);
             if cur.is_some() && cur == *pgen { return true; }
-            let Some(Part::Tool(t)) = a.parts.get(*pi) else { dirty = true; return false; };
-            if !is_agent_tool(t) || t.id != *id || call_child(t) != child.as_deref() { dirty = true; return false; }
+            let Some(Part::Tool(tool)) = a.parts.get(*pi) else { return false };
+            if !is_agent_tool(tool) || tool.id != *id || call_child(tool) != child.as_deref() { return false; }
             *pgen = cur;
-            matches!(t.status, ToolStatus::Pending | ToolStatus::Running)
+            true
         });
-        if dirty { self.rebuild(msgs, rev, cold); return true; }
-        let mut i = 0;
-        while i < self.watched.len() {
-            let (mi, plen) = self.watched[i];
-            let Some(Message::Assistant(a)) = msgs.get(mi) else { self.rebuild(msgs, rev, cold); return true; };
-            if a.parts.len() < plen || (a.parts.len() > plen && !self.record_parts(mi, a, plen)) { self.rebuild(msgs, rev, cold); return true; }
-            self.watched[i].1 = a.parts.len();
-            if (a.completed.is_some() || a.has_error()) && i + 1 < self.watched.len() { self.watched.remove(i); } else { i += 1; }
+        if !tracked_ok { self.rebuild(msgs, rev, summary_ver, cold); return true; }
+        for i in 0..self.asst_lens.len() {
+            let (mi, plen) = self.asst_lens[i];
+            let Some(Message::Assistant(a)) = msgs.get(mi) else { self.rebuild(msgs, rev, summary_ver, cold); return true; };
+            if a.parts.len() < plen || (a.parts.len() > plen && !self.record_parts(mi, a, plen)) { self.rebuild(msgs, rev, summary_ver, cold); return true; }
+            self.asst_lens[i].1 = a.parts.len();
         }
         if self.hot_len < msgs.len() { self.scan_tail(msgs, self.hot_len); }
+        self.summary_ver = summary_ver;
         false
     }
     fn lookup_window(&self, msgs: &[Message], call: &str, child: &str) -> Option<Option<WindowLoc>> {
@@ -166,8 +165,9 @@ impl CallIndex {
         (&*t.id == call && call_child(t) != Some(child)).then_some(None)
     }
     fn lookup_owns(&self, msgs: &[Message], call: &str) -> bool {
-        let Some(step) = self.owner_msg.and_then(|mi| msgs.get(mi)).and_then(open_step) else { return false };
-        if let Some(&loc) = self.by_call.get(call) && tool_at(msgs, loc).is_some_and(|t| &*t.id == call) { return Some(loc.0) == self.owner_msg; }
+        let Some(owner_mi) = self.owner_msg else { return false };
+        let Some(step) = msgs.get(owner_mi).and_then(open_step) else { return false };
+        if let Some(&loc) = self.by_call.get(call) && loc.0 == owner_mi && tool_at(msgs, loc).is_some_and(|t| &*t.id == call) { return true; }
         step.parts.iter().any(|p| matches!(p, Part::Tool(t) if &*t.id == call))
     }
 }
@@ -176,17 +176,18 @@ fn clear_call_index() { CALL_INDEX.try_with(|c| if let Ok(mut v) = c.try_borrow_
 fn with_call_index<R>(host: &dyn AgentRowsHost, scope: &str, parent: &str, t: &Transcript, f: impl FnOnce(&mut CallIndex, bool) -> R) -> Option<R> {
     let rev = t.structural_rev();
     if rev == 0 { return None; }
+    let summary_ver = host.transcript_summary_version(parent);
     CALL_INDEX_REST.try_with(|d| if !d.replace(true) { rune::register_thread_rest_hook(clear_call_index); }).ok();
-    let (host_addr, cold, msgs) = (std::ptr::from_ref(host).cast::<()>().addr(), t.cold_message_count(), t.messages.as_slice());
+    let host_addr = std::ptr::from_ref(host).cast::<()>().addr();
     CALL_INDEX.try_with(|cell| {
         let mut list = cell.try_borrow_mut().ok()?;
         let rebuilt = if let Some(pos) = list.iter().position(|e| e.host == host_addr && &*e.scope == scope && &*e.parent == parent) {
             if pos > 0 { list[..=pos].rotate_right(1); }
-            list[0].sync(msgs, rev, cold)
+            list[0].sync(t, rev, summary_ver)
         } else {
             if list.len() >= MAX_CALL_INDEX { list.pop(); }
             let mut entry = CallIndex { host: host_addr, scope: Box::from(scope), parent: Box::from(parent), ..Default::default() };
-            entry.rebuild(msgs, rev, cold);
+            entry.rebuild(t.messages.as_slice(), rev, summary_ver, t.cold_message_count());
             list.insert(0, entry);
             true
         };
@@ -232,7 +233,7 @@ pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -
     let (k, loc, next_loc) = with_call_index(host, scope, parent, t, |e, rebuilt| match e.lookup_window(msgs, call, child) {
         Some(found) => found,
         None if rebuilt => None,
-        None => { e.rebuild(msgs, t.structural_rev(), t.cold_message_count()); e.lookup_window(msgs, call, child).flatten() }
+        None => { let sv = e.summary_ver; e.rebuild(msgs, t.structural_rev(), sv, t.cold_message_count()); e.lookup_window(msgs, call, child).flatten() }
     }).unwrap_or_else(|| scan_window(msgs, call, child))?;
     let began = call_began(host, scope, tool_at(msgs, loc)?);
     let next = next_loc.map(|nl| tool_at(msgs, nl).and_then(|nt| call_began(host, scope, nt)));
