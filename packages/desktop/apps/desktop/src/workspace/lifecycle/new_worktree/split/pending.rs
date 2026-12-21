@@ -295,7 +295,6 @@ pub(super) struct StaleBranchPicker {
 }
 
 pub(super) enum BrowseRequest {
-    Projects,
     History {
         server_origin: ServerOrigin,
         server: ServerKey,
@@ -306,7 +305,6 @@ pub(super) enum BrowseRequest {
 impl BrowseRequest {
     fn server_matches_shallow(&self, s: &App) -> bool {
         match self {
-            Self::Projects => true,
             Self::History { server_origin, .. } => server_origin.matches_shallow(s),
         }
     }
@@ -381,7 +379,6 @@ pub(super) fn browser_is_open(s: &App, tracked: bool) -> bool {
 
 fn browser_matches_request(s: &App, req: &BrowseRequest, tracked: bool) -> bool {
     let matches_browser = |browser: &Browser| match (req, browser) {
-        (BrowseRequest::Projects, Browser::Projects { .. }) => true,
         (
             BrowseRequest::History { server, project, .. },
             Browser::History { server: cur_srv, project: cur_proj, .. },
@@ -465,10 +462,6 @@ pub(super) fn replay_browse(
         return false;
     }
     match item.request {
-        BrowseRequest::Projects => {
-            (m.browse_open)(s, tx);
-            true
-        }
         BrowseRequest::History { server_origin, server, project } => {
             if !server_origin.matches_server(s) {
                 browse::close_unloaded_silent(s);

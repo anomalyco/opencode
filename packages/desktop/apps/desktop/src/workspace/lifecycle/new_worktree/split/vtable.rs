@@ -79,7 +79,6 @@ pub(crate) struct WorkspaceToolsModule {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) rename_home_project_session: fn(&mut App, &ServerKey, &str, &str) -> bool,
 
-    pub(crate) browse_open: fn(&mut App, &mut Tx),
     pub(crate) browse_history: fn(&mut App, &ServerKey, &Project, &mut Tx),
     pub(crate) browse_close: fn(&mut App, &mut Tx),
     pub(crate) browse_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
@@ -201,7 +200,6 @@ pub(super) fn build_module() -> WorkspaceToolsModule {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         rename_home_project_session: rename_home_project_session_impl,
 
-        browse_open: browse::open_impl,
         browse_history: browse::history_impl,
         browse_close: browse::close_impl,
         browse_key: browse::key_impl,
