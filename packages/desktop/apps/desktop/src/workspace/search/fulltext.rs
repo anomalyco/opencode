@@ -110,6 +110,7 @@ impl FulltextHost for App {
         match which {
             Surface::Palette
                 if self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
+                    && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_picking_project(self.settings.unified_search())
                     && match self.kernel.slots.get(&crate::switcher::SWITCHER).mode {
                         crate::switcher::SwitcherMode::Commands => false,
                         // The unified dialog's Projects tab lists projects alone.
@@ -142,6 +143,12 @@ impl FulltextHost for App {
     fn surface_archived(&self, which: Surface) -> ArchivedMode {
         match which {
             Surface::Palette if FulltextHost::palette_archived(self) => ArchivedMode::ArchivedOnly,
+            Surface::Palette
+                if self.settings.unified_search()
+                    && self.kernel.slots.get(&crate::switcher::SWITCHER).mode == crate::switcher::SwitcherMode::Sessions =>
+            {
+                ArchivedMode::IncludeArchived
+            }
             Surface::Home if self.settings.new_navigation.archived => {
                 ArchivedMode::IncludeArchived
             }

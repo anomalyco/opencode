@@ -91,7 +91,6 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     let fulltext = crate::fulltext_rows_cached(host, q);
     let titles = sw.mode == SwitcherMode::All;
     let scope = match (filter, listed) {
-        _ if titles => Scope::CommandTitles,
         (Some(f), _) => {
             let archived = match listed {
                 Listed::Active => Some(false),
@@ -100,6 +99,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
             };
             Scope::Project { project: f.id.clone(), archived }
         }
+        (None, _) if titles => Scope::CommandTitles,
         (None, Listed::Active) => Scope::Palette { archived: false },
         (None, Listed::Archived) => Scope::Palette { archived: true },
         (None, Listed::Both) => Scope::Sessions,
@@ -131,7 +131,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         let query = LowerQuery::new(trimmed);
         let exact_id = crate::parse_session_id(q);
         for s in sw.loaded.iter().chain(host.sessions().iter()) {
-            let exact = exact_id == Some(s.id.as_str());
+            let exact = exact_id == Some(s.id.as_str()) && (sw.mode != SwitcherMode::Sessions || !host.unified_search() || listed.has(s.is_archived()));
             if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && query.matches(&s.id) && within(s))) {
                 continue;
             }
@@ -180,6 +180,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         if !hit_ids.contains(r.session.as_str())
             && let Some(s) = search_index::search_session(host, &r.session).or(r.fallback.as_ref())
             && within(s)
+            && listed.has(s.is_archived())
         {
             hit_ids.insert(s.id.as_str());
             hits.push((0, host.session_active_ms(s), s));
