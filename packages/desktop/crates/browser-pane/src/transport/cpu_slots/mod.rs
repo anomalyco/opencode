@@ -666,17 +666,24 @@ impl SharedCpuSlots {
         released
     }
 
-    /// Drains idle recycled BGRA buffers across `fallback_pool` and every active tab's
-    /// `DoubleBgra` pool, and reclaims retained `DoubleBgra::history` capacity, deferring all
-    /// buffer drops until after the mutex guards are released. Non-blocking (`try_lock`) so the
-    /// UI thread never stalls on `rune-browser-rx`.
-    pub(crate) fn trim_idle_pools(&self) {
+    /// Drains idle recycled BGRA buffers and retained `DoubleBgra::history` capacity for the
+    /// listed `inactive_tabs` (and drains `fallback_pool` only when `clear_fallback` is `true`,
+    /// when no active tab can be painting through it), deferring all buffer drops until after the
+    /// mutex guards are released. Non-blocking (`try_lock`) so the UI thread never stalls on
+    /// `rune-browser-rx`.
+    pub(crate) fn trim_idle_pools(&self, inactive_tabs: &[u64], clear_fallback: bool) {
         let mut bufs = Vec::new();
         let mut histories = Vec::new();
-        self.fallback_pool.try_drain_idle(&mut bufs);
-        if let Ok(mut s) = self.state.try_lock() {
-            for tab in s.tabs.values_mut() {
-                if let StagingBuffer::Bgra(double_bgra) = &mut tab.staging {
+        if clear_fallback {
+            self.fallback_pool.try_drain_idle(&mut bufs);
+        }
+        if !inactive_tabs.is_empty()
+            && let Ok(mut s) = self.state.try_lock()
+        {
+            for tab_id in inactive_tabs {
+                if let Some(tab) = s.tabs.get_mut(tab_id)
+                    && let StagingBuffer::Bgra(double_bgra) = &mut tab.staging
+                {
                     double_bgra.try_trim_idle(&mut bufs, &mut histories);
                 }
             }
