@@ -503,9 +503,18 @@ fn build_permission_details(
         let has_input = !args.is_empty();
         lines.extend(raw_args);
         let placeholder = !wildcard_is_scope && resources == ["*"] && (has_command || has_prompt || has_input);
-        // For code automations, "*" and the scoped ask rules describe policy, not script targets.
-        let policy = has_code && resources.first().is_some_and(|scope| scope == "*");
-        if !policy && !placeholder {
+        // Code automations request the catch-all followed by scoped ask rules.
+        // Those rules still need approval at run time, even if the script mentions them.
+        if has_code && let [scope, asks @ ..] = resources.as_slice() && scope == "*" {
+            let target = match action {
+                "read" => t!("rune.permission.allFiles"),
+                _ => t!("rune.permission.allResources"),
+            };
+            lines.push((target.to_owned(), Detail::Target));
+            if !asks.is_empty() {
+                lines.push((t!("rune.permission.stillAsk", patterns = asks.join(", ")), Detail::Summary));
+            }
+        } else if !placeholder {
             // Keep shell scopes visible unless the command already shows them verbatim.
             // A literal `*` must match the entire command.
             let remaining = resources
