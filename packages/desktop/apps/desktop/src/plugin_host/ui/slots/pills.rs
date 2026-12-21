@@ -500,7 +500,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                         if *pl_id == pl.half.id && pill_id == &cp.spec.id && a.as_str() == anchor
                 );
                 drop(c);
-                let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
+                let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, render_menu, menu, ver);
                 Some(rune::region_with(anchor, inputs, || {
                     let (label, title, icon, tone) = {
                         let cache = plugins.pill_answers.borrow();
@@ -523,7 +523,28 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                     let anchor = anchor.to_owned();
                     let name = title.unwrap_or_else(|| label.clone());
                     let ink = pill_tone_ink(p, tone);
-                    let mut pill = crate::subagents::chip(app, p, &anchor, name, open).shrink().min_w(0.0);
+                    let mut pill = opencode_feature_subagents::chip_with_knobs_expanded(
+                        &app.diag.knobs,
+                        p,
+                        &anchor,
+                        name,
+                        menu.then_some(open),
+                    )
+                    .shrink()
+                    .min_w(0.0);
+                    let popover_key = menu.then(|| {
+                        if session.is_empty() {
+                            ["plugin-pill-popover-", key].concat()
+                        } else {
+                            ["plugin-pill-popover-", session, "-", key].concat()
+                        }
+                    });
+                    if let Some(popover_key) = &popover_key {
+                        pill = pill.has_popup(if render_menu { rune::HasPopup::Dialog } else { rune::HasPopup::Menu });
+                        if open {
+                            pill = pill.controls(popover_key.as_str());
+                        }
+                    }
                     // A leading icon sits 8 pt from the edge and 6 pt from its label, in a 16 pt box
                     // (`composer-lane.css:62-66`, `plugin-pills.tsx`'s `PillIcon`).
                     if let Some(icon) = &icon {
@@ -546,7 +567,11 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                                 ) {
                                     return requests::close_popover(s, tx);
                                 }
+                                crate::pill_menu::dismiss(s);
                                 s.plugins.overlay = Overlay::PillMenu { plugin: plugin.clone(), id: id.clone(), anchor: anchor.clone(), scope: sid.clone(), data: props };
+                                if let Some(popover_key) = &popover_key {
+                                    tx.focus(popover_key.as_str(), tx.focus_visible() || tx.by_keys());
+                                }
                                 crate::popover::motion::opening(&s.diag.knobs, tx);
                             } else if let Some(run) = &run {
                                 commands::spawn(s, i, run, std::slice::from_ref(&props), tx);

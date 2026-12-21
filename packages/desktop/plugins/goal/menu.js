@@ -57,31 +57,39 @@ menu.render = function (view, props, deps) {
         } else {
             actions.push(button("clear", "clear", "danger"));
         }
-        const children = [
-            ui.col({ key: "goal-objective", w: "full", maxH: 160, scrollY: true }, [
+        const look = VIEWS[goal.status];
+        const statusText = look && look.status ? I18n.T(look.status) : "";
+        const reason = goal.reason;
+        const objectiveLabel = reason
+            ? goal.objective
+            : statusText
+                ? `${statusText}: ${goal.objective}`
+                : goal.objective;
+        const summary = [
+            ui.col({ key: "goal-objective", w: "full", maxH: 160, scrollY: true, role: "region", focusable: true, label: objectiveLabel }, [
                 ui.text(goal.objective, BODY, { selectable: true }),
             ]),
         ];
         // Until the goal has a reason, the status is the pill's alone.
-        const reason = goal.reason;
         if (reason) {
-            const look = VIEWS[goal.status];
-            children.push(
+            summary.push(
                 ui.col({ key: "goal-divider", w: POPOVER_INNER, h: 0.5, ml: -INSET, fill: "border-base" })
             );
-            children.push(
+            summary.push(
                 ui.col({ key: "goal-why", w: "full" }, [
-                    ui.text(I18n.T(look.status), STATUS, { key: "goal-status", color: look.color }),
+                    ui.text(statusText, STATUS, look && look.color ? { key: "goal-status", color: look.color } : { key: "goal-status" }),
                     // Bound the reason vertically like the objective so long reviewer verdicts
                     // never push the Dismiss / Clear action row out of the popover.
-                    ui.col({ key: "goal-reason-scroll", w: "full", maxH: 160, scrollY: true }, [
+                    ui.col({ key: "goal-reason-scroll", w: "full", maxH: 160, scrollY: true, role: "region", focusable: true, label: reason }, [
                         ui.text(reason, BODY, { key: "goal-reason", selectable: true }),
                     ]),
                 ])
             );
         }
-        children.push(ui.row({ key: "goal-actions", w: "full", gap: 8, wrap: true, pt: 4 }, actions));
-        return ui.col({ key: "goal-panel", w: "full", gap: 8, pt: 4, px: INSET - 4, pb: 8 }, children);
+        return ui.col({ key: "goal-panel", w: "full", gap: 8, pt: 4, px: INSET - 4, pb: 8 }, [
+            ui.col({ key: "pill-summary", w: "full", gap: 8 }, summary),
+            ui.row({ key: "goal-actions", w: "full", gap: 8, wrap: true, pt: 4 }, actions),
+        ]);
     });
 };
 
