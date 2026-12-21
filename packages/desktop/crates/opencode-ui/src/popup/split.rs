@@ -13,10 +13,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use rune::{El, Tracked, el};
+use rune::{El, EscapeBand, PointerPress, PopupAnchor, Tracked, Transition, Tx, el};
 
 use super::menu::Menu;
-use super::{PopupHost, submenu};
+use super::state::{close, dismiss};
+use super::{PRESS_ON_DOWN, PopupHost, focus, submenu};
 use crate::palette::Pal;
 
 /// Load phase mirrored from `apps/desktop`'s `popup_menus` split loader.
@@ -137,6 +138,11 @@ pub fn clear_host_request(keep_load: bool) {
     }
 }
 
+#[inline]
+pub(super) fn is_ready() -> bool {
+    HOOKS.get().is_some()
+}
+
 /// Installs the split popup hooks for host `S` and returns `true` if any view was deferred.
 pub fn install_hooks<S: PopupHost + 'static>() -> bool {
     let _installed = HOOKS.get_or_init(|| PopupHooks {
@@ -145,6 +151,55 @@ pub fn install_hooks<S: PopupHost + 'static>() -> bool {
         submenu_step: submenu::step_impl,
     });
     DEFERRED_RENDERED.replace(false)
+}
+
+/// Eager transparent full-window dismiss scrim rendered while `popup_menus` downloads so outside
+/// clicks cancel the pending menu instead of passing through (wrapped in a raised modal portal
+/// when opened above another modal so active-modal hit filtering still reaches the scrim).
+fn loading_scrim<S: PopupHost + 'static>(s: &S) -> Vec<El> {
+    let Some(shown) = s.popup().shown.as_ref() else {
+        return Vec::new();
+    };
+    let over_modal = s.over_modal();
+    let hover_passes =
+        !over_modal && matches!(shown.anchor, PopupAnchor::Point(..)) && !shown.menu.pointer_trigger;
+    let base = el()
+        .key("popup-scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .focusable(false)
+        .a11y_hidden()
+        .press_focuses_below();
+    let base = if hover_passes { base.hover_passes_below() } else { base };
+    let base = if PRESS_ON_DOWN { base.press_on_down() } else { base };
+    let scrim = base
+        .on_press(|s: &mut S, tx: &mut Tx| {
+            tx.instant();
+            dismiss(s, tx);
+        })
+        .on_secondary_press(|s: &mut S, _: PointerPress, tx: &mut Tx| {
+            tx.instant();
+            dismiss(s, tx);
+        });
+    if !over_modal {
+        return vec![scrim];
+    }
+    let modal = el()
+        .key("popup-modal")
+        .role("none")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .transition(Transition::none())
+        .escape_band(EscapeBand::POPOVER)
+        .child(scrim)
+        .raise()
+        .modal_tx(false, |s: &mut S, tx: &mut Tx| close(s, None, focus::Reason::Keys, tx));
+    vec![
+        el().key("popup-modal-portal")
+            .role("none")
+            .absolute(0.0, 0.0)
+            .portal(crate::portal::POPOVERS, modal),
+    ]
 }
 
 pub(super) fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
@@ -156,7 +211,7 @@ pub(super) fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     if !request_load_or_retry() && HOST_PENDING.replace(false) {
         notify_wake();
     }
-    Vec::new()
+    loading_scrim(s)
 }
 
 pub(super) fn surface(p: &Pal, menu: &Menu, active: Option<usize>) -> El {

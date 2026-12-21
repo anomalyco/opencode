@@ -15,11 +15,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use rune::{El, KeyEvent, Tracked, Tx};
+use rune::{El, KeyEvent, Tracked, Tx, col, row, text};
 
-use super::ToastHost;
-use super::state::Pulse;
+use super::state::{Pulse, cancel_wake_host, dismiss_id};
+use super::{Entry, STACK, Shown, ToastAction, ToastHost};
+use crate::focus::FocusExt as _;
 use crate::palette::Pal;
+use crate::widgets::{BODY, BODY_MED};
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `status_toasts` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,7 +50,9 @@ thread_local! {
     static READY_GEN: Tracked<()> = Tracked::new(());
     static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
     static LOAD_STATE: Cell<LoadState> = const { Cell::new(LoadState::Idle) };
+    static LOAD_FAILED: Cell<bool> = const { Cell::new(false) };
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+    static HOST_RELOAD: Cell<Option<fn()>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
@@ -83,12 +87,197 @@ pub fn register_wake(wake: fn()) {
     HOST_WAKE.set(Some(wake));
 }
 
+/// Registers the host callback invoked by the stale-build fallback toast's Reload button.
+pub fn register_reload(reload: fn()) {
+    HOST_RELOAD.set(Some(reload));
+}
+
 /// Updates the mirrored split load state, bumping readiness tokens on change.
 pub fn set_load_state(next: LoadState) {
+    match next {
+        LoadState::Failed { .. } => LOAD_FAILED.set(true),
+        LoadState::Ready => LOAD_FAILED.set(false),
+        LoadState::Idle | LoadState::Loading => {}
+    }
     if LOAD_STATE.replace(next) != next {
         MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
         READY_GEN.with(Tracked::touch);
     }
+}
+
+#[inline]
+fn failed_stale() -> Option<bool> {
+    match LOAD_STATE.get() {
+        LoadState::Failed { stale } => Some(stale),
+        // Keep the fallback visible across transient retries after a prior failure so queued
+        // offline error toasts do not vanish during backoff.
+        _ if LOAD_FAILED.get() => Some(false),
+        _ => None,
+    }
+}
+
+#[inline]
+fn has_unrenderable_custom<S: ToastHost>(s: &S, entry: &Entry<S::CustomAction>) -> bool {
+    matches!(&entry.action, Some(ToastAction::Custom(c)) if s.custom_action_meta(c).label.is_empty())
+}
+
+fn fallback_button(p: &Pal, key: String, label: String, primary: bool) -> El {
+    let base = row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .h(24.0)
+        .px(9.0)
+        .radius(4.0)
+        .center();
+    let styled = if primary {
+        base.fill(p.layer2).border(0.5, p.border)
+    } else {
+        base.border(0.5, p.border_muted)
+    };
+    styled
+        .hover(p.hover)
+        .press(p.pressed)
+        .focusable(true)
+        .focus_inset(p)
+        .child(text(label).font(BODY_MED).color(p.text))
+}
+
+fn fallback_actions<S: ToastHost>(
+    s: &S,
+    p: &Pal,
+    id: u64,
+    entry: &Entry<S::CustomAction>,
+    reload: Option<fn()>,
+) -> Vec<El> {
+    let mut buttons = Vec::new();
+    if let Some(ToastAction::Custom(custom)) = &entry.action {
+        let meta = s.custom_action_meta(custom);
+        let payload = custom.clone();
+        buttons.push(fallback_button(p, meta.key.to_owned(), meta.label, true).on_press(
+            move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                s.on_custom_action(id, payload.clone(), tx);
+                if s.toast().stack.entries().is_empty() {
+                    cancel_wake_host(s, tx);
+                }
+            },
+        ));
+    } else if entry.action.is_none() {
+        for (i, button) in entry.buttons.iter().enumerate() {
+            let key = button.key.map(str::to_owned).unwrap_or_else(|| format!("toast-action-{i}"));
+            let payload = button.action.clone();
+            buttons.push(
+                fallback_button(p, key, button.label.clone(), !button.secondary).on_press(
+                    move |s: &mut S, tx: &mut Tx| {
+                        tx.instant();
+                        s.on_custom_action(id, payload.clone(), tx);
+                        if s.toast().stack.entries().is_empty() {
+                            cancel_wake_host(s, tx);
+                        }
+                    },
+                ),
+            );
+        }
+    }
+    if buttons.is_empty() && let Some(trigger) = reload {
+        buttons.push(
+            fallback_button(
+                p,
+                "toast-fallback-reload".to_owned(),
+                opencode_i18n::t!("rune.plugins.reload").to_owned(),
+                true,
+            )
+            .on_press(move |_: &mut S, tx: &mut Tx| {
+                tx.instant();
+                trigger();
+            }),
+        );
+    }
+    buttons.push(
+        fallback_button(
+            p,
+            "toast-fallback-dismiss".to_owned(),
+            opencode_i18n::t!("ui.common.dismiss").to_owned(),
+            false,
+        )
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            tx.instant();
+            dismiss_id(s, id);
+            s.on_dismissed(id, tx);
+            if s.toast().stack.entries().is_empty() {
+                cancel_wake_host(s, tx);
+            }
+        }),
+    );
+    buttons
+}
+
+fn fallback_card<S: ToastHost>(
+    s: &S,
+    p: &Pal,
+    id: u64,
+    entry: &Entry<S::CustomAction>,
+    reload: Option<fn()>,
+) -> El {
+    let actions = fallback_actions(s, p, id, entry, reload);
+    let body = entry
+        .description
+        .as_deref()
+        .filter(|d| !d.is_empty())
+        .or_else(|| entry.next.as_deref().filter(|n| !n.is_empty()));
+    col()
+        .key(format!("toast-fallback-{id}"))
+        .role("group")
+        .label(entry.title.clone())
+        .w_full()
+        .padding(12.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(p.layer1)
+        .border(0.5, p.border_muted)
+        .on_press(|_: &mut S| {})
+        .child(text(entry.title.clone()).font(BODY_MED).color(p.text).wrap_anywhere().w_full())
+        .children(body.map(|line| {
+            text(line.to_owned()).font(BODY).color(p.muted).wrap_anywhere().w_full()
+        }))
+        .child(row().w_full().gap(8.0).pt(2.0).flex_wrap().children(actions))
+}
+
+fn fallback_view<S: ToastHost>(s: &S, p: &Pal, stale: bool) -> Option<El> {
+    let reload = if stale { HOST_RELOAD.get() } else { None };
+    let mut cards: Vec<El> = s
+        .toast()
+        .stack
+        .entries()
+        .iter()
+        .rev()
+        .filter_map(|e| match &e.options {
+            Shown::Status(entry) if !has_unrenderable_custom(s, entry) => {
+                Some(fallback_card(s, p, e.id, entry, reload))
+            }
+            Shown::Status(_) | Shown::Uploads => None,
+        })
+        .take(3)
+        .collect();
+    if cards.is_empty() {
+        return None;
+    }
+    cards.reverse();
+    let width = s.viewport_width();
+    let narrow = width > 0.0 && width <= 600.0;
+    let w = if narrow { (width - 32.0).max(0.0) } else { 320.0 };
+    let bottom = if narrow { 16.0 } else { 48.0 };
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let stack = col().key(STACK).role("region").label("Notifications").w(w).gap(8.0).children(cards);
+    let pinned = if narrow {
+        stack.pin(Some(16.0), None, None, Some(bottom))
+    } else if rtl {
+        stack.pin(Some(32.0), None, None, Some(bottom))
+    } else {
+        stack.pin(None, None, Some(32.0), Some(bottom))
+    };
+    Some(pinned.unmirrored().raise())
 }
 
 /// Returns `true` if a load or retry request is pending delivery to the host driver.
@@ -168,7 +357,7 @@ pub(super) fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
     DEFERRED_RENDERED.set(true);
     subscribe_ready();
     request_load();
-    None
+    failed_stale().and_then(|stale| fallback_view(s, p, stale))
 }
 
 pub(super) fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
@@ -176,7 +365,7 @@ pub(super) fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         return (h.poll)(s, now, tx);
     }
     if s.toast().stack.entries().is_empty() {
-        super::state::cancel_wake_host(s, tx);
+        cancel_wake_host(s, tx);
         return false;
     }
     request_load();
@@ -198,6 +387,12 @@ pub(super) fn key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return (h.key)(s, ev, tx);
     }
     if !s.toast().stack.entries().is_empty() {
+        if LOAD_FAILED.get() {
+            let s_ref: &S = s;
+            let can_dismiss =
+                s_ref.toast().current().is_some_and(|e| !has_unrenderable_custom(s_ref, e));
+            return can_dismiss && super::state::key_ready(s, ev, tx);
+        }
         request_load();
     }
     false

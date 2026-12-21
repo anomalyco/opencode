@@ -16,14 +16,15 @@ use std::{cell::RefCell, sync::Arc};
 
 use opencode_kernel::Slot;
 use opencode_ui::toast::split::{
-    LoadState, has_request, install, is_ready, register_wake, set_load_state,
+    LoadState, has_request, install, is_ready, register_reload, register_wake, set_load_state,
     take_deferred_rendered, take_requests,
 };
 use rune::{Tracked, Tx, WakeKey, Waker, split::{SplitSlot, slot}};
 
 use crate::App;
 use crate::surfaces::split::{
-    LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, wake_app,
+    LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page, slot_failed_stale,
+    wake_app,
 };
 
 /// Unique even ASCII `WakeKey` (`b"ui_tstsp"`, LSB `0`, disjoint from odd `cold_pack` keys,
@@ -76,6 +77,10 @@ fn wake_from_toast() {
     if let Some(wake) = HOST_WAKE.with(|cell| cell.borrow().clone()) { wake(); }
 }
 
+fn reload_page() {
+    let _reloaded = reload_browser_page();
+}
+
 fn new_poll_waker(s: &App) -> Waker {
     let built = build_poll_waker(s, poll);
     HOST_WAKE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&built)));
@@ -98,6 +103,7 @@ pub(super) fn setup_waker(s: &mut App, waker: Waker) {
     rune::split::set_stale_build_waker(waker);
     let schedule = new_poll_waker(s);
     register_wake(wake_from_toast);
+    register_reload(reload_page);
     let pending = slot_mut(s).is_some_and(|st| {
         st.stale_waker_set = true;
         attach_waker(st, Arc::clone(&schedule));
@@ -110,6 +116,7 @@ pub(super) fn setup_waker(s: &mut App, waker: Waker) {
 
 fn ensure_waker(s: &mut App) {
     register_wake(wake_from_toast);
+    register_reload(reload_page);
     let (needs_poll, needs_stale) =
         slot_ref(s).map_or((true, true), |st| (st.schedule_poll.is_none(), !st.stale_waker_set));
     if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() {
@@ -218,6 +225,13 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Outcome::Failed { stale } => {
             sync_wake(s, tx, None, tx.clock());
             if stale { clear_waker(s); }
+            if changed {
+                if take_deferred_rendered() || has_toasts(s) {
+                    Tracked::touch(&s.toast);
+                    tx.invalidate_memos_by_prefix("");
+                }
+                wake_app(s);
+            }
             changed
         }
         Outcome::Pending => {

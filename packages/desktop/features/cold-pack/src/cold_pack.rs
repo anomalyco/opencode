@@ -140,6 +140,21 @@ pub(super) fn cold_pack_wake_key(server: &ServerKey) -> WakeKey {
     WakeKey::new(h.finish() | 1)
 }
 
+/// Returns `true` while the active session `aid` has live, pending, unsettled, or line-draining
+/// work so `TabIdle::Active::idle_since` keeps resetting in both loaded and unloaded `wasm32`
+/// paths instead of skipping the `ACTIVE_IDLE` cooldown once the chunk loads.
+pub(super) fn active_busy(host: &dyn ColdPackHost, aid: &str) -> bool {
+    let refs = host.refs();
+    refs.running.contains(aid)
+        || has_running_descendant(refs.sessions, refs.running, aid)
+        || host.session_guard(aid, SessionGuard::HasPendingStart)
+        || refs.transcripts.get(aid).is_some_and(|t| {
+            t.busy()
+                || t.has_unsettled_work(0..t.messages.len())
+                || is_line_draining(refs.line_hold, aid, &t.messages)
+        })
+}
+
 struct Candidate {
     id: String,
     keep_tail: usize,
@@ -441,22 +456,13 @@ pub(super) fn poll_cold_pack_impl(host: &mut dyn ColdPackHost, tx: &mut Tx) -> b
     {
         let host: &dyn ColdPackHost = host;
         let refs = host.refs();
-        let active_busy = active_id.as_deref().is_some_and(|aid| {
-            refs.running.contains(aid)
-                || has_running_descendant(refs.sessions, refs.running, aid)
-                || host.session_guard(aid, SessionGuard::HasPendingStart)
-                || refs.transcripts.get(aid).is_some_and(|t| {
-                    t.busy()
-                        || t.has_unsettled_work(0..t.messages.len())
-                        || is_line_draining(refs.line_hold, aid, &t.messages)
-                })
-        });
+        let busy = active_id.as_deref().is_some_and(|aid| active_busy(host, aid));
         let mut driver = refs.driver.borrow_mut();
         for (id, at) in unpacked {
             let is_active = active_id.as_deref() == Some(id.as_str());
             driver.note_unpacked(id, at, is_active);
         }
-        driver.sync_idle(refs.transcripts, active_id.as_deref(), active_busy, now);
+        driver.sync_idle(refs.transcripts, active_id.as_deref(), busy, now);
     }
 
     let (chosen, mut next_due) = pick_cold_candidate(host, active_id.as_deref(), now);
