@@ -320,7 +320,8 @@ await ctx.model.transform((editor) => {
 ## Migrate events and cleanup
 
 V1's `event` callback becomes an async subscription to the public server event stream. Abort it from the cleanup function
-returned by `setup`.
+returned by `setup`. Replace the deprecated `session.idle` check with `session.execution.succeeded` for successful
+executions. Handle `session.execution.failed` and `session.execution.interrupted` separately if you need those outcomes.
 
 ```ts title="V2"
 import { Plugin } from "@opencode/plugin"
@@ -332,7 +333,7 @@ export default Plugin.define({
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-        if (event.type === "session.idle") console.log("Session completed")
+        if (event.type === "session.execution.succeeded") console.log("Execution succeeded", event.data.sessionID)
       }
     })()
 

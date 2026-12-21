@@ -57,6 +57,11 @@ export interface Context {
   readonly provider: ProviderDomain
   readonly reference: ReferenceDomain
   readonly rpc: RpcDomain
+  /**
+   * Read active messages with `session.context({ sessionID })` after `session.execution.succeeded`.
+   * User messages have `text`. Assistant messages have `content` parts with text on parts of type `"text"`.
+   * An idle marker can follow the assistant message.
+   */
   readonly session: SessionDomain
   readonly shell: ShellDomain
   readonly skill: SkillDomain

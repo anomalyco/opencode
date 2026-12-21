@@ -797,6 +797,22 @@ const session = await ctx.session.get({ sessionID })
 const messages = await ctx.session.context({ sessionID })
 ```
 
+`ctx.session.context({ sessionID })` returns the active messages after the last compaction. User messages have a
+`text` field. Assistant messages store text, reasoning, and tool calls in `content`. An idle marker can follow the
+reply, so search backwards for the assistant message.
+
+```ts
+const assistant = messages.findLast((message) => message.type === "assistant")
+const text = assistant?.content
+  .filter((part) => part.type === "text")
+  .map((part) => part.text)
+  .join("")
+```
+
+To read context after a successful execution, subscribe to `session.execution.succeeded` and pass
+`event.data.sessionID` to `ctx.session.context`. The result is a live view of the session. A successful execution
+can finish without producing new assistant text.
+
 List sessions a page at a time. To get the next page, pass `cursor.next` back as `cursor`. The cursor remembers your
 filters, so you don't need to repeat them.
 
