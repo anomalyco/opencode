@@ -35,7 +35,7 @@ static STATUS_TOASTS_SPLIT: Slot<StatusToastsSplit> = Slot::new_untracked_mut();
 thread_local! { static HOST_WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) }; }
 
 #[derive(Clone, Copy)]
-pub(super) struct StatusToastsModule { install_hooks: fn() }
+pub(super) struct StatusToastsModule { install_hooks: fn(&mut App, f64) }
 
 fn build_module() -> StatusToastsModule { StatusToastsModule { install_hooks: install::<App> } }
 
@@ -118,7 +118,8 @@ fn ensure_waker(s: &mut App) {
     }
     if !needs_poll { return; }
     let existing = HOST_WAKE.with(|cell| cell.borrow().clone());
-    attach_waker(slot_init(s), existing.unwrap_or_else(|| new_poll_waker(s)));
+    let schedule = existing.unwrap_or_else(|| new_poll_waker(s));
+    attach_waker(slot_init(s), schedule);
 }
 
 fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
@@ -201,8 +202,8 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let (changed, outcome) = step_slot(s, want_load, retry_req, tx);
     match outcome {
         Outcome::Ready(module) => {
-            (module.install_hooks)();
             let done_now = tx.clock();
+            (module.install_hooks)(s, done_now);
             sync_wake(s, tx, None, done_now);
             clear_waker(s);
             let deferred = take_deferred_rendered();

@@ -209,6 +209,30 @@ fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
     removed_by_in(&mut entries, stack.front().map(|f| f.key.as_str()), kind)
 }
 
+/// Keeps queued toast timers in `ToastTimer::Paused { left }` while `status_toasts` is unloaded:
+/// `ToastStack` skips `retime` and stores `Paused { left }` when `now` is non-finite, while still
+/// applying admission, replacement, dismissal, and `ToastPage` visibility updates synchronously.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn defer_event_timers<O>(event: ToastEvent<O>) -> ToastEvent<O> {
+    if super::split::is_ready() {
+        return event;
+    }
+    match event {
+        ToastEvent::Shown { key, options, secs, .. } => {
+            ToastEvent::Shown { key, options, secs, now: f64::NAN }
+        }
+        ToastEvent::Dismissed { id, .. } => ToastEvent::Dismissed { id, now: f64::NAN },
+        ToastEvent::PointerOver { .. } => ToastEvent::PointerOver { now: f64::NAN },
+        ToastEvent::PointerLeft { .. } => ToastEvent::PointerLeft { now: f64::NAN },
+        ToastEvent::Pressed { .. } => ToastEvent::Pressed { now: f64::NAN },
+        ToastEvent::Released { .. } => ToastEvent::Released { now: f64::NAN },
+        ToastEvent::Hotkey { .. } => ToastEvent::Hotkey { now: f64::NAN },
+        ToastEvent::Escape { .. } => ToastEvent::Escape { now: f64::NAN },
+        ToastEvent::Tick { .. } => ToastEvent::Tick { now: f64::NAN },
+        ToastEvent::Page { page, .. } => ToastEvent::Page { page, now: f64::NAN },
+    }
+}
+
 /// Steps the stack, applies non-close effects, and returns every toast id that left the stack
 /// (via `ToastEffect::Closed`, explicit dismissal, or buried-toast replacement) so callers can
 /// finish binding front state before notifying [`ToastHost::on_closed`].
@@ -221,13 +245,21 @@ fn step_stack<S: ToastHost>(
     let mut closed = removed_by(&s.toast().stack, &event);
     let (reduced, now) = (s.reduced_motion(), s.clock());
     let toast = s.toast_mut();
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let event = defer_event_timers(event);
     let effects = toast.stack.step(event);
     apply_toast_effects(effects, &mut toast.pulse, reduced, now, &mut closed);
     if toast.stack.entries().is_empty() {
         toast.pulse = Pulse::Still;
     }
     if let Some(tx) = tx {
-        let due = inner::earliest_due(toast.pulse.due(), toast.stack.next_due());
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let ready = super::split::is_ready();
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        let ready = true;
+        let due = ready
+            .then(|| inner::earliest_due(toast.pulse.due(), toast.stack.next_due()))
+            .flatten();
         inner::sync_wake(&toast.armed_wake, due, tx);
     }
     closed
@@ -335,8 +367,12 @@ fn prepare_update_in<'a>(
     secs: Option<f64>,
 ) -> (ToastTimer, Option<String>) {
     let now = s.clock();
-    // The stack holds every toast's time while spread out or hidden; a new time waits with them.
-    let held = s.stack_state().expanded() || page() == ToastPage::Hidden;
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let unloaded = !super::split::is_ready();
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let unloaded = false;
+    // Hold each toast's full time while spread out, hidden, or awaiting the split chunk.
+    let held = s.stack_state().expanded() || page() == ToastPage::Hidden || unloaded;
     let same_words = old() == Some((title, description));
     prepare_update_meta(title, description, same_words, secs, held, now)
 }
@@ -464,6 +500,27 @@ pub(super) fn sync_wake<S: ToastHost>(s: &S, tx: &mut Tx) {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn cancel_wake_host<S: ToastHost>(s: &S, tx: &mut Tx) {
     inner::disarm_wake(&s.toast().armed_wake, tx);
+}
+
+/// Anchors queued `Paused { left }` toast timers and pending pulses at `now` once
+/// `status_toasts` finishes loading, leaving timers paused if the stack is hidden or expanded.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn resume_deferred<S: ToastHost>(s: &mut S, now: f64) {
+    if s.toast().stack.entries().is_empty() {
+        return;
+    }
+    let anchor = if now.is_finite() { now } else { s.clock() };
+    if !anchor.is_finite() {
+        return;
+    }
+    let toast = s.toast_mut();
+    if let Pulse::Pending { id, .. } = toast.pulse {
+        toast.pulse = Pulse::Pending { id, at: anchor };
+    }
+    let page = toast.stack.page();
+    if page == ToastPage::Shown && !toast.stack.stack().expanded() {
+        let _effects = toast.stack.step(ToastEvent::Page { page, now: anchor });
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

@@ -109,8 +109,8 @@ pub fn take_deferred_rendered() -> bool {
     DEFERRED_RENDERED.replace(false)
 }
 
-/// Installs the `status_toasts` hook table for host `S` and marks the bridge ready.
-pub fn install<S: ToastHost>() {
+/// Installs the `status_toasts` hook table for host `S` and anchors queued toast timers at `now`.
+pub fn install<S: ToastHost>(s: &mut S, now: f64) {
     let _hooks = HOOKS.get_or_init(|| ToastHooks {
         view: view_hook::<S>,
         poll: poll_hook::<S>,
@@ -119,6 +119,7 @@ pub fn install<S: ToastHost>() {
         pulse_start: super::state::pulse_start_ready,
     });
     set_load_state(LoadState::Ready);
+    super::state::resume_deferred(s, now);
 }
 
 #[inline]
