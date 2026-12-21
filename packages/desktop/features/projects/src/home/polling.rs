@@ -18,8 +18,13 @@ const HOME_LOAD_WAKE_KEY: WakeKey = WakeKey::new(0x686f_6d65_5f6c_6470);
 /// Cap on tracked per-window armed deadlines so closed windows cannot retain entries unboundedly.
 const MAX_ARMED_WINDOWS: usize = 64;
 
+struct ArmedWakes {
+    entries: Vec<(u64, f64)>,
+    evicted: bool,
+}
+
 thread_local! {
-    static ARMED_WAKES: RefCell<Vec<(u64, f64)>> = const { RefCell::new(Vec::new()) };
+    static ARMED_WAKES: RefCell<ArmedWakes> = const { RefCell::new(ArmedWakes { entries: Vec::new(), evicted: false }) };
 }
 
 /// Read-only check matching `home_load::retarget`: `true` when `ContextChanged(target)` would
@@ -167,17 +172,18 @@ fn sync_wake(host: &dyn ProjectsHost, now: f64, tx: &mut Tx) {
     if let Some(at) = due {
         let clock = tx.clock();
         let already = ARMED_WAKES.with_borrow_mut(|armed| {
-            if let Some((_, prev)) = armed.iter_mut().find(|(id, _)| *id == window_id) {
+            if let Some((_, prev)) = armed.entries.iter_mut().find(|(id, _)| *id == window_id) {
                 if *prev > clock && prev.to_bits() == at.to_bits() {
                     return true;
                 }
                 *prev = at;
                 return false;
             }
-            if armed.len() >= MAX_ARMED_WINDOWS {
-                armed.remove(0);
+            if armed.entries.len() >= MAX_ARMED_WINDOWS {
+                armed.entries.remove(0);
+                armed.evicted = true;
             }
-            armed.push((window_id, at));
+            armed.entries.push((window_id, at));
             false
         });
         if !already {
@@ -185,15 +191,15 @@ fn sync_wake(host: &dyn ProjectsHost, now: f64, tx: &mut Tx) {
         }
         return;
     }
-    let was_armed = ARMED_WAKES.with_borrow_mut(|armed| {
-        if let Some(pos) = armed.iter().position(|(id, _)| *id == window_id) {
-            armed.swap_remove(pos);
+    let should_cancel = ARMED_WAKES.with_borrow_mut(|armed| {
+        if let Some(pos) = armed.entries.iter().position(|(id, _)| *id == window_id) {
+            armed.entries.swap_remove(pos);
             true
         } else {
-            false
+            armed.evicted
         }
     });
-    if was_armed {
+    if should_cancel {
         tx.cancel_wake(HOME_LOAD_WAKE_KEY);
     }
 }

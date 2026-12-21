@@ -25,6 +25,9 @@ pub(super) const BRANCH_RETRY_LIMIT: u32 = 2;
 const CHECKOUT_PLACEHOLDER_DELAY: f64 = 0.25;
 /// Unique even ASCII `WakeKey` (`b"inbx_brp"`, LSB `0`) for branch placeholder and retry timers.
 const INBOX_BRANCH_WAKE_KEY: WakeKey = WakeKey::new(0x696e_6278_5f62_7270);
+/// Per-window deadline currently armed under `INBOX_BRANCH_WAKE_KEY`, stored in a lazy untracked
+/// kernel slot so switching between per-server `Branches` halves never loses or skips a wake.
+static INBOX_BRANCH_ARMED: opencode_kernel::Slot<Option<f64>> = opencode_kernel::Slot::new_untracked_mut();
 
 type BranchKey = (ServerKey, Box<str>);
 
@@ -168,17 +171,6 @@ fn shrink_map<K: Eq + std::hash::Hash, V>(m: &mut FxHashMap<K, V>) -> bool {
     false
 }
 
-/// The rows' branches by `(server, folder)`: passive local Inbox/Home rows read `.git/HEAD`
-/// off-thread without booting server project locations (preserving Home project recency order),
-/// explicit draft/picker choices load from `/api/vcs`, and `vcs.branch.updated` keeps all rows live.
-/// Explicit timer-arming state for branch placeholder/retry deadlines so each deadline is armed once.
-#[derive(Clone, Copy, Default, PartialEq)]
-enum BranchWake {
-    #[default]
-    Idle,
-    Armed(f64),
-}
-
 thread_local! {
     static NEXT_BRANCHES_ID: Cell<u64> = const { Cell::new(1) };
 }
@@ -191,6 +183,9 @@ fn next_branches_id() -> u64 {
     })
 }
 
+/// The rows' branches by `(server, folder)`: passive local Inbox/Home rows read `.git/HEAD`
+/// off-thread without booting server project locations (preserving Home project recency order),
+/// explicit draft/picker choices load from `/api/vcs`, and `vcs.branch.updated` keeps all rows live.
 pub struct Branches {
     id: u64,
     version: u64,
@@ -206,7 +201,6 @@ pub struct Branches {
     /// letting quiet polls skip locking via an `Acquire` load. The paired `rune::Waker` uses
     /// `fetch_add(1, Release)` (`tick.rs`) and `WakeGate` `swap(_, AcqRel)` RMWs (no plain stores).
     has_landed: Arc<AtomicBool>,
-    wake: BranchWake,
 }
 
 impl Default for Branches {
@@ -220,7 +214,6 @@ impl Default for Branches {
             local_observed: Vec::new(),
             landed: Arc::default(),
             has_landed: Arc::new(AtomicBool::new(false)),
-            wake: BranchWake::default(),
         }
     }
 }
@@ -332,41 +325,30 @@ impl Branches {
     /// Read-only check matching [`Self::poll`]: `true` when calling `poll` would mutate nothing,
     /// arm no timer, spawn no worker, and return `false`.
     pub(crate) fn is_quiet(&self, server_key: &ServerKey, s: &Source, now: f64) -> bool {
+        self.is_work_quiet(server_key, s, now) && (!now.is_finite() || self.earliest_due().is_none())
+    }
+
+    /// `true` when [`Self::poll`] would mutate no branch state and spawn no worker (window-scoped
+    /// wake arming is reconciled separately via [`sync_wake`]).
+    pub(super) fn is_work_quiet(&self, server_key: &ServerKey, s: &Source, now: f64) -> bool {
         if self.has_landed.load(Ordering::Acquire) {
             return false;
         }
-        let mut next_due = None::<f64>;
         if self.in_flight_timers > 0 {
-            let mut note_due = |due: f64| if now.is_finite() && due.is_finite() { next_due = Some(next_due.map_or(due, f64::min)); };
             for dirs in self.by_dir.values() {
                 for b in dirs.values() {
                     match b {
                         Branch::Queued { since: None, .. } => return false,
-                        Branch::Queued { since: Some(t), skeleton: false, .. } => {
-                            if now - *t >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
-                            note_due(*t + CHECKOUT_PLACEHOLDER_DELAY);
-                        }
-                        Branch::Loading { since, skeleton: false, .. } => {
-                            if now - *since >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
-                            note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                        }
-                        Branch::Retrying { due, since, skeleton, .. } => {
-                            if !*skeleton {
-                                if now - *since >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
-                                note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                            }
-                            if *due <= now + 1e-9 { return false; }
-                            note_due(*due);
-                        }
+                        Branch::Queued { since: Some(t), skeleton: false, .. }
+                        | Branch::Loading { since: t, skeleton: false, .. }
+                            if now - *t >= CHECKOUT_PLACEHOLDER_DELAY => return false,
+                        Branch::Retrying { due, since, skeleton, .. }
+                            if (!*skeleton && now - *since >= CHECKOUT_PLACEHOLDER_DELAY)
+                                || *due <= now + 1e-9 => return false,
                         _ => {}
                     }
                 }
             }
-        }
-        match (self.wake, next_due) {
-            (BranchWake::Idle, None) => {}
-            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev.to_bits() == due.to_bits() => {}
-            _ => return false,
         }
         if !matches!(s, Source::Live { .. }) {
             return self.queue.is_empty() && self.local_observed.is_empty();
@@ -561,10 +543,10 @@ impl Branches {
         self.by_dir.values().map(|dirs| dirs.values().filter(|b| matches!(b, Branch::Loading { .. })).count()).sum()
     }
 
-    fn earliest_due(&self) -> Option<f64> {
+    pub(super) fn earliest_due(&self) -> Option<f64> {
         if self.in_flight_timers == 0 { return None; }
         let mut next = None::<f64>;
-        let mut note = |due: f64| if due.is_finite() { next = Some(next.map_or(due, f64::min)); };
+        let mut note = |due: f64| if due.is_finite() { next = Some(next.map_or(due, |prev| prev.min(due))); };
         for dirs in self.by_dir.values() {
             for b in dirs.values() {
                 match b {
@@ -581,22 +563,8 @@ impl Branches {
         next
     }
 
-    fn sync_wake(&mut self, due: Option<f64>, now: f64, tx: &mut Tx) {
-        if now.is_finite() && let Some(at) = due.filter(|d| d.is_finite()) {
-            let clock = tx.clock();
-            if matches!(self.wake, BranchWake::Armed(prev) if prev > clock && prev > now + 1e-9 && prev.to_bits() == at.to_bits()) { return; }
-            self.wake = BranchWake::Armed(at);
-            tx.wake_at_key(INBOX_BRANCH_WAKE_KEY, at);
-            return;
-        }
-        if matches!(self.wake, BranchWake::Armed(_)) {
-            self.wake = BranchWake::Idle;
-            tx.cancel_wake(INBOX_BRANCH_WAKE_KEY);
-        }
-    }
-
     /// Takes in finished loads, starts due retries and fills the free slots. True on a change.
-    pub(super) fn poll(&mut self, server_key: &ServerKey, s: &Source, waker: Option<&rune::Waker>, now: f64, tx: &mut Tx) -> bool {
+    pub(super) fn poll(&mut self, server_key: &ServerKey, s: &Source, waker: Option<&rune::Waker>, now: f64) -> bool {
         let landed = if self.has_landed.load(Ordering::Acquire) {
             let mut guard = self.landed.lock().unwrap_or_else(|e| e.into_inner());
             self.has_landed.store(false, Ordering::Relaxed);
@@ -671,8 +639,6 @@ impl Branches {
                 changed = true;
             }
             self.local_observed.clear();
-            let due = self.earliest_due();
-            self.sync_wake(due, now, tx);
             return changed;
         };
         // Passive Inbox/Home rows on a local server read `.git/HEAD` directly off-thread,
@@ -769,8 +735,28 @@ impl Branches {
                 break;
             }
         }
-        let due = self.earliest_due();
-        self.sync_wake(due, now, tx);
         changed
+    }
+}
+
+/// Reconciles this window's keyed branch wake against the active `Branches`' earliest finite
+/// deadline (or cancels it when `due` is `None` or `now` is non-finite).
+pub(super) fn sync_wake(slots: &mut opencode_kernel::StateSlots, due: Option<f64>, now: f64, tx: &mut Tx) {
+    if now.is_finite() && let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if slots
+            .try_untracked(&INBOX_BRANCH_ARMED)
+            .copied()
+            .flatten()
+            .is_some_and(|prev| prev > clock && prev > now + 1e-9 && prev.to_bits() == at.to_bits())
+        {
+            return;
+        }
+        *slots.get_or_default_mut_untracked(&INBOX_BRANCH_ARMED) = Some(at);
+        tx.wake_at_key(INBOX_BRANCH_WAKE_KEY, at);
+        return;
+    }
+    if slots.try_get_mut_untracked(&INBOX_BRANCH_ARMED).and_then(Option::take).is_some() {
+        tx.cancel_wake(INBOX_BRANCH_WAKE_KEY);
     }
 }
