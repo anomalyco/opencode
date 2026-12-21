@@ -260,7 +260,6 @@ fn decorate_slot(
     spring: Option<rune::Spring>,
     sel_mod: bool,
     sel_on: bool,
-    sel_key: String,
     target: Target,
 ) -> El {
     let slot = if muted || has_draft {
@@ -323,6 +322,7 @@ fn decorate_slot(
     } else {
         slot
     };
+    let sel_nav_ids = sel_on.then(|| Rc::clone(&nav_ids));
     // The arrows open the tab they reach as they pass it; its menu on a right-click.
     let slot = slot.on_key(move |s: &mut App, ev, _: &mut Tx| s.prefetch_navigation(&nav_ids, index, ev));
     // A layout switch flies the tab between the titlebar and the sidebar on GLIDE.
@@ -335,9 +335,13 @@ fn decorate_slot(
         (None, _) => slot,
     };
     let slot = if sel_mod { slot.press_on_down() } else { slot };
-    if sel_on {
+    if let Some(sel_nav_ids) = sel_nav_ids {
         slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-            if sidebar::selection::handle_context_menu(s, &sel_key, press, tx) {
+            if let Some(uid) = sel_nav_ids.get(index)
+                && with_prefixed_key("tab:", uid, |sel_key| {
+                    sidebar::selection::handle_context_menu(s, sel_key, press, tx)
+                })
+            {
                 return;
             }
             crate::session_menu::open(s, target.clone(), press, tx);
@@ -367,7 +371,7 @@ pub(super) fn item<'a>(
     let StripCtx { show_hints, sel_on, sel_mod, switching, spring, .. } = ctx;
     let draft = t.is_draft();
     let face = &meta.face;
-    // Defer `Target`, `sel_key`, and `active_flight` allocations until a per-tab `slot_ver` miss.
+    // Defer `Target` and `active_flight` allocations until a per-tab `slot_ver` miss.
     let marked = meta.marked;
     // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
@@ -517,7 +521,6 @@ pub(super) fn item<'a>(
             with_prefixed_key("t-", uid, |slot_key| {
                 rune::memo(slot_key, (ver, density), move || {
                     let flight = active.then(|| active_flight(uid));
-                    let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
                     let target = Target::on(&t.server, &t.id, Spot::Tab);
                     decorate_slot(
                         slot,
@@ -538,7 +541,6 @@ pub(super) fn item<'a>(
                         spring,
                         sel_mod,
                         sel_on,
-                        sel_key,
                         target,
                     )
                     .position_in_set(index + 1, count)
@@ -550,7 +552,6 @@ pub(super) fn item<'a>(
             })
         } else {
             let flight = active.then(|| active_flight(uid));
-            let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
             let target = Target::on(&t.server, &t.id, Spot::Tab);
             decorate_slot(
                 slot,
@@ -571,7 +572,6 @@ pub(super) fn item<'a>(
                 spring,
                 sel_mod,
                 sel_on,
-                sel_key,
                 target,
             )
             .controls(if panel_controls { "panel-body" } else { "" })

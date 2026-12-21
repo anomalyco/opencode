@@ -90,8 +90,9 @@ fn render_clause(
                 .transition(Transition::none())
                 .child_exit(Transition::none())
             } else {
-                let num_key = format!("odo-{group_key}-{}", c.id);
-                crate::odometer::odometer(num_key, num_str.to_owned(), count as f64, UI, p.text)
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
+                    crate::odometer::odometer(k, num_str.to_owned(), count as f64, UI, p.text)
+                })
             };
             (Some(num), &c.text[num_end..])
         } else {
@@ -122,10 +123,11 @@ fn render_clause(
             .transition(Transition::none())
             .child_exit(Transition::none())
         } else {
-            let noun_key = format!("noun-{group_key}-{}", c.id);
-            InlineSwap::new(noun_key, noun_text, UI, p.text)
-                .extend(true)
-                .build()
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
+                InlineSwap::new(k, noun_text, UI, p.text)
+                    .extend(true)
+                    .build()
+            })
         };
         r = r.child(noun);
     }
@@ -479,8 +481,9 @@ fn build_used_words(p: &Pal, key: &str, l: &Label, animate: bool) -> El {
                 .transition(Transition::none())
                 .child_exit(Transition::none())
         } else {
-            let count_key = format!("odo-{key}-count");
-            crate::odometer::odometer(count_key, n.to_string(), n as f64, UI, p.text)
+            with_stack_key_parts(&["odo-", key, "-count"], |k| {
+                crate::odometer::odometer(k, n.to_string(), n as f64, UI, p.text)
+            })
         }
     };
     row()
