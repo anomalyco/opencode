@@ -1,6 +1,8 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
+import { BedrockConverse } from "../../src/protocols/bedrock-converse.js"
 import { CohereChat } from "../../src/protocols/cohere-chat.js"
 import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
@@ -104,6 +106,50 @@ for (const [name, api] of [
       )
       const assistant = prepared.body.messages.find((message: { role: string }) => message.role === "assistant")
       expect(assistant.tool_calls[0].function.arguments).toBe("{}")
+    }),
+  )
+}
+
+for (const [name, api, block] of [
+  ["anthropic-messages", AnthropicMessages.api, "tool_use"],
+  ["anthropic-messages", AnthropicMessages.api, "server_tool_use"],
+  ["bedrock-converse", BedrockConverse.api, "toolUse"],
+] as const) {
+  it.effect(`${name} serializes undefined ${block} input as an empty object`, () =>
+    Effect.gen(function* () {
+      const model = languageModel({
+        id: "fixture-model",
+        provider: name,
+        api: api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),
+      })
+      const server = block === "server_tool_use"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Look up the value."),
+            Schema.decodeUnknownSync(Message)({
+              role: "assistant",
+              content: [
+                {
+                  type: "tool-call",
+                  id: "call12345",
+                  name: server ? "web_search" : "lookup",
+                  input: undefined,
+                  providerExecuted: server,
+                },
+              ],
+            }),
+            ...(server
+              ? []
+              : [Message.tool({ id: "call12345", name: "lookup", result: "Missing input", resultType: "error" })]),
+          ],
+        }),
+      )
+      const body = JSON.parse(JSON.stringify(prepared.body))
+      const assistant = body.messages.find((message: { role: string }) => message.role === "assistant")
+      if (name === "anthropic-messages") expect(assistant.content[0]).toMatchObject({ type: block, input: {} })
+      if (name === "bedrock-converse") expect(assistant.content[0].toolUse.input).toEqual({})
     }),
   )
 }
