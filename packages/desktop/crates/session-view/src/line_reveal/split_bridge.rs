@@ -72,9 +72,15 @@ fn step_handshake(state: &mut Handshake, event: HandshakeEvent) -> HandshakeEffe
     }
 }
 
+#[derive(Clone, Copy)]
+struct HostCallbacks {
+    wake: fn(),
+    is_live: fn(&dyn Any, &str) -> bool,
+}
+
 thread_local! {
     static HANDSHAKE: Cell<Handshake> = const { Cell::new(Handshake::Idle) };
-    static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+    static HOST: Cell<Option<HostCallbacks>> = const { Cell::new(None) };
 }
 
 fn apply(event: HandshakeEvent) -> HandshakeEffect {
@@ -86,10 +92,11 @@ fn apply(event: HandshakeEvent) -> HandshakeEffect {
     })
 }
 
-fn request_load() {
+/// Requests a chunk load once from `Idle` and wakes the registered host loader callback.
+pub fn request_load() {
     if HOOKS.get().is_some() { return; }
-    if apply(HandshakeEvent::Request) == HandshakeEffect::Wake && let Some(wake) = HOST_WAKE.get() {
-        wake();
+    if apply(HandshakeEvent::Request) == HandshakeEffect::Wake && let Some(host) = HOST.get() {
+        (host.wake)();
     }
 }
 
@@ -119,8 +126,10 @@ fn build_hooks<S: TimelineHost>() -> LineRevealHooks {
     HOOKS.get().is_some() || matches!(HANDSHAKE.get(), Handshake::Ready | Handshake::Stale)
 }
 
-/// Registers the host callback that wakes the split loader on first live streaming demand.
-pub fn register_wake(wake: fn()) { if !is_settled() { HOST_WAKE.set(Some(wake)); } }
+/// Registers the host loader wake callback and constant-time liveness predicate.
+pub fn register_host(wake: fn(), is_live: fn(&dyn Any, &str) -> bool) {
+    if !is_settled() { HOST.set(Some(HostCallbacks { wake, is_live })); }
+}
 
 /// Returns `true` when an unloaded live poll has a pending request awaiting host consumption.
 #[inline] pub fn has_request() -> bool { HANDSHAKE.get() == Handshake::Requested }
@@ -135,7 +144,7 @@ pub fn register_wake(wake: fn()) { if !is_settled() { HOST_WAKE.set(Some(wake));
 /// Marks a permanent stale-build failure (`SplitError::Stale`) so no further loads are requested.
 #[inline] pub fn mark_failed_stale() {
     if HOOKS.get().is_some() { return; }
-    HOST_WAKE.set(None);
+    HOST.set(None);
     let _effect = apply(HandshakeEvent::FailStale);
 }
 
@@ -143,15 +152,15 @@ pub fn register_wake(wake: fn()) { if !is_settled() { HOST_WAKE.set(Some(wake));
 /// `#[rune::split("line_reveal")]` on split `wasm32` builds.
 pub fn install_hooks<S: TimelineHost>() {
     let _installed = HOOKS.get_or_init(build_hooks::<S>);
-    HOST_WAKE.set(None);
+    HOST.set(None);
     let _effect = apply(HandshakeEvent::Install);
 }
 
 pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
     if let Some(h) = HOOKS.get() { return (h.poll_watched)(s, sid, now, tx); }
-    if (!s.is_session_stopped(sid) && s.is_session_live(sid)) || !s.line_hold().is_empty() {
-        request_load();
-    }
+    if HANDSHAKE.get() != Handshake::Idle { return PollOutcome::default(); }
+    let Some(host) = HOST.get() else { return PollOutcome::default(); };
+    if (host.is_live)(s, sid) || !s.line_hold().is_empty() { request_load(); }
     PollOutcome::default()
 }
 

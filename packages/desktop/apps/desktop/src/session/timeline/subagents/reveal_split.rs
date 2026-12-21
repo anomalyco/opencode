@@ -12,14 +12,14 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
-use std::{cell::RefCell, sync::Arc, time::Duration};
+use std::{any::Any, cell::RefCell, sync::Arc, time::Duration};
 use opencode_kernel::Slot;
 use rune::{Tracked, Tx, WakeKey, Waker, split::{DEFAULT_SPLIT_SLOT_OPTIONS, SplitSlot, slot_with}};
 use session_view::TimelineHost;
 use session_view::line_reveal::split_bridge::{
-    has_request, is_ready, is_settled, mark_failed_stale, register_wake, release_request, take_request,
+    has_request, is_ready, is_settled, mark_failed_stale, register_host, release_request, request_load, take_request,
 };
-use crate::App;
+use crate::{App, Source};
 use crate::surfaces::split::{WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, wake_app};
 
 /// Unique even ASCII `WakeKey` (`b"ln_revl0"`, LSB `0`, disjoint from all other split wake keys).
@@ -45,13 +45,8 @@ enum Launch { Initial, Retry, Running }
 /// Explicit single-enum load and retry state machine (`AGENTS.md`; zero parallel retry flags).
 #[derive(Clone, Copy, Default)]
 enum Phase {
-    #[default] Idle,
-    InFlight { attempt: u8, launch: Launch },
-    Scheduled { after: f64, attempt: u8 },
-    Paused { attempt: u8 },
-    Exhausted { cooldown_until: Option<f64> },
-    Initialized,
-    Terminal,
+    #[default] Idle, InFlight { attempt: u8, launch: Launch }, Scheduled { after: f64, attempt: u8 },
+    Paused { attempt: u8 }, Exhausted { cooldown_until: Option<f64> }, Initialized, Terminal,
 }
 enum PhaseEvent {
     StartInitial, StartRetry, Launched, Failed { stale: bool, now: f64 },
@@ -109,11 +104,24 @@ fn wake_from_session_view() { if let Some(wake) = HOST_WAKE.with(|c| c.borrow().
 fn new_poll_waker(s: &App) -> Waker { let built = build_poll_waker(s, poll); HOST_WAKE.with(|c| *c.borrow_mut() = Some(Arc::clone(&built))); built }
 fn attach_waker(st: &mut LineRevealSplit, schedule: Waker) { st.wake_gate.disarm(); st.schedule_poll = Some(Arc::clone(&schedule)); st.slot.set_waker(schedule); }
 
-fn has_live_watched(s: &App, tx: &Tx) -> bool {
-    tx.window_visible() && TimelineHost::is_timeline_visible(s) && TimelineHost::active_session_id(s).is_some_and(|sid| {
-        !TimelineHost::ends(s).is_far_untracked(sid) && !TimelineHost::is_session_stopped(s, sid) && TimelineHost::is_session_live(s, sid)
-    })
+/// Strict `O(1)` untracked streaming-demand predicate (no pending-permission scan, ancestry walk,
+/// or `Transcript::messages` scan). `append_proof_bytes` inspects at most `MAX_TRACKED_SLOTS = 8`
+/// slots (`0` immediately on `TextAppendTracker::Empty`) to catch deltas before active-sync lands.
+fn is_session_live_fast(s: &App, sid: &str) -> bool {
+    let stops = Tracked::untracked(&s.stops);
+    if !stops.is_empty() && stops.has(sid) { return false; }
+    let (running, starts) = (Tracked::untracked(&s.running), Tracked::untracked(&s.queue.starts));
+    if (!running.is_empty() && running.contains(sid)) || (!starts.is_empty() && starts.has(sid)) { return true; }
+    if matches!(Tracked::untracked(&s.source), Source::Live { .. }) && stops.active_sync.synced() { return false; }
+    let transcripts = Tracked::untracked(&s.transcripts);
+    !transcripts.is_empty() && transcripts.get(sid).is_some_and(|t| t.append_proof_bytes() > 0)
 }
+fn host_is_live(h: &dyn Any, sid: &str) -> bool { h.downcast_ref::<App>().is_some_and(|s| is_session_live_fast(s, sid)) }
+fn has_live_active(s: &App) -> bool {
+    TimelineHost::is_timeline_visible(s) && TimelineHost::active_session_id(s)
+        .is_some_and(|sid| !TimelineHost::ends(s).is_far_untracked(sid) && is_session_live_fast(s, sid))
+}
+fn has_live_watched(s: &App, tx: &Tx) -> bool { tx.window_visible() && has_live_active(s) }
 fn next_wake(st: &LineRevealSplit) -> Option<f64> {
     if (st.slot.is_loading() && !st.slot.is_waiting_retry()) || (matches!(st.phase, Phase::InFlight { .. }) && st.slot.is_waiting_retry()) {
         return st.slot.next_wake_at();
@@ -139,7 +147,7 @@ fn sync_wake(s: &App, tx: &mut Tx, due: Option<f64>, now: f64) {
     match valid { Some(d) => tx.wake_at_key(LINE_REVEAL_SPLIT_WAKE_KEY, d), None => tx.cancel_wake(LINE_REVEAL_SPLIT_WAKE_KEY) }
 }
 fn ensure_waker(s: &mut App) {
-    register_wake(wake_from_session_view);
+    register_host(wake_from_session_view, host_is_live);
     let (needs_poll, needs_stale) = slot_ref(s).map_or((true, true), |st| (st.schedule_poll.is_none(), !st.stale_waker_set));
     if needs_stale && let Some(w) = Tracked::untracked(&s.waker).clone() { rune::split::set_stale_build_waker(w); slot_init(s).stale_waker_set = true; }
     if !needs_poll { return; }
@@ -153,14 +161,14 @@ pub(super) fn setup_waker(s: &mut App, waker: Waker) {
     if is_settled() || slot_ref(s).is_some_and(|st| st.phase.is_settled()) { return; }
     rune::split::set_stale_build_waker(waker);
     let schedule = new_poll_waker(s);
-    register_wake(wake_from_session_view);
+    register_host(wake_from_session_view, host_is_live);
     let pending = slot_mut(s).is_some_and(|st| {
         st.stale_waker_set = true; attach_waker(st, Arc::clone(&schedule));
         is_stale(st) || matches!(st.phase, Phase::InFlight { .. } | Phase::Scheduled { .. } | Phase::Exhausted { cooldown_until: Some(_) })
             || st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.value().is_some()
             || (slot_failed_stale(&st.slot) == Some(false) && matches!(st.phase, Phase::Idle))
     });
-    if pending || has_request() { schedule(); }
+    if pending || has_request() { schedule(); } else if slot_ref(s).is_none() && has_live_active(s) { request_load(); }
 }
 
 fn classify_slot(st: &mut LineRevealSplit, load_req: bool, demand: bool, now: f64) -> DemandAction {
@@ -213,8 +221,7 @@ fn on_ready(s: &mut App, module: LineRevealModule, tx: &mut Tx) {
         s.tail_moves(&sid);
         if TimelineHost::smooth_timeline(s) && !matches!(s.kernel.slots.untracked(&crate::events::TAIL_CHANGE), crate::events::TailChange::Page) { tx.animated(); }
     }
-    Tracked::touch(&s.timeline_fx.line_hold);
-    crate::tick::record_line_reveal_poll_stamp(s, tx);
+    Tracked::touch(&s.timeline_fx.line_hold); crate::tick::record_line_reveal_poll_stamp(s, tx);
     tx.invalidate_memos_by_prefix(""); tx.wake_after(Duration::ZERO); wake_app(s);
 }
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
