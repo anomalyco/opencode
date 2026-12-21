@@ -12,6 +12,8 @@ use crate::pickers::{Kind, PickerHost};
 
 /// `TAB_HINTS_DELAY_MS` (`tab-hints-machine.ts:1`): hold Mod alone for 400 ms before showing.
 pub const DELAY_SECS: f64 = 0.4;
+/// Unique even ASCII `WakeKey` (`b"tab_hntp"`, LSB `0`) for the Mod-hold tab-hints delay.
+const TAB_HINTS_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7461_625f_686e_7470);
 
 /// `TabHintsState` (`tab-hints-machine.ts:4-7`), plus `Picked`: a ⌘-click picked a side tab
 /// during this hold, so Mod reads as multi-select and the numbers stay away until it's released.
@@ -147,6 +149,8 @@ fn reset(phase: &mut Phase) -> Effect {
 pub struct TabHints {
     phase: Cell<Phase>,
     last_mod: Cell<bool>,
+    /// Currently armed keyed wake `(target_due, due_clock)` (`NaN` when armed via relative fallback).
+    armed_due: Cell<Option<(f64, f64)>>,
 }
 
 pub(crate) static TAB_HINTS: Slot<TabHints> = Slot::new();
@@ -185,20 +189,61 @@ fn classify_key(ev: &KeyEvent, tx: &Tx) -> KeyKind {
     if digit_phys || digit_key { KeyKind::Digit } else { KeyKind::Other }
 }
 
-/// Runs `effect`, true when it asks for a commit. Holding or releasing Mod, or leaving the
-/// window, snaps the shortcut keycaps at once (`Tx::instant`); a key or paste that hides them
-/// leaves its own commit's motion alone.
-fn apply_effect(effect: Effect, tx: &mut Tx, redraw: impl FnOnce(&mut Tx)) -> bool {
-    match effect {
-        Effect::None => false,
-        Effect::WakeAfter(after) => {
-            tx.wake_after(after);
-            false
+fn pending_remaining(due: f64, now: f64) -> Duration {
+    Duration::try_from_secs_f64((due - now).max(0.001))
+        .unwrap_or_else(|_| Duration::from_secs_f64(DELAY_SECS))
+}
+
+fn sync_wake(hints: &TabHints, target: Option<(f64, Duration)>, tx: &mut Tx) {
+    if let Some((due, remaining)) = target.filter(|(due, _)| due.is_finite()) {
+        let clock = tx.clock();
+        let due_clock = clock + remaining.as_secs_f64();
+        if clock.is_finite() && due_clock.is_finite() {
+            if hints.armed_due.get().is_some_and(|(armed_target, armed_clock)| {
+                armed_target.to_bits() == due.to_bits() && armed_clock > clock
+            }) {
+                return;
+            }
+            hints.armed_due.set(Some((due, due_clock)));
+            tx.wake_at_key(TAB_HINTS_WAKE_KEY, due_clock);
+        } else {
+            hints.armed_due.set(Some((due, f64::NAN)));
+            tx.wake_after_key(TAB_HINTS_WAKE_KEY, remaining);
         }
-        Effect::Redraw => {
-            redraw(tx);
-            true
+        return;
+    }
+    if hints.armed_due.take().is_some() {
+        tx.cancel_wake(TAB_HINTS_WAKE_KEY);
+    }
+}
+
+/// Syncs `TAB_HINTS_WAKE_KEY` for `phase` and runs `effect`, returning `true` when it asks for a
+/// commit. Holding or releasing Mod, or leaving the window, snaps the shortcut keycaps at once
+/// (`Tx::instant`); a key or paste that hides them leaves its own commit's motion alone.
+fn apply_effect(
+    hints: &TabHints,
+    phase: Phase,
+    effect: Effect,
+    now: f64,
+    tx: &mut Tx,
+    redraw: impl FnOnce(&mut Tx),
+) -> bool {
+    let target = match phase {
+        Phase::Pending { due, .. } => {
+            let remaining = match effect {
+                Effect::WakeAfter(after) => after,
+                Effect::None | Effect::Redraw => pending_remaining(due, now),
+            };
+            Some((due, remaining))
         }
+        Phase::Idle { .. } | Phase::Shown { .. } | Phase::Picked { .. } | Phase::Picker { .. } => None,
+    };
+    sync_wake(hints, target, tx);
+    if effect == Effect::Redraw {
+        redraw(tx);
+        true
+    } else {
+        false
     }
 }
 
@@ -219,12 +264,13 @@ pub(crate) fn shown(s: &App) -> bool {
 pub(crate) fn picked(s: &mut App, tx: &mut Tx) {
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let mut phase = slot.phase.get();
-    let effect = step(&mut phase, Event::Picked, *s.clock);
+    let now = *s.clock;
+    let effect = step(&mut phase, Event::Picked, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    apply_effect(effect, tx, Tx::instant);
+    apply_effect(slot, phase, effect, now, tx, Tx::instant);
 }
 
 /// Shows or hides the numbers at once, as holding Mod does (`Sidebar/Project icons`).
@@ -249,12 +295,13 @@ pub(crate) fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool {
         Event::Modifiers { mod_held, extra }
     };
     let mut phase = slot.phase.get();
-    let effect = step(&mut phase, event, *s.clock);
+    let now = *s.clock;
+    let effect = step(&mut phase, event, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    apply_effect(effect, tx, Tx::instant)
+    apply_effect(slot, phase, effect, now, tx, Tx::instant)
 }
 
 /// Called on key-down in shell, composer, and Home search. Zero cost while `Idle`.
@@ -266,12 +313,13 @@ pub(crate) fn key_down(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     }
     let (mod_held, extra) = held(ev.mods);
     let event = Event::KeyDown { key: classify_key(ev, tx), mod_held, extra };
-    let effect = step(&mut phase, event, *s.clock);
+    let now = *s.clock;
+    let effect = step(&mut phase, event, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    apply_effect(effect, tx, |_| {});
+    apply_effect(slot, phase, effect, now, tx, |_| {});
 }
 
 /// Cancels pending or shown hints (e.g. on paste or non-key shortcut activity). Zero cost while `Idle`.
@@ -281,12 +329,13 @@ pub(crate) fn cancel(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let effect = step(&mut phase, Event::WindowLeft, *s.clock);
+    let now = *s.clock;
+    let effect = step(&mut phase, Event::WindowLeft, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    apply_effect(effect, tx, |_| {});
+    apply_effect(slot, phase, effect, now, tx, |_| {});
 }
 
 /// Window blur or hide (`window.left` in `tab-hints-machine.ts`).
@@ -297,12 +346,13 @@ pub(crate) fn window_left(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let effect = step(&mut phase, Event::WindowLeft, *s.clock);
+    let now = *s.clock;
+    let effect = step(&mut phase, Event::WindowLeft, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    let _ = apply_effect(effect, tx, Tx::instant);
+    apply_effect(slot, phase, effect, now, tx, Tx::instant);
 }
 
 /// Per-frame poll (`stage::REACT_SHELL`). Zero cost unless `Pending`.
@@ -310,10 +360,11 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let mut phase = slot.phase.get();
     let Phase::Pending { due, .. } = phase else {
+        sync_wake(slot, None, tx);
         return false;
     };
     if now < due {
-        tx.wake_after(Duration::from_secs_f64((due - now).max(0.001)));
+        sync_wake(slot, Some((due, pending_remaining(due, now))), tx);
         return false;
     }
     let effect = step(&mut phase, Event::Tick { now }, now);
@@ -321,5 +372,5 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if phase.is_shown() {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    apply_effect(effect, tx, Tx::instant)
+    apply_effect(slot, phase, effect, now, tx, Tx::instant)
 }
