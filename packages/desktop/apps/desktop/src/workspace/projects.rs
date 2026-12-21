@@ -467,6 +467,10 @@ impl App {
         let pid = location.project_id.clone();
         let reply_server = crate::servers::runtime::active(self).clone();
         opencode_feature_projects::apply_project_opened(self, requested, location, projects, session, tx);
+        // The worktree setting only applies to a known project, which a just-added folder is from here.
+        if opencode_kit::path::same(self.draft_dir(), &opened_dir) {
+            self.apply_default_destination();
+        }
         let settings_matches = self.settings_open()
             && self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key == reply_server;
         if settings_matches
