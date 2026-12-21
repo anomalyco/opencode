@@ -182,8 +182,11 @@ export class RunScrollbackStream {
   }
 
   private createEntry(commit: StreamCommit, body: ActiveBody): ActiveEntry {
+    const pendingSpacerRows = separatorRows(this.rendered, commit, body) || (!this.rendered && this.wrote ? 1 : 0)
+    // The surface fits its first row after the line the previous entry left open, but a pending spacer goes out first
+    // and starts a new line, so that row gets the full width.
     const surface = this.renderer.createScrollbackSurface({
-      startOnNewLine: entryFlags(commit).startOnNewLine,
+      startOnNewLine: entryFlags(commit).startOnNewLine || pendingSpacerRows > 0,
     })
     const style = entryLook(commit, this.theme.entry)
     const syntax = body.type === "text" ? undefined : entrySyntax(this.theme, surface.renderContext.nativeScene)
@@ -222,8 +225,6 @@ export class RunScrollbackStream {
     if (this.mono && renderable instanceof MarkdownRenderable) monoMarkdownRenderable(renderable)
     surface.root.add(renderable)
 
-    const rows = separatorRows(this.rendered, commit, body)
-
     return {
       body,
       commit,
@@ -233,7 +234,7 @@ export class RunScrollbackStream {
       content: "",
       committedRows: 0,
       committedBlocks: 0,
-      pendingSpacerRows: rows || (!this.rendered && this.wrote ? 1 : 0),
+      pendingSpacerRows,
       rendered: false,
     }
   }
@@ -281,8 +282,9 @@ export class RunScrollbackStream {
       }
 
       this.flushPendingSpacer(active)
+      // A row followed by another ends its line; only the last row waits for the caller's line ending.
       active.surface.commitRows(active.committedRows, targetRows, {
-        trailingNewline: done && targetRows === active.surface.height ? trailingNewline : false,
+        trailingNewline: targetRows < active.surface.height || trailingNewline,
       })
       active.committedRows = targetRows
       active.rendered = true
