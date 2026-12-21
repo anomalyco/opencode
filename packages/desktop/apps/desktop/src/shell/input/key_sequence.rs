@@ -9,7 +9,6 @@
 //! first ([`field_key`], from `App::shortcut`) and the window's key handler asks before anything
 //! else ([`window_key`]).
 
-use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_i18n::t;
@@ -19,8 +18,7 @@ use opencode_ui::keymap::sequence;
 use opencode_ui::palette::{Elevate, Pal};
 use rune::{
     BufferedKey, Chord, ChordEffect, ChordEvent, ChordKey, ChordMachine, ChordMod, El, Key,
-    KeyBinding, KeyContext, KeyEvent, KeyPlatform, Keymap, Modifier, Mods, PendingScope,
-    StrokeMatch, StrokeRef, TextStyle, Tx, col,
+    KeyContext, KeyEvent, KeyPlatform, Modifier, Mods, PendingScope, StrokeRef, TextStyle, Tx, col,
     row, text,
 };
 
@@ -396,48 +394,13 @@ fn buffer(key: BufferedKey) -> ChordEvent {
     ChordEvent::Buffer { key, has_exact_match: false, scope, now: 0.0, timeout_secs: f64::INFINITY }
 }
 
-fn active_chords<'a>(s: &App, chords: &'a Keymap) -> Cow<'a, Keymap> {
-    let has_stale = chords
-        .bindings()
-        .iter()
-        .filter_map(KeyBinding::action)
-        .any(|id| s.is_slash_only_command(id));
-    if !has_stale {
-        return Cow::Borrowed(chords);
-    }
-    let mut active = Keymap::new();
-    for binding in chords.bindings() {
-        if binding.action().is_none_or(|id| !s.is_slash_only_command(id)) {
-            active.push(binding.clone());
-        }
-    }
-    Cow::Owned(active)
-}
-
-fn match_active_chords(
-    s: &App,
-    chords: &Keymap,
-    strokes: &[StrokeRef<'_>],
-    ctx: &KeyContext,
-    suppress_first: impl Fn(Chord) -> bool,
-) -> StrokeMatch {
-    let matched = chords.match_strokes_filtered(strokes, ctx, &[ctx], &suppress_first);
-    if matched.exact.is_empty() && !matched.has_longer_prefix {
-        return matched;
-    }
-    match active_chords(s, chords) {
-        Cow::Borrowed(_) => matched,
-        Cow::Owned(active) => active.match_strokes_filtered(strokes, ctx, &[ctx], suppress_first),
-    }
-}
-
 fn try_leader_multi_stroke(s: &mut App, leader_buf: BufferedKey, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(chords) = keymap::overrides::chords_keymap() else {
         return false;
     };
     let ctx = KeyContext::new();
     let strokes = [leader_buf.as_stroke(), StrokeRef::from_tx(ev, tx)];
-    let matched = match_active_chords(s, &chords, &strokes, &ctx, |_| false);
+    let matched = chords.match_strokes_filtered(&strokes, &ctx, &[&ctx], |_| false);
     if let Some(id) = matched.exact.into_iter().flatten().next() {
         let chord = exact_matched_chord(&id, &strokes, tx.key_platform()).or(matched.last_chord);
         run(s, &id, chord, tx);
@@ -585,11 +548,10 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, in_prompt: bool, tx: &mut Tx) 
         let mut strokes: Vec<StrokeRef<'_>> = Vec::with_capacity(pending.len() + 1);
         strokes.extend(pending.iter().map(BufferedKey::as_stroke));
         strokes.push(StrokeRef::from_tx(ev, tx));
-        let matched = match_active_chords(
-            s,
-            &chords,
+        let matched = chords.match_strokes_filtered(
             &strokes,
             &ctx,
+            &[&ctx],
             |c| editing && suppress_in_text_field(c, prompt_ctx),
         );
         if let Some(id) = matched.exact.into_iter().flatten().next() {
@@ -642,9 +604,7 @@ fn exact_matched_chord(id: &str, strokes: &[StrokeRef<'_>], platform: KeyPlatfor
 /// nobody's shortcut. Any other command runs by its id, as the palette runs it.
 fn run(s: &mut App, id: &str, chord: Option<Chord>, tx: &mut Tx) {
     let Some(bind) = Bind::by_id(id) else {
-        if !s.is_slash_only_command(id) {
-            s.run_command(id, tx);
-        }
+        s.run_command(id, tx);
         return;
     };
     let stand_in = KeyEvent { key: Key::Modifier { modifier: Modifier::Fn, pressed: false }, mods: Mods::default() };
@@ -685,10 +645,9 @@ pub(crate) fn view(s: &App, p: &Pal) -> Option<El> {
 
 fn pending_chord_view(s: &App, p: &Pal, machine: &ChordMachine, prompt_origin: Option<u64>) -> El {
     let chords = keymap::overrides::chords_keymap();
-    let filtered = chords.as_deref().map(|km| active_chords(s, km));
     let in_prompt = prompt_origin.is_some() && prompt_target_stamp(s) == prompt_origin;
     let ctx = active_context(s, in_prompt);
-    let next = filtered
+    let next = chords
         .as_deref()
         .map(|km| km.pending_continuations_in(machine, &ctx, &[&ctx]))
         .unwrap_or_default();

@@ -11,6 +11,8 @@
 pub mod order;
 pub mod type_to_compose;
 
+use std::collections::BTreeSet;
+
 use opencode_kernel::{CommandEntry, KernelBuilder};
 use opencode_kit::client::Write;
 use rune::{KeyEvent, Tx};
@@ -108,25 +110,6 @@ impl App {
         self.listing(false)
     }
 
-    /// Whether `id` names a statically hidden, argument-taking slash-only command with no default
-    /// keybind (so stale stored overrides from older builds are ignored).
-    pub(crate) fn is_slash_only_command(&self, id: &str) -> bool {
-        if Bind::by_id(id).is_some() {
-            return false;
-        }
-        if let Some(entry) = self.kernel.commands.get(id) {
-            return entry.hidden
-                && entry.words.is_some()
-                && entry.bind_id.is_none()
-                && entry
-                    .keybind
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
-                    .is_none_or(|_| entry.parsed_keybind().is_none_or(|kb| kb.chords().is_empty()));
-        }
-        crate::plugin_host::commands::is_slash_only(self, id)
-    }
-
     fn listing(&self, offered: bool) -> Vec<Command> {
         let mut all: Vec<(i64, usize, Command)> = self
             .kernel
@@ -218,6 +201,19 @@ impl App {
     }
 }
 
+/// Command ids that are statically hidden, require `/slash` arguments, and have no default
+/// keybind (so [`crate::keymap::overrides::apply`] ignores stale stored overrides for them).
+pub(crate) fn slash_only_ids(app: &App) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for (entry, kb) in app.kernel.commands.iter_with_keybinds() {
+        if entry.hidden && entry.words.is_some() && entry.bind_id.is_none() && kb.is_none() {
+            ids.insert(entry.id.to_owned());
+        }
+    }
+    crate::plugin_host::commands::slash_only_ids(app, &mut ids);
+    ids
+}
+
 /// Runs the enabled command bound to `bind` in `s.kernel.commands`, returning `true` if one ran.
 pub fn run_bind(s: &mut App, bind: Bind, tx: &mut Tx) -> bool {
     let Some(entry) = s.kernel.commands.find_bind(bind.id(), s) else {
@@ -245,10 +241,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(handled) = crate::shortcuts::match_before_plugins(s, ev, tx) {
         return handled;
     }
-    if crate::keymap::overrides::commands()
-        .iter()
-        .any(|(id, kb)| kb.matches_tx(ev, tx) && !s.is_slash_only_command(id))
-    {
+    if crate::keymap::overrides::commands().iter().any(|(_, kb)| kb.matches_tx(ev, tx)) {
         return false;
     }
     if let Some(entry) = s

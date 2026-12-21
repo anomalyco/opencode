@@ -15,8 +15,8 @@ use rustc_hash::FxHashMap;
 use crate::plugin_host::{LiveVm, runtime::engine};
 
 mod key;
-pub(crate) use key::is_slash_only_spec;
-pub use key::{is_slash_only, key, panel_key, takes_chord};
+pub(crate) use key::{is_slash_only_spec, slash_only_ids};
+pub use key::{key, panel_key, takes_chord};
 
 mod menus;
 pub use menus::{

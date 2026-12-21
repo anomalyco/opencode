@@ -349,9 +349,8 @@ impl TerminalSurfaceHost for App {
         if !(m.cmd || m.ctrl || m.alt || m.logo || matches!(ev.key, rune::Key::Function(_))) {
             return false;
         }
-        if let Some((id, _)) = crate::keymap::overrides::commands()
-            .into_iter()
-            .find(|(id, kb)| kb.matches_tx(ev, tx) && !self.is_slash_only_command(id))
+        if let Some((id, _)) =
+            crate::keymap::overrides::commands().into_iter().find(|(_, kb)| kb.matches_tx(ev, tx))
         {
             return self.kernel.commands.get(&id).is_some_and(|e| e.is_enabled(self));
         }

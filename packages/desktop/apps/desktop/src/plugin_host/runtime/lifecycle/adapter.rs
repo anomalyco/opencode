@@ -384,7 +384,7 @@ impl PluginLifecycleHost for App {
             A::PollProjectRequest(tx) => project_request::poll(self, tx),
             A::StepFlyoutAimDue { attempt, tx } => requests::step_flyout(self, None, FlyoutEvent::AimDue { attempt }, tx),
             A::CarryOutRequests { tx, limit } => requests::carry_out_bounded(self, tx, limit),
-            A::SyncContrib => contrib::sync(self),
+            A::SyncContrib => { contrib::sync(self); crate::keymap::sync_ignored_overrides(self); }
             A::DormantForget(id) => dormant::forget(self, id),
             A::DormantNoteStarted(i) => dormant::note_started(self, i),
             A::WakeDormantUse(id) => { let _ = dormant::wake(self, id, dormant::Why::Use); }

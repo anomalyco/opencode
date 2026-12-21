@@ -3,11 +3,11 @@
 //!
 //! Filters `editable`/`unfocused`, `requires_session`, and the effective keybind (Settings ›
 //! Shortcuts override, else cached parsed `CommandSpec::bind`) before cloning any spec, interning
-//! strings, or evaluating `enabled`. `hidden` is skipped except for statically hidden,
-//! argument-taking slash-only commands with no default bind (ignoring their stale overrides).
+//! strings, or evaluating `enabled`. `hidden` is skipped because `offered` ignores it and hidden
+//! commands' keybinds remain active.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use opencode_plugin_runtime::js::JsFn;
 use opencode_plugin_spec::CommandSpec;
@@ -64,24 +64,27 @@ pub(crate) fn is_slash_only_spec(spec: &CommandSpec, has_hidden_fn: bool) -> boo
         && !has_default_bind(spec.bind.as_deref())
 }
 
-/// Whether plugin command `id` is statically hidden, requires `/slash` arguments, and has no
-/// default keybind.
-pub fn is_slash_only(app: &App, id: &str) -> bool {
-    for (_, p) in app.plugins.listed() {
+/// Inserts static `slash_only` plugin command ids into `out` without evaluating dynamic flags.
+pub(crate) fn slash_only_ids(app: &App, out: &mut BTreeSet<String>) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    for (_, p) in plugins.listed() {
         let contribs = p.half.contribs.borrow();
-        if let Some(c) = contribs.commands.iter().find(|c| c.key == id) {
-            return is_slash_only_spec(&c.spec, c.f("hidden").is_some());
+        for c in &contribs.commands {
+            if is_slash_only_spec(&c.spec, c.f("hidden").is_some()) {
+                out.insert(c.key.to_owned());
+            }
         }
     }
     #[cfg(target_arch = "wasm32")]
-    if app.plugins.list.iter().any(|p| matches!(p.life, super::Life::Loading)) {
+    if plugins.list.iter().any(|p| matches!(p.life, super::Life::Loading)) {
         let mut loading = Vec::new();
         crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
-        if let Some(c) = loading.into_iter().find(|c| c.id == id) {
-            return c.slash_only;
+        for c in loading {
+            if c.slash_only {
+                out.insert(c.id.to_owned());
+            }
         }
     }
-    false
 }
 
 /// Resolves each listed plugin slash command's lowest-`(order, index)` default first chord in one
@@ -159,9 +162,7 @@ fn visit_matching_inner(
             if c.spec.requires_session == Some(true) && !has_session {
                 continue;
             }
-            if !bind_matches(c.key, c.spec.bind.as_deref(), ev, tx)
-                || is_slash_only_spec(&c.spec, c.f("hidden").is_some())
-            {
+            if !bind_matches(c.key, c.spec.bind.as_deref(), ev, tx) {
                 continue;
             }
             candidates.push(Candidate {
@@ -214,7 +215,7 @@ fn visit_matching_inner(
             if require_editable && !c.editable {
                 continue;
             }
-            if !super::offered(app, &c) || c.slash_only {
+            if !super::offered(app, &c) {
                 continue;
             }
             let matched = crate::keymap::overrides::command(c.id)

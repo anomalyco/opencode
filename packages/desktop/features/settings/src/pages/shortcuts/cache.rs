@@ -135,7 +135,7 @@ pub(super) fn keybind_bindings(kb: &Keybind) -> KeyBindings {
     )
 }
 
-pub(super) fn has_default_binding(c: &CommandItem) -> bool {
+fn has_default_binding(c: &CommandItem) -> bool {
     match c.keybind.as_ref() {
         Some(kb) => !kb.chords().is_empty(),
         None => c.chord.is_some(),

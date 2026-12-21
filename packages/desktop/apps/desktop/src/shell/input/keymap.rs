@@ -62,6 +62,29 @@ pub(crate) fn default_non_table_chord(app: &crate::App, command: &str) -> Option
     best.and_then(|(_, chord)| chord)
 }
 
+/// Updates the process-wide ignored-override id set from `app`'s static `slash_only` commands
+/// without re-applying saved keybinds, returning `true` if the set changed.
+pub(crate) fn update_ignored_overrides(app: &crate::App) -> bool {
+    let ids = crate::commands::slash_only_ids(app);
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.boot.is_started() && plugins.boot.later().is_empty() {
+        overrides::set_ignored(ids)
+    } else {
+        overrides::extend_ignored(ids)
+    }
+}
+
+/// Refreshes ignored non-table command overrides from `app`'s static `slash_only` commands and
+/// re-applies saved keybinds when the set changed and `app` has saved overrides.
+pub(crate) fn sync_ignored_overrides(app: &crate::App) {
+    if update_ignored_overrides(app) {
+        let keybinds = &rune::Tracked::untracked(&app.settings).keybinds;
+        if !keybinds.is_empty() {
+            overrides::apply(keybinds);
+        }
+    }
+}
+
 /// Installs desktop's native menu bar refresh hook for keybind override updates.
 pub fn init() {
     overrides::set_on_changed(crate::menubar::refresh);

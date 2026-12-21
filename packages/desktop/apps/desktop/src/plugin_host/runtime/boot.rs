@@ -44,16 +44,20 @@ pub fn boot_builtin(app: &mut App, id: &str) {
 /// Discovers and starts the plugins once the window's waker exists (`--no-plugins` skips it).
 pub fn setup(app: &mut App, waker: Waker) {
     core::setup(app, waker);
+    crate::keymap::sync_ignored_overrides(app);
 }
 
 /// Puts queued built-ins with a matching record to sleep after the first frame (or on first key).
 pub fn doze_owed(app: &mut App) {
     core::doze_owed(app);
+    crate::keymap::sync_ignored_overrides(app);
 }
 
 /// Starts deferred built-ins and the off-thread plugin folder scan once the first frame is up.
 pub fn first_frame(app: &mut App) -> bool {
-    core::first_frame(app)
+    let started = core::first_frame(app);
+    crate::keymap::sync_ignored_overrides(app);
+    started
 }
 
 /// Ensures plugin `id` is running now when it is an eligible dormant or deferred plugin.
@@ -76,11 +80,19 @@ pub(in crate::plugin_host) fn adopt_later_for_command(app: &mut App, id: &str) {
 }
 
 pub(in crate::plugin_host) fn adopt_later_for_key(app: &mut App, ev: &KeyEvent, tx: &Tx) {
+    let before = crate::plugin_host::contrib::epoch();
     later::adopt_later_for_key(app, ev, tx);
+    if crate::plugin_host::contrib::epoch() != before {
+        crate::keymap::sync_ignored_overrides(app);
+    }
 }
 
 pub(in crate::plugin_host) fn adopt_later_for_panel_key(app: &mut App, ev: &KeyEvent, tx: &Tx) {
+    let before = crate::plugin_host::contrib::epoch();
     later::adopt_later_for_panel_key(app, ev, tx);
+    if crate::plugin_host::contrib::epoch() != before {
+        crate::keymap::sync_ignored_overrides(app);
+    }
 }
 
 pub(in crate::plugin_host) fn adopt_later_for_mcp(app: &mut App, tool_name: &str) {

@@ -403,6 +403,7 @@ impl App {
     /// Applies saved appearance settings that live outside `Settings`: the theme, the language,
     /// Reduce motion and the terminal font knob.
     pub fn apply_appearance(&mut self) {
+        let _ = crate::keymap::update_ignored_overrides(self);
         super::apply_appearance_host(self);
     }
 
