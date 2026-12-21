@@ -23,6 +23,8 @@ mod md_images_split;
 mod notices_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod prompt_folds_split;
+#[cfg(target_arch = "wasm32")]
+mod prose_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod question_row_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -221,8 +223,12 @@ impl Feature<App> for TimelineExtrasFeature {
                 rest(s, keep);
             })
             .add_close("timeline_extras.todos", split::todos_close);
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        builder.add_setup("workspace_markdown.eager", |_, _| prose_split::install_eager());
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
+            builder.add_setup("workspace_markdown.waker", prose_split::setup_waker);
+            builder.add_close("workspace_markdown.close", prose_split::on_close);
             builder.add_setup("codemode_tools.waker", codemode_split::setup_waker);
             builder.add_close("codemode_tools.close", codemode_split::on_close);
             builder.add_setup("turn_notices.waker", notices_split::setup_waker);
