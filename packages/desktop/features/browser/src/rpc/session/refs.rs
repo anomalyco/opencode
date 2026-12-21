@@ -15,13 +15,6 @@ fn clear_and_shrink<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
     }
 }
 
-fn reserve_to<K: Eq + Hash, V>(map: &mut HashMap<K, V>, target_len: usize) {
-    let extra = target_len.saturating_sub(map.len());
-    if extra > 0 {
-        map.reserve(extra);
-    }
-}
-
 fn intern_arc_key<V>(map: &HashMap<Arc<str>, V>, raw: &str) -> Arc<str> {
     map.get_key_value(raw).map_or_else(|| Arc::from(raw), |(k, _)| Arc::clone(k))
 }
@@ -169,10 +162,12 @@ impl TabRefs {
         });
         let scope_map = self.backend_to_ref.scope_mut(cdp_arc.as_ref(), frame_arc.as_ref());
         let new_in_scope = refs.len().saturating_sub(scope_map.len());
-        reserve_to(scope_map, refs.len());
-        reserve_to(&mut self.ref_to_target, self.ref_to_target.len().saturating_add(new_in_scope));
-        if frame_arc.is_some() {
-            reserve_to(&mut self.ref_frames, self.ref_frames.len().saturating_add(new_in_scope));
+        if new_in_scope > 0 {
+            scope_map.reserve(new_in_scope);
+            self.ref_to_target.reserve(new_in_scope);
+            if frame_arc.is_some() {
+                self.ref_frames.reserve(new_in_scope);
+            }
         }
         for (k, id) in refs {
             let mut key_arc: Option<Arc<str>> = None;

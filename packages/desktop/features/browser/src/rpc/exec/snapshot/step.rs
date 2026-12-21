@@ -118,11 +118,13 @@ pub(in super::super) fn step_snapshot(
                     st.frame_id.clone(),
                 ) {
                     Ok(req) => {
+                        let readable_cap = val_queue.len() + 1;
+                        let boxes_cap = box_queue.len();
                         st.stage = SnapshotStage::ResolveFields(Box::new(ResolveFieldsStage {
                             prepared,
                             queue: val_queue,
-                            readable: HashMap::with_capacity(val_queue.len() + 1),
-                            boxes: HashMap::with_capacity(box_queue.len()),
+                            readable: HashMap::with_capacity(readable_cap),
+                            boxes: HashMap::with_capacity(boxes_cap),
                             box_queue,
                             step: FieldResolveStep::ResolveNode { id: first_id, name: first_name, cdp_req: req },
                         }));
@@ -131,7 +133,8 @@ pub(in super::super) fn step_snapshot(
                     Err(_) => Some(finish_snapshot(att, app, st, prepared, &HashMap::new(), &HashMap::new(), ref_counter)),
                 }
             } else if !box_queue.is_empty() {
-                advance_boxes_or_finish(att, app, st, prepared, HashMap::new(), HashMap::with_capacity(box_queue.len()), box_queue, ref_counter)
+                let boxes_cap = box_queue.len();
+                advance_boxes_or_finish(att, app, st, prepared, HashMap::new(), HashMap::with_capacity(boxes_cap), box_queue, ref_counter)
             } else {
                 Some(finish_snapshot(att, app, st, prepared, &HashMap::new(), &HashMap::new(), ref_counter))
             }
