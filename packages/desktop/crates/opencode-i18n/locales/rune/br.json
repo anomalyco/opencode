@@ -1,4 +1,8 @@
 {
+  "rune.session.continuedFrom": "Continuação de {{title}}",
+  "rune.session.retrySource": "Tentar carregar a conversa original novamente",
+  "rune.session.sideQuestionSource": "Pergunta paralela: {{title}}",
+  "rune.session.sideQuestionUnavailable": "Não foi possível abrir a pergunta paralela original",
   "command.quickOpen": "Abrir projeto ou sessão",
   "command.tab.closeSession": "Fechar aba da sessão",
   "palette.group.projects": "Projetos",

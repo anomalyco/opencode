@@ -1,4 +1,8 @@
 {
+  "rune.session.continuedFrom": "המשך של {{title}}",
+  "rune.session.retrySource": "טעינה חוזרת של השיחה המקורית",
+  "rune.session.sideQuestionSource": "שאלה צדדית: {{title}}",
+  "rune.session.sideQuestionUnavailable": "לא ניתן לפתוח את השאלה הצדדית המקורית",
   "command.tab.closeSession": "סגירת לשונית ההפעלה",
   "rune.a11y.diff.added": "נוסף, שורה ⁨{{line}}⁩: ⁨{{code}}⁩",
   "rune.a11y.diff.line": "שורה ⁨{{line}}⁩: ⁨{{code}}⁩",

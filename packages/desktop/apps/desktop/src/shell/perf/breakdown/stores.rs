@@ -49,6 +49,7 @@ pub(super) fn collect(
         push("app.switcher", switcher.estimated_bytes(seen_bytes, session_heap_bytes));
     }
     push("app.mentions", crate::mentions::estimated_bytes(app, seen_bytes, session_heap_bytes));
+    push("app.fork.origin", crate::fork::origin::estimated_bytes(app));
     let search = crate::home_search::estimated_bytes(app, seen_bytes, session_heap_bytes)
         .saturating_add(crate::fulltext::estimated_bytes(app, seen_bytes, session_heap_bytes));
     push("app.search", search);

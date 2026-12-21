@@ -1,4 +1,8 @@
 {
+  "rune.session.continuedFrom": "{{title}} から続行",
+  "rune.session.retrySource": "元の会話を再読み込み",
+  "rune.session.sideQuestionSource": "サブ質問: {{title}}",
+  "rune.session.sideQuestionUnavailable": "元のサブ質問を開けませんでした",
   "command.tab.closeSession": "セッションタブを閉じる",
   "rune.a11y.diff.added": "追加、{{line}} 行目: {{code}}",
   "rune.a11y.diff.line": "{{line}} 行目: {{code}}",

@@ -1,4 +1,8 @@
 {
+  "rune.session.continuedFrom": "{{title}}에서 이어짐",
+  "rune.session.retrySource": "원래 대화 다시 불러오기",
+  "rune.session.sideQuestionSource": "별도 질문: {{title}}",
+  "rune.session.sideQuestionUnavailable": "원래 별도 질문을 열 수 없습니다",
   "command.tab.closeSession": "세션 탭 닫기",
   "rune.a11y.diff.added": "추가됨, {{line}}번째 줄: {{code}}",
   "rune.a11y.diff.line": "{{line}}번째 줄: {{code}}",

@@ -1,5 +1,6 @@
-//! Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence point.
+//! Link a fork or continuation to its source at the end of the copied history.
 
+use opencode_ui::style::INSTANT;
 use opencode_kit::model::{self, Message, NoticeKind};
 use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, Tx, col, icon, row, text};
@@ -18,6 +19,12 @@ pub const ROW_KEY: &str = "fork-origin";
 pub enum ForkSource {
     /// Source session is loaded/known with its title (empty title renders as "Untitled session").
     Known { id: String, title: String },
+    /// The host supplies a localized name for the original context, including its title.
+    Continued { id: String, label: String },
+    /// The source's kind is not yet known, so it cannot safely be opened as a full session.
+    Resolving,
+    /// A temporary lookup failure allows another attempt without leaving this session.
+    Retry { id: String },
     /// Source session is not yet loaded locally (lookup in flight or unavailable); still
     /// navigable with a neutral label rather than presenting it as untitled.
     Unloaded { id: String },
@@ -71,12 +78,18 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
     let Some(source) = source else { return col() };
     let fork_icon = icon(&rune_theme_opencode::icons::FORK, 14.0).key("icon").color(p.faint).shrink_by(0.0).a11y_hidden();
     let (id, display) = match source {
-        ForkSource::Missing => {
+        ForkSource::Missing | ForkSource::Resolving => {
+            let label = match source {
+                ForkSource::Resolving => opencode_i18n::t!("rune.web.loading"),
+                _ => opencode_i18n::t!("rune.session.forkedFromDeleted"),
+            };
             let words = row().key("words").gap(5.0).center_y().shrink().min_w(0.0)
                 .child(fork_icon)
-                .child(text(opencode_i18n::t!("rune.session.forkedFromDeleted")).key("label").font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0));
+                .child(text(label).key("label").font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0));
             return crate::compaction::divider_of(s, p, words, run);
         }
+        ForkSource::Continued { id, label } => (id.as_str(), std::borrow::Cow::Borrowed(label.as_str())),
+        ForkSource::Retry { id } => (id.as_str(), std::borrow::Cow::Borrowed(opencode_i18n::t!("rune.session.retrySource"))),
         ForkSource::Known { id, title } => (
             id.as_str(),
             opencode_ui::style::single_line_title(title, opencode_i18n::t!("rune.session.untitled")),
@@ -89,19 +102,28 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, source: Option<&ForkSource>,
     let title_el = text(display.as_ref().to_owned()).key("title").font(UI).color(p.muted).group_color(p.text).truncate_fade().shrink().min_w(0.0).dir(rune::Direction::Auto);
     let link = if s.can_open_session() {
         let target = id.to_owned();
+        let label = match source {
+            ForkSource::Retry { .. } => display.to_string(),
+            _ => opencode_i18n::t!("rune.session.header.openParent", title = display.as_ref()),
+        };
         row().key("source").role("button")
-            .label(opencode_i18n::t!("rune.session.header.openParent", title = display.as_ref()))
+            .label(label)
             .help(display.into_owned())
             .px(4.0).py(2.0).radius(4.0).shrink().min_w(0.0).center_y()
-            .hover(p.hover).focus_default(p).hover_group_focus()
-            .on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_session(&target, tx); })
+            .hover(p.hover).focus_default(p).hover_group_focus().hover_motion(INSTANT, INSTANT)
+            .on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_fork_source(&target, tx); })
             .child(title_el)
     } else {
         title_el
     };
     let mut words = row().key("words").gap(4.0).center_y().shrink().min_w(0.0).child(fork_icon);
+    let sentence = match source {
+        ForkSource::Continued { .. } => opencode_i18n::t!("rune.session.continuedFrom"),
+        ForkSource::Retry { .. } => return crate::compaction::divider_of(s, p, words.child(link), run),
+        _ => opencode_i18n::t!("rune.session.forkedFrom"),
+    };
     let mut link = Some(link);
-    for (idx, part) in opencode_i18n::parts(opencode_i18n::t!("rune.session.forkedFrom")).enumerate() {
+    for (idx, part) in opencode_i18n::parts(sentence).enumerate() {
         match part {
             opencode_i18n::Part::Text(chunk) if !chunk.trim().is_empty() => {
                 words = words.child(with_u64_key("part-", idx as u64, |k| text(chunk.trim().to_owned()).key(k)).font(UI).color(p.faint).shrink_by(0.0));

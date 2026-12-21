@@ -241,7 +241,7 @@ impl Feature<App> for HistoryFeature {
         // `StateSlots::get` / `untracked` / `version` directly on them.
         builder.register_slot(&MESSAGE_NAV);
         builder.register_slot(&JUMP);
-        builder.register_slot(&crate::fork::FORK);
+        builder.register_slot(&crate::fork::FORK).register_slot(&crate::fork::origin::ORIGIN);
         builder.register_slot(&crate::rewind::REWIND);
         builder.add_setup("history.split_waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());

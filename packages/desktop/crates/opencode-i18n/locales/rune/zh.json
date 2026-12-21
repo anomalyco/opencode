@@ -1,4 +1,8 @@
 {
+  "rune.session.continuedFrom": "接续自{{title}}",
+  "rune.session.retrySource": "重新加载原始对话",
+  "rune.session.sideQuestionSource": "附带问题：{{title}}",
+  "rune.session.sideQuestionUnavailable": "无法打开原始附带问题",
   "command.quickOpen": "打开项目或会话",
   "command.tab.closeSession": "关闭会话标签页",
   "palette.group.projects": "项目",

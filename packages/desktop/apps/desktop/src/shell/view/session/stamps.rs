@@ -84,9 +84,9 @@ pub(super) fn running_shells_stamp(s: &App, shown: &str) -> (bool, u64) {
 
 /// Narrow stamp of `shown`'s fork source, returning `0` in O(1) for non-forked sessions.
 pub(super) fn fork_origin_stamp(s: &App, shown: &str) -> u64 {
-    let Some(src) = super::host::resolve_fork_source(s, shown, false) else { return 0 };
+    let Some(src) = crate::fork::origin::resolve(s, shown, false) else { return 0 };
     let created = s.session_untracked(shown).map_or(0, |i| i.created);
-    let retry = matches!(src, super::host::ForkSourceRef::Unloaded { .. })
+    let retry = matches!(src, crate::fork::origin::SourceRef::Retry(_))
         .then(|| s.kernel.slots.version(&crate::mentions::SESSION_REFS));
     let mut h = FxHasher::default();
     (created, src, retry).hash(&mut h);

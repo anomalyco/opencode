@@ -1,4 +1,8 @@
 {
+  "rune.session.continuedFrom": "接續自{{title}}",
+  "rune.session.retrySource": "重新載入原始對話",
+  "rune.session.sideQuestionSource": "附帶問題：{{title}}",
+  "rune.session.sideQuestionUnavailable": "無法開啟原始附帶問題",
   "command.tab.closeSession": "關閉工作階段分頁",
   "rune.a11y.diff.added": "已新增，第 {{line}} 行：{{code}}",
   "rune.a11y.diff.line": "第 {{line}} 行：{{code}}",

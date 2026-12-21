@@ -10,6 +10,8 @@
 
 pub(crate) mod split;
 
+pub(crate) mod origin;
+
 pub use opencode_feature_history::fork::{FORK_OVERLAY_ID, ForkState};
 
 use opencode_feature_history::fork::ForkHost;

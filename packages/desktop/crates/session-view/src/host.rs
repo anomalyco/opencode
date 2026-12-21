@@ -433,6 +433,11 @@ pub trait TimelineHost: Sized + 'static {
         false
     }
     fn open_session(&mut self, _id: &str, _tx: &mut Tx) {}
+    /// Follow the source `id` in transaction `tx`. A host can reopen an
+    /// embedded conversation in its original context.
+    fn open_fork_source(&mut self, id: &str, tx: &mut Tx) {
+        self.open_session(id, tx);
+    }
     /// What session `id`, named in a reply or a prompt, stands for: `None` while the host doesn't
     /// know it, and for good when the server doesn't either, so it stays text. A host that
     /// looks one up remembers asking, as this runs on every build of the row.

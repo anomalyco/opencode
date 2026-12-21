@@ -16,40 +16,6 @@ use crate::{
     tool_open, working,
 };
 
-#[derive(Hash)]
-pub(super) enum ForkSourceRef<'a> {
-    Known { id: &'a str, title: &'a str },
-    Unloaded { id: &'a str },
-    Missing,
-}
-
-pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_lookup: bool) -> Option<ForkSourceRef<'a>> {
-    let source_id = app.session_untracked(session).filter(|i| i.parent.is_none())?.fork_source().filter(|&id| id != session)?;
-    if crate::session_state::is_missing(app, source_id) {
-        return Some(ForkSourceRef::Missing);
-    }
-    let srv = crate::servers::runtime::active(app);
-    let same = crate::servers::runtime::same_peer_key;
-    let find = |id: &str| {
-        app.session_untracked(id)
-            .or_else(|| app.inbox_archived().iter().find(|a| a.id == id))
-            .or_else(|| app.kernel.slots.untracked(&crate::mentions::MENTIONS).found_session_matching(srv, id, same))
-    };
-    if let Some(parent) = find(source_id) {
-        return Some(ForkSourceRef::Known { id: source_id, title: &parent.title });
-    }
-    let Source::Live { requests, .. } = rune::Tracked::untracked(&app.source) else {
-        return Some(ForkSourceRef::Missing);
-    };
-    if trigger_lookup
-        && let Some(r) = requests
-        && app.kernel.slots.untracked(&crate::mentions::SESSION_REFS).mark_asked_on(srv, source_id, |old| find(old).is_some(), same)
-    {
-        r.send(Request::Lookup(source_id.to_owned())).ok();
-    }
-    Some(ForkSourceRef::Unloaded { id: source_id })
-}
-
 impl session_view::TimelineHost for App {
     fn knobs(&self) -> &rune_knobs::Knobs {
         &self.diag.knobs
@@ -357,11 +323,11 @@ impl session_view::TimelineHost for App {
     }
     fn fork_source(&self, session: &str) -> Option<session_view::timeline::ForkSource> {
         let _paused = rune::tracked::Paused::new();
-        Some(match resolve_fork_source(self, session, true)? {
-            ForkSourceRef::Known { id, title } => session_view::timeline::ForkSource::Known { id: id.to_owned(), title: title.to_owned() },
-            ForkSourceRef::Unloaded { id } => session_view::timeline::ForkSource::Unloaded { id: id.to_owned() },
-            ForkSourceRef::Missing => session_view::timeline::ForkSource::Missing,
-        })
+        crate::fork::origin::resolve(self, session, true).map(Into::into)
+    }
+    /// Follow `id` from the displayed timeline in `tx`, respecting its original context.
+    fn open_fork_source(&mut self, id: &str, tx: &mut Tx) {
+        crate::fork::origin::open(self, id, tx);
     }
     fn for_each_tracked_session(&self, f: impl FnMut(&str)) {
         state::for_each_tracked_session(self, f);

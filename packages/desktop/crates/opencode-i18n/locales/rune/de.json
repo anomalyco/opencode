@@ -1,4 +1,8 @@
 {
+  "rune.session.continuedFrom": "Fortgesetzt aus {{title}}",
+  "rune.session.retrySource": "Ursprüngliche Unterhaltung erneut laden",
+  "rune.session.sideQuestionSource": "Nebenfrage: {{title}}",
+  "rune.session.sideQuestionUnavailable": "Die ursprüngliche Nebenfrage konnte nicht geöffnet werden",
   "command.tab.closeSession": "Sitzungs-Tab schließen",
   "rune.a11y.diff.added": "Hinzugefügt, Zeile {{line}}: {{code}}",
   "rune.a11y.diff.line": "Zeile {{line}}: {{code}}",
