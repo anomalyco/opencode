@@ -6,6 +6,9 @@
 //! ancestor clips), handles `virtual_rows` build ordering via a one-shot follow-up redraw, and
 //! recovers from overlay memo misses by rebuilding only the owning surface.
 
+// `deny` instead of `forbid`: `split` uses `#[rune::split]` which expands `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
+
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -19,6 +22,8 @@ use session_view::palette::Elevate as _;
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::cx;
+
+mod split;
 
 /// Kernel slot holding this window's rich plugin tooltip runtime state.
 pub(crate) static TOOLTIP: opencode_kernel::Slot<TooltipRuntime> = opencode_kernel::Slot::new();
@@ -319,6 +324,10 @@ fn parse_align(s: Option<&str>) -> Align {
 /// `ui.tooltip(props, { trigger, content })`: renders `trigger` and shows rich `UiNode`
 /// `content` anchored to it in the `PLUGIN_TOP` overlay while hovered or while `open` is true.
 pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
+    split::node(a)
+}
+
+fn node_impl(a: &mut NodeArgs) -> Result<El, String> {
     // Read both primary and alias props unconditionally so unread aliases never leak to Rune's built-in `help` pass.
     let side_prop = a.string("side");
     let help_side = a.string("helpSide");
@@ -458,6 +467,10 @@ pub(crate) fn on_key(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    split::on_key(app, ev, tx)
+}
+
+fn on_key_body(app: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != rune::Key::Escape || matches!(app.kernel.slots.untracked(&TOOLTIP).state, TooltipState::Closed) {
         return false;
     }
@@ -475,6 +488,10 @@ pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &rune::KeyEvent, tx
 
 /// Clears any tooltip owned by plugin `id` when that plugin stops or swaps VMs.
 pub(crate) fn clear_plugin(app: &mut App, id: &str) {
+    split::clear_plugin(app, id);
+}
+
+fn clear_plugin_impl(app: &mut App, id: &str) {
     if !app.kernel.slots.untracked(&TOOLTIP).dismissed_forced.borrow().is_empty() {
         let prefix = format!("plugin-tip-{id}-");
         app.kernel
@@ -501,6 +518,10 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub(in crate::plugin_host) fn poll_impl(app: &mut App, tx: &mut Tx) -> bool {
+    split::poll(app, tx)
+}
+
+fn poll_body(app: &mut App, tx: &mut Tx) -> bool {
     let route_ver = Tracked::version(&app.route);
     let (has_deferred, needs_redraw, route_changed) = {
         let rt = app.kernel.slots.untracked(&TOOLTIP);
@@ -552,6 +573,10 @@ pub(in crate::plugin_host) fn poll_impl(app: &mut App, tx: &mut Tx) -> bool {
 /// does not subscribe unrelated enclosing `region_with` scopes to the global `TOOLTIP` slot.
 /// Callers inside `region_with` must pass `slot_version_any` (or `hash_dep_scoped`) in region inputs.
 pub(crate) fn dep_version(app: &App, key: &str) -> u64 {
+    split::dep_version(app, key)
+}
+
+fn dep_version_impl(app: &App, key: &str) -> u64 {
     let rt = app.kernel.slots.untracked(&TOOLTIP);
     if rt.state.key() == Some(key) { rt.state.generation() } else { 0 }
 }
@@ -566,6 +591,10 @@ pub(crate) fn slot_version(app: &App, surface_prefix: &str) -> u64 {
 /// Scoped tooltip version across any matching surface prefix, reading `TOOLTIP` untracked so
 /// unrelated `region_with` callers do not take a blanket `Tracked` dependency on every tooltip.
 pub(crate) fn slot_version_any(app: &App, prefixes: &[&str]) -> u64 {
+    split::slot_version_any(app, prefixes)
+}
+
+fn slot_version_any_impl(app: &App, prefixes: &[&str]) -> u64 {
     let rt = app.kernel.slots.untracked(&TOOLTIP);
     if rt.state.surface().is_some_and(|s| prefixes.iter().any(|p| s.starts_with(p))) {
         rt.state.generation()
@@ -580,6 +609,10 @@ pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
 }
 
 pub(in crate::plugin_host) fn overlay_impl(app: &App, p: &Pal) -> Vec<El> {
+    split::overlay(app, p)
+}
+
+fn overlay_body(app: &App, p: &Pal) -> Vec<El> {
     let rt = app.kernel.slots.get(&TOOLTIP);
     let Some(desired_key) = rt.state.key() else {
         if rt.deferred.borrow().is_empty() {
