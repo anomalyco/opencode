@@ -8,8 +8,10 @@
 //! drives `HookSplitSpec::poll` directly, lazily attaching its coalesced `App::deliverer()` waker
 //! via `ensure_waker` with no scheduled poll system or `setup` hook. Because `HookSplitDriver`'s
 //! inner `SplitSlot` is private, `drive_poll` gates `HookSplitSpec::poll` on a live pending drag
-//! so cancelled drags never trigger automatic retry fetches or failure toasts; the next
-//! `Phase::Down` resumes polling (completing immediately if an in-flight load already resolved).
+//! so cancelled drags never trigger automatic retry fetches or failure toasts, and resets an
+//! active `DRIVER` back to `HookSplitDriver::default()` (preserving `Failed` / `stale` state) so
+//! a later `Phase::Down` gets a fresh 15 s `SplitSlot` deadline without hitting a stale timeout
+//! (while Rune's `SplitLoader` deduplicates already-completed or in-flight chunk fetches).
 //! On native desktop and unsplit `wasm32`, every entrypoint dispatches synchronously.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
@@ -132,34 +134,47 @@ mod imp {
     fn take_pending(s: &mut App) -> Option<PendingDrag> { s.kernel.slots.try_get_mut_untracked(&PENDING).and_then(Option::take) }
     fn has_request() -> bool { matches!(STATE.get(), BridgeState::Requested { .. }) }
 
-    fn rollback_requested() {
-        if let BridgeState::Requested { retry } = STATE.get() {
-            STATE.set(if retry { BridgeState::Failed { stale: false } } else { BridgeState::Idle });
+    fn reset_active_load(s: &mut App) {
+        match STATE.get() {
+            BridgeState::Requested { retry: true } => STATE.set(BridgeState::Failed { stale: false }),
+            BridgeState::Requested { retry: false } | BridgeState::Loading => {
+                if let Some(driver) = s.kernel.slots.try_get_mut_untracked(&DRIVER) {
+                    *driver = HookSplitDriver::default();
+                }
+                STATE.set(BridgeState::Idle);
+            }
+            BridgeState::Idle | BridgeState::Failed { .. } | BridgeState::Ready => {}
         }
     }
 
     fn cancel_pending(s: &mut App, tx: &mut Tx) -> bool {
         let cleared = take_pending(s).is_some();
-        rollback_requested();
-        if cleared { tx.cancel_wake(WAKE_KEY); }
+        if cleared {
+            reset_active_load(s);
+            tx.cancel_wake(WAKE_KEY);
+        }
         cleared
     }
 
     fn has_live_pending(s: &mut App) -> bool {
         let Some(pending) = s.kernel.slots.try_untracked(&PENDING).and_then(Option::as_ref) else {
-            rollback_requested();
+            reset_active_load(s);
             return false;
         };
         if engine::ready(s).is_some() && Tracked::untracked(&s.plugins).find(pending.item.plugin.as_ref()).is_some() {
             return true;
         }
         drop(take_pending(s));
-        rollback_requested();
+        reset_active_load(s);
         false
     }
 
     fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
-        if MODULE.get().is_some() || !has_live_pending(s) {
+        if MODULE.get().is_some() {
+            tx.live_only();
+            return false;
+        }
+        if !has_live_pending(s) {
             tx.cancel_wake(WAKE_KEY);
             tx.live_only();
             return false;
@@ -232,7 +247,7 @@ mod imp {
             if same { *slot = None; }
             same
         });
-        if matched { rollback_requested(); }
+        if matched { reset_active_load(app); }
     }
 }
 
