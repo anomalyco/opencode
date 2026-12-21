@@ -354,7 +354,9 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) && crate::scope::picking(host) {
-        run_active(host, tx);
+        if !ev.mods.shift {
+            run_active(host, tx);
+        }
         return true;
     }
     if crate::tabs::key(host, ev, tx) {
