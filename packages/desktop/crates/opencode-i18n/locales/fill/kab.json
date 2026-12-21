@@ -2855,5 +2855,6 @@
   "workspace.status.checking": "Anadi ɣef yisenfal ur nettwasdukel ara…",
   "workspace.status.dirty": "Isenfal ur nettwasdukel ara ad ṛuḥen.",
   "workspace.status.error": "D awezɣi asenqed n waddad n Git.",
-  "workspace.status.unchecked": "Ulac akaram n usenfaṛ, ihi git ur yezmir ara ad isenqed ma llan yisenfal deg worktree-a. Ayen akk yellan deg-s ad yettwasfeḍ."
+  "workspace.status.unchecked": "Ulac akaram n usenfaṛ, ihi git ur yezmir ara ad isenqed ma llan yisenfal deg worktree-a. Ayen akk yellan deg-s ad yettwasfeḍ.",
+  "navigation.layout.item.worktree": "Worktree"
 }

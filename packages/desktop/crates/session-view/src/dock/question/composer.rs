@@ -250,7 +250,8 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
     let markdown_el = prompt_has_markdown(minimized, text_of).then(|| {
         let scope = format!("q-{}-md-{tab}", f.id);
         let width = composer_fold::prompt_width(f.fields.len(), minimized);
-        readable(p, col().key("q-text").w_full().child(s.markdown_view(p, &scope, width, text_of)))
+        // `finish_markdown_el` clears `selection_group` for timeline callers; `q-text` sits in the dock outside `timeline/chrome.rs`'s group.
+        readable(p, col().key("q-text").w_full().selection_group(true).child(s.markdown_view(p, &scope, width, text_of)))
     });
     let checked = (!minimized).then(|| s.dock().state.for_form(&f.id).and_then(|a| a.checked)).flatten();
     let prob = (checked == Some(tab)).then(|| s.problem(f, tab)).flatten();
