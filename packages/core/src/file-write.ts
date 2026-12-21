@@ -3,7 +3,7 @@ export * as FileWrite from "./file-write.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Bom } from "@opencode/util/bom"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { Environment } from "./environment/index.js"
 import { FileAccess } from "./file-access.js"
 import { FileMutation } from "./file-mutation.js"
@@ -21,6 +21,11 @@ export interface Written extends FileMutation.TextWriteResult {
   /** The file text after a formatter ran on it. */
   readonly formatted?: string
 }
+
+/** The file changed on disk while its write waited for approval, so the approved change no longer applies. */
+export class ChangedError extends Schema.TaggedError<ChangedError>()("FileWrite.ChangedError", {
+  resource: Schema.String,
+}) {}
 
 export interface Interface {
   /** Resolve a file to write and obtain external-directory approval. */
@@ -45,7 +50,12 @@ export interface Interface {
     context: FileAccess.Invocation,
   ) => Effect.Effect<
     Written,
-    Environment.NotFound | Environment.WrongKind | Environment.Failed | Permission.Error | SessionErrors.NotFoundError
+    | Environment.NotFound
+    | Environment.WrongKind
+    | Environment.Failed
+    | Permission.Error
+    | SessionErrors.NotFoundError
+    | ChangedError
   >
 }
 
@@ -97,6 +107,10 @@ const layer = Layer.effect(
           context,
           fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
         )
+        // The lock only serializes OpenCode's own writes; an editor or shell may change the file during approval.
+        const latest = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
+        if (latest?.text !== current?.text || latest?.bom !== current?.bom)
+          return yield* new ChangedError({ resource: resolved.resource })
         return yield* commit(resolved, input.content)
       }).pipe(fileMutation.withLock([resolved]))
     })
