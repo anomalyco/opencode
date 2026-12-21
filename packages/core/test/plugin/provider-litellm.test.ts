@@ -1061,4 +1061,63 @@ describe("LiteLLMPlugin", () => {
       }),
     ),
   )
+
+  it.effect("keeps declared efforts and partial metadata ahead of models.dev", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.info = {
+          data: [
+            {
+              model_name: "declared-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: {
+                mode: "chat",
+                supports_reasoning: true,
+                reasoning_effort_levels: ["off", "low"],
+                default_reasoning_effort: "off",
+              },
+            },
+            {
+              model_name: "partial-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", supports_reasoning: true },
+            },
+            {
+              model_name: "partial-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", supports_reasoning: true, reasoning_effort_levels: ["low", "high"] },
+            },
+            {
+              model_name: "default-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", default_reasoning_effort: "high" },
+            },
+            {
+              model_name: "rejected-default-gpt",
+              litellm_params: { model: "openai/gpt-6-astra" },
+              model_info: { mode: "chat", default_reasoning_effort: "medium" },
+            },
+          ],
+        }
+        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-key" } } })
+        yield* catalog()
+        yield* install()
+
+        // LiteLLM's declared levels win over the low/high efforts models.dev knows for this model.
+        expect(yield* discoveredModel("declared-gpt")).toMatchObject({
+          variants: [{ id: "off" }, { id: "low" }],
+          settings: { reasoningEffort: "off" },
+        })
+        // Partial metadata suppresses models.dev's efforts too, leaving no variants.
+        expect((yield* discoveredModel("partial-gpt"))?.variants).toEqual([])
+        // A default without declared levels applies only to an effort models.dev offers.
+        expect(yield* discoveredModel("default-gpt")).toMatchObject({
+          variants: [{ id: "low" }, { id: "high" }],
+          settings: { reasoningEffort: "high" },
+        })
+        expect((yield* discoveredModel("rejected-default-gpt"))?.settings?.reasoningEffort).toBeUndefined()
+      }),
+    ),
+  )
 })

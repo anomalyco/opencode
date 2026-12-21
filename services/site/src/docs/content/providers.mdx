@@ -1065,16 +1065,18 @@ that may not read model info falls back to `/v1/models`, which gives limits but 
 `models` keep their own. Without a cache price, cached tokens are priced as input. The list refreshes every 10 minutes and
 when the key or config changes, and the last list stays during an outage.
 
-Reasoning efforts come from the model's metadata. OpenCode offers exactly the `reasoning_effort_levels` the model's
-deployments declare, in that order, so a proxy advertising `off`, `low`, `high`, `xhigh` gets those four rather than a
-generic `low`, `medium` and `high`.
+Reasoning efforts come from the model's metadata. When the model's deployments declare `reasoning_effort_levels`,
+OpenCode offers exactly those, in order, and they win over models.dev, so a proxy advertising `off`, `low`, `high`,
+`xhigh` gets those four rather than a generic `low`, `medium` and `high`.
 
 - When the deployments of one model name disagree, only the levels all of them declare are offered. If only some
-  deployments declare levels, the model offers no effort variants at all, not the generic low, medium and high.
-- An empty list offers no effort variants. No metadata at all keeps the generic low, medium and high.
+  deployments declare levels, the model offers no effort variants at all, neither models.dev's nor the generic low,
+  medium and high.
+- An empty list offers no effort variants either. Without declared levels, models.dev's efforts apply when it knows
+  the model, and otherwise the generic low, medium and high remain.
 - The model takes `default_reasoning_effort` as its default effort only when every deployment names the same effort
-  among the offered ones, the generic ladder included. The per-deployment `reasoning_effort` in `litellm_params` is
-  not part of this endpoint's answer.
+  among the offered variants, models.dev's and the generic ladder included. The per-deployment `reasoning_effort` in
+  `litellm_params` is not part of this endpoint's answer.
 - A selected variant, or `settings.reasoningEffort` under the model in config, overrides that default.
 - The separate `reasoning_modes` metadata is a different dimension and never becomes an effort choice.
 
