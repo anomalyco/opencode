@@ -587,22 +587,3 @@ test("reads models.dev v2 reasoning as variant support", () => {
     Variant.supports({ supported: true, toggle: true, effort: ["default", "low"], budget: { min: 1024, max: 8000 } }),
   ).toEqual([{ type: "toggle" }, { type: "effort", values: ["low"] }, { type: "budget_tokens", min: 1024, max: 8000 }])
 })
-
-test("omits disabled thinking variants for always-thinking Claude 5.5+ models", () => {
-  const supports = [{ type: "toggle" as const }, { type: "effort" as const, values: ["none", "low", "high"] }]
-  for (const [pkg, id] of [
-    ["@opencode/ai/providers/anthropic", "claude-opus-5-6"],
-    ["@opencode/ai/providers/anthropic", "claude-sonnet-5-6"],
-    ["@opencode/ai/providers/anthropic", "claude-opus-5-5"],
-    ["@opencode/ai/providers/anthropic", "claude-sonnet-5-5"],
-    ["@opencode/ai/providers/amazon-bedrock", "global.anthropic.claude-opus-5-6"],
-    ["@opencode/ai/providers/amazon-bedrock", "global.anthropic.claude-sonnet-5-6"],
-    [Provider.aisdk("gitlab-ai-provider"), "duo-chat-sonnet-5-6"],
-  ] as const) {
-    const ids = resolve(model(pkg, id), supports).map((item) => item.id)
-    expect(ids).not.toContain("none")
-  }
-  for (const id of ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5"]) {
-    expect(resolve(model("@opencode/ai/providers/anthropic", id), supports).map((item) => item.id)).toContain("none")
-  }
-})

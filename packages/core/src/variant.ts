@@ -94,11 +94,7 @@ function claudeInfo(model: Model.Info) {
     major,
     minor,
     manual: (major === 3 && minor === 7) || (major === 4 && minor < 6),
-    always:
-      family === "fable" ||
-      family === "mythos" ||
-      id.toLowerCase().includes("mythos-preview") ||
-      ((family === "opus" || family === "sonnet") && (major > 5 || (major === 5 && minor >= 5))),
+    always: family === "fable" || family === "mythos" || id.toLowerCase().includes("mythos-preview"),
   }
 }
 
@@ -444,25 +440,20 @@ const openrouter: Protocol = (model, support) => {
 const bedrockConverse: Protocol = (model, support) => {
   const id = modelID(model)
   const claude = id.includes("anthropic")
-  const always = claude && claudeInfo(model).always
   const fields = (fields: Record<string, unknown>): Overlay => ({ body: { additionalModelRequestFields: fields } })
   switch (support.type) {
     case "effort":
-      return efforts(
-        (support.values ?? EFFORTS).filter((effort) => !always || effort !== "none"),
-        (effort) => {
-          if (claude)
-            return fields({
-              ...(claudeInfo(model).manual ? {} : { thinking: ADAPTIVE_THINKING }),
-              output_config: { effort },
-            })
-          if (id.includes("openai.gpt-oss")) return fields({ reasoning_effort: effort })
-          if (id.includes("openai.") || id.includes("xai.")) return fields({ reasoning: { effort } })
-          return fields({ reasoningConfig: { type: "enabled", maxReasoningEffort: effort } })
-        },
-      )
+      return efforts(support.values ?? EFFORTS, (effort) => {
+        if (claude)
+          return fields({
+            ...(claudeInfo(model).manual ? {} : { thinking: ADAPTIVE_THINKING }),
+            output_config: { effort },
+          })
+        if (id.includes("openai.gpt-oss")) return fields({ reasoning_effort: effort })
+        if (id.includes("openai.") || id.includes("xai.")) return fields({ reasoning: { effort } })
+        return fields({ reasoningConfig: { type: "enabled", maxReasoningEffort: effort } })
+      })
     case "toggle":
-      if (always) return []
       return claude
         ? toggle(fields({ thinking: { type: "disabled" } }), fields({ thinking: ADAPTIVE_THINKING }))
         : toggle(fields({ reasoningConfig: { type: "disabled" } }), fields({ reasoningConfig: { type: "enabled" } }))
@@ -519,25 +510,21 @@ const vercelChat: Protocol = (model, support) => {
 
 const sapAICore: Protocol = (model, support) => {
   const id = modelID(model)
-  const always = id.includes("anthropic") && claudeInfo(model).always
   const sap = (modelParams: Record<string, unknown>): Overlay => ({ settings: { modelParams } })
   switch (support.type) {
     case "effort":
-      return efforts(
-        (support.values ?? EFFORTS).filter((effort) => !always || effort !== "none"),
-        (effort) => {
-          if (id.includes("anthropic"))
-            return sap({
-              additionalModelRequestFields: {
-                ...(claudeInfo(model).manual ? {} : { thinking: ADAPTIVE_THINKING }),
-                output_config: { effort },
-              },
-            })
-          if (id.includes("gemini")) return sap({ thinkingConfig: { includeThoughts: true, thinkingLevel: effort } })
-          if (id.includes("amazon--nova")) return sap({ additionalModelRequestFields: { output_config: { effort } } })
-          return sap({ reasoning_effort: effort })
-        },
-      )
+      return efforts(support.values ?? EFFORTS, (effort) => {
+        if (id.includes("anthropic"))
+          return sap({
+            additionalModelRequestFields: {
+              ...(claudeInfo(model).manual ? {} : { thinking: ADAPTIVE_THINKING }),
+              output_config: { effort },
+            },
+          })
+        if (id.includes("gemini")) return sap({ thinkingConfig: { includeThoughts: true, thinkingLevel: effort } })
+        if (id.includes("amazon--nova")) return sap({ additionalModelRequestFields: { output_config: { effort } } })
+        return sap({ reasoning_effort: effort })
+      })
     case "toggle":
       if (id.includes("gemini"))
         return toggle(
@@ -551,7 +538,6 @@ const sapAICore: Protocol = (model, support) => {
           sap({ additionalModelRequestFields: { thinking: { type: "disabled" } } }),
           sap({ additionalModelRequestFields: { thinking: { type: "enabled" } } }),
         )
-      if (always) return []
       if (id.includes("anthropic"))
         return toggle(
           sap({ additionalModelRequestFields: { thinking: { type: "disabled" } } }),
@@ -586,9 +572,8 @@ const gitlabAnthropic: Protocol = (model, support) => {
     case "effort": {
       if (info.manual) return gitlabAnthropic(model, { type: "budget_tokens", min: 1024 })
       const defaults = info.major === 4 && info.minor === 6 ? [...EFFORTS, "max"] : [...EFFORTS, "xhigh", "max"]
-      return efforts(
-        (support.values ?? defaults).filter((effort) => !info.always || effort !== "none"),
-        (effort) => (effort === "none" ? thinking("disabled") : adaptive(effort)),
+      return efforts(support.values ?? defaults, (effort) =>
+        effort === "none" ? thinking("disabled") : adaptive(effort),
       )
     }
     case "toggle": {
