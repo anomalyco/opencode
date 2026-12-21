@@ -13,31 +13,188 @@ pub struct Link {
     pub code: String,
 }
 
-/// Reads a connect link, or None when `value` isn't one. The server is the link's origin.
+/// Reads a direct connect link, or None when `value` isn't one. The server is the link's origin.
+/// Only a single `http(s)://<host>[:port]/auth/connect/<code>` link is accepted: JSON payloads,
+/// pair pages, deep links, queries, fragments and trailing slashes are rejected.
 #[cfg(opencode_client_core)]
 pub fn parse(value: &str) -> Option<Link> {
-    let parsed = opencode_client_core::server::pairing::parse_pairing_link(value).ok()?;
+    let parsed = opencode_client_core::server::pairing::parse_direct_connect_url(value).ok()?;
     Some(Link { server: parsed.urls.into_iter().next()?, code: parsed.code })
 }
 
-/// Reads a connect link, or None when `value` isn't one. The server is the link's origin.
+/// Reads a direct connect link, or None when `value` isn't one. The server is the link's origin.
+/// Only a single `http(s)://<host>[:port]/auth/connect/<code>` link is accepted: JSON payloads,
+/// pair pages, deep links, queries, fragments and trailing slashes are rejected.
 #[cfg(not(opencode_client_core))]
 pub fn parse(value: &str) -> Option<Link> {
+    parse_direct(value)
+}
+
+#[cfg(not(opencode_client_core))]
+fn parse_direct(value: &str) -> Option<Link> {
     let value = value.trim();
-    let (scheme, rest) = value.split_once("://")?;
-    if scheme != "http" && scheme != "https" {
+    if value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || value.contains('?')
+        || value.contains('#')
+    {
         return None;
     }
-    let rest = rest.split(['?', '#']).next().unwrap_or("");
-    let (host, path) = rest.split_once('/')?;
-    if host.is_empty() || host.contains('@') {
+    let (raw_scheme, rest) = value.split_once("://")?;
+    let scheme = if raw_scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else if raw_scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else {
+        return None;
+    };
+    let (authority, path) = rest.split_once('/')?;
+    let encoded = path.strip_prefix("auth/connect/")?;
+    if encoded.is_empty() || encoded.contains('/') {
         return None;
     }
-    let code = path.strip_prefix("auth/connect/")?.trim_end_matches('/');
-    if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    let code = percent_decode(encoded)?;
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
         return None;
     }
-    Some(Link { server: format!("{scheme}://{host}"), code: code.to_owned() })
+    Some(Link { server: canonical_origin(scheme, authority)?, code })
+}
+
+#[cfg(not(opencode_client_core))]
+fn canonical_origin(scheme: &str, authority: &str) -> Option<String> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port, ipv6) = if let Some(rest) = authority.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let raw = &rest[..close];
+        let addr: std::net::Ipv6Addr = raw.split('%').next()?.parse().ok()?;
+        let port = match &rest[close + 1..] {
+            "" => None,
+            after => Some(parse_port(after.strip_prefix(':')?)?),
+        };
+        (addr.to_string(), port, true)
+    } else {
+        let (raw_host, port) = match authority.find(':') {
+            Some(idx) => {
+                let after = &authority[idx + 1..];
+                if after.contains(':') {
+                    return None;
+                }
+                (&authority[..idx], Some(parse_port(after)?))
+            }
+            None => (authority, None),
+        };
+        let host = if let Some(octets) = parse_ipv4_strict(raw_host) {
+            format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3])
+        } else {
+            if looks_like_numeric_ipv4(raw_host) {
+                return None;
+            }
+            validate_domain(raw_host)?
+        };
+        (host, port, false)
+    };
+    let port = match port {
+        Some(80) if scheme == "http" => None,
+        Some(443) if scheme == "https" => None,
+        other => other,
+    };
+    Some(match (ipv6, port) {
+        (true, Some(port)) => format!("{scheme}://[{host}]:{port}"),
+        (true, None) => format!("{scheme}://[{host}]"),
+        (false, Some(port)) => format!("{scheme}://{host}:{port}"),
+        (false, None) => format!("{scheme}://{host}"),
+    })
+}
+
+#[cfg(not(opencode_client_core))]
+fn parse_port(raw: &str) -> Option<u16> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = raw.parse().ok()?;
+    (port != 0).then_some(port)
+}
+
+#[cfg(not(opencode_client_core))]
+fn parse_ipv4_strict(input: &str) -> Option<[u8; 4]> {
+    let mut octets = [0u8; 4];
+    let mut count = 0usize;
+    for part in input.split('.') {
+        if count >= 4 || part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if part.len() > 1 && part.starts_with('0') {
+            return None;
+        }
+        let value: u16 = part.parse().ok()?;
+        if value > 255 {
+            return None;
+        }
+        octets[count] = value as u8;
+        count += 1;
+    }
+    (count == 4).then_some(octets)
+}
+
+#[cfg(not(opencode_client_core))]
+fn looks_like_numeric_ipv4(host: &str) -> bool {
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    let last = trimmed.rsplit('.').next().unwrap_or("");
+    !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[cfg(not(opencode_client_core))]
+fn validate_domain(input: &str) -> Option<String> {
+    let stripped = input.strip_suffix('.').unwrap_or(input);
+    if stripped.is_empty() || stripped.len() > 253 {
+        return None;
+    }
+    for label in stripped.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        let bytes = label.as_bytes();
+        if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+            return None;
+        }
+        if !bytes.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+    }
+    Some(stripped.to_ascii_lowercase())
+}
+
+#[cfg(not(opencode_client_core))]
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(not(opencode_client_core))]
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Maximum response body accepted from `/auth/connect/<code>`.
@@ -94,4 +251,3 @@ pub async fn redeem(link: &Link) -> Result<String, String> {
 fn failed(message: std::fmt::Arguments<'_>) -> String {
     std::fmt::format(message)
 }
-

@@ -7,6 +7,7 @@
 # Usage:
 #   scripts/with-client-core.sh <cargo args...>
 #   OPENCODE_CLIENT_CORE_DIR=/path/to/client-core-rs scripts/with-client-core.sh check -p opencode-runtime
+#   OPENCODE_CLIENT_CORE_ALLOW_DIRTY=1 scripts/with-client-core.sh ...  # opt into local core edits
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -56,7 +57,12 @@ if [ "$HEAD_REV" != "$REV" ]; then
   exit 1
 fi
 if [ -n "$(git -C "$CORE_DIR" status --porcelain 2>/dev/null || true)" ]; then
-  echo "with-client-core: note: $CORE_DIR has local changes on pinned rev $REV" >&2
+  if [ "${OPENCODE_CLIENT_CORE_ALLOW_DIRTY:-}" = "1" ]; then
+    echo "with-client-core: note: $CORE_DIR has local changes on pinned rev $REV (allowed by OPENCODE_CLIENT_CORE_ALLOW_DIRTY=1)" >&2
+  else
+    echo "with-client-core: $CORE_DIR has local changes on pinned rev $REV; commit them, update scripts/client-core.rev, or set OPENCODE_CLIENT_CORE_ALLOW_DIRTY=1" >&2
+    exit 1
+  fi
 fi
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/opencode-client-core.XXXXXX")"

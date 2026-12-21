@@ -10,7 +10,6 @@ pub use opencode_kit::servers::key::normalize_server_url as normalize;
 /// The parts of an `http(s)` URL this form looks at, borrowed from the input.
 #[cfg(not(opencode_client_core))]
 struct Parsed<'a> {
-    scheme: &'static str,
     /// `host[:port]`, as written.
     authority: &'a str,
     host: &'a str,
@@ -35,20 +34,15 @@ fn parse(value: &str) -> Option<Parsed<'_>> {
         return None;
     }
     let (raw_scheme, rest) = value.split_once("://")?;
-    let scheme = if raw_scheme.eq_ignore_ascii_case("http") {
-        "http"
-    } else if raw_scheme.eq_ignore_ascii_case("https") {
-        "https"
-    } else {
+    if !raw_scheme.eq_ignore_ascii_case("http") && !raw_scheme.eq_ignore_ascii_case("https") {
         return None;
-    };
+    }
     let uri: http::Uri = value.parse().ok()?;
     let authority_uri = uri.authority()?;
     let (authority, path_and_query) = rest.split_at_checked(authority_uri.as_str().len())?;
     let raw_path = path_and_query.split_once('?').map_or(path_and_query, |(p, _)| p);
     let path = if raw_path.is_empty() { "/" } else { raw_path };
     Some(Parsed {
-        scheme,
         authority,
         host: authority_host(authority),
         port: authority_uri.port_u16(),
@@ -175,14 +169,8 @@ pub fn pairing_link(value: &str) -> Option<Link> {
         };
         return Some(Link { urls, code: code.to_owned(), name });
     }
-    let without_fragment = trimmed.split_once('#').map_or(trimmed, |(base, _)| base);
-    let url = parse(without_fragment)?;
-    let code = url.path.strip_prefix("/auth/connect/")?.trim_end_matches('/');
-    if code.contains('/') || url.authority.contains('@') || !valid_code(code) {
-        return None;
-    }
-    let address = [url.scheme, "://", url.authority].concat();
-    Some(Link { urls: vec![address], code: code.to_owned(), name: None })
+    let direct = opencode_kit::pairing::parse(trimmed)?;
+    Some(Link { urls: vec![direct.server], code: direct.code, name: None })
 }
 
 /// `legacyPairingLink`: servers before one-time links paired with `/connect#<credentials>` or

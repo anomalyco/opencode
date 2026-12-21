@@ -10,7 +10,7 @@
 use opencode_kit::model::{
     Assistant, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, Notice, NoticeKind,
     Retry, StepError, capitalize, decode_go_refusal, effort_label, has_raw_go_action,
-    is_default_effort, parse_iso_ms,
+    is_default_effort, parse_iso_ms, unwrap_error_message,
 };
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
 
@@ -127,30 +127,7 @@ pub fn limit_copy(kind: Limit, at: Option<i64>, now: i64) -> (String, Option<&'s
 
 /// Desktop's `unwrapErrorMessage`: a provider's JSON error envelope as `type: message`.
 pub fn unwrap_error(message: &str) -> String {
-    let text = message.strip_prefix("Error:").unwrap_or(message).trim();
-    let read = |v: &str| -> Option<serde_json::Value> {
-        let first: serde_json::Value = serde_json::from_str(v).ok()?;
-        match first.as_str() {
-            Some(inner) => serde_json::from_str(inner.trim()).ok(),
-            None => Some(first),
-        }
-    };
-    let json = read(text).or_else(|| {
-        let (a, b) = (text.find('{')?, text.rfind('}')?);
-        (b > a).then(|| read(&text[a..=b])).flatten()
-    });
-    let Some(env) = json.filter(|j| j.is_object()) else { return message.to_owned() };
-    let e = &env["error"];
-    let field = |k: &str| e[k].as_str().filter(|x| !x.is_empty());
-    match (field("type"), field("message")) {
-        (Some(t), Some(m)) => format!("{t}: {m}"),
-        (None, Some(m)) => m.to_owned(),
-        (Some(t), None) => t.to_owned(),
-        _ => field("code")
-            .or_else(|| env["message"].as_str())
-            .or_else(|| e.as_str())
-            .map_or_else(|| message.to_owned(), str::to_owned),
-    }
+    unwrap_error_message(message)
 }
 
 /// A message with what's before its first colon in bold, as `SessionErrorMessage` sets it.
