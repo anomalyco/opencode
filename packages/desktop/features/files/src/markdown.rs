@@ -16,6 +16,7 @@ mod tables;
 mod virtualize;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -27,7 +28,6 @@ use opencode_ui::style::markdown_style;
 use opencode_ui::widgets::zoomable;
 use rune::{Direction, El, Icon, Tx, el};
 use rune_kit::Markdown;
-use rustc_hash::FxHashSet;
 use serde_json::Value;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -500,7 +500,7 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)>,
     block_keys: Vec<(usize, String)>,
     inherited_dir: Option<Direction>,
@@ -556,7 +556,7 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     src: &str,
     opts: MdSliceOpts<(Vec<Range<usize>>, rune_kit::Highlight)>,
 ) -> El {

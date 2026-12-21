@@ -6,14 +6,14 @@
 mod store;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use rune::{El, ScrollAnchor, Tracked, Tx};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::index::fences::FenceSyntaxCache;
 use super::index::{HeadingEntry, VirtualDoc};
@@ -508,7 +508,7 @@ impl HeightTable {
     }
 }
 
-pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
+pub(super) type FoundCache = RefCell<Option<(u64, Rc<HashSet<String>>)>>;
 
 /// Handle returned to `rendered(...)` for an eager (small or fallback) document.
 #[derive(Clone)]
@@ -541,9 +541,9 @@ impl VirtualSlot {
     pub(super) fn resolve_found(
         &self,
         paths: Option<&crate::code_paths::CodePaths>,
-    ) -> Rc<FxHashSet<String>> {
+    ) -> Rc<HashSet<String>> {
         let Some(cp) = paths else {
-            return Rc::new(FxHashSet::default());
+            return Rc::new(HashSet::new());
         };
         let cached = self
             .found
@@ -553,7 +553,7 @@ impl VirtualSlot {
         if let Some(existing) = cached {
             return existing;
         }
-        let built: Rc<FxHashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
+        let built: Rc<HashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
         *self.found.borrow_mut() = Some((cp.rev, Rc::clone(&built)));
         built
     }

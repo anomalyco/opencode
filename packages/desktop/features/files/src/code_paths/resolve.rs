@@ -2,10 +2,10 @@
 //! or directory, or a machine's file.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use opencode_kit::async_task::BoxFuture;
 use opencode_kit::client::Server;
-use rustc_hash::FxHashSet;
 
 use super::syntax::{file_link, is_absolute_link, path_line_suffix, strip_parent_prefix};
 use super::{Link, ReplyMatch, classify};
@@ -28,12 +28,12 @@ pub(super) enum ResolveOutcome {
 /// the session's workspace, seeded from [`super::replies::Replies`]'s cached misses.
 #[derive(Default)]
 pub(super) struct MissingParents {
-    known: FxHashSet<String>,
+    known: HashSet<String>,
     added: Vec<String>,
 }
 
 impl MissingParents {
-    pub(super) fn seeded(known: FxHashSet<String>) -> Self {
+    pub(super) fn seeded(known: HashSet<String>) -> Self {
         Self { known, added: Vec::new() }
     }
 

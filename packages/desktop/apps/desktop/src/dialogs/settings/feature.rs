@@ -18,6 +18,9 @@ use crate::keymap::Bind;
 #[path = "theme_split.rs"]
 mod theme_split;
 #[cfg(target_arch = "wasm32")]
+#[path = "about_split.rs"]
+mod about_split;
+#[cfg(target_arch = "wasm32")]
 #[path = "shortcuts_split.rs"]
 mod shortcuts_split;
 #[cfg(target_arch = "wasm32")]
@@ -47,6 +50,7 @@ impl App {
             {
                 worktrees_split::on_settings_closed(self);
                 shortcuts_split::on_settings_closed(self);
+                about_split::on_settings_closed(self);
             }
         }
     }
@@ -365,7 +369,10 @@ impl Feature<App> for SettingsFeature {
             split::poll_with(s, |m, s| (m.poll_project)(s, tx))
         });
         builder.schedule(stage::REACT_STATUS, "settings.about", |s, now, tx| {
-            split::poll_with(s, |m, s| (m.poll_about)(s, now, tx))
+            let changed = split::poll_with(s, |m, s| (m.poll_about)(s, now, tx));
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let changed = changed | about_split::poll_if_pending(s, tx);
+            changed
         });
         builder.schedule(stage::REACT_STATUS, "settings.theme_picker", |s, now, tx| {
             split::poll_with(s, |m, s| (m.poll_theme_picker)(s, now, tx))
@@ -378,12 +385,15 @@ impl Feature<App> for SettingsFeature {
         {
             #[cfg(not(rune_wasm_split))]
             {
+                builder.add_setup("settings_about.eager", |_, _| about_split::install_eager());
                 builder.add_setup("settings_worktrees.eager", |_, _| worktrees_split::install_eager());
                 builder.add_setup("settings_shortcuts.eager", |_, _| shortcuts_split::install_eager());
             }
             #[cfg(rune_wasm_split)]
             {
                 builder.add_setup("theme_catalog.waker", theme_split::setup_waker);
+                builder.add_setup("settings_about.waker", about_split::setup_waker);
+                builder.add_close("settings_about.close", about_split::on_close);
                 builder.add_setup("settings_worktrees.waker", worktrees_split::setup_waker);
                 builder.add_close("settings_worktrees.close", worktrees_split::on_close);
                 builder.add_setup("settings_shortcuts.waker", shortcuts_split::setup_waker);

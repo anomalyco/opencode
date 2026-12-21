@@ -5,6 +5,7 @@
 //! ordinals `1..=N` = body rows) while caching one compiled [`TablePlan`] per visible table on
 //! [`super::cache::VirtualSlot`].
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
@@ -15,7 +16,7 @@ use opencode_ui::style::{markdown_mark, markdown_style};
 use rune::{Direction, El, el};
 use rune_kit::Markdown;
 use rune_kit::markdown::TablePlan;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::index::{FLAG_HAS_MATH, RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
 use super::configure_markdown_slice;
@@ -333,7 +334,7 @@ fn build_table_plan<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     render_src: String,
     highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)>,
     inherited_dir: Option<Direction>,
@@ -462,7 +463,7 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     layout_stamp: u64,
     vdoc: &VirtualDoc,
     body: &str,

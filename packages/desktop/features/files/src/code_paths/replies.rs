@@ -6,6 +6,7 @@ mod read;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -74,8 +75,8 @@ struct Paths {
     base: String,
     directory: String,
     home: String,
-    entries: FxHashMap<String, Check>,
-    missing_parents: FxHashMap<String, Instant>,
+    entries: HashMap<String, Check>,
+    missing_parents: HashMap<String, Instant>,
     recent_created: Vec<(u64, String)>,
     missing_location_at: Option<Instant>,
     generation: u64,
@@ -94,8 +95,8 @@ impl Paths {
             base: base.into(),
             directory: directory.into(),
             home: home.into(),
-            entries: FxHashMap::default(),
-            missing_parents: FxHashMap::default(),
+            entries: HashMap::new(),
+            missing_parents: HashMap::new(),
             recent_created: Vec::new(),
             missing_location_at: None,
             generation: serial,
