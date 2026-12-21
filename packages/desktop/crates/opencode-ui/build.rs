@@ -554,6 +554,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed={THEMES_SRC}");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(bundle_themes)");
+    println!("cargo::rustc-check-cfg=cfg(rune_wasm_split)");
     println!("cargo::rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     let bundle_themes = env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|v| v == "macos")
         && env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
