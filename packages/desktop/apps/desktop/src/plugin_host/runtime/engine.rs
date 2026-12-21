@@ -29,6 +29,7 @@ use super::lifecycle::{self, start};
 use super::{app_half, memory, poll_state, sources};
 use crate::App;
 use crate::palette::Pal;
+use crate::panels::{ClosedTabInfo, PanelLauncherDesc, PanelSessionCtx, PanelTabDesc, PanelViewCtx};
 use crate::plugin_host::{commands, console, requests, server_sources, services, ui};
 
 /// Type-erased `rune_psychoscript::Compiled` handle so `Plugin` and `AppHalf` drop glue in
@@ -172,6 +173,26 @@ thread_local! {
     static READY_ENGINE: Cell<Option<PsychoscriptEngine>> = const { Cell::new(None) };
 }
 
+pub(crate) type CachedPillLookupFn = fn(
+    &App,
+    &crate::plugin_host::Plugin,
+    &dyn LiveVm,
+    ui::slots::pills::ComposerPillKey<'_>,
+    &mut dyn FnMut() -> Option<JsFn>,
+    &mut dyn FnMut(u64, &ui::slots::CachedPillView),
+);
+
+pub(crate) type CodeBlockFn =
+    fn(&App, &Pal, usize, &str, &JsFn, ui::surfaces::CodeBlockInput<'_>, El) -> Option<El>;
+
+pub(crate) type MarkdownCodeBlockFn = fn(
+    &App,
+    Option<&str>,
+    &Pal,
+    &[ui::surfaces::CodeBlockCandidate],
+    ui::surfaces::CodeBlockInput<'_>,
+) -> Option<El>;
+
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("psychoscript")]`.
 #[derive(Clone, Copy)]
 pub(crate) struct PsychoscriptEngine {
@@ -203,6 +224,24 @@ pub(crate) struct PsychoscriptEngine {
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
     pub(crate) render_opt_lazy:
         fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>,
+    pub(crate) panel_answer: fn(&App, usize, &str, &JsFn, &[Data]) -> Option<Data>,
+    pub(crate) panel_list: fn(&App, &PanelSessionCtx<'_>) -> Vec<PanelTabDesc>,
+    pub(crate) panel_render: fn(&App, &Pal, &PanelViewCtx<'_>) -> El,
+    pub(crate) panel_tab_lead: fn(&App, &Pal, &str, &PanelTabDesc, bool) -> Option<El>,
+    pub(crate) panel_tab_lead_stamp: fn(&App, &Pal, &str, &PanelTabDesc, bool) -> Option<u64>,
+    pub(crate) panel_launchers: fn(&App, &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc>,
+    pub(crate) panel_focused: fn(&mut App, &str, &str, &str, bool),
+    pub(crate) panel_closed: fn(&mut App, &str, &str, &str, &mut Tx),
+    pub(crate) panel_closed_info: fn(&App, &str, &str, &PanelTabDesc) -> ClosedTabInfo,
+    pub(crate) panel_restore: fn(&mut App, &str, &str, &str, Option<&str>, &mut Tx) -> bool,
+    pub(crate) panel_wide: fn(&App, &str) -> bool,
+    pub(crate) panel_narrow_views: fn(&App, &str) -> Vec<(String, opencode_plugin_spec::PanelMobileView)>,
+    pub(crate) live_titlebar_pills: fn(&App, &Pal, bool, bool, &mut Vec<El>),
+    pub(crate) live_composer_pills: fn(&App, &Pal, &str) -> Vec<El>,
+    pub(crate) reconcile_pill_menu: fn(&mut App, &mut Tx) -> bool,
+    pub(crate) with_cached_composer_pill: CachedPillLookupFn,
+    pub(crate) code_block_in: CodeBlockFn,
+    pub(crate) markdown_code_block_in: MarkdownCodeBlockFn,
     pub(crate) window_overlay_slots: fn(&App, &Pal, [f32; 2]) -> Vec<El>,
     pub(crate) popover_view: fn(&App, &Pal) -> Vec<El>,
     pub(crate) dialog_view_in: fn(&App, &Pal, &Cx<App>, opencode_plugin_spec::DialogLayer) -> Vec<El>,
@@ -269,6 +308,24 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         run_mcp_call: commands::run_mcp_call_impl,
         run_server_source: server_sources::run_impl,
         render_opt_lazy: ui::surfaces::render_opt_lazy_impl,
+        panel_answer: ui::panels::answer_impl,
+        panel_list: ui::panels::list_impl,
+        panel_render: ui::panels::render_impl,
+        panel_tab_lead: ui::panels::tab_lead_impl,
+        panel_tab_lead_stamp: ui::panels::tab_lead_stamp_impl,
+        panel_launchers: ui::panels::launchers_impl,
+        panel_focused: ui::panels::focused_impl,
+        panel_closed: ui::panels::closed_impl,
+        panel_closed_info: ui::panels::closed_info_impl,
+        panel_restore: ui::panels::restore_impl,
+        panel_wide: ui::panels::wide_impl,
+        panel_narrow_views: ui::panels::narrow_views_impl,
+        live_titlebar_pills: ui::slots::pills::live_titlebar_pills_impl,
+        live_composer_pills: ui::slots::pills::live_composer_pills_impl,
+        reconcile_pill_menu: ui::slots::pills::reconcile_pill_menu_impl,
+        with_cached_composer_pill: ui::slots::pills::with_cached_composer_pill_impl,
+        code_block_in: ui::surfaces::code_block_impl,
+        markdown_code_block_in: ui::surfaces::markdown_code_block_impl,
         window_overlay_slots: ui::slots::window_overlay_slots_impl,
         popover_view: ui::overlays::popover_view_impl,
         dialog_view_in: ui::overlays::dialog_view_in_impl,
