@@ -680,7 +680,9 @@ cloudflareWorkersAI({ accountId }).decision("@cf/cloudflare/clef")
 cloudflareAIGateway({ accountId }).decision("typesafe/jev")
 ```
 
-OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. Google uses `google-decisions` (`google().decision(...)`).
+OpenAI, Azure OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. On Azure, pass the deployment name to
+`azure({ resourceName }).decision(deploymentName)`. Google and Vertex AI use `google-decisions`, for example
+`googleVertex({ project, location: "global" }).decision("gemini-decision-2")`.
 TypeSafe, OpenCode, OpenRouter, Baseten, DigitalOcean and `openaiCompatible({ baseURL })` use System One (`/systemone`),
 and Cloudflare sends the System One body through `/ai/run`.
 

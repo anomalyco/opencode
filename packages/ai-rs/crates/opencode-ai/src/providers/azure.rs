@@ -1,6 +1,6 @@
 //! Azure OpenAI & Azure AI Foundry provider.
 //!
-//! Port of `packages/ai/src/providers/azure.ts` and `azure/{chat,responses,messages,images,embeddings}.ts`.
+//! Port of `packages/ai/src/providers/azure.ts` and `azure/{chat,responses,messages,images,decisions,embeddings}.ts`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use crate::secret::Secret;
 
 define_provider_handle! {
     /// Typed Azure OpenAI & Azure AI Foundry provider handle serving Responses (default),
-    /// Chat Completions, Foundry Anthropic Messages, images, and embeddings.
+    /// Chat Completions, Foundry Anthropic Messages, images, decisions, and embeddings.
     pub struct Azure;
 }
 impl_provider_language!(Azure);
@@ -40,6 +40,7 @@ impl_provider_named_api!(
     "Build an Azure Foundry Anthropic Messages model."
 );
 impl_provider_image!(Azure);
+impl_provider_decision!(Azure);
 impl_provider_embedding!(Azure);
 
 impl Azure {
@@ -273,6 +274,14 @@ impl AzureBuilder {
                 o.auth = Some(image_auth);
             });
             pb = pb.api(image_api);
+        }
+
+        #[cfg(feature = "decision")]
+        {
+            pb = pb.api(crate::protocols::openai_decisions::api().with(|o| {
+                routing.apply(o);
+                o.auth = Some(azure_header_auth("api-key", self.api_key.clone()));
+            }));
         }
 
         #[cfg(feature = "embedding")]

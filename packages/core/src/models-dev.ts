@@ -235,6 +235,7 @@ const INTERACTIONS_IMAGE_PACKAGES = new Set([
 const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/amazon-bedrock",
   "@opencode/ai/providers/azure/chat",
+  "@opencode/ai/providers/azure/decisions",
   "@opencode/ai/providers/azure/images",
   "@opencode/ai/providers/azure/messages",
   "@opencode/ai/providers/azure/responses",
@@ -243,6 +244,7 @@ const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/cloudflare-workers-ai",
   "@opencode/ai/providers/cloudflare-workers-ai/decisions",
   "@opencode/ai/providers/cloudflare-workers-ai/images",
+  "@opencode/ai/providers/google-vertex/decisions",
   "@opencode/ai/providers/google-vertex/gemini",
   "@opencode/ai/providers/google-vertex/images",
   "@opencode/ai/providers/google-vertex/interactions-images",
