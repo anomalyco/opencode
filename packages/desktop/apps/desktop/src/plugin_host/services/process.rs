@@ -67,8 +67,10 @@ fn resolve_wsl(program: &str) -> Option<String> {
 /// 3. Off-`PATH` MSI Win32-OpenSSH under `%ProgramFiles%\OpenSSH\ssh.exe` (then `%ProgramW6432%`).
 /// 4. First skipped MSYS/Cygwin `ssh.exe` from an absolute `PATH` directory as a last resort.
 ///
-/// Empty and relative `PATH` entries (including `.`, `\dir`, and `C:dir`) are ignored so this
-/// resolver never picks up `ssh.exe` from the working directory or executable directory.
+/// Empty and relative `PATH` entries (including `.`, `\dir`, and `C:dir`) are ignored. When all
+/// four steps miss, an absolute inbox path is returned (never bare `ssh.exe`) so spawning fails
+/// closed instead of letting `CreateProcessW` search the executable directory, working directory,
+/// or relative `PATH`.
 #[cfg(windows)]
 fn resolve_ssh(program: &str) -> Option<String> {
     if !(program.eq_ignore_ascii_case("ssh.exe") || program.eq_ignore_ascii_case("ssh")) {
@@ -91,12 +93,13 @@ fn resolve_ssh(program: &str) -> Option<String> {
             return Some(candidate.to_string_lossy().into_owned());
         }
     }
-    env_ssh("SystemRoot", &["System32", "OpenSSH", "ssh.exe"])
+    let resolved = env_ssh("SystemRoot", &["System32", "OpenSSH", "ssh.exe"])
         .or_else(|| env_ssh("windir", &["System32", "OpenSSH", "ssh.exe"]))
         .or_else(|| env_ssh("ProgramFiles", &["OpenSSH", "ssh.exe"]))
         .or_else(|| env_ssh("ProgramW6432", &["OpenSSH", "ssh.exe"]))
         .or(first_posix)
-        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(missing_ssh_path);
+    Some(resolved.to_string_lossy().into_owned())
 }
 
 #[cfg(windows)]
@@ -105,11 +108,14 @@ fn is_absolute_dir(dir: &std::path::Path) -> bool {
 }
 
 #[cfg(windows)]
+fn env_abs_dir(var: &str) -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os(var)?);
+    is_absolute_dir(&dir).then_some(dir)
+}
+
+#[cfg(windows)]
 fn env_ssh(var: &str, parts: &[&str]) -> Option<std::path::PathBuf> {
-    let mut candidate = std::path::PathBuf::from(std::env::var_os(var)?);
-    if !is_absolute_dir(&candidate) {
-        return None;
-    }
+    let mut candidate = env_abs_dir(var)?;
     for &part in parts {
         candidate.push(part);
     }
@@ -117,25 +123,47 @@ fn env_ssh(var: &str, parts: &[&str]) -> Option<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
+fn missing_ssh_path() -> std::path::PathBuf {
+    env_abs_dir("SystemRoot")
+        .or_else(|| env_abs_dir("windir"))
+        .map(|root| root.join("System32").join("OpenSSH").join("ssh.exe"))
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"))
+}
+
+#[cfg(windows)]
 fn is_posix_ssh(candidate: &std::path::Path) -> bool {
     let Some(dir) = candidate.parent() else {
         return false;
     };
-    if has_posix_runtime(dir) {
+    if has_posix_runtime(dir) || is_posix_shim_of(candidate) {
         return true;
     }
-    if std::fs::read_link(candidate).is_ok_and(|target| resolved_is_posix_ssh(dir, target)) {
+    let Ok(link_target) = std::fs::read_link(candidate) else {
+        return false;
+    };
+    let Some(resolved) = join_target(dir, link_target) else {
+        return false;
+    };
+    if resolved.parent().is_some_and(has_posix_runtime) || is_posix_shim_of(&resolved) {
         return true;
     }
-    read_scoop_shim_target(dir).is_some_and(|target| resolved_is_posix_ssh(dir, target))
+    resolved.is_file()
+        && std::fs::canonicalize(&resolved).is_ok_and(|canon| {
+            canon.parent().is_some_and(has_posix_runtime) || is_posix_shim_of(&canon)
+        })
 }
 
 #[cfg(windows)]
-fn resolved_is_posix_ssh(base_dir: &std::path::Path, target: std::path::PathBuf) -> bool {
-    let resolved = if target.is_absolute() { target } else { base_dir.join(target) };
-    if !resolved.is_absolute() {
+fn is_posix_shim_of(exe: &std::path::Path) -> bool {
+    let Some(dir) = exe.parent() else {
         return false;
-    }
+    };
+    let Some(target) = read_scoop_shim_target(exe) else {
+        return false;
+    };
+    let Some(resolved) = join_target(dir, target) else {
+        return false;
+    };
     if resolved.parent().is_some_and(has_posix_runtime) {
         return true;
     }
@@ -145,16 +173,36 @@ fn resolved_is_posix_ssh(base_dir: &std::path::Path, target: std::path::PathBuf)
 }
 
 #[cfg(windows)]
+fn join_target(
+    base_dir: &std::path::Path,
+    target: std::path::PathBuf,
+) -> Option<std::path::PathBuf> {
+    let resolved = if target.is_absolute() {
+        target
+    } else {
+        let base = base_dir
+            .to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .filter(|rest| {
+                matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+            })
+            .map_or(base_dir, std::path::Path::new);
+        base.join(target)
+    };
+    resolved.is_absolute().then_some(resolved)
+}
+
+#[cfg(windows)]
 fn has_posix_runtime(dir: &std::path::Path) -> bool {
     ["msys-2.0.dll", "msys-1.0.dll", "cygwin1.dll"].into_iter().any(|dll| dir.join(dll).is_file())
 }
 
 #[cfg(windows)]
-fn read_scoop_shim_target(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+fn read_scoop_shim_target(exe: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::io::Read;
 
     const MAX_SHIM_BYTES: u64 = 16 * 1024;
-    let file = std::fs::File::open(dir.join("ssh.shim")).ok()?;
+    let file = std::fs::File::open(exe.with_extension("shim")).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_SHIM_BYTES {
         return None;
@@ -164,7 +212,9 @@ fn read_scoop_shim_target(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     if bytes.len() as u64 > MAX_SHIM_BYTES {
         return None;
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let raw = String::from_utf8_lossy(&bytes);
+    let text = raw.as_ref();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
