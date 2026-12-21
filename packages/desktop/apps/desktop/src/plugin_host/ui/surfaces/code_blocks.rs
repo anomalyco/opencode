@@ -290,7 +290,8 @@ pub fn markdown_code_block(p: &Pal, language: &str, key: &str, code: &str, strea
         {
             return Some(built);
         }
-        wake_later_matching(app, rune::Tracked::untracked(&app.plugins), language, true);
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        wake_later_matching(app, plugins, language, true);
         None
     })
     .flatten()
