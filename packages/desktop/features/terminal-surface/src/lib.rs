@@ -378,6 +378,15 @@ impl TerminalPane {
         self.screen_focus.get().is_focused()
     }
 
+    /// Clears tracked owned Kitty-protocol held keys across every tab (e.g. on window blur).
+    pub fn clear_held_keys(&self) {
+        for ws in self.workspaces.values() {
+            for tab in &ws.tabs {
+                tab.retained.clear_held_keys();
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn sync_screen_focus(&self, focused: bool) -> bool {
         let mut st = self.screen_focus.get();

@@ -48,20 +48,30 @@ pub(crate) const KITTY_REPORT_EVENTS: u8 = 1 << 1;
 const NO_UNSHIFTED: u32 = u32::MAX;
 const MAX_HELD_KEYS: usize = 16;
 
+const MOD_STRIP_CTRL: u8 = 1 << 0;
+const MOD_STRIP_ALT: u8 = 1 << 1;
+const MOD_FORCE_CTRL: u8 = 1 << 2;
+const MOD_STRIP_SHIFT: u8 = 1 << 3;
+const MOD_STRIP_CMD: u8 = 1 << 4;
+const MOD_FORCE_SHIFT: u8 = 1 << 5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HeldKey {
     physical: Option<PhysicalKeyCode>,
     key: GhosttyKey,
     unshifted: u32,
-    strip_ctrl: bool,
+    mod_flags: u8,
 }
 
 impl HeldKey {
     #[inline]
-    const fn new(physical: Option<PhysicalKeyCode>, key: GhosttyKey, unshifted: Option<u32>, strip_ctrl: bool) -> Self {
+    const fn new(physical: Option<PhysicalKeyCode>, key: GhosttyKey, unshifted: Option<u32>, mod_flags: u8) -> Self {
         let unshifted = match unshifted { Some(cp) => cp, None => NO_UNSHIFTED };
-        Self { physical, key, unshifted, strip_ctrl }
+        Self { physical, key, unshifted, mod_flags }
     }
+
+    #[inline]
+    const fn has(self, flag: u8) -> bool { (self.mod_flags & flag) != 0 }
 
     #[inline]
     const fn unshifted_codepoint(self) -> Option<u32> {
@@ -70,7 +80,7 @@ impl HeldKey {
 }
 
 impl Default for HeldKey {
-    fn default() -> Self { Self::new(None, GhosttyKey::Unidentified, None, false) }
+    fn default() -> Self { Self::new(None, GhosttyKey::Unidentified, None, 0) }
 }
 
 /// Zero-heap inline FIFO buffer of owned keys held while Kitty `report_event_types` is active.
@@ -100,7 +110,7 @@ impl HeldKeys {
         let len = usize::from(self.len);
         if let Some(slot) = self.entries[..len].iter_mut().find(|e| match (e.physical, entry.physical) {
             (Some(a), Some(b)) => a == b,
-            _ => e.key == entry.key && e.unshifted == entry.unshifted && e.strip_ctrl == entry.strip_ctrl,
+            _ => e.key == entry.key && e.unshifted == entry.unshifted && e.mod_flags == entry.mod_flags,
         }) {
             *slot = entry;
             return;
@@ -160,6 +170,19 @@ pub(crate) fn logo_held_on(mods: Mods, platform: KeyPlatform) -> bool {
     mods.logo || (platform == KeyPlatform::Mac && mods.cmd && !mods.ctrl)
 }
 
+fn ctrl_held_on(mods: Mods, platform: KeyPlatform) -> bool {
+    mods.ctrl || (platform != KeyPlatform::Mac && mods.cmd && !mods.logo)
+}
+
+fn strip_dropped_mods(mods: Mods, platform: KeyPlatform) -> u8 {
+    let mut flags = 0;
+    if ctrl_held_on(mods, platform) { flags |= MOD_STRIP_CTRL; }
+    if mods.alt { flags |= MOD_STRIP_ALT; }
+    if mods.shift { flags |= MOD_STRIP_SHIFT; }
+    if logo_held_on(mods, platform) { flags |= MOD_STRIP_CMD; }
+    flags
+}
+
 pub fn dispatch_key(
     tab: &TerminalTab,
     fixture: Option<(&StreamHandle, &str)>,
@@ -183,8 +206,14 @@ pub fn dispatch_key(
     // while non-control text passes through unmodified and still consumes `OneShot`.
     if ctrl_latched && let Some(latch) = classify_ctrl_latch(ev) {
         let out = match latch {
-            CtrlLatchKey::Send(latched) => send_to_terminal(tab, fixture, &latched, platform, action, physical),
-            CtrlLatchKey::PassThroughConsume => send_to_terminal(tab, fixture, ev, platform, action, physical),
+            CtrlLatchKey::Send(latched) => {
+                let mut flags = 0;
+                if latched.mods.ctrl && !ctrl_held_on(ev.mods, platform) { flags |= MOD_FORCE_CTRL; }
+                if ev.mods.shift && !latched.mods.shift { flags |= MOD_STRIP_SHIFT; }
+                if latched.mods.shift && !ev.mods.shift { flags |= MOD_FORCE_SHIFT; }
+                send_to_terminal(tab, fixture, &latched, platform, action, physical, flags)
+            }
+            CtrlLatchKey::PassThroughConsume => send_to_terminal(tab, fixture, ev, platform, action, physical, 0),
         };
         if out == KeyOutcome::ConsumedResetBlink {
             return KeyOutcome::ConsumedCtrlLatch;
@@ -192,7 +221,7 @@ pub fn dispatch_key(
     }
 
     if mode == DispatchMode::ForceTerminal {
-        return send_to_terminal(tab, fixture, ev, platform, action, physical);
+        return send_to_terminal(tab, fixture, ev, platform, action, physical, 0);
     }
 
     let m = ev.mods;
@@ -206,7 +235,7 @@ pub fn dispatch_key(
             return KeyOutcome::Ignored;
         }
         let ki = KeyInput { action, ..KeyInput::press(GhosttyKey::F6) };
-        record_held_key(tab, physical, ki.key, ki.unshifted_codepoint, true);
+        record_held_key(tab, action, physical, ki.key, ki.unshifted_codepoint, strip_dropped_mods(m, platform));
         session.send_key(ki);
         return KeyOutcome::ConsumedResetBlink;
     }
@@ -244,7 +273,7 @@ pub fn dispatch_key(
             unshifted_codepoint: Some(base),
             ..KeyInput::press(key)
         };
-        record_held_key(tab, physical, ki.key, ki.unshifted_codepoint, false);
+        record_held_key(tab, action, physical, ki.key, ki.unshifted_codepoint, strip_dropped_mods(m, platform));
         session.send_key(ki);
         if let Some((st, dir)) = fixture {
             echo_fixture_key(st, &KeyEvent { key: ev.key.clone(), mods: rune::Mods::default() }, dir_name(dir));
@@ -378,26 +407,34 @@ pub fn dispatch_key(
         return KeyOutcome::ConsumedResetBlink;
     }
 
-    send_to_terminal(tab, fixture, ev, platform, action, physical)
+    send_to_terminal(tab, fixture, ev, platform, action, physical, 0)
 }
 
 fn kitty_reports_events(session: &TabSession) -> bool {
     session.is_attached() && (session.peek().kitty_keyboard_flags & KITTY_REPORT_EVENTS) != 0
 }
 
-fn record_held_key(tab: &TerminalTab, physical: Option<PhysicalKeyCode>, key: GhosttyKey, unshifted: Option<u32>, strip_ctrl: bool) {
-    if kitty_reports_events(&tab.session) {
-        tab.retained.held_keys.borrow_mut().upsert(HeldKey::new(physical, key, unshifted, strip_ctrl));
-    } else if !tab.retained.held_keys_empty() {
-        tab.retained.clear_held_keys();
+fn record_held_key(tab: &TerminalTab, action: KeyAction, physical: Option<PhysicalKeyCode>, key: GhosttyKey, unshifted: Option<u32>, mod_flags: u8) {
+    if !kitty_reports_events(&tab.session) {
+        if !tab.retained.held_keys_empty() {
+            tab.retained.clear_held_keys();
+        }
+        return;
+    }
+    if action == KeyAction::Press {
+        tab.retained.held_keys.borrow_mut().upsert(HeldKey::new(physical, key, unshifted, mod_flags));
     }
 }
 
 /// Pops the matching owned held key for a key-up event and builds its `KeyAction::Release`
 /// payload (always `text: None`). Returns `None` when unowned or Kitty `report_event_types`
-/// is inactive, clearing any stale held entries in the latter case.
+/// is inactive, clearing any stale held entries before matching in the latter case.
 pub(crate) fn take_release_key(tab: &TerminalTab, ev: &KeyEvent, option_meta: bool, platform: KeyPlatform, tx: &Tx) -> Option<KeyInput> {
     if tab.retained.held_keys_empty() {
+        return None;
+    }
+    if !kitty_reports_events(&tab.session) {
+        tab.retained.clear_held_keys();
         return None;
     }
     let physical = tx.physical_key();
@@ -417,19 +454,14 @@ pub(crate) fn take_release_key(tab: &TerminalTab, ev: &KeyEvent, option_meta: bo
         }
         None => return None,
     };
-    if !kitty_reports_events(&tab.session) {
-        tab.retained.clear_held_keys();
-        return None;
-    }
     let m = ev.mods;
-    let ctrl = m.ctrl || (platform != KeyPlatform::Mac && m.cmd && !m.logo);
     Some(KeyInput {
         key: held.key,
         action: KeyAction::Release,
-        shift: m.shift,
-        ctrl: !held.strip_ctrl && ctrl,
-        alt: m.alt,
-        cmd: logo_held_on(m, platform),
+        shift: !held.has(MOD_STRIP_SHIFT) && (m.shift || held.has(MOD_FORCE_SHIFT)),
+        ctrl: !held.has(MOD_STRIP_CTRL) && (ctrl_held_on(m, platform) || held.has(MOD_FORCE_CTRL)),
+        alt: !held.has(MOD_STRIP_ALT) && m.alt,
+        cmd: !held.has(MOD_STRIP_CMD) && logo_held_on(m, platform),
         text: None,
         unshifted_codepoint: held.unshifted_codepoint(),
     })
@@ -442,10 +474,11 @@ fn send_to_terminal(
     platform: KeyPlatform,
     action: KeyAction,
     physical: Option<PhysicalKeyCode>,
+    mod_flags: u8,
 ) -> KeyOutcome {
     let Some(ki) = map_key_event(ev, platform, action) else { return KeyOutcome::Ignored };
     reset_view(&tab.session);
-    record_held_key(tab, physical, ki.key, ki.unshifted_codepoint, false);
+    record_held_key(tab, action, physical, ki.key, ki.unshifted_codepoint, mod_flags);
     tab.session.send_key(ki);
     if let Some((st, dir)) = fixture {
         echo_fixture_key(st, ev, dir_name(dir));
@@ -647,7 +680,7 @@ fn echo_fixture_key(st: &StreamHandle, ev: &KeyEvent, short_dir: &str) {
 
 fn map_key_event(ev: &KeyEvent, platform: KeyPlatform, action: KeyAction) -> Option<KeyInput> {
     let m = ev.mods;
-    let ctrl = m.ctrl || (platform != KeyPlatform::Mac && m.cmd && !m.logo);
+    let ctrl = ctrl_held_on(m, platform);
     let logo = logo_held_on(m, platform);
     let (key, text, unshifted) = match &ev.key {
         Key::Enter => (GhosttyKey::Enter, None, Some('\r' as u32)),
