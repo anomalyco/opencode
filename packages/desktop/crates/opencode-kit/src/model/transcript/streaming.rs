@@ -27,7 +27,7 @@ fn shrink_and_publish(state: &mut StreamingParts) {
         state.by_message.shrink_to_fit();
     } else {
         let target = state.by_message.len().max(MIN_RETAINED_CAPACITY);
-        if state.by_message.capacity() > target.saturating_mul(2) {
+        if state.by_message.capacity() > target.saturating_mul(4) {
             state.by_message.shrink_to(target);
         }
     }
@@ -68,7 +68,6 @@ pub(super) fn mark_streaming(mid: &str, is_text: bool, ordinal: usize) {
         state.by_message.clear();
         state.by_message.shrink_to_fit();
         state.total = 0;
-        STREAMING_TOTAL.store(0, Ordering::Release);
     }
     let entry = (is_text, ordinal);
     if let Some(parts) = state.by_message.get_mut(mid) {
