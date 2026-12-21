@@ -106,12 +106,14 @@ fn step_idle(state: &mut IdleResidency, event: IdleEvent) -> IdleEffect {
 /// Explicit cadence state machine for periodic idle-attachment sweeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum IdleSweepState {
+    /// No attachments, or only visible / active-engine-browser-tab attachments with nothing
+    /// offscreen eligible or watchable (`sync_on_reconcile` re-observes on structural changes).
     #[default]
     Idle,
     /// Next periodic sweep at `next_at`; `wake_at` is `Some(at)` when at least one offscreen
     /// text-only attachment is either waiting to cross `IDLE_PRUNE_AFTER` or temporarily held
-    /// active by transient work (e.g. parked/busy session activity), and `None` when nothing
-    /// offscreen text-only is attached (zero idle wakes).
+    /// active by transient work (e.g. parked/busy session activity), and `None` only transiently
+    /// while a sweep executes before its trailing `SweepEvent::Observed`.
     Armed { next_at: Instant, wake_at: Option<Instant> },
 }
 
@@ -141,17 +143,13 @@ fn step_sweep(state: &mut IdleSweepState, event: SweepEvent) -> SweepEffect {
             *state = IdleSweepState::Idle;
             SweepEffect::None
         }
-        (IdleSweepState::Idle, SweepEvent::Poll { now, has_sessions: true }) => {
-            *state = IdleSweepState::Armed { next_at: now + IDLE_SWEEP_INTERVAL, wake_at: None };
-            SweepEffect::None
-        }
         (IdleSweepState::Armed { next_at, wake_at }, SweepEvent::Poll { now, has_sessions: true })
             if now >= next_at || wake_at.is_some_and(|w| now >= w) =>
         {
             *state = IdleSweepState::Armed { next_at: now + IDLE_SWEEP_INTERVAL, wake_at: None };
             SweepEffect::Sweep
         }
-        (IdleSweepState::Armed { .. }, SweepEvent::Poll { has_sessions: true, .. }) => {
+        (IdleSweepState::Idle | IdleSweepState::Armed { .. }, SweepEvent::Poll { has_sessions: true, .. }) => {
             SweepEffect::None
         }
         (
@@ -162,13 +160,12 @@ fn step_sweep(state: &mut IdleSweepState, event: SweepEvent) -> SweepEffect {
                 IdleSweepState::Armed { next_at, .. } if next_at > now => next_at,
                 _ => now + IDLE_SWEEP_INTERVAL,
             };
-            let wake_at = match (earliest_due, has_watchable_offscreen) {
-                (Some(due), true) => Some(due.min(next_at)),
-                (Some(due), false) => Some(due),
-                (None, true) => Some(next_at),
-                (None, false) => None,
+            *state = match (earliest_due, has_watchable_offscreen) {
+                (Some(due), true) => IdleSweepState::Armed { next_at, wake_at: Some(due.min(next_at)) },
+                (Some(due), false) => IdleSweepState::Armed { next_at, wake_at: Some(due) },
+                (None, true) => IdleSweepState::Armed { next_at, wake_at: Some(next_at) },
+                (None, false) => IdleSweepState::Idle,
             };
-            *state = IdleSweepState::Armed { next_at, wake_at };
             SweepEffect::None
         }
     }
