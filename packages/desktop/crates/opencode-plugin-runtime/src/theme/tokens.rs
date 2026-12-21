@@ -125,7 +125,7 @@ pub(super) static V2_SEMANTICS_LIGHT: &[(&str, &str)] = &[
     ("v2-border-border-base", "var(--v2-alpha-dark-10)"),
     ("v2-border-border-strong", "var(--v2-alpha-dark-20)"),
     ("v2-border-border-inverse", "var(--v2-grey-1000)"),
-    ("v2-border-border-focus", "var(--v2-blue-500)"),
+    ("v2-border-border-focus", "var(--v2-blue-600)"),
     ("v2-overlay-simple-overlay-hover", "var(--v2-alpha-dark-4)"),
     ("v2-overlay-simple-overlay-pressed", "var(--v2-alpha-dark-8)"),
     ("v2-overlay-simple-overlay-contrast-hover", "var(--v2-alpha-light-12)"),
