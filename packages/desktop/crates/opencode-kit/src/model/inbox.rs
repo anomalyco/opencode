@@ -10,6 +10,7 @@ use reads::PendingRead;
 pub use reads::InboxRead;
 
 const MAX_TOMBSTONES: usize = 64;
+const INDEX_THRESHOLD: usize = 16;
 
 static NEXT_INBOX_REVISION: AtomicU64 = AtomicU64::new(1);
 
@@ -501,9 +502,25 @@ impl Inbox {
             self.items = Vec::new();
         }
         let rev = self.bump_revision();
-        for id in removed {
-            self.tombstone_at(id, rev);
+        for id in &removed { self.item_revs.remove(id); }
+        self.trim_item_revs();
+        if removed.len() <= INDEX_THRESHOLD {
+            self.tombstones.retain(|(tid, _)| !removed.contains(tid));
+            let start = self.tombstones.len();
+            for id in removed.into_iter().rev() {
+                if !self.tombstones[start..].iter().any(|(tid, _)| *tid == id) { self.tombstones.push((id, rev)); }
+            }
+            self.tombstones[start..].reverse();
+        } else {
+            let mut seen: HashSet<&str> = HashSet::with_capacity(removed.len());
+            let mut is_last = vec![false; removed.len()];
+            for (i, id) in removed.iter().enumerate().rev() { is_last[i] = seen.insert(id.as_str()); }
+            self.tombstones.retain(|(tid, _)| !seen.contains(tid.as_str()));
+            self.tombstones.reserve(seen.len());
+            drop(seen);
+            self.tombstones.extend(removed.into_iter().zip(is_last).filter_map(|(id, last)| last.then_some((id, rev))));
         }
+        self.trim_tombstones();
         true
     }
 
@@ -526,8 +543,15 @@ impl Inbox {
     /// Replaces the queued subset in order (used by offline fixture reorders) while stamping a new revision.
     pub fn replace_queued_order(&mut self, ordered: Vec<InboxItem>) {
         let rev = self.bump_revision();
+        if !self.tombstones.is_empty() && !ordered.is_empty() {
+            if ordered.len() <= INDEX_THRESHOLD {
+                self.tombstones.retain(|(tid, _)| !ordered.iter().any(|i| &i.id == tid));
+            } else {
+                let ids: HashSet<&str> = ordered.iter().map(|i| i.id.as_str()).collect();
+                self.tombstones.retain(|(tid, _)| !ids.contains(tid.as_str()));
+            }
+        }
         for item in ordered {
-            self.tombstones.retain(|(tid, _)| tid != &item.id);
             self.item_revs.insert(item.id.clone(), rev);
             self.items.push(item);
         }
@@ -590,7 +614,6 @@ impl Inbox {
         }
         self.trim_notice_revs();
 
-        const INDEX_THRESHOLD: usize = 16;
         let previous = std::mem::take(&mut self.items);
         let use_index = rows.len().saturating_add(previous.len()) > INDEX_THRESHOLD;
         let mut prev_by_id: Option<HashMap<&str, usize>> = None;
@@ -679,17 +702,19 @@ impl Inbox {
 
     /// Applies one streamed `session.inbox.*` event.
     pub fn apply(&mut self, ty: &str, d: &Value) -> InboxChange {
+        enum CompactionStep<'a> { Unchanged, Set(&'a str), Clear }
         let id = d["inboxID"].as_str().unwrap_or("");
-        let compaction = match ty {
-            "session.inbox.enqueued" if d["item"]["type"] == "compaction" => Some(id.to_owned()),
-            "session.inbox.cancelled" | "session.inbox.delivered" if self.compaction.as_deref() == Some(id) => None,
-            _ => self.compaction.clone(),
+        let step = match ty {
+            "session.inbox.enqueued" if d["item"]["type"] == "compaction" && self.compaction.as_deref() != Some(id) => CompactionStep::Set(id),
+            "session.inbox.cancelled" | "session.inbox.delivered" if self.compaction.as_deref() == Some(id) => CompactionStep::Clear,
+            _ => CompactionStep::Unchanged,
         };
-        let moved = compaction != self.compaction;
-        if moved {
-            self.compaction = compaction;
-            self.compaction_rev = self.bump_revision();
-        }
+        let moved = match step {
+            CompactionStep::Unchanged => false,
+            CompactionStep::Set(next) => { self.compaction = Some(next.to_owned()); true }
+            CompactionStep::Clear => { self.compaction = None; true }
+        };
+        if moved { self.compaction_rev = self.bump_revision(); }
         let notices_changed = match ty {
             "session.inbox.enqueued" => match parse_inbox_notice(d) {
                 Some(n) => {
