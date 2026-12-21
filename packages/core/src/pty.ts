@@ -179,7 +179,7 @@ const layer = Layer.effect(
         return yield* new UnavailableError({ message: "PTY sessions are not available for this location" })
       const id = ID.ascending()
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
-      const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
+      const args = ShellSelect.login(command) ? ["-l", ...(input.args ?? [])] : [...(input.args ?? [])]
       const cwd = input.cwd || location.directory
       const env = {
         ...process.env,
