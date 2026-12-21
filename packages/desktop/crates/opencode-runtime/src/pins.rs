@@ -476,38 +476,71 @@ impl PinsDoc {
         if self.collapsed.is_empty() {
             return true;
         }
-        if group_count > INDEX_THRESHOLD && self.collapsed.len() > INDEX_THRESHOLD {
-            let mut ids: HashSet<&str> = HashSet::with_capacity(group_count);
-            ids.extend(self.groups().map(|g| g.id.as_str()));
-            self.collapsed.keys().all(|id| ids.contains(id.as_str()))
-        } else {
-            self.collapsed.keys().all(|id| self.groups().any(|g| g.id == *id))
-        }
+        let ids = GroupIds::new(&self.items, group_count, self.collapsed.len());
+        self.collapsed.keys().all(|id| ids.contains(id.as_str()))
     }
 
     fn prune_collapsed(&mut self) {
         if self.collapsed.is_empty() {
             return;
         }
-        let items = &self.items;
-        let collapsed = &mut self.collapsed;
-        let group_count = items.iter().filter(|item| matches!(item, PinItem::Group(_))).count();
+        let group_count =
+            self.items.iter().filter(|item| matches!(item, PinItem::Group(_))).count();
         if group_count == 0 {
-            collapsed.clear();
+            self.collapsed.clear();
             return;
         }
-        if group_count > INDEX_THRESHOLD && collapsed.len() > INDEX_THRESHOLD {
-            let mut ids: HashSet<&str> = HashSet::with_capacity(group_count);
+        let ids = GroupIds::new(&self.items, group_count, self.collapsed.len());
+        self.collapsed.retain(|id, _| ids.contains(id.as_str()));
+    }
+}
+
+/// Borrowed group-ID lookup: inline stack array when `group_count <= INDEX_THRESHOLD` (avoiding
+/// `O(|items| · |collapsed|)` when loose pins outnumber groups), transient SipHash `HashSet` when
+/// both sides exceed `INDEX_THRESHOLD`, or linear scan when `probes <= INDEX_THRESHOLD`.
+enum GroupIds<'a> {
+    Small { ids: [&'a str; INDEX_THRESHOLD], len: usize },
+    Set(HashSet<&'a str>),
+    Scan(&'a [PinItem]),
+}
+
+impl<'a> GroupIds<'a> {
+    fn new(items: &'a [PinItem], group_count: usize, probes: usize) -> Self {
+        if group_count <= INDEX_THRESHOLD {
+            let mut ids = [""; INDEX_THRESHOLD];
+            let mut len = 0usize;
             for item in items {
-                if let PinItem::Group(g) = item {
-                    ids.insert(g.id.as_str());
+                if let PinItem::Group(g) = item
+                    && len < ids.len()
+                {
+                    ids[len] = g.id.as_str();
+                    len += 1;
+                    if len == group_count {
+                        break;
+                    }
                 }
             }
-            collapsed.retain(|id, _| ids.contains(id.as_str()));
+            Self::Small { ids, len }
+        } else if probes > INDEX_THRESHOLD {
+            let mut set = HashSet::with_capacity(group_count);
+            for item in items {
+                if let PinItem::Group(g) = item {
+                    set.insert(g.id.as_str());
+                }
+            }
+            Self::Set(set)
         } else {
-            collapsed.retain(|id, _| {
-                items.iter().any(|item| matches!(item, PinItem::Group(g) if g.id == *id))
-            });
+            Self::Scan(items)
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        match self {
+            Self::Small { ids, len } => ids[..*len].contains(&id),
+            Self::Set(set) => set.contains(id),
+            Self::Scan(items) => {
+                items.iter().any(|item| matches!(item, PinItem::Group(g) if g.id == id))
+            }
         }
     }
 }

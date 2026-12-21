@@ -123,6 +123,9 @@ impl Page {
                 .saturating_add(
                     idx.sessions.capacity().saturating_mul(size_of::<(SharedStr, u16)>() + 1),
                 );
+            for sid in idx.sessions.keys() {
+                total = total.saturating_add(sid.heap_bytes(seen_bytes));
+            }
         }
         for k in self.entries.keys() {
             total = total.saturating_add(k.heap_bytes(seen_bytes));
