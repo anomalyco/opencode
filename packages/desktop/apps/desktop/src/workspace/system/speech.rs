@@ -347,7 +347,7 @@ pub fn step(turn: Turn, heard: Heard) -> (Turn, Option<Say>) {
             (Turn::Working { session, said, tools }, None)
         }
         (Turn::Working { session, said, tools }, Heard::Tool { session: s, step, now }) if s == session => {
-            let quiet = said.as_ref().is_some_and(|(last, at)| *last == step || now - at < TOOL_GAP);
+            let quiet = said.as_ref().is_some_and(|(last, at)| *last == step || (last.as_str() != opencode_i18n::t!("ui.sessionTurn.status.thinking") && now - at < TOOL_GAP));
             if quiet {
                 return (Turn::Working { session, said, tools }, None);
             }
