@@ -60,7 +60,6 @@ enum KeyAction {
     PickActive,
     NextProvider,
     StepEffort(i32),
-    RemoveActive,
 }
 
 #[inline(never)]
@@ -145,9 +144,9 @@ fn classify_key(pk: &Pickers, ev: &KeyEvent, tx: &Tx) -> KeyAction {
         }
     }
 
-    // Backspace with empty search in Favorites removes the active preset.
+    // Holding Backspace to clear search must stop at the empty field.
     if ev.key == Key::Backspace && pk.search.text.is_empty() {
-        return KeyAction::RemoveActive;
+        return KeyAction::Consume;
     }
 
     KeyAction::Pass
@@ -304,10 +303,6 @@ fn handle_ops(s: &mut dyn ops::PresetOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if let Some(next) = stepped {
                 ops::set_effort(s, next, false);
             }
-            true
-        }
-        KeyAction::RemoveActive => {
-            ops::remove_active_preset(s);
             true
         }
     }

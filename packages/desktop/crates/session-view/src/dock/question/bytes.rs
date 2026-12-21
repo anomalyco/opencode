@@ -73,6 +73,7 @@ impl Dock {
         if let permission::QueueState::Showing {
             session,
             request_id,
+            ..
         } = &self.permission
         {
             total = total

@@ -78,10 +78,11 @@ impl BatchPool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use native::{BatchPool, decode_shared_slice, decode_str_slice};
 
+#[inline(never)]
 fn decode_bytes_seq(
     buf: &[u8],
     ranges: &[(usize, usize)],
-    mut emit: impl FnMut(Option<ParsedEnvelope>),
+    emit: &mut dyn FnMut(Option<ParsedEnvelope>),
 ) -> Result<(), serde_json::Error> {
     for &(start, end) in ranges {
         emit(parse_envelope_bytes(&buf[start..end])?);
@@ -554,9 +555,18 @@ mod native {
         /// Waits for any previously submitted in-flight batch (helping drain remaining items on
         /// the calling thread), reclaims its buffers into `spare_*`, and emits its results in
         /// strict input order, stopping at the first error.
+        #[inline]
         pub(crate) fn finish_batch(
             &mut self,
             mut emit: impl FnMut(Option<ParsedEnvelope>),
+        ) -> Result<(), serde_json::Error> {
+            self.finish_batch_inner(&mut emit)
+        }
+
+        #[inline(never)]
+        fn finish_batch_inner(
+            &mut self,
+            emit: &mut dyn FnMut(Option<ParsedEnvelope>),
         ) -> Result<(), serde_json::Error> {
             let Some((job, count)) = self.in_flight.take() else {
                 return Ok(());
@@ -614,18 +624,29 @@ mod native {
         /// worker pool asynchronously (swapping cleared `spare_*` back into `(buf, ranges)` so the
         /// caller can immediately read and split the next batch in parallel). Falls back to inline
         /// sequential decoding when the batch is small or no workers are available.
+        #[inline]
         pub(crate) fn submit_batch(
             &mut self,
             buf: &mut Vec<u8>,
             ranges: &mut Vec<(usize, usize)>,
             mut emit: impl FnMut(Option<ParsedEnvelope>),
         ) -> Result<(), serde_json::Error> {
-            if let Err(err) = self.finish_batch(&mut emit) {
+            self.submit_batch_inner(buf, ranges, &mut emit)
+        }
+
+        #[inline(never)]
+        fn submit_batch_inner(
+            &mut self,
+            buf: &mut Vec<u8>,
+            ranges: &mut Vec<(usize, usize)>,
+            emit: &mut dyn FnMut(Option<ParsedEnvelope>),
+        ) -> Result<(), serde_json::Error> {
+            if let Err(err) = self.finish_batch_inner(emit) {
                 reset_batch(buf, ranges);
                 return Err(err);
             }
             if ranges.len() < 2 || buf.len() < PARALLEL_MIN_BYTES || self.target_workers == 0 {
-                let res = decode_bytes_seq(buf, ranges, &mut emit);
+                let res = decode_bytes_seq(buf, ranges, emit);
                 reset_batch(buf, ranges);
                 return res;
             }
@@ -635,7 +656,7 @@ mod native {
                 self.handles.len().saturating_sub(st.dead_workers)
             };
             if live_workers == 0 {
-                let res = decode_bytes_seq(buf, ranges, &mut emit);
+                let res = decode_bytes_seq(buf, ranges, emit);
                 reset_batch(buf, ranges);
                 return res;
             }
@@ -672,15 +693,15 @@ mod native {
             ranges: &mut Vec<(usize, usize)>,
             mut emit: impl FnMut(Option<ParsedEnvelope>),
         ) -> Result<(), serde_json::Error> {
-            if let Err(err) = self.finish_batch(&mut emit) {
+            if let Err(err) = self.finish_batch_inner(&mut emit) {
                 reset_batch(buf, ranges);
                 return Err(err);
             }
             let outcome = if ranges.is_empty() {
                 Ok(())
             } else {
-                self.submit_batch(buf, ranges, &mut emit)?;
-                self.finish_batch(&mut emit)
+                self.submit_batch_inner(buf, ranges, &mut emit)?;
+                self.finish_batch(emit)
             };
             if buf.capacity() == 0 && self.spare_buf.capacity() > 0 {
                 std::mem::swap(buf, &mut self.spare_buf);

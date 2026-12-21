@@ -1,7 +1,9 @@
 //! Desktop host adapter for `opencode-feature-composer-input::slash`
 //! (`features/composer-input`).
 
-pub use opencode_feature_composer_input::slash::*;
+pub use opencode_feature_composer_input::slash::{
+    BuiltinSlashCommand, Command, CommandRead, Item, Slash, SlashHost, commands, parse_slash,
+};
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{SessionInfo, Transcript};
@@ -149,6 +151,16 @@ impl SlashHost for App {
     }
 
     fn slash_prefetch_ready(&self) -> bool {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if crate::attachments::split::ready_module(self).is_none() {
+                return false;
+            }
+            if crate::attachments::split::lazy::forcing_slash_fetch() {
+                return self.has_composer()
+                    && matches!(*self.source, Source::Live { requests: Some(_), .. });
+            }
+        }
         self.has_composer()
             && matches!(*self.source, Source::Live { requests: Some(_), .. })
             && !self.composer_directory().is_empty()
@@ -334,43 +346,87 @@ impl App {
     }
 
     pub fn slash_query(&self) -> Option<String> {
-        opencode_feature_composer_input::slash::slash_query(self)
+        self.kernel.slots.get(&crate::suggestions::SUGGEST).state.commands().map(|l| l.query.clone())
     }
 
     pub fn slash_list(&self) -> Vec<Item> {
-        opencode_feature_composer_input::slash::slash_list(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_list)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.slash_list)(self))
     }
 
     pub fn slash_items(&self) -> Vec<Item> {
-        opencode_feature_composer_input::slash::slash_items(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_items)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.slash_items)(self))
     }
 
     pub fn slash_item_ids(&self) -> Vec<String> {
-        opencode_feature_composer_input::slash::slash_item_ids(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_item_ids)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.slash_item_ids)(self))
     }
 
     pub fn slash_active(&self) -> Option<String> {
-        opencode_feature_composer_input::slash::slash_active(self)
+        self.kernel.slots.get(&crate::suggestions::SUGGEST).state.commands().and_then(|l| l.active.id()).map(str::to_owned)
     }
 
     pub fn pick_command(&mut self, id: &str, menu: bool, tx: &mut Tx) {
-        opencode_feature_composer_input::slash::pick_command(self, id, menu, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().pick_command)(self, id, menu, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            crate::attachments::split::actions::pick_command_ready(self, m, id, menu, tx);
+        }
     }
 
     pub fn run_slash(&mut self, text: &str, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::slash::run_slash(self, text, tx)
+        self.run_slash_with_mode(text, crate::send::SubmitMode::Default, tx)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    pub(crate) fn run_slash_with_mode(&mut self, text: &str, _mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
+        (crate::attachments::split::eager_module().run_slash)(self, text, tx)
+    }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn run_slash_with_mode(&mut self, text: &str, mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            crate::attachments::split::actions::run_slash_ready(self, m, text, mode, tx)
+        } else {
+            crate::attachments::split::actions::run_slash(self, text, mode, tx)
+        }
     }
 
     pub fn poll_commands(&mut self, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::slash::poll_commands(self, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().poll_commands)(self, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            let Some(m) = crate::attachments::split::ready_module(self) else {
+                return false;
+            };
+            let changed = (m.poll_commands)(self, tx);
+            let replayed = crate::attachments::split::actions::poll_awaiting_slash(self, m, tx);
+            changed || replayed
+        }
     }
 
     pub fn slash_command(&self, text: &str) -> Option<(String, String)> {
-        opencode_feature_composer_input::slash::slash_command(self, text)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_command)(self, text) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).and_then(|m| (m.slash_command)(self, text))
     }
 }
 
 /// The `/` popover over the composer.
 pub fn commands_view(s: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
-    opencode_feature_composer_input::slash::commands_view::<App>(s, p, cx)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (crate::attachments::split::eager_module().commands_view)(s, p, cx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    crate::attachments::split::lazy::ready_tracked(s).and_then(|m| (m.commands_view)(s, p, cx))
 }

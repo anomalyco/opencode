@@ -80,11 +80,6 @@ pub fn toggle_favorite_row<S: PickerHost>(s: &mut S, row_id: &str, tx: &mut Tx) 
 }
 
 #[inline]
-pub fn remove_active_preset<S: PickerHost>(s: &mut S) {
-    ops::remove_active_preset(s);
-}
-
-#[inline]
 pub fn reorder_active_preset<S: PickerHost>(s: &mut S, delta: i32, tx: &mut Tx) {
     ops::reorder_active_preset(s, delta, tx);
 }

@@ -9,6 +9,32 @@ use crate::draft_stamp::drafts_stamp;
 use crate::state::{ActiveDraftKey, Digest, digest_str};
 use crate::{Restore, RestoreHost, doc, draft_doc, parked, undo};
 
+const INDEX_THRESHOLD: usize = 16;
+
+fn is_covered(
+    host: &dyn RestoreHost,
+    covered: &[(ServerKey, String)],
+    index: &mut Option<HashMap<String, Vec<usize>>>,
+    server: &ServerKey,
+    key: &str,
+) -> bool {
+    if index.is_none() && covered.len() > INDEX_THRESHOLD {
+        let mut map: HashMap<String, Vec<usize>> = HashMap::with_capacity(covered.len());
+        for (i, (_, ck)) in covered.iter().enumerate() {
+            if let Some(rows) = map.get_mut(ck) {
+                rows.push(i);
+            } else {
+                map.insert(ck.clone(), vec![i]);
+            }
+        }
+        *index = Some(map);
+    }
+    match index {
+        Some(map) => map.get(key).is_some_and(|rows| rows.iter().any(|&i| host.same_peer_key(&covered[i].0, server))),
+        None => covered.iter().any(|(cs, ck)| ck == key && host.same_peer_key(cs, server)),
+    }
+}
+
 fn shown_other_owner<'a>(
     host: &dyn RestoreHost,
     r: &'a Restore,
@@ -86,9 +112,10 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
         .collect();
     let mut queued = Vec::new();
     host.parked_queue_drafts(&mut queued);
+    let mut covered_by_key: Option<HashMap<String, Vec<usize>>> = None;
     for (server, k, text, mode, mut parked) in queued {
         if (shown == Some(k.as_str()) && host.same_peer_key(&server, shown_server))
-            || covered.iter().any(|(cs, ck)| host.same_peer_key(cs, &server) && *ck == k)
+            || is_covered(host, &covered, &mut covered_by_key, &server, &k)
         {
             continue;
         }
@@ -105,13 +132,20 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
             None,
         ) {
             let encoded = tab_key_for_server(server.clone(), &k).encode();
+            if let Some(map) = &mut covered_by_key {
+                if let Some(rows) = map.get_mut(&k) {
+                    rows.push(covered.len());
+                } else {
+                    map.insert(k.clone(), vec![covered.len()]);
+                }
+            }
             covered.push((server, k));
             out.entry(encoded).or_insert(v);
         }
     }
     for (server, k) in parked::parked_attachment_keys(host.window_id()) {
         if (shown == Some(k.as_str()) && host.same_peer_key(&server, shown_server))
-            || covered.iter().any(|(cs, ck)| host.same_peer_key(cs, &server) && *ck == k)
+            || is_covered(host, &covered, &mut covered_by_key, &server, &k)
         {
             continue;
         }

@@ -4,6 +4,7 @@
 //! the app) are mirrored by [`sync`] whenever contributions change.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -330,14 +331,31 @@ fn include_search_entry(app: &App, plugin_id: &str, entry_id: &str) -> bool {
         && !crate::updater::supports_install_on_quit(app))
 }
 
+fn has_search_id(out: &[SearchEntry], seen: &mut Option<HashSet<String>>, id: &str) -> bool {
+    match seen {
+        Some(set) => set.contains(id),
+        None if out.len() > 8 => {
+            let set: HashSet<String> = out.iter().map(|o| o.id.clone()).collect();
+            let found = set.contains(id);
+            *seen = Some(set);
+            found
+        }
+        None => out.iter().any(|o| o.id == id),
+    }
+}
+
 /// The settings search index plugins add: the running ones' settings rows, and manifest fallback
 /// entries for pages where the plugin has not published its own `settings_pages` entry list.
 pub fn settings_search(app: &App) -> Vec<SearchEntry> {
     let mut out: Vec<SearchEntry> = Vec::new();
+    let mut seen_ids: Option<HashSet<String>> = None;
     for lp in &app.plugins.list {
         let plugin_id = lp.manifest.id.as_str();
         let owner = lp.manifest.name.clone();
         let contribs = lp.half.contribs.borrow();
+        if let Some(set) = &mut seen_ids {
+            set.extend(contribs.settings.iter().map(|c| c.spec.id.clone()));
+        }
         out.extend(contribs.settings.iter().map(|c| SearchEntry { owner: owner.clone(), page: "plugins".to_owned(), id: c.spec.id.clone(), title: c.spec.title.clone(), description: c.spec.description.clone().unwrap_or_default(), keywords: c.spec.keywords.clone().unwrap_or_default() }));
         let mut live_pages: Vec<String> = Vec::new();
         for sp in &contribs.settings_pages {
@@ -345,7 +363,10 @@ pub fn settings_search(app: &App) -> Vec<SearchEntry> {
             if let Some(entries) = &sp.spec.entries {
                 live_pages.push(page.clone());
                 for e in entries {
-                    if include_search_entry(app, plugin_id, &e.id) && !out.iter().any(|o| o.id == e.id) {
+                    if include_search_entry(app, plugin_id, &e.id) && !has_search_id(&out, &mut seen_ids, &e.id) {
+                        if let Some(set) = &mut seen_ids {
+                            set.insert(e.id.clone());
+                        }
                         out.push(SearchEntry {
                             owner: owner.clone(),
                             page: page.clone(),
@@ -359,25 +380,29 @@ pub fn settings_search(app: &App) -> Vec<SearchEntry> {
             }
         }
         drop(contribs);
-        out.extend(
-            lp.manifest
-                .settings_search
-                .iter()
-                .filter(|e| {
-                    !live_pages.contains(&e.page)
-                        && include_search_entry(app, plugin_id, &e.id)
-                        && !out.iter().any(|o| o.id == e.id)
-                })
-                .map(|e| SearchEntry {
-                    owner: owner.clone(),
-                    page: e.page.clone(),
-                    id: e.id.clone(),
-                    title: e.title.clone(),
-                    description: e.description.clone().unwrap_or_default(),
-                    keywords: e.keywords.clone().unwrap_or_default(),
-                })
-                .collect::<Vec<_>>(),
-        );
+        let start = out.len();
+        let extra: Vec<SearchEntry> = lp
+            .manifest
+            .settings_search
+            .iter()
+            .filter(|e| {
+                !live_pages.contains(&e.page)
+                    && include_search_entry(app, plugin_id, &e.id)
+                    && !has_search_id(&out, &mut seen_ids, &e.id)
+            })
+            .map(|e| SearchEntry {
+                owner: owner.clone(),
+                page: e.page.clone(),
+                id: e.id.clone(),
+                title: e.title.clone(),
+                description: e.description.clone().unwrap_or_default(),
+                keywords: e.keywords.clone().unwrap_or_default(),
+            })
+            .collect();
+        out.extend(extra);
+        if let Some(set) = &mut seen_ids {
+            set.extend(out[start..].iter().map(|o| o.id.clone()));
+        }
     }
     out
 }

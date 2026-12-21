@@ -244,11 +244,31 @@ thread_local! {
     static TRIM_EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn cache_bytes() -> usize {
+    cache_bytes_inner()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn cache_bytes() -> usize {
+    split_bridge::cache_bytes()
+}
+
+fn cache_bytes_inner() -> usize {
     STREAM_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.total_bytes()))
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn rest_trim() {
+    rest_trim_inner();
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn rest_trim() {
+    split_bridge::rest_trim();
+}
+
+fn rest_trim_inner() {
     TRIM_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
     STREAM_CACHE.with(|c| {
         if let Ok(mut cache) = c.try_borrow_mut() {
@@ -469,8 +489,286 @@ pub(crate) fn with_enhanced_tables<R>(
     if !table_look().enhances_markdown() {
         return f(&EnhancedView::borrowed(src));
     }
+    with_enhanced_tables_inner(src, streaming, cache_key, f)
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+#[inline]
+fn with_enhanced_tables_inner<R>(
+    src: &str,
+    streaming: bool,
+    cache_key: Option<TableCacheKey>,
+    f: impl FnOnce(&EnhancedView<'_>) -> R,
+) -> R {
     let prepared = prepare_enhanced_stream(src, streaming, cache_key);
     let res = f(&prepared.view(src));
     prepared.finish();
     res
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn with_enhanced_tables_inner<R>(
+    src: &str,
+    streaming: bool,
+    cache_key: Option<TableCacheKey>,
+    f: impl FnOnce(&EnhancedView<'_>) -> R,
+) -> R {
+    split_bridge::with_enhanced(src, streaming, cache_key, f)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::cell::{Cell, RefCell};
+
+    use rune::Tracked;
+
+    use super::{
+        EnhancedView, MAX_STREAM_SLOTS, SlotKey, StreamRole, TableCacheKey, cache_bytes_inner,
+        first_double_dash_end, prepare_enhanced_stream, rest_trim_inner,
+    };
+    use crate::diagram::DetailsSplitBridge;
+
+    const STATE_IDLE: u8 = 0;
+    const STATE_LOADING: u8 = 1;
+    const STATE_READY: u8 = 2;
+    const STATE_FAILED: u8 = 3;
+
+    #[derive(Clone, Copy)]
+    struct TableFmtHooks {
+        #[allow(clippy::type_complexity)]
+        with_enhanced: fn(&str, bool, Option<TableCacheKey>, &mut dyn FnMut(&EnhancedView<'_>)),
+        cache_bytes: fn() -> usize,
+        rest_trim: fn(),
+    }
+
+    #[derive(Clone, Copy)]
+    struct PrecheckSlot {
+        key: SlotKey,
+        epoch: u64,
+        len: usize,
+        last_used: u64,
+        has_pipe: bool,
+        has_double_dash: bool,
+    }
+
+    struct PrecheckCache {
+        slots: [Option<PrecheckSlot>; MAX_STREAM_SLOTS],
+        clock: u64,
+    }
+
+    impl PrecheckCache {
+        const fn new() -> Self {
+            Self { slots: [None; MAX_STREAM_SLOTS], clock: 0 }
+        }
+
+        fn check(&mut self, key: SlotKey, epoch: u64, keep_slot: bool, bytes: &[u8]) -> bool {
+            let existing = self.slots.iter().position(|s| s.is_some_and(|e| e.key == key));
+            if let Some(idx) = existing
+                && let Some(mut slot) = self.slots[idx]
+                && slot.epoch == epoch
+                && bytes.len() >= slot.len
+            {
+                if bytes.len() > slot.len {
+                    slot.has_pipe =
+                        slot.has_pipe || memchr::memchr(b'|', &bytes[slot.len..]).is_some();
+                    slot.has_double_dash = slot.has_double_dash
+                        || first_double_dash_end(&bytes[slot.len.saturating_sub(1)..]).is_some();
+                    slot.len = bytes.len();
+                }
+                let found = slot.has_pipe && slot.has_double_dash;
+                self.slots[idx] = if keep_slot {
+                    self.clock = self.clock.wrapping_add(1);
+                    slot.last_used = self.clock;
+                    Some(slot)
+                } else {
+                    None
+                };
+                return found;
+            }
+            let has_pipe = memchr::memchr(b'|', bytes).is_some();
+            let has_double_dash =
+                (keep_slot || has_pipe) && first_double_dash_end(bytes).is_some();
+            if keep_slot {
+                let target = existing
+                    .or_else(|| self.slots.iter().position(Option::is_none))
+                    .or_else(|| {
+                        self.slots
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, s)| s.map_or(0, |e| e.last_used))
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                self.clock = self.clock.wrapping_add(1);
+                self.slots[target] = Some(PrecheckSlot {
+                    key,
+                    epoch,
+                    len: bytes.len(),
+                    last_used: self.clock,
+                    has_pipe,
+                    has_double_dash,
+                });
+            } else if let Some(idx) = existing {
+                self.slots[idx] = None;
+            }
+            has_pipe && has_double_dash
+        }
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<TableFmtHooks>> = const { Cell::new(None) };
+        static STATE: Cell<u8> = const { Cell::new(STATE_IDLE) };
+        static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
+        static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
+        static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+        static TABLE_FMT_GEN: Tracked<()> = Tracked::new(());
+        static PRECHECK: RefCell<PrecheckCache> = const { RefCell::new(PrecheckCache::new()) };
+    }
+
+    fn clear_precheck() {
+        PRECHECK.with(|c| {
+            if let Ok(mut cache) = c.try_borrow_mut() {
+                cache.slots = [None; MAX_STREAM_SLOTS];
+            }
+        });
+    }
+
+    fn may_have_table(bytes: &[u8], streaming: bool, cache_key: Option<TableCacheKey>) -> bool {
+        if let Some(key) = cache_key
+            && let Some(epoch) = key.verified_epoch
+            && key.role != StreamRole::Unkeyed
+        {
+            let keep_slot = streaming || key.role == StreamRole::Prefix;
+            let cached = PRECHECK.with(|c| {
+                c.try_borrow_mut()
+                    .ok()
+                    .map(|mut cache| cache.check(key.slot_key(), epoch, keep_slot, bytes))
+            });
+            if let Some(found) = cached {
+                return found;
+            }
+        }
+        memchr::memchr(b'|', bytes).is_some() && first_double_dash_end(bytes).is_some()
+    }
+
+    fn with_enhanced_trampoline(
+        src: &str,
+        streaming: bool,
+        cache_key: Option<TableCacheKey>,
+        cb: &mut dyn FnMut(&EnhancedView<'_>),
+    ) {
+        let prepared = prepare_enhanced_stream(src, streaming, cache_key);
+        cb(&prepared.view(src));
+        prepared.finish();
+    }
+
+    // Hook-registration and readiness bridge anchored on `DetailsSplitBridge` so `table_fmt`
+    // stays private without modifying `session-view/src/lib.rs`.
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn install_table_fmt_hooks() {
+            HOOKS.set(Some(TableFmtHooks {
+                with_enhanced: with_enhanced_trampoline,
+                cache_bytes: cache_bytes_inner,
+                rest_trim: rest_trim_inner,
+            }));
+            LOAD_REQ.set(false);
+            HOST_WAKE.set(None);
+            clear_precheck();
+            if STATE.replace(STATE_READY) != STATE_READY {
+                TABLE_FMT_GEN.with(Tracked::touch);
+            }
+        }
+
+        #[doc(hidden)]
+        pub fn register_table_fmt_wake(wake: fn()) {
+            if matches!(STATE.get(), STATE_IDLE | STATE_LOADING) {
+                HOST_WAKE.set(Some(wake));
+            }
+        }
+
+        #[doc(hidden)]
+        pub fn mark_table_fmt_loading() {
+            if STATE.get() == STATE_IDLE {
+                STATE.set(STATE_LOADING);
+            }
+        }
+
+        #[doc(hidden)]
+        pub fn mark_table_fmt_failed() {
+            if STATE.get() != STATE_READY {
+                STATE.set(STATE_FAILED);
+                LOAD_REQ.set(false);
+                HOST_WAKE.set(None);
+                clear_precheck();
+            }
+        }
+
+        #[doc(hidden)]
+        #[inline]
+        pub fn has_table_fmt_request() -> bool {
+            LOAD_REQ.get()
+        }
+
+        #[doc(hidden)]
+        #[inline]
+        pub fn take_table_fmt_request() -> bool {
+            LOAD_REQ.replace(false)
+        }
+
+        #[doc(hidden)]
+        #[inline]
+        pub fn take_table_fmt_deferred() -> bool {
+            DEFERRED_RENDERED.replace(false)
+        }
+    }
+
+    #[inline]
+    pub(super) fn cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.cache_bytes)())
+    }
+
+    #[inline]
+    pub(super) fn rest_trim() {
+        if let Some(h) = HOOKS.get() {
+            (h.rest_trim)();
+        } else {
+            clear_precheck();
+        }
+    }
+
+    pub(super) fn with_enhanced<R>(
+        src: &str,
+        streaming: bool,
+        cache_key: Option<TableCacheKey>,
+        f: impl FnOnce(&EnhancedView<'_>) -> R,
+    ) -> R {
+        if let Some(hooks) = HOOKS.get() {
+            let mut f = Some(f);
+            let mut out = None;
+            (hooks.with_enhanced)(src, streaming, cache_key, &mut |view: &EnhancedView<'_>| {
+                if let Some(call) = f.take() {
+                    out = Some(call(view));
+                }
+            });
+            return if let Some(res) = out {
+                res
+            } else if let Some(call) = f {
+                call(&EnhancedView::borrowed(src))
+            } else {
+                unreachable!("table_fmt split hook invokes callback before returning")
+            };
+        }
+        let state = STATE.get();
+        if state == STATE_FAILED || !may_have_table(src.as_bytes(), streaming, cache_key) {
+            return f(&EnhancedView::borrowed(src));
+        }
+        TABLE_FMT_GEN.with(|cell| Tracked::token(cell).record());
+        DEFERRED_RENDERED.set(true);
+        if state == STATE_IDLE && !LOAD_REQ.replace(true) && let Some(wake) = HOST_WAKE.get() {
+            wake();
+        }
+        f(&EnhancedView::borrowed(src))
+    }
 }

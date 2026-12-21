@@ -266,8 +266,16 @@ pub(in super::super) fn step_item_in(
     };
     match first {
         st if is_work(st) => {
-            let key = format!("{group}:events:work-{}", work_notice_id(st));
-            let hold = format!("work-{key}");
+            let nid = work_notice_id(st);
+            let mut key = String::with_capacity(
+                group.len().saturating_add(":events:work-".len()).saturating_add(nid.len()),
+            );
+            key.push_str(group);
+            key.push_str(":events:work-");
+            key.push_str(nid);
+            let mut hold = String::with_capacity("work-".len().saturating_add(key.len()));
+            hold.push_str("work-");
+            hold.push_str(&key);
             let evs: Vec<events::Event> = steps.iter().filter_map(activity::step_event).collect();
             let outer = col().key(hold.as_str()).w_full();
             outer.child((hooks.work)(&evs, key, hold))

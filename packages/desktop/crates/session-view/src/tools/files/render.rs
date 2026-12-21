@@ -1,5 +1,6 @@
 //! Non-generic file-group and file-row builders outlined from [`super`].
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -164,6 +165,8 @@ fn run_file_toggle(s: &mut dyn FileOps, args: &ToggleArgs, tx: &mut Tx) {
     }
 }
 
+const LINEAR_PATH_LIMIT: usize = 16;
+
 #[inline(never)]
 pub(super) fn group_entries_inner<'a>(
     s: &dyn FileOps,
@@ -173,10 +176,28 @@ pub(super) fn group_entries_inner<'a>(
     spec: GroupSpec<'a, '_>,
 ) -> El {
     let mut items: Vec<Item<'a>> = Vec::new();
+    let mut index_by_path: Option<HashMap<&'a str, usize>> = None;
     for e in entries {
-        match items.iter_mut().find(|i| i.path == e.path) {
-            Some(i) => i.entries.push(e),
-            None => items.push(Item { path: e.path, entries: vec![e] }),
+        let existing = match &index_by_path {
+            Some(map) => map.get(e.path).copied(),
+            None => items.iter().position(|i| i.path == e.path),
+        };
+        match existing {
+            Some(idx) => items[idx].entries.push(e),
+            None => {
+                let path = e.path;
+                let idx = items.len();
+                items.push(Item { path, entries: vec![e] });
+                if let Some(map) = index_by_path.as_mut() {
+                    map.entry(path).or_insert(idx);
+                } else if items.len() > LINEAR_PATH_LIMIT {
+                    let mut map = HashMap::with_capacity(items.len());
+                    for (i, it) in items.iter().enumerate() {
+                        map.entry(it.path).or_insert(i);
+                    }
+                    index_by_path = Some(map);
+                }
+            }
         }
     }
     if items.is_empty() {
@@ -200,12 +221,23 @@ pub(super) fn group_entries_inner<'a>(
     let mut visible = growth(col().key("files-shown").w_full());
     let mut tail = col().key("files-tail").w_full();
     let mut has_tail = false;
-    let mut keyed: Vec<&str> = Vec::new();
+    let mut keyed: Vec<&'a str> = Vec::new();
+    let mut keyed_set: Option<HashSet<&'a str>> = None;
     for (i, item) in items.iter().enumerate() {
         let owner = item.entries[0].call;
+        let seen = if let Some(set) = keyed_set.as_mut() {
+            !set.insert(owner.id)
+        } else if keyed.contains(&owner.id) {
+            true
+        } else {
+            keyed.push(owner.id);
+            if keyed.len() > LINEAR_PATH_LIMIT {
+                keyed_set = Some(keyed.drain(..).collect());
+            }
+            false
+        };
         // The first row a call shows carries its key, so opening the call from the host keeps it in view.
-        let row_key = if keyed.contains(&owner.id) { format!("file-{}-{i}", spec.first.id) } else { format!("tool-{}", owner.id) };
-        keyed.push(owner.id);
+        let row_key = if seen { format!("file-{}-{i}", spec.first.id) } else { format!("tool-{}", owner.id) };
         // In a script patch group, each file opens by the id of its first change so a later
         // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
         let disc_group = if matches!(spec.group, FileGroup::Script(_)) { owner.id } else { spec.first.id };

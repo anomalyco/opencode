@@ -569,8 +569,10 @@ impl PluginLifecycleVmHost for App {
             VA::ClearTransientUi { index, only_prompts, tx } => {
                 let id = self.plugins.list[index].half.id.clone();
                 ui::tooltip::clear_plugin(self, &id);
-                ui::dnd::clear_plugin(self, &id);
-                ui::split_pane::clear_plugin(self, &id);
+                if let Some(eng) = engine::ready(self) {
+                    (eng.dnd_clear_plugin)(self, &id);
+                    (eng.split_pane_clear_plugin)(self, &id);
+                }
                 cx::cancel_plugin_requests(self, &id, only_prompts);
                 ui::prompt_dialog::cancel_plugin(self, &id, tx);
             }

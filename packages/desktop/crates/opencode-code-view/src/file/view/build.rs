@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, El, GrowthSpec, Key, KeyEvent, Phase, ScrollSpec, Tx, col, memo, row};
 use rune_kit::ScrollBar;
 
@@ -183,7 +184,6 @@ pub(super) fn build_code_view(
         return view;
     }
 
-    let scroll_key = format!("{root_key}-scroll");
     let wrap = st.wrap();
     st.begin_build();
     let content_w = if wrap { 0.0 } else { super::content_width(&look, st) };
@@ -193,8 +193,11 @@ pub(super) fn build_code_view(
     // (`gui-plugins/src/file/view.tsx:480`, `pb-40`).
     let bar = crate::scroll_bar(p);
     if st.scroll.needs_seed() {
-        let rows_key = format!("{scroll_key}/rows");
-        st.scroll.seed_from_layout(&scroll_key, &rows_key);
+        with_prefixed_key(root_key, "-scroll", |scroll_key| {
+            with_prefixed_key(root_key, "-scroll/rows", |rows_key| {
+                st.scroll.seed_from_layout(scroll_key, rows_key);
+            });
+        });
     }
     let v_over = st.scroll.v_overflows();
     let pad_r = if v_over { bar.strip() } else { 0.0 };
@@ -205,7 +208,7 @@ pub(super) fn build_code_view(
     let overflow_w = if wrap { 0.0 } else { content_w.max(wide_w) };
     let sticky_x = !wrap && st.scroll.h_overflows(overflow_w, pad_r);
     st.scroll.begin_build(overflow_w, pad_r, v_over, sticky_x);
-    let path: Rc<str> = Rc::from(st.path());
+    let path = st.path_rc();
     let a11y_active = opencode_ui::style::a11y_active();
     let (notes_version, quiet, pose_quiet) = ops.notes_meta(&path);
     let cursor_in_view = st.sync_cursor_in_view();
@@ -254,7 +257,10 @@ pub(super) fn build_code_view(
     let list = ops.wire_visible_rows(list);
 
     let pose = pose.certify(st, || pose_quiet);
-    let scroll = col().key(scroll_key).w_full().grow(1.0).min_h(0.0);
+    let scroll = with_prefixed_key(root_key, "-scroll", |k| col().key(k))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0);
     let scroll = ops.wire_scroll_layout(scroll).scroll(ScrollSpec { stick_bottom: false });
     let scroll = if wrap {
         // `El::retained_layer` goes on before `scroll_bar_styled` registers the native scroll

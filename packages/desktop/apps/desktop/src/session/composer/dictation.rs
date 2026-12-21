@@ -299,6 +299,10 @@ impl Feature<App> for DictationFeature {
         });
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.dictation")
+                .with_is_open(|s| {
+                    let d = s.kernel.slots.get(&DICTATION);
+                    d.recording() || d.error().is_some()
+                })
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     crate::dictation::overlay(s, p)

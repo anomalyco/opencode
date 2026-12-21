@@ -70,8 +70,8 @@ mod ops {
                 group_hash::of(self, c.t, range, has_group, &c.ctx.detail, c.ctx.script_diffs, c.ctx.flatten_cm)
             }
         }
-        fn tile_ver(&self, c: &TurnCall<'_>, group: &[Loc], range_end: usize) -> Option<u64> {
-            group_hash::events_tile_stamp(self, group, &c.t.messages[c.span.start..range_end], c.ctx.script_diffs)
+        fn tile_ver(&self, c: &TurnCall<'_>, row_key: &str, open: bool, group: &[Loc], range_end: usize) -> Option<u64> {
+            group_hash::events_tile_stamp(self, &c.t.session, row_key, open, group, &c.t.messages[c.span.start..range_end], c.ctx.script_diffs)
         }
         fn group_settling(&self, key: &str, closed_hash: Option<u64>) -> bool {
             turns::group_settling(self, key, closed_hash)
@@ -116,6 +116,7 @@ mod ops {
             <S as TimelineHost>::session_directory(self, session)
         }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>) {
             let ids: Box<[Box<str>]> = match action_id {
                 Some(id) => Box::from([Box::<str>::from(id)]),
@@ -203,7 +204,7 @@ impl RowSpec {
     }
 }
 
-pub(super) fn fold_span<'a, S: TimelineHost>(
+pub(in crate::timeline) fn fold_span<'a, S: TimelineHost>(
     s: &S,
     t: &'a Transcript,
     visible: &'a [Message],

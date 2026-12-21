@@ -409,6 +409,11 @@ pub fn load_frame(id: &str) -> Option<Frame> {
 pub fn load_frame_for(id: &str, displays: &[rune::Display]) -> Option<Frame> {
     let frame = load_frame(id)?;
     if displays.is_empty() {
+        if let (Some(x), Some(y)) = (frame.x, frame.y)
+            && super::placement::is_win32_iconic_position(x, y)
+        {
+            return Some(Frame { x: None, y: None, display: None, ..frame });
+        }
         return Some(frame);
     }
     let (ns, key) = logical_frame_slot(id);

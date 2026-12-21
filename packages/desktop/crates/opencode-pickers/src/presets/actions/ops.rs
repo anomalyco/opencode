@@ -514,44 +514,6 @@ fn unfavorite_at(s: &mut dyn PresetOps, index: usize) {
     }
 }
 
-fn pick_remove_plan(list: &[Row<'_>], row: &Row<'_>) -> Option<(usize, String)> {
-    let RowKind::Preset(index) = row.kind else {
-        return None;
-    };
-    // The one list: Backspace takes a favorite out of Favorites, not a model out of its account.
-    if row.is_catalog_row() {
-        return None;
-    }
-    let place = list.iter().position(|r| r.id == row.id).unwrap_or(0);
-    let next_id = match list
-        .get(place + 1)
-        .or_else(|| place.checked_sub(1).and_then(|i| list.get(i)))
-    {
-        Some(Row {
-            kind: RowKind::Preset(ni),
-            ..
-        }) => {
-            format!("preset:{}", if *ni > index { *ni - 1 } else { *ni })
-        }
-        Some(n) => n.id.clone(),
-        None => String::new(),
-    };
-    Some((index, next_id))
-}
-
-#[inline(never)]
-pub(in super::super) fn remove_active_preset(s: &mut dyn PresetOps) {
-    let plan = {
-        let ro: &dyn PresetOps = s;
-        let list = rows(ro);
-        let row = active_row(ro);
-        row.as_ref().and_then(|r| pick_remove_plan(&list, r))
-    };
-    let Some((index, next_id)) = plan else { return };
-    unfavorite_at(s, index);
-    s.pickers_mut().preset_menu.active = next_id;
-}
-
 #[inline(never)]
 pub(in super::super) fn reorder_active_preset(s: &mut dyn PresetOps, delta: i32, tx: &mut Tx) {
     let index = active_row(s).and_then(|row| match row.kind {

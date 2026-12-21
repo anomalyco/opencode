@@ -370,20 +370,11 @@ impl ComposerHost for App {
         Some(self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).next_card_key(file))
     }
     fn composer_remove_attachment(&mut self, id: &str) {
-        let removed_keys: Vec<String> = self
-            .composer_ext
-            .attach
-            .files
-            .iter()
-            .filter(|f| crate::attachments::identity(f) == id)
-            .map(opencode_kit::prompt::inline_attachment_key)
-            .collect();
-        self.composer_ext.attach.files.retain(|f| crate::attachments::identity(f) != id);
-        for key in removed_keys {
-            crate::mentions::demote_attachment_pills(&mut self.composer, &key);
+        let files = &mut self.composer_ext.attach.files;
+        if let Some(index) = files.iter().position(|f| crate::attachments::identity(f) == id) {
+            let file = files.remove(index);
+            crate::attachments::undo::remove(self, index, crate::attachments::undo::File::Inline(file));
         }
-        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
-        self.suggest_edited();
     }
     fn composer_accepts_images(&self) -> bool {
         !self.composer_ext.pickers.models_loaded() || self.attachment_input().image
@@ -504,10 +495,11 @@ impl ComposerHost for App {
         &attach_queue(self).paths
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
-        self.composer_ext.attach.paths.retain(|f| f.path != path);
-        crate::mentions::demote_attachment_pills(&mut self.composer, &opencode_kit::prompt::path_attachment_key(path));
-        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
-        self.suggest_edited();
+        let paths = &mut self.composer_ext.attach.paths;
+        if let Some(index) = paths.iter().position(|f| f.path == path) {
+            let file = paths.remove(index);
+            crate::attachments::undo::remove(self, index, crate::attachments::undo::File::Path(file));
+        }
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {
         let (server, route) = if attach_queue_untracked() {
@@ -627,6 +619,9 @@ impl ComposerHost for App {
         // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
         tx.follow_edge();
         let before = composer_on_change_guards(self);
+        if let Some(cause @ (rune::InputCause::Undo | rune::InputCause::Redo)) = tx.input_cause() {
+            crate::attachments::undo::sync(self, cause);
+        }
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         crate::tab_hints::cancel(self, tx);

@@ -7,7 +7,7 @@ use rune::{
     Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
     icon, row, spacer, text,
 };
-use super::state::dismiss_id;
+use super::state::{dismiss_id, sync_wake};
 use super::{
     CONTENT_FADE, ComposerClearance, Entry, FADE, MOVE, STACK, ToastAction, ToastButton, ToastHost,
 };
@@ -309,6 +309,16 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal) -> Option<El> {
 /// At 600 pt or narrower the stack spans the window with 16 pt margins. Only there do we
 /// lift it above the composer so the full-width toast doesn't block Send.
 pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_ops(s, p)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::view(s, p)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn view_ready<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
     view_ops(s, p)
 }
 
@@ -527,6 +537,7 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         dismiss_id(s, id);
         // `ToastOptions.onDismiss`: the person closed it.
         s.on_dismissed(id, tx);
+        sync_wake(s, tx);
         tx.animated();
     });
     let action_btn = entry
@@ -684,6 +695,7 @@ fn action_button<S: ToastHost>(
             }
             ToastAction::Custom(custom) => s.on_custom_action(id, custom, tx),
         }
+        sync_wake(s, tx);
     })
 }
 
@@ -703,6 +715,7 @@ fn extra_button<S: ToastHost>(
         move |s: &mut S, tx: &mut Tx| {
             let was = s.toast().stack.stack();
             s.on_custom_action(id, action.clone(), tx);
+            sync_wake(s, tx);
             if s.toast().stack.stack() != was {
                 tx.motion_curve(MOVE);
             }

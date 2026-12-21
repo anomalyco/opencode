@@ -27,7 +27,7 @@ pub struct ComposerStamp {
 }
 
 impl ComposerStamp {
-    fn of(s: &App) -> Self {
+    pub(crate) fn of(s: &App) -> Self {
         let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
         let mut ah = DefaultHasher::new();
         attach.files.len().hash(&mut ah);

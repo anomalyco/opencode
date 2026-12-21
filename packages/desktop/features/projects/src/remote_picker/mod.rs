@@ -79,6 +79,8 @@ pub struct Open {
     seq: Seq,
     on_pick: OnPick,
     on_cancel: Option<OnCancel>,
+    /// Set to [`poll`] on open so `home::poll` avoids a static edge.
+    pub(crate) poll_fn: fn(&mut dyn ProjectsHost, &mut Tx) -> bool,
 }
 
 /// One folder's children (`PickerNode`).
@@ -257,6 +259,7 @@ fn open_dialog(
     install_open(host, Open {
         server: server.clone(), subtitle, conn, title, home: String::new(), location: None,
         tree: Tree::Locating { attempt }, input, suggest: Suggest::Closed, recent, git, seq, on_pick, on_cancel,
+        poll_fn: poll,
     }, was_open, return_focus);
     host.spawn_job(locate_job);
     true
@@ -330,7 +333,7 @@ pub fn open_preview(host: &mut dyn ProjectsHost) {
         title: opencode_i18n::t!("command.project.open").into(), subtitle: "Development server".into(),
         home: root.clone(), location: Some(root.clone()), tree: Tree::browsing(root.clone(), Node::Loaded(dirs)),
         recent, input: TextEdit::new(""), suggest: Suggest::Closed, git: BTreeSet::new(), seq: Seq::default(),
-        on_pick: Rc::new(|h, dir, _| h.set_draft_dir(dir)), on_cancel: None,
+        on_pick: Rc::new(|h, dir, _| h.set_draft_dir(dir)), on_cancel: None, poll_fn: poll,
     };
     open.sync_input(&root);
     install_open(host, open, was_open, None);

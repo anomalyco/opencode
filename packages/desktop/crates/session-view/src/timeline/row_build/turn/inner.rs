@@ -12,7 +12,7 @@ use super::super::super::group_hash::plan::Dependencies;
 use super::super::super::group_hash::{
     RowMemoContext, SubagentRowStamp, ToolsAuxStamp, TurnStamp, extra_after_for, steps_from_locs,
 };
-use super::super::super::row_height::{self, FLAG_MATH, FLAG_MERMAID, TextScan};
+use super::super::super::row_height::{self, FLAG_FENCE, FLAG_MATH, FLAG_MERMAID, TextScan};
 use super::super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::super::super::{GroupLocs, Projection, RowSpec, TurnRow, TurnRowKind};
 use super::super::RowShell;
@@ -94,7 +94,7 @@ pub(super) trait TurnRowOps: 'static {
     fn hold_math(&self);
     fn deps_stamp(&self, deps: &Dependencies, session: &str, key: &str) -> u64;
     fn slice_hash(&self, c: &TurnCall<'_>, detailed: bool, has_group: bool, range: Range<usize>) -> u64;
-    fn tile_ver(&self, c: &TurnCall<'_>, group: &[Loc], range_end: usize) -> Option<u64>;
+    fn tile_ver(&self, c: &TurnCall<'_>, row_key: &str, open: bool, group: &[Loc], range_end: usize) -> Option<u64>;
     fn group_settling(&self, key: &str, closed_hash: Option<u64>) -> bool;
     fn hdr_stamp(&self, session: &str, disclosure: &str, mounted: bool) -> (u64, u64);
     fn store_group(&self, c: &TurnCall<'_>, write: CacheWrite, ver_hash: u64, dep_end: usize, aux: Option<GroupOpenAux>);
@@ -109,6 +109,7 @@ pub(super) trait TurnRowOps: 'static {
     fn tool_row_action_version(&self, id: &str) -> u64;
     fn session_directory(&self, session: &str) -> Option<&str>;
     fn copied_stamp(&self) -> u64;
+    fn code_blocks_version(&self) -> u64;
     fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>);
     fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
     fn build_secret(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
@@ -271,7 +272,7 @@ fn memo_group_row(
         });
         let slice_hash = s.slice_hash(c, open || shutting, !g.group.is_empty(), range.clone());
         let tile_ver = (!g.group.is_empty() && disclosure.contains(":events:"))
-            .then(|| s.tile_ver(c, g.group, range.end))
+            .then(|| s.tile_ver(c, &disclosure, mounted, g.group, range.end))
             .flatten();
         let closed_hash = (!open && !shutting).then_some(slice_hash);
         if g.live && let Some(sh) = closed_hash {
@@ -321,7 +322,7 @@ fn memo_group_row(
             && !label_settling
             && !settling_tail
             && !g.group.is_empty()
-            && !(c.ctx.tiles() && disclosure.contains(":events:"))
+            && !disclosure.contains(":events:")
             && open_aux.as_ref().is_none_or(|(d, _)| !d.skip_stamp_cache())
         {
             s.store_group(c, w, ver_hash, range.end, open_aux);
@@ -373,13 +374,22 @@ fn memo_events_row(
     let expanded = s.expanded();
     let open = expanded.contains(&c.spec.key);
     let shutting = !open && disc_shutting(expanded, &c.spec.key);
-    let tile_ver = s.tile_ver(c, group, range.end);
+    let sub_stamp = expanded.stamp_parts(&c.spec.key, ":", "");
+    let tile_ver = s.tile_ver(c, &c.spec.key, open || shutting, group, range.end);
     let slice_hash = s.slice_hash(c, false, true, range.clone());
     let ver_hash =
         hash::hash_events_ver(turn_cx, slice_hash, group, pt, [open, shutting], tile_ver);
     if let Some(write) = c.cache
         && !live
         && !c.ctx.tiles()
+        && !open
+        && !shutting
+        && sub_stamp == 0
+        && !expanded.any_shutting_parts(&c.spec.key, ":item-", "")
+        && !expanded.any_shutting_parts(&c.spec.key, ":solo:", "")
+        && !c.t.messages.get(start..range.end).is_none_or(|m| {
+            super::super::super::group_hash::has_started_shell(m, group, c.ctx.script_diffs)
+        })
     {
         s.store_plain(c, StorePlain { write, ver_hash, dep_end: range.end, math: false }, None);
     }
@@ -486,7 +496,7 @@ fn memo_thought_row(
         })
     };
     let pace = ReasoningPace::from_disclosure(settled_open, shutting);
-    let (mut has_math, mut has_mermaid) = (false, false);
+    let (mut has_math, mut has_mermaid, mut has_fence) = (false, false, false);
     let mut stream_meta = Vec::new();
     let mut streaming_meta: Option<ThoughtStreamMeta> = None;
     let content_hash = if open || shutting {
@@ -500,6 +510,7 @@ fn memo_thought_row(
                     let d = body.may_have_mermaid();
                     has_math |= m;
                     has_mermaid |= d;
+                    has_fence |= body.may_have_fence();
                     (
                         0u8,
                         msg,
@@ -527,6 +538,7 @@ fn memo_thought_row(
                     );
                     has_math |= scan.has(FLAG_MATH);
                     has_mermaid |= scan.has(FLAG_MERMAID);
+                    has_fence |= scan.has(FLAG_FENCE);
                     if part_streaming {
                         streaming_meta = Some(meta);
                     }
@@ -586,6 +598,7 @@ fn memo_thought_row(
         pt,
         fade: c.ctx.fade,
         copied,
+        code_blocks_ver: has_fence.then(|| s.code_blocks_version()),
         math_ver: has_math.then(|| row_height::math_row_version_tracked(&c.spec.key)),
         mermaid_ver: has_mermaid.then(|| {
             (
@@ -663,6 +676,14 @@ fn memo_calls_row(
     });
     if let Some(write) = c.cache
         && !m.live
+        && !steps.iter().filter_map(Step::tool_ref).any(|t| {
+            matches!(t.name, "shell" | "bash")
+                && crate::tools::shell_follow(
+                    &crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload),
+                    |_| false,
+                )
+                .is_some()
+        })
     {
         let dep_end = if transcript_media {
             stamp_cache::turn_dep_end(c.t, start)

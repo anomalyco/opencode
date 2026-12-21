@@ -305,7 +305,7 @@ pub fn build() -> Kernel<App> {
     // open context/dropdown menu takes Escape and navigation keys before every other overlay.
     b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()).with_is_open(|s| !s.popup.is_open() && s.kernel.slots.get(&crate::app::CHIP_PREVIEW).is_open()));
     b.register_overlay(
-        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::view(s, &p))
+        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::layer(s, &p))
             .above("overlay.tab_preview")
             .above("overlay.chip_preview")
             .with_key(crate::popup::key),

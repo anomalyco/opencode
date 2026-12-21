@@ -5,7 +5,11 @@
 
 use std::hash::{Hash, Hasher};
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub mod preview;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[path = "session_chips/preview.rs"]
+mod preview_impl;
 
 pub use opencode_kit::mention::{
     SessionRef, find_session_ids as find, plain_session_ids as plain_ids, short_session_label,
@@ -427,5 +431,203 @@ pub(super) fn ago(now: i64, then: i64) -> String {
         60..3600 => opencode_i18n::t!("common.time.minutesAgo.short", count = s / 60),
         3600..86_400 => opencode_i18n::t!("common.time.hoursAgo.short", count = s / 3600),
         _ => opencode_i18n::t!("common.time.daysAgo.short", count = s / 86_400),
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub mod preview {
+    use std::any::Any;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use rune::{Cx, El, Tracked, Tx};
+
+    use super::preview_impl;
+    pub use super::preview_impl::ChipPreview;
+    use crate::TimelineHost;
+    use crate::diagram::{
+        LightboxLoadState, lightbox_state, request_lightbox_load, subscribe_lightbox_ready,
+    };
+    use crate::palette::Pal;
+    use crate::user_parts::session_of_link;
+
+    #[derive(Clone, Copy)]
+    struct ChipPreviewHooks {
+        on_link_hover: fn(&mut dyn Any, Option<&str>, Option<[f32; 4]>, &mut Tx),
+        dismiss: fn(&mut dyn Any, &mut Tx),
+        poll: fn(&mut dyn Any, f64, &mut Tx) -> bool,
+        view: fn(&dyn Any, &Pal, &mut dyn Any) -> Option<El>,
+    }
+
+    struct PendingHover {
+        source_id: u64,
+        url: String,
+        rect: [f32; 4],
+        session: Option<String>,
+    }
+
+    impl PendingHover {
+        fn matches_context(&self, source_id: u64, session: Option<&str>) -> bool {
+            self.source_id == source_id && self.session.as_deref() == session
+        }
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<ChipPreviewHooks>> = const { Cell::new(None) };
+        static READY_GEN: Tracked<()> = Tracked::new(());
+        static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+        static PENDING: RefCell<Option<PendingHover>> = const { RefCell::new(None) };
+    }
+
+    fn on_link_hover_hook<S: TimelineHost>(h: &mut dyn Any, url: Option<&str>, rect: Option<[f32; 4]>, tx: &mut Tx) {
+        if let Some(s) = h.downcast_mut::<S>() {
+            preview_impl::on_link_hover(s, url, rect, tx);
+        }
+    }
+
+    fn dismiss_hook<S: TimelineHost>(h: &mut dyn Any, tx: &mut Tx) {
+        if let Some(s) = h.downcast_mut::<S>() {
+            preview_impl::dismiss(s, tx);
+        }
+    }
+
+    fn poll_hook<S: TimelineHost>(h: &mut dyn Any, now: f64, tx: &mut Tx) -> bool {
+        h.downcast_mut::<S>().is_some_and(|s| preview_impl::poll(s, now, tx))
+    }
+
+    fn view_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: &mut dyn Any) -> Option<El> {
+        let s = h.downcast_ref::<S>()?;
+        let cx = cx.downcast_mut::<Cx<S>>()?;
+        preview_impl::view(s, p, cx)
+    }
+
+    #[doc(hidden)]
+    pub fn install_split_hooks<S: TimelineHost>() {
+        HOOKS.set(Some(ChipPreviewHooks {
+            on_link_hover: on_link_hover_hook::<S>,
+            dismiss: dismiss_hook::<S>,
+            poll: poll_hook::<S>,
+            view: view_hook::<S>,
+        }));
+        MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+        READY_GEN.with(Tracked::touch);
+    }
+
+    #[doc(hidden)]
+    pub fn finish_pending_hover<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+        let Some(pending) = PENDING.with(|cell| cell.borrow_mut().take()) else {
+            return;
+        };
+        if !S::HAS_CHIP_PREVIEW
+            || !pending.matches_context(s.transcript_source_id(), s.active_session_id())
+        {
+            return;
+        }
+        preview_impl::on_link_hover(s, Some(pending.url.as_str()), Some(pending.rect), tx);
+    }
+
+    /// Handles `on_link_hover` for Markdown and plain-text session chips.
+    pub fn on_link_hover<S: TimelineHost>(
+        s: &mut S,
+        url: Option<&str>,
+        rect: Option<[f32; 4]>,
+        tx: &mut Tx,
+    ) {
+        if let Some(h) = HOOKS.get() {
+            (h.on_link_hover)(s, url, rect, tx);
+            return;
+        }
+        if !S::HAS_CHIP_PREVIEW {
+            return;
+        }
+        let state = lightbox_state();
+        if matches!(state, LightboxLoadState::Failed { stale: true, .. }) {
+            PENDING.with(|cell| *cell.borrow_mut() = None);
+            return;
+        }
+        let hovered = url
+            .filter(|u| session_of_link(u).is_some())
+            .zip(rect)
+            .filter(|(_, r)| r.iter().all(|v| v.is_finite()) && (r[2] > 0.0 || r[3] > 0.0));
+        let Some((u, r)) = hovered else {
+            PENDING.with(|cell| *cell.borrow_mut() = None);
+            return;
+        };
+        let source_id = s.transcript_source_id();
+        let session = s.active_session_id();
+        let (unchanged, target_changed) = PENDING.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.as_ref().is_some_and(|cur| {
+                cur.matches_context(source_id, session)
+                    && cur.url == u
+                    && cur.rect.map(f32::to_bits) == r.map(f32::to_bits)
+            }) {
+                return (true, false);
+            }
+            let target_changed = slot
+                .as_ref()
+                .is_none_or(|cur| !cur.matches_context(source_id, session) || cur.url != u);
+            *slot = Some(PendingHover {
+                source_id,
+                url: u.to_owned(),
+                rect: r,
+                session: session.map(str::to_owned),
+            });
+            (false, target_changed)
+        });
+        if !unchanged
+            && (state == LightboxLoadState::Idle
+                || (target_changed && matches!(state, LightboxLoadState::Failed { stale: false, .. })))
+        {
+            request_lightbox_load();
+        }
+    }
+
+    /// Immediately closes any open or pending session-chip hover card.
+    pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+        if let Some(h) = HOOKS.get() {
+            (h.dismiss)(s, tx);
+            return;
+        }
+        PENDING.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    /// Advances the hover-dwell timer and dismisses stale cards after a session switch.
+    pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+        if let Some(h) = HOOKS.get() {
+            return (h.poll)(s, now, tx);
+        }
+        PENDING.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|cur| !cur.matches_context(s.transcript_source_id(), s.active_session_id()))
+            {
+                *slot = None;
+            }
+        });
+        false
+    }
+
+    /// Renders the V2 session hover card anchored to the hovered chip, when open.
+    pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
+        if let Some(h) = HOOKS.get() {
+            return (h.view)(s, p, cx);
+        }
+        let active_pending = PENDING.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|cur| cur.matches_context(s.transcript_source_id(), s.active_session_id()))
+        });
+        if !active_pending {
+            return None;
+        }
+        subscribe_lightbox_ready();
+        READY_GEN.with(|cell| Tracked::token(cell).record());
+        MEMO_GEN.with(rune::memo::track_generation);
+        if lightbox_state() == LightboxLoadState::Idle {
+            request_lightbox_load();
+        }
+        None
     }
 }

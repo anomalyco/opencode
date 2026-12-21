@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use rune::Tx;
+use rune::{Tx, Waker};
 use rune::time::Instant;
 
 use crate::{App, Source};
@@ -265,6 +265,27 @@ impl Jobs {
     }
 }
 
+/// Cloned server-job reply endpoint moved onto a worker or browser task (`Send + 'static`).
+struct JobSink { out: Sender<QueuedJob>, has_mail: Arc<AtomicBool>, wake: Option<Waker> }
+
+impl JobSink {
+    #[inline(never)]
+    fn deliver(self, apply: Apply, caller: &'static Location<'static>) {
+        if self.out.send(QueuedJob { apply, caller }).is_ok() {
+            self.has_mail.store(true, Ordering::SeqCst);
+        }
+        if let Some(w) = self.wake {
+            w();
+        }
+    }
+}
+
+/// Prepared live-server handle and reply sink shared across outlined server-job entrypoints.
+struct PreparedServerJob { server: Server, sink: JobSink }
+
+/// Dispatch outcome keeping `Tracked` derefs, cloning, and headless gating out of generic jobs.
+enum ServerJobTarget<'a> { Skip, Inline(&'a Server), Spawn(PreparedServerJob) }
+
 impl App {
     /// Weak token alive while the checked-out server half's [`ServerJobs`] queue exists
     /// (expires immediately when `refit` drops or replaces the half, without swapping checkouts).
@@ -272,34 +293,52 @@ impl App {
         Arc::downgrade(&self.jobs.server.alive)
     }
 
-    /// Runs synchronous `work` against the live server after `delay`, as a pure-CPU timer.
-    #[track_caller]
-    pub(crate) fn job_after(&self, delay: Duration, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
-        let Source::Live { server, .. } = &*self.source else { return };
-        let caller = Location::caller();
+    fn make_server_job(&self, server: &Server) -> PreparedServerJob {
+        let sink = JobSink {
+            out: self.jobs.server.tx.clone(),
+            has_mail: Arc::clone(&self.jobs.server.has_mail),
+            wake: (*self.waker).clone(),
+        };
+        PreparedServerJob { server: server.clone(), sink }
+    }
+
+    #[inline(never)]
+    fn plan_server_job(&self, delay: Duration) -> ServerJobTarget<'_> {
+        let Source::Live { server, .. } = &*self.source else { return ServerJobTarget::Skip };
         // The harness's realtime probes stand in for a window, so they ask off the main thread as
         // one does: an answer asked inline holds the frame clock while the server moves on.
         if crate::headless() && !crate::harness_writes() {
-            if delay.is_zero() && self.jobs.server.tx.send(QueuedJob { apply: work(server), caller }).is_ok() {
-                self.jobs.server.has_mail.store(true, Ordering::SeqCst);
-            }
-            return;
+            return if delay.is_zero() { ServerJobTarget::Inline(server) } else { ServerJobTarget::Skip };
         }
-        let (server, out, has_mail, wake) = (
-            server.clone(),
-            self.jobs.server.tx.clone(),
-            Arc::clone(&self.jobs.server.has_mail),
-            (*self.waker).clone(),
-        );
-        rune::task::spawn_after("opencode-job", delay, move || {
-            if out.send(QueuedJob { apply: work(&server), caller }).is_ok() {
-                has_mail.store(true, Ordering::SeqCst);
+        ServerJobTarget::Spawn(self.make_server_job(server))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn prepare_server_job(&self) -> Option<PreparedServerJob> {
+        let Source::Live { server, .. } = &*self.source else { return None };
+        Some(self.make_server_job(server))
+    }
+
+    #[inline(never)]
+    fn deliver_headless_job(&self, apply: Apply, caller: &'static Location<'static>) {
+        if self.jobs.server.tx.send(QueuedJob { apply, caller }).is_ok() {
+            self.jobs.server.has_mail.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Runs synchronous `work` against the live server after `delay`, as a pure-CPU timer.
+    #[track_caller]
+    pub(crate) fn job_after(&self, delay: Duration, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
+        let caller = Location::caller();
+        match self.plan_server_job(delay) {
+            ServerJobTarget::Skip => {}
+            ServerJobTarget::Inline(server) => self.deliver_headless_job(work(server), caller),
+            ServerJobTarget::Spawn(PreparedServerJob { server, sink }) => {
+                let run = move || { let apply = work(&server); sink.deliver(apply, caller); };
+                rune::task::spawn_after("opencode-job", delay, run).ok();
             }
-            if let Some(w) = wake {
-                w();
-            }
-        })
-        .ok();
+        }
     }
 
     /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
@@ -310,7 +349,18 @@ impl App {
         F: FnOnce(Server) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Apply> + Send + 'static,
     {
-        self.job_after_async(Duration::ZERO, work);
+        let caller = Location::caller();
+        match self.plan_server_job(Duration::ZERO) {
+            ServerJobTarget::Skip => {}
+            ServerJobTarget::Inline(server) => {
+                let apply = opencode_kit::async_task::block_on_fast(work(server.clone()));
+                self.deliver_headless_job(apply, caller);
+            }
+            ServerJobTarget::Spawn(PreparedServerJob { server, sink }) => {
+                let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
+                opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
+            }
+        }
     }
 
     /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
@@ -321,7 +371,10 @@ impl App {
         F: FnOnce(Server) -> Fut + 'static,
         Fut: std::future::Future<Output = Apply> + 'static,
     {
-        self.job_after_async(Duration::ZERO, work);
+        let caller = Location::caller();
+        let Some(PreparedServerJob { server, sink }) = self.prepare_server_job() else { return };
+        let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
+        opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
     }
 
     /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
@@ -332,40 +385,11 @@ impl App {
         F: FnOnce(Server) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Apply> + Send + 'static,
     {
-        let Source::Live { server, .. } = &*self.source else { return };
+        if delay.is_zero() { self.job_async(work); return; }
         let caller = Location::caller();
-        if crate::headless() && !crate::harness_writes() {
-            if delay.is_zero()
-                && self
-                    .jobs
-                    .server
-                    .tx
-                    .send(QueuedJob { apply: opencode_kit::async_task::block_on_fast(work(server.clone())), caller })
-                    .is_ok()
-            {
-                self.jobs.server.has_mail.store(true, Ordering::SeqCst);
-            }
-            return;
-        }
-        let (server, out, has_mail, wake) = (
-            server.clone(),
-            self.jobs.server.tx.clone(),
-            Arc::clone(&self.jobs.server.has_mail),
-            (*self.waker).clone(),
-        );
-        let fut = async move {
-            if out.send(QueuedJob { apply: work(server).await, caller }).is_ok() {
-                has_mail.store(true, Ordering::SeqCst);
-            }
-            if let Some(w) = wake {
-                w();
-            }
-        };
-        if delay.is_zero() {
-            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
-        } else {
-            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
-        }
+        let ServerJobTarget::Spawn(PreparedServerJob { server, sink }) = self.plan_server_job(delay) else { return };
+        let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
+        opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
     }
 
     /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
@@ -376,27 +400,11 @@ impl App {
         F: FnOnce(Server) -> Fut + 'static,
         Fut: std::future::Future<Output = Apply> + 'static,
     {
-        let Source::Live { server, .. } = &*self.source else { return };
+        if delay.is_zero() { self.job_async(work); return; }
         let caller = Location::caller();
-        let (server, out, has_mail, wake) = (
-            server.clone(),
-            self.jobs.server.tx.clone(),
-            Arc::clone(&self.jobs.server.has_mail),
-            (*self.waker).clone(),
-        );
-        let fut = async move {
-            if out.send(QueuedJob { apply: work(server).await, caller }).is_ok() {
-                has_mail.store(true, Ordering::SeqCst);
-            }
-            if let Some(w) = wake {
-                w();
-            }
-        };
-        if delay.is_zero() {
-            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
-        } else {
-            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
-        }
+        let Some(PreparedServerJob { server, sink }) = self.prepare_server_job() else { return };
+        let fut = async move { let apply = work(server).await; sink.deliver(apply, caller); };
+        opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
     }
 
     /// Applies `apply` on the next poll rather than now, so an answer known at once still lands
