@@ -98,7 +98,8 @@ fn post_pty(info: &Info, path: &str, timeout: Duration) -> Result<Value, String>
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    serde_json::from_str(text).map_err(|e| e.to_string())
 }
 
 fn parse_handoff(body: &Value) -> Result<Option<Handoff>, String> {

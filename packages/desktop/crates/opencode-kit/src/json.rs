@@ -58,22 +58,23 @@ fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_
 
 /// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
 /// JSON strings with `\ufffd` only if the initial `serde_json::from_str` fails.
-pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
-    match serde_json::from_str(text) {
-        Ok(value) => Ok(value),
-        Err(err) => retry_from_str_sanitized(text, err),
-    }
-}
-
-#[cold]
+///
+/// Outlined with a single `serde_json::from_str` call site so each `T` emits one `StrRead`
+/// deserializer and no generic retry wrapper.
 #[inline(never)]
-fn retry_from_str_sanitized<T: DeserializeOwned>(
-    text: &str,
-    err: serde_json::Error,
-) -> Result<T, serde_json::Error> {
-    match sanitize_for_retry(text) {
-        Some(clean) => serde_json::from_str(&clean),
-        None => Err(err),
+pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    let mut sanitized: Option<String> = None;
+    loop {
+        let input = sanitized.as_deref().unwrap_or(text);
+        let result = serde_json::from_str::<T>(input);
+        match result {
+            Ok(value) => return Ok(value),
+            Err(err) if sanitized.is_none() => match sanitize_for_retry(text) {
+                Some(clean) => sanitized = Some(clean),
+                None => return Err(err),
+            },
+            Err(err) => return Err(err),
+        }
     }
 }
 

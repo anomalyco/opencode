@@ -582,7 +582,8 @@ struct LocalStateOsCrypt {
 
 fn read_local_state(root: &Path) -> Option<LocalState> {
     let bytes = read_regular_bounded(&root.join("Local State"), MAX_LOCAL_STATE_BYTES).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let text = std::str::from_utf8(&bytes).ok()?;
+    serde_json::from_str(text).ok()
 }
 
 fn local_state_profiles(root: &Path) -> BTreeMap<String, String> {
