@@ -1140,6 +1140,184 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("keeps connection settings out of foreign packages for canonical aliases and custom package owners", () =>
+    Effect.gen(function* () {
+      const cases = [
+        {
+          canonical: "google-vertex",
+          pkg: "@opencode/ai/providers/anthropic",
+          settings: { project: "my-project", location: "global" },
+          dropped: ["project", "location"],
+        },
+        {
+          canonical: "google-vertex",
+          pkg: "@opencode/ai/providers/google/interactions",
+          settings: { project: "my-project", location: "global" },
+          dropped: ["project", "location"],
+        },
+        {
+          canonical: "google-vertex",
+          pkg: "@opencode/ai/providers/google",
+          settings: { project: "my-project", location: "global" },
+          dropped: ["project", "location"],
+        },
+        {
+          canonical: "amazon-bedrock",
+          pkg: "@opencode/ai/providers/anthropic",
+          settings: { region: "us-west-2", profile: "dev", auth: "sigv4", credentials: { accessKeyId: "x" } },
+          dropped: ["region", "profile", "auth", "credentials"],
+        },
+        {
+          canonical: "azure",
+          pkg: "@opencode/ai/providers/anthropic",
+          settings: {
+            resourceName: "res",
+            apiVersion: "2025-01-01",
+            queryParams: { a: "1" },
+            useDeploymentBasedUrls: true,
+          },
+          dropped: ["resourceName", "apiVersion", "queryParams", "useDeploymentBasedUrls"],
+        },
+        {
+          canonical: "cloudflare-ai-gateway",
+          pkg: "@opencode/ai/providers/openai-compatible",
+          settings: { accountId: "acct", gatewayId: "gw", gatewayApiKey: "gk" },
+          dropped: ["accountId", "gatewayId", "gatewayApiKey"],
+        },
+        {
+          canonical: "cloudflare-workers-ai",
+          pkg: "@opencode/ai/providers/openai-compatible",
+          settings: { accountId: "acct", gatewayId: "gw" },
+          dropped: ["accountId", "gatewayId"],
+        },
+        {
+          canonical: "gitlab",
+          pkg: "@opencode/ai/providers/anthropic",
+          settings: { instanceUrl: "https://gitlab.example.com" },
+          dropped: ["instanceUrl"],
+        },
+        {
+          canonical: "alibaba",
+          pkg: "@opencode/ai/providers/openai-compatible",
+          settings: { region: "us-east-1", workspaceID: "ws" },
+          dropped: ["region", "workspaceID"],
+        },
+        {
+          // `@opencode/ai/providers/openai-compatible` must not match OpenAI's own package owner.
+          canonical: "openai",
+          pkg: "@opencode/ai/providers/openai-compatible",
+          settings: { organization: "org", project: "proj", queryParams: { a: "1" } },
+          dropped: ["organization", "project", "queryParams"],
+        },
+        {
+          canonical: "venice",
+          pkg: "@opencode/ai/providers/openai-compatible",
+          settings: { queryParams: { a: "1" } },
+          dropped: ["queryParams"],
+        },
+      ] as const
+
+      for (const entry of cases) {
+        const resolved = yield* ModelResolver.fromCatalogModel(
+          model(entry.pkg, {
+            providerID: Provider.ID.make(`alias-${entry.canonical}`),
+            canonical: Provider.ID.make(entry.canonical),
+            settings: { baseURL: "https://proxy.example.com/v1", ...entry.settings },
+            body: {},
+          }),
+          Credential.Key.make({ type: "key", key: "secret" }),
+        )
+        const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
+        const payload = JSON.stringify(prepared.body)
+        for (const key of entry.dropped) expect(payload).not.toContain(`"${key}"`)
+      }
+
+      // A Vertex alias on OpenAI Responses must not turn Vertex's GCP `project` into `OpenAI-Project`.
+      const openaiOnVertex = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/openai", {
+          providerID: Provider.ID.make("alias-vertex-openai"),
+          canonical: Provider.ID.googleVertex,
+          settings: { baseURL: "https://proxy.example.com/v1", project: "gcp-project", location: "global" },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+      expect(openaiOnVertex.options?.http?.headers).toEqual({ "x-test": "header" })
+      const openaiPrepared = yield* compileRequest(ai.request({ model: openaiOnVertex, prompt: "Hello" }))
+      expect(openaiPrepared.body).not.toHaveProperty("location")
+
+      // A prototype key as `canonical` does not crash lookup, and Bedrock's `region` still expands `${AWS_REGION}`.
+      const expanded = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/anthropic", {
+          providerID: Provider.ID.make("alias-bedrock-url"),
+          canonical: Provider.ID.amazonBedrock,
+          settings: { baseURL: "https://bedrock.${AWS_REGION}.example.com/v1", region: "eu-west-1" },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+      expect(expanded.api.baseURL).toBe("https://bedrock.eu-west-1.example.com/v1")
+      expect((yield* compileRequest(ai.request({ model: expanded, prompt: "Hello" }))).body).not.toHaveProperty(
+        "region",
+      )
+
+      yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/anthropic", {
+          providerID: Provider.ID.make("alias-proto"),
+          canonical: Provider.ID.make("constructor"),
+          settings: { baseURL: "https://proxy.example.com/v1" },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+
+      // The owning package (including legacy `google-vertex-messages`) still receives its connection settings.
+      const captured: Array<Readonly<Record<string, unknown>>> = []
+      const native = yield* ModelResolver.fromCatalogModel(model(Provider.aisdk("@ai-sdk/openai")))
+      yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/google-vertex-messages", {
+          providerID: Provider.ID.make("alias-vertex-native"),
+          canonical: Provider.ID.googleVertex,
+          settings: { project: "my-project", location: "eu" },
+          body: {},
+        }),
+        Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("device"),
+          access: "tok",
+          refresh: "ref",
+          expires: 1_900_000_000_000,
+        }),
+        {
+          loadPackage: () =>
+            Effect.succeed({
+              model: (modelID, settings) => {
+                captured.push(settings)
+                return languageModel({ id: modelID, provider: "google-vertex", api: native.api })
+              },
+            }),
+        },
+        "@opencode/ai/providers/google-vertex/gemini",
+      )
+      expect(captured[0]).toMatchObject({ project: "my-project", location: "eu" })
+
+      // A custom provider without `canonical` whose own package is `google-vertex` drops Vertex keys on other packages.
+      const noCanonical = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/anthropic", {
+          providerID: Provider.ID.make("my-vertex"),
+          settings: { baseURL: "https://proxy.example.com/v1", project: "my-project", location: "global" },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+        undefined,
+        "@opencode/ai/providers/google-vertex/gemini",
+      )
+      const noCanonicalBody = (yield* compileRequest(ai.request({ model: noCanonical, prompt: "Hello" }))).body
+      expect(noCanonicalBody).not.toHaveProperty("project")
+      expect(noCanonicalBody).not.toHaveProperty("location")
+    }),
+  )
+
   it.effect("maps a v1 config's AI SDK option names onto the native API's typed options", () =>
     Effect.gen(function* () {
       const body = (packageName: string, modelID: string, settings: Info["settings"]) =>

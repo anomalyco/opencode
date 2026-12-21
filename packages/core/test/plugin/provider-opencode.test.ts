@@ -2941,6 +2941,85 @@ describe("OpencodePlugin with a Console config", () => {
     ),
   )
 
+  it.effect("does not copy local settings, headers, body, or experimental fields from canonical providers", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: () =>
+            Response.json({
+              $schema,
+              providers: {
+                "console-vertex": {
+                  canonical: "google-vertex",
+                  name: "Console Vertex",
+                  package: "aisdk:@ai-sdk/google",
+                  settings: { baseURL: "https://proxy.example/vertex" },
+                  headers: { "x-org-id": "org_1" },
+                },
+                "console-bedrock": {
+                  canonical: "amazon-bedrock",
+                  name: "Console Bedrock",
+                  package: "aisdk:@ai-sdk/anthropic",
+                  settings: { baseURL: "https://proxy.example/bedrock" },
+                },
+                "console-azure": {
+                  canonical: "azure",
+                  name: "Console Azure",
+                  package: "aisdk:@ai-sdk/openai",
+                  settings: { baseURL: "https://proxy.example/azure" },
+                },
+              },
+            }),
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const providers = yield* Provider.Service
+          // Simulate provider plugins that run before OpencodePlugin populating local connection settings.
+          yield* providers.transform((catalog) => {
+            catalog.update(Provider.ID.googleVertex, (provider) => {
+              provider.package = "@opencode/ai/providers/google-vertex/gemini"
+              provider.settings = { project: "local-project", location: "global" }
+              provider.headers = { "x-local": "1" }
+              provider.body = { local: true }
+              provider.experimental = { identity: "local-id" }
+            })
+            catalog.update(Provider.ID.amazonBedrock, (provider) => {
+              provider.package = "@opencode/ai/providers/amazon-bedrock"
+              provider.settings = { region: "us-west-2", profile: "local-profile" }
+            })
+            catalog.update(Provider.ID.azure, (provider) => {
+              provider.package = "@opencode/ai/providers/azure/responses"
+              provider.settings = { resourceName: "local-resource", transport: "websocket" }
+            })
+          })
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: server.url.origin } }),
+          })
+          const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+          yield* OpencodePlugin.effect(host).pipe(inProcess(server))
+          yield* ConfigProviderPlugin.Plugin.effect(host)
+
+          const vertex = required(yield* providers.get(Provider.ID.make("console-vertex")))
+          expect(vertex.canonical).toBe(Provider.ID.googleVertex)
+          expect(vertex.settings).toEqual({ baseURL: "https://proxy.example/vertex" })
+          expect(vertex.headers).toEqual({ "x-org-id": "org_1" })
+          expect(vertex.body).toBeUndefined()
+          expect(vertex.experimental).toBeUndefined()
+
+          const bedrock = required(yield* providers.get(Provider.ID.make("console-bedrock")))
+          expect(bedrock.settings).toEqual({ baseURL: "https://proxy.example/bedrock" })
+
+          const azure = required(yield* providers.get(Provider.ID.make("console-azure")))
+          expect(azure.settings).toEqual({ baseURL: "https://proxy.example/azure" })
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   // Runs one Console config naming `model` beside its own provider, with user config naming `userModel`, and returns
   // the default model the client then starts new sessions with.
   const consoleDefault = (model: unknown, userModel?: string) =>
