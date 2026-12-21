@@ -273,15 +273,27 @@ impl BrowserHost {
                 }
                 continue;
             }
-            if t.surface.release_cpu_frame() {
-                self.forget_dmabuf_pool(t.id);
+            let frame_released = t.surface.release_cpu_frame();
+            if frame_released {
+                // Forget only the Linux dmabuf pool here; `forget_dmabuf_pool` calls blocking
+                // `release_tab`, which clears `fallback_pool` even while active tabs paint.
+                #[cfg(all(feature = "engine", target_os = "linux"))]
+                if let Some(pools) = self
+                    .dmabuf_pools
+                    .try_lock()
+                    .ok()
+                    .and_then(|guard| guard.clone())
+                {
+                    pools.request(t.id, crate::dmabuf::PoolOp::Forget);
+                }
                 released += 1;
-                continue;
             }
             #[cfg(feature = "engine")]
             if let Some(shared) = shared_cpu_slots.as_ref() {
                 if shared.try_release_tab(t.id) {
-                    released += 1;
+                    if !frame_released {
+                        released += 1;
+                    }
                 } else {
                     inactive_ids.push(t.id);
                 }
