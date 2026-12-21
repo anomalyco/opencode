@@ -215,9 +215,45 @@ impl<'a> Drum<'a> {
         };
         let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
 
-        // Build face elements directly from `next.faces` to avoid cloning `Vec<(i64, String)>` and
-        // `Live` each frame; `face` and `measure` callbacks must not re-enter `DRUMS`.
-        let strip = DRUMS.with_borrow_mut(|store| {
+        let append_faces = |mut strip: El, faces: &[(i64, String)], target: i64, base: i64| -> El {
+            for (p, words) in faces {
+                let is_live = *p == target;
+                let face_el = match self.face {
+                    Some(render) => render(words, is_live),
+                    None => {
+                        let t = text(words.as_str()).key("a").font(self.font).color(self.color);
+                        row().key("label").w_full().min_w(0.0).h(line).center_y().child(t)
+                    }
+                };
+                let face_y = (*p - base) as f32 * pitch + pad_y;
+                let mut face_buf = [0u8; 20];
+                let sep = if *p < 0 { ".f-" } else { ".f" };
+                let face_row = with_stack_key_parts(
+                    &[self.key.as_str(), sep, format_u64((*p).unsigned_abs(), &mut face_buf)],
+                    |k| row().key(k),
+                );
+                // Keep each face at its own natural width (`fw`) even when `slot` shrinks: `slot` owns
+                // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
+                // `slot` glides narrower instead of snapping to the new target width on frame 0.
+                let fw = measure_words(words);
+                let face_box = face_row
+                    .absolute(self.lead, face_y)
+                    .w(fw)
+                    .h(line)
+                    .center_y()
+                    .transition(Transition::none())
+                    // Faces stay pinned to their reel slot while the reel rolls them and the slot glides width.
+                    .instant_changes()
+                    .child(face_el);
+                strip = strip.child(face_box);
+            }
+            strip
+        };
+
+        // Build faces in place only when no caller-supplied `face`/`measure` callback is set,
+        // keeping `DRUMS` unborrowed while custom callbacks run so they may re-enter safely.
+        let inline_faces = self.face.is_none() && self.measure.is_none();
+        let (strip, deferred) = DRUMS.with_borrow_mut(|store| {
             store.update(&self.key, |next| {
                 if !next.seen {
                     next.seen = true;
@@ -259,41 +295,17 @@ impl<'a> Drum<'a> {
                     strip = strip.ride_trailing();
                 }
 
-                for (p, words) in &next.faces {
-                    let is_live = *p == next.target;
-                    let face_el = match self.face {
-                        Some(render) => render(words, is_live),
-                        None => {
-                            let t = text(words.as_str()).key("a").font(self.font).color(self.color);
-                            row().key("label").w_full().min_w(0.0).h(line).center_y().child(t)
-                        }
-                    };
-                    let face_y = (*p - next.base) as f32 * pitch + pad_y;
-                    let mut face_buf = [0u8; 20];
-                    let sep = if *p < 0 { ".f-" } else { ".f" };
-                    let face_row = with_stack_key_parts(
-                        &[self.key.as_str(), sep, format_u64((*p).unsigned_abs(), &mut face_buf)],
-                        |k| row().key(k),
-                    );
-                    // Keep each face at its own natural width (`fw`) even when `slot` shrinks: `slot` owns
-                    // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
-                    // `slot` glides narrower instead of snapping to the new target width on frame 0.
-                    let fw = measure_words(words);
-                    let face_box = face_row
-                        .absolute(self.lead, face_y)
-                        .w(fw)
-                        .h(line)
-                        .center_y()
-                        .transition(Transition::none())
-                        // Faces stay pinned to their reel slot while the reel rolls them and the slot glides width.
-                        .instant_changes()
-                        .child(face_el);
-                    strip = strip.child(face_box);
+                if inline_faces {
+                    (append_faces(strip, &next.faces, next.target, next.base), None)
+                } else {
+                    (strip, Some((next.faces.clone(), next.target, next.base)))
                 }
-
-                strip
             })
         });
+        let strip = match deferred {
+            Some((faces, target, base)) => append_faces(strip, &faces, target, base),
+            None => strip,
+        };
 
         let a11y_label = self.label.unwrap_or(self.text);
         let mut slot = apply_a11y(row().key(self.key), a11y_label)
