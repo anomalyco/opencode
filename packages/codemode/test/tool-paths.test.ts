@@ -524,6 +524,19 @@ describe("unknown tool calls reject their promise", () => {
     expect(unknown.suggestions).toEqual(["Use search to find available tools."])
   })
 
+  test("an unknown tool does not suggest the same rejected expression", async () => {
+    const diagnostic = await failure(
+      runtime,
+      `let fn = tools
+       for (const segment of "tools.shop.show".split(".")) fn = fn[segment]
+       return await fn({})`,
+    )
+    expect(diagnostic.kind).toBe("UnknownTool")
+    expect(diagnostic.message).toStartWith("Error: Unknown tool 'tools.shop.show'.\n")
+    expect(diagnostic.message).not.toContain("Did you mean")
+    expect(diagnostic.suggestions).toEqual(["Use search to find available tools."])
+  })
+
   test("reading an unknown path is unchanged", async () => {
     expect(await value(runtime, `return [typeof tools.shop.nope, Object.keys(tools.shop)]`)).toEqual([
       "function",
