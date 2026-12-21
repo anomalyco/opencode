@@ -26,7 +26,7 @@ use crate::files::FilesHost;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::surfaces::browser::links::{LinkOpen, LinkSource};
 #[cfg(not(target_arch = "wasm32"))]
-use server::{PdfHttpServer, UrlDrift, classify_url, is_drifted_url, pending_from_url};
+use server::{PdfHttpServer, UrlDrift, classify_url, is_drifted_url, next_reload_pending_from, pending_from_url};
 
 pub use view::view;
 
@@ -82,8 +82,10 @@ impl PdfPreviewEntry {
         }
     }
 
-    fn set_pending_from(&mut self, from: Option<String>) {
-        if let PdfPreviewPhase::Attached { pending_from, .. } = &mut self.phase { *pending_from = from; }
+    fn map_pending_from(&mut self, f: impl FnOnce(Option<String>) -> Option<String>) {
+        if let PdfPreviewPhase::Attached { pending_from, .. } = &mut self.phase {
+            *pending_from = f(pending_from.take());
+        }
     }
 
     fn step(&mut self, event: PdfPhaseEvent) -> Option<u64> {
@@ -276,8 +278,8 @@ pub(crate) fn has_pending_work(app: &App) -> bool {
                 PdfPreviewPhase::Spawning => can_open,
                 PdfPreviewPhase::Attached { tab_id, last_loading: ll, last_load_error: err, pending_from: pf } => {
                     host.tab(*tab_id).map_or(can_open, |t| {
-                        t.loading || *ll || t.load_error != *err
-                            || classify_url(&t.url, &entry.url, pf.as_deref()).needs_poll()
+                        let d = classify_url(&t.url, &entry.url, pf.as_deref(), t.loading, t.load_error.is_some());
+                        t.loading || *ll || t.load_error != *err || d.needs_poll()
                     })
                 }
             }
@@ -421,7 +423,7 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
             && let Some(e) = app.kernel.slots.try_untracked(&PDF_PREVIEWS).and_then(|p| p.get(sid, path))
             && e.error().is_none()
             && e.tab_id().is_none_or(|id| host.tab(id).is_none_or(|t| t.load_error.is_none()))
-            && srv.entry_matches(&e.token, path, &bytes)
+            && srv.refresh_matching_entry(&e.token, path, &bytes)
         {
             return;
         }
@@ -455,13 +457,12 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                         None
                     }
                 };
-                let (opened_tab, pending_from) = if let Some(tid) = existing_tab
-                    && app.workspace_panes.browser.host.tab(tid).is_some()
+                let (opened_tab, nav_from, recovering) = if let Some(tid) = existing_tab
+                    && let Some(recovering) = app.workspace_panes.browser.host.tab(tid).map(|t| t.load_error.is_some())
                 {
-                    let from = navigate_pdf_tab(app, tid, &url, opencode_kit::path::basename(path));
-                    (None, from.filter(|u| srv.is_own_url(u)))
+                    (None, navigate_pdf_tab(app, tid, &url, opencode_kit::path::basename(path)), recovering)
                 } else {
-                    (can_open_pdf_tab(app).then(|| open_pdf_tab(app, &url, path)), None)
+                    (can_open_pdf_tab(app).then(|| open_pdf_tab(app, &url, path)), None, false)
                 };
                 let status_seq = rune::Tracked::untracked(&app.workspace_panes.browser).host.status_seq();
                 let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
@@ -471,7 +472,7 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                     }
                     pdfs.tab_to_file.insert(tid, (sid.to_owned(), path.to_owned()));
                 } else if let Some(entry) = pdfs.get_mut(sid, path) {
-                    entry.set_pending_from(pending_from);
+                    entry.map_pending_from(|prev| next_reload_pending_from(prev, nav_from, &srv, recovering));
                 }
                 pdfs.last_status_seq = status_seq;
                 pdfs.rev = pdfs.rev.wrapping_add(1);
@@ -605,7 +606,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                         PdfPreviewPhase::Attached { tab_id, last_loading, last_load_error, pending_from } => {
                             match host.tab(*tab_id) {
                                 Some(tab) => {
-                                    let d = classify_url(&tab.url, &entry.url, pending_from.as_deref());
+                                    let (pf, err) = (pending_from.as_deref(), tab.load_error.is_some());
+                                    let d = classify_url(&tab.url, &entry.url, pf, tab.loading, err);
                                     state_changed |= tab.loading != *last_loading
                                         || tab.load_error != *last_load_error
                                         || d == UrlDrift::ClearPending;
@@ -647,7 +649,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         for (sid, path, tid, own_url, clicked_url) in drifted {
             let from = navigate_pdf_tab(app, tid, &own_url, "");
             if let Some(entry) = app.kernel.slots.get_mut(&PDF_PREVIEWS).get_mut(&sid, &path) {
-                entry.set_pending_from(from);
+                entry.map_pending_from(|_| from);
             }
             if !PdfHttpServer::is_own_url_if_started(&clicked_url)
                 && app.external_url_allowed_for_session(Some(&sid), &clicked_url)
@@ -662,7 +664,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             for (sid, by_path) in &pdfs.entries {
                 for (path, e) in by_path {
                     if let Some(tab) = e.tab_id().and_then(|tid| host.tab(tid)) {
-                        let settled = !is_drifted_url(&tab.url, &e.url);
+                        let settled = !is_drifted_url(&tab.url, &e.url) || (!tab.loading && tab.load_error.is_some());
                         out.push((sid.clone(), path.clone(), tab.loading, tab.load_error.clone(), settled));
                     }
                 }

@@ -106,19 +106,39 @@ impl PdfHttpServer {
     }
 
     /// Returns `true` when `token` is still registered with the same sanitized filename and bytes.
-    pub(super) fn entry_matches(&self, token: &str, path: &str, bytes: &[u8]) -> bool {
+    /// When the contents match a distinct `Arc<[u8]>` allocation (e.g. an unchanged disk reread),
+    /// swaps the stored handle to share `bytes` so the duplicate allocation drops immediately.
+    pub(super) fn refresh_matching_entry(&self, token: &str, path: &str, bytes: &Arc<[u8]>) -> bool {
         if token.is_empty() {
             return false;
         }
         let safe_name = safe_url_filename(path);
-        self.entries
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(token)
-            .is_some_and(|entry| {
-                let stored: &[u8] = &entry.bytes;
-                entry.safe_name == safe_name && (std::ptr::eq(stored, bytes) || stored == bytes)
-            })
+        let old = {
+            let map = self.entries.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = map.get(token) else {
+                return false;
+            };
+            if entry.safe_name != safe_name || entry.bytes.len() != bytes.len() {
+                return false;
+            }
+            if Arc::ptr_eq(&entry.bytes, bytes) {
+                return true;
+            }
+            Arc::clone(&entry.bytes)
+        };
+        let (prev, next): (&[u8], &[u8]) = (&old, bytes);
+        if prev != next {
+            return false;
+        }
+        let mut map = self.entries.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = map.get_mut(token) else {
+            return false;
+        };
+        if entry.safe_name != safe_name || !Arc::ptr_eq(&entry.bytes, &old) {
+            return false;
+        }
+        entry.bytes = Arc::clone(bytes);
+        true
     }
 
     /// Returns `true` when `url` targets this server's exact `http://127.0.0.1:<port>` origin.
@@ -479,9 +499,14 @@ impl UrlDrift {
     }
 }
 
+fn strip_fragment(url: &str) -> &str {
+    let trimmed = url.trim();
+    trimmed.split_once('#').map_or(trimmed, |(base, _)| base)
+}
+
 pub(super) fn is_drifted_url(current: &str, own_url: &str) -> bool {
     let t = current.trim();
-    if t.is_empty() || t.eq_ignore_ascii_case("about:blank") || t.starts_with(own_url) {
+    if t.is_empty() || t.eq_ignore_ascii_case("about:blank") || strip_fragment(t) == strip_fragment(own_url) {
         return false;
     }
     if t.len() >= 51
@@ -492,9 +517,22 @@ pub(super) fn is_drifted_url(current: &str, own_url: &str) -> bool {
     true
 }
 
-pub(super) fn classify_url(current: &str, own_url: &str, pending_from: Option<&str>) -> UrlDrift {
+pub(super) fn classify_url(
+    current: &str,
+    own_url: &str,
+    pending_from: Option<&str>,
+    loading: bool,
+    has_load_error: bool,
+) -> UrlDrift {
     if !is_drifted_url(current, own_url) {
         return if pending_from.is_some() { UrlDrift::ClearPending } else { UrlDrift::Settled };
+    }
+    if has_load_error {
+        return match (loading, pending_from.is_some()) {
+            (false, true) => UrlDrift::ClearPending,
+            (true, true) => UrlDrift::Awaiting,
+            (_, false) => UrlDrift::Settled,
+        };
     }
     if pending_from.is_some_and(|prev| !is_drifted_url(current, prev)) {
         UrlDrift::Awaiting
@@ -509,7 +547,24 @@ pub(super) fn pending_from_url(current: &str, target: &str) -> Option<String> {
     if !is_drifted_url(current, target) {
         return None;
     }
-    let trimmed = current.trim();
-    let base = trimmed.split_once('#').map_or(trimmed, |(base, _)| base);
+    let base = strip_fragment(current);
     (!base.is_empty()).then(|| base.to_owned())
+}
+
+/// Resolves `pending_from` after `sync_preview` rotates the preview URL and navigates an existing
+/// tab: preserves an existing `pending_from` that still matches `nav_from` (including an in-flight
+/// external-link snap-back so it is not routed twice), and otherwise tracks `nav_from` when
+/// recovering from a load error or when it belongs to `srv`'s own origin so a newly clicked
+/// external link is still routed once.
+pub(super) fn next_reload_pending_from(
+    existing: Option<String>,
+    nav_from: Option<String>,
+    srv: &PdfHttpServer,
+    recovering: bool,
+) -> Option<String> {
+    let from = nav_from?;
+    if existing.as_deref().is_some_and(|prev| !is_drifted_url(&from, prev)) {
+        return existing;
+    }
+    (recovering || srv.is_own_url(&from)).then_some(from)
 }
