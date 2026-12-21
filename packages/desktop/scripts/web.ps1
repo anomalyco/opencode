@@ -252,6 +252,7 @@ if (-not $NoBuild) {
       [Parameter(Mandatory)][string[]]$Arguments,
       [Parameter(Mandatory)][string]$WorkingDirectory,
       [string]$EncodedRustflags,
+      [int]$Jobs = 0,
       [switch]$CaptureOutput
     )
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -273,6 +274,9 @@ if (-not $NoBuild) {
     [void]$psi.Environment.Remove('CARGO_ENCODED_RUSTFLAGS')
     if (-not [string]::IsNullOrEmpty($EncodedRustflags)) {
       $psi.Environment['CARGO_ENCODED_RUSTFLAGS'] = $EncodedRustflags
+    }
+    if ($Jobs -gt 0 -and -not $psi.Environment.ContainsKey('CARGO_BUILD_JOBS')) {
+      $psi.Environment['CARGO_BUILD_JOBS'] = "$Jobs"
     }
     $proc = [System.Diagnostics.Process]::new()
     $proc.StartInfo = $psi
@@ -418,7 +422,7 @@ if (-not $NoBuild) {
     }
   }
 
-  $parallelCompanions = (-not $SkipCargo) -and ([Environment]::ProcessorCount -gt 4)
+  $parallelCompanions = (-not $SkipCargo) -and ($env:OPENCODE_WEB_SERIAL_COMPANIONS -ne '1') -and ([Environment]::ProcessorCount -ge 8)
   $companionJobs = @{}
   $startedCompanions = [System.Collections.Generic.List[object]]::new()
   function Complete-CompanionBuild {
@@ -436,9 +440,10 @@ if (-not $NoBuild) {
 
   try {
     if ($parallelCompanions -and $companionSpecs.Count -gt 0) {
-      Write-Host ("Starting parallel companion builds: {0}" -f (@($companionSpecs.Keys) -join ', '))
+      $companionJobsLimit = [Math]::Max(2, [int][Math]::Floor([Environment]::ProcessorCount / 4))
+      Write-Host ("Starting parallel companion builds ({0} jobs each): {1}" -f $companionJobsLimit, (@($companionSpecs.Keys) -join ', '))
       foreach ($spec in $companionSpecs.Values) {
-        $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap -CaptureOutput
+        $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap -Jobs $companionJobsLimit -CaptureOutput
         $companionJobs[$spec.Name] = $job
         [void]$startedCompanions.Add($job)
       }
