@@ -33,8 +33,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
 }
 
 use self::cache::{default_bindings_for, entries};
-use self::conflicts::{has_leader_modifier, is_default_spec};
-use self::machine::capture_button_key;
+use self::conflicts::is_default_spec;
+use self::machine::{capture_button_key, has_leader_modifier};
 use crate::change_settings;
 use crate::host::SettingsHost;
 
@@ -170,6 +170,10 @@ fn apply_keybind_updates(s: &mut dyn SettingsHost, updates: &[(&str, &str)]) {
 }
 
 /// Saves `spec` as command `id`'s keys, removing any legacy id or redundant default entry.
+///
+/// Internal Shortcuts-UI callback with no external callers; on `wasm32` it delegates through
+/// `split_bridge` and no-ops if called before the `settings_shortcuts` chunk loads (unsplit
+/// builds install hooks eagerly before Frame 0).
 pub fn bind(s: &mut dyn SettingsHost, id: &str, spec: &str) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -191,6 +195,9 @@ fn bind_impl(s: &mut dyn SettingsHost, id: &str, spec: &str) {
 }
 
 /// Restores command `id` (and any legacy id it was saved under) to its default shortcut.
+///
+/// Internal Shortcuts-UI callback with no external callers; on `wasm32` it delegates through
+/// `split_bridge` and no-ops if called before the `settings_shortcuts` chunk loads.
 pub fn reset_one(s: &mut dyn SettingsHost, id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -218,6 +225,10 @@ fn reset_one_impl(s: &mut dyn SettingsHost, id: &str) {
     overrides::apply(&s.settings().keybinds);
 }
 
+/// Restores all shortcuts and the terminal leader key to their defaults.
+///
+/// Internal Shortcuts-UI callback with no external callers; on `wasm32` it delegates through
+/// `split_bridge` and no-ops if called before the `settings_shortcuts` chunk loads.
 pub fn reset(s: &mut dyn SettingsHost) {
     #[cfg(target_arch = "wasm32")]
     {

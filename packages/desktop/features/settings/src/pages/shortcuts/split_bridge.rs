@@ -18,7 +18,7 @@ use std::rc::Rc;
 use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{BODY, button};
-use rune::{El, Key, KeyEvent, Tracked, Tx, col, row, text};
+use rune::{El, KeyEvent, Tracked, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Loader};
 
 use super::Capture;
@@ -204,58 +204,46 @@ pub(super) fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     fallback_view::<H>(p, LOAD_STATE.get())
 }
 
+/// Internal Shortcuts-UI callback (`0` external callers); reachable only once the
+/// `settings_shortcuts` chunk loads, so it no-ops if invoked pre-load (matching `worktrees`).
 pub(super) fn bind(s: &mut dyn SettingsHost, id: &str, spec: &str) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.bind)(s, id, spec);
     }
 }
 
+/// Internal Shortcuts-UI callback (`0` external callers); reachable only once the
+/// `settings_shortcuts` chunk loads, so it no-ops if invoked pre-load (matching `worktrees`).
 pub(super) fn reset_one(s: &mut dyn SettingsHost, id: &str) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.reset_one)(s, id);
     }
 }
 
+/// Internal Shortcuts-UI callback (`0` external callers); reachable only once the
+/// `settings_shortcuts` chunk loads, so it no-ops if invoked pre-load (matching `worktrees`).
 pub(super) fn reset(s: &mut dyn SettingsHost) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.reset)(s);
     }
 }
 
-/// Forwards active shortcut capture keys once loaded, or swallows/cancels any pre-load recording
-/// or conflict state without fetching the chunk.
+/// Forwards active shortcut capture keys once loaded, or resets any unsettled pre-load recording,
+/// key-search, or conflict state to [`Capture::Idle`] without fetching the chunk.
 pub(super) fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(hooks) = HOOKS.get() {
         return (hooks.key)(s, ev, tx);
     }
     let pages = s.settings_pages();
-    let editing = pages.shortcuts.filter.focused || pages.find.query.focused || tx.text_focused();
     let capturing = pages.shortcuts.capture.is_capturing();
     let conflicting = pages.shortcuts.capture.is_conflicting();
-    if editing {
-        if capturing || conflicting {
-            tx.instant();
-            s.settings_pages_mut().shortcuts.capture = Capture::Idle;
-        }
-        return capturing;
+    if !capturing && !conflicting {
+        return false;
     }
-    if capturing {
-        if !tx.key_repeat() {
-            tx.instant();
-            if ev.key == Key::Escape || matches!(LOAD_STATE.get(), LoadState::Failed { .. }) {
-                s.settings_pages_mut().shortcuts.capture = Capture::Idle;
-            }
-        }
-        return true;
-    }
-    if conflicting && ev.key == Key::Escape {
-        if !tx.key_repeat() {
-            tx.instant();
-            s.settings_pages_mut().shortcuts.capture = Capture::Idle;
-        }
-        return true;
-    }
-    false
+    let editing = pages.shortcuts.filter.focused || pages.find.query.focused || tx.text_focused();
+    tx.instant();
+    s.settings_pages_mut().shortcuts.capture = Capture::Idle;
+    !editing || capturing
 }
 
 fn fallback_view<H: SettingsHost + 'static>(p: &Pal, state: LoadState) -> El {
