@@ -276,6 +276,13 @@ pub(super) fn step_live_frame_refresh(
     for (req_id, sid) in pending.drain(..) {
         match app.browser_mut().host.take_cdp_response(req_id) {
             Some(Ok(val)) => {
+                // A session detached, was excluded, or was pruned while this request was in
+                // flight: never let a stale frame tree recreate frames for it.
+                if let Some(s) = sid.as_deref()
+                    && !att.frames.get(&host_id).is_some_and(|f| f.is_oopif_session_active(s))
+                {
+                    continue;
+                }
                 if att.frames.entry(host_id).or_default().ingest_frame_tree(&val, sid.as_deref()) {
                     att.bump_generation(host_id);
                 }
@@ -287,10 +294,20 @@ pub(super) fn step_live_frame_refresh(
             }
             Some(Err(err)) => {
                 let msg = cdp_err_msg(&err);
-                let still_active_oopif = sid.as_deref().is_some_and(|s| {
-                    att.frames.get(&host_id).is_some_and(|f| f.frame_sessions.values().any(|v| v == s))
-                });
-                if sid.is_none() || still_active_oopif || contains_ascii_ignore_case(&msg, b"extension") {
+                if let Some(s) = sid.as_deref()
+                    && is_unverified_session_refusal(&msg)
+                {
+                    // The engine ledger is authoritative: drop this cached OOPIF session and
+                    // keep enumerating the verified root and other sessions.
+                    if let Some(frames) = att.frames.get_mut(&host_id) {
+                        frames.prune_session(s);
+                    }
+                    continue;
+                }
+                let still_active_oopif = sid
+                    .as_deref()
+                    .is_some_and(|s| att.frames.get(&host_id).is_some_and(|f| f.is_oopif_session_active(s)));
+                if sid.is_none() || still_active_oopif || mentions_extension_error(&msg) {
                     fatal_err = Some(msg);
                 }
             }
@@ -668,4 +685,17 @@ impl std::io::Write for Utf8Writer<'_> {
 
 fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
     haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn is_unverified_session_refusal(msg: &str) -> bool {
+    contains_ascii_ignore_case(msg, b"not an engine-verified non-extension iframe session")
+}
+
+/// True when a message reports an extension-related failure ("non-extension" does not count).
+fn mentions_extension_error(msg: &str) -> bool {
+    let bytes = msg.as_bytes();
+    let needle = b"extension";
+    bytes.windows(needle.len()).enumerate().any(|(i, w)| {
+        w.eq_ignore_ascii_case(needle) && !(i >= 4 && bytes[i - 4..i].eq_ignore_ascii_case(b"non-"))
+    })
 }

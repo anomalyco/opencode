@@ -127,6 +127,12 @@ impl TabFrameState {
         out
     }
 
+    /// Whether `session_id` still owns frames as a tracked non-extension OOPIF session.
+    pub fn is_oopif_session_active(&self, session_id: &str) -> bool {
+        !self.extension_sessions.contains_key(session_id)
+            && self.frame_sessions.values().any(|s| s == session_id)
+    }
+
     /// Returns unique active non-extension OOPIF CDP `sessionId`s tracked on this tab.
     pub fn oopif_sessions(&self) -> Vec<String> {
         let mut seen = FxHashSet::default();

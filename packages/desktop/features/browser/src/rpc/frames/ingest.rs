@@ -261,6 +261,36 @@ impl TabFrameState {
         eff
     }
 
+    /// Drops a cached OOPIF session the engine refused to verify, removing its frames and
+    /// contexts from this routing cache so later refreshes and operations fail closed.
+    pub fn prune_session(&mut self, session_id: &str) {
+        let gone_frames: Vec<String> = {
+            let mut ids: FxHashSet<&str> = self
+                .frame_sessions
+                .iter()
+                .filter(|(_, sid)| sid.as_str() == session_id)
+                .map(|(fid, _)| fid.as_str())
+                .collect();
+            ids.extend(
+                self.frame_urls
+                    .keys()
+                    .filter(|fid| self.session_for(fid).as_deref() == Some(session_id))
+                    .map(String::as_str),
+            );
+            ids.into_iter().map(str::to_owned).collect()
+        };
+        for fid in gone_frames {
+            self.frame_urls.remove(&fid);
+            self.frame_parents.remove(&fid);
+            self.frame_names.remove(&fid);
+            self.frame_sessions.remove(&fid);
+            self.main_contexts.remove(&fid);
+        }
+        self.main_contexts.retain(|_, (_, sid)| sid.as_deref() != Some(session_id));
+        self.overflow_targets.remove(&Some(session_id.to_owned()));
+        self.frame_cap_exceeded = !self.overflow_targets.is_empty();
+    }
+
     /// Rebuilds the tracked frame set for `session_id` (`None` = top-level in-process frames,
     /// `Some(sid)` = OOPIF `sid`'s frames) from a live `Page.getFrameTree` reply: prunes removed
     /// frames, recomputes `frame_cap_exceeded` from the current live tree (preventing permanent
