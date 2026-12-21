@@ -111,6 +111,18 @@ pub(super) fn has_session_tab(tabs: &[Tab], server: &ServerKey, id: &str) -> boo
 /// Computes the insertion index for a detached tab: right before the earliest tab in `after_uids`
 /// currently present in `tabs`, falling back to `orig_index.min(tabs.len())`.
 pub(super) fn anchored_insert_index(tabs: &[Tab], after_uids: &[String], orig_index: usize) -> usize {
+    if tabs.len() > INDEX_THRESHOLD && after_uids.len() > INDEX_THRESHOLD {
+        let mut positions: HashMap<&str, usize> = HashMap::with_capacity(tabs.len());
+        for (pos, tab) in tabs.iter().enumerate() {
+            positions.entry(tab.uid_str()).or_insert(pos);
+        }
+        for after in after_uids {
+            if let Some(&pos) = positions.get(after.as_str()) {
+                return pos;
+            }
+        }
+        return orig_index.min(tabs.len());
+    }
     for after in after_uids {
         if let Some(pos) = tabs.iter().position(|t| t.uid_eq(after)) {
             return pos;
