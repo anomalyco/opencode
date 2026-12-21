@@ -110,7 +110,7 @@ impl DisclosureIndex {
         self.apply_delta(key, None, Some(next));
     }
 
-    fn remove(&mut self, key: &str) {
+    pub(super) fn remove(&mut self, key: &str) {
         if let Some(prev) = self.entries.remove(key) {
             self.apply_delta(key, Some(prev), None);
         }

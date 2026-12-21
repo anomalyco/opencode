@@ -161,9 +161,17 @@ pub(super) fn toggle_expanded(s: &mut dyn DisclosureOps, key: &str) -> bool {
     opening
 }
 
+#[inline]
+pub(super) fn is_open_in(d: &Disclosures, key: &str, default: bool) -> bool {
+    if d.0.is_empty() {
+        return default;
+    }
+    d.0.get(key).map_or(default, Disclosure::open)
+}
+
 #[inline(never)]
-pub(super) fn is_open(s: &dyn DisclosureOps, key: &str, default: bool) -> bool {
-    s.expanded().0.get(key).map_or(default, Disclosure::open)
+fn is_open(s: &dyn DisclosureOps, key: &str, default: bool) -> bool {
+    is_open_in(s.expanded(), key, default)
 }
 
 #[inline(never)]
@@ -218,12 +226,14 @@ fn shut_or_open(s: &mut dyn DisclosureOps, key: &str, open: bool, default_open: 
     s.expanded().set_fold_mask(key, !open, false);
 }
 
+#[inline]
+pub(super) fn springing_flags(smooth: bool, reduced: bool, sw_reduced: bool, knobs: &Knobs) -> bool {
+    smooth && !reduced && !sw_reduced && knobs.get(&FOLD_MOTION) < 0.5
+}
+
 #[inline(never)]
-pub(super) fn springing(s: &dyn DisclosureOps) -> bool {
-    s.smooth_timeline()
-        && !s.reduced_motion()
-        && !s.software_decorative_reduced()
-        && s.knobs().get(&FOLD_MOTION) < 0.5
+fn springing(s: &dyn DisclosureOps) -> bool {
+    springing_flags(s.smooth_timeline(), s.reduced_motion(), s.software_decorative_reduced(), s.knobs())
 }
 
 #[inline(never)]
@@ -394,7 +404,7 @@ pub(super) fn collapse_in_row(
 }
 
 #[inline(never)]
-fn step_follow_disclosure(
+pub(super) fn step_follow_disclosure(
     ends: &mut Ends,
     tx: &mut Tx,
     id: Option<&str>,
@@ -467,9 +477,14 @@ pub(super) fn anchor_grow(
     step_follow_disclosure(s.ends_mut(), tx, id.as_deref(), opening, row, header);
 }
 
+#[inline]
+pub(super) fn is_shutting_in(d: &Disclosures, key: &str) -> bool {
+    d.has_timed() && !d.0.is_empty() && matches!(d.0.get(key), Some(Disclosure::Shutting { .. }))
+}
+
 #[inline(never)]
-pub(super) fn is_shutting(s: &dyn DisclosureOps, key: &str) -> bool {
-    matches!(s.expanded().get(key), Some(Disclosure::Shutting { .. }))
+fn is_shutting(s: &dyn DisclosureOps, key: &str) -> bool {
+    is_shutting_in(s.expanded(), key)
 }
 
 /// Safety-net fallback deadline for `Disclosure::Opening` if the row unmounts or the tab hides

@@ -36,14 +36,14 @@ enum HostWake { Unset, Ready(Waker), Settled }
 thread_local! { static HOST_WAKE: RefCell<HostWake> = const { RefCell::new(HostWake::Unset) }; }
 
 #[derive(Clone, Copy)]
-struct DisclosuresModule { install_hooks: fn(), replay_pending: fn(&mut App, &mut Tx) -> (bool, bool) }
+struct DisclosuresModule { install_hooks: fn() -> bool }
 
 mod loader {
-    use session_view::disclosure::split_bridge::{install_hooks, replay_pending};
+    use session_view::disclosure::split_bridge::install_hooks;
     use super::DisclosuresModule;
     use crate::App;
 
-    fn build_module() -> DisclosuresModule { DisclosuresModule { install_hooks: install_hooks::<App>, replay_pending: replay_pending::<App> } }
+    fn build_module() -> DisclosuresModule { DisclosuresModule { install_hooks: install_hooks::<App> } }
     #[rune::split("disclosures")]
     pub(super) async fn load_disclosures_module() -> DisclosuresModule { build_module() }
 }
@@ -222,12 +222,12 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Outcome::Settled => { settle(s, tx, LoadState::Ready); false }
         Outcome::Ready(module) => {
             settle(s, tx, LoadState::Ready);
-            (module.install_hooks)();
-            let (mutated, deferred_sticky) = (module.replay_pending)(s, tx);
-            if mutated { Tracked::touch(&s.timeline_fx.expanded); }
-            if deferred_sticky { Tracked::touch(&s.timeline_fx.ends); }
-            if mutated || deferred_sticky { tx.invalidate_memos_by_prefix(""); tx.wake_after(Duration::ZERO); wake_app(s); }
-            mutated || deferred_sticky
+            if !(module.install_hooks)() { return false; }
+            Tracked::touch(&s.timeline_fx.ends);
+            tx.invalidate_memos_by_prefix("");
+            tx.wake_after(Duration::ZERO);
+            wake_app(s);
+            true
         }
     }
 }

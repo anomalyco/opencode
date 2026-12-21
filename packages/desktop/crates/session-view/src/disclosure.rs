@@ -139,16 +139,9 @@ pub struct Disclosures(HashMap<String, Disclosure>, crate::fold::FoldMaskMap, sc
 impl Disclosures {
     /// Narrow O(1) mutation stamp for `session` isolating unrelated resident tabs.
     #[inline]
-    pub fn session_stamp(&self, session: &str) -> (u64, u64) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { self.2.stamp(session) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::session_stamp(&self.2, session) }
-    }
+    pub fn session_stamp(&self, session: &str) -> (u64, u64) { self.2.stamp(session) }
     /// O(1) global mutation counter bumped on every disclosure transition across all sessions/forks.
-    #[inline]
-    pub fn mutation_rev(&self) -> u64 {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { self.2.mutation_rev() }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::mutation_rev(&self.2) }
-    }
+    #[inline] pub fn mutation_rev(&self) -> u64 { self.2.mutation_rev() }
     #[inline]
     pub fn has_session_scope(&self, session: &str) -> bool {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { self.2.has_session(session, &self.0, self.3.has_timed()) }
@@ -276,11 +269,7 @@ impl Disclosures {
     }
 
     /// Like [`Self::stamp`] for concatenated `a + b + c` without allocating a temporary `String`.
-    pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 {
-        if self.0.is_empty() { return 0; }
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { self.2.index.stamp_parts(a, b, c) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::stamp_parts(&self.2, a, b, c) }
-    }
+    pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 { if self.0.is_empty() { return 0; } self.2.index.stamp_parts(a, b, c) }
 
     /// Stamp of touched file-diff accordion disclosures (`*/file:*`, excluding diff gaps).
     #[inline]
@@ -300,19 +289,11 @@ impl Disclosures {
 
     /// True when any currently open disclosure key starts with `a + b + c`.
     #[inline]
-    pub(crate) fn has_open_prefix_parts(&self, a: &str, b: &str, c: &str) -> bool {
-        if self.2.index.open_count == 0 { return false; }
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { self.2.index.has_open_prefix_parts(a, b, c) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::has_open_prefix_parts(&self.2, a, b, c) }
-    }
+    pub(crate) fn has_open_prefix_parts(&self, a: &str, b: &str, c: &str) -> bool { self.2.index.open_count > 0 && self.2.index.has_open_prefix_parts(a, b, c) }
 
     /// True when any currently open disclosure key ending with `:sh:{shell_id}` satisfies `pred`.
     #[inline]
-    pub(crate) fn any_open_shell_key(&self, shell_id: &str, pred: impl FnMut(&str) -> bool) -> bool {
-        if self.2.index.open_count == 0 || shell_id.is_empty() { return false; }
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { self.2.index.any_open_shell_key(shell_id, pred) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { let mut pred = pred; split_bridge::any_open_shell_key(&self.2, shell_id, &mut pred) }
-    }
+    pub(crate) fn any_open_shell_key(&self, shell_id: &str, pred: impl FnMut(&str) -> bool) -> bool { self.2.index.open_count > 0 && !shell_id.is_empty() && self.2.index.any_open_shell_key(shell_id, pred) }
 
     /// Live progress (`0.0` open, `1.0` folded shut)
     /// for a user prompt's bottom fade mask. Bounded to `FOLD_MASK_CAP` settled entries (active
@@ -330,26 +311,18 @@ impl Disclosures {
     /// Opens `key`; true when it wasn't open.
     pub fn insert(&mut self, key: String) -> bool { self.insert_for(None, key) }
     pub fn insert_for(&mut self, owner: Option<&str>, key: String) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            let was = self.contains(&key);
-            self.step_for(owner, &key, Event::Open);
-            self.set_fold_mask(&key, false, false);
-            !was
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::insert_for(self, owner, &key) }
+        let was = self.contains(&key);
+        self.step_for(owner, &key, Event::Open);
+        self.set_fold_mask(&key, false, false);
+        !was
     }
     /// `key` follows its default again; true when it was open.
     pub fn remove(&mut self, key: &str) -> bool { self.remove_for(None, key) }
     pub fn remove_for(&mut self, owner: Option<&str>, key: &str) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            let was = self.contains(key);
-            self.step_for(owner, key, Event::Forget);
-            self.set_fold_mask(key, true, false);
-            was
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::remove_for(self, owner, key) }
+        let was = self.contains(key);
+        self.step_for(owner, key, Event::Forget);
+        self.set_fold_mask(key, true, false);
+        was
     }
 
     /// The keys the reader opened.
@@ -371,56 +344,41 @@ impl Disclosures {
 
     /// Takes back what [`Disclosures::touched`] kept; what the reader toggled since stays.
     pub fn restore(&mut self, touched: impl IntoIterator<Item = (String, bool)>) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            let mut any = false;
-            for (k, open) in touched {
-                if let std::collections::hash_map::Entry::Vacant(v) = self.0.entry(k) {
-                    let key = v.key().clone();
-                    let state = if open { Disclosure::Open } else { Disclosure::Shut };
-                    self.2.index.set_state(&key, &state);
-                    v.insert(state);
-                    self.set_fold_mask(&key, !open, false);
-                    any = true;
-                }
+        let mut any = false;
+        for (k, open) in touched {
+            if let std::collections::hash_map::Entry::Vacant(v) = self.0.entry(k) {
+                let key = v.key().clone();
+                let state = if open { Disclosure::Open } else { Disclosure::Shut };
+                self.2.index.set_state(&key, &state);
+                v.insert(state);
+                self.set_fold_mask(&key, !open, false);
+                any = true;
             }
-            if any { self.2.note_global(); }
         }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            let mut iter = touched.into_iter();
-            let Some(first) = iter.next() else { return; };
-            let mut items = Vec::with_capacity(iter.size_hint().0.saturating_add(1));
-            items.push(first);
-            items.extend(iter);
-            split_bridge::restore(self, items);
-        }
+        if any { self.2.note_global(); }
     }
     /// Keeps the toggled disclosures whose key passes `keep`.
     pub fn retain(&mut self, keep: impl FnMut(&String) -> bool) { self.retain_for(None, keep); }
     pub fn retain_for(&mut self, owner: Option<&str>, mut keep: impl FnMut(&String) -> bool) {
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if self.0.is_empty() {
-            split_bridge::retain_pending(&mut keep);
-            self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(keep);
-            return;
+        if !self.0.is_empty() {
+            let (mut removed, mut removed_timed) = (Vec::new(), false);
+            self.0.retain(|k, d| if keep(k) { true } else { removed_timed |= d.due().is_some(); removed.push(k.clone()); false });
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            {
+                if removed_timed { self.3.recompute(&self.0); }
+                if !removed.is_empty() { self.2.retain_removed(owner, &removed); }
+            }
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            if removed_timed || !removed.is_empty() { split_bridge::retain_cleanup(self, owner, &removed, removed_timed); }
         }
-        let (mut removed, mut removed_timed) = (Vec::new(), false);
-        self.0.retain(|k, d| if keep(k) { true } else { removed_timed |= d.due().is_some(); removed.push(k.clone()); false });
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        {
-            if removed_timed { self.3.recompute(&self.0); }
-            if !removed.is_empty() { self.2.retain_removed(owner, &removed); }
-        }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if removed_timed || !removed.is_empty() { split_bridge::retain_cleanup(self, owner, &removed, removed_timed); }
         self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(keep);
     }
     pub fn clear(&mut self) {
         self.0.clear();
         self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { self.2.clear(); self.3.clear(); }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] split_bridge::clear(&mut self.2, &mut self.3);
+        self.2.clear();
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] self.3.clear();
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] if self.3.has_timed() { split_bridge::clear_timers(&mut self.3); }
     }
 
     /// When the next fold finishes shutting or staged opening (O(1) when zero timed or cached).
@@ -479,10 +437,7 @@ pub fn toggle_expanded<S: TimelineHost>(s: &mut S, key: &str) -> bool {
 /// Whether disclosure `key` is open: as last opened or shut, else `default` (Timeline detail's
 /// Collapse setting for shells, edits and thinking, as Desktop's `disclosure.value(id) ?? default`).
 #[inline]
-pub fn is_open<S: TimelineHost>(s: &S, key: &str, default: bool) -> bool {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { ops::is_open(s, key, default) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { let map = &s.expanded().0; if map.is_empty() { return default; } map.get(key).map_or(default, Disclosure::open) }
-}
+pub fn is_open<S: TimelineHost>(s: &S, key: &str, default: bool) -> bool { ops::is_open_in(s.expanded(), key, default) }
 
 /// Opens or shuts `key` whatever its default.
 #[inline]
@@ -509,8 +464,7 @@ pub fn settle_shut<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) -> bool {
 /// Spring disclosures only with Smooth Timeline and motion enabled.
 #[inline]
 pub fn springing<S: TimelineHost>(s: &S) -> bool {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { ops::springing(s) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { s.smooth_timeline() && !s.reduced_motion() && !s.software_decorative_reduced() && s.knobs().get(&FOLD_MOTION) < 0.5 }
+    ops::springing_flags(s.smooth_timeline(), s.reduced_motion(), s.software_decorative_reduced(), s.knobs())
 }
 
 /// Whether closing an open fold `row` at the timeline's pinned end would sweep rows above it by
@@ -537,12 +491,6 @@ pub(crate) fn tail_skip_by(vh: f32, rows: usize, mut row_h: impl FnMut(usize) ->
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::tail_skip_by(vh, rows, &mut row_h) }
 }
 
-#[inline]
-fn measured_row(key: &str, hold: &str) -> String {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { ops::measured_row(key, hold) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::measured_row(key, hold) }
-}
-
 /// A press handler that opens or shuts `key` on the fold's spring (`Timeline disclosures`),
 /// as [`toggle`] flips it, for a disclosure with a default (`default_open`: whether it shows
 /// open untouched). It reads the open state as it stands in the press, never from a render, so a
@@ -555,7 +503,7 @@ pub fn set<S: TimelineHost>(key: String, default_open: bool, hold: String) -> im
 /// for the pinned-end collapse sweep cap.
 #[inline]
 pub fn set_with<S: TimelineHost>(key: String, default_open: bool, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
-    let measured = measured_row(&key, &hold);
+    let measured = ops::measured_row(&key, &hold);
     set_in_row(key, default_open, measured, hold, hint)
 }
 
@@ -574,7 +522,7 @@ pub fn set_in_row<S: TimelineHost>(key: String, default_open: bool, row: String,
 /// on a disclosure already shut does nothing rather than opening it (#460).
 #[inline]
 pub fn collapse<S: TimelineHost>(key: String, default_open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
-    let measured = measured_row(&key, &hold);
+    let measured = ops::measured_row(&key, &hold);
     collapse_in_row(key, default_open, measured, hold, 0.0)
 }
 
@@ -604,10 +552,7 @@ pub(crate) fn with_thought_key<R>(msg: &str, index: usize, f: impl FnOnce(&str) 
 /// the body draws inside another row (a tool in a group), whose height is measured only by its
 /// own hint.
 #[inline]
-pub fn row_key(key: &str) -> Option<String> {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { ops::row_key(key) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::row_key(key) }
-}
+pub fn row_key(key: &str) -> Option<String> { ops::row_key(key) }
 
 /// A disclosure's body in a wrapper that is always there: open, it lays the body out as it is,
 /// and `closing` it takes no height while the body stays painted under the row's clip.
@@ -638,10 +583,7 @@ pub fn anchor_grow<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: 
 /// Whether fold `key` (a tool group, a Compacted summary) is springing shut, what it showed
 /// still laid out under the clip.
 #[inline]
-pub fn is_shutting<S: TimelineHost>(s: &S, key: &str) -> bool {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { ops::is_shutting(s, key) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { let d = s.expanded(); d.has_timed() && !d.0.is_empty() && matches!(d.0.get(key), Some(Disclosure::Shutting { .. })) }
-}
+pub fn is_shutting<S: TimelineHost>(s: &S, key: &str) -> bool { ops::is_shutting_in(s.expanded(), key) }
 
 /// A press handler that flips `key` on the fold's spring (`Timeline disclosures`). `hold`, the
 /// pressed trigger, holds as [`anchor`] says.
@@ -685,24 +627,18 @@ pub(crate) fn press_group_lazy<S: TimelineHost>(
     s: &mut S, tx: &mut Tx, session: Option<&str>, key: &str, hint: f32, tail_range: impl FnOnce(&S, f32) -> Option<(usize, usize)>,
 ) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    {
-        let range = match ops::plan_group_open(s, key) {
-            ops::GroupTailPlan::Fold => None,
-            ops::GroupTailPlan::Ready(range) => Some(range),
-            ops::GroupTailPlan::Measure(vh) => tail_range(s, vh),
-        };
-        ops::finish_group_press(s, tx, session, key, hint, range);
-    }
+    let plan = ops::plan_group_open(s, key);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        let Some(plan) = split_bridge::plan_group_open(s, session, key, hint) else { return; };
-        let range = match plan {
-            ops::GroupTailPlan::Fold => None,
-            ops::GroupTailPlan::Ready(range) => Some(range),
-            ops::GroupTailPlan::Measure(vh) => tail_range(s, vh),
-        };
-        split_bridge::finish_group_press(s, tx, session, key, hint, range);
-    }
+    let Some(plan) = split_bridge::plan_group_open(s, tx, key) else { return; };
+    let range = match plan {
+        ops::GroupTailPlan::Fold => None,
+        ops::GroupTailPlan::Ready(range) => Some(range),
+        ops::GroupTailPlan::Measure(vh) => tail_range(s, vh),
+    };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    ops::finish_group_press(s, tx, session, key, hint, range);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split_bridge::finish_group_press(s, tx, session, key, hint, range);
 }
 
 /// [`toggle_group_with`] for a virtualized tool group of `rows` planned items.
