@@ -683,7 +683,7 @@ fn build_console_provider_card<H: SettingsHost + PopupHost + 'static>(
 #[inline(never)]
 fn provider_visibility_menu<H: SettingsHost + PopupHost + 'static>(p: &Pal, anchor: String, provider: &str, free: bool, menu_open: bool) -> El {
     let (provider_for_menu, anchor_click) = (provider.to_owned(), anchor.clone());
-    crate::dots_menu_button::<H>(p, anchor, 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
+    popup::dots_menu_button::<H>(p, anchor, t!("common.moreOptions"), 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
         let pid = provider_for_menu.clone();
         popup::open(s, build_provider_visibility_menu(), anchor_click.clone(), tx, move |s: &mut H, picked, tx| {
             apply_provider_visibility_pick(s, &pid, free, picked, tx);
