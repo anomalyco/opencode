@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 chuyển sang ngăn tiếp theo. Ctrl+F6 gửi F6 đến terminal.",
   "rune.a11y.terminal.output": "{{count}} dòng. Dòng cuối: {{last}}",
   "rune.a11y.turn": "Lời nhắc {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Lời nhắc thứ {{back}} từ cuối: {{text}}",
+  "rune.a11y.turnFromEnd": "Lời nhắc {{turn}} / {{turns}} đã tải: {{text}}",
   "rune.a11y.working": "Đang làm việc",
   "rune.attach.failed": "Không thể đính kèm tệp",
   "rune.attach.folder": "{{name}} là một thư mục. Chỉ có thể đính kèm tệp.",

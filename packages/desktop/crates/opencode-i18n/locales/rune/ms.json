@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 beralih ke anak tetingkap seterusnya. Ctrl+F6 menghantar F6 ke terminal.",
   "rune.a11y.terminal.output": "{{count}} baris. Terakhir: {{last}}",
   "rune.a11y.turn": "Gesaan {{turn}} daripada {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Gesaan {{back}} dari hujung: {{text}}",
+  "rune.a11y.turnFromEnd": "Gesaan {{turn}} daripada {{turns}} dimuatkan: {{text}}",
   "rune.a11y.working": "sedang bekerja",
   "rune.attach.failed": "Tidak dapat melampirkan fail",
   "rune.attach.folder": "{{name}} ialah folder. Hanya fail boleh dilampirkan.",

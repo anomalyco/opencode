@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 növbəti panelə keçir. Ctrl+F6 F6-nı terminala göndərir.",
   "rune.a11y.terminal.output": "{{count}} sətir. Sonuncu: {{last}}",
   "rune.a11y.turn": "Sorğu {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Sondan {{back}}-ci sorğu: {{text}}",
+  "rune.a11y.turnFromEnd": "Sorğu {{turn}} / {{turns}} yüklənmiş: {{text}}",
   "rune.a11y.working": "İşləyir",
   "rune.attach.failed": "Fayl əlavə edilə bilmədi",
   "rune.attach.folder": "{{name}} qovluqdur. Yalnız fayllar əlavə edilə bilər.",

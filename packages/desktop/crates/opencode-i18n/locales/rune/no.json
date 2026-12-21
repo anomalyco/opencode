@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 går til neste rute. Ctrl+F6 sender F6 til terminalen.",
   "rune.a11y.terminal.output": "{{count}} linjer. Siste: {{last}}",
   "rune.a11y.turn": "Forespørsel {{turn}} av {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Forespørsel {{back}} fra slutten: {{text}}",
+  "rune.a11y.turnFromEnd": "Forespørsel {{turn}} av {{turns}} lastet: {{text}}",
   "rune.a11y.working": "Arbeider",
   "rune.attach.failed": "Kunne ikke legge ved en fil",
   "rune.attach.folder": "{{name}} er en mappe. Bare filer kan legges ved.",

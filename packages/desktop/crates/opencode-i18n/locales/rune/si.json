@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ඊළඟ කවුළු කොටසට යයි. Ctrl+F6 පර්යන්තයට F6 යවයි.",
   "rune.a11y.terminal.output": "පේළි {{count}}. අවසාන: {{last}}",
   "rune.a11y.turn": "විමසුම {{turns}} න් {{turn}}: {{text}}",
-  "rune.a11y.turnFromEnd": "අවසානයේ සිට {{back}} වන විමසුම: {{text}}",
+  "rune.a11y.turnFromEnd": "පූරණය කළ විමසුම් {{turns}} න් {{turn}}: {{text}}",
   "rune.a11y.working": "ක්‍රියා කරමින්",
   "rune.attach.failed": "ගොනුව අමුණන්න බැරි විය",
   "rune.attach.folder": "{{name}} ෆෝල්ඩරයකි. ගොනු පමණක් ඇමිණිය හැක.",

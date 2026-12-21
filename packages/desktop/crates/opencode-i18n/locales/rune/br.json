@@ -16,7 +16,7 @@
   "rune.a11y.terminal.leave": "F6 vai para o próximo painel. Ctrl+F6 envia F6 ao terminal.",
   "rune.a11y.terminal.output": "{{count}} linhas. Última: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} de {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} a partir do fim: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} de {{turns}} carregados: {{text}}",
   "rune.a11y.working": "Trabalhando",
   "rune.activity.read": "Leu",
   "rune.attach.failed": "Não foi possível anexar um arquivo",

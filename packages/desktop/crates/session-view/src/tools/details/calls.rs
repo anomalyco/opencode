@@ -385,7 +385,8 @@ fn call_face(p: &Pal, n: usize, c: &NamedCall, open: bool) -> El {
         line = line.child(if opens { args.group_color(p.text) } else { args });
     }
     if opens {
-        line = line.role("button").expanded(open).radius(4.0).focus_default(p).hover_group_focus();
+        let label = super::super::trigger_inner::call_button_label(&c.tool, c.summary.as_deref(), c.failed);
+        line = line.role("button").label(label).expanded(open).radius(4.0).focus_default(p).hover_group_focus();
     }
     line
 }

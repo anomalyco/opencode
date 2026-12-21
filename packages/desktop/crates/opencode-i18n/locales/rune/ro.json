@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 trece la panoul următor. Ctrl+F6 trimite F6 la terminal.",
   "rune.a11y.terminal.output": "{{count}} linii. Ultima: {{last}}",
   "rune.a11y.turn": "Solicitarea {{turn}} din {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Solicitarea {{back}} de la coadă: {{text}}",
+  "rune.a11y.turnFromEnd": "Solicitarea {{turn}} din {{turns}} încărcate: {{text}}",
   "rune.a11y.working": "De lucru",
   "rune.attach.failed": "Nu s-a putut atașa un fișier",
   "rune.attach.folder": "{{name}} este un dosar. Se pot atașa doar fișiere.",

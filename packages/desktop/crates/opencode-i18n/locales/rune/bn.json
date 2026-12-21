@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 পরের প্যানে নিয়ে যায়। Ctrl+F6 টার্মিনালে F6 পাঠায়।",
   "rune.a11y.terminal.output": "{{count}}টি লাইন। শেষ: {{last}}",
   "rune.a11y.turn": "প্রম্পট {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "শেষ থেকে {{back}} নং প্রম্পট: {{text}}",
+  "rune.a11y.turnFromEnd": "লোড করা প্রম্পট {{turn}} / {{turns}}: {{text}}",
   "rune.a11y.working": "কাজ চলছে",
   "rune.attach.failed": "ফাইল সংযুক্ত করা যায়নি",
   "rune.attach.folder": "{{name}} একটি ফোল্ডার। শুধু ফাইল সংযুক্ত করা যায়।",

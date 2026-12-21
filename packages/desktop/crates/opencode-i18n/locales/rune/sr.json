@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 прелази на следеће окно. Ctrl+F6 шаље F6 терминалу.",
   "rune.a11y.terminal.output": "{{count}} редова. Последњи: {{last}}",
   "rune.a11y.turn": "Упит {{turn}} од {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Упит {{back}} с краја: {{text}}",
+  "rune.a11y.turnFromEnd": "Упит {{turn}} од {{turns}} учитаних: {{text}}",
   "rune.a11y.working": "У току",
   "rune.attach.failed": "Није могуће приложити датотеку",
   "rune.attach.folder": "{{name}} је фасцикла. Могу се приложити само датотеке.",

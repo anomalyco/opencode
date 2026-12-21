@@ -185,7 +185,7 @@ pub(super) fn sheen_slide(key: &str, words: &str, font: TextStyle, lit: Color, b
     // under Rewind while positional identity preserves `LoopTrack::retime` across label updates.
     let mut copy = el().absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
         .child(text(words.to_owned()).font(font).color(lit).absolute(0.0, 0.0));
-    let mut mask = el().key(key).absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c));
+    let mut mask = el().key(key).absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c)).a11y_hidden();
     if let Some(n) = times { copy = copy.loop_times(n); mask = mask.loop_times(n); }
     mask.child(copy)
 }

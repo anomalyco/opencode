@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 passa a la subfinestra següent. Ctrl+F6 envia F6 al terminal.",
   "rune.a11y.terminal.output": "{{count}} línies. Última: {{last}}",
   "rune.a11y.turn": "Indicació {{turn}} de {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Indicació {{back}} des del final: {{text}}",
+  "rune.a11y.turnFromEnd": "Indicació {{turn}} de {{turns}} carregades: {{text}}",
   "rune.a11y.working": "Treballant",
   "rune.attach.failed": "No s'ha pogut adjuntar un fitxer",
   "rune.attach.folder": "{{name}} és una carpeta. Només es poden adjuntar fitxers.",

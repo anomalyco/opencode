@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 pereina į kitą sritį. Ctrl+F6 siunčia F6 į terminalą.",
   "rune.a11y.terminal.output": "{{count}} eil. Paskutinė: {{last}}",
   "rune.a11y.turn": "Užklausa {{turn}} iš {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "{{back}} užklausa nuo galo: {{text}}",
+  "rune.a11y.turnFromEnd": "Užklausa {{turn}} iš {{turns}} įkeltų: {{text}}",
   "rune.a11y.working": "Darbas",
   "rune.attach.failed": "Nepavyko pridėti failo",
   "rune.attach.folder": "{{name}} yra aplankas. Pridėti galima tik failus.",

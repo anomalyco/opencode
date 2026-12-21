@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 pāriet uz nākamo rūti. Ctrl+F6 nosūta F6 uz termināli.",
   "rune.a11y.terminal.output": "{{count}} rindas. Pēdējā: {{last}}",
   "rune.a11y.turn": "Uzvedne {{turn}} no {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "{{back}}. uzvedne no beigām: {{text}}",
+  "rune.a11y.turnFromEnd": "Uzvedne {{turn}} no {{turns}} ielādētajām: {{text}}",
   "rune.a11y.working": "Darbojas",
   "rune.attach.failed": "Neizdevās pievienot failu",
   "rune.attach.folder": "{{name}} ir mape. Pievienot var tikai failus.",

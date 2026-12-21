@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 færir í næsta glugga. Ctrl+F6 sendir F6 í skelina.",
   "rune.a11y.terminal.output": "{{count}} línur. Síðasta: {{last}}",
   "rune.a11y.turn": "Fyrirmæli {{turn}} af {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Fyrirmæli {{back}} frá enda: {{text}}",
+  "rune.a11y.turnFromEnd": "Fyrirmæli {{turn}} af {{turns}} hlaðin: {{text}}",
   "rune.a11y.working": "Að vinna",
   "rune.attach.failed": "Ekki tókst að hengja skrá við",
   "rune.attach.folder": "{{name}} er mappa. Aðeins er hægt að hengja skrár við.",

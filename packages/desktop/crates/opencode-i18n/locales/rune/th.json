@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ย้ายไปยังแผงถัดไป Ctrl+F6 ส่ง F6 ไปยังเทอร์มินัล",
   "rune.a11y.terminal.output": "{{count}} บรรทัด ล่าสุด: {{last}}",
   "rune.a11y.turn": "พรอมต์ {{turn}} จาก {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "พรอมต์ที่ {{back}} จากท้ายสุด: {{text}}",
+  "rune.a11y.turnFromEnd": "พรอมต์ {{turn}} จาก {{turns}} ที่โหลดแล้ว: {{text}}",
   "rune.a11y.working": "การทำงาน",
   "rune.attach.failed": "แนบไฟล์ไม่ได้",
   "rune.attach.folder": "{{name}} เป็นโฟลเดอร์ แนบได้เฉพาะไฟล์",
