@@ -120,33 +120,6 @@ fn read_verified(path: &Path, expected_len: usize, expected_h1: u64, expected_h2
     Ok(buf)
 }
 
-fn validate_spans(text: &str, spans: &[u8]) -> Result<(), String> {
-    let key_count = crate::CATALOG.keys().len();
-    let Some(expected) = key_count.checked_mul(8) else {
-        return Err("catalog key count overflow".to_owned());
-    };
-    if spans.len() != expected {
-        return Err(format!("span table has {} bytes, expected {expected} ({key_count} keys)", spans.len()));
-    }
-    let (chunks, _) = spans.as_chunks::<8>();
-    for (key, chunk) in chunks.iter().enumerate() {
-        let start = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-        let valid = if start == u32::MAX {
-            len == 0
-        } else {
-            start
-                .checked_add(len)
-                .and_then(|end| text.get(start as usize..end as usize))
-                .is_some()
-        };
-        if !valid {
-            return Err(format!("invalid span ({start}, {len}) at key {key}"));
-        }
-    }
-    Ok(())
-}
-
 fn load_once(index: usize, id: &str) -> LoadState {
     let Ok(entry_idx) = BUNDLE_MANIFEST.binary_search_by_key(&id, |entry| entry.0) else {
         writeln!(std::io::stderr(), "i18n: {id}: missing from build bundle manifest").ok();
@@ -178,12 +151,8 @@ fn load_once(index: usize, id: &str) -> LoadState {
             return LoadState::Unavailable;
         }
     };
-    if let Err(e) = validate_spans(&text, &spans) {
-        writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();
-        return LoadState::Unavailable;
-    }
-    // The catalog hands out `&'static str`s into the text.
-    match crate::CATALOG.load_blob(index, Box::leak(text.into_boxed_str()), Box::leak(spans.into_boxed_slice())) {
+    // `load_blob_owned` validates legacy and packed spans in `rune-i18n` without leaking on error.
+    match crate::CATALOG.load_blob_owned(index, text, spans) {
         Ok(()) => LoadState::Loaded,
         Err(e) => {
             writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();
