@@ -112,6 +112,8 @@ pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &s
         Paste::Ask => {
             host.terminal_mut().pending_paste = Some(Pending { ws: ws.to_owned(), tab: tab.to_owned(), text });
             host.on_overlay_opened(PASTE_OVERLAY_ID, None);
+            #[cfg(target_arch = "wasm32")]
+            crate::split_bridge::request_overlay();
         }
     }
 }
@@ -137,8 +139,30 @@ pub(crate) fn dismiss_stale(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> 
     stale
 }
 
+/// Dismisses a pending paste modal while the `terminal_overlays` chunk is still unloaded.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn dismiss_unloaded(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
+    let Some(p) = host.terminal_mut().pending_paste.take() else { return };
+    tx.animated();
+    host.on_overlay_closed(PASTE_OVERLAY_ID);
+    if matches_routed_server(host, &p.ws) {
+        drop(host.terminal_mut().focus_claim.step(FocusClaimEvent::Request));
+    }
+}
+
 /// The answer to the paste question: send it (without its last line break) or drop it.
 pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::paste_answer(host, send, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        answer_paste_impl(host, send, tx);
+    }
+}
+
+pub(crate) fn answer_paste_impl(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
     let Some(p) = host.terminal_mut().pending_paste.take() else { return };
     tx.animated();
     host.on_overlay_closed(PASTE_OVERLAY_ID);
@@ -160,6 +184,21 @@ pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx)
 /// The question a paste that would run commands asks, over the window (`DialogSize::Normal`,
 /// `Fit::Content`, `12 pt` confirmation surface with smooth scrim/scale transition).
 pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(pending) = &s.terminal().pending_paste else { return Vec::new() };
+        if !matches_routed_server(s, &pending.ws) {
+            return Vec::new();
+        }
+        crate::split_bridge::paste_dialog(s, p, cx, &pending.text)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dialog_impl(s, p, cx)
+    }
+}
+
+pub(crate) fn dialog_impl<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some(pending) = &s.terminal().pending_paste else { return Vec::new() };
     if !matches_routed_server(s, &pending.ws) {
         return Vec::new();
