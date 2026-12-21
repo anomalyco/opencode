@@ -426,7 +426,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
         }
         n => {
             if let Some(index) = editor_index(n, ".FocusChanged") {
-                Some(hash(super::super::editors::focused_in(app, plugin, index)))
+                Some(u64::from(super::super::editors::focused_in(app, plugin, index)))
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Some(super::super::editors::text_hash_in(app, plugin, index))
             } else if let Some(store) = n.strip_prefix("Store.").and_then(|s| s.strip_suffix(".Changed")) {

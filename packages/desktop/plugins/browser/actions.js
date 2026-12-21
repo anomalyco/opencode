@@ -96,6 +96,7 @@ function create(deps) {
         Composer,
         Server,
         Popover,
+        Menu,
         Workspace,
         editor,
         deviceEnabled,
@@ -197,6 +198,28 @@ function create(deps) {
                 System.CopyText(url);
                 Toast.Info(I18n.T("common.copied"));
             }
+        } else if (what === "address.menu") {
+            const url = pageUrl(tab);
+            if (url === "" || isServerFile(url) || arg == null || !Number.isFinite(arg.x) || !Number.isFinite(arg.y)) {
+                return;
+            }
+            Popover.Close();
+            const tabId = tab.Id;
+            const { x, y } = arg;
+            task.spawn(async () => {
+                const picked = await Menu.OpenAsync({
+                    x,
+                    y,
+                    label: I18n.T("address.label"),
+                    items: [{ id: "copy", title: I18n.T("link.copy") }],
+                });
+                if (picked === "copy") {
+                    const live = Browser.Get(tabId);
+                    if (live != null) {
+                        act("link.copy", live);
+                    }
+                }
+            });
         } else if (what === "external") {
             Popover.Close();
             tab.OpenExternally();
