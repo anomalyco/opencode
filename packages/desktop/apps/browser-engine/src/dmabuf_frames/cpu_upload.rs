@@ -21,6 +21,9 @@ use crate::output::Paint;
 
 /// Damage coverage percentage (`>= 85%`) at or above which incremental uploads collapse to full.
 const FULL_FRAME_COVERAGE_PCT: u64 = 85;
+/// Maximum dirty rects mapped individually via `gbm_bo_map` when sparse; larger or denser sets
+/// upload their tight union box in one map so write-only staging memory is always fully overwritten.
+const GBM_MAX_SPARSE_RECTS: usize = 8;
 
 /// Verified single-plane linear `ARGB8888` GBM buffer object and its exported dmabuf fd.
 pub(super) struct LinearBo {
@@ -387,7 +390,6 @@ impl CpuSlot {
         let Some(bounds) = rect_bounds(width, height, rects) else {
             return Err("BGRA dirty rect list is empty or out of bounds".into());
         };
-        let [bx, by, bw, bh] = bounds;
         let fd = self.raw.fd.as_raw_fd();
         match self.mapping {
             Mapping::Mmap { ptr, len } => {
@@ -409,31 +411,53 @@ impl CpuSlot {
                 sync_write(fd, DMA_BUF_SYNC_END)
             }
             Mapping::GbmMap => {
-                let mut map_stride = 0u32;
-                let mut map_data: *mut c_void = std::ptr::null_mut();
-                let ptr = egl.bo_map_rect(
-                    self.raw.bo,
-                    bounds,
-                    egl::GBM_BO_TRANSFER_WRITE,
-                    &mut map_stride,
-                    &mut map_data,
-                );
-                if ptr.is_null() {
-                    return Err("gbm_bo_map failed for BGRA upload".into());
-                }
-                let dst_stride = map_stride as usize;
-                let map_span = ((bh - 1) as usize)
-                    .checked_mul(dst_stride)
-                    .and_then(|n| n.checked_add((bw as usize).checked_mul(4)?));
-                if u64::from(map_stride) < u64::from(bw) * 4 || map_span.is_none_or(|n| n > isize::MAX as usize) {
+                // `GBM_BO_TRANSFER_WRITE` without `READ` may allocate uninitialized staging memory
+                // and flush the entire mapped box back on unmap, so overwrite every pixel of every
+                // mapped rect instead of leaving unwritten gaps inside a union box.
+                let write_gbm_rect = |rect: [u32; 4]| -> Result<(), String> {
+                    let [rx, ry, rw, rh] = rect;
+                    if rw == 0 || rh == 0 {
+                        return Ok(());
+                    }
+                    let mut map_stride = 0u32;
+                    let mut map_data: *mut c_void = std::ptr::null_mut();
+                    let ptr = egl.bo_map_rect(
+                        self.raw.bo,
+                        rect,
+                        egl::GBM_BO_TRANSFER_WRITE,
+                        &mut map_stride,
+                        &mut map_data,
+                    );
+                    if ptr.is_null() {
+                        return Err("gbm_bo_map failed for BGRA upload".into());
+                    }
+                    let dst_stride = map_stride as usize;
+                    let map_span = ((rh - 1) as usize)
+                        .checked_mul(dst_stride)
+                        .and_then(|n| n.checked_add((rw as usize).checked_mul(4)?));
+                    if u64::from(map_stride) < u64::from(rw) * 4 || map_span.is_none_or(|n| n > isize::MAX as usize) {
+                        egl.bo_unmap(self.raw.bo, map_data);
+                        return Err(format!("gbm_bo_map stride {map_stride} can't hold {rw}x{rh} pixels"));
+                    }
+                    // SAFETY: `gbm_bo_map` returned a writable mapping anchored at `(rx, ry)`
+                    // covering `(rw, rh)` with row pitch `map_stride >= rw * 4` and span
+                    // `<= isize::MAX`; `rect_bounds` guarantees `rect` lies inside `(width, height)`.
+                    // Passing `&[rect]` with origin `[rx, ry]` overwrites every pixel in the map.
+                    unsafe { copy_bgra_rows(bgra, src_stride, ptr.cast::<u8>(), dst_stride, &[rect], [rx, ry]) };
                     egl.bo_unmap(self.raw.bo, map_data);
-                    return Err(format!("gbm_bo_map stride {map_stride} can't hold {bw}x{bh} pixels"));
+                    Ok(())
+                };
+                let sum_area = rects.iter().fold(0u64, |acc, r| {
+                    acc.saturating_add(u64::from(r[2]) * u64::from(r[3]))
+                });
+                let union_area = u64::from(bounds[2]) * u64::from(bounds[3]);
+                if rects.len() <= GBM_MAX_SPARSE_RECTS && sum_area.saturating_mul(2) < union_area {
+                    for &rect in rects {
+                        write_gbm_rect(rect)?;
+                    }
+                } else {
+                    write_gbm_rect(bounds)?;
                 }
-                // SAFETY: `gbm_bo_map` returned a writable mapping anchored at `(bx, by)` covering
-                // `(bw, bh)` with row pitch `map_stride >= bw * 4` and span `<= isize::MAX`;
-                // `rect_bounds` guarantees every rect lies inside `bounds` and `(width, height)`.
-                unsafe { copy_bgra_rows(bgra, src_stride, ptr.cast::<u8>(), dst_stride, rects, [bx, by]) };
-                egl.bo_unmap(self.raw.bo, map_data);
                 acquire(fd).map(|_| ())
             }
         }
