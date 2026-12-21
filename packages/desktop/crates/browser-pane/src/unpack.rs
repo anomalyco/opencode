@@ -262,7 +262,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
             std::fs::remove_file(&tmp).ok();
             return Err(e);
         }
-        let set_attrs = |h: HANDLE, attrs: u32| -> bool {
+        let set_attrs = |h: HANDLE, attrs: u32| -> std::io::Result<()> {
             let basic = FILE_BASIC_INFO { FileAttributes: attrs, ..Default::default() };
             // SAFETY: `h` is an open non-reparse file handle with `FILE_WRITE_ATTRIBUTES`.
             unsafe {
@@ -273,7 +273,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
                     size_of::<FILE_BASIC_INFO>() as u32,
                 )
             }
-            .is_ok()
+            .map_err(|e| Error::other(format!("set file attributes {}: {e}", path.display())))
         };
         let rename_res = match std::fs::rename(&tmp, path) {
             Ok(()) => Ok(()),
@@ -293,14 +293,21 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
                         let orig_attrs = attr_info.dwFileAttributes;
                         let cleared = orig_attrs & !FILE_ATTRIBUTE_READONLY.0;
                         let next_attrs = if cleared == 0 { FILE_ATTRIBUTE_NORMAL.0 } else { cleared };
-                        if (orig_attrs & FILE_ATTRIBUTE_READONLY.0) != 0 && set_attrs(attr_handle.0, next_attrs) {
+                        if (orig_attrs & FILE_ATTRIBUTE_READONLY.0) != 0
+                            && set_attrs(attr_handle.0, next_attrs).is_ok()
+                        {
                             let retry = std::fs::rename(&tmp, path);
-                            // Restore the shared MFT record's original attributes via the retained handle.
-                            set_attrs(attr_handle.0, orig_attrs);
-                            retry
-                        } else {
-                            Err(e)
+                            // Attempt to restore the shared MFT record's original attributes via the retained handle.
+                            let restore = set_attrs(attr_handle.0, orig_attrs);
+                            return match retry {
+                                Ok(()) => restore.map(|()| true),
+                                Err(rename_err) => {
+                                    std::fs::remove_file(&tmp).ok();
+                                    Err(rename_err)
+                                }
+                            };
                         }
+                        Err(e)
                     }
                     Ok(_) => Err(e),
                     Err(open_err) => Err(if open_err.to_string().starts_with(REPARSE_MSG) { open_err } else { e }),
