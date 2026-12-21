@@ -35,20 +35,17 @@ impl SearchFold {
     #[cold]
     #[inline(never)]
     fn for_query_unicode_cold(s: &str) -> Self {
-        let mut f = Self::default();
-        for c in s.chars().filter(|c| !c.is_ascii()) {
-            f.vocalization |= vocalization(c);
-            f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
-            f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
-            f.accents |= accent(c)
-                || matches!(c.to_ascii_lowercase(), 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ')
-                || (c != 'İ'
-                    && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
-                    && crate::nfd()
-                        .normalize_iter([c].into_iter())
-                        .any(accent));
+        #[cfg(target_arch = "wasm32")]
+        {
+            match crate::unicode_ops() {
+                Some(ops) => (ops.for_query)(s),
+                None => for_query_unicode_fallback(s),
+            }
         }
-        f
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            for_query_unicode_impl(s)
+        }
     }
 
     #[inline]
@@ -73,9 +70,16 @@ impl SearchFold {
     #[cold]
     #[inline(never)]
     fn fold_unicode_into_cold(self, s: &str, out: &mut String) {
-        out.reserve(s.len());
-        for cluster in s.graphemes(true) {
-            self.push(cluster, out);
+        #[cfg(target_arch = "wasm32")]
+        {
+            match crate::unicode_ops() {
+                Some(ops) => (ops.fold_into)(self, s, out),
+                None => fold_unicode_into_fallback(s, out),
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fold_unicode_into_impl(self, s, out);
         }
     }
 
@@ -160,17 +164,90 @@ impl SearchFold {
     #[cold]
     #[inline(never)]
     fn fold_with_map_unicode_cold(self, s: &str) -> Folded {
-        let mut text = String::with_capacity(s.len());
-        let mut spans = Vec::new();
-        for (at, g) in s.grapheme_indices(true) {
-            let start = text.len();
-            self.push(g, &mut text);
-            if start != text.len() {
-                spans.push((start, at..at + g.len()));
+        #[cfg(target_arch = "wasm32")]
+        {
+            match crate::unicode_ops() {
+                Some(ops) => (ops.fold_with_map)(self, s),
+                None => fold_with_map_unicode_fallback(s),
             }
         }
-        Folded { text, spans }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fold_with_map_unicode_impl(self, s)
+        }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn for_query_unicode_fallback(s: &str) -> SearchFold {
+    let mut f = SearchFold::default();
+    for c in s.chars().filter(|c| !c.is_ascii()) {
+        f.vocalization |= vocalization(c);
+        f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
+        f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
+        f.accents |= accent(c) || matches!(c, 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ');
+    }
+    f
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fold_unicode_into_fallback(s: &str, out: &mut String) {
+    out.reserve(s.len());
+    out.extend(s.chars().flat_map(char::to_lowercase));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fold_with_map_unicode_fallback(s: &str) -> Folded {
+    let mut text = String::with_capacity(s.len());
+    let mut spans = Vec::new();
+    for (at, c) in s.char_indices() {
+        let start = text.len();
+        text.extend(c.to_lowercase());
+        if start != text.len() {
+            spans.push((start, at..at + c.len_utf8()));
+        }
+    }
+    Folded { text, spans }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn for_query_unicode_impl(s: &str) -> SearchFold {
+    let mut f = SearchFold::default();
+    for c in s.chars().filter(|c| !c.is_ascii()) {
+        f.vocalization |= vocalization(c);
+        f.hamza |= matches!(c, 'أ' | 'آ' | 'إ' | 'ٱ');
+        f.digits |= matches!(c, '٠'..='٩' | '۰'..='۹');
+        f.accents |= accent(c)
+            || matches!(c.to_ascii_lowercase(), 'ø' | 'Ø' | 'ł' | 'Ł' | 'đ' | 'Đ')
+            || (c != 'İ'
+                && matches!(c as u32, 0xc0..=0x24f | 0x370..=0x52f | 0x1e00..=0x1fff)
+                && crate::nfd()
+                    .normalize_iter([c].into_iter())
+                    .any(accent));
+    }
+    f
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn fold_unicode_into_impl(fold: SearchFold, s: &str, out: &mut String) {
+    out.reserve(s.len());
+    for cluster in s.graphemes(true) {
+        fold.push(cluster, out);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn fold_with_map_unicode_impl(fold: SearchFold, s: &str) -> Folded {
+    let mut text = String::with_capacity(s.len());
+    let mut spans = Vec::new();
+    for (at, g) in s.grapheme_indices(true) {
+        let start = text.len();
+        fold.push(g, &mut text);
+        if start != text.len() {
+            spans.push((start, at..at + g.len()));
+        }
+    }
+    Folded { text, spans }
 }
 
 #[derive(Debug)]
